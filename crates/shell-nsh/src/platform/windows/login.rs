@@ -12,7 +12,7 @@ use windows::Win32::System::Registry::{
 };
 use windows::core::HSTRING;
 
-use crate::platform::{Login, LoginState, login_state};
+use crate::platform::{Login, LoginChange, LoginState, login_state};
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
@@ -24,7 +24,7 @@ impl Login for super::Windows {
         Entry::user().state(&command()?)
     }
 
-    fn set_login(to: LoginState) -> bool {
+    fn set_login(to: LoginChange) -> bool {
         command().is_some_and(|command| Entry::user().set(to, &command))
     }
 }
@@ -61,8 +61,8 @@ impl Entry {
     /// Writes or removes the value. An entry the user turned off in Startup apps is theirs: on
     /// is refused, and the record is never touched. A disabled record without a value reads off,
     /// so on writes the value for Task Manager to list.
-    fn set(&self, to: LoginState, command: &str) -> bool {
-        if to != LoginState::On {
+    fn set(&self, to: LoginChange, command: &str) -> bool {
+        if to == LoginChange::Off {
             // SAFETY: the key and value names are live NUL-terminated wide strings.
             let deleted = unsafe { RegDeleteKeyValueW(self.root, &self.run, &self.name) };
             return deleted.is_ok() || deleted == ERROR_FILE_NOT_FOUND;

@@ -8,8 +8,8 @@ use kumochi_shell_core::settings::Save;
 use super::tray::{Decision, Reply};
 use super::voice_settings::{Admission, SettingsHost};
 use super::{Next, Owed, Pick, Request, Shell};
-use crate::platform::LoginState;
 use crate::platform::settings_view::{GeneralPress, LoginBusy, NameInput};
+use crate::platform::{LoginChange, LoginState};
 
 impl Shell {
     pub(super) fn general_pressed(
@@ -50,7 +50,11 @@ impl Shell {
                 {
                     self.login.busy = Some(LoginBusy::Changing);
                     self.login.refused = false;
-                    let to = if on { LoginState::On } else { LoginState::Off };
+                    let to = if on {
+                        LoginChange::On
+                    } else {
+                        LoginChange::Off
+                    };
                     self.owed.push(Owed::Next(Next::Login(Some(to))));
                 }
             }

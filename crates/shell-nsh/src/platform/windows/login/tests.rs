@@ -91,13 +91,13 @@ fn on_writes_the_quoted_path_and_off_removes_it() {
     let scratch = Scratch::new();
     let entry = &scratch.entry;
     assert_eq!(entry.state(COMMAND), Some(LoginState::Off));
-    assert!(entry.set(LoginState::On, COMMAND));
+    assert!(entry.set(LoginChange::On, COMMAND));
     assert_eq!(entry.run_value(), Ok(Some(COMMAND.to_owned())));
     assert_eq!(entry.state(COMMAND), Some(LoginState::On));
-    assert!(entry.set(LoginState::Off, COMMAND));
+    assert!(entry.set(LoginChange::Off, COMMAND));
     assert_eq!(entry.run_value(), Ok(None));
     assert!(
-        entry.set(LoginState::Off, COMMAND),
+        entry.set(LoginChange::Off, COMMAND),
         "nothing left to remove"
     );
     assert_eq!(entry.state(COMMAND), Some(LoginState::Off));
@@ -109,7 +109,7 @@ fn on_takes_over_another_copy_s_value() {
     let scratch = Scratch::new();
     scratch.put(r#""D:\old\kumochi.exe""#);
     assert_eq!(scratch.entry.state(COMMAND), Some(LoginState::Off));
-    assert!(scratch.entry.set(LoginState::On, COMMAND));
+    assert!(scratch.entry.set(LoginChange::On, COMMAND));
     assert_eq!(scratch.entry.state(COMMAND), Some(LoginState::On));
 }
 
@@ -122,16 +122,16 @@ fn a_startup_apps_choice_is_the_user_s() {
     scratch.put(r#""D:\old\kumochi.exe""#);
     scratch.approve(3);
     assert_eq!(entry.state(COMMAND), Some(LoginState::OffInStartupApps));
-    assert!(!entry.set(LoginState::On, COMMAND), "refused");
+    assert!(!entry.set(LoginChange::On, COMMAND), "refused");
     assert_eq!(
         entry.run_value(),
         Ok(Some(r#""D:\old\kumochi.exe""#.to_owned())),
         "nothing written"
     );
-    assert!(entry.set(LoginState::Off, COMMAND));
+    assert!(entry.set(LoginChange::Off, COMMAND));
     assert_eq!(entry.approved_flag(), Ok(Some(3)), "their record stays");
     scratch.approve(2);
-    assert!(entry.set(LoginState::On, COMMAND), "turned back on there");
+    assert!(entry.set(LoginChange::On, COMMAND), "turned back on there");
     assert_eq!(entry.state(COMMAND), Some(LoginState::On));
 }
 
