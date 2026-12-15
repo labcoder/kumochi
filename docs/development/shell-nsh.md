@@ -283,6 +283,9 @@ The pop-out and the quit question still answer dormant.
 **The menu bar item.** `macos/tray.rs` shows the tray through NativeShell's `set_tray`. It's set by
 `Dock::tooltip`, which the root's status effect calls on the engine thread, so the item exists
 from the root's mount, while the link is still starting.
+- **Icon.** The Mac adapter embeds the shipped `assets/icon/tray-dark-32.png` and opts in to
+  NativeShell's tray template. AppKit tints it for the menu bar at 18 points without the SVG
+  decoder. Ordinary color icons and the application icon are unchanged.
 - **Clicks.** The item has no permanent menu. A click sends `TrayMenu` with the clicked item's
   binding and center in screen points. The pump admits the menu, holding capture, as it does on Windows.
   `Dock::tray_menu` then opens `popup_tray_menu` for that item, even if the pointer has moved.
@@ -1656,6 +1659,12 @@ when it rewraps. Latest has a slot of its own below the list that keeps its heig
 comes and goes, so it covers no row, and following is a bound list setting (`follow_end_while`).
 Arriving at the end or leaving it then changes neither the list's height, which would move the
 extent under the scrollbar's thumb, nor the scope that owns its pending measurements (OSC-1735).
+Once the newest end is established for a visit and viewport size, a row arrival or live-to-stored
+handoff follows it with the list's anchoring adjustment, not another scroll-to-end command. This
+keeps a held thumb alive. A fresh visit, a viewport resize, and explicit Latest still restore
+the end when needed (OSC-1747).
+The anchor reconciles to the measured end even if a row is shorter than estimated or the bounded
+history drops an old row as a new one arrives. A native overscroll remains under the platform's control.
 
 #### Answers as rich text
 
