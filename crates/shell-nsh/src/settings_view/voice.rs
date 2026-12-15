@@ -8,7 +8,7 @@ use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{progress, theme};
 use nsh_core::element::{
     Accessible as _, ElementRef, ElementTarget, IntoElement, ParentElement, Signal, Styled,
-    computed, dynamic, px, view, when,
+    computed, dynamic, font_scale, px, view, when,
 };
 
 use super::super::erase::Screen;
@@ -19,7 +19,7 @@ use super::super::shell::voice_settings::{
 use super::{Mode, line};
 use crate::ui::button::{Kind, action, action_button, compact};
 use crate::ui::dropdown::dropdown;
-use crate::ui::setting::{row, title};
+use crate::ui::setting::{action_strip, row, title};
 use crate::ui::switch::switch;
 use crate::ui::text::caption;
 
@@ -618,7 +618,7 @@ fn model(
     let buttons = dynamic(move || {
         let press = press.clone();
         let [setup, remove] = intents.get();
-        view().flex_row().gap(px(8.0)).children(
+        action_strip().children(
             setup
                 .map(|intent| {
                     (
@@ -641,7 +641,10 @@ fn model(
                 }),
         )
     });
-    row(local(label), notes, |_| buttons)
+    row(local(label), notes, |_| buttons).style_when(
+        move || intents.with(|intents| intents.iter().all(Option::is_some)) || font_scale() > 1.0,
+        |s| s.flex_col().items_stretch().gap(px(8.0)),
+    )
 }
 
 /// Install and Remove say only the verb, so the model's line fits beside them; the hint names the model.
@@ -1080,6 +1083,147 @@ mod tests {
                 ..Screen::default()
             });
             content(screen, |_| {}, Mode::Settings)
+        }
+    }
+
+    struct ModelRow<const RETRY: bool>;
+
+    impl<const RETRY: bool> Component for ModelRow<RETRY> {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            use kumochi_protocol::message::ErrorKey;
+            use kumochi_protocol::voice::VoicePart;
+
+            let mut voice = VoiceDisplay::installed([670_478_772, 65_051_089]);
+            if RETRY {
+                voice.talking_back.state = Some(PartState::Failed {
+                    key: ErrorKey::VoiceStorage,
+                    installed: true,
+                });
+                voice.talking_back.setup = Some(VoiceIntent::for_tests(
+                    VoicePart::SpokenReplies,
+                    VoiceAction::Retry,
+                ));
+            }
+            let screen = signal(Screen {
+                voice: Some(Arc::new(voice)),
+                ..Screen::default()
+            });
+            model(
+                Text::VoiceTalkingBack,
+                Text::VoiceJuniperVoice,
+                Text::VoiceSpokenRepliesName,
+                screen,
+                |voice| &voice.talking_back,
+                |_| {},
+                Mode::Settings,
+            )
+        }
+    }
+
+    fn mounted_model_row<const RETRY: bool>(
+        font_scale: f32,
+    ) -> (Core<ApproxTextEngine>, Vec<MountItem>) {
+        // The 520pt Settings window leaves 332pt for its content.
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(332.0), Points(480.0)));
+        core.set_tokens(tokens::tokens().expect("the theme reads"));
+        core.set_font_scale(font_scale);
+        core.set_environment(nsh_core::element::Environment {
+            font_scale,
+            ..nsh_core::element::Environment::default()
+        });
+        core.set_tree_order_tracking(true);
+        core.mount_root(&Root::new::<ModelRow<RETRY>>(|| ()));
+        let items = core.commit().expect("the voice model row mounted").items;
+        (core, items)
+    }
+
+    fn frame(items: &[MountItem], node: u32) -> nsh_core::Bounds<Points> {
+        items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Frame { id, frame } if *id == node => Some(*frame),
+                _ => None,
+            })
+            .expect("the node is laid out")
+    }
+
+    #[test]
+    fn voice_model_actions_stay_in_bounds_at_minimum_width_and_large_text() {
+        let (core, items) = mounted_model_row::<true>(1.4);
+        let order = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::TreeOrder(order) => Some(order),
+                _ => None,
+            })
+            .expect("tab traversal order");
+        let mut labels = Vec::new();
+        for node in order {
+            let props = items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if id == node && props.accessibility.role == AccessibilityRole::Button =>
+                {
+                    Some(props)
+                }
+                _ => None,
+            });
+            let Some(props) = props else { continue };
+            let words = texts_under(&items, *node);
+            assert!(props.focus_stop(core.listens(*node, nsh_core::EventKind::Press)));
+            for (child, parent) in std::iter::successors(Some(*node), |&id| parent(&items, id))
+                .zip(std::iter::successors(parent(&items, *node), |&id| {
+                    parent(&items, id)
+                }))
+                .take_while(|(_, parent)| *parent != nsh_core::ROOT_ID)
+            {
+                let child = frame(&items, child);
+                let parent = frame(&items, parent);
+                assert!(
+                    child.origin.x >= Points::ZERO
+                        && child.origin.y >= Points::ZERO
+                        && child.right() <= parent.size.width
+                        && child.bottom() <= parent.size.height,
+                    "{words:?}: {child:?} outside {parent:?}"
+                );
+            }
+            labels.extend(words);
+        }
+        assert_eq!(labels, ["Retry spoken replies setup", "Remove"]);
+    }
+
+    #[test]
+    fn a_single_voice_model_action_stays_beside_its_label_until_text_grows() {
+        for (font_scale, stacked) in [(1.0, false), (1.4, true)] {
+            let (_, items) = mounted_model_row::<false>(font_scale);
+            let bounds = |words: &str| {
+                let node = text_id(&items, words);
+                let mut bounds = frame(&items, node);
+                for ancestor in
+                    std::iter::successors(parent(&items, node), |&id| parent(&items, id))
+                        .take_while(|id| *id != nsh_core::ROOT_ID)
+                {
+                    let origin = frame(&items, ancestor).origin;
+                    bounds.origin.x += origin.x;
+                    bounds.origin.y += origin.y;
+                }
+                bounds
+            };
+            let label = bounds(&local(Text::VoiceTalkingBack));
+            let remove = bounds(&local(Text::VoiceRemove));
+            if stacked {
+                assert!(remove.origin.y >= label.bottom(), "at {font_scale}×");
+            } else {
+                assert!(
+                    remove.origin.x >= label.right()
+                        && remove.origin.y < label.bottom()
+                        && label.origin.y < remove.bottom(),
+                    "at {font_scale}×: {remove:?} is not beside {label:?}"
+                );
+            }
         }
     }
 
