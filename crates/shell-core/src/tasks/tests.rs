@@ -538,17 +538,21 @@ fn the_tally_counts_every_listed_task_moving_only_the_cards_shown_elsewhere() {
         || panic!("run phases read no clock"),
     );
     let runs = connected_runs();
-    let shown = |sleeping| {
+    fn shown<'a>(
+        browse: &'a Threads,
+        (attention, runs): (&'a Attention, &'a Runs),
+        sleeping: Sleeping,
+    ) -> super::Overview<'a> {
         overview(
-            &browse,
-            &attention,
-            &runs,
+            browse,
+            attention,
+            runs,
             None,
             (GENERATION, wall()),
             sleeping,
         )
-    };
-    let hidden = shown(Sleeping::Hidden);
+    }
+    let hidden = shown(&browse, (&attention, &runs), Sleeping::Hidden);
     assert_eq!(
         ids(&hidden.groups),
         [(Group::NeedsYou, vec![2]), (Group::Working, vec![8])]
@@ -569,6 +573,28 @@ fn the_tally_counts_every_listed_task_moving_only_the_cards_shown_elsewhere() {
         "Show sleeping brings in every sleeping task"
     );
     assert_eq!(Column::Done.count(hidden.tally.held()), 14);
-    let all = shown(Sleeping::Shown);
+    let all = shown(&browse, (&attention, &runs), Sleeping::Shown);
     assert_eq!((all.hidden, all.tally), (0, hidden.tally));
+    browse.search("folder");
+    let [DataToBrain::PageRequest { request, .. }] = browse.requests()[..] else {
+        panic!("one search page read");
+    };
+    browse.apply(DataToShell::TaskPage {
+        request,
+        result: TaskResult::Window {
+            tasks: vec![row(6, TaskState::Sleeping, AT - 10, "")],
+            previous: None,
+            next: None,
+            totals: TaskTotals {
+                sleeping: 3,
+                ..TaskTotals::default()
+            },
+        },
+    });
+    let searched = shown(&browse, (&attention, &runs), Sleeping::Hidden);
+    assert_eq!(
+        (ids(&searched.groups), searched.hidden),
+        (vec![(Group::Sleeping, vec![6])], 0),
+        "a search shows its sleeping hits, so nothing is hidden behind Show sleeping"
+    );
 }

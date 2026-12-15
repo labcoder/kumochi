@@ -2329,7 +2329,10 @@ unconfirmed task is always sent, is in [Labels and inline rename](panels.md#labe
   fields, since the platform reports a focused view's focus and clears it when the view is
   removed. It reads that as the condition turns false, before the commit that removes the part
   (the part's own focus-out comes after), and moves the focus a frame later. A focus anywhere
-  else, such as Search or the message box, never moves.
+  else, such as Search or the message box, never moves. The reply's part belongs to the
+  overview, not its card: a page that drops the card drops the card's watch with it, so the
+  overview watches the one open reply, and `TasksState::show` closes a reply whose card left
+  Needs you, so it doesn't reopen and take the focus if the card comes back.
 - **Rename in place.** Rename swaps the name for a field, focused with its words selected, with
   Save and Cancel. Enter or Save posts `TasksInput::Rename`; the pump checks it with
   `Threads::prepare_rename` (the brain's own `ThreadTitle` rule: not blank, at most 80 characters,

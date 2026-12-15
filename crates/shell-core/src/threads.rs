@@ -768,7 +768,7 @@ impl Threads {
         self.deferred_search = None;
         self.reread.clear();
         self.unconfirmed.clear();
-        self.restart_tasks();
+        self.forget_tasks();
     }
 
     pub fn refresh(&mut self) {
@@ -809,6 +809,7 @@ impl Threads {
         self.forget_rename_pages();
         self.next = None;
         self.listed = false;
+        self.forget_tasks();
         self.refresh();
     }
 
@@ -881,7 +882,9 @@ impl Threads {
         self.cached.remove(&thread);
         self.pages.remove(&thread);
         self.unconfirmed.remove(&thread);
-        self.rows.retain(|row| row.id != thread);
+        let at = self.rows.iter().position(|row| row.id == thread);
+        let row = at.map(|at| self.rows.remove(at));
+        self.task_deleted(row.as_ref());
         if self.shown
             && let Some(Pending {
                 revision,
@@ -988,9 +991,11 @@ impl Threads {
             pending.stale = true;
             return;
         }
-        // A stopped task's note reads its row's latest run, so then even the first row is read again.
+        // A stopped task's note reads its row's latest run, and a task page counts every row's
+        // state, so then even the first row is read again.
         if self.list_needed.is_none()
             && ((self.view == View::Chat && self.names_stopped_tasks())
+                || self.tasks.is_some()
                 || self.rows.first().is_none_or(|row| row.id != thread))
         {
             self.list_needed = Some(Read::Repair);
@@ -1093,7 +1098,7 @@ impl Threads {
     }
 
     fn list_request(&mut self) -> Option<DataToBrain> {
-        if self.list_pending.is_some() || self.deferred_search.is_some() {
+        if self.list_pending.is_some() || self.deferred_search.is_some() || self.tasks_held() {
             return None;
         }
         let read = self

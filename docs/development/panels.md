@@ -323,6 +323,14 @@ to the top. The older-page cursor stays where it was. Ranked search results aren
 arrives while a list read is in flight earns one more read once that reply lands, since the
 reply may predate it.
 
+NativeShell's Browse reads task pages instead (`threads/task_window.rs`). Every RunState, the
+first task's included, and every committed change read the shown page again from the seek that
+read it, and the reply replaces it whole, with its totals; nothing is spliced. A deleted task
+leaves the totals once if the shown page counted it, and the page is read again. While a delete
+is unanswered no page is read or installed, so its card stays for the answer, and the page is
+read once the answer comes. A plain refresh keeps the totals until its first page lands; a new
+search or a lost connection drops them.
+
 A RunState for the open thread rereads its newest events. A reader following the tail
 gets the new events; when the new page doesn't overlap, its cursor keeps the gap reachable.
 In a bounded view, an older reader keeps the same window and can page forward to new events.

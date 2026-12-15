@@ -212,6 +212,69 @@ fn a_removed_task_leaves_the_overview_frees_its_slot_and_is_never_sent_again() {
     assert_eq!(deletes(&heard), [], "the answered delete is settled");
 }
 
+/// Each list read sent, as its request.
+fn list_reads(sent: &Receiver<DataToBrain>) -> Vec<u32> {
+    reads(sent)
+        .into_iter()
+        .filter_map(|read| match read {
+            DataToBrain::PageRequest {
+                request,
+                page: PageOf::Tasks { .. },
+            } => Some(request),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Mutations: install a page while a delete waits; owe no read once it is answered.
+#[test]
+fn a_page_that_lands_while_a_delete_waits_keeps_its_card_and_the_list_is_read_after() {
+    let (mut shell, visit, sent, _heard) = openable();
+    let _ = shell.apply(scenes(1));
+    let _ = shell.apply(LinkEvent::ThreadsChanged);
+    shell.chat_settle(Instant::now());
+    let [before] = list_reads(&sent)[..] else {
+        panic!("one list read");
+    };
+    delete(&mut shell, &visit, 4);
+    listed(
+        &mut shell,
+        before,
+        vec![task(3, TaskState::NeedsYou, wall_ms())],
+    );
+    let cards = shown(&mut shell);
+    assert_eq!(listed_ids(&cards), [3, 4], "the late page left the card");
+    assert_eq!(cards.pending(ThreadId(4)), Pending::Deleting);
+    let _ = shell.apply(LinkEvent::ThreadsChanged);
+    shell.chat_settle(Instant::now());
+    assert_eq!(
+        list_reads(&sent),
+        Vec::<u32>::new(),
+        "nothing is read meanwhile"
+    );
+    answered(&mut shell, ThreadId(4), Deleted::NotHidden);
+    shell.chat_settle(Instant::now());
+    let [after] = list_reads(&sent)[..] else {
+        panic!("one list read once it is answered");
+    };
+    let now = wall_ms();
+    listed(
+        &mut shell,
+        after,
+        vec![
+            task(3, TaskState::NeedsYou, now - 20),
+            task(4, TaskState::Done, now - 30),
+        ],
+    );
+    let cards = shown(&mut shell);
+    assert_eq!(listed_ids(&cards), [3, 4]);
+    assert_eq!(
+        cards.pending(ThreadId(4)),
+        Pending::DeleteFailed,
+        "Try again stays"
+    );
+}
+
 #[test]
 fn a_rename_is_checked_by_the_titles_rule_then_sent_and_the_list_read_again() {
     let (mut shell, visit, sent, heard) = openable();

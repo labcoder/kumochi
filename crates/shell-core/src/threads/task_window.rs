@@ -2,7 +2,8 @@
 //! list's totals from the same read.
 
 use kumochi_protocol::message::{
-    PageOf, TaskEdge, TaskResult, TaskSeek, TaskTotals, ThreadCursor, ThreadId, ThreadRow,
+    PageOf, TaskEdge, TaskResult, TaskSeek, TaskState, TaskTotals, ThreadCursor, ThreadId,
+    ThreadRow,
 };
 
 use super::{Pending, Read, Threads};
@@ -14,6 +15,8 @@ pub(super) struct TaskWindow {
     shown: TaskSeek,
     next: Option<TaskEdge>,
     totals: Option<TaskTotals>,
+    /// A delete is unanswered: no page replaces the one that holds its card until it is.
+    held: bool,
 }
 
 impl Default for TaskWindow {
@@ -22,6 +25,7 @@ impl Default for TaskWindow {
             shown: TaskSeek::First,
             next: None,
             totals: None,
+            held: false,
         }
     }
 }
@@ -60,11 +64,54 @@ impl Threads {
         self.tasks.as_ref().and_then(|window| window.totals)
     }
 
-    /// Browse's Tasks list starts again from the first page; its edges and totals go with it.
+    /// Browse's Tasks list starts again from the first page. Its totals stay until that page
+    /// replaces them, so the counts don't drop to the shown rows meanwhile.
     pub(super) fn restart_tasks(&mut self) {
         if let Some(window) = &mut self.tasks {
-            *window = TaskWindow::default();
+            *window = TaskWindow {
+                totals: window.totals,
+                held: window.held,
+                ..TaskWindow::default()
+            };
         }
+    }
+
+    /// Another list or connection: the old list's totals count nothing shown now.
+    pub(super) fn forget_tasks(&mut self) {
+        self.restart_tasks();
+        if let Some(window) = &mut self.tasks {
+            window.totals = None;
+        }
+    }
+
+    /// While a delete is unanswered no new page is read or installed, so its card stays for
+    /// its answer; a read owed meanwhile waits for it.
+    pub fn hold_tasks(&mut self, held: bool) {
+        if let Some(window) = &mut self.tasks {
+            window.held = held;
+        }
+    }
+
+    pub(super) fn tasks_held(&self) -> bool {
+        self.tasks.as_ref().is_some_and(|window| window.held)
+    }
+
+    /// A deleted task leaves the totals once, when the shown page counted it; the shown page
+    /// is read again either way.
+    pub(super) fn task_deleted(&mut self, row: Option<&ThreadRow>) {
+        let Some(window) = &mut self.tasks else {
+            return;
+        };
+        if let (Some(totals), Some(fact)) = (&mut window.totals, row.and_then(|row| row.task)) {
+            let count = match fact.state {
+                TaskState::NeedsYou => &mut totals.needs_you,
+                TaskState::Done => &mut totals.done,
+                TaskState::Earlier => &mut totals.earlier,
+                TaskState::Sleeping => &mut totals.sleeping,
+            };
+            *count = count.saturating_sub(1);
+        }
+        self.list_needed.get_or_insert(Read::Repair);
     }
 
     /// The request for `read`, and the seek it sends, when Browse reads tasks.
@@ -84,6 +131,11 @@ impl Threads {
         let Some(window) = &mut self.tasks else {
             return;
         };
+        // A delete's card stays for its answer; the page is read again once it comes.
+        if window.held {
+            self.list_needed.get_or_insert(Read::Repair);
+            return;
+        }
         match result {
             // shortcut: no Previous yet, so the edge before the page goes unused; its control
             // comes with the page controls.
@@ -97,6 +149,7 @@ impl Threads {
                     shown: pending.seek.unwrap_or(TaskSeek::First),
                     next,
                     totals: Some(totals),
+                    held: false,
                 };
                 self.took(request, &pending, &tasks);
                 self.rows = tasks;
@@ -104,6 +157,7 @@ impl Threads {
             // The shown page stays until the first page replaces it.
             TaskResult::Changed => {
                 window.shown = TaskSeek::First;
+                window.next = None;
                 self.list_needed = Some(Read::First);
             }
         }
