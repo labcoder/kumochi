@@ -1014,7 +1014,11 @@ fn open_profile_folder(root: Owner, natives: &Sender<NativeEvent>) {
     root.run(|| {
         drop(spawn(async move {
             let opened = match blocking(kumochi_shell_core::platform::profile_folder).await {
-                Ok(Some(folder)) => open_path(folder).await.is_ok(),
+                Ok(Some(folder)) => {
+                    let opened = open_path(folder.path().to_owned()).await.is_ok();
+                    drop(folder);
+                    opened
+                }
                 Ok(None) | Err(_) => false,
             };
             if !opened {

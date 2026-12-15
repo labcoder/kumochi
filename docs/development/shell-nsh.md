@@ -3005,8 +3005,14 @@ into `Next::ProfileFolder`. The root asks shell-core's `platform::profile_folder
 pool for this edition's product folder in the per-user data root (`%LOCALAPPDATA%` on Windows,
 Application Support on the Mac). It answers only while that folder exists and is admitted as the
 storage layer admits it: the user's own, through plain names, and no junction or link out of the
-profile. It never creates the folder. The root then opens that one path with NativeShell's
-`open_path`, so Explorer or Finder shows it. Nothing else can be named, and the path isn't logged.
+profile. It never creates the folder: on Windows storage's `existing_product_folder` looks it
+up without making anything, as the Mac's `Support::product_folder` does. The answer is a
+`ProfileFolder` holding what admitted it, which the root keeps until NativeShell's `open_path`
+answers, so Explorer or Finder shows that one path. On Windows the held folder is opened without
+delete sharing, so it can't be renamed or replaced under its name before the open; a Mac
+descriptor can't pin a name, so there the open follows the admission by one hop off the blocking
+pool. The file manager looks the name up again itself in either case. Nothing else can be named,
+and the path isn't logged.
 If the folder isn't there or the system refuses, `NativeEvent::ProfileFolderFailed` puts a fixed
 line under the row until the next press or Settings visit.
 
