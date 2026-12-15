@@ -15,6 +15,7 @@ use kumochi_shell_core::presenter::Effect;
 use kumochi_shell_core::presenter::fixture::{
     Charged, RUN, Shaper, commit_frame, header, rect, step,
 };
+use kumochi_shell_core::runs::RunDisposition;
 
 use super::*;
 use crate::platform::shell::NativeEvent;
@@ -138,8 +139,12 @@ impl Rig {
     }
 
     fn frame(&mut self, generation: u64, frame: DataToShell, bytes: u32) {
-        self.driver()
-            .scene(generation, Deferred::new(frame, 0), bytes);
+        self.driver().scene(
+            generation,
+            Deferred::new(frame, 0),
+            bytes,
+            RunDisposition::Live,
+        );
     }
 
     /// Runs every queued preparation, and the ones their completions queue: how many ran.

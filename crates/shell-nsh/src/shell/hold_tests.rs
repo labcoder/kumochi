@@ -65,7 +65,7 @@ fn ready(now: Instant, settings: LinkEvent) -> (Shell, async_channel::Receiver<C
 }
 
 /// A connected shell with hold-to-talk on and speech input ready, under `settings`.
-pub(super) fn ready_on(
+pub(in crate::platform::shell) fn ready_on(
     (mut shell, heard): (Shell, async_channel::Receiver<ControlToBrain>),
     settings: LinkEvent,
 ) -> (Shell, async_channel::Receiver<ControlToBrain>) {
@@ -681,12 +681,19 @@ fn a_busy_claim_wakes_the_pump_to_check_again() {
 }
 
 /// The run the brain answers G1 with.
-const ANSWER: RunId = RunId(2);
+pub(in crate::platform::shell) const ANSWER: RunId = RunId(2);
 
 /// [`placed_ready`], then G1 listens and is released: its device joins and its key-up goes, so
 /// the brain may answer it.
 fn released(now: Instant) -> (Shell, async_channel::Receiver<ControlToBrain>) {
-    let (mut shell, heard) = placed_ready(now);
+    released_on(placed_ready(now), now)
+}
+
+/// The same on a shell already ready for holds.
+pub(in crate::platform::shell) fn released_on(
+    (mut shell, heard): (Shell, async_channel::Receiver<ControlToBrain>),
+    now: Instant,
+) -> (Shell, async_channel::Receiver<ControlToBrain>) {
     let Join { mut mic, token, .. } = listening(&mut shell, G1, now);
     shell.link.microphone_gate().release(G1);
     let end = HoldKey::End {
@@ -712,7 +719,7 @@ fn released(now: Instant) -> (Shell, async_channel::Receiver<ControlToBrain>) {
 }
 
 /// G1's run reaches `phase`.
-fn answer(shell: &mut Shell, phase: Phase) {
+pub(in crate::platform::shell) fn answer(shell: &mut Shell, phase: Phase) {
     shell.apply(LinkEvent::RunState {
         generation: 1,
         run: ANSWER,
@@ -1059,7 +1066,7 @@ fn no_debug_output_carries_a_hold_s_pointer() {
 }
 
 /// Moves the box to task 9's conversation, as a selection does, and settles the pump.
-fn leave_for_task(shell: &mut Shell, now: Instant) {
+pub(in crate::platform::shell) fn leave_for_task(shell: &mut Shell, now: Instant) {
     assert!(shell.chat.runs_mut().select_thread(Some(ThreadId(9))));
     shell.chat_settle(now);
 }
