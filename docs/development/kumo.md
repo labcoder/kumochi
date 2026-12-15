@@ -473,13 +473,16 @@ flowchart LR
   measured while wgpu took DXC there. The FXC pin ([shell-nsh.md](shell-nsh.md)) adds about
   170 ms of cold pipeline compile; a desk re-measure is pending. A
   peek opened by the pointer has no earlier intent, since entering the bar opens it at once, so
-  the plain Kumo shows under its cloud for that long while the 150 ms reveal runs, until the
-  shader view reports its first frame (`on_ready`). Once no view has held or taken the device
+  Kumo's body waits for the shader view's first frame (`on_ready`) while the 150 ms reveal
+  runs; the card and word don't. Only if that frame takes longer than 500 ms
+  (`FIRST_FRAME_WITHIN`, a bound until the reference machine measures the cold FXC path) does
+  the plain Kumo stand in under the cloud until it comes, so a first frame in time shows no
+  switch of style (OSC-1729). Once no view has held or taken the device
   across two of the surface's 60-second checks, it is released, so the next peek opens it again.
 - **Mounted tests.** `ui/kumo/mounted_tests.rs` mounts the peek on NativeShell's `Core` with
   no window and no GPU, on a clock that moves a display frame at a time. It shows one new layer
   for the renderer a step while Kumo moves, nothing mounted beside the peek once it settles, the
-  plain Kumo under the cloud until its first frame, a refused pipeline turning it plain, the
+  plain Kumo standing in only past the first frame's bound, a refused pipeline turning it plain, the
   chord's warm-up point for one second, a
   still Done turning Ready on its timer, no frame and no timer left once Kumo settles or the
   peek closes, the placement's words at the offsets in the uploaded buffer, and a listening
@@ -537,8 +540,8 @@ Known limits:
   packing and tasks, and the commit on the thread that steps the core. What the platform does
   with a commit, including the renderer's copy of the uniforms, is outside this count.
   So are the steps before the cloud's first shaded frame (about 180 ms on a cold device under
-  DXC, and about 170 ms more with FXC until the desk re-measure), when the plain Kumo underlay
-  restyles on every moving step; that cost is not measured.
+  DXC, and about 170 ms more with FXC until the desk re-measure), and past the 500 ms bound the
+  plain Kumo's restyling on every moving step; that cost is not measured.
 - Round 3's lean, Working's sweep, its variable halo and its moving puffs have no channel in the
   presenter, so the shader doesn't draw them; they wait for the presenter, not a second table.
 
