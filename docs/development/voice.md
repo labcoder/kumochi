@@ -1397,6 +1397,9 @@ An Esc press through the hotkey's reducer revokes the hold's input for deferred 
 however the hold then ends (that press, its cancelled release, a reply or its run), the
 deferred cancel is the only one sent on that generation. A revoke that tells the brain
 nothing, such as a settled Show Screen change, leaves the Runs cancel to be sent.
+A model change that revokes the watched hold queues that hold's cancel ahead of the change;
+the hold's later Runs cancel on the same generation counts as sent without a second send, so
+the brain hears it once and an adopted run's speaker still follows.
 Explicit cancellation still waits for the microphone's stop receipt; Drop ends the connection.
 
 `voice.hold_to_talk` defaults on, including older files without the key. Settings → Voice

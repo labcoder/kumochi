@@ -6,11 +6,11 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::geometry::{PhysicalPoint, ReleasePointer};
 use kumochi_protocol::message::{
     ControlToBrain, DataToShell, DockPosition, GestureId, HoldStatus, Incarnation, PartState,
-    Phase, RunId, RunOrigin, SegmentId, ThreadId, VoiceView,
+    Phase, RunId, RunOrigin, SegmentId, ThreadId, ThreadOp, VoiceView,
 };
 use kumochi_shell_core::escape::Panel;
 use kumochi_shell_core::input::TalkHeld;
-use kumochi_shell_core::link::policy::Sent;
+use kumochi_shell_core::link::policy::{STOP_RETRY, Sent};
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkState, Session};
 use kumochi_shell_core::platform::microphone::{
     Finalization, MicError, MicOwner, Mode, Running, StopReceipt,
@@ -18,7 +18,7 @@ use kumochi_shell_core::platform::microphone::{
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::wanted::FAILED_LINGER;
-use kumochi_shell_core::speaker::Frontier;
+use kumochi_shell_core::speaker::{Command, Frontier};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::Stamp;
 use kumochi_shell_core::voice::gates::{After, RECHECK};
@@ -1165,6 +1165,48 @@ fn escape_on_an_adopted_hold_quiets_its_run_once() {
     assert!(!shell.escape(Panel::Closed, now));
     assert_eq!(cancels(&heard, G1), 1);
     assert_eq!(quieted(&shell), [(ANSWER, false)]);
+}
+
+/// A model change queued G1's cancel while its run thinks; leaving its conversation, or Esc,
+/// then retires G1 with no second cancel, and its run's speaker still stops exactly once, also
+/// when the speaker is busy at first. Mutation: don't mark the model change's cancel as sent.
+#[test]
+fn a_model_changes_cancel_is_sent_once_and_still_quiets_the_adopted_run() {
+    for (escape, busy) in [(false, false), (true, false), (false, true)] {
+        let now = Instant::now();
+        let (mut shell, heard) = released(now);
+        let (commands, _tail) = shell.link.output().scripted(1);
+        answer(&mut shell, Phase::Thinking);
+        shell.link.set_recorded_generation(1);
+        let session = shell.session.clone().expect("connected");
+        let change = ControlToBrain::ThreadOp(ThreadOp::SetModel {
+            request: 1,
+            thread: ThreadId(1),
+            choice: None,
+        });
+        while heard.try_recv().is_ok() {}
+        assert!(shell.link.send_control(&session, change));
+        if busy {
+            shell.link.output().refuse(1);
+        }
+        if escape {
+            assert!(!shell.escape(Panel::Closed, now));
+        } else {
+            leave_for_task(&mut shell, now);
+        }
+        // A busy speaker's retry is due `STOP_RETRY` after the offer, which read the clock.
+        for tick in 1..=3 {
+            shell.native(NativeEvent::Tick, Instant::now() + STOP_RETRY * 10 * tick);
+        }
+        assert_eq!(cancels(&heard, G1), 1, "escape {escape}, busy {busy}");
+        let commands: Vec<_> = commands.try_iter().collect();
+        assert_eq!(
+            commands,
+            [Command::Stop(ANSWER)],
+            "escape {escape}, busy {busy}"
+        );
+        assert!(session.open(), "escape {escape}, busy {busy}");
+    }
 }
 
 /// A retired hold whose cancel the pair refuses ends that pair: a cancel the brain never got
