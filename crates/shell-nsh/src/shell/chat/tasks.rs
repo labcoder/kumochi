@@ -105,6 +105,7 @@ impl fmt::Debug for Cards {
             .field("too_long", &self.too_long)
             .field("sleeping", &self.sleeping)
             .field("hidden", &self.hidden)
+            .field("tally", &self.tally)
             .field("shown_ms", &self.shown_ms)
             .field("open", &self.open)
             .field("named", &self.named)

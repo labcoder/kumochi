@@ -219,7 +219,7 @@ pub fn overview<'a>(
     let searching = browse.searching();
     let mut hidden = 0_u32;
     let totals = browse.task_totals();
-    let mut tally = totals.map(Tally::from).unwrap_or_default();
+    let mut tally = totals.map_or_default(Tally::from);
     let mut cards: Vec<(Group, Card<'a>)> = browse
         .rows
         .iter()
