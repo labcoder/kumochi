@@ -14,13 +14,26 @@ use super::*;
 mod mac_switcher {
     use super::*;
     use crate::platform::TextEngine;
-    use crate::platform::macos::POLICIES;
+    use crate::platform::macos::POLICY_SETTER;
     use kumochi_shell_core::onboarding::Welcome;
     use kumochi_shell_core::presence::wanted::{Effect, Event, Surfaces, Tab};
     use kumochi_shell_core::voice::level::VoiceLevel;
     use nsh_core::desktop::{CloseReason, DesktopCommand, WindowEvent, WindowRequest, WindowState};
     use nsh_core::{Command, EventKind, EventPayload, NodeId};
     use nsh_platform_macos::objc2_app_kit::NSApplicationActivationPolicy as Policy;
+
+    thread_local! {
+        static POLICIES: RefCell<Vec<Policy>> = const { RefCell::new(Vec::new()) };
+        static REFUSE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn applied(core: &mut Core<TextEngine>) -> Vec<Policy> {
+        for task in core.take_main_thread_tasks() {
+            task.run();
+        }
+        core.run_component_tasks();
+        POLICIES.take()
+    }
 
     struct Setup;
 
@@ -105,6 +118,10 @@ mod mac_switcher {
     }
 
     fn mounted() -> (Core<TextEngine>, NodeId, NodeId) {
+        POLICY_SETTER.set(Some(|policy| {
+            POLICIES.with_borrow_mut(|policies| policies.push(policy));
+            !REFUSE.replace(false)
+        }));
         let mut core = Core::new(
             TextEngine::default(),
             Size::new(Points(440.0), Points(620.0)),
@@ -124,7 +141,7 @@ mod mac_switcher {
         let welcome = opened["welcome"];
         let popout = opened["popout"];
         assert!(reopen(&mut core).is_empty(), "neither window has arrived");
-        assert_eq!(POLICIES.take(), [Policy::Accessory]);
+        assert_eq!(applied(&mut core), [Policy::Accessory]);
         (core, welcome, popout)
     }
 
@@ -140,7 +157,7 @@ mod mac_switcher {
             reason: CloseReason::default(),
         };
         notify(&mut core, welcome, state(minimized));
-        assert_eq!(POLICIES.take(), [Policy::Regular]);
+        assert_eq!(applied(&mut core), [Policy::Regular]);
         assert_eq!(reopen(&mut core), [welcome]);
         notify(&mut core, popout, state(shown));
         assert_eq!(reopen(&mut core), [popout]);
@@ -149,9 +166,9 @@ mod mac_switcher {
         assert_eq!(reopen(&mut core), [popout], "Welcome retired");
         notify(&mut core, popout, state(shown));
         assert_eq!(reopen(&mut core), [popout]);
-        assert_eq!(POLICIES.take(), [] as [Policy; 0]);
+        assert_eq!(applied(&mut core), Vec::<Policy>::new());
         notify(&mut core, popout, close);
-        assert_eq!(POLICIES.take(), [Policy::Accessory]);
+        assert_eq!(applied(&mut core), [Policy::Accessory]);
         assert!(
             reopen(&mut core).is_empty(),
             "a hiding pop-out stays retired"
@@ -171,20 +188,46 @@ mod mac_switcher {
             reason: CloseReason::default(),
         };
         notify(&mut core, welcome, state(hidden));
-        let pending = POLICIES.take();
+        let pending = applied(&mut core);
         notify(&mut core, popout, state(shown));
         notify(&mut core, popout, state(minimized));
         assert_eq!(reopen(&mut core), [popout], "Welcome is still pending");
         assert!(pending.is_empty(), "a pre-frame state must stay accessory");
-        assert_eq!(POLICIES.take(), [Policy::Regular]);
+        assert_eq!(applied(&mut core), [Policy::Regular]);
         notify(&mut core, welcome, state(shown));
         notify(&mut core, welcome, state(hidden));
         notify(&mut core, popout, close.clone());
         assert_eq!(reopen(&mut core), [welcome], "Hide is not retirement");
-        assert_eq!(POLICIES.take(), [] as [Policy; 0]);
+        assert_eq!(applied(&mut core), Vec::<Policy>::new());
         notify(&mut core, welcome, close);
-        assert_eq!(POLICIES.take(), [Policy::Accessory]);
-        assert_eq!(reopen(&mut core), [] as [NodeId; 0]);
+        assert_eq!(applied(&mut core), [Policy::Accessory]);
+        assert_eq!(reopen(&mut core), Vec::<NodeId>::new());
+    }
+
+    #[test]
+    fn a_refused_policy_gets_one_fresh_turn_unless_superseded() {
+        let (mut core, welcome, popout) = mounted();
+        let mut state = WindowState::default();
+        state.visible = true;
+        let shown = WindowEvent::State(Box::new(state));
+        let close = WindowEvent::ClosePress {
+            reason: CloseReason::default(),
+        };
+        for (event, policy) in [
+            (shown.clone(), Policy::Regular),
+            (close.clone(), Policy::Accessory),
+        ] {
+            notify(&mut core, welcome, event);
+            REFUSE.set(true);
+            assert_eq!(applied(&mut core), [policy]);
+            assert_eq!(applied(&mut core), [policy]);
+            assert_eq!(applied(&mut core), Vec::<Policy>::new());
+        }
+        notify(&mut core, popout, shown);
+        REFUSE.set(true);
+        assert_eq!(applied(&mut core), [Policy::Regular]);
+        notify(&mut core, popout, close);
+        assert_eq!(applied(&mut core), [Policy::Accessory]);
     }
 }
 

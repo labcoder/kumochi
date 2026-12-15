@@ -101,7 +101,9 @@ with NativeShell's image cache off and the dock's and the typing panel's markers
 The shared root supplies the app window (including Welcome) and the Chat/Settings pop-out to the
 Mac switcher. NativeShell's `taskbar` attribute alone doesn't put the app in the macOS Dock:
 the switcher asks AppKit for regular activation policy while either window is open, and accessory
-again when the last one closes or returns to the dock. NativeShell can report a hidden app window
+again when the last one closes or returns to the dock. A refused policy gets one more main-thread
+turn, only while still current; a second refusal logs a warning without blocking the windows.
+NativeShell can report a hidden app window
 before its first frame. Only its first shown or minimized state admits that opening to the switcher;
 switching away or hiding the entire app later doesn't retire it. A Dock reopen targets an existing
 normal window, preferring a non-minimized one, never the ambient dock, panel or quit dialog.

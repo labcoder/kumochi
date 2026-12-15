@@ -7,7 +7,7 @@
 
 use std::io::Write as _;
 use std::process::ExitCode;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use async_channel::Sender;
@@ -24,7 +24,7 @@ use kumochi_shell_core::voice::gates::CutView;
 use nsh_core::NodeId;
 use nsh_core::desktop::QuitRequestOptions;
 use nsh_core::element::desktop::on_reopen;
-use nsh_core::element::{Root, blocking, computed, effect, run_on_main_thread, spawn};
+use nsh_core::element::{Root, blocking, cleanup, computed, effect, run_on_main_thread, spawn};
 use nsh_platform_macos::objc2::MainThreadMarker;
 use nsh_platform_macos::objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use nsh_platform_macos::objc2_foundation::{NSUserDefaults, ns_string};
@@ -216,20 +216,38 @@ fn activation_policy(windows: &NormalWindows) -> NSApplicationActivationPolicy {
 }
 
 #[cfg(test)]
+type PolicySetter = fn(NSApplicationActivationPolicy) -> bool;
+
+#[cfg(test)]
 thread_local! {
-    pub(super) static POLICIES: std::cell::RefCell<Vec<NSApplicationActivationPolicy>> = const { std::cell::RefCell::new(Vec::new()) };
+    pub(super) static POLICY_SETTER: std::cell::Cell<Option<PolicySetter>> = const { std::cell::Cell::new(None) };
+}
+
+fn set_policy(policy: NSApplicationActivationPolicy) -> bool {
+    #[cfg(test)]
+    if let Some(set) = POLICY_SETTER.get() {
+        return set(policy);
+    }
+    let mtm = MainThreadMarker::new().expect("the platform runs this on the main thread");
+    let app = NSApplication::sharedApplication(mtm);
+    app.activationPolicy() == policy || app.setActivationPolicy(policy)
 }
 
 fn apply_policy(policy: NSApplicationActivationPolicy) {
-    #[cfg(test)]
-    POLICIES.with_borrow_mut(|policies| policies.push(policy));
-    let applied = run_on_main_thread(move || {
-        let mtm = MainThreadMarker::new().expect("the platform runs this on the main thread");
-        let app = NSApplication::sharedApplication(mtm);
-        app.activationPolicy() == policy || app.setActivationPolicy(policy)
-    });
+    let live = Arc::new(AtomicBool::new(true));
+    let retire = Arc::clone(&live);
+    cleanup(move || retire.store(false, Ordering::Release));
+    let attempt = move || {
+        let live = Arc::clone(&live);
+        run_on_main_thread(move || live.load(Ordering::Acquire).then(|| set_policy(policy)))
+    };
+    let applied = attempt();
     spawn(async move {
-        if !matches!(applied.await, Ok(true)) {
+        let result = match applied.await {
+            Ok(Some(false)) => attempt().await,
+            other => other,
+        };
+        if matches!(result, Err(_) | Ok(Some(false))) {
             drop(blocking(|| {
                 tracing::warn!("could not update the app's Dock presence");
             }));
