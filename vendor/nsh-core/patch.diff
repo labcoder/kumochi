@@ -408,7 +408,7 @@ index 37f94db..4b4d2e8 100644
  
      /// Puts `FOCUS_VISIBLE` on the focus while it shows and takes it off
 diff --git a/src/core/components.rs b/src/core/components.rs
-index 3f98e58..3f120ed 100644
+index 3f98e58..aba8618 100644
 --- a/src/core/components.rs
 +++ b/src/core/components.rs
 @@ -1,3 +1,4 @@
@@ -432,8 +432,8 @@ index 3f98e58..3f120ed 100644
 -        let bound = super::views::Bound::take(&mut el).map(|bound| {
 -            self.bind_parts(host, host, bound, &mut el);
 -        });
-+        let bound = super::views::Bound::take(&mut el)
-+            .map(|bound| self.bind_parts(host, host, bound, &mut el));
++        let bound = super::views::Bound::take(&mut el);
++        let bound = self.bind_el(host, host, bound, &mut el);
          inst.handlers.clear();
          inst.event_handlers.clear();
          inst.responders.clear();
@@ -457,6 +457,15 @@ index 3f98e58..3f120ed 100644
              );
          }
          // The host listens to its component's events, JS's and those the
+@@ -6207,7 +6211,7 @@ impl<M: TextEngine> Core<M> {
+             (Some(p), None) => (p.attrs, p.style, p.classes),
+             (None, _) => (Attrs::default(), StyleRefinement::default(), (None, None)),
+         };
+-        let bound = bound.map(|bound| self.bind_parts(host, node, bound, &mut el));
++        let bound = self.bind_el(host, node, bound, &mut el);
+         self.apply_slot_attrs(node, host, &el.attrs, &old_attrs, Some(&mut *inst));
+         let classes = self.apply_el_styles(
+             node,
 @@ -6218,7 +6222,15 @@ impl<M: TextEngine> Core<M> {
              None,
          );
@@ -474,6 +483,15 @@ index 3f98e58..3f120ed 100644
          }
          // Its events are the component's first (`component_event` finds it
          // by its host); the node stays JS's or the placing view's.
+@@ -6370,7 +6382,7 @@ impl<M: TextEngine> Core<M> {
+         } else {
+             old_list
+         };
+-        let bound = bound.map(|bound| self.bind_parts(host, id, bound, &mut el));
++        let bound = self.bind_el(host, id, bound, &mut el);
+         let (component, virtual_list) = match std::mem::replace(&mut el.kind, ElKind::Plain) {
+             ElKind::Component(c) => (Some(c), None),
+             ElKind::VirtualList(list) => (None, Some(list)),
 @@ -6501,7 +6513,10 @@ impl<M: TextEngine> Core<M> {
              None,
          );
@@ -555,6 +573,40 @@ index 3f98e58..3f120ed 100644
      /// Whether node `id` has a listener for `event` (a JS handler or a Rust
      /// component's), as the platform sees it mounted. The engine skips
      /// nodes without one when it fans a key notification out.
+@@ -10268,3 +10331,33 @@ fn page_content(url: &str) -> bool {
+     url.contains(':')
+         && (scheme.eq_ignore_ascii_case("data") || scheme.eq_ignore_ascii_case("blob"))
+ }
++
++#[cfg(test)]
++impl Components {
++    /// The props the views keep of node `id`, applied or bound, as debug text.
++    pub(super) fn kept_props(&self, id: NodeId) -> String {
++        fn walk(e: &Expanded, id: NodeId, out: &mut String) {
++            if e.id == id {
++                out.push_str(&format!("{:?}", e.attrs.props));
++            }
++            for child in &e.children {
++                walk(child, id, out);
++            }
++        }
++        let mut out = String::new();
++        for inst in self.instances.values() {
++            if let Some(root) = &inst.root {
++                walk(root, id, &mut out);
++            }
++            if let Some(bound) = inst.bound.get(&id) {
++                out.push_str(&format!("{:?}", bound.attrs.props));
++            }
++        }
++        for region in self.regions.values() {
++            for e in &region.children {
++                walk(e, id, &mut out);
++            }
++        }
++        out
++    }
++}
 diff --git a/src/core/list.rs b/src/core/list.rs
 index ae5519b..c393e23 100644
 --- a/src/core/list.rs
@@ -595,7 +647,7 @@ index ae5519b..c393e23 100644
          }
      }
 diff --git a/src/core/mod.rs b/src/core/mod.rs
-index 6c63e63..f881ff0 100644
+index 6c63e63..a4f6585 100644
 --- a/src/core/mod.rs
 +++ b/src/core/mod.rs
 @@ -1,3 +1,5 @@
@@ -657,7 +709,7 @@ index 6c63e63..f881ff0 100644
          input.count = count;
          if input.value != text {
              input.value.clear();
-@@ -3543,13 +3556,37 @@ impl<M: TextEngine> Core<M> {
+@@ -3543,13 +3556,51 @@ impl<M: TextEngine> Core<M> {
          let Some(input) = self.nodes[key as usize].input.as_mut() else {
              return;
          };
@@ -685,6 +737,20 @@ index 6c63e63..f881ff0 100644
 +        crate::sensitive::seal(kind, payload).map(std::borrow::Cow::Owned)
 +    }
 +
++    /// Keeps no text value in `attrs` for node `id` when it is a sensitive input, mounted so or
++    /// made so by `attrs`: a builder reusing the node, or a binding, gives one to no attribute
++    /// store ([`crate::sensitive`]). Returns whether it is one.
++    pub(super) fn seal_attrs(&self, id: NodeId, attrs: &mut crate::element::Attrs) -> bool {
++        let sensitive = attrs.props.contains(&Prop::Sensitive(true))
++            || self.key(id).is_ok_and(|key| self.sensitive_input(key));
++        if sensitive {
++            attrs
++                .props
++                .retain(|p| !crate::element::host::is_text_value(p));
++        }
++        sensitive
++    }
++
 +    /// Whether node `key` is a sensitive input ([`crate::sensitive`]).
 +    fn sensitive_input(&self, key: Key) -> bool {
 +        self.nodes[key as usize]
@@ -696,7 +762,7 @@ index 6c63e63..f881ff0 100644
      /// Applies one op from JS.
      pub fn apply(&mut self, op: Op) -> Result<(), ApplyError> {
          self.work.ops += 1;
-@@ -3921,8 +3958,11 @@ impl<M: TextEngine> Core<M> {
+@@ -3921,8 +3972,11 @@ impl<M: TextEngine> Core<M> {
                  Ok(())
              }
              Op::Command { id, command } => {
@@ -710,7 +776,7 @@ index 6c63e63..f881ff0 100644
                  Ok(())
              }
          }
-@@ -4800,6 +4840,10 @@ impl<M: TextEngine> Core<M> {
+@@ -4800,6 +4854,10 @@ impl<M: TextEngine> Core<M> {
                  // silence as the writer having stopped.
                  continue;
              };
@@ -721,7 +787,7 @@ index 6c63e63..f881ff0 100644
              // A culled view is made for it.
              if !self.nodes[key as usize].created && !self.uncull(key) {
                  continue;
-@@ -7643,6 +7687,7 @@ impl<M: TextEngine> Core<M> {
+@@ -7643,6 +7701,7 @@ impl<M: TextEngine> Core<M> {
                      let b = &mut scroll.behavior;
                      match prop {
                          ScrollProp::Paging(on) => b.paging = on,
@@ -729,7 +795,7 @@ index 6c63e63..f881ff0 100644
                          ScrollProp::SnapInterval(v) => b.snap_interval = v.max(Points::ZERO),
                          ScrollProp::SnapOffsets(v) => b.snap_offsets = v,
                          ScrollProp::SnapAlignment(a) => b.snap_alignment = a,
-@@ -8650,7 +8695,9 @@ impl<M: TextEngine> Core<M> {
+@@ -8650,7 +8709,9 @@ impl<M: TextEngine> Core<M> {
                  }
              }
              Prop::Value(value) => {
@@ -740,7 +806,7 @@ index 6c63e63..f881ff0 100644
                      input.value_set = true;
                      if input.value != value {
                          input.value = value;
-@@ -8662,6 +8709,7 @@ impl<M: TextEngine> Core<M> {
+@@ -8662,6 +8723,7 @@ impl<M: TextEngine> Core<M> {
              Prop::DefaultValue(value) => {
                  if let Some(input) = node.input.as_mut()
                      && !input.value_set
@@ -748,7 +814,7 @@ index 6c63e63..f881ff0 100644
                  {
                      input.value_set = true;
                      input.value = value;
-@@ -8669,6 +8717,20 @@ impl<M: TextEngine> Core<M> {
+@@ -8669,6 +8731,20 @@ impl<M: TextEngine> Core<M> {
                      self.measure_input(key);
                  }
              }
@@ -769,7 +835,7 @@ index 6c63e63..f881ff0 100644
              prop => {
                  let Some(input) = node.input.as_mut() else {
                      return Ok(());
-@@ -8689,6 +8751,8 @@ impl<M: TextEngine> Core<M> {
+@@ -8689,6 +8765,8 @@ impl<M: TextEngine> Core<M> {
                          c.placeholder_color = color;
                          false
                      }
@@ -778,7 +844,7 @@ index 6c63e63..f881ff0 100644
                      Prop::Secure(secure) => {
                          c.secure = secure;
                          false
-@@ -11367,8 +11431,13 @@ impl<M: TextEngine> Core<M> {
+@@ -11367,8 +11445,13 @@ impl<M: TextEngine> Core<M> {
              };
              let mut flags = std::mem::take(&mut node.dirty);
              node.queued = false;
@@ -794,7 +860,7 @@ index 6c63e63..f881ff0 100644
                      flags |= dirty::TEXT_MOUNT;
                  }
                  // Whether it shows characters (`terminal_layout::Role`).
-@@ -12165,7 +12234,28 @@ impl<M: TextEngine> Core<M> {
+@@ -12165,7 +12248,28 @@ impl<M: TextEngine> Core<M> {
              .layout
              .expect("text block has layout");
          let colors_at_draw = self.text_engine.draws_colors_from_text();
@@ -823,7 +889,7 @@ index 6c63e63..f881ff0 100644
          cx.deferred = deferred;
          cx.spacers = spacers;
          let pretty_changed = cx.pretty.is_some() != pretty;
-@@ -12173,14 +12263,15 @@ impl<M: TextEngine> Core<M> {
+@@ -12173,14 +12277,15 @@ impl<M: TextEngine> Core<M> {
              cx.pretty = pretty.then(|| Box::new(Pretty::new()));
              cx.laid_out = None;
          }
@@ -841,7 +907,7 @@ index 6c63e63..f881ff0 100644
              && !inserted
              && cx.alignments == alignments
              && cx.options == options
-@@ -12194,7 +12285,8 @@ impl<M: TextEngine> Core<M> {
+@@ -12194,7 +12299,8 @@ impl<M: TextEngine> Core<M> {
          // from the text: its typesetting, measurements and final layout all
          // stand; the new text is mounted with the layout drawn (a fitted
          // text has a layout of its own text, made again).
@@ -851,7 +917,7 @@ index 6c63e63..f881ff0 100644
              && cx.alignments == alignments
              && cx.options == options
              && colors_at_draw
-@@ -12213,11 +12305,16 @@ impl<M: TextEngine> Core<M> {
+@@ -12213,11 +12319,16 @@ impl<M: TextEngine> Core<M> {
              return true;
          }
          cx.metadata_changed = false;
@@ -870,7 +936,7 @@ index 6c63e63..f881ff0 100644
          // Platform typesetting state embeds colors too (unless it draws
          // them from the text, above): rebuild it.
          cx.prepared = None;
-@@ -12227,7 +12324,9 @@ impl<M: TextEngine> Core<M> {
+@@ -12227,7 +12338,9 @@ impl<M: TextEngine> Core<M> {
              p.reset();
          }
          if !same_layout {
@@ -881,7 +947,7 @@ index 6c63e63..f881ff0 100644
              cx.cache = None;
              cx.baseline = None;
              cx.same_lines = None;
-@@ -13684,9 +13783,7 @@ impl<M: TextEngine> Core<M> {
+@@ -13684,9 +13797,7 @@ impl<M: TextEngine> Core<M> {
                      // a window's resize does to most text, typeset for nothing.
                      Some(l) if keeps_lines(cx, l, size) => (l.layout.clone(), false),
                      _ => {
@@ -892,7 +958,7 @@ index 6c63e63..f881ff0 100644
                          let layout =
                              engine.layout(prepared, Size::new(typeset(size.width), size.height));
                          (layout, true)
-@@ -13712,8 +13809,9 @@ impl<M: TextEngine> Core<M> {
+@@ -13712,8 +13823,9 @@ impl<M: TextEngine> Core<M> {
              // Release the platform typesetting state (CTFramesetter, PangoLayout,
              // IDWriteTextLayout) once final layout is produced. Live window
              // resizes keep it until `set_resizing(false)` to avoid re-preparing
@@ -904,7 +970,7 @@ index 6c63e63..f881ff0 100644
                  cx.prepared = None;
              }
          }
-@@ -13726,7 +13824,9 @@ impl<M: TextEngine> Core<M> {
+@@ -13726,7 +13838,9 @@ impl<M: TextEngine> Core<M> {
          {
              let mut prepared = std::mem::take(&mut self.measure_cache.prepared_layouts);
              for layout in prepared.drain(..) {
@@ -915,7 +981,7 @@ index 6c63e63..f881ff0 100644
                      cx.prepared = None;
                  }
              }
-@@ -15447,9 +15547,7 @@ fn lines_in_box<M: TextEngine>(
+@@ -15447,9 +15561,7 @@ fn lines_in_box<M: TextEngine>(
      if measured.height.0 <= height.0 + SLACK {
          return None;
      }
@@ -926,7 +992,7 @@ index 6c63e63..f881ff0 100644
      let layout = engine.layout(prepared, Size::new(width, measured.height));
      let lines = engine.lines(&layout);
      let (fit, total) = match lines.as_slice() {
-@@ -15812,9 +15910,7 @@ fn text_baseline<M: TextEngine>(
+@@ -15812,9 +15924,7 @@ fn text_baseline<M: TextEngine>(
      {
          return baseline;
      }
@@ -937,7 +1003,7 @@ index 6c63e63..f881ff0 100644
      let baseline = engine.first_baseline(prepared, Points(width));
      cx.baseline = Some((width, baseline));
      baseline
-@@ -16023,10 +16119,11 @@ fn measure_text<M: TextEngine>(
+@@ -16023,10 +16133,11 @@ fn measure_text<M: TextEngine>(
          return size;
      }
      let typed = max_width.map(Points);
@@ -950,7 +1016,7 @@ index 6c63e63..f881ff0 100644
              Some(size) => size,
              None => {
                  cx.estimated = true;
-@@ -16045,7 +16142,7 @@ fn measure_text<M: TextEngine>(
+@@ -16045,7 +16156,7 @@ fn measure_text<M: TextEngine>(
      }
      // A limit on lines cuts the last one to the width.
      let greedy = engine.breaks_lines_greedily() && cx.text.max_lines == 0;
@@ -959,7 +1025,7 @@ index 6c63e63..f881ff0 100644
          Some(size) => size,
          None => {
              // Far from the screen during a resize: it keeps its height for
-@@ -16059,9 +16156,10 @@ fn measure_text<M: TextEngine>(
+@@ -16059,9 +16170,10 @@ fn measure_text<M: TextEngine>(
                      last.height,
                  );
              }
@@ -973,7 +1039,7 @@ index 6c63e63..f881ff0 100644
              // Round the width up to a device pixel so the text is never
              // laid out narrower than it measured (and wraps).
              let ratio = cache.pixel_ratio();
-@@ -16099,7 +16197,9 @@ fn measure_text<M: TextEngine>(
+@@ -16099,7 +16211,9 @@ fn measure_text<M: TextEngine>(
                  }
              };
              cache.measures += measures;
@@ -985,7 +1051,7 @@ index 6c63e63..f881ff0 100644
                  cx.same_lines = Some(SameLines {
                      narrowest: size.width.0,
 diff --git a/src/core/tests.rs b/src/core/tests.rs
-index f7b1e56..8a5f4bf 100644
+index f7b1e56..5720439 100644
 --- a/src/core/tests.rs
 +++ b/src/core/tests.rs
 @@ -1,3 +1,4 @@
@@ -1163,7 +1229,7 @@ index f7b1e56..8a5f4bf 100644
  #[test]
  fn the_keyboard_focus_shows_no_tooltip_on_macos_and_ios() {
      use StyleValue::Number;
-@@ -76545,3 +76640,205 @@ fn canvas_current_color_paints_with_the_text_color() {
+@@ -76545,3 +76640,307 @@ fn canvas_current_color_paints_with_the_text_color() {
          CanvasOp::FillStyle(Paint::Color(Color(0xff00_00ff)))
      );
  }
@@ -1368,9 +1434,111 @@ index f7b1e56..8a5f4bf 100644
 +        let batch = c.commit().unwrap();
 +        assert_eq!(super::views::texts(&batch), ["heard: key Enter"]);
 +    }
++
++    const REUSED: &str = "sk-ant-REUSED-7f3a";
++
++    /// Unkeyed inputs in regions, sensitive until the first view is pressed, then ordinary ones
++    /// with a bound value and a static one; beside them an ordinary input bound to the same text,
++    /// to which the second view adds a `+`.
++    #[component]
++    fn Reused() -> impl IntoElement {
++        let ordinary = signal(false);
++        let value = signal(REUSED.to_owned());
++        view()
++            .child(dynamic(move || {
++                if ordinary.get() {
++                    input().value(move || value.get()).into_element()
++                } else {
++                    input().sensitive().into_element()
++                }
++            }))
++            .child(dynamic(move || {
++                if ordinary.get() {
++                    input().default_value(REUSED).into_element()
++                } else {
++                    input().sensitive().into_element()
++                }
++            }))
++            .child(input().value(move || value.get()))
++            .child(view().on_press(move || ordinary.set(true)))
++            .child(view().on_press(move || value.update(|v| v.push('+'))))
++    }
++
++    #[test]
++    fn a_reused_sensitive_input_keeps_no_text_value() {
++        let mut c = core();
++        c.mount_root(&crate::element::Root::of::<Reused>());
++        let batch = c.commit().unwrap();
++        let made = |kind: ViewKind| -> Vec<NodeId> {
++            batch
++                .items
++                .iter()
++                .filter_map(|i| match i {
++                    MountItem::Create { id, kind: k } if *k == kind => Some(*id),
++                    _ => None,
++                })
++                .collect()
++        };
++        let fields: Vec<NodeId> = batch
++            .items
++            .iter()
++            .filter_map(|i| match i {
++                MountItem::Input { id, config } if config.sensitive => Some(*id),
++                _ => None,
++            })
++            .collect();
++        assert_eq!(fields.len(), 2, "{fields:?}");
++        let (inputs, views) = (made(ViewKind::Input), made(ViewKind::View));
++        let [control] = inputs[..]
++            .iter()
++            .copied()
++            .filter(|i| !fields.contains(i))
++            .collect::<Vec<_>>()[..]
++        else {
++            panic!("three inputs: {inputs:?}")
++        };
++        let [.., reuse, change] = views[..] else {
++            panic!("two buttons: {views:?}")
++        };
++        c.component_event(reuse, EventKind::Press, &EventPayload::None);
++        let items = c.commit().map_or_else(Vec::new, |batch| batch.items);
++        assert!(
++            !items.iter().any(|i| matches!(
++                i,
++                MountItem::Create {
++                    kind: ViewKind::Input,
++                    ..
++                }
++            )),
++            "the ordinary inputs reuse the sensitive ones' nodes"
++        );
++        c.component_event(change, EventKind::Press, &EventPayload::None);
++        c.commit();
++        for field in fields {
++            let kept = c.components.kept_props(field);
++            assert!(!kept.contains(REUSED), "{kept}");
++        }
++        // The same binding on an ordinary input is kept, so the check above sees retention.
++        assert!(
++            c.components
++                .kept_props(control)
++                .contains(&format!("{REUSED}+"))
++        );
++        // Made sensitive after it was bound, an input keeps no value its binding gives later.
++        c.apply(Op::SetProp {
++            id: control,
++            prop: crate::Prop::Sensitive(true),
++        })
++        .unwrap();
++        c.commit();
++        c.component_event(change, EventKind::Press, &EventPayload::None);
++        c.commit();
++        let kept = c.components.kept_props(control);
++        assert!(!kept.contains(&format!("{REUSED}++")), "{kept}");
++    }
 +}
 diff --git a/src/core/views.rs b/src/core/views.rs
-index e21f60f..bd39c23 100644
+index e21f60f..9d54b85 100644
 --- a/src/core/views.rs
 +++ b/src/core/views.rs
 @@ -26,7 +26,7 @@ use crate::{
@@ -1420,7 +1588,24 @@ index e21f60f..bd39c23 100644
              attrs: std::mem::take(&mut el.bound_attrs),
              style: el.style.is_bound().then(|| {
                  let full = std::mem::take(&mut el.style);
-@@ -250,7 +260,13 @@ impl<M: TextEngine> Core<M> {
+@@ -246,11 +256,30 @@ impl<T> Runs<T> {
+ }
+ 
+ impl<M: TextEngine> Core<M> {
++    /// Takes element `el` in for node `id` (of `host`'s view): a sensitive input keeps no text
++    /// value in it ([`Self::seal_attrs`]), then its bound parts are bound ([`Self::bind_parts`]).
++    pub(super) fn bind_el(
++        &mut self,
++        host: NodeId,
++        id: NodeId,
++        bound: Option<Bound>,
++        el: &mut ElNode,
++    ) -> Option<Option<Rc<()>>> {
++        self.seal_attrs(id, &mut el.attrs);
++        bound.map(|bound| self.bind_parts(host, id, bound, el))
++    }
++
+     /// Binds the bound parts of node `id` (of `host`'s view) under the
      /// current owner and puts what they read now into `el`, whose parts are
      /// then applied together; their later runs queue patches against what
      /// [`Self::keep_bound`] records.
@@ -1435,7 +1620,7 @@ index e21f60f..bd39c23 100644
          let patches = self.components.patches.clone();
          if let Some(text) = bound.text {
              let patches = patches.clone();
-@@ -264,6 +280,39 @@ impl<M: TextEngine> Core<M> {
+@@ -264,7 +293,41 @@ impl<M: TextEngine> Core<M> {
                  el.text = Some(text);
              }
          }
@@ -1473,9 +1658,23 @@ index e21f60f..bd39c23 100644
 +            owner
 +        });
          if !bound.attrs.is_empty() {
++            let sealed = self.seal_attrs(id, &mut el.attrs);
              let base = el.attrs.clone();
              let parts = bound.attrs;
-@@ -304,6 +353,7 @@ impl<M: TextEngine> Core<M> {
+             let patches = patches.clone();
+@@ -274,6 +337,11 @@ impl<M: TextEngine> Core<M> {
+                 for part in &parts {
+                     part(&mut attrs);
+                 }
++                if sealed {
++                    attrs
++                        .props
++                        .retain(|p| !crate::element::host::is_text_value(p));
++                }
+                 runs.run(attrs, |attrs| {
+                     patches.borrow_mut().push(Patch::Attrs {
+                         host,
+@@ -304,6 +372,7 @@ impl<M: TextEngine> Core<M> {
                  *c = config;
              }
          }
@@ -1483,7 +1682,7 @@ index e21f60f..bd39c23 100644
      }
  
      /// Records what was applied to node `id` of a view with bindings (its
-@@ -316,6 +366,7 @@ impl<M: TextEngine> Core<M> {
+@@ -316,6 +385,7 @@ impl<M: TextEngine> Core<M> {
          style: &StyleRefinement,
          classes: Classes,
          text: Option<(SharedString, NodeId)>,
@@ -1491,7 +1690,7 @@ index e21f60f..bd39c23 100644
      ) {
          inst.bound.insert(
              id,
-@@ -324,6 +375,7 @@ impl<M: TextEngine> Core<M> {
+@@ -324,6 +394,7 @@ impl<M: TextEngine> Core<M> {
                  style: style.clone(),
                  classes,
                  text,
@@ -1499,7 +1698,7 @@ index e21f60f..bd39c23 100644
              }),
          );
      }
-@@ -595,6 +647,7 @@ impl<M: TextEngine> Core<M> {
+@@ -595,6 +666,7 @@ impl<M: TextEngine> Core<M> {
          // Keep its already queued bindings from changing a former slot's
          // JS node while host cleanup waits for this batch's boundary.
          if let Patch::Text { host, id, .. }
@@ -1507,7 +1706,7 @@ index e21f60f..bd39c23 100644
          | Patch::Attrs { host, id, .. }
          | Patch::Style { host, id, .. } = &patch
              && self.components.released_hosts.contains(host)
-@@ -649,6 +702,39 @@ impl<M: TextEngine> Core<M> {
+@@ -649,6 +721,39 @@ impl<M: TextEngine> Core<M> {
                      let _ = self.apply_op(Op::SetProp { id: list, prop });
                  }
              }
@@ -1547,6 +1746,23 @@ index e21f60f..bd39c23 100644
              Patch::Text { host, id, text } => {
                  let Some(inst) = self.components.instances.get_mut(&host) else {
                      return;
+@@ -669,6 +774,8 @@ impl<M: TextEngine> Core<M> {
+                 }
+             }
+             Patch::Attrs { host, id, attrs } => {
++                let mut attrs = *attrs;
++                self.seal_attrs(id, &mut attrs);
+                 // The root: what the views and components above give it
+                 // goes after its own.
+                 let cx = if id == host {
+@@ -687,7 +794,6 @@ impl<M: TextEngine> Core<M> {
+                 let Some(node) = inst.bound.get_mut(&id) else {
+                     return;
+                 };
+-                let attrs = *attrs;
+                 let old = std::mem::replace(&mut node.attrs, attrs.clone());
+                 // The app's classes changed: the styles go again.
+                 let restyle = (attrs.class != old.class).then(|| {
 diff --git a/src/element/builder.rs b/src/element/builder.rs
 index 081dde1..08b6c72 100644
 --- a/src/element/builder.rs
@@ -3358,7 +3574,7 @@ index f07061d..0d9c11c 100644
          (**self).breaks_lines_greedily()
      }
 diff --git a/src/element/host.rs b/src/element/host.rs
-index 564ac85..900b9e0 100644
+index 564ac85..f61a690 100644
 --- a/src/element/host.rs
 +++ b/src/element/host.rs
 @@ -1,3 +1,4 @@
@@ -3366,7 +3582,7 @@ index 564ac85..900b9e0 100644
  //! The host elements beyond views, texts and images: inputs, scroll views,
  //! navigation stacks and their screens, modals, canvases, web views, videos
  //! and the embedder's native components, with their props and typed events. Their props are the
-@@ -84,8 +85,16 @@ crate::static_reactive!(StatusBarSetting: StatusBarSetting, crate::StatusBarStyl
+@@ -84,14 +85,26 @@ crate::static_reactive!(StatusBarSetting: StatusBarSetting, crate::StatusBarStyl
  crate::static_reactive!(Placement: Placement);
  crate::static_reactive!(Align: Align);
  
@@ -3374,17 +3590,27 @@ index 564ac85..900b9e0 100644
 +/// Sets `prop` among `props`, replacing one of its kind. A sensitive input keeps no text value,
 +/// whichever the builder set first ([`crate::sensitive`]).
  pub(crate) fn set_in(props: &mut Vec<Prop>, prop: Prop) {
-+    let text = |p: &Prop| matches!(p, Prop::Value(_) | Prop::DefaultValue(_));
-+    if text(&prop) && props.contains(&Prop::Sensitive(true)) {
++    if is_text_value(&prop) && props.contains(&Prop::Sensitive(true)) {
 +        return;
 +    }
 +    if prop == Prop::Sensitive(true) {
-+        props.retain(|p| !text(p));
++        props.retain(|p| !is_text_value(p));
 +    }
      match props.iter_mut().find(|p| same_kind(p, &prop)) {
          Some(p) => *p = prop,
          None => props.push(prop),
-@@ -855,6 +864,34 @@ impl Input {
+     }
+ }
+ 
++/// A prop that holds an input's text: a sensitive input keeps none ([`crate::sensitive`]).
++pub(crate) fn is_text_value(prop: &Prop) -> bool {
++    matches!(prop, Prop::Value(_) | Prop::DefaultValue(_))
++}
++
+ /// Sets the prop `prop` makes of `value`: now when it is static, else as a
+ /// bound part.
+ pub(crate) fn bind_prop<T: 'static>(
+@@ -855,6 +868,34 @@ impl Input {
          })
      }
  
@@ -3438,10 +3664,10 @@ index 2452ff3..2df91ec 100644
  pub mod single_instance;
 diff --git a/src/sensitive.rs b/src/sensitive.rs
 new file mode 100644
-index 0000000..976d5e0
+index 0000000..138ebe3
 --- /dev/null
 +++ b/src/sensitive.rs
-@@ -0,0 +1,555 @@
+@@ -0,0 +1,572 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +//! Sensitive inputs (`Input::sensitive`: a password, an API key): their text never leaves the
 +//! native editor through events, values, commands, the core or its layout. The app reads it once,
@@ -3572,7 +3798,7 @@ index 0000000..976d5e0
 +
 +/// What an event on a sensitive input may carry: never its text, and nothing a backend added. Its
 +/// edits, compositions, pastes and drops go no further, a submit carries no text, key events keep
-+/// only named keys and the letter or digit of a Ctrl or Cmd shortcut, metadata events carry exactly
++/// only named keys and the letter or digit of a Ctrl or Cmd shortcut's press, metadata events carry exactly
 +/// their fields, and any other event passes only when it holds no string.
 +pub(crate) fn seal(kind: EventKind, payload: &EventPayload) -> Option<EventPayload> {
 +    match (kind, payload) {
@@ -3601,7 +3827,11 @@ index 0000000..976d5e0
 +        (EventKind::KeyDown | EventKind::KeyUp, EventPayload::Key(key)) => {
 +            let mut key = key.clone();
 +            let named = NAMED_KEYS.contains(&&*key.key);
-+            let shortcut = (key.modifiers.ctrl || key.modifiers.cmd)
++            // Modifiers are those held after this transition: only a fresh press proves Ctrl or
++            // Cmd came first, never a release or a repeat of a key typed before it.
++            let shortcut = kind == EventKind::KeyDown
++                && !key.repeat
++                && (key.modifiers.ctrl || key.modifiers.cmd)
 +                && !key.modifiers.alt
 +                && !key.modifiers.alt_graph
 +                && matches!(key.key.as_bytes(), [b] if b.is_ascii_alphanumeric());
@@ -3700,7 +3930,8 @@ index 0000000..976d5e0
 +    on_main(move |editors| editors.take(ticket))
 +}
 +
-+/// Fills the input; see [`Editors::fill`]. A fill that runs at or past `deadline` is refused as
++/// Fills the input; see [`Editors::fill`]. A fill that runs at or past `deadline` (on the
++/// thread's clock, [`crate::time::now`]) is refused as
 +/// [`Refused::Stale`] before the input changes. `text` is wiped once the fill ran or was dropped.
 +pub fn fill(
 +    ticket: Ticket,
@@ -3708,7 +3939,7 @@ index 0000000..976d5e0
 +    deadline: Instant,
 +) -> OnMainThread<Result<SensitiveState, Refused>> {
 +    crate::element::run_on_main_thread(move || {
-+        if Instant::now() >= deadline {
++        if crate::time::now() >= deadline {
 +            return Err(Refused::Stale);
 +        }
 +        with_editors(|editors| editors.fill(ticket, &text))
@@ -3860,11 +4091,23 @@ index 0000000..976d5e0
 +            sealed_key(EventKind::KeyDown, &key("Enter", none)),
 +            ("Enter".into(), String::new())
 +        );
-+        // A shortcut keeps its letter, so Ctrl+V and Ctrl+A still work.
++        // A shortcut's press keeps its letter, so Ctrl+V and Ctrl+A still work.
++        let ctrl_v = key("v", |m| m.ctrl = true);
 +        assert_eq!(
-+            sealed_key(EventKind::KeyUp, &key("v", |m| m.ctrl = true)),
++            sealed_key(EventKind::KeyDown, &ctrl_v),
 +            ("v".into(), String::new())
 +        );
++        // Ctrl held at a release or a repeat doesn't make the key typed before it a shortcut.
++        assert_eq!(sealed_key(EventKind::KeyUp, &ctrl_v).0, "Unidentified");
++        let EventPayload::Key(mut repeat) = ctrl_v else {
++            unreachable!()
++        };
++        repeat.repeat = true;
++        assert_eq!(
++            sealed_key(EventKind::KeyDown, &EventPayload::Key(repeat)).0,
++            "Unidentified"
++        );
++        assert_eq!(sealed_key(EventKind::KeyUp, &key("Enter", none)).0, "Enter");
 +        // Ctrl+Alt and AltGr type characters, and so does a shortcut's longer "key".
 +        for typed in [
 +            key("@", |m| {

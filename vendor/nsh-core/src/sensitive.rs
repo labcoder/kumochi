@@ -128,7 +128,7 @@ const NAMED_KEYS: &[&str] = &[
 
 /// What an event on a sensitive input may carry: never its text, and nothing a backend added. Its
 /// edits, compositions, pastes and drops go no further, a submit carries no text, key events keep
-/// only named keys and the letter or digit of a Ctrl or Cmd shortcut, metadata events carry exactly
+/// only named keys and the letter or digit of a Ctrl or Cmd shortcut's press, metadata events carry exactly
 /// their fields, and any other event passes only when it holds no string.
 pub(crate) fn seal(kind: EventKind, payload: &EventPayload) -> Option<EventPayload> {
     match (kind, payload) {
@@ -157,7 +157,11 @@ pub(crate) fn seal(kind: EventKind, payload: &EventPayload) -> Option<EventPaylo
         (EventKind::KeyDown | EventKind::KeyUp, EventPayload::Key(key)) => {
             let mut key = key.clone();
             let named = NAMED_KEYS.contains(&&*key.key);
-            let shortcut = (key.modifiers.ctrl || key.modifiers.cmd)
+            // Modifiers are those held after this transition: only a fresh press proves Ctrl or
+            // Cmd came first, never a release or a repeat of a key typed before it.
+            let shortcut = kind == EventKind::KeyDown
+                && !key.repeat
+                && (key.modifiers.ctrl || key.modifiers.cmd)
                 && !key.modifiers.alt
                 && !key.modifiers.alt_graph
                 && matches!(key.key.as_bytes(), [b] if b.is_ascii_alphanumeric());
@@ -256,7 +260,8 @@ pub fn take(ticket: Ticket) -> OnMainThread<Result<(SensitiveText, SensitiveStat
     on_main(move |editors| editors.take(ticket))
 }
 
-/// Fills the input; see [`Editors::fill`]. A fill that runs at or past `deadline` is refused as
+/// Fills the input; see [`Editors::fill`]. A fill that runs at or past `deadline` (on the
+/// thread's clock, [`crate::time::now`]) is refused as
 /// [`Refused::Stale`] before the input changes. `text` is wiped once the fill ran or was dropped.
 pub fn fill(
     ticket: Ticket,
@@ -264,7 +269,7 @@ pub fn fill(
     deadline: Instant,
 ) -> OnMainThread<Result<SensitiveState, Refused>> {
     crate::element::run_on_main_thread(move || {
-        if Instant::now() >= deadline {
+        if crate::time::now() >= deadline {
             return Err(Refused::Stale);
         }
         with_editors(|editors| editors.fill(ticket, &text))
@@ -416,11 +421,23 @@ mod tests {
             sealed_key(EventKind::KeyDown, &key("Enter", none)),
             ("Enter".into(), String::new())
         );
-        // A shortcut keeps its letter, so Ctrl+V and Ctrl+A still work.
+        // A shortcut's press keeps its letter, so Ctrl+V and Ctrl+A still work.
+        let ctrl_v = key("v", |m| m.ctrl = true);
         assert_eq!(
-            sealed_key(EventKind::KeyUp, &key("v", |m| m.ctrl = true)),
+            sealed_key(EventKind::KeyDown, &ctrl_v),
             ("v".into(), String::new())
         );
+        // Ctrl held at a release or a repeat doesn't make the key typed before it a shortcut.
+        assert_eq!(sealed_key(EventKind::KeyUp, &ctrl_v).0, "Unidentified");
+        let EventPayload::Key(mut repeat) = ctrl_v else {
+            unreachable!()
+        };
+        repeat.repeat = true;
+        assert_eq!(
+            sealed_key(EventKind::KeyDown, &EventPayload::Key(repeat)).0,
+            "Unidentified"
+        );
+        assert_eq!(sealed_key(EventKind::KeyUp, &key("Enter", none)).0, "Enter");
         // Ctrl+Alt and AltGr type characters, and so does a shortcut's longer "key".
         for typed in [
             key("@", |m| {

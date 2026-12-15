@@ -3579,6 +3579,20 @@ impl<M: TextEngine> Core<M> {
         crate::sensitive::seal(kind, payload).map(std::borrow::Cow::Owned)
     }
 
+    /// Keeps no text value in `attrs` for node `id` when it is a sensitive input, mounted so or
+    /// made so by `attrs`: a builder reusing the node, or a binding, gives one to no attribute
+    /// store ([`crate::sensitive`]). Returns whether it is one.
+    pub(super) fn seal_attrs(&self, id: NodeId, attrs: &mut crate::element::Attrs) -> bool {
+        let sensitive = attrs.props.contains(&Prop::Sensitive(true))
+            || self.key(id).is_ok_and(|key| self.sensitive_input(key));
+        if sensitive {
+            attrs
+                .props
+                .retain(|p| !crate::element::host::is_text_value(p));
+        }
+        sensitive
+    }
+
     /// Whether node `key` is a sensitive input ([`crate::sensitive`]).
     fn sensitive_input(&self, key: Key) -> bool {
         self.nodes[key as usize]

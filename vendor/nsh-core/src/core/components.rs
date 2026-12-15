@@ -4082,8 +4082,8 @@ impl<M: TextEngine> Core<M> {
         } else {
             None
         };
-        let bound = super::views::Bound::take(&mut el)
-            .map(|bound| self.bind_parts(host, host, bound, &mut el));
+        let bound = super::views::Bound::take(&mut el);
+        let bound = self.bind_el(host, host, bound, &mut el);
         inst.handlers.clear();
         inst.event_handlers.clear();
         inst.responders.clear();
@@ -6211,7 +6211,7 @@ impl<M: TextEngine> Core<M> {
             (Some(p), None) => (p.attrs, p.style, p.classes),
             (None, _) => (Attrs::default(), StyleRefinement::default(), (None, None)),
         };
-        let bound = bound.map(|bound| self.bind_parts(host, node, bound, &mut el));
+        let bound = self.bind_el(host, node, bound, &mut el);
         self.apply_slot_attrs(node, host, &el.attrs, &old_attrs, Some(&mut *inst));
         let classes = self.apply_el_styles(
             node,
@@ -6382,7 +6382,7 @@ impl<M: TextEngine> Core<M> {
         } else {
             old_list
         };
-        let bound = bound.map(|bound| self.bind_parts(host, id, bound, &mut el));
+        let bound = self.bind_el(host, id, bound, &mut el);
         let (component, virtual_list) = match std::mem::replace(&mut el.kind, ElKind::Plain) {
             ElKind::Component(c) => (Some(c), None),
             ElKind::VirtualList(list) => (None, Some(list)),
@@ -10330,4 +10330,34 @@ fn page_content(url: &str) -> bool {
     let scheme = url.split(':').next().unwrap_or_default();
     url.contains(':')
         && (scheme.eq_ignore_ascii_case("data") || scheme.eq_ignore_ascii_case("blob"))
+}
+
+#[cfg(test)]
+impl Components {
+    /// The props the views keep of node `id`, applied or bound, as debug text.
+    pub(super) fn kept_props(&self, id: NodeId) -> String {
+        fn walk(e: &Expanded, id: NodeId, out: &mut String) {
+            if e.id == id {
+                out.push_str(&format!("{:?}", e.attrs.props));
+            }
+            for child in &e.children {
+                walk(child, id, out);
+            }
+        }
+        let mut out = String::new();
+        for inst in self.instances.values() {
+            if let Some(root) = &inst.root {
+                walk(root, id, &mut out);
+            }
+            if let Some(bound) = inst.bound.get(&id) {
+                out.push_str(&format!("{:?}", bound.attrs.props));
+            }
+        }
+        for region in self.regions.values() {
+            for e in &region.children {
+                walk(e, id, &mut out);
+            }
+        }
+        out
+    }
 }

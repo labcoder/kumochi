@@ -88,17 +88,21 @@ crate::static_reactive!(Align: Align);
 /// Sets `prop` among `props`, replacing one of its kind. A sensitive input keeps no text value,
 /// whichever the builder set first ([`crate::sensitive`]).
 pub(crate) fn set_in(props: &mut Vec<Prop>, prop: Prop) {
-    let text = |p: &Prop| matches!(p, Prop::Value(_) | Prop::DefaultValue(_));
-    if text(&prop) && props.contains(&Prop::Sensitive(true)) {
+    if is_text_value(&prop) && props.contains(&Prop::Sensitive(true)) {
         return;
     }
     if prop == Prop::Sensitive(true) {
-        props.retain(|p| !text(p));
+        props.retain(|p| !is_text_value(p));
     }
     match props.iter_mut().find(|p| same_kind(p, &prop)) {
         Some(p) => *p = prop,
         None => props.push(prop),
     }
+}
+
+/// A prop that holds an input's text: a sensitive input keeps none ([`crate::sensitive`]).
+pub(crate) fn is_text_value(prop: &Prop) -> bool {
+    matches!(prop, Prop::Value(_) | Prop::DefaultValue(_))
 }
 
 /// Sets the prop `prop` makes of `value`: now when it is static, else as a

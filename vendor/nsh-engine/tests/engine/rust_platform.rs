@@ -362,14 +362,15 @@ fn SensitiveOps() -> impl IntoElement {
     spawn(async move {
         let ticket = Ticket { node: 1, epoch: 1 };
         let key = || SensitiveText::new(sensitive::Zeroizing::new("sk-fill".to_owned()));
-        let soon = Instant::now() + Duration::from_millis(50);
+        let in_ms = |ms| nsh_core::time::now() + Duration::from_millis(ms);
         let take = sensitive::take(ticket).await.map(|r| r.map(drop));
         let show = sensitive::show(ticket, true).await.map(|r| r.map(drop));
         let clear = sensitive::clear(ticket).await.map(|r| r.map(drop));
-        let fresh = sensitive::fill(ticket, key(), Instant::now() + Duration::from_secs(60))
+        let fresh = sensitive::fill(ticket, key(), in_ms(60_000))
             .await
             .map(|r| r.map(drop));
-        let late = sensitive::fill(ticket, key(), soon)
+        // Fresh when it is queued; the main thread runs it 100 ms later.
+        let late = sensitive::fill(ticket, key(), in_ms(50))
             .await
             .map(|r| r.map(drop));
         shown.set(format!("{take:?} {show:?} {clear:?} {fresh:?} {late:?}"));
@@ -381,22 +382,28 @@ fn SensitiveOps() -> impl IntoElement {
 fn sensitive_operations_fail_closed_and_a_late_fill_is_stale() {
     let (tx, rx) = crossbeam_channel::unbounded();
     let (main_tx, main_rx) = crossbeam_channel::unbounded::<ToMain>();
+    let clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+    let main_clock = clock.clone();
     std::thread::spawn(move || {
+        let _clock = main_clock.enter();
         for message in main_rx {
             match message {
                 ToMain::Batch(batch) => {
                     let _ = tx.send(batch);
                 }
-                // A busy main thread: each task waits past the late fill's deadline.
+                // A busy main thread: each task runs 100 ms after it was queued.
                 ToMain::Task(task) => {
-                    std::thread::sleep(Duration::from_millis(100));
+                    main_clock.advance_to(main_clock.now() + Duration::from_millis(100));
                     task.run();
                 }
             }
         }
     });
     let engine = Engine::start(
-        config(App::Rust(Root::of::<SensitiveOps>())),
+        EngineConfig {
+            clock,
+            ..config(App::Rust(Root::of::<SensitiveOps>()))
+        },
         || ApproxTextEngine,
         MainThreadSink(main_tx),
     )

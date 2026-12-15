@@ -3360,16 +3360,18 @@ the Anthropic key field (OSC-1736). It's dormant until a backend installs its `s
 and `sensitive::supported()` stays false until then. Sensitivity is fixed for the mount. It makes
 the input secure and clears any value it had. From then on the core keeps no value for it and
 refuses `secure`, `value`, `defaultValue` and `Command::InsertText`. An insert queued before the
-input turned sensitive is dropped too, and the builder keeps no `value` or `defaultValue` beside
-`sensitive`, in either order. Every event passes `Core::seal_sensitive` before any listener hears
+input turned sensitive is dropped too, and no attribute store keeps a `value` or `defaultValue` for
+it: not the builder, in either order, nor a view reusing its node with an ordinary builder, nor a
+binding's later runs (`Core::seal_attrs`). Every event passes `Core::seal_sensitive` before any listener hears
 it: the engine asks for every native event, and `Core::component_event` asks for hosts that
 dispatch without the engine. The seal is an allow-list. On a sensitive input it drops edits,
 compositions, pastes and drops. A submit keeps only its count, a key event keeps only a named key
-or the letter of a Ctrl or Cmd shortcut (never with Alt or AltGr) and no code, and any other event
+or the letter of a Ctrl or Cmd shortcut's fresh press (never with Alt or AltGr, never a release or
+a repeat, whose modifiers can come after the letter) and no code, and any other event
 passes only if it holds no string. On every node `SensitiveChange` carries exactly `filled`,
 `shown` and a whole `epoch`, and `PasteRequest` carries nothing. The text moves only through
 `take`, `fill`, `show` and `clear`. Each runs in order on the main thread after the turn that asked
-(`run_on_main_thread`). A fill that runs at or past its deadline is refused as `Stale` before the
+(`run_on_main_thread`). A fill that runs at or past its deadline, on that thread's clock, is refused as `Stale` before the
 input changes, and a backend refuses any operation as `Stale` when the input's epoch moved on
 since the app's `Ticket`. Epochs come from one process-wide counter, so a ticket can't match
 another input or incarnation. With no editors installed, every operation answers `Unsupported`.

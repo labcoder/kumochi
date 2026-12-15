@@ -2575,7 +2575,7 @@ index 1ab888c..46e9d98 100644
 +    assert_eq!((at.index, at.offset), (6, px(0.0)));
 +}
 diff --git a/tests/engine/rust_inputs.rs b/tests/engine/rust_inputs.rs
-index 3380129..d260fee 100644
+index 3380129..42fa2da 100644
 --- a/tests/engine/rust_inputs.rs
 +++ b/tests/engine/rust_inputs.rs
 @@ -1,3 +1,4 @@
@@ -2583,17 +2583,20 @@ index 3380129..d260fee 100644
  //! A Rust component's input on the engine: its bar over the keyboard is an
  //! input accessory holding its content, and the selection, keys and text
  //! the platform reports reach the listeners decoded. A rich editor's bar is
-@@ -306,3 +307,65 @@ fn a_rich_editors_accessory_stays_empty_off_ios() {
+@@ -306,3 +307,72 @@ fn a_rich_editors_accessory_stays_empty_off_ios() {
      assert!(!seen.shows("Bold"));
      assert_eq!(seen.accessories.get(&notes), Some(&None));
  }
 +
-+/// A sensitive input, and every change and key its listeners heard.
++/// A sensitive input, and every change and key its listeners and its parent's heard.
 +#[component]
 +fn KeyField() -> impl IntoElement {
 +    let heard = signal(Vec::<String>::new());
 +    view()
 +        .flex_1()
++        .on_key_down(move |key: &nsh_core::KeyEvent| {
++            heard.update(|h| h.push(format!("down {}", key.key)))
++        })
 +        .child(
 +            nsh_core::element::input()
 +                .sensitive()
@@ -2614,6 +2617,10 @@ index 3380129..d260fee 100644
 +        start_root(Root::of::<KeyField>(), nsh_core::platform::Os::Windows);
 +    let input = seen.of(ViewKind::Input);
 +    let control = engine.control();
++    // A typed key reaches the parent only as the engine sealed it at the input.
++    let mut typed = nsh_core::KeyEvent::default();
++    typed.key = nsh_core::element::SharedString::from("k".to_owned());
++    control.dispatch_event(input, EventKind::KeyDown, EventPayload::Key(typed));
 +    for key in ["k", "Enter"] {
 +        control.dispatch_event(
 +            input,
@@ -2644,13 +2651,13 @@ index 3380129..d260fee 100644
 +    }
 +    seen.drain(&rx);
 +    assert!(
-+        seen.shows("heard: key Enter, state true false 7"),
++        seen.shows("heard: down Unidentified, key Enter, state true false 7"),
 +        "{:?}",
 +        seen.texts
 +    );
 +}
 diff --git a/tests/engine/rust_platform.rs b/tests/engine/rust_platform.rs
-index 4c49b6d..aa22992 100644
+index 4c49b6d..5962dd1 100644
 --- a/tests/engine/rust_platform.rs
 +++ b/tests/engine/rust_platform.rs
 @@ -1,3 +1,4 @@
@@ -2658,7 +2665,7 @@ index 4c49b6d..aa22992 100644
  //! The platform's services for Rust components on the engine: the fonts
  //! the UI sets' crates ship are registered before the first render, tasks
  //! wait for display frames, components set the layout direction and read
-@@ -352,6 +353,62 @@ fn functions_run_on_the_platforms_main_thread_and_answer_the_engine() {
+@@ -352,6 +353,69 @@ fn functions_run_on_the_platforms_main_thread_and_answer_the_engine() {
      drop(engine);
  }
  
@@ -2671,14 +2678,15 @@ index 4c49b6d..aa22992 100644
 +    spawn(async move {
 +        let ticket = Ticket { node: 1, epoch: 1 };
 +        let key = || SensitiveText::new(sensitive::Zeroizing::new("sk-fill".to_owned()));
-+        let soon = Instant::now() + Duration::from_millis(50);
++        let in_ms = |ms| nsh_core::time::now() + Duration::from_millis(ms);
 +        let take = sensitive::take(ticket).await.map(|r| r.map(drop));
 +        let show = sensitive::show(ticket, true).await.map(|r| r.map(drop));
 +        let clear = sensitive::clear(ticket).await.map(|r| r.map(drop));
-+        let fresh = sensitive::fill(ticket, key(), Instant::now() + Duration::from_secs(60))
++        let fresh = sensitive::fill(ticket, key(), in_ms(60_000))
 +            .await
 +            .map(|r| r.map(drop));
-+        let late = sensitive::fill(ticket, key(), soon)
++        // Fresh when it is queued; the main thread runs it 100 ms later.
++        let late = sensitive::fill(ticket, key(), in_ms(50))
 +            .await
 +            .map(|r| r.map(drop));
 +        shown.set(format!("{take:?} {show:?} {clear:?} {fresh:?} {late:?}"));
@@ -2690,22 +2698,28 @@ index 4c49b6d..aa22992 100644
 +fn sensitive_operations_fail_closed_and_a_late_fill_is_stale() {
 +    let (tx, rx) = crossbeam_channel::unbounded();
 +    let (main_tx, main_rx) = crossbeam_channel::unbounded::<ToMain>();
++    let clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
++    let main_clock = clock.clone();
 +    std::thread::spawn(move || {
++        let _clock = main_clock.enter();
 +        for message in main_rx {
 +            match message {
 +                ToMain::Batch(batch) => {
 +                    let _ = tx.send(batch);
 +                }
-+                // A busy main thread: each task waits past the late fill's deadline.
++                // A busy main thread: each task runs 100 ms after it was queued.
 +                ToMain::Task(task) => {
-+                    std::thread::sleep(Duration::from_millis(100));
++                    main_clock.advance_to(main_clock.now() + Duration::from_millis(100));
 +                    task.run();
 +                }
 +            }
 +        }
 +    });
 +    let engine = Engine::start(
-+        config(App::Rust(Root::of::<SensitiveOps>())),
++        EngineConfig {
++            clock,
++            ..config(App::Rust(Root::of::<SensitiveOps>()))
++        },
 +        || ApproxTextEngine,
 +        MainThreadSink(main_tx),
 +    )

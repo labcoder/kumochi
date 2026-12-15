@@ -76841,4 +76841,106 @@ mod sensitive_components {
         let batch = c.commit().unwrap();
         assert_eq!(super::views::texts(&batch), ["heard: key Enter"]);
     }
+
+    const REUSED: &str = "sk-ant-REUSED-7f3a";
+
+    /// Unkeyed inputs in regions, sensitive until the first view is pressed, then ordinary ones
+    /// with a bound value and a static one; beside them an ordinary input bound to the same text,
+    /// to which the second view adds a `+`.
+    #[component]
+    fn Reused() -> impl IntoElement {
+        let ordinary = signal(false);
+        let value = signal(REUSED.to_owned());
+        view()
+            .child(dynamic(move || {
+                if ordinary.get() {
+                    input().value(move || value.get()).into_element()
+                } else {
+                    input().sensitive().into_element()
+                }
+            }))
+            .child(dynamic(move || {
+                if ordinary.get() {
+                    input().default_value(REUSED).into_element()
+                } else {
+                    input().sensitive().into_element()
+                }
+            }))
+            .child(input().value(move || value.get()))
+            .child(view().on_press(move || ordinary.set(true)))
+            .child(view().on_press(move || value.update(|v| v.push('+'))))
+    }
+
+    #[test]
+    fn a_reused_sensitive_input_keeps_no_text_value() {
+        let mut c = core();
+        c.mount_root(&crate::element::Root::of::<Reused>());
+        let batch = c.commit().unwrap();
+        let made = |kind: ViewKind| -> Vec<NodeId> {
+            batch
+                .items
+                .iter()
+                .filter_map(|i| match i {
+                    MountItem::Create { id, kind: k } if *k == kind => Some(*id),
+                    _ => None,
+                })
+                .collect()
+        };
+        let fields: Vec<NodeId> = batch
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                MountItem::Input { id, config } if config.sensitive => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fields.len(), 2, "{fields:?}");
+        let (inputs, views) = (made(ViewKind::Input), made(ViewKind::View));
+        let [control] = inputs[..]
+            .iter()
+            .copied()
+            .filter(|i| !fields.contains(i))
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("three inputs: {inputs:?}")
+        };
+        let [.., reuse, change] = views[..] else {
+            panic!("two buttons: {views:?}")
+        };
+        c.component_event(reuse, EventKind::Press, &EventPayload::None);
+        let items = c.commit().map_or_else(Vec::new, |batch| batch.items);
+        assert!(
+            !items.iter().any(|i| matches!(
+                i,
+                MountItem::Create {
+                    kind: ViewKind::Input,
+                    ..
+                }
+            )),
+            "the ordinary inputs reuse the sensitive ones' nodes"
+        );
+        c.component_event(change, EventKind::Press, &EventPayload::None);
+        c.commit();
+        for field in fields {
+            let kept = c.components.kept_props(field);
+            assert!(!kept.contains(REUSED), "{kept}");
+        }
+        // The same binding on an ordinary input is kept, so the check above sees retention.
+        assert!(
+            c.components
+                .kept_props(control)
+                .contains(&format!("{REUSED}+"))
+        );
+        // Made sensitive after it was bound, an input keeps no value its binding gives later.
+        c.apply(Op::SetProp {
+            id: control,
+            prop: crate::Prop::Sensitive(true),
+        })
+        .unwrap();
+        c.commit();
+        c.component_event(change, EventKind::Press, &EventPayload::None);
+        c.commit();
+        let kept = c.components.kept_props(control);
+        assert!(!kept.contains(&format!("{REUSED}++")), "{kept}");
+    }
 }

@@ -308,12 +308,15 @@ fn a_rich_editors_accessory_stays_empty_off_ios() {
     assert_eq!(seen.accessories.get(&notes), Some(&None));
 }
 
-/// A sensitive input, and every change and key its listeners heard.
+/// A sensitive input, and every change and key its listeners and its parent's heard.
 #[component]
 fn KeyField() -> impl IntoElement {
     let heard = signal(Vec::<String>::new());
     view()
         .flex_1()
+        .on_key_down(move |key: &nsh_core::KeyEvent| {
+            heard.update(|h| h.push(format!("down {}", key.key)))
+        })
         .child(
             nsh_core::element::input()
                 .sensitive()
@@ -334,6 +337,10 @@ fn a_sensitive_inputs_text_never_reaches_its_listeners() {
         start_root(Root::of::<KeyField>(), nsh_core::platform::Os::Windows);
     let input = seen.of(ViewKind::Input);
     let control = engine.control();
+    // A typed key reaches the parent only as the engine sealed it at the input.
+    let mut typed = nsh_core::KeyEvent::default();
+    typed.key = nsh_core::element::SharedString::from("k".to_owned());
+    control.dispatch_event(input, EventKind::KeyDown, EventPayload::Key(typed));
     for key in ["k", "Enter"] {
         control.dispatch_event(
             input,
@@ -364,7 +371,7 @@ fn a_sensitive_inputs_text_never_reaches_its_listeners() {
     }
     seen.drain(&rx);
     assert!(
-        seen.shows("heard: key Enter, state true false 7"),
+        seen.shows("heard: down Unidentified, key Enter, state true false 7"),
         "{:?}",
         seen.texts
     );
