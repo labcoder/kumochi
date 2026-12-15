@@ -86,9 +86,9 @@ impl Threads {
 
     /// While a delete is unanswered no new page is read or installed, so its card stays for
     /// its answer; a read owed meanwhile waits for it.
-    pub fn hold_tasks(&mut self, held: bool) {
+    pub fn hold_tasks(&mut self, deleting: &[ThreadId]) {
         if let Some(window) = &mut self.tasks {
-            window.held = held;
+            window.held = !deleting.is_empty();
         }
     }
 

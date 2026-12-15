@@ -263,7 +263,7 @@ fn a_deleted_task_leaves_the_totals_once_and_its_card_stays_until_the_answer() {
     browse.apply(first);
     browse.run_state(ThreadId(3));
     assert_eq!(seeks(&mut browse), [(2, None, TaskSeek::First)]);
-    browse.hold_tasks(true);
+    browse.hold_tasks(&[ThreadId(8)]);
     browse.apply(window(2, &[7], None));
     assert_eq!(
         rows(&browse),
@@ -287,7 +287,7 @@ fn a_deleted_task_leaves_the_totals_once_and_its_card_stays_until_the_answer() {
         Some((120, 1)),
         "only the shown page's own Done task leaves the count, once"
     );
-    browse.hold_tasks(false);
+    browse.hold_tasks(&[]);
     assert_eq!(seeks(&mut browse), [(3, None, TaskSeek::First)]);
     browse.apply(window(3, &[9], None));
     assert_eq!(
