@@ -377,6 +377,7 @@ impl Mounter {
         self.layout_animation = None;
         self.stale_values.clear();
         crate::navigation::end_batch(surface);
+        crate::text_input::focus_after_navigation(surface);
         crate::input::release_hidden_focus(surface);
         crate::system::end_batch(surface);
         crate::input::content_moved(surface, None);
@@ -494,9 +495,10 @@ impl Mounter {
                     .and_then(|b| self.views.get(&b))
                     .filter(|b| b.parent_view().as_ref() == Some(parent));
                 // A move within the parent keeps the focus it holds.
-                if child.parent_view().as_ref() == Some(parent)
-                    && child.restack_focused(parent, before)
-                {
+                if child.parent_view().as_ref() == Some(parent) && child.restack(parent, before) {
+                    if parent.kind() == ViewKind::Stack && child.kind() == ViewKind::Screen {
+                        crate::navigation::stack_changed(surface, parent, None);
+                    }
                     return inserted();
                 }
                 if child.has_parent() {
@@ -901,7 +903,9 @@ impl Mounter {
             // An input edits; a pressable takes the keyboard focus as Tab
             // gives it.
             Command::Focus => match view {
-                Some(view) if view.kind() == ViewKind::Input => crate::text_input::focus(view),
+                Some(view) if view.kind() == ViewKind::Input => {
+                    crate::text_input::request_focus(surface, view)
+                }
                 Some(view) if id != ROOT_ID => crate::input::focus_control(surface, view),
                 _ => {}
             },

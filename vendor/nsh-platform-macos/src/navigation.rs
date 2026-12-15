@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive screen departure (docs/development/shell-nsh.md).
 //! Navigation stacks, screens, modals.
 //!
 //! A stack's screens are its child views; only the top one shows (and the
@@ -155,8 +156,8 @@ impl Fill {
 /// app's views keep going above it, below the hosted AppKit views; made by
 /// [`Container::new`], as a container's tracking mark must be set before
 /// AppKit sees it.
-fn new_backdrop(view: &NshView) -> Retained<Container> {
-    let c = Container::new(view.mtm(), NSRect::ZERO);
+fn new_backdrop(surface: &Surface, view: &NshView) -> Retained<Container> {
+    let c = Container::new(surface.mtm, NSRect::ZERO);
     c.setWantsLayer(true);
     view.with_body(|body| {
         body.addSubview_positioned_relativeTo(&c, NSWindowOrderingMode::Below, None)
@@ -683,9 +684,9 @@ fn keep_last(parent: &NSView, tail: &[Retained<NSView>]) {
 }
 
 impl ScreenNav {
-    fn new(view: &NshView, dark: bool) -> Self {
-        let backdrop = new_backdrop(view);
-        set_layer_color(&backdrop, Some(window_color(dark)));
+    fn new(surface: &Surface, view: &NshView) -> Self {
+        let backdrop = new_backdrop(surface, view);
+        set_layer_color(&backdrop, Some(window_color(dark(surface))));
         ScreenNav {
             view: view.clone(),
             config: ScreenConfig::default(),
@@ -779,7 +780,7 @@ impl Nav {
     fn screen(&mut self, surface: &Surface, view: &NshView) -> &mut ScreenNav {
         self.screens
             .entry(view.id())
-            .or_insert_with(|| ScreenNav::new(view, dark(surface)))
+            .or_insert_with(|| ScreenNav::new(surface, view))
     }
 
     /// Ends the transitions `which` selects at once.
@@ -1067,6 +1068,14 @@ impl Nav {
         let prev = st.screens.reconcile(&ids);
         let desired = st.screens.shown().to_vec();
         let (old, new) = (prev.last().copied(), desired.last().copied());
+        for screen in &children {
+            if Some(screen.id()) != new {
+                crate::text_input::cover_screen(screen, true);
+            }
+        }
+        if let Some(top) = new.and_then(find) {
+            crate::text_input::cover_screen(&top, false);
+        }
         let frame = stack.state().frame;
         // The image the top screen showed when the app removed it.
         let image = st
@@ -1179,6 +1188,12 @@ impl Nav {
         let children = stack.child_views();
         let find = |id: NodeId| children.iter().find(|c| c.id() == id).cloned();
         let below = st.screens.top().and_then(find);
+        if let Some(leaving) = find(top) {
+            crate::text_input::cover_screen(&leaving, true);
+        }
+        if let Some(entering) = &below {
+            crate::text_input::cover_screen(entering, false);
+        }
         st.top = below.clone();
         let animation = self.screens.get(&top).map(|s| s.config.animation);
         let shader = self.shader(surface, top);
@@ -1514,6 +1529,11 @@ pub(crate) fn focus_scope(surface: &Surface) -> Retained<NSView> {
 pub(crate) fn go_back(surface: &Rc<Surface>) -> bool {
     let root = crate::input::event_root(surface);
     go_back_in(surface, &root)
+}
+
+#[cfg(test)]
+pub(crate) fn test_back(surface: &Rc<Surface>, stack: NodeId) {
+    surface.nav.borrow_mut().back(surface, stack);
 }
 
 fn go_back_in(surface: &Rc<Surface>, root: &NshView) -> bool {

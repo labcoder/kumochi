@@ -316,3 +316,213 @@ fn sensitive_remove_retires_the_retained_field_until_its_own_reattachment() {
         assert!(!state().filled && !state().shown);
     }
 }
+
+#[test]
+fn sensitive_stack_departure_retires_before_push_reorder_and_back_motion() {
+    use nsh_core::{MountItem, ROOT_ID};
+
+    let _guard = crate::text::detached_views_lock();
+    let surface = crate::text::mounted_surface();
+    let apply = |item| surface.mounter.borrow_mut().apply(&surface, &item);
+    let insert = |parent, child| {
+        apply(MountItem::Insert {
+            parent,
+            child,
+            before: None,
+        });
+    };
+    let stack = 2;
+    apply(MountItem::Create {
+        id: stack,
+        kind: ViewKind::Stack,
+    });
+    insert(ROOT_ID, stack);
+    surface.mounter.borrow().views[&stack].state_mut().frame = surface.root.state().frame;
+    let page = |id| {
+        apply(MountItem::Create {
+            id,
+            kind: ViewKind::Screen,
+        });
+        apply(MountItem::Create {
+            id: id + 1,
+            kind: ViewKind::Input,
+        });
+        insert(id, id + 1);
+        let owner = surface.mounter.borrow().views[&(id + 1)].clone();
+        owner
+            .state_mut()
+            .events
+            .set(EventKind::SensitiveChange, true);
+        let mut config = InputConfig::default();
+        config.sensitive = true;
+        apply(MountItem::Input {
+            id: id + 1,
+            config: Box::new(config),
+        });
+        let input = owner.state().input.clone().unwrap();
+        let Editor::Sensitive(field) = input.editor.borrow().clone() else {
+            panic!("sensitive field")
+        };
+        (owner, field)
+    };
+    let a = page(10);
+    let b = page(20);
+    let top = |id| {
+        insert(stack, id);
+        crate::navigation::end_batch(&surface);
+    };
+    let reported = |owner: &NshView| {
+        let events = surface.detached_events.take();
+        events
+            .iter()
+            .rev()
+            .find_map(|(id, kind, payload)| {
+                (*id == owner.id() && *kind == EventKind::SensitiveChange)
+                    .then(|| SensitiveState::from_payload(payload).unwrap())
+            })
+            .unwrap()
+    };
+    top(10);
+    let key = crate::keyboard::test_key(0, "a", "a", NSEventModifierFlags::empty());
+    let raised = a.1.editable().unwrap();
+    raised.pad.addSubview(&a.1);
+    surface.root.set_raised(
+        &raised.pad,
+        Bounds::default(),
+        surface.mounter.borrow().views[&stack].ns(),
+    );
+    assert!(!a.1.isDescendantOf(a.0.parent_view().unwrap().ns()));
+    for ((owner, field), (next, incoming), push) in
+        [(&a, &b, Some(20)), (&b, &a, Some(10)), (&a, &b, None)]
+    {
+        let input = field.editable().unwrap();
+        input.pad.setHidden(false);
+        field.keyDown(&key);
+        field.update(|draft| draft.show(true));
+        let live = reported(owner);
+        assert!(live.filled && live.shown);
+        assert!(mounted(owner, live.epoch).is_some());
+        if push == Some(20) {
+            crate::navigation::test_back(&surface, stack);
+            top(10);
+            assert_eq!(field.ivars().draft.borrow().state(), live);
+            assert!(!input.pad.isHidden());
+        }
+        match push {
+            Some(id) => top(id),
+            None => crate::navigation::test_back(&surface, stack),
+        }
+        assert!(surface.wants_frames());
+        assert!(!owner.parent_view().unwrap().state().nav_hidden);
+        assert!(input.pad.isHidden());
+        assert!(input.pad.layer().unwrap().isHidden());
+        assert!(mounted(owner, live.epoch).is_none());
+        let retired = field.ivars().draft.borrow().state();
+        assert_ne!(retired.epoch, live.epoch);
+        assert!(!retired.filled && !retired.shown);
+        assert!(field.editable().is_none());
+        field.keyDown(&key);
+        assert_eq!(field.ivars().draft.borrow().state(), retired);
+        let current = incoming.ivars().draft.borrow().state();
+        assert!(!current.filled && !current.shown);
+        assert!(mounted(next, current.epoch).is_some());
+        if push != Some(20) {
+            assert_eq!(
+                surface
+                    .detached_events
+                    .borrow()
+                    .iter()
+                    .filter(|(_, kind, _)| *kind == EventKind::SensitiveChange)
+                    .count(),
+                1
+            );
+            assert_eq!(reported(next), current);
+        }
+        incoming.keyDown(&key);
+        assert_eq!(incoming.selection(), (1, 1));
+    }
+}
+
+#[test]
+fn sensitive_press_admission_outlives_edits_but_not_resignation() {
+    let _guard = crate::text::detached_views_lock();
+    let (_surface, _, field) = mounted_field();
+    let admission = || field.ivars().admission.get();
+    let first = admission();
+    field.keyDown(&crate::keyboard::test_key(
+        0,
+        "a",
+        "a",
+        NSEventModifierFlags::empty(),
+    ));
+    field.update(|draft| draft.show(true));
+    field.select(0, 1);
+    assert_eq!(admission(), first);
+    assert!(field.resignFirstResponder());
+    let second = admission();
+    assert_ne!(second, first);
+    field.end_admission();
+    let third = admission();
+    assert_ne!(third, second);
+    field.erase();
+    assert_ne!(admission(), third);
+}
+
+#[test]
+fn sensitive_nested_return_respects_coverage_and_later_focus_intent() {
+    use nsh_core::{Command, MountItem, ROOT_ID};
+    let _guard = crate::text::detached_views_lock();
+    let (surface, owner, field) = mounted_field();
+    let input = field.editable().unwrap();
+    let apply = |item| surface.mounter.borrow_mut().apply(&surface, &item);
+    let mut child = PARENT;
+    for id in [12, 13] {
+        apply(MountItem::Create {
+            id,
+            kind: ViewKind::Screen,
+        });
+        apply(MountItem::Insert {
+            parent: id,
+            child,
+            before: None,
+        });
+        child = id;
+    }
+    apply(MountItem::Insert {
+        parent: ROOT_ID,
+        child,
+        before: None,
+    });
+    let inner = surface.mounter.borrow().views[&12].clone();
+    let outer = surface.mounter.borrow().views[&13].clone();
+    owner
+        .state_mut()
+        .events
+        .set(EventKind::SensitiveChange, true);
+    let request = |command| apply(MountItem::Command { id: NODE, command });
+    cover_screen(&outer, true);
+    let retired = field.ivars().draft.borrow().state();
+    cover_screen(&inner, true);
+    cover_screen(&inner, false);
+    assert_eq!(field.ivars().draft.borrow().state(), retired);
+    assert!(field.editable().is_none());
+    assert!(surface.detached_events.take().is_empty());
+    request(Command::Focus);
+    request(Command::Blur);
+    assert!(input.pending_focus.get().is_none());
+    request(Command::Focus);
+    focus_claimed(&surface, &outer);
+    assert!(input.pending_focus.get().is_none());
+    request(Command::Focus);
+    cover_screen(&outer, false);
+    assert!(input.pending_focus.get() == Some(PendingFocus::AfterNavigation));
+    assert!(field.editable().is_some());
+    focus_after_navigation(&surface);
+    assert!(input.pending_focus.get().is_none());
+    let returned = field.ivars().draft.borrow().state();
+    assert_ne!(returned.epoch, retired.epoch);
+    assert_eq!(
+        surface.detached_events.take(),
+        [(NODE, EventKind::SensitiveChange, returned.to_payload())]
+    );
+}

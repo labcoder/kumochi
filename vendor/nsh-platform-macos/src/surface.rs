@@ -424,6 +424,7 @@ pub(crate) struct Surface {
     pub(crate) keymap: crate::keymap::KeymapState,
     /// Raw keys of focused custom views ([`crate::keyboard`]).
     pub(crate) keyboard: crate::keyboard::KeyboardState,
+    pub(crate) pending_sensitive_focus: RefCell<Vec<Weak<crate::text_input::InputState>>>,
     pub(crate) file_drop: crate::file_drop::State,
     /// The GPU device and the shader views rendering ([`crate::shader`]).
     pub(crate) shaders: crate::shader::Shaders,
@@ -527,6 +528,7 @@ impl Surface {
             native: Default::default(),
             keymap: Default::default(),
             keyboard: Default::default(),
+            pending_sensitive_focus: RefCell::default(),
             file_drop: Default::default(),
             chrome: Default::default(),
             main_window: Default::default(),
@@ -681,6 +683,7 @@ impl Surface {
         self.queued.borrow_mut().clear();
         self.resize_late.set(false);
         self.frame_callbacks.borrow_mut().clear();
+        self.pending_sensitive_focus.borrow_mut().clear();
         self.background_frames.set(0);
         self.cosmetic_frames.set(0);
         crate::shader::clear(self);
@@ -1238,6 +1241,10 @@ impl Surface {
     }
 
     pub(crate) fn ensure_ticking(self: &Rc<Self>) {
+        #[cfg(test)]
+        if Self::with_key(self.key).is_none() {
+            return;
+        }
         if !self.wants_frames() {
             if self.perf.borrow().is_none() {
                 return;
@@ -1795,6 +1802,66 @@ mod tests {
     use nsh_engine::perf::PerfMonitor;
 
     use super::{frame_rate_range, keeper_runs_frame, keeper_wait, vsync_at};
+
+    #[test]
+    fn sensitive_auto_focus_stops_retrying_after_blur_or_dismiss() {
+        use super::Next;
+        use nsh_core::{Command, InputConfig, MountItem, ROOT_ID, ViewKind};
+
+        let _guard = crate::text::detached_views_lock();
+        let retry_after = |target, claimed| {
+            let surface = crate::text::mounted_surface();
+            let apply = |item| surface.mounter.borrow_mut().apply(&surface, &item);
+            apply(MountItem::Create {
+                id: 11,
+                kind: ViewKind::Input,
+            });
+            let mut config = InputConfig::default();
+            config.sensitive = true;
+            config.auto_focus = true;
+            apply(MountItem::Input {
+                id: 11,
+                config: Box::new(config),
+            });
+            if let Some(id) = target {
+                apply(MountItem::Command {
+                    id,
+                    command: Command::Blur,
+                });
+            }
+            apply(MountItem::Insert {
+                parent: ROOT_ID,
+                child: 11,
+                before: None,
+            });
+            if claimed {
+                apply(MountItem::Create {
+                    id: 12,
+                    kind: ViewKind::View,
+                });
+                apply(MountItem::Insert {
+                    parent: ROOT_ID,
+                    child: 12,
+                    before: None,
+                });
+                let other = surface.mounter.borrow().views[&12].clone();
+                crate::text_input::focus_claimed(&surface, &other);
+                apply(MountItem::Command {
+                    id: 12,
+                    command: Command::Blur,
+                });
+            }
+            let mut callbacks = surface.frame_callbacks.take();
+            let [(retry, _)] = callbacks.as_mut_slice() else {
+                panic!("one pending autofocus")
+            };
+            retry(&surface, 0.0)
+        };
+        assert_eq!(retry_after(None, false), Next::Frame);
+        assert_eq!(retry_after(Some(11), false), Next::Done);
+        assert_eq!(retry_after(Some(ROOT_ID), false), Next::Done);
+        assert_eq!(retry_after(None, true), Next::Done);
+    }
 
     #[test]
     fn vsync_gaps_follow_display_timestamps() {

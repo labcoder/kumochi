@@ -3471,11 +3471,20 @@ dictation or give accessibility a value in this stage. The element stays a secur
 The OS's key events and temporary strings and glyphs used for drawing are outside the buffers
 we can wipe. Losing focus hides the text; taking, clearing, cancelling and removing the input
 empty it. Logical removal retires the responder and its tickets immediately, even if an ancestor
-is animating out or the input pad is hosted above that ancestor. Reattaching starts a new epoch
-with an empty, hidden draft. A sensitive input never becomes an ordinary editor again. No product
-field is enabled by this patch. Run `cargo test -p nsh-platform-macos --lib sensitive` with the
-pinned gallery font available under `examples/gallery/fonts/`. The detached tests exercise
-mounted views and the paste selector, not real window focus, VoiceOver or speech.
+is animating out or the input pad is hosted above that ancestor. When a stack changes its top,
+the outgoing screen can still move, but its sensitive pads and their layers hide before motion.
+Returning to the top or reattaching starts a new epoch with an empty, hidden draft. This follows
+mounted ancestry, not a portal hosted elsewhere. A sensitive input never becomes an ordinary
+editor again.
+
+Blur, keyboard dismissal or a newer focus in the same window cancels pending sensitive
+autofocus. An explicit focus request for a returning page waits for stack reconciliation.
+A held key belongs to one uninterrupted responder visit, independent of draft edits. After
+responder, window or app focus loss, the monitor suppresses its repeats until release or a
+fresh press. No product field is enabled by this patch. Run `cargo test -p nsh-platform-macos
+--lib sensitive` with the pinned gallery font available under `examples/gallery/fonts/`. The
+detached tests cover mounted transitions, focus intent, key routing and the paste selector,
+not real window focus, displayed pixels, app-menu dispatch, VoiceOver or speech.
 
 The `nsh-core` patch also carries a sensitive input (`Input::sensitive`, `nsh_core::sensitive`) for
 the Anthropic key field (OSC-1736). It's dormant until a backend installs its `sensitive::Editors`,
