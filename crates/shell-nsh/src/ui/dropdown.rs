@@ -48,7 +48,7 @@ pub(crate) fn dropdown(
             }
         })
         .offset(px(4.0))
-        .popup_class("p-1 rounded-md border border-border bg-popover shadow-md")
+        .popup_class("p-1 rounded-md border border-border bg-popover text-popover-foreground shadow-md")
         .item_class("px-2 py-1.5 rounded-md focus:bg-accent selected:font-medium")
         .trigger(
             pressable_view(view(), clear, || theme().foreground)
@@ -85,4 +85,74 @@ pub(crate) fn dropdown(
                         .text_color(|| theme().muted_foreground),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use nsh_core::element::{Component, Environment, IntoElement, JsEvent, NoEvent, Root, Scope};
+    use nsh_core::platform::{Idiom, Os};
+    use nsh_core::{ApproxTextEngine, Core, MountItem, Points, Size};
+
+    use super::*;
+    use crate::ui::theme::{Look, appearance, tokens};
+
+    struct Options;
+
+    impl Component for Options {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            view().p(px(24.0)).child(
+                dropdown(
+                    "Options".into(),
+                    vec!["First".into(), "Second".into()],
+                    Some(String::from("Choose")),
+                    || None,
+                    || false,
+                    |_| {},
+                )
+                .default_open(true)
+                .w(px(200.0)),
+            )
+        }
+    }
+
+    #[test]
+    fn overlay_dropdown_options_use_the_popover_foreground() {
+        for (look, foreground) in [(Look::Day, 0x1B1A_2BFF), (Look::Dusk, 0xF5F3_FFFF)] {
+            let window = Size::new(Points(440.0), Points(320.0));
+            let mut core = Core::new(ApproxTextEngine, window);
+            core.set_environment(Environment {
+                window,
+                idiom: Idiom::Desktop,
+                os: Os::Windows,
+                ..Environment::default()
+            });
+            core.set_tokens(tokens().expect("product theme"));
+            core.set_appearance(appearance(look));
+            core.mount_root(&Root::new::<Options>(|| ()));
+            let mut items = core.commit().expect("the dropdown mounted").items;
+            let mut events = Vec::new();
+            core.take_events(&mut events);
+            for event in events {
+                if let JsEvent::Event(id, kind, payload) = event {
+                    core.component_event(id, kind, &payload);
+                }
+            }
+            items.extend(core.commit().expect("the laid-out trigger opens the list").items);
+            for label in ["First", "Second"] {
+                let ink = items
+                    .iter()
+                    .find_map(|item| match item {
+                        MountItem::Text { text, .. } if text.text == label => {
+                            Some(text.spans[0].style.color.0)
+                        }
+                        _ => None,
+                    })
+                    .expect("the dropdown option is rendered");
+                assert_eq!(ink, foreground, "{look:?} {label}");
+            }
+        }
+    }
 }
