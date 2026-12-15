@@ -567,13 +567,31 @@ fn twenty_thousand_tasks_page_and_count_in_one_read() {
 }
 
 /// Prints the plain list's query plan, then how long a First and a deep After take at growing
-/// store sizes, then how long a broad search's First takes at growing hit counts.
+/// store sizes, then how long a search's First takes at growing hit counts and fan-out, with each
+/// search's wall-clock window so a sampler can attribute memory to it.
 #[test]
 #[ignore = "a measurement, run by hand: cargo test -p kumochi-brain --lib measure_task_pages -- --ignored --nocapture"]
 fn measure_task_pages() {
     measure_plain_pages();
-    for hits in [10_000_u32, 50_000, 100_000, 200_000] {
-        let (_scratch, store, ids) = seeded("task-page-measure-search", hits / 10);
+    // Hits, the tasks they spread over, and the budgets each is read under.
+    let cases: [(u32, u32, &[usize]); 8] = [
+        (10_000, 1_000, &[10_000, 9_999]),
+        (50_000, 5_000, &[50_000, 49_999]),
+        (100_000, 10_000, &[100_000, 99_999]),
+        (200_000, 20_000, &[200_000, 199_999]),
+        (500_000, 50_000, &[SEARCH_HITS]),
+        (1_000_000, 100_000, &[SEARCH_HITS]),
+        (200_000, 200_000, &[SEARCH_HITS]),
+        (1_000_000, 1_000_000, &[SEARCH_HITS]),
+    ];
+    let wall = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("after 1970")
+            .as_millis()
+    };
+    for (hits, tasks, budgets) in cases {
+        let (_scratch, store, ids) = seeded("task-page-measure-search", tasks);
         store
             .conn
             .execute(
@@ -587,26 +605,22 @@ fn measure_task_pages() {
                 ],
             )
             .expect("hits");
-        let budget = usize::try_from(hits).expect("hits");
-        let start = Instant::now();
-        for _ in 0..10 {
-            let read = (store.pages())
-                .task_rows(Some("needle"), TaskSeek::First, NOW, budget)
-                .expect("read");
-            assert!(matches!(read, TaskRead::Page(_)));
+        for &budget in budgets {
+            let (from, start) = (wall(), Instant::now());
+            let mut narrowed = false;
+            for _ in 0..10 {
+                let read = (store.pages())
+                    .task_rows(Some("needle"), TaskSeek::First, NOW, budget)
+                    .expect("read");
+                narrowed = matches!(read, TaskRead::Narrow);
+            }
+            let each = start.elapsed() / 10;
+            let to = wall();
+            let what = if narrowed { "narrowed" } else { "listed" };
+            println!(
+                "{hits} hits over {tasks} tasks, budget {budget}: {what} in {each:?} per read, from {from} to {to} ms"
+            );
         }
-        println!(
-            "{hits} hits, search first: {:?} per page",
-            start.elapsed() / 10
-        );
-        let start = Instant::now();
-        for _ in 0..10 {
-            let read = (store.pages())
-                .task_rows(Some("needle"), TaskSeek::First, NOW, budget - 1)
-                .expect("read");
-            assert!(matches!(read, TaskRead::Narrow));
-        }
-        println!("{hits} hits, narrowed: {:?} per read", start.elapsed() / 10);
     }
 }
 

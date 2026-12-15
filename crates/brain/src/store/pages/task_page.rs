@@ -21,7 +21,8 @@ const EVERY_TASK: &str = "SELECT thread AS id, title, updated_ms, kind, model, e
 pub(super) const SEARCH_HITS: usize = 200_000;
 
 /// The search's index hits, at most one past the read's budget. Every hit counts, shown or not,
-/// so the budget bounds the index's work before any grouping.
+/// so the budget bounds the rows joined and grouped. It doesn't bound the whole read: FTS5's
+/// `rank` (bm25) counts every row matching each phrase once per read for its weights.
 const HITS: &str = "SELECT rowid, rank FROM events_fts WHERE events_fts MATCH ?5 LIMIT ?6";
 
 /// The live tasks with a matching shown event, each at its best rank, as the threads search

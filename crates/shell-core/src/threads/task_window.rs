@@ -190,8 +190,22 @@ impl Threads {
             window.failed = None;
         }
         match (result, elsewhere) {
+            // Any page of the search answering Narrow narrows the whole search: nothing it listed
+            // stands, and no page of it is read again until its words change.
+            (TaskResult::Narrow, _) => {
+                *window = TaskWindow {
+                    request: Some(request),
+                    narrow: true,
+                    ..TaskWindow::default()
+                };
+                self.rows = Vec::new();
+                self.forget_task_pages(|_| true);
+            }
             (TaskResult::Window { tasks, .. }, Some(_)) => self.took(request, &pending, &tasks),
-            (TaskResult::Changed | TaskResult::Narrow, Some(seek)) => self.forget_task_page(seek),
+            (TaskResult::Changed, Some(seek)) => {
+                self.forget_task_pages(|at| *at == seek);
+                self.list_needed.get_or_insert(Read::Repair);
+            }
             (
                 TaskResult::Window {
                     tasks,
@@ -218,14 +232,6 @@ impl Threads {
                 self.took(request, &pending, &tasks);
                 self.rows = tasks;
             }
-            (TaskResult::Narrow, None) => {
-                *window = TaskWindow {
-                    request: Some(request),
-                    narrow: true,
-                    ..TaskWindow::default()
-                };
-                self.rows = Vec::new();
-            }
             // The shown page stays until the first page replaces it.
             (TaskResult::Changed, None) => {
                 window.shown = TaskSeek::First;
@@ -238,26 +244,26 @@ impl Threads {
         self.failed = false;
     }
 
-    /// A page not shown no longer reads as it was read, so its rows' renames read the shown page,
-    /// once now and on later notices.
-    fn forget_task_page(&mut self, seek: TaskSeek) {
-        let gone = PageAt::Tasks(seek);
-        self.pages.retain(|_, at| *at != gone);
-        self.reread.retain(|at| *at != gone);
+    /// Task pages that no longer read as they were read, so their rows' renames read the shown
+    /// page, on later notices too.
+    fn forget_task_pages(&mut self, gone: impl Fn(&TaskSeek) -> bool) {
+        let gone = |at: &PageAt| matches!(at, PageAt::Tasks(seek) if gone(seek));
+        self.pages.retain(|_, at| !gone(at));
+        self.reread.retain(|at| !gone(at));
         for rename in self.unconfirmed.values_mut().flatten() {
-            if rename.after == gone {
+            if gone(&rename.after) {
                 rename.after = PageAt::Threads(None);
             }
         }
-        self.list_needed.get_or_insert(Read::Repair);
     }
 
-    /// The turns offered on the shown page; none while hidden, offline or before a page lands.
+    /// The turns offered on the shown page; none while hidden, offline, narrowed or before a page
+    /// lands.
     pub fn task_paging(&self) -> Option<Paging> {
         let window = self
             .tasks
             .as_ref()
-            .filter(|_| self.shown && self.connected)?;
+            .filter(|window| self.shown && self.connected && !window.narrow)?;
         let paging = Paging {
             shown: window.request?,
             previous: window.previous.is_some(),

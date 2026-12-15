@@ -549,7 +549,8 @@ fn status(cards: &Cards, strings: &Strings) -> (String, String) {
         List::Failed => one(Text::ThreadsFailed),
         _ if cards.too_long => one(Text::ThreadSearchTooLong),
         List::Loading => one(Text::TasksLoading),
-        List::Narrow => one(Text::TasksNarrow),
+        // The pager's live line says it, so it's announced as well as shown.
+        List::Narrow => Default::default(),
         List::Ready if !cards.groups.is_empty() || cards.hidden > 0 || elsewhere(cards) => {
             Default::default()
         }

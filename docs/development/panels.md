@@ -119,9 +119,11 @@ shown page instead, now and on later notices. Retry resends a failed rename rere
 failed read of another page keeps its Retry when the shown page is read again, until that page is
 read. A ranked search reads nothing again for others' changes, but a notice still rereads the
 pages of its unconfirmed renames.
-A `Narrow` reply shows no rows, edges, totals or Retry, and a reread of it reads the first page;
-the overview's list is `List::Narrow`, whose status line asks for more words until the search
-changes. A `Changed` reply keeps the shown rows, drops both edges and reads
+A `Narrow` reply, from the shown page or a renamed task's other page, narrows the whole search:
+no rows, edges, totals or turns, Retry included, and renames' cached pages go back to the shown
+first page. Nothing is read again until a notice or new words; a reread reads the first page. The
+overview's list is `List::Narrow`, and the pager's polite live line asks for more words wherever
+the pager sits: under the overview, or in the wide sidebar beside an open task. A `Changed` reply keeps the shown rows, drops both edges and reads
 the first page; a new search or a reconnect starts from the first page and drops the totals until
 it lands. The two members share the four read slots. Chat
 stays on Kumo's thread, so its reading position survives a tab switch. Browse lists tasks only

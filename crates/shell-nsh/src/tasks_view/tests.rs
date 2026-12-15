@@ -107,20 +107,25 @@ fn the_list_says_its_state_and_the_empty_line_only_once_a_page_shows_nothing() {
     assert_eq!(said(&too_long).0, "That search is too long to send.");
 }
 
-/// Mutation: let a narrowed search say it matched nothing, or say nothing.
+/// Mutation: let a narrowed search say it matched nothing.
 #[test]
-fn a_narrowed_search_shows_why_it_lists_nothing() {
+fn a_narrowed_search_keeps_search_and_never_says_it_matched_nothing() {
     let narrow = Cards {
         list: List::Narrow,
         searched: Some("the".into()),
         ..ready(Vec::new(), 0)
     };
-    let line = "Too many tasks match. Add words to narrow the search.";
-    assert_eq!(said(&narrow), (line.into(), String::new()));
+    assert_eq!(
+        said(&narrow),
+        (String::new(), String::new()),
+        "the pager's line says why"
+    );
     assert!(!none_yet(&narrow), "Search stays for more words");
     let shown = texts(&mounted(narrow).1);
-    assert!(shown.iter().any(|text| text == line), "{shown:?}");
-    assert!(!shown.iter().any(|text| text.starts_with("Nothing matches")));
+    assert!(
+        !shown.iter().any(|text| text.starts_with("Nothing matches")),
+        "{shown:?}"
+    );
 }
 
 struct Overview;
