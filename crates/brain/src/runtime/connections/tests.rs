@@ -856,7 +856,6 @@ async fn only_a_verifying_check_of_the_current_key_makes_its_picture_facts_fresh
             images: true,
             pdfs: true,
             tool_argument_streaming: true,
-            effort: true,
         },
     };
     assert_eq!(

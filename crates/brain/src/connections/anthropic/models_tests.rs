@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kumochi_protocol::Secret;
-use kumochi_protocol::message::KeyRejection;
+use kumochi_protocol::message::{Effort, KeyRejection};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt as _;
 use zeroize::Zeroizing;
@@ -88,7 +88,6 @@ async fn complete_catalog_preserves_names_and_order_of_known_models() {
         images: false,
         pdfs: true,
         tool_argument_streaming: true,
-        effort: true,
     };
     assert_eq!(
         kept,
@@ -139,11 +138,62 @@ async fn only_an_entrys_literal_true_image_input_says_it_takes_pictures() {
                 images,
                 pdfs: true,
                 tool_argument_streaming: true,
-                effort: true,
             }],
             "case {index}",
         );
     }
+}
+
+#[tokio::test]
+async fn the_catalog_offers_only_the_exact_models_explicit_effort_levels() {
+    let mut opus = model("claude-opus-5-5", "Opus");
+    opus["capabilities"] = json!({"effort": {
+        "supported": true,
+        "low": {"supported": true},
+        "medium": {"supported": true},
+        "high": {"supported": true},
+        "xhigh": {"supported": true},
+        "max": {"supported": true}
+    }});
+    let mut sonnet = model("claude-sonnet-5-5", "Sonnet");
+    sonnet["capabilities"] = json!({"effort": {
+        "supported": true,
+        "low": {"supported": true},
+        "medium": {"supported": false},
+        "high": {"supported": "true"},
+        "max": {"supported": true},
+        "future": {"supported": true}
+    }});
+    let mut haiku = model("claude-haiku-5-5", "Haiku");
+    haiku["capabilities"] = json!({"effort": {
+        "supported": false,
+        "max": {"supported": true}
+    }});
+    let mut fable = model("claude-fable-5-1", "Fable");
+    fable["capabilities"] = json!({"effort": {"supported": true}});
+    let mut unknown = model("claude-unknown-1", "Unknown");
+    unknown["capabilities"] = opus["capabilities"].clone();
+    let models = check(200, &body(vec![opus, sonnet, haiku, fable, unknown]))
+        .await
+        .expect("recognized models still publish despite incomplete effort metadata");
+    let efforts: Vec<_> = models
+        .iter()
+        .map(|model| {
+            model
+                .info
+                .supported_efforts
+                .map(|levels| levels.iter().collect::<Vec<_>>())
+        })
+        .collect();
+    assert_eq!(
+        efforts,
+        [
+            Some(Effort::ALL.to_vec()),
+            Some(vec![Effort::Low, Effort::Max]),
+            None,
+            None,
+        ]
+    );
 }
 
 #[tokio::test]
