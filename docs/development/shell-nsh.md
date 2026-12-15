@@ -3286,9 +3286,14 @@ Direct3D 12 opened no new device on an adapter while the process's own removed d
 lived, and a driver reset removes that one. So a replacement opens only after every view has let
 go of the lost device (`Surface::lose_shader`) and the recovery worker has dropped it
 (`Renderer::replace_dx12`). Then the worker waits up to two seconds for the adapter to be offered
-again: some references outlive that drop, and which ones is not shown yet. A shared texture's
-slots and fence that `Surfaces::drop` keeps also keep the device, so a fill drawn from shared
-textures when its device is removed gets no replacement yet (a follow-up to OSC-1690).
+again: some references outlive that drop, and which ones is not shown yet. The shared textures
+and fence a frame went to keep the device as well. `Surfaces::drop` keeps them, since a removed
+fence proves neither side at rest, and the worker releases them (`release_retired`) once the
+removed device's queue is waited for, before it waits for the adapter. Nothing waits for the
+window's device: it holds its own opened copies, as on every resize, and its copy of a removed
+fence reads the maximum at once. The worker holds the lost device's instance, and with it
+`d3d12.dll`, across that release: the slots can hold the last reference to their wgpu device,
+which frees its reference to the DLL before its allocator's release calls into it.
 
 The engine's patch also pins the shader renderer's Direct3D 12 compiler to Windows' FXC
 (`d3dcompiler_47.dll`). Every instance it opens, the first device's, a recovery replacement's and

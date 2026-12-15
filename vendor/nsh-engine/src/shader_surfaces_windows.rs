@@ -29,7 +29,7 @@
 //! [`ShaderView::show_on_surfaces`]: crate::shader::ShaderView::show_on_surfaces
 
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
 };
 
@@ -180,11 +180,42 @@ impl Drop for Surfaces {
             },
         ) {
             // A removed fence proves neither producer nor consumer rest. Keep both sides
-            // of the shared allocation, including the NT handles, until process exit.
-            std::mem::forget(std::mem::take(&mut self.slots));
-            std::mem::forget(self.fence.take());
+            // of the shared allocation, including the NT handles, until the removed device's
+            // queue is waited for (`release_retired`). They keep that device too.
+            let retired = Retired {
+                _slots: std::mem::take(&mut self.slots),
+                _fence: self.fence.take(),
+            };
+            RETIRED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(retired);
         }
     }
+}
+
+/// A lost device's textures and fence that a frame was submitted to. The window's device holds
+/// its own opened copies, so nothing waits for it.
+struct Retired {
+    _slots: Vec<Slot>,
+    _fence: Option<Fence>,
+}
+
+// SAFETY: as for `Surfaces`: NT handles and free-threaded Direct3D 12 objects, only dropped.
+unsafe impl Send for Retired {}
+
+static RETIRED: Mutex<Vec<Retired>> = Mutex::new(Vec::new());
+
+/// Drops every retained set, once the removed device's queue is waited for. The caller holds
+/// `d3d12.dll` loaded: a set's slots can hold the last reference to their wgpu device, whose
+/// drop frees its reference to the DLL before its allocator's release calls into it.
+pub(crate) fn release_retired() {
+    let retired = std::mem::take(
+        &mut *RETIRED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    drop(retired);
 }
 
 fn retain_submitted(
