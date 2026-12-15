@@ -2934,7 +2934,8 @@ fn seek(request: u32, seek: TaskSeek) -> DataToBrain {
     }
 }
 
-/// Mutations: let a turn through while its read is out; take a turn offered on an older page.
+/// Mutations: let a turn through while its read is out; take a turn offered on an older page;
+/// take a press made while typed words wait.
 #[test]
 fn a_turn_reads_once_and_only_from_the_page_and_visit_it_was_offered_on() {
     let (mut shell, visit, sent) = tasks_shown();
@@ -2999,11 +3000,26 @@ fn a_turn_reads_once_and_only_from_the_page_and_visit_it_was_offered_on() {
     turn(&mut shell, &visit, &failed, Turn::Retry);
     assert_eq!(reads(&sent), [seek(4, TaskSeek::Before(edge(3)))]);
     paged(&mut shell, 4, 4, (None, Some(edge(4))));
+    let last = offered(&mut shell).expect("More tasks on page 4");
     let at = Instant::now();
     let typed = TasksInput::Search("trip".into());
     let _ = shell.native(NativeEvent::Tasks(visit.clone(), typed), at);
+    let pressed = TasksInput::Page(last, Turn::More);
+    let _ = shell.native(NativeEvent::Tasks(visit.clone(), pressed), at);
     let waiting = cards_posted(&mut shell, at)
         .pop()
         .expect("the overview changed");
     assert_eq!(waiting.pager, None, "no turn while typed words wait");
+    assert_eq!(reads(&sent), [], "a press made before the pager went turns nothing");
+    drop(cards_posted(&mut shell, at + SEARCH_DELAY));
+    assert_eq!(
+        reads(&sent),
+        [DataToBrain::PageRequest {
+            request: 5,
+            page: PageOf::Tasks {
+                search: Some("trip".into()),
+                seek: TaskSeek::First,
+            },
+        }]
+    );
 }

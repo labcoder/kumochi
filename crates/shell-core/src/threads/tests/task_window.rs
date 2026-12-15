@@ -406,7 +406,8 @@ fn a_search_too_long_to_send_claims_no_slot_and_its_correction_reads() {
     );
 }
 
-/// Mutation: drop the totals on a plain refresh.
+/// Mutations: drop the totals on a plain refresh; offer no Retry for the rows a failed first page
+/// leaves; offer the old page's edges with it.
 #[test]
 fn a_return_to_the_tab_keeps_the_totals_until_the_first_page_replaces_them() {
     let mut browse = browsing();
@@ -416,9 +417,25 @@ fn a_return_to_the_tab_keeps_the_totals_until_the_first_page_replaces_them() {
     browse.show();
     assert_eq!(browse.task_totals(), Some(TOTALS));
     assert_eq!(seeks(&mut browse), [(2, None, TaskSeek::First)]);
+    for request in [2, 4] {
+        browse.apply(DataToShell::PageFailed { request });
+        assert_eq!(
+            (rows(&browse), offered(&browse)),
+            (vec![9, 8], Some((false, false, true))),
+            "the rows kept offer Retry alone"
+        );
+        assert!(turn(&mut browse, Turn::Retry));
+        assert_eq!(seeks(&mut browse), [(request + 1, None, TaskSeek::First)]);
+        browse.apply(window(request + 1, &[9, 8], Some(edge(8))));
+        assert_eq!(offered(&browse), Some((false, true, false)));
+        browse.disconnected();
+        browse.connected();
+        assert_eq!(seeks(&mut browse), [(request + 2, None, TaskSeek::First)]);
+    }
 }
 
-/// Mutations: keep the shown seek or an edge after `Changed`; read a rename from the first page.
+/// Mutations: keep the shown seek or an edge after `Changed`; read a rename from the first page;
+/// retry a rename's reread as one.
 #[test]
 fn a_changed_list_never_reads_its_stale_edges_again() {
     let mut browse = browsing();
@@ -433,21 +450,29 @@ fn a_changed_list_never_reads_its_stale_edges_again() {
         [(3, None, TaskSeek::After(edge(8)))],
         "a rename reads the shown page again from where it started"
     );
-    browse.apply(page(3, &[7], Some(edge(7)), Some(edge(7))));
-    browse.run_state(ThreadId(3));
+    browse.apply(DataToShell::PageFailed { request: 3 });
+    assert!(turn(&mut browse, Turn::Retry));
     assert_eq!(seeks(&mut browse), [(4, None, TaskSeek::After(edge(8)))]);
+    browse.apply(page(4, &[7], Some(edge(7)), Some(edge(7))));
+    assert_eq!(
+        (seeks(&mut browse), browse.listing()),
+        (Vec::new(), false),
+        "a retried rename's reread is read once"
+    );
+    browse.run_state(ThreadId(3));
+    assert_eq!(seeks(&mut browse), [(5, None, TaskSeek::After(edge(8)))]);
     browse.apply(DataToShell::TaskPage {
-        request: 4,
+        request: 5,
         result: TaskResult::Changed,
     });
-    assert_eq!(seeks(&mut browse), [(5, None, TaskSeek::First)]);
-    browse.apply(DataToShell::PageFailed { request: 5 });
+    assert_eq!(seeks(&mut browse), [(6, None, TaskSeek::First)]);
+    browse.apply(DataToShell::PageFailed { request: 6 });
     assert!(!turn(&mut browse, Turn::More), "no More past a stale edge");
     assert!(!turn(&mut browse, Turn::Previous));
     browse.run_state(ThreadId(3));
     assert_eq!(
         seeks(&mut browse),
-        [(6, None, TaskSeek::First)],
+        [(7, None, TaskSeek::First)],
         "a change after the failed first page reads it, not the stale page"
     );
 }

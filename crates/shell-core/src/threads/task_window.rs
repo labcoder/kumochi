@@ -111,11 +111,17 @@ impl Threads {
         }
     }
 
-    /// While a delete is unanswered no new page is read or installed, so its card stays for
-    /// its answer; a read owed meanwhile waits for it.
+    /// While the pump holds Browse for unanswered deletes no new page is read or installed; a
+    /// read owed meanwhile waits for it. The hold's end reads the shown page once, so an idle
+    /// page learns what the deletes changed.
     pub fn hold_tasks(&mut self, deleting: &[ThreadId]) {
-        if let Some(window) = &mut self.tasks {
-            window.held = !deleting.is_empty();
+        let Some(window) = &mut self.tasks else {
+            return;
+        };
+        let released = window.held && deleting.is_empty();
+        window.held = !deleting.is_empty();
+        if released && self.list_pending.is_none() {
+            self.list_needed.get_or_insert(Read::Repair);
         }
     }
 
@@ -236,10 +242,19 @@ impl Threads {
         true
     }
 
-    /// A list read failed while the shown page was current: Retry sends it again.
-    pub(super) fn task_read_failed(&mut self, read: Read) {
+    /// A list read failed while the shown page was current: Retry sends it again, a rename's
+    /// reread as the shown page's repair, since Retry owes it rather than the reread queue. Rows
+    /// kept from before a restart have no read of their own, so the failed one names them.
+    pub(super) fn task_read_failed(&mut self, request: u32, read: Read) {
+        let listed = self.listed;
         if let Some(window) = &mut self.tasks {
-            window.failed = Some(read);
+            window.failed = Some(match read {
+                Read::Renamed(_) => Read::Repair,
+                read => read,
+            });
+            if listed {
+                window.request.get_or_insert(request);
+            }
         }
     }
 

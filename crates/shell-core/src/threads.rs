@@ -1547,7 +1547,7 @@ impl Threads {
             self.list_pending = None;
             let current = pending.revision == self.list_revision;
             if current {
-                self.task_read_failed(pending.read);
+                self.task_read_failed(request, pending.read);
             }
             current
         } else if let Some(pending) = self

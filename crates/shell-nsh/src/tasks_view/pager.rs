@@ -31,19 +31,34 @@ pub(super) fn pager(
     };
     let strings = Strings::english();
     let failed = strings.get(Text::TasksPageFailed);
+    // The live line stays mounted and empty, so a failure changes its text, which every reader
+    // announces; a line mounted already holding it is only read on arrival by some.
+    let said = move || {
+        if offered().is_some_and(|pager| pager.paging.retry) {
+            failed.clone()
+        } else {
+            String::new()
+        }
+    };
     view()
-        .flex_row()
-        .flex_wrap()
+        .flex_col()
         .items_center()
-        .justify_center()
-        .gap(px(12.0))
-        .child(button(offered, Turn::Previous, &strings, send.clone()))
-        .child(button(offered, Turn::More, &strings, send.clone()))
-        .child(when(
-            move || offered().is_some_and(|pager| pager.paging.retry),
-            move || muted(failed.clone()).accessibility_live_region(|| LiveRegion::Polite),
-        ))
-        .child(button(offered, Turn::Retry, &strings, send))
+        .child(
+            view()
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .child(muted(said).text_center()),
+        )
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_center()
+                .gap(px(12.0))
+                .child(button(offered, Turn::Previous, &strings, send.clone()))
+                .child(button(offered, Turn::More, &strings, send.clone()))
+                .child(button(offered, Turn::Retry, &strings, send)),
+        )
 }
 
 /// One turn's button, there while the shown page offers it and disabled while a read is out. If

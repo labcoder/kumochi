@@ -6,7 +6,7 @@ use std::rc::Rc;
 use kumochi_protocol::message::{Phase, ThreadId};
 use kumochi_shell_core::custody::SlotKey;
 use kumochi_shell_core::strings::{Strings, Text};
-use kumochi_shell_core::tasks::{Ago, Group, List, Open, Pending, Sleeping, ago};
+use kumochi_shell_core::tasks::{Ago, Group, List, Open, Pending, Sleeping, Tally, ago};
 use nsh_base::{button, theme};
 use nsh_core::element::{
     Accessible, AdaptiveColor, Element, ElementRef, FontWeight, IntoElement, IntoReactive,
@@ -481,6 +481,12 @@ fn none_yet(cards: &Cards) -> bool {
         && cards.hidden == 0
         && cards.searched.is_none()
         && !cards.too_long
+        && !elsewhere(cards)
+}
+
+/// The shown page holds no card, but the list's other pages hold tasks or a turn is offered.
+fn elsewhere(cards: &Cards) -> bool {
+    cards.pager.is_some() || cards.tally != Tally::default()
 }
 
 /// The empty state, centred: the title, its line close under it, then New task.
@@ -542,7 +548,9 @@ fn status(cards: &Cards, strings: &Strings) -> (String, String) {
         List::Failed => one(Text::ThreadsFailed),
         _ if cards.too_long => one(Text::ThreadSearchTooLong),
         List::Loading => one(Text::TasksLoading),
-        List::Ready if !cards.groups.is_empty() || cards.hidden > 0 => Default::default(),
+        List::Ready if !cards.groups.is_empty() || cards.hidden > 0 || elsewhere(cards) => {
+            Default::default()
+        }
         List::Ready => match &cards.searched {
             Some(words) => (strings.with_words(Text::TasksNoMatch, words), String::new()),
             None => (

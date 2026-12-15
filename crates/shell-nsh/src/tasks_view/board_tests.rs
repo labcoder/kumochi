@@ -1,7 +1,7 @@
 //! The Tasks tab laid out wide, as the window shows it from 720 points, against the panel's list
 //! at 520: the columns under their tiles, Sleeping as a fourth, and the sidebar a task open brings.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use kumochi_protocol::message::{
     DataToShell, TaskCounts, TaskEdge, TaskResult, TaskTotals, ThreadCursor, ThreadId,
@@ -10,7 +10,8 @@ use kumochi_shell_core::tasks::{Tally, wide};
 use kumochi_shell_core::threads::{Paging, Threads, Turn};
 use nsh_core::element::{Component, NoEvent, Root, Scope};
 use nsh_core::{
-    Core, EllipsizeMode, EventKind, EventPayload, MountItem, Points, PressEvent, Size as Extent,
+    Core, EllipsizeMode, EventKind, EventPayload, LiveRegion, MountItem, Points, PressEvent,
+    Size as Extent,
 };
 
 use super::tests::{frame_of, parent_of, pressable, text_with, texts};
@@ -33,6 +34,7 @@ enum Part {
 thread_local! {
     static MOUNT: RefCell<Option<(Cards, f32, Part)>> = const { RefCell::new(None) };
     static SENT: RefCell<Vec<TasksInput>> = const { RefCell::new(Vec::new()) };
+    static SHOWN: Cell<Option<Signal<Cards>>> = const { Cell::new(None) };
 }
 
 /// `MOUNT`'s part of the tab, laid out for its width, telling `SENT` what it sends.
@@ -46,6 +48,7 @@ impl Component for Tab {
         let (cards, width, part) = MOUNT.take().expect("what to mount");
         let state = TasksState::fixture();
         state.cards.set(cards);
+        SHOWN.set(Some(state.cards));
         let laid = move || wide(width);
         let send = |input| SENT.with_borrow_mut(|all| all.push(input));
         match part {
@@ -619,9 +622,9 @@ fn the_page_turns_show_where_the_tab_is_and_send_the_turn_pressed() {
     assert_eq!(
         all[all.len() - 4..],
         [
+            "Couldn't load that page.",
             "Previous tasks",
             "More tasks",
-            "Couldn't load that page.",
             "Retry"
         ]
     );
@@ -640,4 +643,73 @@ fn the_page_turns_show_where_the_tab_is_and_send_the_turn_pressed() {
         Some(true),
         "a turn waits while its read is out"
     );
+}
+
+/// Mutation: mount the failure line only once a turn failed, which a reader may not announce.
+#[test]
+fn a_failed_turn_changes_the_text_already_in_its_live_region() {
+    let (both, retry) = offered(Some(edge(9)), Some(edge(4)));
+    let (mut core, idle) = mounted(paged(Open::Overview, both), 920.0, Part::Overview);
+    SHOWN
+        .get()
+        .expect("the mounted cards")
+        .set(paged(Open::Overview, retry));
+    let failed = core.commit().expect("the failure shows").items;
+    let line = failed
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text == "Couldn't load that page." => {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("the failure line");
+    assert!(
+        idle.iter().any(|item| matches!(
+            item, MountItem::Text { id, text, .. } if *id == line && text.text.is_empty()
+        )),
+        "the failure changes a line the reader already knows"
+    );
+    let region = parent_of(&idle, line);
+    assert!(idle.iter().any(|item| matches!(
+        item, MountItem::ViewProps { id, props }
+            if *id == region && props.accessibility.live_region == LiveRegion::Polite
+    )));
+    assert_eq!(
+        (
+            frame_of(&idle, region).size.height,
+            frame_of(&failed, region).size.height.0 > 0.0
+        ),
+        (Points(0.0), true),
+        "the empty line takes no room"
+    );
+}
+
+/// Mutation: call a page the deletes emptied "No tasks yet", which hides its turns.
+#[test]
+fn an_emptied_page_keeps_its_turns_and_never_says_there_are_no_tasks() {
+    let (_, retry) = offered(Some(edge(9)), Some(edge(4)));
+    let emptied = Cards {
+        groups: Vec::new(),
+        hidden: 0,
+        tally: Tally {
+            done: 3,
+            ..Tally::default()
+        },
+        ..paged(Open::Overview, retry)
+    };
+    for width in [920.0, 520.0] {
+        let all = said(&mounted(emptied.clone(), width, Part::Overview).1);
+        assert_eq!(
+            all[all.len() - 4..],
+            [
+                "Couldn't load that page.",
+                "Previous tasks",
+                "More tasks",
+                "Retry"
+            ],
+            "at {width}"
+        );
+        assert!(!all.contains(&"No tasks yet".to_owned()), "at {width}: {all:?}");
+    }
 }
