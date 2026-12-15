@@ -3248,7 +3248,6 @@ fn authenticated_queued_hold_cancels_or_transfers_only_the_released_gesture() {
     assert!(!handle.send_data(&session, packet(cancelled)));
     assert!(!handle.voice_stop_pending());
     probe.release_ack();
-    probe.release_run();
     probe.allow_data_credit();
 
     let until = Instant::now() + PATIENCE;
@@ -3336,6 +3335,7 @@ fn authenticated_queued_hold_cancels_or_transfers_only_the_released_gesture() {
         !handle.admits_voice(generation),
         "a released hold not yet named keeps the pair from another"
     );
+    probe.release_run();
 
     let mut answer = String::new();
     let (mut named, mut done, mut ended, mut held) = (false, false, false, false);
