@@ -359,7 +359,10 @@ impl Component for OpeningWithoutFocus {
             reports.try_recv(),
             Ok(NativeEvent::Window(WindowEvent::Report(current, WindowReport::Shown))) if current == generation
         ));
-        assert!(header.admitted.get_untracked(), "visible contents show without focus");
+        assert!(
+            header.admitted.get_untracked(),
+            "visible contents show without focus"
+        );
         assert!(matches!(
             popout.life.get_untracked(),
             Some(Life { generation: current, stage: Stage::Shown }) if current == generation
@@ -372,7 +375,10 @@ impl Component for OpeningWithoutFocus {
         let mut focused = shown;
         focused.focused = true;
         popout.report_state(Some(focused));
-        assert!(reports.is_empty(), "focus after admission reports nothing more");
+        assert!(
+            reports.is_empty(),
+            "focus after admission reports nothing more"
+        );
         assert_eq!(popout.focus_tab.get(), None);
         nsh_core::element::text("shown")
     }
