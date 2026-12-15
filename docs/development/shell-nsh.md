@@ -3304,11 +3304,15 @@ go of the lost device (`Surface::lose_shader`) and the recovery worker has dropp
 again: some references outlive that drop, and which ones is not shown yet. The shared textures
 and fence a frame went to keep the device as well. `Surfaces::drop` keeps them, since a removed
 fence proves neither side at rest, and the worker releases them (`release_retired`) once the
-removed device's queue is waited for, before it waits for the adapter. Nothing waits for the
+removed device's queue is waited for: before each look for the adapter, so a set another
+surface retires late can't keep it from offering a device, and once more when it stops looking,
+whether it found the adapter, gave up or couldn't load the system runtime. A set retired after
+that last drain stays until exit, since recovery is one-shot. Nothing waits for the
 window's device: it holds its own opened copies, as on every resize, and its copy of a removed
 fence reads the maximum at once. The worker holds the lost device's instance, and with it
-`d3d12.dll`, across that release: the slots can hold the last reference to their wgpu device,
-which frees its reference to the DLL before its allocator's release calls into it.
+`d3d12.dll`, across those releases: a set's slots can hold the last wgpu context that keeps the
+DLL loaded, and the set's raw fence, released after them, calls into it. Without the instance
+the release faults in `D3D12Core.dll`.
 
 The engine's patch also pins the shader renderer's Direct3D 12 compiler to Windows' FXC
 (`d3dcompiler_47.dll`). Every instance it opens, the first device's, a recovery replacement's and
