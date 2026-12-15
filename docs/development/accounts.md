@@ -157,6 +157,11 @@ current key's latest Check verified it. An inconclusive Check, a failed load, a 
 replaced key clears it, and only the next verifying Check of the current generation restores it,
 so meanwhile the key keeps text and omits pictures with the truthful `ModelCantSee` line.
 
+The model list and order are unchanged. For each listed model, the picker receives only the
+levels whose `capabilities.effort.<level>.supported` is literally `true` under an effort object
+with `supported: true`, as documented by the [Anthropic Models API](https://platform.claude.com/docs/en/api/models/list).
+Missing, false, malformed or unknown levels do not fail the Check or become picker options.
+
 A final HTTP 401 on a Messages post refuses the key itself, whichever run or job sent it. The
 transport decides it from the status at the response head, never the body, closes the sending
 authority's fence there, and tells the account the authority's tag; nothing else is sent. The

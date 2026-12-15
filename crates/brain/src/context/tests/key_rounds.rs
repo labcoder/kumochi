@@ -5,7 +5,7 @@ use std::fmt::Write;
 use std::sync::{Arc, Mutex};
 
 use kumochi_protocol::Secret;
-use kumochi_protocol::message::ConnectionKind;
+use kumochi_protocol::message::{ConnectionKind, EffortSet};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
@@ -132,6 +132,7 @@ struct Peer {
     script: Arc<Mutex<Script>>,
     transport: Transport,
     authority: Verified,
+    efforts: Option<EffortSet>,
 }
 
 impl Peer {
@@ -150,6 +151,7 @@ impl Peer {
             transport: Transport::offline(Scripted(Arc::clone(&script)), 0, u32::MAX),
             script,
             authority: Verified::synthetic(key, TAG).expect("nonzero"),
+            efforts: EffortSet::new(Effort::ALL),
         }
     }
 
@@ -186,6 +188,7 @@ impl Peer {
             authority: &self.authority,
             tag: ConnectionTag(TAG),
             motion,
+            efforts: self.efforts,
         };
         let finish = {
             let round = live.round(request, sending, &events_tx, &gate);
@@ -306,6 +309,60 @@ fn stored(world: &World) -> String {
 }
 
 #[tokio::test]
+async fn key_messages_send_only_an_effort_the_chosen_model_advertises() {
+    let mut world = world("key-effort");
+    let run = world.start("ask");
+    let mut request = request(&world, run, 1);
+    request
+        .request
+        .choice
+        .as_mut()
+        .expect("model choice")
+        .effort = Effort::Max;
+    for (levels, output_config) in [
+        (
+            EffortSet::new([Effort::Low, Effort::Max]),
+            Some(json!({"effort":"max"})),
+        ),
+        (EffortSet::new([Effort::Low]), None),
+        (None, None),
+    ] {
+        let mut peer = Peer::new(vec![answering()]);
+        peer.efforts = levels;
+        let (finish, _) = peer.play(&Live::default(), &request, Answer::Grant).await;
+        assert_eq!(finish, Some(Finish::Completed));
+        let bodies = peer.bodies();
+        assert_eq!(bodies.len(), 1);
+        assert_eq!(bodies[0].get("output_config"), output_config.as_ref());
+    }
+}
+
+#[tokio::test]
+async fn a_key_continuation_cannot_resend_an_effort_the_catalog_withdrew() {
+    let mut world = world("key-effort-withdrawn");
+    let run = world.start("ask");
+    let mut peer = Peer::new(vec![calling(), answering()]);
+    let live = Live::default();
+    let (finish, _) = peer
+        .play(&live, &request(&world, run, 1), Answer::Grant)
+        .await;
+    assert_eq!(finish, Some(Finish::Completed));
+    keep_round(&mut world, run);
+    peer.efforts = None;
+    let (finish, events) = peer
+        .play(&live, &request(&world, run, 2), Answer::Grant)
+        .await;
+    assert_eq!(
+        finish,
+        Some(Finish::Failed(crate::engines::EngineFailure::Anthropic(
+            crate::connections::anthropic::error::Failure::Request
+        )))
+    );
+    assert!(events.is_empty());
+    assert_eq!(peer.bodies().len(), 1);
+}
+
+#[tokio::test]
 async fn a_signed_key_round_goes_on_from_memory_and_only_its_call_is_stored() {
     let mut world = world("key-round-memory");
     let run = world.start("ask");
@@ -375,6 +432,7 @@ async fn a_signed_key_round_goes_on_from_memory_and_only_its_call_is_stored() {
     );
     assert_eq!(second["system"], first["system"]);
     assert_eq!(second["tools"], first["tools"]);
+    assert_eq!(second["output_config"], first["output_config"]);
     assert_eq!(
         next[sent.len()..],
         [

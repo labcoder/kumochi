@@ -881,15 +881,14 @@ impl Brain {
         // Every send, a job's rereading of the saved choice included, goes only to a model the
         // checked catalog offers now.
         let model = &request.request.choice.as_ref()?.model;
-        if !self
+        let efforts = self
             .account
             .connections
             .models
             .iter()
-            .any(|offered| offered.info.slug == *model)
-        {
-            return None;
-        }
+            .find(|offered| offered.info.slug == *model)?
+            .info
+            .supported_efforts;
         let authority = Arc::clone(authority);
         let allowance = self.key_allowance.of(request.run)?;
         let account = self.account.reads_tx.clone();
@@ -928,6 +927,7 @@ impl Brain {
             live,
             tag,
             motion,
+            efforts,
         }))
     }
 

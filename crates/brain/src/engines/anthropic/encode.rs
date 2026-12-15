@@ -7,7 +7,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use kumochi_protocol::message::{ConnectionKind, ModelSlug};
+use kumochi_protocol::message::{ConnectionKind, Effort, ModelSlug};
 use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
@@ -130,6 +130,12 @@ impl Picture {
 }
 
 impl Conversation {
+    pub(super) fn allows_effort(&self, allowed: Option<Effort>) -> bool {
+        self.head.get("output_config").is_none_or(|config| {
+            allowed.is_some_and(|level| config["effort"].as_str() == Some(effort(level)))
+        })
+    }
+
     /// The body's JSON: the head's fields, then the messages as they were written, and where in
     /// it the picture goes.
     fn wire(&self) -> Result<(Vec<u8>, Option<usize>), BodyError> {
@@ -189,8 +195,7 @@ impl Mapper {
     }
 }
 
-/// The Messages body for `request` on the sign-in `tag`, and the conversation a tool round
-/// continues. Stored items never carry thinking, so neither does this body.
+#[cfg(test)]
 pub(crate) fn body(
     request: &ModelRequest,
     tag: ConnectionTag,
@@ -198,14 +203,26 @@ pub(crate) fn body(
     body_under(request, tag, PictureRoutes::SHIPPED)
 }
 
-/// [`body`], its one image carried only while `routes` lets this route carry pictures. The
-/// lease's picture grant still decides whether a byte of it is written.
+#[cfg(test)]
 pub(crate) fn body_under(
     request: &ModelRequest,
     tag: ConnectionTag,
     routes: PictureRoutes,
 ) -> Result<(MessagesBody, Conversation), BodyError> {
-    let (Value::Object(mut head), messages, picture) = json(request, routes)? else {
+    let effort = request.choice.as_ref().map(|choice| choice.effort);
+    admitted_body(request, tag, routes, effort)
+}
+
+/// Starts a Messages conversation with only the effort the checked catalog permits.
+/// The lease's picture grant still decides whether a byte of its image is written.
+pub(super) fn admitted_body(
+    request: &ModelRequest,
+    tag: ConnectionTag,
+    routes: PictureRoutes,
+    allowed_effort: Option<Effort>,
+) -> Result<(MessagesBody, Conversation), BodyError> {
+    let (Value::Object(mut head), messages, picture) = json(request, routes, allowed_effort)?
+    else {
         return Err(BodyError::Envelope);
     };
     head.remove("messages");
@@ -331,6 +348,7 @@ fn sealed(
 fn json(
     request: &ModelRequest,
     routes: PictureRoutes,
+    allowed_effort: Option<Effort>,
 ) -> Result<(Value, Vec<String>, Option<Picture>), BodyError> {
     let choice = request.choice.as_ref().ok_or(BodyError::NoModel)?;
     if choice.connection != ConnectionKind::AnthropicKey {
@@ -402,8 +420,10 @@ fn json(
             "cache_control": { "type": "ephemeral" },
         }],
         "messages": [],
-        "output_config": { "effort": effort(choice.effort) },
     });
+    if let Some(level) = allowed_effort {
+        body["output_config"] = json!({ "effort": effort(level) });
+    }
     if !request.tools.is_empty() {
         body["tools"] = request
             .tools
