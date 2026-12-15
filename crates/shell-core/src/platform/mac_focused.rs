@@ -3,7 +3,7 @@
 //! hands each `Raw` here with what it read of the system as the event arrived. How it fits:
 //! docs/development/input.md, "The Mac's focused listener".
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::mac_keys::{FN, Flags, Raw, SIDED};
 use crate::input::shortcut::{Event, Key};
@@ -94,6 +94,44 @@ impl Focused {
             Meaning::Key(event) if self.covers(seen) => Some(event),
             Meaning::Distrusted | Meaning::Key(_) => Some(self.lose()),
         }
+    }
+
+    /// A focused practice deadline is evidence only while the foreground and exact down set
+    /// can still be read. It does not pass through the live gesture.
+    pub(crate) fn deadline(
+        &mut self,
+        due: Instant,
+        front: bool,
+        secure: bool,
+        flags: impl FnOnce() -> Flags,
+        down: impl Fn(u16) -> bool,
+    ) -> Option<Event> {
+        if self.lost || !self.reading {
+            return None;
+        }
+        if !front || secure {
+            return Some(self.lose());
+        }
+        let flags = flags();
+        if flags.0 & FN.1 != 0
+            || SIDED
+                .iter()
+                .any(|&(_, bit, _, side)| side.is_none() && flags.0 & bit != 0)
+        {
+            return Some(self.lose());
+        }
+        let Some(held) = held(flags, &down) else {
+            return Some(self.lose());
+        };
+        if !(0..128).all(|code| {
+            down(code) == PhysicalKey::new(code).is_some_and(|id| held.contains(&Some(id)))
+        }) {
+            return Some(self.lose());
+        }
+        Some(Event::Deadline {
+            due,
+            held: TalkHeld(held),
+        })
     }
 
     /// Whether the keyboard stamped the event after the attempt started reading, and at most
