@@ -3354,10 +3354,12 @@ same git revision. The root patches the existing `longbridge/nsh` source rather 
 a fork. `cargo xtask check-vendor` checks the resolved paths and patch records. On an
 upgrade, re-vendor the packages and their Apache licence, then reapply or retire the patches.
 
-Kumochi's workspace doesn't run the vendored core and engine tests. Like the Windows shader
-suites, they need a disposable NativeShell source tree at the pin. It supplies the gallery
-and compatibility fonts, engine example apps, and the Android `Native.java` event table.
-This checks the real Java codes against every Rust kind without building Android.
+Ordinary workspace tests don't run the vendored core and engine tests. CI runs their library
+tests only for changes under `vendor/`, in a disposable NativeShell source tree at the pin.
+It verifies that the recorded patches reproduce the vendored source and unit ledgers.
+The source tree supplies the gallery and compatibility fonts, engine example apps, and the
+Android `Native.java` event table. This checks the real Java codes against every Rust kind
+without building Android. To also run the engine integration target, use the commands below.
 Keep the source-tree manifests and licence: the recorded manifest and licence changes are
 against the published packages, not the source tree. With `nsh_src` set to the absolute path
 of the clean pinned tree, run from Kumochi's root:
