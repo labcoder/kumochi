@@ -16,11 +16,8 @@
 
 use std::rc::Rc;
 
-use super::task::AnswerSlot;
-use crate::{
-    desktop::Shortcut,
-    geometry::{Bounds, Points},
-};
+use super::{desktop::TrayClick, task::AnswerSlot};
+use crate::desktop::Shortcut;
 
 /// A menu item's handler.
 pub(crate) type MenuHandler = Rc<dyn Fn()>;
@@ -52,7 +49,7 @@ pub(crate) struct ViewMenus {
     /// The tray's menu handlers.
     pub(crate) tray: Vec<(u32, MenuHandler)>,
     /// The tray click's id and handler.
-    pub(crate) tray_click: Option<(u32, TrayClickHandler)>,
+    pub(crate) tray_click: Option<(u32, TrayClick)>,
     /// Counts the trays set, as `app_generation`.
     pub(crate) tray_generation: u64,
     /// The global shortcuts registered.
@@ -68,9 +65,6 @@ pub(crate) struct AppMenu {
     pub(crate) items: Option<std::sync::Arc<[crate::desktop::MenuItem]>>,
     pub(crate) labels: crate::desktop::MenuLabels,
 }
-
-/// The tray click's handler, given the icon's frame on the screen.
-pub(crate) type TrayClickHandler = Rc<dyn Fn(Option<Bounds<Points>>)>;
 
 /// A global shortcut a view registered.
 pub(crate) struct Global {
@@ -107,7 +101,7 @@ impl ViewMenus {
     }
 
     /// The tray click's handler, when `id` is its.
-    pub(crate) fn tray_click(&self, id: u32) -> Option<TrayClickHandler> {
+    pub(crate) fn tray_click(&self, id: u32) -> Option<TrayClick> {
         self.tray_click
             .as_ref()
             .filter(|(i, _)| *i == id)

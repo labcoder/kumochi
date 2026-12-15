@@ -52,7 +52,7 @@ fn asks(shell: &mut Shell) -> Vec<Ask> {
 }
 
 fn choose_quit(shell: &mut Shell, now: Instant) {
-    let point = [1900, 1030];
+    let point = crate::platform::test_tray_anchor([1900, 1030]);
     shell.native(NativeEvent::TrayMenu(point), now);
     let ordered = asks(shell);
     let [Ask::Menu(ticket, anchor, None)] = ordered.as_slice() else {

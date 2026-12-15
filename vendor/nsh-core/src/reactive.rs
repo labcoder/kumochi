@@ -1544,7 +1544,15 @@ pub fn dispose<H: Host>(h: H, id: u32) {
     if graph.running == id {
         graph.running = DISPOSED;
     }
+    // Nothing runs (a window the OS closed, a recycled list cell): hold what
+    // goes with it until its cleanups have run, so they read what it made.
+    // Released before the node itself, which goes last as before.
+    let hold = (graph.running == NONE).then(|| {
+        graph.running = UNOWNED;
+        DisposeHold(h)
+    });
     clean_node(h, id);
+    drop(hold);
     let graph = g(h);
     graph.unlink_observers(id);
     let n = &mut graph.nodes[id as usize];
@@ -1571,6 +1579,16 @@ pub fn dispose<H: Host>(h: H, id: u32) {
         drop(context);
     } else {
         graph.release(id).free(h);
+    }
+}
+
+/// Ends the hold [`dispose`] opens when nothing runs, on normal return and
+/// unwind alike.
+struct DisposeHold<H: Host>(H);
+
+impl<H: Host> Drop for DisposeHold<H> {
+    fn drop(&mut self) {
+        leave_hold(self.0, (NONE, 0));
     }
 }
 

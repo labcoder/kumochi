@@ -280,6 +280,24 @@ pub(crate) trait Surfaces {
     fn exclude(slot: Slot, op: Op, held: Option<Held>) -> Reply;
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) use nsh_core::desktop::TrayAnchor;
+#[cfg(not(target_os = "macos"))]
+pub(crate) type TrayAnchor = [i32; 2];
+
+#[cfg(test)]
+pub(crate) fn test_tray_anchor(point: [i32; 2]) -> TrayAnchor {
+    #[cfg(target_os = "macos")]
+    {
+        TrayAnchor {
+            center: nsh_core::Point::new(point[0], point[1]),
+            binding: 7,
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    point
+}
+
 /// The dock's presentation and its tray, on the UI thread unless a function says otherwise.
 pub(crate) trait Dock {
     /// A dock resource that couldn't be released, reported as it happens.
@@ -308,7 +326,7 @@ pub(crate) trait Dock {
     /// thread, from a task `root` owns, telling `natives` if it never opens.
     fn tray_menu(
         ticket: Ticket,
-        at: [i32; 2],
+        at: TrayAnchor,
         escape: Option<kumochi_shell_core::escape::Escape>,
         root: Owner,
         natives: &Sender<NativeEvent>,

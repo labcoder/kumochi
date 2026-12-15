@@ -1985,7 +1985,10 @@ fn peek_stop_cannot_become_clear_at_speech_expiry() {
 
 /// The tray menu a right-click on the icon asks for, and its ticket.
 fn tray_menu(shell: &mut Shell) -> (tray::Ticket, Option<Escape>) {
-    shell.native(NativeEvent::TrayMenu([0, 0]), Instant::now());
+    shell.native(
+        NativeEvent::TrayMenu(crate::platform::test_tray_anchor([0, 0])),
+        Instant::now(),
+    );
     let asks: Vec<_> = shell
         .owed
         .drain(..)
