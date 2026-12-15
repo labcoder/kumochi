@@ -5,6 +5,7 @@ use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::Open;
 use kumochi_shell_core::threads::Turn;
 use nsh_core::LiveRegion;
+use nsh_core::geometry::Length;
 use nsh_core::element::{
     Accessible, Element, IntoElement, ParentElement, Signal, Styled, element_ref, px, view, when,
 };
@@ -31,10 +32,14 @@ pub(super) fn pager(
     };
     let strings = Strings::english();
     let failed = strings.get(Text::TasksPageFailed);
-    // The live line stays mounted and empty, so a failure changes its text, which every reader
-    // announces; a line mounted already holding it is only read on arrival by some.
+    // The live line stays mounted and empty while turns are offered, so a failure changes its
+    // text, which every reader announces; a line mounted already holding it is only read on
+    // arrival by some.
+    // shortcut: a page offering no turn mounts the line with its failure, so VoiceOver may skip
+    // it; give the tab one live line once a check shows Narrator ignores an empty one.
+    let failing = move || offered().is_some_and(|pager| pager.paging.retry);
     let said = move || {
-        if offered().is_some_and(|pager| pager.paging.retry) {
+        if failing() {
             failed.clone()
         } else {
             String::new()
@@ -43,11 +48,22 @@ pub(super) fn pager(
     view()
         .flex_col()
         .items_center()
-        .child(
-            view()
-                .accessibility_live_region(|| LiveRegion::Polite)
-                .child(muted(said).text_center()),
-        )
+        .child(when(
+            move || offered().is_some(),
+            move || {
+                view()
+                    .accessibility_live_region(|| LiveRegion::Polite)
+                    .overflow_hidden()
+                    .h(move || {
+                        if failing() {
+                            Length::Auto
+                        } else {
+                            px(0.0).into()
+                        }
+                    })
+                    .child(muted(said.clone()).text_center())
+            },
+        ))
         .child(
             view()
                 .flex_row()

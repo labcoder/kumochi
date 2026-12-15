@@ -2882,7 +2882,7 @@ fn a_card_reply_reads_the_working_task_beside_its_own_task() {
     assert_eq!(typed(&sent), []);
 }
 
-fn edge(id: u64) -> TaskEdge {
+pub(super) fn edge(id: u64) -> TaskEdge {
     TaskEdge {
         key: ThreadCursor {
             updated_ms: 5,
@@ -2893,7 +2893,7 @@ fn edge(id: u64) -> TaskEdge {
     }
 }
 
-fn paged(
+pub(super) fn paged(
     shell: &mut Shell,
     request: u32,
     id: u64,

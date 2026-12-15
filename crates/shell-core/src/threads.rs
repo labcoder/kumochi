@@ -171,7 +171,15 @@ enum Read {
     Repair,
     /// The newest page, replacing every cached row, so older ones reload through pagination.
     Refresh,
-    Renamed(Option<ThreadCursor>),
+    Renamed(PageAt),
+}
+
+/// Where a row's page starts, so a rename reads that page again: a thread page's cursor, or the
+/// seek of the task page that held it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageAt {
+    Threads(Option<ThreadCursor>),
+    Tasks(TaskSeek),
 }
 
 impl Read {
@@ -197,7 +205,7 @@ struct Pending {
 }
 
 struct PendingRename {
-    after: Option<ThreadCursor>,
+    after: PageAt,
     /// A page can match only if all outstanding submissions agree on one known title.
     single_target: Option<String>,
     /// The one list read that was already in flight when this rename was queued.
@@ -279,8 +287,8 @@ pub struct Threads {
     moved: HashMap<ThreadId, u64>,
     /// The run states heard so far.
     run_states: u64,
-    pages: HashMap<ThreadId, Option<ThreadCursor>>,
-    reread: VecDeque<Option<ThreadCursor>>,
+    pages: HashMap<ThreadId, PageAt>,
+    reread: VecDeque<PageAt>,
     /// Task IDs whose cached title may not be current. At most `MAX_PAGE_ROWS` are active: they
     /// hold a page cursor and cost a reread per notice. Any other ID is kept bare (`None`), as is
     /// every ID once the query changes or the view is left: the words and cursor go, not the
@@ -588,7 +596,11 @@ impl Threads {
     /// The link queued this normalized task title. Reread its page now and on title notices.
     /// After conflicting sends, a matching reply could have preceded both writes.
     pub fn renamed(&mut self, thread: ThreadId, title: &str) {
-        let after = self.pages.get(&thread).copied().flatten();
+        let after = self
+            .pages
+            .get(&thread)
+            .copied()
+            .unwrap_or(PageAt::Threads(None));
         let previous = self.unconfirmed.remove(&thread);
         let holding = self.unconfirmed.values().flatten().count();
         let pending = (self.shown && holding < MAX_PAGE_ROWS).then(|| PendingRename {
@@ -1107,22 +1119,20 @@ impl Threads {
         {
             return None;
         }
-        let read = self
-            .reread
-            .front()
-            .copied()
-            .map(Read::Renamed)
-            .or(self.list_needed)?;
+        let renamed = self.reread.front().copied();
+        let read = renamed.map(Read::Renamed).or(self.list_needed)?;
         let request = self.reads.borrow_mut().admit(self.view)?;
-        if matches!(read, Read::Renamed(_)) {
+        // Retry owes a failed rename's reread too, so the queue it came from is the one taken.
+        if renamed.is_some() {
             self.reread.pop_front();
         } else {
             self.list_needed = None;
         }
         let after = match read {
             Read::More => self.next,
-            Read::Renamed(after) => after,
-            Read::First
+            Read::Renamed(PageAt::Threads(after)) => after,
+            Read::Renamed(PageAt::Tasks(_))
+            | Read::First
             | Read::Repair
             | Read::Refresh
             | Read::Newer

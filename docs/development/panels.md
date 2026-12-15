@@ -111,8 +111,12 @@ NativeShell keeps both members of `Threads::task_pair()`: `bounded_pair()` with 
 turns on the shown page, a `Paging` naming the read that installed it: Previous before its
 `previous` edge, More after its `next` edge, and Retry when a read failed while it was shown.
 `turn_tasks` takes one only from the page it was offered on, and none while a read is out or a
-delete waits; the page it reads replaces the shown one. A change or a rename reads the shown page
-again from where it started. A `Changed` reply keeps the shown rows, drops both edges and reads
+delete waits; the page it reads replaces the shown one. A change reads the shown page again from
+where it started. A rename reads the page its task was last read on, from that page's seek; when
+that isn't the shown page, the reply only refreshes the cached rows (so an open task's title
+follows) and the shown page stays. If that page replies `Changed`, its tasks' renames read the
+shown page instead, now and on later notices. Retry resends a failed rename reread as it was.
+A `Changed` reply keeps the shown rows, drops both edges and reads
 the first page; a new search or a reconnect starts from the first page and drops the totals until
 it lands. The two members share the four read slots. Chat
 stays on Kumo's thread, so its reading position survives a tab switch. Browse lists tasks only

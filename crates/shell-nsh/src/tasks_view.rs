@@ -484,9 +484,10 @@ fn none_yet(cards: &Cards) -> bool {
         && !elsewhere(cards)
 }
 
-/// The shown page holds no card, but the list's other pages hold tasks or a turn is offered.
+/// The shown page holds no card, but a turn is offered or, outside a search, the list's other
+/// pages hold tasks.
 fn elsewhere(cards: &Cards) -> bool {
-    cards.pager.is_some() || cards.tally != Tally::default()
+    cards.pager.is_some() || (cards.searched.is_none() && cards.tally != Tally::default())
 }
 
 /// The empty state, centred: the title, its line close under it, then New task.

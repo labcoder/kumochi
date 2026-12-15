@@ -1,14 +1,16 @@
 //! The Tasks tab laid out wide, as the window shows it from 720 points, against the panel's list
 //! at 520: the columns under their tiles, Sleeping as a fourth, and the sidebar a task open brings.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
+
+use async_channel::Receiver;
 
 use kumochi_protocol::message::{
     DataToShell, TaskCounts, TaskEdge, TaskResult, TaskTotals, ThreadCursor, ThreadId,
 };
 use kumochi_shell_core::tasks::{Tally, wide};
 use kumochi_shell_core::threads::{Paging, Threads, Turn};
-use nsh_core::element::{Component, NoEvent, Root, Scope};
+use nsh_core::element::{Component, NoEvent, Root, Scope, spawn};
 use nsh_core::{
     Core, EllipsizeMode, EventKind, EventPayload, LiveRegion, MountItem, Points, PressEvent,
     Size as Extent,
@@ -34,7 +36,7 @@ enum Part {
 thread_local! {
     static MOUNT: RefCell<Option<(Cards, f32, Part)>> = const { RefCell::new(None) };
     static SENT: RefCell<Vec<TasksInput>> = const { RefCell::new(Vec::new()) };
-    static SHOWN: Cell<Option<Signal<Cards>>> = const { Cell::new(None) };
+    static NEXT: RefCell<Option<Receiver<Cards>>> = const { RefCell::new(None) };
 }
 
 /// `MOUNT`'s part of the tab, laid out for its width, telling `SENT` what it sends.
@@ -48,7 +50,13 @@ impl Component for Tab {
         let (cards, width, part) = MOUNT.take().expect("what to mount");
         let state = TasksState::fixture();
         state.cards.set(cards);
-        SHOWN.set(Some(state.cards));
+        if let Some(next) = NEXT.take() {
+            spawn(async move {
+                while let Ok(cards) = next.recv().await {
+                    state.cards.set(cards);
+                }
+            });
+        }
         let laid = move || wide(width);
         let send = |input| SENT.with_borrow_mut(|all| all.push(input));
         match part {
@@ -649,11 +657,12 @@ fn the_page_turns_show_where_the_tab_is_and_send_the_turn_pressed() {
 #[test]
 fn a_failed_turn_changes_the_text_already_in_its_live_region() {
     let (both, retry) = offered(Some(edge(9)), Some(edge(4)));
+    let (next, cards) = async_channel::unbounded();
+    NEXT.set(Some(cards));
     let (mut core, idle) = mounted(paged(Open::Overview, both), 920.0, Part::Overview);
-    SHOWN
-        .get()
-        .expect("the mounted cards")
-        .set(paged(Open::Overview, retry));
+    next.try_send(paged(Open::Overview, retry))
+        .expect("the mounted tab listens");
+    core.run_component_tasks();
     let failed = core.commit().expect("the failure shows").items;
     let line = failed
         .iter()

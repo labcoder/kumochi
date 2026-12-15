@@ -10,7 +10,7 @@ use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::{self, Open, Pending};
 
 use super::tasks::{
-    cards_posted, intend, listed, openable, reads, shown_on, target, task, wall_ms,
+    cards_posted, edge, intend, listed, openable, paged, reads, shown_on, target, task, wall_ms,
 };
 use super::*;
 use crate::platform::shell::chat::tasks::{Cards, DELETE_HOLD, Opened, SEARCH_DELAY};
@@ -393,6 +393,45 @@ fn an_unanswered_delete_holds_the_list_only_for_its_bound_and_keeps_its_card() {
         last_run: None,
     });
     assert_eq!(listed_ids(&shown(&mut shell)), [3]);
+}
+
+/// Mutation: end the hold without reading the shown page.
+#[test]
+fn an_idle_page_s_delete_hold_ends_with_one_read_and_its_turn_offered_again() {
+    let (mut link, sent) = LinkHandle::recording();
+    let heard = link.record_controls();
+    let (mut shell, visit, sent) = shown_on((link, sent));
+    paged(&mut shell, 1, 4, (None, Some(edge(4))));
+    let _ = shell.apply(scenes(1));
+    drop(cards_posted(&mut shell, Instant::now()));
+    let at = Instant::now();
+    let _ = shell.native(
+        NativeEvent::Tasks(visit, TasksInput::Delete(ThreadId(4))),
+        at,
+    );
+    assert_eq!(deletes(&heard), [(4, false)]);
+    let held = cards_posted(&mut shell, at).pop().expect("the delete shows");
+    assert_eq!(
+        held.pager.map(|pager| (pager.paging.next, pager.loading)),
+        Some((true, true)),
+        "More waits while the delete holds the list"
+    );
+    let end = at + DELETE_HOLD;
+    shell.chat_settle(end);
+    let [repair] = list_reads(&sent)[..] else {
+        panic!("one read of the shown page once the hold ends");
+    };
+    paged(&mut shell, repair, 4, (None, Some(edge(4))));
+    let cards = cards_posted(&mut shell, end).pop().expect("the page landed");
+    assert_eq!(
+        (
+            cards.pending(ThreadId(4)),
+            cards.pager.map(|pager| (pager.paging.next, pager.loading))
+        ),
+        (Pending::Deleting, Some((true, false))),
+        "More is offered again and the unanswered delete still shows"
+    );
+    assert_eq!(list_reads(&sent), Vec::<u32>::new(), "read once");
 }
 
 #[test]

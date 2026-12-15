@@ -6,7 +6,7 @@ use kumochi_protocol::message::{
     ThreadRow,
 };
 
-use super::{Pending, Read, Threads};
+use super::{PageAt, Pending, Read, Threads};
 
 /// The page Browse shows: the seek that read it, which a refresh reads again, its edges and the
 /// list's totals. A changed list or a new search starts it again from the first page.
@@ -62,7 +62,8 @@ impl TaskWindow {
     fn seek(&self, read: Read) -> TaskSeek {
         match read {
             Read::More => self.turn,
-            Read::Repair | Read::Refresh | Read::Renamed(_) => self.shown,
+            Read::Renamed(PageAt::Tasks(seek)) => seek,
+            Read::Repair | Read::Refresh | Read::Renamed(PageAt::Threads(_)) => self.shown,
             Read::First | Read::Newer | Read::NoteAnchor | Read::WindowRefresh(_) => {
                 TaskSeek::First
             }
@@ -170,13 +171,23 @@ impl Threads {
             self.list_needed.get_or_insert(Read::Repair);
             return;
         }
-        match result {
-            TaskResult::Window {
-                tasks,
-                previous,
-                next,
-                totals,
-            } => {
+        // A rename's page that isn't the shown one only refreshes the rows it holds.
+        let elsewhere = match pending.read {
+            Read::Renamed(PageAt::Tasks(seek)) => (seek != window.shown).then_some(seek),
+            _ => None,
+        };
+        match (result, elsewhere) {
+            (TaskResult::Window { tasks, .. }, Some(_)) => self.took(request, &pending, &tasks),
+            (TaskResult::Changed, Some(seek)) => self.forget_task_page(seek),
+            (
+                TaskResult::Window {
+                    tasks,
+                    previous,
+                    next,
+                    totals,
+                },
+                None,
+            ) => {
                 *window = TaskWindow {
                     shown: pending.seek.unwrap_or(TaskSeek::First),
                     request: Some(request),
@@ -189,7 +200,7 @@ impl Threads {
                 self.rows = tasks;
             }
             // The shown page stays until the first page replaces it.
-            TaskResult::Changed => {
+            (TaskResult::Changed, None) => {
                 window.shown = TaskSeek::First;
                 window.previous = None;
                 window.next = None;
@@ -198,6 +209,19 @@ impl Threads {
         }
         self.listed = true;
         self.failed = false;
+    }
+
+    /// A page not shown no longer reads as it was read, so its rows' renames read the shown page,
+    /// once now and on later notices.
+    fn forget_task_page(&mut self, seek: TaskSeek) {
+        let gone = PageAt::Tasks(seek);
+        self.pages.retain(|_, at| *at != gone);
+        for rename in self.unconfirmed.values_mut().flatten() {
+            if rename.after == gone {
+                rename.after = PageAt::Threads(None);
+            }
+        }
+        self.list_needed.get_or_insert(Read::Repair);
     }
 
     /// The turns offered on the shown page; none while hidden, offline or before a page lands.
@@ -242,16 +266,12 @@ impl Threads {
         true
     }
 
-    /// A list read failed while the shown page was current: Retry sends it again, a rename's
-    /// reread as the shown page's repair, since Retry owes it rather than the reread queue. Rows
-    /// kept from before a restart have no read of their own, so the failed one names them.
+    /// A list read failed while the shown page was current: Retry sends it again. Rows kept from
+    /// before a restart have no read of their own, so the failed one names them.
     pub(super) fn task_read_failed(&mut self, request: u32, read: Read) {
         let listed = self.listed;
         if let Some(window) = &mut self.tasks {
-            window.failed = Some(match read {
-                Read::Renamed(_) => Read::Repair,
-                read => read,
-            });
+            window.failed = Some(read);
             if listed {
                 window.request.get_or_insert(request);
             }
@@ -277,7 +297,8 @@ impl Threads {
             {
                 self.moved.remove(&row.id);
             }
-            self.pages.insert(row.id, pending.after);
+            let at = pending.seek.map_or(PageAt::Threads(pending.after), PageAt::Tasks);
+            self.pages.insert(row.id, at);
         }
     }
 }
