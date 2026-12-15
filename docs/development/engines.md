@@ -186,6 +186,8 @@ sequenceDiagram
   again, after the delete's answer when it's still pending. An ask from an ended run gets
   `Rebuild` and nothing is built. A job's ask is granted only while it holds the job slot under
   its account (see [Background jobs](#background-jobs)).
+  An Anthropic API-key send with an explicit effort asks for that level as well. The grant
+  requires the current catalog to offer it on the exact model in the request.
   The first grant that carries the held picture also waits for a committed authorization class
   (no image or recipient data). The coordinator then rechecks the build, its sources and
   authority. No transport lease exists during this wait, so a refusal, cancellation or timeout

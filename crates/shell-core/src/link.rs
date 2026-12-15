@@ -72,6 +72,8 @@ const fn tracks(input: u64) -> bool {
 /// Marks the watched recovery gesture as revoked.
 const REVOKED: u64 = 1 << 32;
 const DEFERRED_CANCEL: u64 = 1 << 33;
+/// Marks the watched gesture's cancel as already queued by the mutation that revoked it.
+const MUTATION_CANCEL_SENT: u64 = 1 << 34;
 /// Data messages waiting for the brain to read them: the turns the shell may leave unanswered,
 /// and room for credit.
 const DATA_QUEUE: usize = MAX_PENDING_TURNS + 8;
@@ -963,6 +965,26 @@ impl Shared {
         Some(gesture)
     }
 
+    /// Marks the watched `gesture`'s revoke with `mark` while it is watched on `generation`.
+    fn mark_input_cancel(&self, gesture: GestureId, generation: u64, mark: u64) {
+        if self.recovery_generation.load(Ordering::Relaxed) == generation {
+            let revoked = u64::from(gesture.0) | REVOKED;
+            let _marked = self.recovery.compare_exchange(
+                revoked,
+                revoked | mark,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+    }
+
+    /// Whether the mutation that revoked `gesture` on `generation` already queued its cancel.
+    fn mutation_cancelled(&self, gesture: GestureId, generation: u64) -> bool {
+        self.recovery.load(Ordering::Acquire)
+            == u64::from(gesture.0) | REVOKED | MUTATION_CANCEL_SENT
+            && self.recovery_generation.load(Ordering::Relaxed) == generation
+    }
+
     fn quitting(&self) -> bool {
         self.input.load(Ordering::SeqCst) & QUIT_INPUT != 0
     }
@@ -1383,8 +1405,11 @@ impl LinkHandle {
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .is_some_and(|outbox| {
+                    // A hold the pair still holds refuses another's recognition, so it's
+                    // refused here, before the pending hold is touched.
                     outbox.generation == generation
                         && !outbox.pipe.is_aborted()
+                        && outbox.queued_input.hold.is_none()
                         && outbox.queued_input.consent_answers == 0
                         && self.shared.output.queued_hold_ready(generation)
                 })
@@ -1440,7 +1465,7 @@ impl LinkHandle {
     }
     /// Whether the watched `gesture`'s input was revoked since it was watched.
     pub fn was_revoked(&self, gesture: GestureId) -> bool {
-        self.shared.recovery.load(Ordering::Acquire) & !DEFERRED_CANCEL
+        self.shared.recovery.load(Ordering::Acquire) & !(DEFERRED_CANCEL | MUTATION_CANCEL_SENT)
             == u64::from(gesture.0) | REVOKED
     }
     /// Revokes `gesture`'s input if it is the tracked one, so none of its queued PCM is written;
@@ -1468,15 +1493,8 @@ impl LinkHandle {
     /// UI ends the same hold first.
     pub fn revoke_input_for_dispatch(&self) -> Option<InputCancel> {
         let cancel = self.revoke_input_cancel()?;
-        if self.shared.recovery_generation.load(Ordering::Relaxed) == cancel.generation {
-            let revoked = u64::from(cancel.gesture.0) | REVOKED;
-            let _marked = self.shared.recovery.compare_exchange(
-                revoked,
-                revoked | DEFERRED_CANCEL,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
-        }
+        self.shared
+            .mark_input_cancel(cancel.gesture, cancel.generation, DEFERRED_CANCEL);
         Some(cancel)
     }
 
@@ -1647,6 +1665,12 @@ impl LinkHandle {
     /// [`LinkHandle::send_deletes`], and by Quit.
     pub fn delete(&self, thread: ThreadId) {
         self.cancel_input();
+        self.hold_delete(thread);
+    }
+
+    /// Holds `thread`'s delete, as [`Self::delete`] does, leaving a live hold's input to the
+    /// owner that decides whether the delete ends it.
+    pub fn hold_delete(&self, thread: ThreadId) {
         self.shared.deletes().push(Held {
             thread,
             sent_on: None,
@@ -1764,23 +1788,27 @@ impl LinkHandle {
             shared.microphone.cancel(*gesture);
         }
         let send = |out: &Sender<ControlToBrain>, input: &mut QueuedInput, message| {
+            // The mutation that revoked this hold queued its cancel already: the brain hears it once.
+            if let ControlToBrain::GestureCancel { gesture } = &message
+                && shared.mutation_cancelled(*gesture, session.generation)
+            {
+                return true;
+            }
             if mutation {
                 let cancelled = shared.revoke_input();
                 let choice = &shared.choice;
                 let revision = choice.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
                     old.checked_add(1)
                 });
-                if revision.is_err()
-                    || cancelled.is_some_and(|gesture| {
-                        !shared.queue_control(
-                            session,
-                            out,
-                            input,
-                            ControlToBrain::GestureCancel { gesture },
-                        )
-                    })
-                {
+                if revision.is_err() {
                     return false;
+                }
+                if let Some(gesture) = cancelled {
+                    let cancel = ControlToBrain::GestureCancel { gesture };
+                    if !shared.queue_control(session, out, input, cancel) {
+                        return false;
+                    }
+                    shared.mark_input_cancel(gesture, session.generation, MUTATION_CANCEL_SENT);
                 }
             }
             shared.queue_control(session, out, input, message)

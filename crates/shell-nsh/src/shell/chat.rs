@@ -394,7 +394,7 @@ impl Model {
 
 impl Chat {
     pub(crate) fn new(day_at: fn(i64) -> Day) -> Self {
-        let (browse, mut threads) = Threads::bounded_pair();
+        let (browse, mut threads) = Threads::task_pair();
         threads.show();
         Self(Rc::new(RefCell::new(Model {
             threads,
@@ -813,6 +813,7 @@ pub(super) fn takes(message: &DataToShell) -> bool {
             | DataToShell::ReplySpeech { .. }
             | DataToShell::ReplySegment { .. }
             | DataToShell::ThreadList { .. }
+            | DataToShell::TaskPage { .. }
             | DataToShell::Page { .. }
             | DataToShell::PageFailed { .. }
             | DataToShell::IssueCardRead { .. }
@@ -925,21 +926,25 @@ impl Shell {
         self.model_settle(now);
         self.follow_drawn();
         self.pace(now);
-        self.compose_settle(now);
-        self.tasks_settle(now);
-        self.issues_settle();
+        // A host lost this turn moves the target first, so custody follows where input is now.
         let hosts = {
             let m = self.chat.0.borrow();
             [&m.visit, &m.tasks].map(|visit| visit.as_ref().map(Visit::host))
         };
         let [chat, tasks] = hosts.map(|host| host.map(|host| self.admits_chat(host)));
+        {
+            let mut model = self.chat.0.borrow_mut();
+            if chat == Some(false) {
+                model.visit = None;
+            }
+            if tasks == Some(false) {
+                model.leave_tasks();
+            }
+        }
+        self.compose_settle(now);
+        self.tasks_settle(now);
+        self.issues_settle();
         let mut model = self.chat.0.borrow_mut();
-        if chat == Some(false) {
-            model.visit = None;
-        }
-        if tasks == Some(false) {
-            model.leave_tasks();
-        }
         let chat = chat == Some(true) && model.threads.open.is_some();
         let tasks = tasks == Some(true);
         let Some(session) = self.session.as_ref().filter(|s| s.open()) else {
@@ -1034,11 +1039,6 @@ impl Shell {
                 if applied.credit != 0 {
                     session.grant(applied.credit);
                 }
-                if let Some(stop) = applied.stop.take()
-                    && !self.link.send_control(session, stop)
-                {
-                    tracing::warn!("couldn't send a cancelled turn's stop");
-                }
                 // Every turn sent here is claimed, so custody brings an unkept one's words home.
                 drop(applied.restore.take());
                 if policy::settles(&m.runs, run, phase, &applied) {
@@ -1126,6 +1126,7 @@ impl Shell {
             }
             DataToShell::Page { request, .. }
             | DataToShell::ThreadList { request, .. }
+            | DataToShell::TaskPage { request, .. }
             | DataToShell::PageFailed { request }
             | DataToShell::IssueCardRead { request, .. }
             | DataToShell::IssueCardsDone { request, .. }

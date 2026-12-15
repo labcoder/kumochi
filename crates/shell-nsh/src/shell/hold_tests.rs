@@ -6,10 +6,11 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::geometry::{PhysicalPoint, ReleasePointer};
 use kumochi_protocol::message::{
     ControlToBrain, DataToShell, DockPosition, GestureId, HoldStatus, Incarnation, PartState,
-    Phase, RunId, RunOrigin, SegmentId, ThreadId, VoiceView,
+    Phase, RunId, RunOrigin, SegmentId, ThreadId, ThreadOp, VoiceView,
 };
+use kumochi_shell_core::escape::Panel;
 use kumochi_shell_core::input::TalkHeld;
-use kumochi_shell_core::link::policy::Sent;
+use kumochi_shell_core::link::policy::{STOP_RETRY, Sent};
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkState, Session};
 use kumochi_shell_core::platform::microphone::{
     Finalization, MicError, MicOwner, Mode, Running, StopReceipt,
@@ -17,7 +18,7 @@ use kumochi_shell_core::platform::microphone::{
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::wanted::FAILED_LINGER;
-use kumochi_shell_core::speaker::Frontier;
+use kumochi_shell_core::speaker::{Command, Frontier};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::Stamp;
 use kumochi_shell_core::voice::gates::{After, RECHECK};
@@ -25,7 +26,7 @@ use kumochi_shell_core::voice::level::VoiceLevel;
 use kumochi_shell_core::voice::owner::Step;
 
 use super::super::capture_tests::connected;
-use super::super::tests::settings_at;
+use super::super::tests::{escape, settings_at};
 use super::super::{
     Act, DockGeometry, HoldKey, Join, MicEvent, NativeEvent, Next, Owed, Page, PeekCopy, Shell,
 };
@@ -1055,4 +1056,191 @@ fn no_debug_output_carries_a_hold_s_pointer() {
             assert!(!text.contains(marker), "{text} carries {marker}");
         }
     }
+}
+
+/// Moves the box to task 9's conversation, as a selection does, and settles the pump.
+fn leave_for_task(shell: &mut Shell, now: Instant) {
+    assert!(shell.chat.runs_mut().select_thread(Some(ThreadId(9))));
+    shell.chat_settle(now);
+}
+
+/// The speaker stops of G1's run the pump made so far, each true for a local one.
+fn quieted(shell: &Shell) -> Vec<(RunId, bool)> {
+    escape::speaker_stops(shell)
+}
+
+/// The `GestureCancel`s sent for `gesture`.
+fn cancels(heard: &async_channel::Receiver<ControlToBrain>, gesture: GestureId) -> usize {
+    std::iter::from_fn(|| heard.try_recv().ok())
+        .filter(|sent| *sent == ControlToBrain::GestureCancel { gesture })
+        .count()
+}
+
+/// A listening hold is retired once when its conversation is left: one cancel goes, the hold
+/// ends, and its keys coming up in an ordinary release send no `KeyUp`. Mutation: carry out no
+/// retirement at the settle.
+#[test]
+fn a_listening_hold_is_cancelled_once_when_its_conversation_is_left() {
+    let now = Instant::now();
+    let (mut shell, heard) = placed_ready(now);
+    let join = listening(&mut shell, G1, now);
+    while heard.try_recv().is_ok() {}
+    leave_for_task(&mut shell, now);
+    assert!(!shell.hold.state.live(G1), "the hold ended");
+    assert_eq!(cancels(&heard, G1), 1);
+    // Its keys then come up as an ordinary release, and its device's receipt follows.
+    let Join { mut mic, token, .. } = join;
+    shell.link.microphone_gate().release(G1);
+    let end = HoldKey::End {
+        gesture: G1,
+        cancelled: false,
+        qpc: 3,
+        pointer: None,
+        held: TalkHeld::default(),
+        continuous: true,
+    };
+    key(&mut shell, end, now);
+    let receipt = joined(&mut mic).map(|receipt| receipt.finalization);
+    shell.native(NativeEvent::Mic(MicEvent::Received(token)), now);
+    let receipt = MicEvent::Receipt {
+        gesture: G1,
+        receipt,
+        count: 2,
+        stopped: None,
+    };
+    shell.native(NativeEvent::Mic(receipt), now);
+    shell.chat_settle(now);
+    let key_ups = std::iter::from_fn(|| heard.try_recv().ok()).filter(|sent| {
+        matches!(
+            sent,
+            ControlToBrain::KeyUp { .. } | ControlToBrain::GestureCancel { .. }
+        )
+    });
+    assert_eq!(key_ups.count(), 0, "nothing more for the retired hold");
+}
+
+/// A hold whose run is thinking, retired as its conversation is left: its cancel goes once, then
+/// exactly that run's speaker is stopped. Mutation: drop custody's `Follow::Quiet`.
+#[test]
+fn leaving_an_adopted_holds_conversation_quiets_its_run_once() {
+    let now = Instant::now();
+    let (mut shell, heard) = released(now);
+    escape::speak(&shell, Some((ANSWER.0, now + Duration::from_secs(600))));
+    answer(&mut shell, Phase::Thinking);
+    assert_eq!(quieted(&shell), []);
+    while heard.try_recv().is_ok() {}
+    leave_for_task(&mut shell, now);
+    assert_eq!(cancels(&heard, G1), 1);
+    assert_eq!(quieted(&shell), [(ANSWER, false)]);
+}
+
+/// A released hold retired before the brain named its run: the run named late is stopped as any
+/// stop is, so its speaker stop follows. Mutation: send the late stop with a bare `send_control`.
+#[test]
+fn a_run_named_after_its_hold_was_retired_is_stopped_and_quieted() {
+    let now = Instant::now();
+    let (mut shell, heard) = released(now);
+    escape::speak(&shell, Some((ANSWER.0, now + Duration::from_secs(600))));
+    leave_for_task(&mut shell, now);
+    assert_eq!(cancels(&heard, G1), 1);
+    assert_eq!(quieted(&shell), [], "no run to quiet yet");
+    answer(&mut shell, Phase::Thinking);
+    let stops = std::iter::from_fn(|| heard.try_recv().ok())
+        .filter(|sent| matches!(sent, ControlToBrain::Stop { run: ANSWER, .. }));
+    assert_eq!(stops.count(), 1);
+    assert_eq!(quieted(&shell), [(ANSWER, false)]);
+}
+
+/// Esc on a hold whose run is thinking cancels it once, then stops exactly that run's speaker
+/// once. Mutation: drop custody's `Follow::Quiet`.
+#[test]
+fn escape_on_an_adopted_hold_quiets_its_run_once() {
+    let now = Instant::now();
+    let (mut shell, heard) = released(now);
+    escape::speak(&shell, Some((ANSWER.0, now + Duration::from_secs(600))));
+    answer(&mut shell, Phase::Thinking);
+    while heard.try_recv().is_ok() {}
+    // The press sends its cancel on the pair that tracked the hold, as a real link does.
+    shell.link.set_recorded_generation(1);
+    assert!(!shell.escape(Panel::Closed, now));
+    assert_eq!(cancels(&heard, G1), 1);
+    assert_eq!(quieted(&shell), [(ANSWER, false)]);
+}
+
+/// A model change queued G1's cancel while its run thinks; leaving its conversation, or Esc,
+/// then retires G1 with no second cancel, and its run's speaker still stops exactly once, also
+/// when the speaker is busy at first. Mutation: don't mark the model change's cancel as sent.
+#[test]
+fn a_model_changes_cancel_is_sent_once_and_still_quiets_the_adopted_run() {
+    for (escape, busy) in [(false, false), (true, false), (false, true)] {
+        let now = Instant::now();
+        let (mut shell, heard) = released(now);
+        let (commands, _tail) = shell.link.output().scripted(1);
+        answer(&mut shell, Phase::Thinking);
+        shell.link.set_recorded_generation(1);
+        let session = shell.session.clone().expect("connected");
+        let change = ControlToBrain::ThreadOp(ThreadOp::SetModel {
+            request: 1,
+            thread: ThreadId(1),
+            choice: None,
+        });
+        while heard.try_recv().is_ok() {}
+        assert!(shell.link.send_control(&session, change));
+        if busy {
+            shell.link.output().refuse(1);
+        }
+        if escape {
+            assert!(!shell.escape(Panel::Closed, now));
+        } else {
+            leave_for_task(&mut shell, now);
+        }
+        // A busy speaker's retry is due `STOP_RETRY` after the offer, which read the clock.
+        for tick in 1..=3 {
+            shell.native(NativeEvent::Tick, Instant::now() + STOP_RETRY * 10 * tick);
+        }
+        assert_eq!(cancels(&heard, G1), 1, "escape {escape}, busy {busy}");
+        let commands: Vec<_> = commands.try_iter().collect();
+        assert_eq!(
+            commands,
+            [Command::Stop(ANSWER)],
+            "escape {escape}, busy {busy}"
+        );
+        assert!(session.open(), "escape {escape}, busy {busy}");
+    }
+}
+
+/// A retired hold whose cancel the pair refuses ends that pair: a cancel the brain never got
+/// can't be undone locally. Mutation: `owner::enqueue` doesn't end the pair.
+#[test]
+fn a_refused_cancel_of_a_retired_hold_ends_its_pair() {
+    let now = Instant::now();
+    let (mut shell, heard) = released(now);
+    answer(&mut shell, Phase::Thinking);
+    let session = shell.session.clone().expect("connected");
+    drop(heard);
+    leave_for_task(&mut shell, now);
+    assert!(!session.open(), "the pair ended");
+}
+
+/// Leaving an adopted hold's conversation while the speaker's owner is busy arms the stop's
+/// retry in that same turn. Mutation: offer the retirement's stop only at the next event.
+#[test]
+fn leaving_an_adopted_hold_with_a_busy_speaker_arms_its_retry() {
+    let now = Instant::now();
+    let (mut shell, heard) = released(now);
+    escape::speak(&shell, Some((ANSWER.0, now + Duration::from_secs(600))));
+    answer(&mut shell, Phase::Thinking);
+    while heard.try_recv().is_ok() {}
+    shell.owed.clear();
+    shell.link.output().refuse(1);
+    leave_for_task(&mut shell, now);
+    assert_eq!(cancels(&heard, G1), 1);
+    assert_eq!(quieted(&shell), []);
+    let retry = shell
+        .hold
+        .stop_retry
+        .expect("the stop waits to be offered again");
+    let woken =
+        (shell.owed.iter()).any(|owed| matches!(owed, Owed::Next(Next::Wake(at)) if *at == retry));
+    assert!(woken, "the pump wakes for the retry");
 }

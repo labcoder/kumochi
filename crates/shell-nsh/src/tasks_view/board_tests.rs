@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 
 use kumochi_protocol::message::{TaskCounts, ThreadId};
-use kumochi_shell_core::tasks::wide;
+use kumochi_shell_core::tasks::{Tally, wide};
 use nsh_core::element::{Component, NoEvent, Root, Scope};
 use nsh_core::{
     Core, EllipsizeMode, EventKind, EventPayload, MountItem, Points, PressEvent, Size as Extent,
@@ -126,6 +126,13 @@ fn board_cards() -> Cards {
         }),
         list: List::Ready,
         hidden: 2,
+        tally: Tally {
+            needs_you: 2,
+            working: 1,
+            done: 1,
+            earlier: 1,
+            sleeping: 2,
+        },
         shown_ms: SHOWN_MS,
         ..Cards::default()
     }
@@ -292,6 +299,10 @@ fn an_empty_column_keeps_its_header_with_0_and_its_tile() {
             vec![card(4, "Clouds deck", Some("Here are your slides"), 20)],
         )],
         hidden: 0,
+        tally: Tally {
+            done: 1,
+            ..Tally::default()
+        },
         ..board_cards()
     };
     let (_, items) = mounted(done, 920.0, Part::Overview);
@@ -479,5 +490,32 @@ fn a_task_open_at_920_leaves_all_tasks_and_next_to_the_sidebar() {
     assert!(
         !wide.iter().any(|text| text.starts_with("Next")),
         "{wide:?}"
+    );
+}
+
+/// Mutation: count each tile or header from the cards on this page.
+#[test]
+fn the_tiles_and_headers_count_the_whole_list_not_this_page() {
+    let cards = Cards {
+        tally: Tally {
+            needs_you: 120,
+            working: 1,
+            done: 30,
+            earlier: 7,
+            sleeping: 2,
+        },
+        ..board_cards()
+    };
+    let (_, items) = mounted(cards, 920.0, Part::Overview);
+    let all = said(&items);
+    assert_eq!(
+        all[2..9],
+        ["120", "Needs you", "1", "Working", "\u{2713}", "37", "Done"],
+        "the tiles add Earlier's under Done's"
+    );
+    assert_eq!(
+        all[9..11],
+        ["Needs you", "120"],
+        "the column's header counts every task it holds"
     );
 }

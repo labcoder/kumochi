@@ -134,5 +134,7 @@ wgpu-core = { path = "vendor/wgpu-core" }
 [patch."https://github.com/longbridge/nsh"]
 nsh-core = { path = "vendor/nsh-core" }
 nsh-engine = { path = "vendor/nsh-engine" }
+# Asks for no wgpu back ends itself, so Windows builds leave Vulkan out (vendor/nsh-engine).
+nsh-gpu = { path = "vendor/nsh-gpu" }
 nsh-platform-windows = { path = "vendor/nsh-platform-windows" }
 nsh-platform-macos = { path = "vendor/nsh-platform-macos" }

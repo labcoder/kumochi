@@ -1487,7 +1487,7 @@ fn a_local_send_goes_only_to_a_model_its_server_offers_now() {
     let local = kumochi_protocol::message::ConnectionKind::LocalChat;
     let mut core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
     core.handle(kind_ready(local, 5)).expect("never stale");
-    assert!(core.offered(on(local, 5), Some("haiku")));
+    assert!(core.offered(on(local, 5), Some("haiku"), None));
     core.handle(Input::Engines(
         local,
         Availability::Ready(Ready {
@@ -1498,5 +1498,5 @@ fn a_local_send_goes_only_to_a_model_its_server_offers_now() {
         }),
     ))
     .expect("never stale");
-    assert!(!core.offered(on(local, 5), Some("haiku")));
+    assert!(!core.offered(on(local, 5), Some("haiku"), None));
 }

@@ -6,6 +6,7 @@ use kumochi_protocol::message::{
 };
 
 use super::{Ctx, Facts, Owner, Step, Steps};
+use crate::custody::Enqueued;
 use crate::link::{LinkHandle, Session};
 use crate::platform::microphone::CollectionGate;
 use crate::presence::wanted::Ending;
@@ -107,6 +108,7 @@ fn a_recognition_that_replaces_a_pending_hold_fits_its_steps_in_order() {
         [
             Step::StopLine,
             Step::MarksDropped(GestureId(1)),
+            Step::Cancelled(GestureId(1), 1, Enqueued::Covered),
             Step::Notice {
                 release: true,
                 text: Text::HoldCancelled,
@@ -114,7 +116,7 @@ fn a_recognition_that_replaces_a_pending_hold_fits_its_steps_in_order() {
             Step::TurnEnded(None),
             Step::Dismiss(ticket),
         ],
-    ) = <[Step; 5]>::try_from(steps.into_iter().collect::<Vec<_>>())
+    ) = <[Step; 6]>::try_from(steps.into_iter().collect::<Vec<_>>())
     else {
         panic!("the replaced hold's end, then the panels");
     };

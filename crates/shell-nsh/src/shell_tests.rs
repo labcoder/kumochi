@@ -27,7 +27,7 @@ mod compose;
 #[path = "shell/chat/edits_tests.rs"]
 mod edits;
 #[path = "shell/escape_tests.rs"]
-mod escape;
+pub(in crate::platform::shell) mod escape;
 #[path = "shell/chat/issues_tests.rs"]
 mod issues;
 #[path = "shell/chat/tasks_tests.rs"]
@@ -1560,7 +1560,7 @@ pub(super) fn typed(
 }
 
 /// The explicit request to type, then what it owed the root.
-pub(super) fn open(shell: &mut Shell) -> Vec<String> {
+pub(in crate::platform::shell) fn open(shell: &mut Shell) -> Vec<String> {
     assert!(
         shell
             .native(NativeEvent::OpenTyping, Instant::now())
@@ -1570,7 +1570,7 @@ pub(super) fn open(shell: &mut Shell) -> Vec<String> {
 }
 
 /// Opening `opening` shown and activated, owing nothing.
-pub(super) fn active(shell: &mut Shell, opening: u64) {
+pub(in crate::platform::shell) fn active(shell: &mut Shell, opening: u64) {
     let events = [TypingEvent::Shown(opening), TypingEvent::Activated(opening)];
     assert_eq!(typed(shell, events).len(), 0);
 }

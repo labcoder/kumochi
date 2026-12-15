@@ -320,6 +320,7 @@ fn choice_row(
         .h(px(28.0))
         .px(px(8.0))
         .rounded(px(6.0))
+        .text_color(|| theme().popover_foreground)
         .accessible(true)
         .accessibility_state(move || AccessibilityState {
             selected: picked(),
@@ -339,6 +340,77 @@ fn choice_row(
                 clear()
             }
         },
-        || theme().foreground,
+        || theme().popover_foreground,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use nsh_core::element::{Component, Environment, NoEvent, Root, Scope};
+    use nsh_core::platform::Idiom;
+    use nsh_core::tailwind::state::HOVERED;
+    use nsh_core::{ApproxTextEngine, Core, MountItem, Points, Size};
+
+    use super::*;
+    use crate::ui::theme::{Look, appearance, tokens};
+
+    struct Choices;
+
+    impl Component for Choices {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            view()
+                .flex_col()
+                .child(choice_row("Normal".into(), || false, || false))
+                .child(choice_row("Highlighted".into(), || false, || true))
+                .child(choice_row("Selected".into(), || true, || false))
+        }
+    }
+
+    #[test]
+    fn overlay_picker_labels_and_ticks_keep_the_foreground_across_states() {
+        for (look, foreground) in [(Look::Day, 0x1B1A_2BFF), (Look::Dusk, 0xF5F3_FFFF)] {
+            let mut core = Core::new(ApproxTextEngine, Size::new(Points(440.0), Points(320.0)));
+            core.set_environment(Environment {
+                idiom: Idiom::Desktop,
+                ..Environment::default()
+            });
+            core.set_tokens(tokens().expect("product theme"));
+            core.set_appearance(appearance(look));
+            core.mount_root(&Root::new::<Choices>(|| ()));
+            let mut items = core.commit().expect("picker rows mounted").items;
+            let hovered = items
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::ViewProps { id, props }
+                        if props.accessibility.label.as_deref() == Some("Selected") =>
+                    {
+                        Some(*id)
+                    }
+                    _ => None,
+                })
+                .expect("the selected row");
+            for hover in [false, true] {
+                if hover {
+                    core.set_states(hovered, HOVERED);
+                    items.extend(core.commit().expect("the hover wash changed").items);
+                }
+                for label in ["Normal", "Highlighted", "Selected", "✓"] {
+                    let ink = items
+                        .iter()
+                        .rev()
+                        .find_map(|item| match item {
+                            MountItem::Text { text, .. } if text.text == label => {
+                                Some(text.spans[0].style.color.0)
+                            }
+                            _ => None,
+                        })
+                        .expect("the choice text is rendered");
+                    assert_eq!(ink, foreground, "{look:?} {label}, hover: {hover}");
+                }
+            }
+        }
+    }
 }

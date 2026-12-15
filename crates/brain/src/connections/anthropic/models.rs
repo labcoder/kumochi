@@ -9,11 +9,13 @@
 //! learns it. Streaming support requires eager input streaming on the tool.
 //! Image input alone is the entry's own `capabilities.image_input.supported`, in the same
 //! reference, checked 2026-11-20.
+//! Effort uses the entry's per-level `capabilities.effort` flags in that reference, checked
+//! 2026-12-15. The four known models use adaptive thinking when `thinking` is omitted.
 
 use zeroize::Zeroizing;
 
 use kumochi_protocol::Secret;
-use kumochi_protocol::message::{KeyRejection, ModelInfo, ModelName, ModelSlug};
+use kumochi_protocol::message::{Effort, EffortSet, KeyRejection, ModelInfo, ModelName, ModelSlug};
 use serde::Deserialize;
 
 use super::key::AnthropicKey;
@@ -27,10 +29,6 @@ use crate::connections::model::{
 
 /// Brain-local support flags, false until support has been established.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent provider capability flags"
-)]
 pub struct Capabilities {
     /// Image input is supported.
     pub images: bool,
@@ -38,8 +36,6 @@ pub struct Capabilities {
     pub pdfs: bool,
     /// Tool arguments can arrive incrementally.
     pub tool_argument_streaming: bool,
-    /// The effort parameter is supported.
-    pub effort: bool,
 }
 
 /// A bounded display model and the brain's conservative capability facts.
@@ -86,6 +82,26 @@ impl Entry {
             .as_ref()
             .and_then(|capabilities| capabilities.pointer("/image_input/supported"))
             == Some(&serde_json::Value::Bool(true))
+    }
+
+    fn efforts(&self) -> Option<EffortSet> {
+        let effort = self.capabilities.as_ref()?.get("effort")?;
+        if effort["supported"].as_bool() != Some(true) {
+            return None;
+        }
+        EffortSet::new(
+            [
+                (Effort::Low, "low"),
+                (Effort::Medium, "medium"),
+                (Effort::High, "high"),
+                (Effort::XHigh, "xhigh"),
+                (Effort::Max, "max"),
+            ]
+            .into_iter()
+            .filter_map(|(level, name)| {
+                (effort[name]["supported"].as_bool() == Some(true)).then_some(level)
+            }),
+        )
     }
 }
 
@@ -194,13 +210,12 @@ fn catalog(status: u16, bytes: &[u8]) -> Result<Vec<CatalogModel>, CheckError> {
             info: ModelInfo {
                 slug,
                 display_name,
-                supported_efforts: None,
+                supported_efforts: entry.efforts(),
             },
             capabilities: Capabilities {
                 images,
                 pdfs: known,
                 tool_argument_streaming: known,
-                effort: known,
             },
         });
     }

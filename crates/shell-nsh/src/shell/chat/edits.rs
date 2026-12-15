@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{ControlToBrain, Deleted, RunId, ThreadId, ThreadKind, ThreadOp};
-use kumochi_shell_core::custody::Veto;
+use kumochi_shell_core::custody::{SlotKey, Veto};
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::Open;
@@ -34,10 +34,15 @@ impl Shell {
             }
             m.overview.failed = None;
             m.overview.dirty = true;
+            let m = &mut *m;
+            m.browse.hold_tasks(m.runs.deleting());
             m.refresh();
+            // Only a hold for this task goes; one for another conversation stays.
+            let retired = m.compose.boxes.custody.retire_on(SlotKey::Task(thread));
+            m.retired(retired);
         }
-        self.hold_cancel();
-        self.link.delete(thread);
+        self.carry_out(now);
+        self.link.hold_delete(thread);
         self.send_deletes(now);
     }
 
@@ -132,6 +137,8 @@ impl Shell {
             if outcome != Deleted::NotHidden {
                 m.threads.deleted(thread);
             }
+            let m = &mut *m;
+            m.browse.hold_tasks(m.runs.deleting());
             m.overview.dirty = true;
             m.refresh();
         }
