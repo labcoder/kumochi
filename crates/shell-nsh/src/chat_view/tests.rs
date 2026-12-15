@@ -1304,6 +1304,39 @@ fn latest_returns_to_the_true_end_without_following_a_reader_near_it() {
 }
 
 #[test]
+fn latest_floats_over_the_list_so_reaching_the_end_keeps_its_viewport_and_extent() {
+    let mut m = Mounted::new(1);
+    let height = |m: &Mounted| {
+        m.core
+            .measure(m.list())
+            .expect("mounted list")
+            .frame
+            .size
+            .height
+    };
+    assert_eq!(m.button("Latest ↓"), None);
+    let (viewport, end) = (height(&m), m.end());
+    m.scroll(end - 120.0);
+    m.reading(HistoryEdge::Inside);
+    assert!(
+        m.button("Latest ↓").is_some(),
+        "reading above the end offers Latest"
+    );
+    assert_eq!(height(&m), viewport, "Latest takes no height from the list");
+    assert_eq!(m.end(), end, "the scroll extent under the thumb stays put");
+
+    m.scroll(end);
+    m.settle();
+    let Ok(Input::Scrolled(_, Reading::Following, HistoryEdge::Newer)) = m.inputs.try_recv() else {
+        panic!("arriving at the end follows it");
+    };
+    assert!(m.inputs.is_empty(), "one arrival, no pause from a resize");
+    assert_eq!(m.button("Latest ↓"), None);
+    assert_eq!((height(&m), m.end()), (viewport, end));
+    assert_eq!(m.physical_sample().offset.y.0, end, "still at the end");
+}
+
+#[test]
 fn a_failed_history_read_offers_retry_until_the_page_is_read_or_history_goes_offline() {
     let mut m = Mounted::new(0);
     assert_eq!(m.words(), ["Loading messages…"]);

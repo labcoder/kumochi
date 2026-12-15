@@ -1614,7 +1614,10 @@ or restore acknowledgment is not a choice to follow. Ambiguous movement detaches
 the last measured message or end across host changes until it can be measured. While following,
 the list stays within one point of the newest end. Page Up and Page Down request adjacent pages;
 End goes to Latest, retiring any older in-flight request. A tall row keeps its relative depth
-when it rewraps.
+when it rewraps. Latest floats over the list's bottom edge, and following is a bound list setting
+(`follow_end_while`), so arriving at the end or leaving it changes neither the list's height, which
+would move the extent under the scrollbar's thumb, nor the scope that owns its pending
+measurements (OSC-1735).
 
 #### Answers as rich text
 
@@ -3334,6 +3337,11 @@ shown, so End or Latest is never followed by an older reader move carrying the c
 `cargo test -p nsh-platform-macos --lib reader_input` and `--lib a_counted_command` check them. The patch also drops the package's dev-dependencies, which only its integration tests
 use, so Cargo runs its unit tests from the workspace. The `under` test runs only on a Mac:
 `cargo test -p nsh-platform-macos --lib under`.
+
+The core's patch also adds `ListLayout::follow_end_while`, `follow_end` as a bound setting that
+`None` turns off. Upstream sets following only as a list is made, so Chat made its list again each
+time the reader arrived at the end or left it, and the tasks that list's scope owned, such as Page
+Up's measurement, were dropped (OSC-1735).
 
 The Windows backend's patch keeps the process's multithreaded apartment alive
 (`CoIncrementMTAUsage`) once `richedit::lib` loads `msftedit.dll`. msftedit keeps COM objects

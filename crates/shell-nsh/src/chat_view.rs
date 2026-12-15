@@ -20,7 +20,7 @@ use nsh_core::element::{
 };
 use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
 use nsh_core::{
-    KeyCapture, KeyEvent,
+    KeyCapture, KeyEvent, PointerEvents,
     keymap::{Key, Keystroke, Modifiers},
 };
 use time::{Date, UtcDateTime, macros::format_description};
@@ -632,6 +632,7 @@ impl List {
             .content_padding_x(px(LIST_SIDE))
             .content_padding_top(px(LIST_TOP))
             .footer(view().h(px(LIST_BOTTOM)).element_ref(&self.bottom))
+            .follow_end_while(move || follow.get().then_some(px(1.0)))
             .size_full()
             .role(AccessibilityRole::List)
             .focusable(move || self.active.get())
@@ -679,11 +680,6 @@ impl List {
                     self.width.set(bounds.size.width);
                 }
             });
-            let list = if follow.get() {
-                list.follow_end(px(1.0))
-            } else {
-                list
-            };
             // Rows scrolled under the top fade out over its inset; at rest the fade covers no row.
             view().size_full().child(list).mask_linear(
                 deg(180.0),
@@ -777,37 +773,14 @@ pub(crate) fn content(
     view()
         .size_full()
         .flex_col()
-        .child(view().flex_1().min_h(px(0.0)).child(list.rows()))
-        .child(when(
-            move || {
-                conversation.page.with(|p| match p.tail {
-                    Tail::Evicted => true,
-                    Tail::Newest => conversation.reading.get() != Reading::Following,
-                    Tail::Unknown => false,
-                })
-            },
-            move || {
-                let visit = list.visit.get();
-                let label = move || {
-                    conversation.page.with(|p| {
-                        conversation.strings.with(|s| {
-                            if p.writing {
-                                s.with_names(Text::ChatAnsweringLatest, &p.assistant)
-                            } else {
-                                s.get(Text::ChatLatest)
-                            }
-                        })
-                    })
-                };
-                view()
-                    .items_center()
-                    .child(floating(label, Kind::Secondary).on_press(move || {
-                        if list.accepts(visit) {
-                            list.latest();
-                        }
-                    }))
-            },
-        ))
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .relative()
+                .child(list.rows())
+                .child(latest(list)),
+        )
         .child(dynamic(move || {
             conversation
                 .page
@@ -817,6 +790,47 @@ pub(crate) fn content(
         .child(dynamic(move || {
             question.get().map(|shown| issue_question(list, shown))
         }))
+}
+
+/// Latest floats over the list's bottom edge: taking height would resize the list each time
+/// arriving at the end hides it, moving the extent under the reader's thumb (OSC-1735).
+fn latest(list: List) -> impl IntoElement {
+    let conversation = list.conversation;
+    when(
+        move || {
+            conversation.page.with(|p| match p.tail {
+                Tail::Evicted => true,
+                Tail::Newest => conversation.reading.get() != Reading::Following,
+                Tail::Unknown => false,
+            })
+        },
+        move || {
+            let visit = list.visit.get();
+            let label = move || {
+                conversation.page.with(|p| {
+                    conversation.strings.with(|s| {
+                        if p.writing {
+                            s.with_names(Text::ChatAnsweringLatest, &p.assistant)
+                        } else {
+                            s.get(Text::ChatLatest)
+                        }
+                    })
+                })
+            };
+            view()
+                .absolute()
+                .left(px(0.0))
+                .right(px(0.0))
+                .bottom(px(0.0))
+                .items_center()
+                .pointer_events(PointerEvents::BoxNone)
+                .child(floating(label, Kind::Secondary).on_press(move || {
+                    if list.accepts(visit) {
+                        list.latest();
+                    }
+                }))
+        },
+    )
 }
 
 /// File issue's question over the conversation: the exact card it files, Cancel first. Esc and
