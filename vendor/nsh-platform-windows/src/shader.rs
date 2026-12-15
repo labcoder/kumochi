@@ -178,6 +178,8 @@ struct Opened {
     /// The device generation they were opened in.
     generation: u64,
     fence: ID3D11Fence,
+    /// The last value it was asked to signal.
+    last: u64,
     /// The bitmaps by texture handle.
     bitmaps: Vec<(usize, ID2D1Bitmap1)>,
 }
@@ -205,6 +207,7 @@ fn open(
                 set: shared.set,
                 generation,
                 fence,
+                last: 0,
                 bitmaps: Vec::new(),
             }
         }
@@ -235,6 +238,7 @@ fn open(
             bitmap
         }
     };
+    opened.last = opened.last.max(shared.value);
     SIGNALS.with(|s| {
         s.borrow_mut()
             .push((opened.fence.clone(), shared.value, generation))
@@ -476,6 +480,50 @@ thread_local! {
 
 pub(crate) fn clear_thread_cache() {
     let _ = SIGNALS.try_with(|s| s.borrow_mut().clear());
+}
+
+/// The window device's copies of the shared textures' fences, each with the last value it was
+/// asked to signal: once each passed it, that device is done with the textures.
+struct Consumers(Vec<(ID3D11Fence, u64)>);
+
+// SAFETY: a fence's methods are free-threaded; only `GetCompletedValue` is called.
+unsafe impl Send for Consumers {}
+
+impl Consumers {
+    fn at_rest(&self) -> bool {
+        self.0.iter().all(|(fence, last)| {
+            // SAFETY: a read-only query on a fence this holds; a removed device's reads MAX.
+            let completed = unsafe { fence.GetCompletedValue() };
+            completed >= *last
+        })
+    }
+}
+
+/// Whether the window's device is done with the shared textures `surface`'s views opened, for
+/// the lost device's replacement ([`Renderer::replace_dx12`]); taken before
+/// [`detach_renderer`] forgets them. Submits the signals the device holds.
+pub(crate) fn consumers(surface: &Surface) -> impl Fn() -> bool + Send + 'static {
+    let fences: Vec<_> = surface
+        .shader_views
+        .borrow()
+        .iter()
+        .filter_map(|v| v.upgrade())
+        .filter_map(|view| {
+            let state = view.try_state()?;
+            let opened = state.shader.as_ref()?.opened.borrow();
+            opened.as_ref().map(|o| (o.fence.clone(), o.last))
+        })
+        .collect();
+    if !fences.is_empty()
+        && let Ok(gfx) = crate::gfx::get()
+        // SAFETY: a COM call on the live device.
+        && let Ok(context) = unsafe { gfx.d3d.GetImmediateContext() }
+    {
+        // SAFETY: submits what the immediate context holds, the fences' signals among it.
+        unsafe { context.Flush() };
+    }
+    let consumers = Consumers(fences);
+    move || consumers.at_rest()
 }
 
 /// Disconnects every view from the removed generation; the replacement reattaches live layers

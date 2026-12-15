@@ -161,10 +161,15 @@ impl Renderer {
     /// Opens and proves an independent replacement on the same adapter, off the calling thread,
     /// once this removed device is released there: Direct3D 12 opened no new device on an adapter
     /// while the process's own removed device on it lived, so the caller hands over its last
-    /// reference.
+    /// reference. The shared textures a frame was submitted to keep it as well, until
+    /// `at_rest` shows every device that opened them is done with them.
     /// `false` means no attempt was admitted and `done` was dropped. A refused attempt
     /// (`done(None)`) or loss of its replacement is terminal: all surfaces share one attempt.
-    pub fn replace_dx12(self, done: impl FnOnce(Option<Renderer>) + Send + 'static) -> bool {
+    pub fn replace_dx12(
+        self,
+        at_rest: impl Fn() -> bool + Send + 'static,
+        done: impl FnOnce(Option<Renderer>) + Send + 'static,
+    ) -> bool {
         let Some(old) = self.dx12.as_ref() else {
             return false;
         };
@@ -178,6 +183,11 @@ impl Renderer {
             move || {
                 // wgpu waits for the queue as it drops, at once on a removed device.
                 drop(self);
+                if waited(&at_rest) {
+                    crate::shader_surfaces::release_retired();
+                } else {
+                    log::warn!("shaders: the lost device's shared textures are still read");
+                }
                 independent(luid, format)
             },
             done,
@@ -240,18 +250,36 @@ mod tests {
 /// pipeline thread and DirectComposition's hold on a hosted swap chain are the candidates.
 const RELEASED_WITHIN: Duration = Duration::from_secs(2);
 
-pub(super) fn independent(luid: LUID, format: PixelFormat) -> Option<Renderer> {
+/// Whether `done` holds within [`RELEASED_WITHIN`].
+fn waited(mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + RELEASED_WITHIN;
-    let (instance, adapter) = loop {
-        if let Some(offered) = offered(luid) {
-            break offered;
-        }
+    while !done() {
         if Instant::now() >= deadline {
-            return None;
+            return false;
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+pub(super) fn independent(luid: LUID, format: PixelFormat) -> Option<Renderer> {
+    let Some(sdk) = system_sdk() else {
+        log::warn!("shaders: no system Direct3D 12 runtime for a replacement");
+        return None;
     };
-    let (device, queue) = Renderer::request_device(&adapter).ok()?;
+    let mut found = None;
+    if !waited(|| {
+        found = offered(luid, &sdk);
+        found.is_some()
+    }) {
+        log::warn!("shaders: the lost device's adapter offered no new device");
+        return None;
+    }
+    let (instance, adapter) = found?;
+    let Ok((device, queue)) = Renderer::request_device(&adapter) else {
+        log::warn!("shaders: the adapter refused a replacement device");
+        return None;
+    };
     let renderer = Renderer::from_device(format, device, queue, instance, adapter);
     let new = &renderer.dx12.as_ref()?.raw;
     // SAFETY: a read-only identity query on the new device.
@@ -260,6 +288,7 @@ pub(super) fn independent(luid: LUID, format: PixelFormat) -> Option<Renderer> {
         || !executed(&renderer)
         || renderer.dx12_lost()
     {
+        log::warn!("shaders: the replacement device failed its proof");
         return None;
     }
     Some(renderer)
@@ -267,10 +296,10 @@ pub(super) fn independent(luid: LUID, format: PixelFormat) -> Option<Renderer> {
 
 /// A fresh instance and its adapter with `luid`, once that adapter offers a device: none does
 /// while the process's own removed device on it still lives.
-fn offered(luid: LUID) -> Option<(wgpu::Instance, wgpu::Adapter)> {
+fn offered(luid: LUID, sdk: &wgpu::wgt::Dx12AgilitySDK) -> Option<(wgpu::Instance, wgpu::Adapter)> {
     let mut desc =
         super::shader_instance_descriptor(wgpu::Backends::DX12, wgpu::InstanceFlags::empty());
-    desc.backend_options.dx12.agility_sdk = Some(system_sdk()?);
+    desc.backend_options.dx12.agility_sdk = Some(sdk.clone());
     no_present_wait(&mut desc);
     let instance = wgpu::Instance::new(desc);
     let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12));

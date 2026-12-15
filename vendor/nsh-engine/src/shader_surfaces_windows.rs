@@ -29,7 +29,7 @@
 //! [`ShaderView::show_on_surfaces`]: crate::shader::ShaderView::show_on_surfaces
 
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
 };
 
@@ -72,8 +72,9 @@ mod state {
 /// backend signals it after each frame that drew one of the view's
 /// textures.
 struct Fence {
-    device: ID3D12Device,
+    // Dropped before the device that made it, which may go with it.
     fence: ID3D12Fence,
+    device: ID3D12Device,
     handle: HANDLE,
     /// The value the backend signals after the next frame that draws.
     next: AtomicU64,
@@ -180,11 +181,43 @@ impl Drop for Surfaces {
             },
         ) {
             // A removed fence proves neither producer nor consumer rest. Keep both sides
-            // of the shared allocation, including the NT handles, until process exit.
-            std::mem::forget(std::mem::take(&mut self.slots));
-            std::mem::forget(self.fence.take());
+            // of the shared allocation, including the NT handles, until the consumer's own
+            // fences show it is (`release_retired`). They keep the removed device too.
+            let retired = Retired {
+                _slots: std::mem::take(&mut self.slots),
+                _fence: self.fence.take(),
+            };
+            RETIRED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(retired);
         }
     }
+}
+
+/// A lost device's textures and fence that a frame was submitted to, kept until their consumer
+/// is at rest.
+struct Retired {
+    _slots: Vec<Slot>,
+    _fence: Option<Fence>,
+}
+
+// SAFETY: as for `Surfaces`: NT handles and free-threaded Direct3D 12 objects, only dropped.
+unsafe impl Send for Retired {}
+
+static RETIRED: Mutex<Vec<Retired>> = Mutex::new(Vec::new());
+
+/// Drops every retained set; how many there were. Only once every device that opened them
+/// is done with them.
+// shortcut: releases the GPU views' (`crate::gpu`) sets as well, which nothing proves at rest;
+// Kumochi mounts none. Tag each set with its consumer when one does.
+pub(crate) fn release_retired() -> usize {
+    let retired = std::mem::take(
+        &mut *RETIRED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    retired.len()
 }
 
 fn retain_submitted(

@@ -658,11 +658,16 @@ impl Surface {
     }
 
     /// Detaches every view from the lost device, then hands it to `replace`,
-    /// which opens its replacement: Direct3D 12 opens no new device on the
+    /// which opens its replacement once the window's device is done with the
+    /// textures the views opened: Direct3D 12 opens no new device on the
     /// adapter of the process's own removed device while it still lives.
     fn lose_shader(
         self: &Rc<Self>,
-        replace: impl FnOnce(Renderer, Box<dyn FnOnce(Option<Renderer>) + Send>) -> bool,
+        replace: impl FnOnce(
+            Renderer,
+            Box<dyn Fn() -> bool + Send>,
+            Box<dyn FnOnce(Option<Renderer>) + Send>,
+        ) -> bool,
     ) {
         let (ack, applied) = crossbeam_channel::bounded(1);
         let (tx, result) = crossbeam_channel::bounded(1);
@@ -681,6 +686,7 @@ impl Surface {
             &mut *self.shader_device.borrow_mut(),
             ShaderDevice::Open(None),
         );
+        let at_rest = crate::shader::consumers(self);
         crate::navigation::device_lost(self);
         crate::shader::detach_renderer(self);
         let old = match old {
@@ -694,6 +700,7 @@ impl Surface {
         if let Some(old) = old
             && replace(
                 old,
+                Box::new(at_rest),
                 Box::new(move |candidate| {
                     // A successful proof runs on the device worker. A failed thread start can
                     // call back synchronously with None, which must never wait on the UI.
@@ -3031,7 +3038,7 @@ mod tests {
         mounted("ink", "plain");
         let (verified, entered) = crossbeam_channel::bounded(0);
         let mut worker = None;
-        surface.lose_shader(|candidate, reply| {
+        surface.lose_shader(|candidate, _, reply| {
             worker = Some(std::thread::spawn(move || {
                 verified.send(()).unwrap();
                 reply(Some(candidate));
@@ -3056,7 +3063,7 @@ mod tests {
         surface.handle(marker);
         worker.unwrap().join().unwrap();
         mounted("ink", "plain");
-        surface.lose_shader(|_, _| false);
+        surface.lose_shader(|_, _, _| false);
         mounted("plain", "ink");
         assert!(!surface.engine_environment().shaders);
         surface.stop();

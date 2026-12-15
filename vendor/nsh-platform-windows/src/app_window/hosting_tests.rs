@@ -639,7 +639,7 @@ fn a_removed_device_ends_hosting_and_its_replacement_hosts_again() {
     surface.set_shader_renderer_for_test(apart);
     let w = Hosting::on(app, MOVING).expect("a shader device");
     w.surface().drain();
-    removed_and_replaced(&w);
+    removed_and_replaced(&w, true);
     w.surface().stop();
 }
 
@@ -659,16 +659,53 @@ fn a_removed_own_device_is_released_and_replaced() {
         )));
     let w = Hosting::on(app, MOVING).expect("a shader device");
     w.surface().drain();
-    removed_and_replaced(&w);
+    removed_and_replaced(&w, true);
     w.surface().stop();
 }
 
-/// Hosts `w`'s fill, removes its device, and checks the fill is drawn, then
-/// hosted again on a replacement that renders.
+/// The same with the fill drawn by its window from shared textures when the
+/// device goes: the textures a frame went to keep the removed device until
+/// the window's device is done with them, and then they go too.
 #[cfg(all(feature = "dx12-shader-recovery", feature = "test-support"))]
-fn removed_and_replaced(w: &Hosting) {
-    let _ = w.run_until("hosted");
-    assert_eq!(w.host(), "hosted");
+#[test]
+#[ignore = "requires a GPU and a process of its own; run cargo test -p nsh-platform-windows --lib a_removed_drawn_device_is_released_and_replaced -- --ignored"]
+fn a_removed_drawn_device_is_released_and_replaced() {
+    if !alone("app_window::hosting_tests::a_removed_drawn_device_is_released_and_replaced") {
+        return;
+    }
+    let app = crate::app::AppView::new(None, Default::default()).unwrap();
+    app.surface()
+        .start(nsh_engine::EngineConfig::new(nsh_engine::App::Rust(
+            nsh_core::element::Root::new::<Still>(|| ()),
+        )));
+    let w = Hosting::on(app, MOVING).expect("a shader device");
+    w.surface().drain();
+    removed_and_replaced(&w, false);
+    w.surface().stop();
+}
+
+/// Hosts `w`'s fill (or has its window draw it once, unhosted), removes its
+/// device, and checks the fill is drawn, then hosted again on a replacement
+/// that renders.
+#[cfg(all(feature = "dx12-shader-recovery", feature = "test-support"))]
+fn removed_and_replaced(w: &Hosting, hosted: bool) {
+    if hosted {
+        let _ = w.run_until("hosted");
+        assert_eq!(w.host(), "hosted");
+    } else {
+        let drawn = bitmaps_for_test();
+        for _ in 0..400 {
+            if w.window.invalid.get() {
+                w.paint();
+            }
+            if bitmaps_for_test() > drawn {
+                break;
+            }
+            w.tick();
+        }
+        assert!(bitmaps_for_test() > drawn, "its window drew it");
+        assert_eq!(w.host(), "drawn");
+    }
     let old = w.surface().shader_renderer().expect("the device");
     assert!(old.remove_dx12_for_test(), "a DX12 device, removed");
     // Every holder lets go of a removed device before its replacement opens.
