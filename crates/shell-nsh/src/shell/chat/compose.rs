@@ -65,13 +65,13 @@ pub(crate) enum Told {
     Box(BoxTold),
 }
 
-/// The work a Stop is pressed for, as the box shows it: on `pair`, the hold taking input, the
-/// run that answers and the newest turn sent, and what waits to be sent: custody's intent, the
-/// send waiting on the drain, and the pictured send's cover, each by its identity.
+/// The work shown at the press. A released hold can still own its run while another gesture
+/// waits for that run's speech to drain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct StopFor {
     pub(crate) pair: u64,
     pub(crate) hold: Option<GestureId>,
+    pub(crate) waiting_hold: Option<GestureId>,
     pub(crate) run: Option<RunId>,
     pub(crate) newest: u32,
     pub(crate) waiting: Option<u64>,
@@ -87,8 +87,8 @@ impl StopFor {
             pair,
             hold: (custody.holding())
                 .filter(|(_, held)| *held == pair)
-                .map(|(gesture, _)| gesture)
-                .or_else(|| shell.hold_waiting(pair)),
+                .map(|(gesture, _)| gesture),
+            waiting_hold: shell.hold_waiting(pair),
             run: m.runs.stoppable(),
             newest: m.runs.newest_submission(),
             waiting: custody.waiting(),
@@ -104,7 +104,7 @@ impl StopFor {
 /// The box's Stop on its way to the pump, with a visit to go with: the hold it was pressed for
 /// stops taking input now, before the pump hears the press, and the press is posted.
 pub(crate) fn press_stop(stop: StopFor, fence: Option<&InputFence>, post: impl FnOnce(Input)) {
-    if let Some((gesture, fence)) = stop.hold.zip(fence) {
+    if let Some((gesture, fence)) = stop.waiting_hold.or(stop.hold).zip(fence) {
         fence.revoke(gesture);
     }
     post(Input::Stop(stop));
@@ -396,10 +396,15 @@ impl Shell {
     /// gone retires only its hold.
     fn stop_for(&mut self, stop: StopFor, visit: Option<&Visit>) {
         let now = Instant::now();
-        // A hold still waiting on the speech it cut ends first, so stopping that speech never
-        // lets it go on; one custody holds ends once its run is stopped.
-        let waited = (stop.hold).is_some_and(|gesture| self.drain_hold_gave_way(gesture, now));
-        let hold = stop.hold.filter(|_| !waited);
+        if let Some(gesture) = stop.waiting_hold {
+            self.drain_hold_gave_way(stop.pair, gesture, now);
+        }
+        let holds = [stop.hold, stop.waiting_hold];
+        let hold = self
+            .chat
+            .custody(|custody| custody.holding())
+            .filter(|(gesture, pair)| *pair == stop.pair && holds.contains(&Some(*gesture)))
+            .map(|(gesture, _)| gesture);
         let end_hold = |chat: &Chat| {
             if let Some(gesture) = hold {
                 chat.retire(chat.custody(|custody| custody.end(gesture, stop.pair)));
@@ -408,24 +413,26 @@ impl Shell {
         if visit.is_none() {
             return end_hold(&self.chat);
         }
+        if let Some(permit) = stop.cover {
+            let covering = (self.chat.0.borrow().compose.covering.as_ref()).map(ScreenSend::press);
+            if covering == Some((stop.pair, Some(permit))) {
+                self.cancel_cover();
+            }
+            return end_hold(&self.chat);
+        }
         if let Some(waiting) = stop.waiting {
             self.chat.custody(|custody| custody.withdraw_of(waiting));
         }
         if let Some(permit) = stop.drain {
             self.drain_gave_way(stop.pair, permit, now);
         }
-        let covering = (self.chat.0.borrow().compose.covering.as_ref()).map(ScreenSend::press);
-        // Its own cover ends the press, as Esc's does; the hold its press fenced still ends.
-        if (stop.cover).is_some_and(|permit| covering == Some((stop.pair, Some(permit))))
-            && self.cancel_cover()
-        {
-            return end_hold(&self.chat);
-        }
         let session = self.open_session().filter(|s| s.generation() == stop.pair);
         if let Some(session) = session.clone() {
             let fenced = {
                 let mut m = self.chat.0.borrow_mut();
-                let run = m.runs.stoppable_for(stop.run, stop.newest, stop.hold);
+                let run = holds
+                    .into_iter()
+                    .find_map(|gesture| m.runs.stoppable_for(stop.run, stop.newest, gesture));
                 run.and_then(|run| m.runs.fence_run(run))
             };
             if let Some(ControlToBrain::Stop { run, revealed }) = fenced {

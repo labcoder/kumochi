@@ -101,7 +101,7 @@ fn a_newer_waiting_send_survives_a_stale_stop() {
     assert_eq!(chat.turns().len(), 1, "the waiting send goes");
 }
 
-/// CAPS-1379: a stale Stop, delivered after turn 2 was sent, keeps turn 2's words: refused,
+/// A stale Stop, delivered after turn 2 was sent, keeps turn 2's words: refused,
 /// they come home to the box once. Mutation: `Veto::StopFor` clears every claim.
 #[test]
 fn a_stale_stop_keeps_a_later_turn_s_words() {

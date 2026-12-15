@@ -274,7 +274,7 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
   back through `unsent`, so nothing is sent after the cancel. They take back a press waiting for its
   pair's `TextReady` too (`withdraw`), a card's as well as a box's, so its ticket resumes nothing.
   The box's Stop takes back only the ones it was pressed for, by identity (`withdraw_of`, the
-  drain send's source), so a newer waiting send survives it.
+  drain send's permit), so a second press from the same field survives it.
 - Holds go through custody too. `Step::Begin` asks `hold` after the box's move is followed and any
   retirement it made is carried out, so that cancel is never owed against the new hold; `Owed` or
   `Nowhere` refuses the hold as a failed admission does. One executor, `Shell::carry_out`

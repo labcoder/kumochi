@@ -8,7 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 
-use kumochi_protocol::message::{DataToBrain, MicPcm, RunId, SceneFailure, SceneId, ThreadOp};
+use kumochi_protocol::message::{
+    Content, DataToBrain, MicPcm, RunId, SceneFailure, SceneId, ThreadOp,
+};
 use kumochi_render::fixture as stage;
 use kumochi_shell_core::link::policy::STOP_RETRY;
 use kumochi_shell_core::presenter::Completion;
@@ -104,7 +106,7 @@ impl VoiceBox {
 
     /// Kumo's box mounted as editor 9 and `words` sent from it: turn 1 goes.
     fn send(&mut self, words: &str, now: Instant) {
-        let _source = self.send_as(9, false, words, now);
+        let _source = self.send_as(9, None, words, now);
     }
 
     /// Kumo's box mounted as editor `editor`, the slot's unsent item restored first when
@@ -112,7 +114,7 @@ impl VoiceBox {
     fn send_as(
         &mut self,
         editor: u64,
-        restore: bool,
+        restore: Option<&str>,
         words: &str,
         now: Instant,
     ) -> kumochi_shell_core::custody::Source {
@@ -148,7 +150,7 @@ impl VoiceBox {
             answer: Answer::Applied(at),
         };
         self.deliver(boxed(answered(at)), now);
-        if restore {
+        if let Some(expected) = restore {
             let field = String::new();
             self.deliver(boxed(BoxInput::Restore { source: at, field }), now);
             let write = (self.shell.owed.drain(..))
@@ -159,6 +161,7 @@ impl VoiceBox {
                     _ => None,
                 })
                 .expect("the unsent item is restored");
+            assert_eq!(write.words.as_str(), expected);
             at.basis = write.generation;
             let answer = Answer::Applied(at);
             let id = write.id;
@@ -698,7 +701,7 @@ fn a_box_stop_on_an_adopted_hold_stops_its_run_and_speaker_once() {
     }
 }
 
-/// CAPS-909: a model change already queued G1's cancel; Stop before its reply sends no second
+/// A model change already queued G1's cancel; Stop before its reply sends no second
 /// one, and the pair stays open. Control: a local-only revoke still owes the cancel. Each change
 /// comes before the press, then after it: a press already fenced G1's input, so a later local
 /// revoke finds none and a later model change cancels nothing.
@@ -1023,24 +1026,33 @@ fn a_cancelled_turn_named_late_stops_only_its_drawing_and_cancels_its_late_commi
             "{end_first}: no second stop"
         );
 
-        let next = DataToShell::SceneStepCommit {
-            run: LATER,
-            scene: other,
-            index: 1,
-            step: drawing::rect("next"),
-            speech: None,
-        };
-        voice.shell.apply(LinkEvent::SceneData {
-            generation: 1,
-            frame: kumochi_scene::deferred::Deferred::new(next, 0),
-            bytes: drawing::FRAME,
-        });
-        let admitted = work.try_recv().expect("R6's next step is admitted");
-        voice.deliver(NativeEvent::Prepared(Box::new(admitted)), now);
-        let prepared = work.try_recv().expect("and then prepared");
-        voice.deliver(NativeEvent::Prepared(Box::new(prepared)), now);
-        assert!(work.is_empty(), "{end_first}: R6's step needs nothing more");
+        prepare_next_step(&mut voice, &work, other, now);
     }
+}
+
+fn prepare_next_step(
+    voice: &mut VoiceBox,
+    work: &async_channel::Receiver<Completion>,
+    other: SceneId,
+    now: Instant,
+) {
+    let next = DataToShell::SceneStepCommit {
+        run: LATER,
+        scene: other,
+        index: 1,
+        step: drawing::rect("next"),
+        speech: None,
+    };
+    voice.shell.apply(LinkEvent::SceneData {
+        generation: 1,
+        frame: kumochi_scene::deferred::Deferred::new(next, 0),
+        bytes: drawing::FRAME,
+    });
+    let admitted = work.try_recv().expect("R6's next step is admitted");
+    voice.deliver(NativeEvent::Prepared(Box::new(admitted)), now);
+    let prepared = work.try_recv().expect("and then prepared");
+    voice.deliver(NativeEvent::Prepared(Box::new(prepared)), now);
+    assert!(work.is_empty(), "R6's step needs nothing more");
 }
 
 /// A Stop pressed on pair 1 for typed turn 1's R5, delivered on pair 2 after R5 ended, while pair
@@ -1052,7 +1064,7 @@ fn a_stop_from_an_old_pair_leaves_the_new_pair_s_turn_of_the_same_number() {
     for branch in BRANCHES {
         let now = Instant::now();
         let mut voice = VoiceBox::open(branch, now);
-        let first = voice.send_as(9, false, "first", now);
+        let first = voice.send_as(9, None, "first", now);
         state(&mut voice.shell, 1, RUN, Phase::Answering, typed);
         let stop = voice.press(now);
         state(&mut voice.shell, 1, RUN, Phase::Done, None);
@@ -1066,11 +1078,11 @@ fn a_stop_from_an_old_pair_leaves_the_new_pair_s_turn_of_the_same_number() {
         voice.deliver(enter, now);
         let left = chat::boxed::BoxInput::Leave {
             source: first,
-            words: Default::default(),
+            words: Content::default(),
         };
         let left = NativeEvent::Compose(voice.visit.clone(), compose::Input::Box(left));
         voice.deliver(left, now);
-        let _second = voice.send_as(10, true, "second", now);
+        let _second = voice.send_as(10, Some("first"), "second", now);
         state(&mut voice.shell, 2, LATER, Phase::Answering, typed);
         assert_eq!(voice.shell.chat.runs().stoppable(), Some(LATER));
         drop(voice.controls());
@@ -1083,5 +1095,168 @@ fn a_stop_from_an_old_pair_leaves_the_new_pair_s_turn_of_the_same_number() {
             Some(LATER),
             "{branch:?}: pair 2's turn still moves"
         );
+    }
+}
+
+fn speech_pair(voice: &VoiceBox, active: Option<RunId>) {
+    use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
+
+    let session = voice.shell.open_session().expect("pair 1");
+    session.present_for_tests(active);
+    voice.shell.link.output().speech_for_tests(|speech| {
+        speech.pair = Some(PairForTests {
+            session: 1,
+            block: if active.is_some() {
+                TurnBlock::Speech
+            } else {
+                TurnBlock::Open
+            },
+            active: active.map(ActiveRun::Live),
+            ready: active.is_none(),
+            turns: active.is_none(),
+        });
+    });
+}
+
+fn overlapping(branch: Branch, now: Instant) -> VoiceBox {
+    let mut voice = VoiceBox::open(branch, now);
+    released(&mut voice, now);
+    let session = voice.shell.open_session().expect("pair 1");
+    let stopped = ControlToBrain::VoiceHoldStopped { gesture: G1 };
+    assert!(voice.shell.link.send_control(&session, stopped));
+    voice.shell.link.accept_recorded_microphone_stop(1, G1);
+    assert!(!voice.shell.link.voice_stop_pending());
+    let released = voice
+        .controls()
+        .into_iter()
+        .filter(|sent| matches!(sent, ControlToBrain::KeyUp { gesture: G1, .. }));
+    assert_eq!(released.count(), 1, "G1 was released");
+    state(&mut voice.shell, 1, RUN, Phase::Thinking, HOLD);
+    assert_eq!(voice.shell.chat.runs().stoppable(), Some(RUN));
+    speech_pair(&voice, Some(RUN));
+    voice
+        .shell
+        .link
+        .output()
+        .speech_for_tests(|s| s.lease = Some((1, RUN, now)));
+    let generation = voice
+        .shell
+        .link
+        .microphone_gate()
+        .arm(G2)
+        .expect("G1 joined");
+    let recognized = HoldKey::Recognized {
+        gesture: G2,
+        generation: Ok(generation),
+        qpc: 4,
+        checked: None,
+        pointer: None,
+        cut: Some((RUN, true, None)),
+    };
+    key(&mut voice.shell, recognized, now);
+    voice.shell.chat_settle(now);
+    let held = voice.shell.chat.custody(|custody| custody.holding());
+    assert_eq!(held, Some((G1, 1)), "G1 is still custody's");
+    assert_eq!(voice.shell.hold.barge.gesture(), Some(G2), "G2 waits");
+    assert!(voice.shell.link.input_is(G2), "G2 owns the input");
+    voice
+}
+
+#[test]
+fn a_stop_shown_while_waiting_follows_the_hold_into_custody() {
+    for visit_lost in [false, true] {
+        let now = Instant::now();
+        let mut voice = overlapping(Branch::Typed, now);
+        let shown = voice.shell.composer_for_tests().expect("open chat");
+        let stop = shown.stop.expect("G1 is still working");
+        speech_pair(&voice, None);
+        let at = now + RECHECK;
+        voice.deliver(NativeEvent::Tick, at);
+        assert_eq!(voice.shell.chat.custody(|c| c.holding()), Some((G2, 1)));
+        assert_eq!(cancellations(&voice.controls()), [G1]);
+        assert!(voice.shell.link.input_is(G2));
+        let fence = voice.shell.link.input_fence();
+        let mut posted = None;
+        compose::press_stop(stop, Some(&fence), |input| posted = Some(input));
+        assert!(!voice.shell.link.input_is(G2));
+        if visit_lost {
+            voice.deliver(
+                NativeEvent::Chat(Visit::new(Host::Panel(1)), chat::Input::Enter),
+                at,
+            );
+        }
+        let stop = NativeEvent::Compose(voice.visit.clone(), posted.expect("Stop posted"));
+        voice.deliver(stop, at);
+        assert_eq!(cancellations(&voice.controls()), [G2]);
+        assert_eq!(voice.shell.chat.custody(|c| c.holding()), None);
+        assert!(!voice.shell.hold.state.owns(G2));
+    }
+}
+
+#[test]
+fn a_stop_names_both_a_released_hold_and_the_hold_waiting_on_its_speech() {
+    const G3: GestureId = GestureId(3);
+    for branch in BRANCHES {
+        for quiet_first in [false, true] {
+            for visit_lost in [false, true] {
+                let case = format!("{branch:?} quiet first {quiet_first} visit lost {visit_lost}");
+                let now = Instant::now();
+                let mut voice = overlapping(branch, now);
+                let starts = voice.count_starts();
+                let stop = voice.press(now);
+                assert!(
+                    !voice.shell.link.input_is(G2),
+                    "{case}: G2's input goes at the press"
+                );
+                let NativeEvent::Compose(_, compose::Input::Stop(snapshot)) = &stop else {
+                    unreachable!("a Stop");
+                };
+                assert_eq!((snapshot.hold, snapshot.waiting_hold), (Some(G1), Some(G2)));
+                let replay =
+                    NativeEvent::Compose(voice.visit.clone(), compose::Input::Stop(*snapshot));
+                if visit_lost {
+                    let again = NativeEvent::Chat(Visit::new(Host::Panel(1)), chat::Input::Enter);
+                    voice.deliver(again, now);
+                }
+                if quiet_first {
+                    speech_pair(&voice, None);
+                    voice.deliver(NativeEvent::Tick, now + RECHECK);
+                }
+                voice.deliver(stop, now + RECHECK);
+                speech_pair(&voice, None);
+                let at = now + RECHECK * 2;
+                voice.deliver(NativeEvent::Tick, at);
+                let told = voice.controls();
+                assert!(
+                    !told
+                        .iter()
+                        .any(|sent| matches!(sent, ControlToBrain::KeyDown { .. })),
+                    "{case}: G2 never goes on"
+                );
+                assert_eq!(starts.load(Ordering::Relaxed), 0, "{case}: no microphone");
+                assert_eq!(voice.shell.hold.barge.gesture(), None, "{case}");
+                assert!(!voice.shell.hold.state.owns(G2), "{case}");
+                assert_eq!(
+                    stops(&told),
+                    [&plain_stop(RUN)],
+                    "{case}: the cut already stopped R5"
+                );
+                assert_eq!(cancellations(&told), [G1], "{case}");
+                assert_eq!(
+                    voice.shell.chat.custody(|c| c.holding()),
+                    None,
+                    "{case}: G1 retired"
+                );
+
+                warm(&mut voice.shell, G3, at);
+                recognize(&mut voice.shell, G3, None, at);
+                assert!(voice.shell.link.input_is(G3), "{case}: G3 starts");
+                voice.deliver(replay, at);
+                assert!(voice.shell.hold.state.owns(G3), "{case}: G3 holds");
+                assert!(voice.shell.link.input_is(G3), "{case}: G3 keeps its input");
+                assert!(cancellations(&voice.controls()).is_empty(), "{case}");
+                voice.shell.hold_cancel();
+            }
+        }
     }
 }

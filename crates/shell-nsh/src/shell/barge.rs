@@ -141,18 +141,17 @@ impl Shell {
     }
 
     /// The box's Stop ends the hold `gesture` it was pressed for while it waits on the drain, so
-    /// stopping the speech never lets it go on. False when it doesn't wait there.
+    /// stopping the speech never lets it go on.
     pub(in crate::platform::shell) fn drain_hold_gave_way(
         &mut self,
+        pair: u64,
         gesture: GestureId,
         now: Instant,
-    ) -> bool {
-        if self.hold.barge.gesture() != Some(gesture) {
-            return false;
+    ) {
+        if self.hold_waiting(pair) == Some(gesture) {
+            let steps = self.hold.barge.drop_hold(&self.hold.gates, Some(gesture));
+            self.apply_barge(steps, now);
         }
-        let steps = self.hold.barge.drop_hold(&self.hold.gates, Some(gesture));
-        self.apply_barge(steps, now);
-        true
     }
 
     /// One wake for the drain, read in one pass right before it decides.

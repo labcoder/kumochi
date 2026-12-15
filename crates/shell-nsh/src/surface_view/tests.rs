@@ -555,6 +555,7 @@ fn a_stop_with_no_visit_revokes_nothing_and_posts_nothing() {
     let stop = compose::StopFor {
         pair: 1,
         hold: Some(held),
+        waiting_hold: None,
         run: None,
         newest: 0,
         waiting: None,

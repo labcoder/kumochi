@@ -2853,3 +2853,37 @@ fn a_duplicate_stop_leaves_the_cover_pressed_again() {
         "its lease is kept"
     );
 }
+
+#[test]
+fn replaying_a_cover_stop_never_stops_the_run_beside_it() {
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    typed.send_pictured(WORDS, now);
+    let run = RunId(5);
+    typed.shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run,
+        thread: ThreadId(1),
+        phase: Phase::Thinking,
+        error: None,
+        origin: None,
+    });
+    typed.shell.chat_settle(now);
+    let stop = typed
+        .shell
+        .composer_for_tests()
+        .expect("open chat")
+        .stop
+        .expect("working");
+    assert_eq!(stop.run, Some(run));
+    assert!(stop.cover.is_some(), "the press names the cover");
+    for delivery in 1..=2 {
+        typed.ask(chat::compose::Input::Stop(stop), now);
+        assert!(!typed.shell.covering());
+        assert_eq!(
+            typed.shell.chat.runs().stoppable(),
+            Some(run),
+            "delivery {delivery}"
+        );
+    }
+}

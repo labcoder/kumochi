@@ -1592,7 +1592,7 @@ fn a_repeat_whose_wait_lost_its_pair_does_not_swallow_the_next_repeat() {
     assert_eq!(run(true, true), (1, Asking::Sending));
 }
 
-/// CAPS-1379: a Stop delivered twice, pressed for a send waiting on the drain, leaves that same
+/// A Stop delivered twice, pressed for a send waiting on the drain, leaves that same
 /// send pressed again from the same unchanged field: each press waits by its own permit.
 /// Mutation: match the waiting send by its pair alone.
 #[test]

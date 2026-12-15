@@ -353,7 +353,7 @@ fn a_waiting_hold_s_end_ends_it_whatever_the_keys_did_first() {
     assert_eq!(speaking.key_downs(), []);
 }
 
-/// CAPS-1379: Kumo's own run speaks and works while a hold recognized over that speech waits on
+/// Kumo's own run speaks and works while a hold recognized over that speech waits on
 /// its drain. The box's Stop, pressed from the composer the view was told, names that hold: its
 /// input goes at the press, and once the pair takes turns, before the press is delivered or
 /// after, it sends no `KeyDown` and never listens. Mutation: leave a hold waiting on the drain
@@ -407,7 +407,7 @@ fn a_box_stop_ends_a_hold_waiting_on_the_speech_it_cut() {
         }
         speaking
             .shell
-            .native(NativeEvent::Compose(visit.clone(), posted), due + RECHECK);
+            .native(NativeEvent::Compose(visit, posted), due + RECHECK);
         open_pair(&mut speaking, due + RECHECK * 2);
         assert_eq!(speaking.key_downs(), [], "{opens_first}: G1 never goes on");
         assert_eq!(speaking.shell.hold.barge.gesture(), None, "{opens_first}");
