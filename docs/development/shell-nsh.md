@@ -3377,7 +3377,8 @@ its configuration (a refused one, a lost device) or fails to give a texture thre
 row is dropped, and the fill is drawn again; an opaque window never asks to host. Hiding or
 closing the window, removing the layer and replacing the Direct3D 12 device end hosting at once:
 the visual's content is cleared and committed before the surface goes, so a hidden dock holds no
-swap chain. Snapshots draw fills only from textures, so they miss a hosted one (a `shortcut:`
+swap chain. A fill whose window hid renders one frame to shared textures right away, collected as
+it comes back into sight, so the window's first frame after the show draws it. Snapshots draw fills only from textures, so they miss a hosted one (a `shortcut:`
 in `host.rs`). The hosting tests (`app_window/hosting_tests.rs`) need a GPU, so all of them are
 `#[ignore]`d: each runs by name with `--ignored`, locally, not in CI, and fails rather than skips
 without one. Some use nsh-engine's `test-support` hooks
