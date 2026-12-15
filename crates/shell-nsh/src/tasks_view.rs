@@ -168,7 +168,7 @@ pub(crate) fn content(
     keep_focus(listed, move || !wide(), home.clone());
     keep_focus(on_board, boarding, home);
     let (searched, hide, show, unhide) = (send.clone(), send.clone(), send.clone(), send.clone());
-    let (start, begin, laid) = (send.clone(), send.clone(), send);
+    let (start, begin, laid, turn) = (send.clone(), send.clone(), send.clone(), send);
     let empty = move || cards.with(none_yet);
     let hidden_when_empty = move |s: StyleRefinement| if empty() { s.hidden() } else { s };
     let hidden = move || cards.with(|c| c.hidden);
@@ -293,7 +293,8 @@ pub(crate) fn content(
                                 || false,
                                 move || hide(TasksInput::Sleeping(Sleeping::Hidden)),
                             ))
-                        })),
+                        }))
+                        .child(pager::pager(cards, |open| open == Open::Overview, turn)),
                 ),
         )
 }
@@ -1003,6 +1004,8 @@ fn dot(group: Group, size: f32) -> impl IntoElement {
 
 #[path = "tasks_view/board.rs"]
 mod board;
+#[path = "tasks_view/pager.rs"]
+mod pager;
 pub(crate) use board::sidebar;
 
 #[path = "tasks_view/stopped.rs"]

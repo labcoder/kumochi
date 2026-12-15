@@ -35,15 +35,39 @@ const TOTALS: TaskTotals = TaskTotals {
 };
 
 fn window(request: u32, ids: &[u64], next: Option<TaskEdge>) -> DataToShell {
+    page(request, ids, None, next)
+}
+
+fn page(
+    request: u32,
+    ids: &[u64],
+    previous: Option<TaskEdge>,
+    next: Option<TaskEdge>,
+) -> DataToShell {
     DataToShell::TaskPage {
         request,
         result: TaskResult::Window {
             tasks: ids.iter().copied().map(task).collect(),
-            previous: None,
+            previous,
             next,
             totals: TOTALS,
         },
     }
+}
+
+/// Turns the page Browse offers now, as a press on its control would.
+fn turn(browse: &mut Threads, turn: Turn) -> bool {
+    let Some(paging) = browse.task_paging() else {
+        return false;
+    };
+    browse.turn_tasks(paging, turn)
+}
+
+/// The turns offered, as (previous, next, retry).
+fn offered(browse: &Threads) -> Option<(bool, bool, bool)> {
+    browse
+        .task_paging()
+        .map(|paging| (paging.previous, paging.next, paging.retry))
 }
 
 /// Each request as its id, words and seek; anything but a task page fails the test.
@@ -79,11 +103,11 @@ fn browse_shows_one_task_page_at_a_time_with_the_whole_lists_totals() {
     browse.apply(window(1, &[9, 8], Some(edge(8))));
     assert_eq!(rows(&browse), [9, 8]);
     assert_eq!(browse.task_totals(), Some(TOTALS));
-    browse.more_threads();
+    assert!(turn(&mut browse, Turn::More));
     assert_eq!(seeks(&mut browse), [(2, None, TaskSeek::After(edge(8)))]);
     browse.apply(window(2, &[7], None));
     assert_eq!(rows(&browse), [7], "the next page replaces the shown one");
-    browse.more_threads();
+    assert!(!turn(&mut browse, Turn::More));
     assert_eq!(
         seeks(&mut browse),
         Vec::new(),
@@ -105,7 +129,7 @@ fn a_changed_task_list_keeps_its_page_until_the_first_page_replaces_it() {
     let mut browse = browsing();
     seeks(&mut browse);
     browse.apply(window(1, &[9, 8], Some(edge(8))));
-    browse.more_threads();
+    assert!(turn(&mut browse, Turn::More));
     seeks(&mut browse);
     browse.apply(window(2, &[7], None));
     browse.run_state(ThreadId(3));
@@ -185,7 +209,7 @@ fn a_lost_connection_drops_the_page_in_flight_and_reads_the_first_page_again() {
     let mut browse = browsing();
     seeks(&mut browse);
     browse.apply(window(1, &[9, 8], Some(edge(8))));
-    browse.more_threads();
+    assert!(turn(&mut browse, Turn::More));
     assert_eq!(seeks(&mut browse), [(2, None, TaskSeek::After(edge(8)))]);
     browse.disconnected();
     assert_eq!(browse.task_totals(), None);
@@ -217,10 +241,55 @@ fn a_failed_task_page_keeps_the_shown_one() {
     let mut browse = browsing();
     seeks(&mut browse);
     browse.apply(window(1, &[9, 8], Some(edge(8))));
-    browse.more_threads();
+    assert!(turn(&mut browse, Turn::More));
     seeks(&mut browse);
     browse.apply(DataToShell::PageFailed { request: 2 });
     assert!(browse.failed);
     assert_eq!(rows(&browse), [9, 8]);
     assert_eq!(browse.task_totals(), Some(TOTALS));
+    assert_eq!(offered(&browse), Some((false, true, true)));
+    assert!(turn(&mut browse, Turn::Retry));
+    assert_eq!(
+        seeks(&mut browse),
+        [(3, None, TaskSeek::After(edge(8)))],
+        "Retry sends the failed turn again with a new request"
+    );
+    browse.apply(window(3, &[7], None));
+    assert_eq!(rows(&browse), [7]);
+    assert_eq!(offered(&browse), None, "a single last page offers no turn");
+}
+
+#[test]
+fn a_turn_is_taken_once_and_only_from_the_page_it_was_offered_on() {
+    let mut browse = browsing();
+    seeks(&mut browse);
+    browse.apply(window(1, &[9, 8], Some(edge(8))));
+    assert_eq!(offered(&browse), Some((false, true, false)));
+    let first = browse.task_paging().expect("the first page's turns");
+    assert!(browse.turn_tasks(first, Turn::More));
+    assert!(
+        !browse.turn_tasks(first, Turn::More),
+        "a second press waits"
+    );
+    assert_eq!(seeks(&mut browse), [(2, None, TaskSeek::After(edge(8)))]);
+    browse.apply(page(2, &[7, 6], Some(edge(7)), Some(edge(6))));
+    assert_eq!(offered(&browse), Some((true, true, false)));
+    assert!(
+        !browse.turn_tasks(first, Turn::Previous),
+        "the first page's control can't turn the second"
+    );
+    assert_eq!(seeks(&mut browse), Vec::new());
+    assert!(turn(&mut browse, Turn::Previous));
+    assert_eq!(seeks(&mut browse), [(3, None, TaskSeek::Before(edge(7)))]);
+    browse.apply(window(3, &[9, 8], Some(edge(8))));
+    assert_eq!(rows(&browse), [9, 8]);
+    browse.run_state(ThreadId(3));
+    assert_eq!(seeks(&mut browse), [(4, None, TaskSeek::Before(edge(7)))]);
+    browse.apply(DataToShell::TaskPage {
+        request: 4,
+        result: TaskResult::Changed,
+    });
+    assert_eq!(offered(&browse), None, "a changed list's edges are stale");
+    browse.hide();
+    assert_eq!(offered(&browse), None);
 }

@@ -231,7 +231,7 @@ pub(crate) fn sidebar(
     keep_focus(part, wide, focus::home());
     when(wide, move || {
         let strings = Rc::new(Strings::english());
-        let (back, send) = (send.clone(), send.clone());
+        let (back, send, turn) = (send.clone(), send.clone(), send.clone());
         let cards = state.cards;
         let overview = strings.get(Text::TasksOverview);
         view()
@@ -268,6 +268,11 @@ pub(crate) fn sidebar(
                             move || cards.with(|c| c.groups.clone()),
                             |(group, _)| *group,
                             move |item, _| side_group(item, (state, send.clone()), &strings),
+                        ))
+                        .child(super::pager::pager(
+                            cards,
+                            |open| open != Open::Overview,
+                            turn,
                         )),
                 ),
             )

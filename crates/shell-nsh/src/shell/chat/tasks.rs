@@ -18,6 +18,7 @@ use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::{
     self, Group, Line, List, Open, Overview, Pending, Sleeping, Tally,
 };
+use kumochi_shell_core::threads::Paging;
 
 use super::super::{Next, Owed, Shell};
 use super::Visit;
@@ -35,6 +36,39 @@ pub(super) struct Question {
     replacement: TaskReplacement,
 }
 
+/// The page turns the tab offers, for the visit and placement they were offered in: a press
+/// carries it back, so it turns only the page it was offered on.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Pager {
+    visit: Visit,
+    pub(crate) open: Open,
+    pub(crate) paging: Paging,
+    /// A read is queued or in flight, so every turn waits.
+    pub(crate) loading: bool,
+}
+
+impl fmt::Debug for Pager {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pager")
+            .field("open", &self.open)
+            .field("paging", &self.paging)
+            .field("loading", &self.loading)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+impl Pager {
+    pub(crate) fn for_tests(open: Open, paging: Paging) -> Box<Self> {
+        Box::new(Self {
+            visit: Visit::new(super::Host::Panel(1)),
+            open,
+            paging,
+            loading: false,
+        })
+    }
+}
+
 /// What the Tasks tab shows, as the pump last projected it. Its Debug prints no task's words.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Cards {
@@ -42,6 +76,7 @@ pub(crate) struct Cards {
     /// The brain's counts: the tab's number and "Show sleeping"; none before they arrive.
     pub(crate) counts: Option<TaskCounts>,
     pub(crate) list: List,
+    pub(crate) pager: Option<Box<Pager>>,
     /// The words the list was searched for, trimmed: what a no-match quotes while the field changes.
     pub(crate) searched: Option<String>,
     /// The search can't be sent, so no list comes.
@@ -77,6 +112,7 @@ impl Default for Cards {
             groups: Vec::new(),
             counts: None,
             list: List::Offline,
+            pager: None,
             searched: None,
             too_long: false,
             sleeping: Sleeping::Hidden,
@@ -101,6 +137,7 @@ impl fmt::Debug for Cards {
             .field("groups", &groups)
             .field("counts", &self.counts)
             .field("list", &self.list)
+            .field("pager", &self.pager)
             .field("searched_len", &self.searched.as_ref().map(String::len))
             .field("too_long", &self.too_long)
             .field("sleeping", &self.sleeping)
@@ -357,6 +394,7 @@ impl Shell {
             m.overview.sleeping,
         );
         let cards = Cards {
+            pager: m.pager(),
             searched: m.browse.query().map(str::to_owned),
             too_long: m.browse.search_error.is_some(),
             sleeping: m.overview.sleeping,
@@ -407,6 +445,19 @@ impl Shell {
 }
 
 impl super::Model {
+    /// No turn while a typed search waits to be read: the page it would turn is going.
+    pub(super) fn pager(&self) -> Option<Box<Pager>> {
+        if self.overview.search_at.is_some() {
+            return None;
+        }
+        Some(Box::new(Pager {
+            paging: self.browse.task_paging()?,
+            visit: self.tasks.clone()?,
+            open: self.overview.open,
+            loading: self.browse.listing(),
+        }))
+    }
+
     /// The open task's stopped line, from Browse's row and the replacement `Runs` recorded.
     fn stopped(&self, id: ThreadId) -> Option<Stopped> {
         let run = self

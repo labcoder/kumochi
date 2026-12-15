@@ -20,6 +20,7 @@ pub mod chat;
 mod rename;
 pub use rename::Rename;
 mod task_window;
+pub use task_window::{Paging, Turn};
 #[cfg(test)]
 mod tests;
 
@@ -903,7 +904,7 @@ impl Threads {
     }
 
     pub fn more_threads(&mut self) {
-        if (self.next.is_some() || self.more_tasks()) && !self.listing() {
+        if self.next.is_some() && !self.listing() {
             self.list_needed = Some(Read::More);
         }
     }
@@ -1534,7 +1535,11 @@ impl Threads {
             .filter(|pending| pending.request == request)
         {
             self.list_pending = None;
-            pending.revision == self.list_revision
+            let current = pending.revision == self.list_revision;
+            if current {
+                self.task_read_failed(pending.read);
+            }
+            current
         } else if let Some(pending) = self
             .event_pending
             .filter(|pending| pending.request == request)
