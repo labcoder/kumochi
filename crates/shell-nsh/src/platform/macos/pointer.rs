@@ -1,7 +1,7 @@
 //! The dock's pointer on the Mac, on the UI thread: borderless panels over the rectangles that
 //! hold the rows the confirmed dock owns, which take the pointer there and nowhere else, and tell
 //! the pump the hover and clicks shell-core's peek rules find in them, and the bar's drag. The rest
-//! of the dock passes the pointer through.
+//! of the dock passes the pointer through, including the hover approach beside a camera cutout.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -38,7 +38,60 @@ enum Heard {
 
 type EscapeLease = escape::EscapeLease<(), native::Escape, native::EscapeRefused>;
 type DragEscape = escape::DragEscape<(), native::Escape, native::EscapeRefused>;
-type Regions = [Option<[i32; 4]>; 3];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanelInput {
+    Clicks,
+    HoverOnly,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Regions {
+    clicks: [Option<[i32; 4]>; 3],
+    approach: Option<[i32; 4]>,
+}
+
+impl Regions {
+    fn requested(g: Option<&DockGeometry>) -> Self {
+        let Some(g) = g else {
+            return Self::default();
+        };
+        Self {
+            clicks: owned(g),
+            approach: approach(g),
+        }
+    }
+
+    fn panels(&mut self) -> impl Iterator<Item = (&mut Option<[i32; 4]>, PanelInput)> {
+        self.clicks
+            .iter_mut()
+            .map(|rect| (rect, PanelInput::Clicks))
+            .chain([(&mut self.approach, PanelInput::HoverOnly)])
+    }
+
+    fn hovers(&self, at: [i32; 2], target: Option<Press>) -> bool {
+        target.is_some() || self.approach.is_some_and(|rect| contains(rect, at))
+    }
+}
+
+fn approach(g: &DockGeometry) -> Option<[i32; 4]> {
+    g.visibility?;
+    if g.preview.is_some() || g.panel.is_some() {
+        return None;
+    }
+    let top = g.area.top?;
+    let [left, right, bottom] = top.cutout?;
+    let [x, y, width, height] = g.shapes.pill().rect;
+    let center = top.width - top.width / 2;
+    if y != bottom || x + width / 2 != center {
+        return None;
+    }
+    let band = g.shapes.owned_rects(Visibility::Rest)[0]?;
+    let shoulder = (band[2] - width) / 2;
+    let start = (left - shoulder).max(0);
+    let end = right.saturating_add(shoulder).min(top.width);
+    Some([start, 0, end - start, y + height])
+}
 
 /// The confirmed dock the pointer acts on, the shared rules' press, hover and bar drag, the
 /// peek's visible button, and plain Esc, held while the bar is held or a drawing is shown.
@@ -57,7 +110,7 @@ impl Default for Pointer {
     fn default() -> Self {
         Self {
             geometry: None,
-            regions: [None; 3],
+            regions: Regions::default(),
             rules: PeekPointer::default(),
             action: Weak::new(),
             escape: {
@@ -80,7 +133,7 @@ thread_local! {
 /// The band, or the open corridor and card. Outside the work area only the mark takes input.
 // shortcut: rectangles, so the card's rounded corners take the pointer too; a native input
 // region would let them through (OSC-435).
-fn owned(g: &DockGeometry) -> Regions {
+fn owned(g: &DockGeometry) -> [Option<[i32; 4]>; 3] {
     let visibility = match g.visibility {
         None => return [None; 3],
         Some(_) if g.peek_open() => Visibility::Open,
@@ -141,7 +194,7 @@ impl Pointer {
             self.rules.forget_hover();
             return None;
         }
-        let inside = at.and_then(|at| self.target(at)).is_some();
+        let inside = at.is_some_and(|at| self.regions.hovers(at, self.target(at)));
         self.rules.hover(inside, holds_peek)
     }
 
@@ -150,6 +203,7 @@ impl Pointer {
         let g = self.geometry?;
         if !self
             .regions
+            .clicks
             .into_iter()
             .flatten()
             .any(|rect| contains(rect, at))
@@ -184,7 +238,8 @@ impl Pointer {
         let told = match contact {
             Contact::Moved(at) => {
                 self.rules.drop_press();
-                self.rules.hover(self.target(at).is_some(), holds_peek)
+                self.rules
+                    .hover(self.regions.hovers(at, self.target(at)), holds_peek)
             }
             Contact::Left => {
                 self.rules.drop_press();
@@ -208,7 +263,8 @@ impl Pointer {
             Contact::Dragged(at) => {
                 let target = self.target(at);
                 self.retain_tap(target, at);
-                self.rules.hover(target.is_some(), holds_peek)
+                self.rules
+                    .hover(self.regions.hovers(at, target), holds_peek)
             }
             Contact::Up(at) => {
                 let target = self.target(at);
@@ -252,7 +308,10 @@ impl Pointer {
         self.retain_tap(target, at);
         let drag = self.rules.dragged(event, target, self.geometry);
         if matches!(drag, Dragged::Clicked(None)) && target.is_none() {
-            return self.rules.hover(false, holds_peek).map(Heard::Told);
+            return self
+                .rules
+                .hover(self.regions.hovers(at, target), holds_peek)
+                .map(Heard::Told);
         }
         Some(Heard::Drag(drag))
     }
@@ -427,6 +486,11 @@ pub(super) fn settle(stamp: u64) -> bool {
 #[cfg(test)]
 pub(super) fn drag(from: [i32; 2], to: [i32; 2]) {
     hear(Contact::Down(from));
+    drag_to(to);
+}
+
+#[cfg(test)]
+pub(super) fn drag_to(to: [i32; 2]) {
     hear(Contact::Dragged(to));
 }
 
@@ -492,13 +556,13 @@ mod native {
 
     use super::super::dock;
     use super::{
-        Contact, DockGeometry, Left, POINTER, Regions, act, confirmed, escape_pressed, owned,
+        Contact, DockGeometry, Left, POINTER, PanelInput, Regions, act, confirmed, escape_pressed,
         physical, watched,
     };
 
     thread_local! {
-        /// One panel per owned rectangle, made as first needed.
-        static PANELS: RefCell<[Option<Retained<NSPanel>>; 3]> = const { RefCell::new([None, None, None]) };
+        /// Three click panels and a click-through approach panel, made as first needed.
+        static PANELS: RefCell<[Option<Retained<NSPanel>>; 4]> = const { RefCell::new([const { None }; 4]) };
         /// The primary display's height in points the panels were framed with.
         static PRIMARY: Cell<f64> = const { Cell::new(0.0) };
         /// A check of the held bar's button is pending.
@@ -578,14 +642,16 @@ mod native {
     );
 
     /// The view, tracking the pointer over all of itself whether or not the app is active.
-    fn view(mtm: MainThreadMarker) -> Retained<View> {
+    fn view(mtm: MainThreadMarker, input: PanelInput) -> Retained<View> {
         let view = View::alloc(mtm).set_ivars(());
         // SAFETY: NSView's designated initializer, on a view just allocated.
         let view: Retained<View> = unsafe { msg_send![super(view), initWithFrame: NSRect::ZERO] };
-        let options = NSTrackingAreaOptions::MouseEnteredAndExited
-            | NSTrackingAreaOptions::MouseMoved
+        let mut options = NSTrackingAreaOptions::MouseEnteredAndExited
             | NSTrackingAreaOptions::ActiveAlways
             | NSTrackingAreaOptions::InVisibleRect;
+        if input == PanelInput::Clicks {
+            options |= NSTrackingAreaOptions::MouseMoved;
+        }
         let owner: &AnyObject = view.as_ref();
         // SAFETY: the view owns the area and keeps it while it lives; there is no user info.
         let area = unsafe {
@@ -602,8 +668,8 @@ mod native {
     }
 
     /// A clear panel that never activates the app or takes the keyboard, above the dock on every
-    /// workspace, taking the pointer over all of itself.
-    fn new_panel(mtm: MainThreadMarker) -> Retained<NSPanel> {
+    /// workspace. A passive panel tracks only crossings and passes clicks through.
+    fn new_panel(mtm: MainThreadMarker, input: PanelInput) -> Retained<NSPanel> {
         let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
             NSPanel::alloc(mtm),
             NSRect::ZERO,
@@ -622,11 +688,8 @@ mod native {
                 | NSWindowCollectionBehavior::FullScreenAuxiliary,
         );
         panel.setHidesOnDeactivate(false);
-        // Said outright, so the clear pixels take the pointer too, which AppKit is reported to
-        // do only after an explicit no; if a launch shows them passing it through, fill them at
-        // about 0.01 alpha.
-        panel.setIgnoresMouseEvents(false);
-        panel.setContentView(Some(&view(mtm)));
+        panel.setIgnoresMouseEvents(input == PanelInput::HoverOnly);
+        panel.setContentView(Some(&view(mtm, input)));
         panel
     }
 
@@ -634,15 +697,15 @@ mod native {
     /// at their frames, and the current pointer location in physical pixels.
     pub(super) fn show(g: Option<DockGeometry>) -> (Regions, Option<[i32; 2]>) {
         let Some(mtm) = MainThreadMarker::new() else {
-            return ([None; 3], None);
+            return (Regions::default(), None);
         };
         let primary = dock::primary(mtm);
         if let Some(height) = primary {
             PRIMARY.set(height);
         }
-        let mut rects = g.as_ref().map_or([None; 3], owned);
+        let mut rects = Regions::requested(g.as_ref());
         let mut panels = PANELS.with_borrow(Clone::clone);
-        for (slot, rect) in panels.iter_mut().zip(&mut rects) {
+        for (slot, (rect, input)) in panels.iter_mut().zip(rects.panels()) {
             let frame = g
                 .zip(*rect)
                 .zip(primary)
@@ -654,7 +717,12 @@ mod native {
                 }
                 continue;
             };
-            let panel = slot.get_or_insert_with(|| new_panel(mtm));
+            let panel = slot.get_or_insert_with(|| new_panel(mtm, input));
+            if panel.ignoresMouseEvents() != (input == PanelInput::HoverOnly) {
+                panel.orderOut(None);
+                *rect = None;
+                continue;
+            }
             if panel.frame() != frame {
                 panel.setFrame_display(frame, false);
             }
@@ -753,12 +821,12 @@ pub(super) mod native {
     use kumochi_shell_core::escape::SpeechEscapeOwner;
     pub(super) use kumochi_shell_core::platform::macos::escape::MacEscapeRefused as EscapeRefused;
 
-    use super::{DockGeometry, Regions, owned};
+    use super::{DockGeometry, Regions};
 
     thread_local! {
         pub(in crate::platform::macos) static AT: Cell<Option<[i32; 2]>> = const { Cell::new(None) };
         /// The plain Esc registrations held now.
-        pub(super) static ESCAPES: Cell<u32> = const { Cell::new(0) };
+        pub(in crate::platform::macos) static ESCAPES: Cell<u32> = const { Cell::new(0) };
         /// The plain Esc registrations asked for.
         pub(super) static ASKED: Cell<u32> = const { Cell::new(0) };
         /// Whether the system refuses plain Esc.
@@ -790,7 +858,7 @@ pub(super) mod native {
     }
 
     pub(super) fn show(g: Option<DockGeometry>) -> (Regions, Option<[i32; 2]>) {
-        (g.as_ref().map_or([None; 3], owned), AT.get())
+        (Regions::requested(g.as_ref()), AT.get())
     }
 }
 

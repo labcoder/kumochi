@@ -2956,7 +2956,10 @@ fn press(shell: &mut Shell, press: Press, at: Instant) {
     match press {
         Press::Native(event) => assert!(shell.native(*event, at).is_none()),
         Press::Menu(pick) => {
-            shell.native(NativeEvent::TrayMenu([0, 0]), at);
+            shell.native(
+                NativeEvent::TrayMenu(crate::platform::test_tray_anchor([0, 0])),
+                at,
+            );
             let ticket = shell
                 .owed
                 .drain(..)

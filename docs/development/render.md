@@ -1387,11 +1387,12 @@ without confirmed native removal, a refused replacement, or a replacement itself
 proof cannot count as recovery. When shaders are unavailable, Kumo's plain pose is four
 opaque body pieces and two eyes; it does not depend on a GPU readback.
 
-On the tested Windows 11 runtime, the independent factory could create a distinct WARP
-device while its default singleton was healthy, but returned `DXGI_ERROR_DEVICE_REMOVED`
-for that same adapter after removal. The discrete GPU was still available. The shader
-owner refused it: Kumo stays plain, and opening another window cannot retry. This is
-not the default-singleton reopen at proved rest, where **all** references have been dropped.
+On the tested Windows 11 runtime, the independent factory once returned
+`DXGI_ERROR_DEVICE_REMOVED` for WARP after removal. The shared texture set a frame went to
+still held the removed device. Now that the recovery worker releases those sets before it looks
+for the adapter ([shell-nsh.md](shell-nsh.md)), WARP reopens on a proved replacement like a
+hardware adapter does. A replacement never moves to another adapter: if the lost one is not
+offered, Kumo stays plain, and opening another window cannot retry.
 
 The bound is on **recovery admissions**, not on driver bytes. One drawing device and one
 shader device live at loss can each become one retained device plus one live replacement.
@@ -1412,6 +1413,9 @@ baseline; the GPU columns are the local and nonlocal DXGI charges, not extra pri
 | Original retained, before replacement | 172.5–173.7 | 23.8 | 34.2 |
 | Original retained, replacement rendering | 193.6–205.9 | 47.7 | 68.3 |
 | Both retained, no further shader open | 193.4–205.8 | 47.7 | 68.3 |
+
+These are historical measurements, taken before the recovery worker released retired shared
+sets; they have not been repeated since.
 
 A private finite marker confirmed the GPU had finished before each synthetic removal,
 without retiring the final small copy in wgpu. No D3D11 consumer imported the texture.

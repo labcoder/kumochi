@@ -398,7 +398,7 @@ index 37f94db..4b4d2e8 100644
  
      /// Puts `FOCUS_VISIBLE` on the focus while it shows and takes it off
 diff --git a/src/core/components.rs b/src/core/components.rs
-index 3f98e58..b704498 100644
+index 3f98e58..4a7aea3 100644
 --- a/src/core/components.rs
 +++ b/src/core/components.rs
 @@ -1,3 +1,4 @@
@@ -563,7 +563,26 @@ index 3f98e58..b704498 100644
      /// Whether node `id` has a listener for `event` (a JS handler or a Rust
      /// component's), as the platform sees it mounted. The engine skips
      /// nodes without one when it fans a key notification out.
-@@ -10268,3 +10331,48 @@ fn page_content(url: &str) -> bool {
+@@ -9309,7 +9372,17 @@ impl<M: TextEngine> Core<M> {
+                         }),
+                         _ => None,
+                     };
+-                    let result = caught(|| click(bounds));
++                    let event = crate::element::desktop::TrayClickEvent {
++                        bounds,
++                        #[cfg(target_os = "macos")]
++                        anchor: bounds.zip(number("trayBinding")).map(|(bounds, binding)| {
++                            crate::desktop::TrayAnchor {
++                                center: bounds.center().map(|p| p.to_device_pixels(1.0).0),
++                                binding: binding as u32,
++                            }
++                        }),
++                    };
++                    let result = caught(|| click(&event));
+                     self.apply_actions();
+                     if let Err(message) = result {
+                         log::error!(target: "js", "the tray's click failed: {message}");
+@@ -10268,3 +10341,48 @@ fn page_content(url: &str) -> bool {
      url.contains(':')
          && (scheme.eq_ignore_ascii_case("data") || scheme.eq_ignore_ascii_case("blob"))
  }
@@ -613,7 +632,7 @@ index 3f98e58..b704498 100644
 +    }
 +}
 diff --git a/src/core/list.rs b/src/core/list.rs
-index ae5519b..c393e23 100644
+index ae5519b5..12c67e79 100644
 --- a/src/core/list.rs
 +++ b/src/core/list.rs
 @@ -1,3 +1,4 @@
@@ -651,8 +670,120 @@ index ae5519b..c393e23 100644
              self.dirty = true;
          }
      }
+@@ -2323,20 +2335,23 @@ impl ListState {
+             // command to pin and follow while its rows are measured.
+             let opening = bottom && was.is_nan();
+             let distance = was - (self.offset - kept);
+-            // Rows above the viewport shrinking while visible ones grow can
+-            // leave the end where it was and the offset short of it.
++            // Keeping visible rows in place can leave the offset short of
++            // the end even when the total height did not grow.
+             // A negative distance is native overscroll, not a row falling
+             // short of the end. Let the platform finish its drag and bounce
+             // instead of sending a competing ScrollBy on every report.
+             let settle = bottom && (0.0..=PIN_SLACK).contains(&distance);
+-            if !opening && (was.is_nan() || distance > threshold || (end <= was && !settle)) {
++            let reconcile = distance >= 0.0
++                && ((kept < 0.0 && end > was + kept) || (end < was && end < self.offset));
++            if !opening
++                && (was.is_nan() || distance > threshold || (end <= was && !settle && !reconcile))
++            {
+                 return 0.0;
+             }
+-            // A row growing under its own layout animation: the scroll
+-            // would land at once while the row slides open, so the content
+-            // above jumps. The list keeps its place, the row grows below
+-            // the viewport, as it does further from the end (#2218).
+-            if revealing && !opening && end > was {
++            // A revealing row grows below the kept viewport rather than
++            // scrolling ahead of its animation (#2218). If the end did not
++            // grow, leave bottom settling and backward corrections alone.
++            if revealing && !opening && (end > was || (!settle && end > self.offset)) {
+                 return 0.0;
+             }
+             let delta = end - self.offset;
+@@ -3432,3 +3447,79 @@ mod tests {
++    #[test]
++    fn a_followed_row_shrinking_below_its_estimate_keeps_the_list_at_the_end() {
++        let mut l = list(20, 80.0, 400.0);
++        l.follow_end = Some(1.0);
++        for i in 0..20 {
++            l.measured(i, 40.0);
++        }
++        l.anchor_end(0.0);
++        l.reported(400.0, 0);
++        l.splice(l.count, 0, 1);
++        l.take_splice_anchor();
++        assert_eq!(l.anchor_end(0.0), 80.0);
++        assert_eq!(l.offset, 480.0);
++        let kept = l.measured(20, 40.0);
++        assert_eq!(l.anchor_end(kept), -40.0);
++        assert_eq!(l.offset, 440.0);
++
++        l.reported(445.0, 0);
++        let kept = l.measured(20, 30.0);
++        assert_eq!(l.anchor_end(kept), 0.0, "leave native overscroll alone");
++        assert_eq!(l.offset, 445.0);
++    }
++
++    #[test]
++    fn a_keyed_window_rotating_at_the_end_keeps_following() {
++        let diff =
++            ListDiff::new(&(0..20).collect::<Vec<_>>(), &(1..21).collect::<Vec<_>>()).unwrap();
++        for (offset, correction, expected) in [
++            (1240.0, 82.0, 1240.0),
++            (1160.0, 0.0, 1078.0),
++            (1245.0, 0.0, 1163.0),
++        ] {
++            let mut l = list(20, 82.0, 400.0);
++            l.follow_end = Some(1.0);
++            for i in 0..20 {
++                l.measured(i, 82.0);
++            }
++            l.anchor_end(0.0);
++            l.reported(offset, 0);
++            l.reorder(&diff);
++            assert_eq!(l.measured(19, 82.0), 0.0);
++            let kept = l.take_splice_anchor();
++            assert_eq!(kept, -82.0);
++            assert_eq!(l.own_end(), 1240.0);
++            assert_eq!(l.offset, offset + kept);
++            assert_eq!(l.anchor_end(kept), correction, "starting offset {offset}");
++            assert_eq!(l.offset, expected);
++        }
++    }
++
++    #[test]
++    fn a_kept_shift_does_not_scroll_ahead_of_a_revealing_row() {
++        for (alignment, revealing, expected) in [
++            (ListAlignment::Top, true, 0.0),
++            (ListAlignment::Top, false, 40.0),
++            (ListAlignment::Bottom, true, 40.0),
++        ] {
++            let mut l = list(20, 82.0, 400.0);
++            l.set_alignment(alignment);
++            l.follow_end = Some(1.0);
++            for i in 0..20 {
++                l.measured(i, 82.0);
++            }
++            l.anchor_end(0.0);
++            l.reported(1240.0, 0);
++            let kept = l.measured(10, 42.0);
++            assert_eq!(kept, -40.0);
++            assert_eq!(l.measured(19, 122.0), 0.0);
++            l.offset += kept;
++            l.revealing = revealing;
++            assert_eq!(l.own_end(), 1240.0);
++            assert_eq!(l.anchor_end(kept), expected, "revealing: {revealing}");
++            assert_eq!(l.offset, 1200.0 + expected);
++        }
++    }
++
+     #[test]
+     fn bottom_aligned_list_preserves_native_bottom_bounce() {
+         let mut l = list(20, 50.0, 400.0);
 diff --git a/src/core/mod.rs b/src/core/mod.rs
-index 6c63e63..edc6dc5 100644
+index 6c63e63..d563c5f 100644
 --- a/src/core/mod.rs
 +++ b/src/core/mod.rs
 @@ -1,3 +1,5 @@
@@ -792,7 +923,18 @@ index 6c63e63..edc6dc5 100644
              // A culled view is made for it.
              if !self.nodes[key as usize].created && !self.uncull(key) {
                  continue;
-@@ -7643,6 +7701,7 @@ impl<M: TextEngine> Core<M> {
+@@ -6678,6 +6736,10 @@ impl<M: TextEngine> Core<M> {
+             DesktopCommand::SetMenu(Some(items)) | DesktopCommand::PopupMenu { items, .. } => {
+                 *items = checked(items, &mut check);
+             }
++            #[cfg(target_os = "macos")]
++            DesktopCommand::PopupTrayMenu { items, .. } => {
++                *items = checked(items, &mut check);
++            }
+             DesktopCommand::SetTray(Some(tray)) => {
+                 check(&mut tray.icon);
+                 tray.menu = checked(&tray.menu, &mut check);
+@@ -7643,6 +7705,7 @@ impl<M: TextEngine> Core<M> {
                      let b = &mut scroll.behavior;
                      match prop {
                          ScrollProp::Paging(on) => b.paging = on,
@@ -800,7 +942,7 @@ index 6c63e63..edc6dc5 100644
                          ScrollProp::SnapInterval(v) => b.snap_interval = v.max(Points::ZERO),
                          ScrollProp::SnapOffsets(v) => b.snap_offsets = v,
                          ScrollProp::SnapAlignment(a) => b.snap_alignment = a,
-@@ -8650,7 +8709,9 @@ impl<M: TextEngine> Core<M> {
+@@ -8650,7 +8713,9 @@ impl<M: TextEngine> Core<M> {
                  }
              }
              Prop::Value(value) => {
@@ -811,7 +953,7 @@ index 6c63e63..edc6dc5 100644
                      input.value_set = true;
                      if input.value != value {
                          input.value = value;
-@@ -8662,6 +8723,7 @@ impl<M: TextEngine> Core<M> {
+@@ -8662,6 +8727,7 @@ impl<M: TextEngine> Core<M> {
              Prop::DefaultValue(value) => {
                  if let Some(input) = node.input.as_mut()
                      && !input.value_set
@@ -819,7 +961,7 @@ index 6c63e63..edc6dc5 100644
                  {
                      input.value_set = true;
                      input.value = value;
-@@ -8669,6 +8731,22 @@ impl<M: TextEngine> Core<M> {
+@@ -8669,6 +8735,22 @@ impl<M: TextEngine> Core<M> {
                      self.measure_input(key);
                  }
              }
@@ -842,7 +984,7 @@ index 6c63e63..edc6dc5 100644
              prop => {
                  let Some(input) = node.input.as_mut() else {
                      return Ok(());
-@@ -8689,6 +8767,8 @@ impl<M: TextEngine> Core<M> {
+@@ -8689,6 +8771,8 @@ impl<M: TextEngine> Core<M> {
                          c.placeholder_color = color;
                          false
                      }
@@ -851,7 +993,7 @@ index 6c63e63..edc6dc5 100644
                      Prop::Secure(secure) => {
                          c.secure = secure;
                          false
-@@ -11367,8 +11447,13 @@ impl<M: TextEngine> Core<M> {
+@@ -11367,8 +11451,13 @@ impl<M: TextEngine> Core<M> {
              };
              let mut flags = std::mem::take(&mut node.dirty);
              node.queued = false;
@@ -867,7 +1009,7 @@ index 6c63e63..edc6dc5 100644
                      flags |= dirty::TEXT_MOUNT;
                  }
                  // Whether it shows characters (`terminal_layout::Role`).
-@@ -12165,7 +12250,28 @@ impl<M: TextEngine> Core<M> {
+@@ -12165,7 +12254,28 @@ impl<M: TextEngine> Core<M> {
              .layout
              .expect("text block has layout");
          let colors_at_draw = self.text_engine.draws_colors_from_text();
@@ -896,7 +1038,7 @@ index 6c63e63..edc6dc5 100644
          cx.deferred = deferred;
          cx.spacers = spacers;
          let pretty_changed = cx.pretty.is_some() != pretty;
-@@ -12173,14 +12279,15 @@ impl<M: TextEngine> Core<M> {
+@@ -12173,14 +12283,15 @@ impl<M: TextEngine> Core<M> {
              cx.pretty = pretty.then(|| Box::new(Pretty::new()));
              cx.laid_out = None;
          }
@@ -914,7 +1056,7 @@ index 6c63e63..edc6dc5 100644
              && !inserted
              && cx.alignments == alignments
              && cx.options == options
-@@ -12194,7 +12301,8 @@ impl<M: TextEngine> Core<M> {
+@@ -12194,7 +12305,8 @@ impl<M: TextEngine> Core<M> {
          // from the text: its typesetting, measurements and final layout all
          // stand; the new text is mounted with the layout drawn (a fitted
          // text has a layout of its own text, made again).
@@ -924,7 +1066,7 @@ index 6c63e63..edc6dc5 100644
              && cx.alignments == alignments
              && cx.options == options
              && colors_at_draw
-@@ -12213,11 +12321,16 @@ impl<M: TextEngine> Core<M> {
+@@ -12213,11 +12325,16 @@ impl<M: TextEngine> Core<M> {
              return true;
          }
          cx.metadata_changed = false;
@@ -943,7 +1085,7 @@ index 6c63e63..edc6dc5 100644
          // Platform typesetting state embeds colors too (unless it draws
          // them from the text, above): rebuild it.
          cx.prepared = None;
-@@ -12227,7 +12340,9 @@ impl<M: TextEngine> Core<M> {
+@@ -12227,7 +12344,9 @@ impl<M: TextEngine> Core<M> {
              p.reset();
          }
          if !same_layout {
@@ -954,7 +1096,7 @@ index 6c63e63..edc6dc5 100644
              cx.cache = None;
              cx.baseline = None;
              cx.same_lines = None;
-@@ -13684,9 +13799,7 @@ impl<M: TextEngine> Core<M> {
+@@ -13684,9 +13803,7 @@ impl<M: TextEngine> Core<M> {
                      // a window's resize does to most text, typeset for nothing.
                      Some(l) if keeps_lines(cx, l, size) => (l.layout.clone(), false),
                      _ => {
@@ -965,7 +1107,7 @@ index 6c63e63..edc6dc5 100644
                          let layout =
                              engine.layout(prepared, Size::new(typeset(size.width), size.height));
                          (layout, true)
-@@ -13712,8 +13825,9 @@ impl<M: TextEngine> Core<M> {
+@@ -13712,8 +13829,9 @@ impl<M: TextEngine> Core<M> {
              // Release the platform typesetting state (CTFramesetter, PangoLayout,
              // IDWriteTextLayout) once final layout is produced. Live window
              // resizes keep it until `set_resizing(false)` to avoid re-preparing
@@ -977,7 +1119,7 @@ index 6c63e63..edc6dc5 100644
                  cx.prepared = None;
              }
          }
-@@ -13726,7 +13840,9 @@ impl<M: TextEngine> Core<M> {
+@@ -13726,7 +13844,9 @@ impl<M: TextEngine> Core<M> {
          {
              let mut prepared = std::mem::take(&mut self.measure_cache.prepared_layouts);
              for layout in prepared.drain(..) {
@@ -988,7 +1130,7 @@ index 6c63e63..edc6dc5 100644
                      cx.prepared = None;
                  }
              }
-@@ -15447,9 +15563,7 @@ fn lines_in_box<M: TextEngine>(
+@@ -15447,9 +15567,7 @@ fn lines_in_box<M: TextEngine>(
      if measured.height.0 <= height.0 + SLACK {
          return None;
      }
@@ -999,7 +1141,7 @@ index 6c63e63..edc6dc5 100644
      let layout = engine.layout(prepared, Size::new(width, measured.height));
      let lines = engine.lines(&layout);
      let (fit, total) = match lines.as_slice() {
-@@ -15812,9 +15926,7 @@ fn text_baseline<M: TextEngine>(
+@@ -15812,9 +15930,7 @@ fn text_baseline<M: TextEngine>(
      {
          return baseline;
      }
@@ -1010,7 +1152,7 @@ index 6c63e63..edc6dc5 100644
      let baseline = engine.first_baseline(prepared, Points(width));
      cx.baseline = Some((width, baseline));
      baseline
-@@ -16023,10 +16135,11 @@ fn measure_text<M: TextEngine>(
+@@ -16023,10 +16139,11 @@ fn measure_text<M: TextEngine>(
          return size;
      }
      let typed = max_width.map(Points);
@@ -1023,7 +1165,7 @@ index 6c63e63..edc6dc5 100644
              Some(size) => size,
              None => {
                  cx.estimated = true;
-@@ -16045,7 +16158,7 @@ fn measure_text<M: TextEngine>(
+@@ -16045,7 +16162,7 @@ fn measure_text<M: TextEngine>(
      }
      // A limit on lines cuts the last one to the width.
      let greedy = engine.breaks_lines_greedily() && cx.text.max_lines == 0;
@@ -1032,7 +1174,7 @@ index 6c63e63..edc6dc5 100644
          Some(size) => size,
          None => {
              // Far from the screen during a resize: it keeps its height for
-@@ -16059,9 +16172,10 @@ fn measure_text<M: TextEngine>(
+@@ -16059,9 +16176,10 @@ fn measure_text<M: TextEngine>(
                      last.height,
                  );
              }
@@ -1046,7 +1188,7 @@ index 6c63e63..edc6dc5 100644
              // Round the width up to a device pixel so the text is never
              // laid out narrower than it measured (and wraps).
              let ratio = cache.pixel_ratio();
-@@ -16099,7 +16213,9 @@ fn measure_text<M: TextEngine>(
+@@ -16099,7 +16217,9 @@ fn measure_text<M: TextEngine>(
                  }
              };
              cache.measures += measures;
@@ -1848,7 +1990,7 @@ index 081dde1..08b6c72 100644
  /// [`super::ImageAsset`] (`asset!("logo@2x.png")`), which lays out at its
  /// natural size before it loads.
 diff --git a/src/element/component.rs b/src/element/component.rs
-index 29ee6ec..fafde54 100644
+index 29ee6ec8..fafde541 100644
 --- a/src/element/component.rs
 +++ b/src/element/component.rs
 @@ -88,9 +88,14 @@ impl fmt::Display for ComponentError {
@@ -2000,7 +2142,7 @@ index 0023932..8383136 100644
      flow::{Each, If, IntoElements, Reset, catch_error, dynamic, each, when},
      host::{
 diff --git a/src/element/reactive.rs b/src/element/reactive.rs
-index 465d4f8..5bd3070 100644
+index 465d4f80..e05754d6 100644
 --- a/src/element/reactive.rs
 +++ b/src/element/reactive.rs
 @@ -148,10 +148,6 @@ thread_local! {
@@ -2142,8 +2284,40 @@ index 465d4f8..5bd3070 100644
  /// Restores the listener saved on entering an untracked scope, on normal
  /// return and unwind alike.
  struct UntrackedGuard(r::SavedOwner);
+@@ -1324,11 +1346,13 @@ impl Owner {
+     /// Runs `f` with this owner current, so what it makes is this owner's.
+     /// Once the owner is disposed, before `f` or while it runs (a listener
+     /// closing the view it belongs to), what `f` makes from then on is
+-    /// disposed at once: signals and memos panic when used, as disposed ones
+-    /// do, effects never run, cleanups (a task's cancel) run at once, and
+-    /// animated values and element refs do nothing. Unlike [`Self::run`] it
+-    /// is no batch and keeps the listener: writes notify as they happen, as
+-    /// they did before (listeners and tasks run their code this way).
++    /// disposed at once. Signals and memos then panic when used, as disposed
++    /// ones do, except inside a run or a callback the core calls through
++    /// `caught`, which hold them: there they read their last value until the
++    /// outermost of those returns. Effects never run, cleanups (a task's
++    /// cancel) run at once, and animated values and element refs do nothing. Unlike [`Self::run`] it is no batch and keeps
++    /// the listener: writes notify as they happen, as they did before
++    /// (listeners and tasks run their code this way).
+     pub(crate) fn scope<R>(&self, f: impl FnOnce() -> R) -> R {
+         let _guard = ScopeGuard::enter(*self);
+         f()
+@@ -1345,7 +1369,11 @@ impl Owner {
+         }
+     }
+ 
+-    /// Disposes it: what was made under it, its cleanups first.
++    /// Disposes it: the roots set to go with it (`dispose_with`) and
++    /// what was made under it, the last first, then its cleanups, the last
++    /// added first. Those cleanups still read the signals and memos it made,
++    /// wherever the disposal started (a listener, a closed window, a recycled
++    /// list cell).
+     pub fn dispose(&self) {
+         if let Some(h) = self.0
+             && h.live()
 diff --git a/src/element/reactive/tests.rs b/src/element/reactive/tests.rs
-index 0591f59..eb8dcbf 100644
+index 0591f592..19f97132 100644
 --- a/src/element/reactive/tests.rs
 +++ b/src/element/reactive/tests.rs
 @@ -143,24 +143,26 @@ fn a_stored_value_of_a_disposed_owner_is_skipped_by_try_with() {
@@ -2250,7 +2424,7 @@ index 0591f59..eb8dcbf 100644
      assert!(
          runtime.take_failures().is_empty(),
          "disposal during a nested read is no failure"
-@@ -238,6 +248,196 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
+@@ -238,6 +248,226 @@ fn a_computation_disposed_in_a_nested_read_stops_quietly() {
      outer.dispose();
  }
  
@@ -2444,10 +2618,40 @@ index 0591f59..eb8dcbf 100644
 +    );
 +}
 +
++#[test]
++fn a_cleanup_reads_what_its_owner_made_when_the_core_disposes_it() {
++    let runtime = Runtime::default();
++    let _entered = runtime.enter();
++    let before = graph().slots().0;
++    let seen: Rc<Cell<Option<(i32, i32, Option<i32>)>>> = Rc::default();
++    let saw = seen.clone();
++    let (view, count) = create_root(move || {
++        let count = signal(3);
++        let double = computed(move || count.get() * 2);
++        cleanup(move || saw.set(Some((count.get(), double.get(), count.try_get()))));
++        count
++    });
++    // The core closing a view outside any callback: a window the OS closed, a recycled list cell.
++    view.dispose();
++    assert_eq!(seen.get(), Some((3, 6, None)));
++    assert_eq!(
++        graph().slots().0,
++        before,
++        "the view's slots went once it was disposed"
++    );
++    let later = crate::element::component::caught(|| count.get());
++    assert!(
++        later
++            .as_ref()
++            .is_err_and(|m| m.contains("after its owner was disposed")),
++        "{later:?}"
++    );
++}
++
  #[test]
  #[should_panic(expected = "after its owner was disposed")]
  fn reading_a_disposed_signal_panics() {
-@@ -801,13 +1001,19 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -801,13 +1031,19 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
      let cleaned = Rc::new(Cell::new(false));
      let leaked_signal: Rc<Cell<Option<Signal<i32>>>> = Rc::default();
      let runs = Rc::new(RefCell::new(0));
@@ -2470,7 +2674,7 @@ index 0591f59..eb8dcbf 100644
              let c2 = c.clone();
              let ls2 = ls.clone();
              let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-@@ -820,7 +1026,6 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -820,7 +1056,6 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
              }));
              assert!(caught.is_err());
              assert_eq!(Owner::current(), before_owner);
@@ -2478,7 +2682,7 @@ index 0591f59..eb8dcbf 100644
              // Listener was restored.
              watched.get();
              *r.borrow_mut() += 1;
-@@ -828,6 +1033,12 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -828,6 +1063,12 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
          watched
      });
      assert!(!graph().in_round());
@@ -2491,7 +2695,7 @@ index 0591f59..eb8dcbf 100644
      assert!(cleaned.get(), "cleanup of failed root ran");
      assert_eq!(
          leaked_signal.get().expect("signal made").try_get(),
-@@ -841,7 +1052,7 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
+@@ -841,7 +1082,7 @@ fn create_root_panic_disposes_partial_root_and_restores_state() {
  }
  
  #[test]
@@ -2500,7 +2704,7 @@ index 0591f59..eb8dcbf 100644
      #[derive(Clone, Copy)]
      enum Kind {
          Batch,
-@@ -866,10 +1077,16 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
+@@ -866,10 +1107,16 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
          let owner_cell: Rc<Cell<Option<Owner>>> = Rc::default();
          let root_cleaned = Rc::new(Cell::new(false));
          let still_ran = Rc::new(Cell::new(false));
@@ -2519,7 +2723,7 @@ index 0591f59..eb8dcbf 100644
              computed(move || {
                  let n = trigger.get();
                  if n == 1 {
-@@ -884,10 +1101,11 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
+@@ -884,10 +1131,11 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
                          Kind::OwnerRun => other_owner.run(dispose_and_read),
                          Kind::CreateRoot => {
                              let rc = rc.clone();
@@ -2532,7 +2736,7 @@ index 0591f59..eb8dcbf 100644
                          }
                      }
                      sr.set(true);
-@@ -897,15 +1115,23 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
+@@ -897,15 +1145,23 @@ fn disposed_run_unwinds_cleanly_through_all_guards() {
          });
          owner_cell.set(Some(owner));
          trigger.set(1);
@@ -2756,7 +2960,7 @@ index b82ecd1..6654bc3 100644
              os: Os::default(),
              platform: None,
 diff --git a/src/reactive.rs b/src/reactive.rs
-index b2b6863..dbcfe5d 100644
+index b2b68639..e43e9fdc 100644
 --- a/src/reactive.rs
 +++ b/src/reactive.rs
 @@ -259,8 +259,14 @@ pub struct Graph<H: Host> {
@@ -2934,7 +3138,22 @@ index b2b6863..dbcfe5d 100644
  /// Solid's `cleanNode`: unlinks the node's sources, disposes what it owns
  /// and runs its cleanups.
  fn clean_node<H: Host>(h: H, id: u32) {
-@@ -1487,9 +1551,20 @@ pub fn dispose<H: Host>(h: H, id: u32) {
+@@ -1480,16 +1544,35 @@ pub fn dispose<H: Host>(h: H, id: u32) {
+     if graph.running == id {
+         graph.running = DISPOSED;
+     }
++    // Nothing runs (a window the OS closed, a recycled list cell): hold what
++    // goes with it until its cleanups have run, so they read what it made.
++    // Released before the node itself, which goes last as before.
++    let hold = (graph.running == NONE).then(|| {
++        graph.running = UNOWNED;
++        DisposeHold(h)
++    });
+     clean_node(h, id);
++    drop(hold);
+     let graph = g(h);
+     graph.unlink_observers(id);
+     let n = &mut graph.nodes[id as usize];
      n.disposing = false;
      n.state = CLEAN;
      n.orphaned = false;
@@ -2957,10 +3176,20 @@ index b2b6863..dbcfe5d 100644
          if let Some(f) = func {
              h.free_func(f);
          }
-@@ -1499,6 +1574,49 @@ pub fn dispose<H: Host>(h: H, id: u32) {
+@@ -1499,6 +1582,59 @@ pub fn dispose<H: Host>(h: H, id: u32) {
      }
  }
  
++/// Ends the hold [`dispose`] opens when nothing runs, on normal return and
++/// unwind alike.
++struct DisposeHold<H: Host>(H);
++
++impl<H: Host> Drop for DisposeHold<H> {
++    fn drop(&mut self) {
++        leave_hold(self.0, (NONE, 0));
++    }
++}
++
 +/// Makes host code that runs outside any computation (an event listener, a
 +/// timer, a task) hold what it lets go as a run does: a node it disposes
 +/// keeps its last value until [`leave_hold`] and the outermost run return,
@@ -3008,7 +3237,7 @@ index b2b6863..dbcfe5d 100644
  /// (inside a round too: what is made while rendering reads it right away,
  /// as in Solid without transitions). With `handle`, something outside the
 diff --git a/src/reactive/tests.rs b/src/reactive/tests.rs
-index 3548b43..60901dc 100644
+index 3548b43f..60901dc1 100644
 --- a/src/reactive/tests.rs
 +++ b/src/reactive/tests.rs
 @@ -1073,3 +1073,56 @@ fn bench_reactive_updates() {
@@ -4568,3 +4797,173 @@ index 0000000..3c7813f
 +        assert!(second > first && first >= 1);
 +    }
 +}
+diff --git a/src/desktop.rs b/src/desktop.rs
+index b42a664..21aa4ce 100644
+--- a/src/desktop.rs
++++ b/src/desktop.rs
+@@ -1407,6 +1407,16 @@ impl MenuRole {
+     }
+ }
+
++/// The status item binding and screen point of a deferred tray click.
++#[cfg(target_os = "macos")]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct TrayAnchor {
++    /// A point in the clicked item, in whole screen points.
++    pub center: Point<i32>,
++    /// Identifies one continuous ownership of the item, across tooltip changes.
++    pub binding: u32,
++}
++
+ /// A desktop command, on a window's root node (the root for the main
+ /// window and what is the app's: menus, the tray, global shortcuts).
+ #[derive(Debug, Clone, PartialEq)]
+@@ -1477,6 +1487,14 @@ pub enum DesktopCommand {
+         /// Where its top left corner goes.
+         at: Option<Point<Points>>,
+     },
++    /// A deferred menu of the clicked status item, not a context menu at the pointer.
++    #[cfg(target_os = "macos")]
++    PopupTrayMenu {
++        /// Its items.
++        items: Arc<[MenuItem]>,
++        /// The clicked status item.
++        anchor: TrayAnchor,
++    },
+     /// Closes the context menu [`DesktopCommand::PopupMenu`] showed, if
+     /// it is still open, with nothing chosen. The core sends it when the
+     /// owner that showed the menu goes, so its choices could no longer
+diff --git a/src/element/desktop.rs b/src/element/desktop.rs
+index 9ec4f2b..3edc79a 100644
+--- a/src/element/desktop.rs
++++ b/src/element/desktop.rs
+@@ -1730,7 +1730,7 @@ pub fn set_application_menu(items: impl Into<Option<Vec<MenuItem>>>) {
+ /// (at once off desktops), so a button that opened it can look pressed
+ /// until then; it need not be awaited.
+ pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
+-    popup(items, None)
++    popup(items, |items| DesktopCommand::PopupMenu { items, at: None })
+ }
+
+ /// As [`popup_menu`], with the menu's top left corner at `at` (the
+@@ -1738,10 +1738,31 @@ pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
+ /// [`on_context_menu`](super::Interactive::on_context_menu)'s
+ /// `page_position`; TS: `Menu.popup(items, at)`).
+ pub fn popup_menu_at(items: Vec<MenuItem>, at: Point<Points>) -> Answer<()> {
+-    popup(items, Some(at))
++    popup(items, |items| DesktopCommand::PopupMenu {
++        items,
++        at: Some(at),
++    })
+ }
+
+-fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
++/// As [`popup_menu`], but attached to the clicked status item
++/// ([`TrayClickEvent::anchor`]). Dismissed if it is gone.
++#[cfg(target_os = "macos")]
++pub fn popup_tray_menu(items: Vec<MenuItem>, anchor: desktop::TrayAnchor) -> Answer<()> {
++    if super::access().is_some_and(|access| !access.allows_application()) {
++        let (answer, slot) = Answer::new();
++        slot.borrow_mut().deliver(());
++        return answer;
++    }
++    popup(items, |items| DesktopCommand::PopupTrayMenu {
++        items,
++        anchor,
++    })
++}
++
++fn popup(
++    items: Vec<MenuItem>,
++    command: impl FnOnce(std::sync::Arc<[desktop::MenuItem]>) -> DesktopCommand,
++) -> Answer<()> {
+     let (answer, slot) = Answer::new();
+     if !desktop_os() {
+         slot.borrow_mut().deliver(());
+@@ -1789,10 +1810,7 @@ fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
+             }
+         }
+     });
+-    super::desktop_command(DesktopCommand::PopupMenu {
+-        items: items.into(),
+-        at,
+-    });
++    super::desktop_command(command(items.into()));
+     answer
+ }
+
+@@ -1805,6 +1823,9 @@ pub struct TrayClickEvent {
+     /// beside it. `None` when the system does not say where the icon is
+     /// (always on Linux).
+     pub bounds: Option<Bounds<Points>>,
++    /// The clicked item for [`popup_tray_menu`], if it was attached.
++    #[cfg(target_os = "macos")]
++    pub anchor: Option<desktop::TrayAnchor>,
+ }
+
+ /// The app's icon in the system tray, for [`set_tray`] (TS:
+@@ -1821,7 +1842,7 @@ pub struct Tray {
+     on_click: Option<TrayClick>,
+ }
+
+-type TrayClick = Rc<dyn Fn(&TrayClickEvent)>;
++pub(crate) type TrayClick = Rc<dyn Fn(&TrayClickEvent)>;
+
+ /// A tray icon to give to [`set_tray`]: the app's icon, its name as the
+ /// tooltip, no menu.
+@@ -1933,8 +1954,7 @@ pub fn set_tray(tray: impl Into<Option<Tray>>) {
+     let items = decode(tray.menu, super::os() == Os::MacOs, &owner, &mut handlers);
+     let click = tray.on_click.map(|f| {
+         let id = menus.borrow_mut().next_id();
+-        let handler: super::menus::TrayClickHandler =
+-            Rc::new(move |bounds| owner.run(|| f(&TrayClickEvent { bounds })));
++        let handler: TrayClick = Rc::new(move |event| owner.run(|| f(event)));
+         (id, handler)
+     });
+     let command = desktop::Tray {
+diff --git a/src/element/menus.rs b/src/element/menus.rs
+index ebc42bf..b18b424 100644
+--- a/src/element/menus.rs
++++ b/src/element/menus.rs
+@@ -16,11 +16,8 @@
+
+ use std::rc::Rc;
+
+-use super::task::AnswerSlot;
+-use crate::{
+-    desktop::Shortcut,
+-    geometry::{Bounds, Points},
+-};
++use super::{desktop::TrayClick, task::AnswerSlot};
++use crate::desktop::Shortcut;
+
+ /// A menu item's handler.
+ pub(crate) type MenuHandler = Rc<dyn Fn()>;
+@@ -52,7 +49,7 @@ pub(crate) struct ViewMenus {
+     /// The tray's menu handlers.
+     pub(crate) tray: Vec<(u32, MenuHandler)>,
+     /// The tray click's id and handler.
+-    pub(crate) tray_click: Option<(u32, TrayClickHandler)>,
++    pub(crate) tray_click: Option<(u32, TrayClick)>,
+     /// Counts the trays set, as `app_generation`.
+     pub(crate) tray_generation: u64,
+     /// The global shortcuts registered.
+@@ -69,9 +66,6 @@ pub(crate) struct AppMenu {
+     pub(crate) labels: crate::desktop::MenuLabels,
+ }
+
+-/// The tray click's handler, given the icon's frame on the screen.
+-pub(crate) type TrayClickHandler = Rc<dyn Fn(Option<Bounds<Points>>)>;
+-
+ /// A global shortcut a view registered.
+ pub(crate) struct Global {
+     pub(crate) id: u32,
+@@ -107,7 +101,7 @@ impl ViewMenus {
+     }
+
+     /// The tray click's handler, when `id` is its.
+-    pub(crate) fn tray_click(&self, id: u32) -> Option<TrayClickHandler> {
++    pub(crate) fn tray_click(&self, id: u32) -> Option<TrayClick> {
+         self.tray_click
+             .as_ref()
+             .filter(|(i, _)| *i == id)
