@@ -630,8 +630,8 @@ impl Sight {
         self.shown && !self.minimized && self.on_screen
     }
 
-    fn can_reopen(self, active: bool, has_key: bool) -> bool {
-        active && !has_key && (self.shown || self.minimized)
+    fn can_reopen(self, active: bool, has_key: bool, hidden: Option<bool>) -> bool {
+        active && !has_key && hidden == Some(false) && (self.shown || self.minimized)
     }
 }
 
@@ -1278,8 +1278,14 @@ fn request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
         WindowRequest::Reopen => {
             let app = NSApplication::sharedApplication(mtm);
             let current = || {
-                Sight::of(&window, &app)
-                    .can_reopen(app.isActive() && !app.isHidden(), app.keyWindow().is_some())
+                let hidden = with_watch(surface, id, |watch| {
+                    crate::window_state::hidden(watch, &window)
+                });
+                Sight::of(&window, &app).can_reopen(
+                    app.isActive() && !app.isHidden(),
+                    app.keyWindow().is_some(),
+                    hidden,
+                )
             };
             if current() {
                 let direct =
@@ -3040,15 +3046,20 @@ mod tests {
             on_screen: true,
             occluded: true,
         };
-        assert!(!target.can_reopen(true, false));
+        assert!(!target.can_reopen(true, false, Some(false)));
         target.minimized = true;
-        assert!(target.can_reopen(true, false));
-        assert!(!target.can_reopen(false, false));
-        assert!(!target.can_reopen(true, true));
+        assert!(target.can_reopen(true, false, Some(false)));
+        assert!(!target.can_reopen(false, false, Some(false)));
+        assert!(!target.can_reopen(true, true, Some(false)));
         target.shown = true;
         target.minimized = false;
-        assert!(target.can_reopen(true, false));
-        assert!(!target.can_reopen(false, false));
+        assert!(target.can_reopen(true, false, Some(false)));
+        assert!(!target.can_reopen(false, false, Some(false)));
+        assert!(
+            !target.can_reopen(true, false, Some(true)),
+            "full-screen hide pending"
+        );
+        assert!(!target.can_reopen(true, false, None), "no watch");
     }
 
     #[test]

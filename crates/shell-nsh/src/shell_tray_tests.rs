@@ -217,6 +217,22 @@ fn quit_waits_for_the_matching_menu_close_and_is_not_replayed_twice() {
     shell.native(quit(), now);
     assert_eq!(asks(&mut shell), [Ask::Saving(ticket)]);
     assert!(!shell.quit);
+    assert!(shell.link.begin_quit());
+    saved_choice(&mut shell, 1, Update::Answer);
+    assert!(!shell.quit, "the late save cannot begin another quit");
+
+    let (mut ending, _heard) = connected(now);
+    working(&mut ending);
+    let menu = open(&mut ending);
+    ending.native(quit(), now);
+    assert!(ending.link.begin_quit());
+    ending.native(close(menu), now);
+    ending.native(quit(), now);
+    assert!(!ending.owed.iter().any(|owed| matches!(
+        owed,
+        Owed::Next(Next::Tray(Ask::Question(_))) | Owed::Act(Act::Quit)
+    )));
+    assert!(!ending.tray.blocks_capture(), "the menu ticket retired");
 }
 
 #[test]

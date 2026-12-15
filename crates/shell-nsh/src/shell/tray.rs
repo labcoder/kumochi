@@ -119,6 +119,9 @@ impl Shell {
     }
 
     pub(super) fn ask_tray_quit(&mut self) {
+        if self.quitting_or_restarting() {
+            return;
+        }
         match self.tray.pending {
             Some((ticket, Flow::Menu)) => {
                 self.tray.pending = Some((ticket, Flow::QuitAfterMenu));
@@ -258,7 +261,10 @@ impl Shell {
         let Some((ticket, flow)) = self.tray.pending else {
             return;
         };
-        if self.quit {
+        if self.quitting_or_restarting() {
+            if flow == Flow::Quit(Question::Waiting) {
+                self.tray.pending = None;
+            }
             return;
         }
         match flow {
@@ -299,7 +305,9 @@ impl Shell {
         {
             self.owed.push(Owed::Next(Next::Tray(Ask::Dismiss(ticket))));
         }
-        let act = self.ask_quit();
-        self.owed.extend(act.map(Owed::Act));
+        if !self.quitting_or_restarting() {
+            let act = self.ask_quit();
+            self.owed.extend(act.map(Owed::Act));
+        }
     }
 }

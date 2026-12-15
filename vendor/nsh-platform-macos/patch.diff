@@ -3258,7 +3258,7 @@ index 3287f81..cb02760 100644
      /// activates it.
      #[test]
 diff --git a/src/window.rs b/src/window.rs
-index bcb0a2c..34b9e56 100644
+index bcb0a2c..554f9b2 100644
 --- a/src/window.rs
 +++ b/src/window.rs
 @@ -629,6 +629,10 @@ impl Sight {
@@ -3266,8 +3266,8 @@ index bcb0a2c..34b9e56 100644
          self.shown && !self.minimized && self.on_screen
      }
 +
-+    fn can_reopen(self, active: bool, has_key: bool) -> bool {
-+        active && !has_key && (self.shown || self.minimized)
++    fn can_reopen(self, active: bool, has_key: bool, hidden: Option<bool>) -> bool {
++        active && !has_key && hidden == Some(false) && (self.shown || self.minimized)
 +    }
  }
 
@@ -3302,15 +3302,21 @@ index bcb0a2c..34b9e56 100644
          let key = surface.key();
          let request = request.clone();
          DispatchQueue::main().exec_async(move || {
-@@ -1268,6 +1275,20 @@ fn request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
+@@ -1268,6 +1275,26 @@ fn request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
          WindowRequest::Show => show(surface, id, &window, false),
          WindowRequest::Hide => hide(surface, id, &window),
          WindowRequest::Focus => show(surface, id, &window, true),
 +        WindowRequest::Reopen => {
 +            let app = NSApplication::sharedApplication(mtm);
 +            let current = || {
-+                Sight::of(&window, &app)
-+                    .can_reopen(app.isActive() && !app.isHidden(), app.keyWindow().is_some())
++                let hidden = with_watch(surface, id, |watch| {
++                    crate::window_state::hidden(watch, &window)
++                });
++                Sight::of(&window, &app).can_reopen(
++                    app.isActive() && !app.isHidden(),
++                    app.keyWindow().is_some(),
++                    hidden,
++                )
 +            };
 +            if current() {
 +                let direct =
@@ -3323,7 +3329,7 @@ index bcb0a2c..34b9e56 100644
          WindowRequest::Close => close_request(surface, id, &window),
          WindowRequest::Minimize => {
              window.miniaturize(None);
-@@ -1411,6 +1432,17 @@ fn direct_restore(minimized: bool, key: bool, can_become_key: bool) -> bool {
+@@ -1411,6 +1438,17 @@ fn direct_restore(minimized: bool, key: bool, can_become_key: bool) -> bool {
      minimized && key && can_become_key
  }
 
@@ -3341,7 +3347,7 @@ index bcb0a2c..34b9e56 100644
  /// Orders `window` front: the app activates first when it may (ordering a
  /// window front in an inactive app leaves it behind the front app's), the
  /// window becomes key when it may.
-@@ -1424,12 +1456,7 @@ fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool,
+@@ -1424,12 +1462,7 @@ fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool,
      }
      activation(app.isActive(), in_background(surface.mtm), activate, focus).apply(&app);
      if key && can_become_key {
@@ -3355,7 +3361,7 @@ index bcb0a2c..34b9e56 100644
          became_key(surface, window);
      } else {
          window.orderFront(None);
-@@ -2999,6 +3026,31 @@ mod tests {
+@@ -2999,6 +3032,36 @@ mod tests {
          assert!(!direct_restore(true, true, false));
      }
 
@@ -3373,17 +3379,33 @@ index bcb0a2c..34b9e56 100644
 +            on_screen: true,
 +            occluded: true,
 +        };
-+        assert!(!target.can_reopen(true, false));
++        assert!(!target.can_reopen(true, false, Some(false)));
 +        target.minimized = true;
-+        assert!(target.can_reopen(true, false));
-+        assert!(!target.can_reopen(false, false));
-+        assert!(!target.can_reopen(true, true));
++        assert!(target.can_reopen(true, false, Some(false)));
++        assert!(!target.can_reopen(false, false, Some(false)));
++        assert!(!target.can_reopen(true, true, Some(false)));
 +        target.shown = true;
 +        target.minimized = false;
-+        assert!(target.can_reopen(true, false));
-+        assert!(!target.can_reopen(false, false));
++        assert!(target.can_reopen(true, false, Some(false)));
++        assert!(!target.can_reopen(false, false, Some(false)));
++        assert!(
++            !target.can_reopen(true, false, Some(true)),
++            "full-screen hide pending"
++        );
++        assert!(!target.can_reopen(true, false, None), "no watch");
 +    }
 +
      #[test]
      fn panels_are_sheets_of_windows_in_sight_else_shown_alone() {
          let seen = Sight {
+diff --git a/src/window_state.rs b/src/window_state.rs
+index 51833cd..4b0bcce 100644
+--- a/src/window_state.rs
++++ b/src/window_state.rs
+@@ -320,5 +320,5 @@ fn enter_full_screen(watch: &Watch, window: &NSWindow) {
+ /// `window`, observed with `watch`, is hidden: ordered out, or hidden by
+ /// the app and on its way out of full screen ([`hide`]).
+-fn hidden(watch: &Watch, window: &NSWindow) -> bool {
++pub(crate) fn hidden(watch: &Watch, window: &NSWindow) -> bool {
+     ordered_out(window) || watch.full_screen.get().hiding()
+ }

@@ -855,6 +855,21 @@ fn quit_supersedes_a_menu_still_waiting_for_capture_to_retire() {
     });
     assert!(matches!(pending.next(), Some(TrayAsk::Question(_))));
     assert_eq!(pending.next(), None);
+
+    let (mut ending, _heard) = connected(now);
+    super::tray_tests::working(&mut ending);
+    granted(&mut ending, 0, now);
+    ending.capture.publish(LeaseGeneration(1), 1, HOLD);
+    ending.native(NativeEvent::Picked(Pick::Quit), now);
+    assert!(ending.link.begin_quit());
+    ending.apply(done(1, HOLD));
+    assert!(
+        !ending
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Next(Next::Tray(_)) | Owed::Act(Act::Quit)))
+    );
+    assert!(!ending.tray.blocks_capture());
 }
 
 #[test]
