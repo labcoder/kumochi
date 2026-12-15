@@ -322,3 +322,77 @@ fn first_open_centers_on_primary_and_kept_bounds_must_be_reachable() {
         Some(rect(397.5, 180.0, 805.0, 610.0))
     );
 }
+
+struct OpeningWithoutFocus;
+
+impl Component for OpeningWithoutFocus {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (natives, reports) = async_channel::unbounded();
+        let view = ViewState::new();
+        let popout = Popout::new(
+            Owner::detached(),
+            natives,
+            view,
+            signal(Mood::Ready),
+            Settings::new(crate::platform::shortcut_section),
+        );
+        let generation = generation();
+        popout.life.set(Some(Life {
+            generation,
+            stage: Stage::Opening,
+        }));
+        popout.focus_tab.set(Some(Tab::Settings));
+        let header = Header::mounted(view.selected(Tab::Settings));
+        popout.mounted.replace(Some(Rc::new(Mounted {
+            header,
+            field: element_ref(),
+            writer: Cell::default(),
+        })));
+        let bounds = rect(100.0, 80.0, 520.0, 760.0);
+        let shown = WindowState::new(bounds, WindowPlacement::new(WindowMode::Normal, bounds));
+        assert!(shown.visible && !shown.focused);
+        popout.report_state(Some(shown));
+        assert!(matches!(
+            reports.try_recv(),
+            Ok(NativeEvent::Window(WindowEvent::Report(current, WindowReport::Shown))) if current == generation
+        ));
+        assert!(
+            header.admitted.get_untracked(),
+            "visible contents show without focus"
+        );
+        assert!(matches!(
+            popout.life.get_untracked(),
+            Some(Life { generation: current, stage: Stage::Shown }) if current == generation
+        ));
+        assert_eq!(
+            popout.focus_tab.get(),
+            Some(Tab::Settings),
+            "the tab still waits for focus"
+        );
+        let mut focused = shown;
+        focused.focused = true;
+        popout.report_state(Some(focused));
+        assert!(
+            reports.is_empty(),
+            "focus after admission reports nothing more"
+        );
+        assert_eq!(popout.focus_tab.get(), None);
+        nsh_core::element::text("shown")
+    }
+}
+
+#[test]
+fn an_opening_window_shows_its_contents_when_visible_though_focus_never_comes() {
+    let mut core = Core::new(
+        crate::platform::TextEngine::default(),
+        size(px(520.0), px(600.0)),
+    );
+    core.mount_root(&Root::new::<OpeningWithoutFocus>(|| ()));
+    let batch = core.commit().expect("the opening window fixture mounted");
+    assert!(batch.items.iter().any(|item| matches!(item,
+        MountItem::Text { text, .. } if text.text == "shown"
+    )));
+}
