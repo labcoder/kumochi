@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use kumochi_protocol::constants;
 use kumochi_storage::{Today, local_app_data};
 
+use crate::platform::ProfileFolder;
+
 /// This product's folder in the local application data root, unless the resolver refuses.
 pub fn data_dir() -> Option<PathBuf> {
     Some(
@@ -17,15 +19,16 @@ pub fn data_dir() -> Option<PathBuf> {
 }
 
 /// The profile's folder in the local application data root, as [`profile_folder_in`] admits it.
-pub fn profile_folder() -> Option<PathBuf> {
+pub fn profile_folder() -> Option<ProfileFolder> {
     profile_folder_in(&local_app_data(Today::Environment).ok()?)
 }
 
-/// This product's folder in `root` when it's there and admitted: a folder of the user's own, no
-/// junction or link out of the profile. Creates nothing.
-fn profile_folder_in(root: &Path) -> Option<PathBuf> {
+/// This product's folder in `root` when it's there and admitted, held: a folder of the user's
+/// own, no junction or link out of the profile. Creates nothing.
+fn profile_folder_in(root: &Path) -> Option<ProfileFolder> {
     let folder = root.join(constants::DATA_DIR);
-    (folder.is_dir() && kumochi_storage::product_folder(&folder).is_ok()).then_some(folder)
+    let held = kumochi_storage::existing_product_folder(&folder).ok()?;
+    Some(ProfileFolder::new(folder, held))
 }
 
 #[cfg(test)]
@@ -34,9 +37,10 @@ mod tests {
 
     use super::*;
 
-    /// Only an existing, admitted product folder is the profile's: a missing one isn't made, and a
-    /// file or a junction in its place opens nothing. Mutations: drop the `is_dir` check (the
-    /// missing folder is made); drop the admission (the junction is followed out).
+    /// Only an existing, admitted product folder is the profile's: a missing one isn't made, a
+    /// file or a junction in its place opens nothing, and the admitted one can't be moved while
+    /// it's held. Mutations: look it up with the creating `product_folder` (the missing folder is
+    /// made); drop the admission (the junction is followed out).
     #[test]
     fn only_an_admitted_product_folder_is_the_profile_folder() {
         let nanos = SystemTime::now()
@@ -58,10 +62,14 @@ mod tests {
         std::fs::remove_dir(&folder).expect("remove the junction");
         kumochi_storage::product_folder(&folder).expect("the brain's product folder");
         let admitted = profile_folder_in(&root);
+        let moved = std::fs::rename(&folder, root.join("moved")).is_ok();
+        let path = admitted.as_ref().map(|held| held.path().to_owned());
+        drop(admitted);
         std::fs::remove_dir_all(&root).expect("remove the fixture root");
-        assert_eq!((missing, made), (None, false), "nothing made");
-        assert_eq!(file, None);
-        assert_eq!(junction, None);
-        assert_eq!(admitted, Some(folder));
+        assert_eq!((missing.is_none(), made), (true, false), "nothing made");
+        assert!(file.is_none());
+        assert!(junction.is_none());
+        assert_eq!(path, Some(folder));
+        assert!(!moved, "the held folder stays where it was admitted");
     }
 }

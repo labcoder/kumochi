@@ -38,9 +38,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, DELETE, FILE_ALL_ACCESS, FILE_APPEND_DATA,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
     FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_NAME_NORMALIZED,
-    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, FileAttributeTagInfo,
+    FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
+    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, FileAttributeTagInfo,
     GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
     READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_DOS, WRITE_DAC, WRITE_OWNER,
 };
@@ -166,14 +166,29 @@ pub fn product_folder(path: &Path) -> Result<(), Untrusted> {
         std::fs::create_dir_all(parent).map_err(|_| Untrusted::Io)?;
     }
     create_owner_only(path, Existing::Use)?;
-    let opened = open(path, Kind::Folder, 0)?;
+    admit_product_folder(path, 0).map(drop)
+}
+
+/// The product folder already at `path`, admitted by [`product_folder`]'s checks and held:
+/// `Missing` when there's none, and nothing is ever made. The handle may list the folder, so it
+/// takes part in share checks; with read and write shared but not delete, the folder can't be
+/// renamed or removed while it's held, and others can still list it and open what's in it.
+pub fn existing_product_folder(path: &Path) -> Result<File, Untrusted> {
+    admit_product_folder(path, FILE_LIST_DIRECTORY)
+}
+
+/// Opens the folder at `path` with `access` beside the checks' own, then checks it as a product
+/// folder.
+fn admit_product_folder(path: &Path, access: u32) -> Result<File, Untrusted> {
+    let opened = open(path, Kind::Folder, access)?;
     check_not_reparse(&opened)?;
     if attributes(&opened)? & FILE_ATTRIBUTE_DIRECTORY == 0 {
         return Err(Untrusted::Unsafe);
     }
     let security = Security::read(&opened)?;
     trusted_security(&security, Kind::Folder, &Trusted::new()?)?;
-    no_untrusted_heirs(&security)
+    no_untrusted_heirs(&security)?;
+    Ok(opened)
 }
 
 /// [`owner_only_dir`] for a product folder, which must be a folder and pass [`product_folder`]'s
@@ -926,9 +941,66 @@ mod tests {
     use windows_sys::Win32::Security::{CONTAINER_INHERIT_ACE, OBJECT_INHERIT_ACE};
 
     use super::{
-        FILE_ALL_ACCESS, Kind, Security, Trusted, Untrusted, dacl_entries, dacl_sddl, hold_chain,
-        new_owner_only_dir, owner_only_dir, product_folder, set_dacl, trusted_security, user_sid,
+        FILE_ALL_ACCESS, Kind, Security, Trusted, Untrusted, dacl_entries, dacl_sddl,
+        existing_product_folder, hold_chain, new_owner_only_dir, owner_only_dir, product_folder,
+        set_dacl, trusted_security, user_sid,
     };
+
+    /// The non-creating lookup admits only a product folder already there, as `product_folder`
+    /// would, and holds it: a missing one, or one under a missing root, is `Missing` and nothing
+    /// is made; a file or an open folder is refused; the held folder can't be moved until it's
+    /// dropped, and is still listed and written meanwhile. Mutations: create the folder when it's
+    /// missing; hold it without list access (it pins nothing); share delete on the held folder.
+    #[test]
+    fn an_existing_product_folder_is_admitted_held_and_never_made() {
+        let scratch = super::super::trusted_scratch("existing-product-folder");
+        let folder = scratch.join("product");
+        let nested = scratch.join("missing-root").join("product");
+        assert_eq!(
+            existing_product_folder(&folder).err(),
+            Some(Untrusted::Missing)
+        );
+        assert_eq!(
+            existing_product_folder(&nested).err(),
+            Some(Untrusted::Missing)
+        );
+        assert!(
+            !folder.exists() && !scratch.join("missing-root").exists(),
+            "nothing made"
+        );
+        let file = scratch.join("file");
+        std::fs::write(&file, b"kept").expect("a file at the name");
+        assert_eq!(
+            existing_product_folder(&file).err(),
+            Some(Untrusted::Unsafe)
+        );
+        product_folder(&folder).expect("the brain's product folder");
+        set_dacl(&folder, |user| {
+            format!("D:P(A;OICI;FA;;;{user})(A;;0x2;;;WD)")
+        });
+        assert_eq!(
+            existing_product_folder(&folder).err(),
+            Some(Untrusted::Unsafe)
+        );
+        set_dacl(&folder, |user| format!("D:P(A;OICI;FA;;;{user})"));
+        let held = existing_product_folder(&folder).expect("an existing trusted folder");
+        let moved = scratch.join("moved");
+        let pinned = std::fs::rename(&folder, &moved).map_err(|error| error.raw_os_error());
+        let sharing = windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+        assert_eq!(
+            pinned,
+            Err(Some(sharing.cast_signed())),
+            "pinned while held"
+        );
+        std::fs::read_dir(&folder).expect("still listed while held");
+        std::fs::write(folder.join("inside"), b"kept").expect("a file made in it while held");
+        assert_eq!(
+            std::fs::read(folder.join("inside")).expect("read while held"),
+            b"kept"
+        );
+        drop(held);
+        std::fs::rename(&folder, &moved).expect("free once dropped");
+    }
 
     #[test]
     fn a_missing_product_folder_is_made_owner_only_and_an_existing_one_is_kept_or_refused() {
