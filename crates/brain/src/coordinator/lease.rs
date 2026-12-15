@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use kumochi_protocol::message::{ConnectionKind, Deleted, HeldScreen, RunId, ThreadId};
+use kumochi_protocol::message::{ConnectionKind, Deleted, Effort, HeldScreen, RunId, ThreadId};
 use tokio::time::Instant;
 
 use super::availability::sign_in_needed;
@@ -168,6 +168,7 @@ pub(super) struct PendingScreenGrant {
     pub(super) id: LeaseId,
     hold: Option<Instant>,
     picture: Carried,
+    effort: Option<Effort>,
 }
 
 impl Coordinator {
@@ -440,6 +441,20 @@ impl Coordinator {
         self.rebuild(key, &BTreeSet::new(), pending, effects);
     }
 
+    pub(super) fn request_send(
+        &mut self,
+        key: SendKey,
+        hold: Option<Duration>,
+        effort: Option<Effort>,
+        effects: &mut Vec<Effect>,
+    ) {
+        let until = hold.map(|hold| Instant::now() + hold.min(MAX_HOLD));
+        match key {
+            SendKey::Build(key) => self.send_ready(key, until, effort, None, effects),
+            SendKey::Job(key) => self.job_ready(key, until, effort, effects),
+        }
+    }
+
     /// The transport is about to send `key`'s body. It's granted only for the current run's
     /// admitted build that no delete has touched since; otherwise the body is dropped unsent,
     /// and a touched build is built again. Every ask gets an answer.
@@ -447,10 +462,11 @@ impl Coordinator {
         clippy::too_many_lines,
         reason = "one admission orders deletes, digests, pictures and the grant"
     )]
-    pub(super) fn send_ready(
+    fn send_ready(
         &mut self,
         key: BuildKey,
         hold: Option<Instant>,
+        effort: Option<Effort>,
         authorized: Option<Carried>,
         effects: &mut Vec<Effect>,
     ) {
@@ -507,13 +523,14 @@ impl Coordinator {
                     .then(|| kumochi_protocol::message::ErrorKey::ScreenUnavailable.into())
             })
             .or_else(|| {
-                // A same-key catalog refresh can drop the model after the build was admitted.
+                // A same-key refresh can drop the model or the body's effort after admission.
                 let model = run
                     .snapshot
                     .as_ref()
                     .and_then(|snapshot| snapshot.choice.as_ref())
                     .map(|choice| choice.model.as_str());
-                (!self.offered(run.route?, model)).then(super::availability::model_unavailable)
+                (!self.offered(run.route?, model, effort))
+                    .then(super::availability::model_unavailable)
             });
         if let Some(reason) = refused {
             effects.push(Effect::Rebuild(SendKey::Build(key)));
@@ -596,7 +613,12 @@ impl Coordinator {
                     .as_mut()
                     .expect("the run is current")
                     .progress
-                    .screen_grant = Some(PendingScreenGrant { id, hold, picture });
+                    .screen_grant = Some(PendingScreenGrant {
+                    id,
+                    hold,
+                    picture,
+                    effort,
+                });
                 effects.push(Effect::Store(StoreOp::GrantScreen { lease: id }));
                 self.arm_send(
                     id,
@@ -709,7 +731,13 @@ impl Coordinator {
                 if result == Err(ScreenGrantRefusal::LaunchChanged) && same_build {
                     current.screen_lost.get_or_insert(super::Lost::Generation);
                 }
-                self.send_ready(key, waiting.hold, Some(waiting.picture), effects);
+                self.send_ready(
+                    key,
+                    waiting.hold,
+                    waiting.effort,
+                    Some(waiting.picture),
+                    effects,
+                );
             }
             Err(refusal) => {
                 effects.push(Effect::Rebuild(id.key));

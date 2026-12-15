@@ -568,15 +568,32 @@ impl Coordinator {
     }
 
     /// Whether a send on `route` may go to `model`: on any route but the key's and the local
-    /// server's, yes; on those, only while the ready catalog offers `model` now.
-    pub(super) fn offered(&self, route: Route, model: Option<&str>) -> bool {
-        !matches!(
+    /// server's, yes; on those, only while the ready catalog offers the exact model and any
+    /// effort already in the body.
+    pub(super) fn offered(
+        &self,
+        route: Route,
+        model: Option<&str>,
+        effort: Option<Effort>,
+    ) -> bool {
+        if !matches!(
             route.kind,
             ConnectionKind::AnthropicKey | ConnectionKind::LocalChat
-        ) || matches!(self.availability_of(route.kind), Availability::Ready(ready)
-        if model.is_some_and(|model| {
-            ready.models.iter().any(|offered| offered.slug.as_str() == model)
-        }))
+        ) {
+            return true;
+        }
+        let (Availability::Ready(ready), Some(model)) = (self.availability_of(route.kind), model)
+        else {
+            return false;
+        };
+        ready.models.iter().any(|offered| {
+            offered.slug.as_str() == model
+                && effort.is_none_or(|level| {
+                    offered
+                        .supported_efforts
+                        .is_some_and(|set| set.contains(level))
+                })
+        })
     }
 
     /// Why a run on `route` can't go on, if it can't: another sign-in on its kind needs a sign-in

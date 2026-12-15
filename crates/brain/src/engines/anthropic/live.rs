@@ -6,7 +6,7 @@ use std::fmt;
 use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use kumochi_protocol::message::RunId;
+use kumochi_protocol::message::{EffortSet, RunId};
 use tokio::sync::mpsc;
 
 use super::encode::{self, Conversation, ToolUse};
@@ -21,7 +21,7 @@ use crate::connections::model::Events;
 use crate::connections::model::budget::Budget;
 use crate::connections::model::sse::{Progress, SseEvent};
 use crate::context::{ConnectionTag, InputItem};
-use crate::coordinator::SendKey;
+use crate::coordinator::{PictureRoutes, SendKey};
 use crate::engines::{Answer, CallId, EngineFailure, Finish, RunRequest, SendGate, TurnEvent};
 
 /// What a round sends on: the key, the tag it became Ready with, and the run's and the
@@ -31,6 +31,7 @@ pub(crate) struct Sending<'a> {
     pub(crate) authority: &'a Verified,
     pub(crate) tag: ConnectionTag,
     pub(crate) motion: Motion,
+    pub(crate) efforts: Option<EffortSet>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,7 +146,9 @@ impl Live {
         gate: &SendGate,
     ) -> Option<Finish> {
         let failed = |failure| Some(Finish::Failed(EngineFailure::Anthropic(failure)));
-        let Ok((body, conversation)) = self.body(request, sending.tag, sending.motion) else {
+        let Ok((body, conversation)) =
+            self.body(request, sending.tag, sending.motion, sending.efforts)
+        else {
             return failed(Failure::Request);
         };
         let mut state = State {
@@ -155,7 +158,7 @@ impl Live {
         };
         let capture = state.mapper.capture();
         let ask = async {
-            match gate.ask().await {
+            match gate.ask_anthropic(conversation.effort).await {
                 Answer::Grant(lease) => Some(lease),
                 Answer::Rebuild => None,
             }
@@ -249,14 +252,19 @@ impl Live {
         request: &RunRequest,
         tag: ConnectionTag,
         motion: Motion,
+        efforts: Option<EffortSet>,
     ) -> Result<(MessagesBody, Conversation), ()> {
-        let fresh = || {
-            #[cfg(test)]
-            if let Some(routes) = self.test_pictures {
-                return encode::body_under(&request.request, tag, routes).map_err(drop);
-            }
-            encode::body(&request.request, tag).map_err(drop)
-        };
+        let allowed_effort = request
+            .request
+            .choice
+            .as_ref()
+            .map(|choice| choice.effort)
+            .filter(|effort| efforts.is_some_and(|set| set.contains(*effort)));
+        let routes = PictureRoutes::SHIPPED;
+        #[cfg(test)]
+        let routes = self.test_pictures.unwrap_or(routes);
+        let fresh =
+            || encode::admitted_body(&request.request, tag, routes, allowed_effort).map_err(drop);
         if motion == Motion::Standalone {
             return fresh();
         }
@@ -268,7 +276,14 @@ impl Live {
             return Err(());
         };
         let held = held
-            .filter(|held| held.run == request.run && held.round + 1 == key.round)
+            .filter(|held| {
+                held.run == request.run
+                    && held.round + 1 == key.round
+                    && held
+                        .conversation
+                        .effort
+                        .is_none_or(|level| efforts.is_some_and(|set| set.contains(level)))
+            })
             .ok_or(())?;
         let model = &request.request.choice.as_ref().ok_or(())?.model;
         let results = round_results(&request.request.input, &held.calls).ok_or(())?;
