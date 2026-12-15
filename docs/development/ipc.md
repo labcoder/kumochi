@@ -701,10 +701,11 @@ task lies beyond it. The same statement counts every task the list holds into `T
 the totals and rows come from one snapshot at `as_of_ms`; a search counts only its matching
 tasks. A search ranks as the threads search does, and its words never print in `Debug`. When
 the frame is too big, the rows farthest from the seek go first and that edge moves in. Both
-tags are appended, so every existing frame's bytes are unchanged. A search reads at most
-`SEARCH_HITS` index hits; one more answers `Narrow` (result tag 2, appended after `Changed`)
-instead of a page, with no rows, edges or totals, so a broad search never claims a prefix as its
-whole result ([store](store.md#page-reads-and-checkpoints) has the budget's measurements).
+tags are appended, so every existing frame's bytes are unchanged. A search materializes at most
+`SEARCH_HITS + 1` ranked hits for the join and grouping. The extra hit yields `Narrow` (result
+tag 2, appended after `Changed`) with no rows, edges or totals, so a broad search never claims a
+prefix as its whole result. FTS5 can still scan all phrase matches to compute BM25 weights
+([store](store.md#page-reads-and-checkpoints) has the budget's measurements).
 
 ```mermaid
 sequenceDiagram

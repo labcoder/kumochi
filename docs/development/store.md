@@ -332,23 +332,30 @@ reads (`store/pages.rs`). A kind a newer brain wrote is skipped, so an older bra
 rest of that thread; a shown row whose fields are malformed still fails the page. A new shown kind
 joins with one line in that list.
 
-A task page's search goes through at most `SEARCH_HITS` (200,000) index hits, counting hits in
-notes and tool calls that it doesn't list, and answers `Narrow` past them, so a broad search's read
-has a bound before any grouping. The read's cost follows its hits, about 1.1 µs each. Measured on
-the reference machine with `measure_task_pages` (an opt-level 3 test build, since release builds
-refuse the test hooks; 10 reads each, warm cache, no other builds, other load about 34% CPU), one
-First of a phrase that every hit matches, spread over a tenth as many tasks:
+A task page's search materializes at most `SEARCH_HITS + 1` (200,001) ranked hits before the
+join and grouping, counting hits in notes and tool calls that it doesn't list. It answers
+`Narrow` when the extra hit is present. This bounds the rows handed to the join and grouping,
+not all FTS5 work: BM25 computes document frequencies over all matches for each query phrase,
+including matches beyond the cap. The existing 1.5 s read budget (the 2 s lease less
+`PAGE_ANSWER`) still covers the wait behind earlier store work and SQL.
 
-| Hits | Listed | Narrowed (budget one short) |
-|---|---|---|
-| 10,000 | 10.5 ms | 10.4 ms |
-| 50,000 | 53.5 ms | 54.7 ms |
-| 100,000 | 112.8 ms | 123.1 ms |
-| 200,000 | 231.4 ms | 222.3 ms |
+On the reference machine, `measure_task_pages` kept the cap at 200,000 for these cases. It used
+an opt-level 3 test build (release builds refuse the test hooks) and 10 reads per case, with no
+other builds and roughly 20–25% CPU load before the run. Memory is the largest sampled rise in
+private process bytes over the sample just before the read window. It includes SQLite's temporary
+work but is not an isolated SQLite allocator peak.
 
-A narrowed read costs what the budget's read does, since it reads one hit past it. 231 ms leaves
-most of a page read's 1.5 s (its 2 s lease less `PAGE_ANSWER`) for the wait behind earlier store
-work, a cold cache and longer real messages.
+| Matching events | Matching tasks | Result | Mean read | Sampled private rise |
+|---|---:|---|---:|---:|
+| 200,000 | 20,000 | Window | 227 ms | 15 MiB |
+| 500,000 | 50,000 | Narrow | 278 ms | 16 MiB |
+| 1,000,000 | 100,000 | Narrow | 357 ms | 16 MiB |
+| 200,000 | 200,000 | Window | 488 ms | 19 MiB |
+| 1,000,000 | 1,000,000 | Narrow | 516 ms | 18 MiB |
+
+The reads stayed below the 1.5 s budget on average in these fixtures. With the same cap, more
+phrase matches still cost time, and wider task fan-out adds grouping and per-task work. These
+are measurements of the SQL read, not guarantees for a cold store or a contended page lease.
 
 The plain task list and ranked search attach task facts after selecting their rows. In the same
 snapshot, an indexed lookup reads each selected task's latest run by ID. Activity is the latest
