@@ -608,63 +608,59 @@ fn a_searched_rename_off_the_shown_page_is_read_again_on_its_notice_either_way_r
 /// once a notice read that page.
 #[test]
 fn another_page_s_failed_rename_read_keeps_its_retry_through_the_shown_page_s_repair() {
+    // Page 1's rename read fails while page 2 shows, then Retry or the next notice reads page 1.
     for by_notice in [false, true] {
-        failed_elsewhere_then_read(by_notice);
-    }
-}
-
-/// Page 1's rename read fails while page 2 shows, then Retry or the next notice reads page 1.
-fn failed_elsewhere_then_read(by_notice: bool) {
-    let mut browse = browsing();
-    seeks(&mut browse);
-    browse.apply(window(1, &[9, 8], Some(edge(8))));
-    assert!(turn(&mut browse, Turn::More));
-    seeks(&mut browse);
-    browse.apply(page(2, &[7], Some(edge(7)), None));
-    browse.renamed(ThreadId(9), "flight");
-    assert_eq!(seeks(&mut browse), [(3, None, TaskSeek::First)]);
-    browse.apply(window(3, &[9, 8], Some(edge(8))));
-    browse.changed();
-    assert_eq!(seeks(&mut browse), [(4, None, TaskSeek::First)]);
-    browse.apply(DataToShell::PageFailed { request: 4 });
-    assert_eq!(
-        seeks(&mut browse),
-        [(5, None, TaskSeek::After(edge(8)))],
-        "the notice's repair of the shown page"
-    );
-    browse.apply(page(5, &[7], Some(edge(7)), None));
-    assert_eq!(
-        (rows(&browse), offered(&browse), browse.listing()),
-        (vec![7], Some((true, false, true)), false),
-        "the failed read of page 1 keeps its Retry"
-    );
-    if by_notice {
+        let mut browse = browsing();
+        seeks(&mut browse);
+        browse.apply(window(1, &[9, 8], Some(edge(8))));
+        assert!(turn(&mut browse, Turn::More));
+        seeks(&mut browse);
+        browse.apply(page(2, &[7], Some(edge(7)), None));
+        browse.renamed(ThreadId(9), "flight");
+        assert_eq!(seeks(&mut browse), [(3, None, TaskSeek::First)]);
+        browse.apply(window(3, &[9, 8], Some(edge(8))));
         browse.changed();
-    } else {
-        assert!(turn(&mut browse, Turn::Retry));
+        assert_eq!(seeks(&mut browse), [(4, None, TaskSeek::First)]);
+        browse.apply(DataToShell::PageFailed { request: 4 });
+        assert_eq!(
+            seeks(&mut browse),
+            [(5, None, TaskSeek::After(edge(8)))],
+            "the notice's repair of the shown page"
+        );
+        browse.apply(page(5, &[7], Some(edge(7)), None));
+        assert_eq!(
+            (rows(&browse), offered(&browse), browse.listing()),
+            (vec![7], Some((true, false, true)), false),
+            "the failed read of page 1 keeps its Retry"
+        );
+        if by_notice {
+            browse.changed();
+        } else {
+            assert!(turn(&mut browse, Turn::Retry));
+        }
+        assert_eq!(seeks(&mut browse), [(6, None, TaskSeek::First)]);
+        browse.apply(renamed_first(6));
+        if by_notice {
+            assert_eq!(seeks(&mut browse), [(7, None, TaskSeek::After(edge(8)))]);
+            browse.apply(page(7, &[7], Some(edge(7)), None));
+        }
+        let left = seeks(&mut browse);
+        assert_eq!(
+            (
+                rows(&browse),
+                offered(&browse),
+                browse.row(ThreadId(9)).map(|row| row.title.as_str()),
+                left,
+                browse.listing()
+            ),
+            (
+                vec![7],
+                Some((true, false, false)),
+                Some("flight"),
+                Vec::new(),
+                false
+            ),
+            "read by notice: {by_notice}"
+        );
     }
-    assert_eq!(seeks(&mut browse), [(6, None, TaskSeek::First)]);
-    browse.apply(renamed_first(6));
-    if by_notice {
-        assert_eq!(seeks(&mut browse), [(7, None, TaskSeek::After(edge(8)))]);
-        browse.apply(page(7, &[7], Some(edge(7)), None));
-    }
-    let left = seeks(&mut browse);
-    assert_eq!(
-        (
-            rows(&browse),
-            offered(&browse),
-            browse.row(ThreadId(9)).map(|row| row.title.as_str()),
-            left,
-            browse.listing()
-        ),
-        (
-            vec![7],
-            Some((true, false, false)),
-            Some("flight"),
-            Vec::new(),
-            false
-        ),
-        "read by notice: {by_notice}"
-    );
 }
