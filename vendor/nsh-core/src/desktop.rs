@@ -1594,6 +1594,8 @@ pub struct Tray {
     /// panel's text color where the platform has such icons: macOS);
     /// `None`: the app's icon where the platform has one.
     pub icon: Option<ImageSource>,
+    /// Draw an explicit icon as a template on macOS, including raster sources.
+    pub icon_template: bool,
     /// Shown when the pointer rests on it; `""` for the app's name.
     pub tooltip: String,
     /// Text beside the icon, in runs each of its own color: what the app
