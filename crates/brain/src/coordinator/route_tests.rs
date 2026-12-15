@@ -636,6 +636,27 @@ pub(crate) fn pictured_run(
 }
 
 #[test]
+fn a_key_send_is_granted_with_an_effort_its_model_advertises() {
+    let mut core = typed(vec![ready(KEY, 7, &["m"])]);
+    let effects = core
+        .handle(built(Some(choice(KEY, "m"))))
+        .expect("current build");
+    assert!(started(&effects));
+    let key = SendKey::Build(key());
+    let effects = core
+        .handle(Input::AnthropicSendReady {
+            key,
+            effort: Effort::Low,
+        })
+        .expect("current send");
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Grant(lease) if lease.key == key))
+    );
+}
+
+#[test]
 fn a_pictured_key_send_rechecks_its_effort_after_screen_authorization() {
     use crate::coordinator::PictureRoutes;
 
