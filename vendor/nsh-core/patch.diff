@@ -1968,78 +1968,6 @@ index 171f156..a02bf09 100644
  pub(crate) fn overlay_position(p: &EventPayload) -> Option<Cow<'_, OverlayPosition>> {
      use crate::overlay::Placement;
      let placement = match string(p, "placement")? {
-diff --git a/src/element/host.rs b/src/element/host.rs
-index 564ac85..f61a690 100644
---- a/src/element/host.rs
-+++ b/src/element/host.rs
-@@ -1,3 +1,4 @@
-+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
- //! The host elements beyond views, texts and images: inputs, scroll views,
- //! navigation stacks and their screens, modals, canvases, web views, videos
- //! and the embedder's native components, with their props and typed events. Their props are the
-@@ -84,14 +85,26 @@ crate::static_reactive!(StatusBarSetting: StatusBarSetting, crate::StatusBarStyl
- crate::static_reactive!(Placement: Placement);
- crate::static_reactive!(Align: Align);
- 
--/// Sets `prop` among `props`, replacing one of its kind.
-+/// Sets `prop` among `props`, replacing one of its kind. A sensitive input keeps no text value,
-+/// whichever the builder set first ([`crate::sensitive`]).
- pub(crate) fn set_in(props: &mut Vec<Prop>, prop: Prop) {
-+    if is_text_value(&prop) && props.contains(&Prop::Sensitive(true)) {
-+        return;
-+    }
-+    if prop == Prop::Sensitive(true) {
-+        props.retain(|p| !is_text_value(p));
-+    }
-     match props.iter_mut().find(|p| same_kind(p, &prop)) {
-         Some(p) => *p = prop,
-         None => props.push(prop),
-     }
- }
- 
-+/// A prop that holds an input's text: a sensitive input keeps none ([`crate::sensitive`]).
-+pub(crate) fn is_text_value(prop: &Prop) -> bool {
-+    matches!(prop, Prop::Value(_) | Prop::DefaultValue(_))
-+}
-+
- /// Sets the prop `prop` makes of `value`: now when it is static, else as a
- /// bound part.
- pub(crate) fn bind_prop<T: 'static>(
-@@ -855,6 +868,34 @@ impl Input {
-         })
-     }
- 
-+    /// Makes the input hold a secret ([`crate::sensitive`]), for as long as it is mounted: hidden
-+    /// until [`crate::sensitive::show`], no undo, and no text in any value, event or command. Only
-+    /// set it where [`crate::sensitive::supported`] holds.
-+    pub fn sensitive(self) -> Self {
-+        self.bind_prop(true, Prop::Sensitive)
-+    }
-+
-+    /// A sensitive input's state changed: whether it holds text, shows it, and its epoch.
-+    pub fn on_sensitive_change<M>(
-+        self,
-+        listener: impl IntoListener<crate::sensitive::SensitiveState, M>,
-+    ) -> Self {
-+        self.listen(
-+            EventKind::SensitiveChange,
-+            listener.into_listener(),
-+            events::sensitive_state,
-+        )
-+    }
-+
-+    /// The user pasted into an input whose `pasteBehavior` is `Request`: nothing was read.
-+    pub fn on_paste_request<M>(self, listener: impl IntoListener<(), M>) -> Self {
-+        self.listen(
-+            EventKind::PasteRequest,
-+            listener.into_listener(),
-+            events::unit,
-+        )
-+    }
-+
-     /// What a paste does (`pasteBehavior`; default: insert its text).
-     /// [`Self::on_paste`] hears what was pasted either way.
-     pub fn paste_behavior(self, behavior: impl IntoReactive<PasteBehavior>) -> Self {
 diff --git a/src/element/mod.rs b/src/element/mod.rs
 index 0023932..8383136 100644
 --- a/src/element/mod.rs
@@ -2747,42 +2675,6 @@ index be4adbc..90aa994 100644
      /// With [`Self::follow_end`]: an end that moves away by a large step at
      /// once (a card or chart appearing in the last row) is followed by an
      /// animated scroll whose target keeps up with the end, rather than a
-diff --git a/src/js/host.rs b/src/js/host.rs
-index ac9686d..97aaea0 100644
---- a/src/js/host.rs
-+++ b/src/js/host.rs
-@@ -1,3 +1,4 @@
-+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
- //! The props of host elements as JS sets them: how each one is decoded
- //! from the JS value and what its TypeScript type is, from one definition.
- //! `#[derive(HostProps)]` on [`crate::Prop`] (and the enums it nests) maps
-@@ -1210,6 +1211,9 @@ pub const INTERNAL_EVENTS: &[EventKind] = &[
-     EventKind::Dismiss,
-     EventKind::RequestClose,
-     EventKind::Show,
-+    // A sensitive input's state and paste requests (`crate::sensitive`): Rust components only.
-+    EventKind::SensitiveChange,
-+    EventKind::PasteRequest,
- ];
- 
- /// The interfaces of the host props, by the elements their props apply
-diff --git a/src/lib.rs b/src/lib.rs
-index 2452ff3..2df91ec 100644
---- a/src/lib.rs
-+++ b/src/lib.rs
-@@ -1,3 +1,4 @@
-+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
- //! Platform-independent core of nsh.
- //!
- //! The core receives [`Op`]s from the JS renderer, maintains the shadow tree,
-@@ -62,6 +63,7 @@ pub mod runtime;
- pub mod runtime_data;
- pub mod scroll;
- pub mod selection;
-+pub mod sensitive;
- pub mod shader;
- pub mod shape;
- pub mod single_instance;
 diff --git a/src/mount.rs b/src/mount.rs
 index d7eb1a0..e8f5f58 100644
 --- a/src/mount.rs
@@ -3930,6 +3822,179 @@ index 63aed7a..566b3ab 100644
                  momentum: false,
                  end: true,
              },
+diff --git a/src/text.rs b/src/text.rs
+index f07061d..0d9c11c 100644
+--- a/src/text.rs
++++ b/src/text.rs
+@@ -1528,6 +1528,22 @@ pub trait TextEngine {
+         self.prepare_aligned(text, alignments)
+     }
+ 
++    /// Prepares an explicitly retained text revision. `unchanged_utf8` is the
++    /// length of the unchanged body prefix, excluding a terminal attachment.
++    /// A missing token starts a new chain. Implementations must still handle
++    /// widths and shaping boundaries at which the old preparation cannot be reused.
++    fn prepare_append(
++        &self,
++        previous: Option<Self::Prepared>,
++        text: &Arc<AttributedText>,
++        alignments: &AttachmentAlignments,
++        options: &TextOptions,
++        unchanged_utf8: usize,
++    ) -> Self::Prepared {
++        let _ = (previous, unchanged_utf8);
++        self.prepare_with(text, alignments, options)
++    }
++
+     /// Size of the prepared text with an optional maximum width.
+     fn measure(&self, prepared: &Self::Prepared, max_width: Option<Points>) -> Size<Points>;
+ 
+@@ -1642,6 +1658,7 @@ pub trait TextEngine {
+ 
+ /// A shared engine, e.g. one the core lays text out with and canvas
+ /// `measureText` measures with.
++// Forward every method, defaulted ones included: a default here silently replaces `T`'s own.
+ impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
+     type Prepared = T::Prepared;
+ 
+@@ -1666,6 +1683,17 @@ impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
+         (**self).prepare_with(text, alignments, options)
+     }
+ 
++    fn prepare_append(
++        &self,
++        previous: Option<Self::Prepared>,
++        text: &Arc<AttributedText>,
++        alignments: &AttachmentAlignments,
++        options: &TextOptions,
++        unchanged_utf8: usize,
++    ) -> Self::Prepared {
++        (**self).prepare_append(previous, text, alignments, options, unchanged_utf8)
++    }
++
+     fn breaks_lines_greedily(&self) -> bool {
+         (**self).breaks_lines_greedily()
+     }
+diff --git a/unitless.txt b/unitless.txt
+index 9b89f8f..14b09ec 100644
+--- a/unitless.txt
++++ b/unitless.txt
+@@ -265,6 +265,7 @@ props::ViewProps.long_press_delay                                # time
+ scroll::KeyMove::Pages.0                                         # a number of viewports
+ scroll::KeyMove::sign ->                                         # a direction, -1 or 1
+ scroll::Live.alpha                                               # an opacity, 0..1
++scroll::ReaderViewport.zoom                                      # a zoom scale factor, matching ScrollState.zoom
+ scroll::ScrollHost::report_zoom(scale)                           # a zoom scale factor
+ scroll::ScrollHost::now ->                                       # time
+ scroll::ScrollState.zoom                                         # a zoom scale factor
+diff --git a/src/element/host.rs b/src/element/host.rs
+index 564ac85..f61a690 100644
+--- a/src/element/host.rs
++++ b/src/element/host.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+ //! The host elements beyond views, texts and images: inputs, scroll views,
+ //! navigation stacks and their screens, modals, canvases, web views, videos
+ //! and the embedder's native components, with their props and typed events. Their props are the
+@@ -84,14 +85,26 @@ crate::static_reactive!(StatusBarSetting: StatusBarSetting, crate::StatusBarStyl
+ crate::static_reactive!(Placement: Placement);
+ crate::static_reactive!(Align: Align);
+ 
+-/// Sets `prop` among `props`, replacing one of its kind.
++/// Sets `prop` among `props`, replacing one of its kind. A sensitive input keeps no text value,
++/// whichever the builder set first ([`crate::sensitive`]).
+ pub(crate) fn set_in(props: &mut Vec<Prop>, prop: Prop) {
++    if is_text_value(&prop) && props.contains(&Prop::Sensitive(true)) {
++        return;
++    }
++    if prop == Prop::Sensitive(true) {
++        props.retain(|p| !is_text_value(p));
++    }
+     match props.iter_mut().find(|p| same_kind(p, &prop)) {
+         Some(p) => *p = prop,
+         None => props.push(prop),
+     }
+ }
+ 
++/// A prop that holds an input's text: a sensitive input keeps none ([`crate::sensitive`]).
++pub(crate) fn is_text_value(prop: &Prop) -> bool {
++    matches!(prop, Prop::Value(_) | Prop::DefaultValue(_))
++}
++
+ /// Sets the prop `prop` makes of `value`: now when it is static, else as a
+ /// bound part.
+ pub(crate) fn bind_prop<T: 'static>(
+@@ -855,6 +868,34 @@ impl Input {
+         })
+     }
+ 
++    /// Makes the input hold a secret ([`crate::sensitive`]), for as long as it is mounted: hidden
++    /// until [`crate::sensitive::show`], no undo, and no text in any value, event or command. Only
++    /// set it where [`crate::sensitive::supported`] holds.
++    pub fn sensitive(self) -> Self {
++        self.bind_prop(true, Prop::Sensitive)
++    }
++
++    /// A sensitive input's state changed: whether it holds text, shows it, and its epoch.
++    pub fn on_sensitive_change<M>(
++        self,
++        listener: impl IntoListener<crate::sensitive::SensitiveState, M>,
++    ) -> Self {
++        self.listen(
++            EventKind::SensitiveChange,
++            listener.into_listener(),
++            events::sensitive_state,
++        )
++    }
++
++    /// The user pasted into an input whose `pasteBehavior` is `Request`: nothing was read.
++    pub fn on_paste_request<M>(self, listener: impl IntoListener<(), M>) -> Self {
++        self.listen(
++            EventKind::PasteRequest,
++            listener.into_listener(),
++            events::unit,
++        )
++    }
++
+     /// What a paste does (`pasteBehavior`; default: insert its text).
+     /// [`Self::on_paste`] hears what was pasted either way.
+     pub fn paste_behavior(self, behavior: impl IntoReactive<PasteBehavior>) -> Self {
+diff --git a/src/js/host.rs b/src/js/host.rs
+index ac9686d..97aaea0 100644
+--- a/src/js/host.rs
++++ b/src/js/host.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+ //! The props of host elements as JS sets them: how each one is decoded
+ //! from the JS value and what its TypeScript type is, from one definition.
+ //! `#[derive(HostProps)]` on [`crate::Prop`] (and the enums it nests) maps
+@@ -1210,6 +1211,9 @@ pub const INTERNAL_EVENTS: &[EventKind] = &[
+     EventKind::Dismiss,
+     EventKind::RequestClose,
+     EventKind::Show,
++    // A sensitive input's state and paste requests (`crate::sensitive`): Rust components only.
++    EventKind::SensitiveChange,
++    EventKind::PasteRequest,
+ ];
+ 
+ /// The interfaces of the host props, by the elements their props apply
+diff --git a/src/lib.rs b/src/lib.rs
+index 2452ff3..2df91ec 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+ //! Platform-independent core of nsh.
+ //!
+ //! The core receives [`Op`]s from the JS renderer, maintains the shadow tree,
+@@ -62,6 +63,7 @@ pub mod runtime;
+ pub mod runtime_data;
+ pub mod scroll;
+ pub mod selection;
++pub mod sensitive;
+ pub mod shader;
+ pub mod shape;
+ pub mod single_instance;
 diff --git a/src/sensitive.rs b/src/sensitive.rs
 new file mode 100644
 index 0000000..3c7813f
@@ -4587,68 +4652,3 @@ index 0000000..3c7813f
 +        assert!(second > first && first >= 1);
 +    }
 +}
-diff --git a/src/text.rs b/src/text.rs
-index f07061d..0d9c11c 100644
---- a/src/text.rs
-+++ b/src/text.rs
-@@ -1528,6 +1528,22 @@ pub trait TextEngine {
-         self.prepare_aligned(text, alignments)
-     }
- 
-+    /// Prepares an explicitly retained text revision. `unchanged_utf8` is the
-+    /// length of the unchanged body prefix, excluding a terminal attachment.
-+    /// A missing token starts a new chain. Implementations must still handle
-+    /// widths and shaping boundaries at which the old preparation cannot be reused.
-+    fn prepare_append(
-+        &self,
-+        previous: Option<Self::Prepared>,
-+        text: &Arc<AttributedText>,
-+        alignments: &AttachmentAlignments,
-+        options: &TextOptions,
-+        unchanged_utf8: usize,
-+    ) -> Self::Prepared {
-+        let _ = (previous, unchanged_utf8);
-+        self.prepare_with(text, alignments, options)
-+    }
-+
-     /// Size of the prepared text with an optional maximum width.
-     fn measure(&self, prepared: &Self::Prepared, max_width: Option<Points>) -> Size<Points>;
- 
-@@ -1642,6 +1658,7 @@ pub trait TextEngine {
- 
- /// A shared engine, e.g. one the core lays text out with and canvas
- /// `measureText` measures with.
-+// Forward every method, defaulted ones included: a default here silently replaces `T`'s own.
- impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
-     type Prepared = T::Prepared;
- 
-@@ -1666,6 +1683,17 @@ impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
-         (**self).prepare_with(text, alignments, options)
-     }
- 
-+    fn prepare_append(
-+        &self,
-+        previous: Option<Self::Prepared>,
-+        text: &Arc<AttributedText>,
-+        alignments: &AttachmentAlignments,
-+        options: &TextOptions,
-+        unchanged_utf8: usize,
-+    ) -> Self::Prepared {
-+        (**self).prepare_append(previous, text, alignments, options, unchanged_utf8)
-+    }
-+
-     fn breaks_lines_greedily(&self) -> bool {
-         (**self).breaks_lines_greedily()
-     }
-diff --git a/unitless.txt b/unitless.txt
-index 9b89f8f..14b09ec 100644
---- a/unitless.txt
-+++ b/unitless.txt
-@@ -265,6 +265,7 @@ props::ViewProps.long_press_delay                                # time
- scroll::KeyMove::Pages.0                                         # a number of viewports
- scroll::KeyMove::sign ->                                         # a direction, -1 or 1
- scroll::Live.alpha                                               # an opacity, 0..1
-+scroll::ReaderViewport.zoom                                      # a zoom scale factor, matching ScrollState.zoom
- scroll::ScrollHost::report_zoom(scale)                           # a zoom scale factor
- scroll::ScrollHost::now ->                                       # time
- scroll::ScrollState.zoom                                         # a zoom scale factor
