@@ -3,10 +3,12 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use kumochi_protocol::Secret;
 use kumochi_protocol::message::{
     AccountOp, AccountView, ClaudeCodeView, Cleanup, ConnectionOp, ControlToBrain, ControlToShell,
     ErrorKey, GitHubOp, GitHubView, KeyView, PlanState, UserError,
 };
+use zeroize::Zeroizing;
 
 use crate::accounts::{Accounts, StatusLine};
 use crate::claude_accounts::ClaudeAccounts;
@@ -482,12 +484,31 @@ impl Connections {
 
     /// Start the current Paste's one read, for the shell to capture and run off the UI thread.
     pub fn paste(&mut self, action: &Action, now: Instant) -> Option<ClipboardAttempt> {
-        if action.kind != ActionKind::PasteKey || !self.current(action) || !self.pastes() {
+        if !self.paste_allowed(action) {
             return None;
         }
         let read = self.key.start_read(self.session?, now)?;
         self.invalidate(Provider::ClaudeKey);
         Some(read)
+    }
+
+    /// A key typed into the row's field, under the row's current Paste: a typed key is taken exactly
+    /// where a paste is. Returns the attempt whose deadline the caller wakes for.
+    pub fn enter_key(
+        &mut self,
+        action: &Action,
+        key: Secret<Zeroizing<String>>,
+        now: Instant,
+        send: impl FnOnce(ControlToBrain) -> bool,
+    ) -> Option<Attempt> {
+        if !self.paste_allowed(action) {
+            return None;
+        }
+        let at = self.key.entered(self.session?, key, now, |op| {
+            send(ControlToBrain::Connection(op))
+        });
+        self.invalidate(Provider::ClaudeKey);
+        at
     }
 
     /// The paste's clipboard text, or why there is none; a stale attempt's is ignored.
@@ -589,6 +610,11 @@ impl Connections {
 
     fn pastes(&self) -> bool {
         self.paste == PasteAdmission::Admitted && self.key.can_paste()
+    }
+
+    /// The row's current Paste, the one authority for both a paste and a typed key.
+    fn paste_allowed(&self, action: &Action) -> bool {
+        action.kind == ActionKind::PasteKey && self.current(action) && self.pastes()
     }
 
     /// Offer Paste in a test whatever the build's gate says.
