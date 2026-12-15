@@ -1162,11 +1162,11 @@ pub fn batch<R>(f: impl FnOnce() -> R) -> R {
 
 /// Holds what app code the core calls lets go until it returns
 /// ([`r::enter_hold`]), on normal return and unwind alike; nothing where no
-/// graph is entered. Inlined: only freeing what was let go is out of line.
+/// graph is entered.
 pub(crate) struct HoldGuard(Option<(u32, u32)>);
 
 impl HoldGuard {
-    #[inline]
+    #[inline(never)]
     pub(crate) fn enter() -> Self {
         let entered = !CURRENT.with(Cell::get).is_null();
         Self(entered.then(|| r::enter_hold(Rust)))
@@ -1174,7 +1174,7 @@ impl HoldGuard {
 }
 
 impl Drop for HoldGuard {
-    #[inline]
+    #[inline(never)]
     fn drop(&mut self) {
         if let Some(saved) = self.0 {
             r::leave_hold(Rust, saved);

@@ -1596,13 +1596,13 @@ impl<H: Host> Drop for DisposeHold<H> {
 /// timer, a task) hold what it lets go as a run does: a node it disposes
 /// keeps its last value until [`leave_hold`] and the outermost run return,
 /// so a listener closing its own view can still read what the view showed.
-#[inline]
+#[inline(never)]
 pub(crate) fn enter_hold<H: Host>(h: H) -> (u32, u32) {
     g(h).enter_running(UNOWNED)
 }
 
 /// Ends [`enter_hold`]: frees what was let go once nothing runs.
-#[inline]
+#[inline(never)]
 pub(crate) fn leave_hold<H: Host>(h: H, saved: (u32, u32)) {
     let graph = g(h);
     graph.leave_running(saved);
