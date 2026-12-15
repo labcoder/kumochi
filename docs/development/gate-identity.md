@@ -64,6 +64,8 @@ NativeShell restores and saves window placement there. Both pipe names, the sess
 capability account and the Windows app ID for toast activation append `-run-<id>-<shell PID>`.
 The child checks the initiating shell's process and held lock before claiming the
 run-local anchor folder. The held process guards startup, publication and connection.
+The brain checks it again as it accepts `Quitting`: buffered bytes from a departed
+shell are not a Quit, and a later departure does not revoke one already accepted.
 The label is not authentication. Both legs still
 require the expected processes, images, build and random capability. No second child,
 repair or relaunch is allowed. The seed is onboarded, in memory and accountless. The
@@ -77,6 +79,10 @@ Require both events in this run's private logs:
 - `scoped gate tray quit delivered and child exited` after the first accepted tray Quit,
   the complete write on its connected generation, orderly control EOF without a known
   transport fault and that child's timely zero exit.
+
+Only in this mode, Quit stops new data and credit writes, waits out an in-flight
+data write and is the last control frame, even with a Pong already queued behind it.
+The control reader still waits for the peer's EOF.
 
 Also require a zero shell exit and a naturally empty outer Job before the launch deadline.
 An automatic Quit, missing event, timeout, interruption, sweep or uncertain cleanup is not

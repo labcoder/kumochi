@@ -854,6 +854,7 @@ impl fmt::Debug for AtReady {
 struct Attempt {
     generation: OnceLock<u64>,
     quit_written: AtomicBool,
+    gate_data: Mutex<()>,
     control_eof: AtomicBool,
     fault: AtomicBool,
 }
@@ -2985,15 +2986,20 @@ impl Link {
             }
             spawn_helper("link-control-writer", &mut helpers, {
                 let (control, attempt) = (Arc::clone(&control), Arc::clone(attempt));
-                let ended = ended.clone();
+                let mut ended = ended.clone();
                 move || {
-                    write_control(
+                    write_control::<{ kumochi_protocol::constants::SCOPED_GATE }>(
                         &control,
                         &control_queue,
                         &attempt,
                         #[cfg(any(test, feature = "test-support"))]
                         &ended.shared.hold_control_writer,
                     );
+                    if kumochi_protocol::constants::SCOPED_GATE
+                        && attempt.quit_written.load(Ordering::Acquire)
+                    {
+                        ended.queued = false;
+                    }
                     drop(ended);
                 }
             })?;
@@ -3003,9 +3009,14 @@ impl Link {
                 let receipt = kumochi_protocol::constants::SCOPED_GATE.then(|| Arc::clone(attempt));
                 let closing = Arc::clone(&closing);
                 move || {
-                    let sent = write_data(&*data, &data_queue, &credit, &ended.shared, || {
-                        ended.alive.load(Ordering::Acquire) && !closing.load(Ordering::Acquire)
-                    });
+                    let sent = write_data(
+                        &*data,
+                        &data_queue,
+                        &credit,
+                        &ended.shared,
+                        receipt.as_deref(),
+                        || ended.alive.load(Ordering::Acquire) && !closing.load(Ordering::Acquire),
+                    );
                     if let Some(attempt) = receipt {
                         attempt.data_ended(sent, &ended.shared);
                     }
@@ -3843,7 +3854,7 @@ pub mod credit_fixture {
 
 /// Writes queued control messages in order until the queue closes or the pipe fails. Marks
 /// the attempt once `Quitting` was written whole, the receipt a clean Quit needs.
-fn write_control(
+fn write_control<const SCOPED: bool>(
     control: &PipeClient,
     queue: &Receiver<ControlToBrain>,
     attempt: &Attempt,
@@ -3858,15 +3869,25 @@ fn write_control(
             }
             return;
         }
+        let terminal = message == ControlToBrain::Quitting;
+        let _drained = (SCOPED && terminal).then(|| {
+            attempt
+                .gate_data
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        });
         if let Err(error) = frame::write(&mut &*control, &message, Pipe::Control) {
-            if kumochi_protocol::constants::SCOPED_GATE {
+            if SCOPED {
                 attempt.fault.store(true, Ordering::Release);
             }
             tracing::debug!(%error, "control pipe write failed");
             return;
         }
-        if message == ControlToBrain::Quitting {
+        if terminal {
             attempt.quit_written.store(true, Ordering::Release);
+            if SCOPED {
+                return;
+            }
         }
     }
 }
@@ -3878,10 +3899,22 @@ fn write_data(
     queue: &Receiver<DataOut>,
     credit: &SessionIo,
     shared: &Shared,
+    gate: Option<&Attempt>,
     open: impl Fn() -> bool,
 ) -> reader::DataEnd {
     let mut encoded = Zeroizing::new(Vec::new());
     while let Ok(out) = queue.recv_blocking() {
+        let _admitted = gate.map(|attempt| {
+            attempt
+                .gate_data
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        });
+        if gate.is_some_and(|attempt| {
+            shared.quitting() || attempt.quit_written.load(Ordering::Acquire)
+        }) {
+            continue;
+        }
         let submitted = match &out {
             DataOut::Submit(DataToBrain::MicPcm(_)) if shared.quitting() => Ok(()),
             DataOut::Submit(message) => {
@@ -3921,7 +3954,7 @@ fn write_data(
         };
         drop(out);
         let bytes = credit.bytes.swap(0, Ordering::SeqCst);
-        let credited = if bytes > 0 {
+        let credited = if bytes > 0 && (gate.is_none() || !shared.quitting()) {
             frame::write(&mut writer, &DataToBrain::Credit { bytes }, Pipe::Data)
         } else {
             Ok(())

@@ -540,7 +540,9 @@ fn quitting_discards_previous_pcm_before_the_writer_takes_it() {
     link.track_input(GestureId(1));
     assert!(link.begin_quit());
     let session = Session::detached(1, Incarnation(1));
-    super::super::write_data(&data, &queue, &session.io, &link.shared, || session.open());
+    super::super::write_data(&data, &queue, &session.io, &link.shared, None, || {
+        session.open()
+    });
     drop(data);
     assert_eq!(
         frame::read::<DataToBrain>(&mut &peer, Pipe::Data).unwrap(),

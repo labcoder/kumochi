@@ -138,6 +138,73 @@ fn scoped_gate_only_control_eof_can_finish_the_written_quit() {
 }
 
 #[test]
+#[cfg(windows)]
+fn scoped_gate_quit_is_the_last_control_even_with_a_queued_pong() {
+    use super::{Attempt, write_control};
+    use kumochi_protocol::frame::{self, Pipe};
+
+    fn tail<const SCOPED: bool>() -> Option<ControlToBrain> {
+        use std::sync::atomic::AtomicU8;
+
+        let name = format!(
+            r"\\.\pipe\{}-quit-pong-{}",
+            kumochi_protocol::constants::OBJECT_PREFIX,
+            std::process::id()
+        );
+        let (server, client) = crate::platform::test_pair(&name).unwrap();
+        server.set_timeout(Some(Duration::from_secs(2)));
+        let (out, queue) = bounded(3);
+        for frame in [
+            ControlToBrain::Pong,
+            ControlToBrain::Quitting,
+            ControlToBrain::Pong,
+        ] {
+            out.try_send(frame).unwrap();
+        }
+        drop(out);
+        let attempt = Attempt::default();
+        write_control::<SCOPED>(&client, &queue, &attempt, &AtomicU8::default());
+        drop(client);
+        let read = || frame::read::<ControlToBrain>(&mut &server, Pipe::Control).unwrap();
+        assert_eq!(read(), Some(ControlToBrain::Pong));
+        assert_eq!(read(), Some(ControlToBrain::Quitting));
+        assert!(attempt.quit_written.load(Ordering::Acquire));
+        assert!(!attempt.fault.load(Ordering::Acquire));
+        read()
+    }
+    assert_eq!(tail::<true>(), None);
+    assert_eq!(tail::<false>(), Some(ControlToBrain::Pong));
+}
+
+#[test]
+fn scoped_gate_does_not_send_queued_credit_during_quit() {
+    use super::{DataOut, write_data};
+    use kumochi_protocol::frame::{self, Pipe};
+    use kumochi_protocol::message::DataToBrain;
+
+    let link = LinkHandle::detached();
+    let session = Session::detached_queued(7, Incarnation(1));
+    let credit = |gate| {
+        let (wake, queue) = bounded(1);
+        session.grant(73);
+        wake.try_send(DataOut::Credit).unwrap();
+        drop(wake);
+        let mut wire = Vec::new();
+        write_data(&mut wire, &queue, &session.io, &link.shared, gate, || true);
+        wire
+    };
+    let attempt = super::Attempt::default();
+    let expected = frame::encode(&DataToBrain::Credit { bytes: 73 }, Pipe::Data).unwrap();
+    assert_eq!(credit(Some(&attempt)), expected);
+    assert!(link.begin_quit());
+    assert_eq!(credit(None), expected);
+    assert!(
+        credit(Some(&attempt)).is_empty(),
+        "credit after terminal admission"
+    );
+}
+
+#[test]
 fn unavailable_transport_reports_failed_without_retry_or_quit_work() {
     let (events, states) = bounded(1);
     let link = prepare_disconnected(&events).unwrap();
@@ -485,7 +552,7 @@ fn a_revoke_after_encoding_drops_the_held_pcm_and_the_writer_moves_on() {
         drop(send);
         let checks = Cell::new(0);
         let mut wire = Vec::new();
-        write_data(&mut wire, &queue, &queued, &link.shared, || {
+        write_data(&mut wire, &queue, &queued, &link.shared, None, || {
             checks.set(checks.get() + 1);
             if Some(checks.get()) == revoke_at {
                 assert!(

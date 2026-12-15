@@ -74,6 +74,16 @@ pub(super) async fn read_control<const WATCH_FATAL: bool>(
     quit: &Cell<Option<Instant>>,
     fence: Option<&Fence>,
 ) -> Ended {
+    read_control_from::<WATCH_FATAL>(pipe, frames, quit, fence, crate::platform::gate_shell()).await
+}
+
+pub(super) async fn read_control_from<const WATCH_FATAL: bool>(
+    pipe: &mut (impl AsyncRead + Unpin),
+    frames: &mpsc::Sender<(ControlToBrain, usize)>,
+    quit: &Cell<Option<Instant>>,
+    fence: Option<&Fence>,
+    initiator: Option<&crate::platform::ShellProcess>,
+) -> Ended {
     loop {
         match ipc::read_sized::<ControlToBrain>(pipe, Pipe::Control).await {
             Ok(Some((
@@ -95,6 +105,9 @@ pub(super) async fn read_control<const WATCH_FATAL: bool>(
                     return Ended::Fatal(cause);
                 }
                 let deadline = Instant::now() + close_wait();
+                if initiator.is_some_and(|peer| !matches!(peer.exited(), Ok(false))) {
+                    return Ended::Lost;
+                }
                 quit.set(Some(deadline));
                 return Ended::Quit { deadline };
             }
