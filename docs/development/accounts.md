@@ -201,6 +201,16 @@ no live provider call is part of the tests.
 
 ### Authority paste staging
 
+`vault::replacement` is a dormant, separate save boundary, not a change to the running paste
+flow below. Its preflight matches a clean absence (never a locally quarantined credential) or
+an exact active revision without reading or writing credential bytes. It binds the actual head
+to the held session and requires custody even on v5, without changing older rows or erase
+eligibility. Only a provider-checked key can enter the private write/read-back path. The
+authority rechecks that custody at Pending insertion and in the activation transaction.
+Loss of custody blocks activation and immediate deletion. Ambiguous activation is unknown,
+never permission to delete. A later owned open handles any cleanup still owed. No product
+caller constructs that proof yet.
+
 The worker mints one pending write-once plan for a validated 16–2048-byte
 length without changing the saved key. One protocol helper owns its lowercase
 generation spelling and 2,000-byte chunk layout for both processes. The shell

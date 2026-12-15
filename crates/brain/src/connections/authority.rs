@@ -307,6 +307,39 @@ pub(crate) struct Current {
     pub(crate) active: Option<ActiveRef>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ReplacementHead {
+    pub(super) current: Current,
+    custody: KeyCustody,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct KeyCustody([u8; 32]);
+
+impl fmt::Debug for KeyCustody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("KeyCustody(***)")
+    }
+}
+
+impl KeyCustody {
+    fn require(self, machine: Option<&Machine>) -> Result<(), AuthorityError> {
+        if machine.and_then(Machine::cleanup_custody) != Some(self.0) {
+            return Err(AuthorityError::HostMachine);
+        }
+        Ok(())
+    }
+
+    fn pending(self, conn: &Connection, id: Generation) -> Result<bool, AuthorityError> {
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM generations WHERE generation = ?1
+             AND kind = 'anthropic' AND state = 'pending' AND store = 'private' AND custody = ?2)",
+            params![id.0.as_slice(), self.0.as_slice()],
+            |row| row.get(0),
+        )?)
+    }
+}
+
 /// Which store holds a generation's chunks, recorded when the generation is minted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Store {
@@ -348,6 +381,7 @@ pub(crate) struct WritePlan {
     layout: Layout,
     base: u64,
     store: Store,
+    replacement: Option<KeyCustody>,
 }
 
 impl WritePlan {
@@ -716,6 +750,47 @@ impl Authority {
         current(&self.conn, kind)
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "key replacement is not connected to the worker yet"
+        )
+    )]
+    pub(super) fn replacement_head(&self) -> Result<ReplacementHead, AuthorityError> {
+        if !self.conn.is_autocommit() {
+            return Err(AuthorityError::Conflict);
+        }
+        let custody = KeyCustody(self.cleanup_custody().ok_or(AuthorityError::HostMachine)?);
+        let current = self.current(Kind::AnthropicKey)?;
+        if current.active.is_none() && self.local_quarantine(Kind::AnthropicKey)? {
+            return Err(AuthorityError::Conflict);
+        }
+        Ok(ReplacementHead { current, custody })
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "key replacement is dormant"))]
+    pub(super) fn begin_replacement(
+        &mut self,
+        base: &ReplacementHead,
+        len: usize,
+    ) -> Result<WritePlan, AuthorityError> {
+        self.begin_in(
+            Kind::AnthropicKey,
+            base.current.revision,
+            len,
+            Store::Private,
+            Some(base.custody),
+        )
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "key replacement is dormant"))]
+    pub(super) fn owns_pending_key(&self, base: &ReplacementHead, id: Generation) -> bool {
+        self.conn.is_autocommit()
+            && matches!(base.custody.pending(&self.conn, id), Ok(true))
+            && base.custody.require(self.machine.as_ref()).is_ok()
+    }
+
     pub(super) fn observe(
         &self,
         kind: Kind,
@@ -734,7 +809,7 @@ impl Authority {
         expected: u64,
         len: usize,
     ) -> Result<WritePlan, AuthorityError> {
-        self.begin_in(kind, expected, len, Store::Private)
+        self.begin_in(kind, expected, len, Store::Private, None)
     }
 
     /// `Self::begin` for a pasted Anthropic key, whose chunks the shell writes into the staging
@@ -750,7 +825,7 @@ impl Authority {
         if !kumochi_protocol::message::ANTHROPIC_KEY_BYTES.contains(&len) {
             return Err(AuthorityError::Bounds);
         }
-        self.begin_in(Kind::AnthropicKey, expected, len, Store::Staging)
+        self.begin_in(Kind::AnthropicKey, expected, len, Store::Staging, None)
     }
 
     fn begin_in(
@@ -759,11 +834,15 @@ impl Authority {
         expected: u64,
         len: usize,
         store: Store,
+        replacement: Option<KeyCustody>,
     ) -> Result<WritePlan, AuthorityError> {
         let layout = Layout::for_len(len)?;
         let (chunks, bytes) = layout.sql()?;
         let generation = Generation::fresh()?;
-        let custody = self.cleanup_custody();
+        let custody = match replacement {
+            Some(proof) => Some(proof.0),
+            None => self.cleanup_custody(),
+        };
         if self.uses_inline_host() && custody.is_none() {
             return Err(AuthorityError::HostMachine);
         }
@@ -777,6 +856,9 @@ impl Authority {
             "UPDATE generations SET state = 'removed' WHERE kind = ?1 AND state = 'pending'",
             [kind.label()],
         )?;
+        if let Some(proof) = replacement {
+            proof.require(self.machine.as_ref())?;
+        }
         tx.execute(
             "INSERT INTO generations (generation, kind, state, chunks, bytes, store, custody)
              VALUES (?1, ?2, 'pending', ?3, ?4, ?5, ?6)",
@@ -796,6 +878,7 @@ impl Authority {
             layout,
             base: expected,
             store,
+            replacement,
         })
     }
 
@@ -813,11 +896,20 @@ impl Authority {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(proof) = plan.replacement {
+            proof.require(self.machine.as_ref())?;
+            if !proof.pending(&tx, plan.generation)? {
+                return Err(AuthorityError::Conflict);
+            }
+        }
         let active = activate_plan(&tx, &plan)?;
         if let Some(marker) = marker {
             write_marker(&tx, marker)?;
         }
         let revision = head_revision(&tx, active.kind)?;
+        if let Some(proof) = plan.replacement {
+            proof.require(self.machine.as_ref())?;
+        }
         tx.commit()?;
         Ok((active, revision))
     }

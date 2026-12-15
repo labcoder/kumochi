@@ -120,7 +120,7 @@ impl<S: CredentialStore> Vault<S> {
             service: service.to_owned(),
             paste: None,
             owner: Owner::new(session.authority_path()),
-            _session: session,
+            session,
         })
     }
 
@@ -350,7 +350,7 @@ mod tests {
             service: service.to_owned(),
             paste: None,
             owner: Owner::new(lock.authority_path()),
-            _session: Arc::clone(&lock),
+            session: Arc::clone(&lock),
         };
         let fresh = Authority::open_with_inline_custody(&lock, Missing::Create, 1, 1).unwrap();
         assert!(fresh.uses_inline_host());
@@ -379,7 +379,7 @@ mod tests {
             service: service.to_owned(),
             paste: None,
             owner: Owner::new(lock.authority_path()),
-            _session: Arc::clone(&lock),
+            session: Arc::clone(&lock),
         };
         let bytes = || kumochi_protocol::Secret::new(zeroize::Zeroizing::new(vec![7]));
         let mut profile =
@@ -492,7 +492,7 @@ mod tests {
             service: service.to_owned(),
             paste: None,
             owner: Owner::new(lock.authority_path()),
-            _session: Arc::clone(&lock),
+            session: Arc::clone(&lock),
         };
         let mut original =
             wrap(Authority::open_with_inline_custody(&lock, Missing::Create, 1, 1).unwrap());
@@ -583,7 +583,7 @@ mod tests {
             service: service.to_owned(),
             paste: None,
             owner: Owner::new(lock.authority_path()),
-            _session: Arc::clone(&lock),
+            session: Arc::clone(&lock),
         };
         let own = || PasteStage::Own(Box::new(staging.clone()));
         let chunk = || kumochi_protocol::Secret::new(zeroize::Zeroizing::new(vec![7; 16]));
