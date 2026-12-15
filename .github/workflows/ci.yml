@@ -187,6 +187,20 @@ jobs:
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
+      # The carried backend's reader rows, which Chat's reading place rests on (OSC-1715).
+      - name: Test (the Windows backend's reader rows)
+        if: matrix.lane != 'workspace' && steps.select.outputs.full == 'true'
+        shell: bash
+        run: |
+          # Its unit tests embed NativeShell's gallery fonts, from the pinned git checkout.
+          fonts=("${CARGO_HOME:-$HOME/.cargo}"/git/checkouts/nsh-*/*/examples/gallery/fonts)
+          [[ ${#fonts[@]} -eq 1 && -d "${fonts[0]}" ]] || { echo "want one NativeShell checkout: ${fonts[*]}"; exit 1; }
+          mkdir -p examples/gallery
+          cp -R "${fonts[0]}" examples/gallery/
+          cargo test -p nsh-platform-windows --locked --lib scroll::tests::reader
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
       - name: Test (first light's link refuses here)
         if: matrix.lane != 'workspace' && steps.select.outputs.full == 'true'
         run: cargo test -p kumochi-shell-core --features first-light --locked --lib first_light
