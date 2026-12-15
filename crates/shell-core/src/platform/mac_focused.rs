@@ -101,15 +101,14 @@ impl Focused {
     pub(crate) fn deadline(
         &mut self,
         due: Instant,
-        front: bool,
-        secure: bool,
+        seen: Seen,
         flags: impl FnOnce() -> Flags,
         down: impl Fn(u16) -> bool,
     ) -> Option<Event> {
         if self.lost || !self.reading {
             return None;
         }
-        if !front || secure {
+        if !seen.front || seen.secure {
             return Some(self.lose());
         }
         let flags = flags();

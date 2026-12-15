@@ -200,6 +200,18 @@ struct Scope {
     deadline: Option<Instant>,
 }
 
+impl Scope {
+    fn seen(&self, stamp: Option<u64>) -> Seen {
+        let now = keyboard_ticks();
+        Seen {
+            front: (self.front)(),
+            secure: secure_input(),
+            stamp,
+            now,
+        }
+    }
+}
+
 impl MacKeys {
     /// Hears the keyboard through an event tap if Input Monitoring is already granted: each gesture
     /// event goes to `deliver`, and `lost` is told once if the keys stop being heard. Never
@@ -460,15 +472,9 @@ impl Tap {
         let Some(scope) = scope.as_mut() else {
             return;
         };
-        let now = keyboard_ticks();
-        let seen = Seen {
-            front: (scope.front)(),
-            secure: secure_input(),
-            stamp,
-            now,
-        };
+        let seen = scope.seen(stamp);
         if let Some(event) = scope.focused.read(raw, seen, keyboard_neutral, key_down) {
-            let age = stamp.and_then(|stamp| mac_focused::age(stamp, now));
+            let age = stamp.and_then(|stamp| mac_focused::age(stamp, seen.now));
             scope.deadline =
                 (scope.tell)(event, age.and_then(|age| at.checked_sub(age)).unwrap_or(at));
         }
@@ -483,9 +489,10 @@ impl Tap {
             return;
         };
         let flags = || Flags(CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState).0);
+        let seen = scope.seen(None);
         scope.deadline = scope
             .focused
-            .deadline(due, (scope.front)(), secure_input(), flags, key_down)
+            .deadline(due, seen, flags, key_down)
             .and_then(|proof| (scope.tell)(proof, now));
     }
 

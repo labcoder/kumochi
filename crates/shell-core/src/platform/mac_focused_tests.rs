@@ -77,14 +77,9 @@ fn reading() -> Focused {
 #[test]
 fn a_practice_deadline_needs_exact_foreground_keyboard_evidence() {
     let due = Instant::now();
+    let seen = Seen { stamp: None, ..NOW };
     assert_eq!(
-        reading().deadline(
-            due,
-            true,
-            false,
-            || Flags(0x1),
-            |code| [59, 97].contains(&code)
-        ),
+        reading().deadline(due, seen, || Flags(0x1), |code| [59, 97].contains(&code)),
         Some(Event::Deadline {
             due,
             held: held([59, 97])
@@ -92,13 +87,7 @@ fn a_practice_deadline_needs_exact_foreground_keyboard_evidence() {
     );
     for (flags, down) in [(0x1, &[59, 97, 0][..]), (0x1, &[97]), (0x41, &[59, 97])] {
         assert_eq!(
-            reading().deadline(
-                due,
-                true,
-                false,
-                || Flags(flags),
-                |code| down.contains(&code)
-            ),
+            reading().deadline(due, seen, || Flags(flags), |code| down.contains(&code)),
             Some(Event::Uncertain)
         );
     }
@@ -106,8 +95,11 @@ fn a_practice_deadline_needs_exact_foreground_keyboard_evidence() {
         assert_eq!(
             reading().deadline(
                 due,
-                front,
-                secure,
+                Seen {
+                    front,
+                    secure,
+                    ..seen
+                },
                 || panic!("no flags while unfocused or secure"),
                 |_| panic!("no key query while unfocused or secure"),
             ),
