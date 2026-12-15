@@ -643,7 +643,7 @@ fn the_window_header_s_kumo_is_shaded_sleeps_at_rest_and_follows_the_state() {
     let thinking = (0..30)
         .filter(|_| !layers(&header.step()).is_empty())
         .count();
-    assert!(thinking >= 10, "thinking draws, {thinking} of 30 steps");
+    assert_eq!(thinking, 20, "thinking draws on each step after it starts");
 }
 
 #[test]
