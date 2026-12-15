@@ -1619,6 +1619,12 @@ when it rewraps. Latest has a slot of its own below the list that keeps its heig
 comes and goes, so it covers no row, and following is a bound list setting (`follow_end_while`).
 Arriving at the end or leaving it then changes neither the list's height, which would move the
 extent under the scrollbar's thumb, nor the scope that owns its pending measurements (OSC-1735).
+Once the newest end is established for a visit and viewport size, a row arrival or live-to-stored
+handoff follows it with the list's anchoring adjustment, not another scroll-to-end command. This
+keeps a held thumb alive. A fresh visit, a viewport resize, and explicit Latest still restore
+the end when needed (OSC-1747).
+If a new row measures shorter than its estimate, the anchor also moves back to the measured end.
+A native overscroll remains under the platform's control.
 
 #### Answers as rich text
 

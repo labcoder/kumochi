@@ -2341,7 +2341,12 @@ impl ListState {
             // short of the end. Let the platform finish its drag and bounce
             // instead of sending a competing ScrollBy on every report.
             let settle = bottom && (0.0..=PIN_SLACK).contains(&distance);
-            if !opening && (was.is_nan() || distance > threshold || (end <= was && !settle)) {
+            let shrank_past_offset = end < was && end < self.offset && distance >= 0.0;
+            if !opening
+                && (was.is_nan()
+                    || distance > threshold
+                    || (end <= was && !settle && !shrank_past_offset))
+            {
                 return 0.0;
             }
             // A row growing under its own layout animation: the scroll
@@ -3439,6 +3444,29 @@ mod tests {
         // the estimate, or the row would never be measured.
         l.splice(l.count, 0, 100);
         assert_eq!(l.anchor_end(0.0), 5000.0);
+    }
+
+    #[test]
+    fn a_followed_row_shrinking_below_its_estimate_keeps_the_list_at_the_end() {
+        let mut l = list(20, 80.0, 400.0);
+        l.follow_end = Some(1.0);
+        for i in 0..20 {
+            l.measured(i, 40.0);
+        }
+        l.anchor_end(0.0);
+        l.reported(400.0, 0);
+        l.splice(l.count, 0, 1);
+        l.take_splice_anchor();
+        assert_eq!(l.anchor_end(0.0), 80.0);
+        assert_eq!(l.offset, 480.0);
+        let kept = l.measured(20, 40.0);
+        assert_eq!(l.anchor_end(kept), -40.0);
+        assert_eq!(l.offset, 440.0);
+
+        l.reported(445.0, 0);
+        let kept = l.measured(20, 30.0);
+        assert_eq!(l.anchor_end(kept), 0.0, "leave native overscroll alone");
+        assert_eq!(l.offset, 445.0);
     }
 
     #[test]

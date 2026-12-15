@@ -434,9 +434,10 @@ impl RowPlace {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Viewport {
     Measured,
+    FollowingEnd(Size<Points>),
     NeedsMeasurement,
     OffsetNotInstalled,
 }
@@ -520,7 +521,9 @@ impl List {
                         {
                             Some(Viewport::OffsetNotInstalled) => {}
                             Some(Viewport::NeedsMeasurement) => self.remeasure(),
-                            Some(Viewport::Measured) if reading == Reading::Paused => {
+                            Some(Viewport::Measured | Viewport::FollowingEnd(_))
+                                if reading == Reading::Paused =>
+                            {
                                 self.remeasure();
                             }
                             _ => self.restore(),
