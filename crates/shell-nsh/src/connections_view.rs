@@ -207,6 +207,7 @@ fn provider_row(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) ->
         .child(
             view()
                 .flex_row()
+                .flex_wrap()
                 .gap(px(8.0))
                 .children(row.actions.into_iter().map(|item| {
                     let label = strings.get(item.label());
@@ -366,3 +367,7 @@ fn confirm(
                 ),
         )
 }
+
+#[cfg(test)]
+#[path = "connections_view_tests.rs"]
+mod tests;
