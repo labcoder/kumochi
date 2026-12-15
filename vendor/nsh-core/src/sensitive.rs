@@ -49,12 +49,21 @@ fn wipe_text(text: &mut String) -> Vec<u8> {
 /// Empties `buffer` and overwrites its whole capacity with zeros, in writes the compiler keeps.
 // shortcut: hand-rolled wipe because vendored manifests can't add dependencies under the vendored
 // CI step; switch to zeroize if that's ever supported.
-pub fn wipe<T: Copy + Default>(buffer: &mut Vec<T>) {
+pub fn wipe(buffer: &mut Vec<u8>) {
+    wipe_with(buffer, 0);
+}
+
+/// [`wipe`] for UTF-16 units (a native editor's text).
+pub fn wipe_units(buffer: &mut Vec<u16>) {
+    wipe_with(buffer, 0);
+}
+
+fn wipe_with<T: Copy>(buffer: &mut Vec<T>, zero: T) {
     // Elements are `Copy`: clearing drops nothing and leaves every slot spare.
     buffer.clear();
     for slot in buffer.spare_capacity_mut() {
         // SAFETY: `slot` is an exclusively borrowed, aligned element of the buffer's allocation.
-        unsafe { std::ptr::write_volatile(slot.as_mut_ptr(), T::default()) };
+        unsafe { std::ptr::write_volatile(slot.as_mut_ptr(), zero) };
     }
     // The writes stay ahead of the buffer's release.
     compiler_fence(Ordering::SeqCst);
@@ -339,22 +348,33 @@ mod tests {
         assert!(buffer.is_empty());
         let spare = buffer.spare_capacity_mut();
         assert!(spare.len() >= 64);
-        // SAFETY: `wipe` wrote every spare slot.
+        // SAFETY: the fixture initialized the first 64 slots.
         let wiped = spare.iter().map(|b| unsafe { b.assume_init() });
         assert!(wiped.take(64).all(|b| b == 0));
+        let mut units = vec![0xAAAA_u16; 32];
+        units.truncate(3);
+        wipe_units(&mut units);
+        // SAFETY: the fixture initialized the first 32 slots.
+        let wiped = units
+            .spare_capacity_mut()
+            .iter()
+            .map(|u| unsafe { u.assume_init() });
+        assert!(wiped.take(32).all(|u| u == 0));
     }
 
     #[test]
     fn a_dropped_sensitive_text_leaves_its_buffer_zeroed() {
-        let mut text = String::with_capacity(48);
-        text.push_str(MARKER);
-        let mut taken = SensitiveText::new(text);
+        // The whole capacity holds known bytes, so a wipe that misses any is seen, not undefined.
+        let mut bytes = vec![b'x'; 48];
+        bytes[..MARKER.len()].copy_from_slice(MARKER.as_bytes());
+        bytes.truncate(MARKER.len());
+        let mut taken = SensitiveText::new(String::from_utf8(bytes).expect("ASCII"));
         // What dropping it does, with the buffer kept to look at.
         let mut wiped = wipe_text(&mut taken.0);
         assert!(taken.as_str().is_empty());
         assert!(wiped.capacity() >= 48);
         let spare = wiped.spare_capacity_mut();
-        // SAFETY: `wipe` wrote every spare slot.
+        // SAFETY: the fixture initialized all 48 slots.
         assert!(
             spare
                 .iter()
