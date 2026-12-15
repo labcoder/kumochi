@@ -77,7 +77,8 @@ impl Draft {
 
     fn select(&mut self, anchor: u32, caret: u32) {
         let text = self.text.as_str();
-        self.set_range(utf16_to_byte(text, anchor), utf16_to_byte(text, caret));
+        let endpoint = |units| cluster_edge(text, utf16_to_byte(text, units), true);
+        self.set_range(endpoint(anchor), endpoint(caret));
     }
 
     fn set_range(&mut self, anchor: usize, caret: usize) {
@@ -96,18 +97,19 @@ impl Draft {
     ) -> Result<(), Refused> {
         let old = self.text.as_str();
         let (before, after) = (&old[..range.start], &old[range.end..]);
-        if max.is_some_and(|max| {
-            utf16_len(before) + utf16_len(after) + utf16_len(text) > max as usize
-        }) {
+        if max.is_some_and(|max| char_len(before) + char_len(after) + char_len(text) > max as usize)
+        {
             return Err(Refused::TooLong);
         }
         // Never grow a buffer containing the draft: the old allocation would escape the wipe.
         let mut next = String::with_capacity(before.len() + text.len() + after.len());
         next.push_str(before);
         next.push_str(text);
-        self.caret = next.len();
-        self.anchor = self.caret;
+        let at = next.len();
         next.push_str(after);
+        // The splice can join the replacement and its right neighbor into one cluster.
+        self.caret = cluster_edge(&next, at, true);
+        self.anchor = self.caret;
         self.text = SensitiveText::new(next);
         self.epoch = next_epoch();
         Ok(())
@@ -121,7 +123,7 @@ impl Draft {
 
     fn type_text(&mut self, chars: &NSString, max: Option<u32>) {
         let len = chars.length();
-        if len == 0 || max.is_some_and(|m| len > m as usize) {
+        if len == 0 || max.is_some_and(|m| len > 2 * m as usize) {
             return;
         }
         let mut text = String::with_capacity(3 * len);
@@ -136,7 +138,7 @@ impl Draft {
         self.replace(self.range(), text.as_str(), max).ok();
     }
 
-    fn move_by(&mut self, key: &str, flags: NSEventModifierFlags, max: Option<u32>) {
+    fn move_by(&mut self, key: &str, flags: NSEventModifierFlags) {
         let text = self.text.as_str();
         let range = self.range();
         let extend = flags.contains(NSEventModifierFlags::Shift);
@@ -151,9 +153,9 @@ impl Draft {
             if forward { text.len() } else { 0 }
         } else if flags.contains(NSEventModifierFlags::Option) {
             if forward {
-                word_right(text, self.caret)
+                cluster_edge(text, word_right(text, self.caret), true)
             } else {
-                word_left(text, self.caret)
+                cluster_edge(text, word_left(text, self.caret), false)
             }
         } else if !extend && !range.is_empty() {
             if forward { range.end } else { range.start }
@@ -169,12 +171,23 @@ impl Draft {
                 range
             };
             if !delete.is_empty() {
-                self.replace(delete, "", max).ok();
+                // Deleting can only shrink the draft, even after a lower maxLength.
+                self.replace(delete, "", None)
+                    .expect("deletion has no limit");
             }
         } else {
             self.set_range(if extend { self.anchor } else { to }, to);
         }
     }
+}
+
+fn cluster_edge(text: &str, at: usize, forward: bool) -> usize {
+    if at == 0 || at == text.len() {
+        return at;
+    }
+    let start = prev_cluster(text, at);
+    let end = next_cluster(text, start);
+    if forward || at == end { end } else { start }
 }
 
 #[derive(Debug, PartialEq)]
@@ -220,25 +233,21 @@ pub(crate) fn focused(window: &objc2_app_kit::NSWindow) -> bool {
         .is_some_and(|r| r.downcast_ref::<Field>().is_some())
 }
 
+fn mounted(view: &NshView, epoch: u64) -> Option<Retained<Field>> {
+    let input = view.try_state()?.input.clone()?;
+    let editor = input.editor.try_borrow().ok()?;
+    let Editor::Sensitive(field) = &*editor else {
+        return None;
+    };
+    (admitted(view) && field.ivars().draft.try_borrow().ok()?.matches(epoch)).then(|| field.clone())
+}
+
 fn resolve(ticket: Ticket) -> Result<Retained<Field>, Refused> {
-    Surface::find_view(ticket.node, |view| {
-        let input = view.try_state()?.input.clone()?;
-        let editor = input.editor.try_borrow().ok()?;
-        let Editor::Sensitive(field) = &*editor else {
-            return None;
-        };
-        field
-            .ivars()
-            .draft
-            .try_borrow()
-            .ok()?
-            .matches(ticket.epoch)
-            .then(|| field.clone())
-    })
-    .filter(|field| {
-        !field.isHiddenOrHasHiddenAncestor() && field.window().is_some_and(|w| w.isVisible())
-    })
-    .ok_or(Refused::Stale)
+    Surface::find_view(ticket.node, |view| mounted(view, ticket.epoch))
+        .filter(|field| {
+            !field.isHiddenOrHasHiddenAncestor() && field.window().is_some_and(|w| w.isVisible())
+        })
+        .ok_or(Refused::Stale)
 }
 
 impl Editors for MacEditors {
@@ -392,6 +401,9 @@ define_class!(
         fn key_down(&self, event: &NSEvent) {
             let Some(input) = self.editable() else { return };
             let cx = &self.ivars().cx;
+            if let Some(surface) = cx.surface.upgrade() {
+                surface.control(|c| c.set_input_modality(nsh_core::platform::InputModality::Keyboard));
+            }
             let mods = event.modifierFlags();
             let shortcut = if mods.contains(NSEventModifierFlags::Command) {
                 event.charactersIgnoringModifiers()
@@ -421,7 +433,7 @@ define_class!(
                 }
                 KeyAction::Named(key) => {
                     if key == "Backspace" { cx.key_press(key); }
-                    self.update(|draft| draft.move_by(key, mods, max));
+                    self.update(|draft| draft.move_by(key, mods));
                 }
                 KeyAction::Paste => self.request_paste(),
                 KeyAction::SelectAll => self.select(0, u32::MAX),
@@ -514,7 +526,8 @@ impl Field {
 
     fn editable(&self) -> Option<Rc<InputState>> {
         let (_, view, input) = self.ivars().cx.get()?;
-        if !input.config.try_borrow().ok()?.editable
+        if !admitted(&view)
+            || !input.config.try_borrow().ok()?.editable
             || view.try_state()?.props().accessibility.state.disabled
         {
             return None;
@@ -524,6 +537,14 @@ impl Field {
 
     fn report(&self, state: SensitiveState) {
         self.setNeedsDisplay(true);
+        if !self
+            .ivars()
+            .cx
+            .get()
+            .is_some_and(|(_, view, _)| admitted(&view))
+        {
+            return;
+        }
         self.ivars()
             .cx
             .send(EventKind::SensitiveChange, || state.to_payload());
@@ -546,7 +567,9 @@ impl Field {
     }
 
     pub(super) fn select(&self, anchor: u32, caret: u32) {
-        self.update(|draft| draft.select(anchor, caret));
+        if self.editable().is_some() {
+            self.update(|draft| draft.select(anchor, caret));
+        }
     }
 
     pub(super) fn clear(&self) {

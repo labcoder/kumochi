@@ -284,6 +284,8 @@ pub(crate) struct Surface {
     pub(crate) selection: crate::text::Selected,
     engine: RefCell<Option<Engine>>,
     control: RefCell<Option<EngineControl>>,
+    #[cfg(test)]
+    pub(crate) detached_events: RefCell<Vec<(NodeId, EventKind, EventPayload)>>,
     rx: RefCell<Option<Receiver<Message>>>,
     pending: RefCell<Arc<AtomicBool>>,
     /// The environment the engine was last told about.
@@ -475,6 +477,8 @@ impl Surface {
             selection: Default::default(),
             engine: RefCell::new(None),
             control: RefCell::new(None),
+            #[cfg(test)]
+            detached_events: RefCell::default(),
             rx: RefCell::new(None),
             pending: RefCell::new(Arc::new(AtomicBool::new(false))),
             environment: Cell::new(environment),
@@ -699,6 +703,11 @@ impl Surface {
 
     /// Sends an event to JS.
     pub(crate) fn event(&self, id: NodeId, kind: EventKind, payload: EventPayload) {
+        #[cfg(test)]
+        if self.control.borrow().is_none() {
+            self.detached_events.borrow_mut().push((id, kind, payload));
+            return;
+        }
         self.control(|c| c.dispatch_event(id, kind, payload));
     }
 

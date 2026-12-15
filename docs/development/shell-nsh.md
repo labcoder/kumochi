@@ -3405,15 +3405,21 @@ pasteboard before notifying a delegate; swapping a secure field for an ordinary 
 would also expose the text to accessibility. This responder has no field editor, text input
 client, drag source or undo history. It accepts keyboard characters directly and uses the core's
 text boundaries for selection. Paste asks once without inspecting the pasteboard. A fill replaces
-the selected range only if the result fits `maxLength` in UTF-16 units, then shows bullets.
+the selected range only if the result fits `maxLength` in Unicode scalar values, then shows
+bullets. UTF-16 offsets address the native selection, never the limit. Selection, word deletion
+and the caret after a splice keep whole clusters. Lowering the limit does not truncate a draft
+or prevent deleting from it.
 
 The draft lives in `SensitiveText`. Reveal draws the line with Core Text; it does **not** enable
 dictation or give accessibility a value in this stage. The element stays a secure text field.
 The OS's key events and temporary strings and glyphs used for drawing are outside the buffers
 we can wipe. Losing focus hides the text; taking, clearing, cancelling and removing the input
-empty it. A sensitive input never becomes an ordinary editor again. No product field is enabled
-by this patch. Run `cargo test -p nsh-platform-macos --lib sensitive` with the pinned gallery
-font available under `examples/gallery/fonts/`; these checks do not exercise VoiceOver or speech.
+empty it. Logical removal retires the responder and its tickets immediately, even if an ancestor
+is animating out or the input pad is hosted above that ancestor. Reattaching starts a new epoch
+with an empty, hidden draft. A sensitive input never becomes an ordinary editor again. No product
+field is enabled by this patch. Run `cargo test -p nsh-platform-macos --lib sensitive` with the
+pinned gallery font available under `examples/gallery/fonts/`. The detached tests exercise
+mounted views and the paste selector, not real window focus, VoiceOver or speech.
 
 The `nsh-core` patch also carries a sensitive input (`Input::sensitive`, `nsh_core::sensitive`) for
 the Anthropic key field (OSC-1736). It's dormant until a backend installs its `sensitive::Editors`,

@@ -390,7 +390,8 @@ fn update_hover_tracking(surface: &Surface, view: &NshView) {
 /// view can outlive its component (a JS cycle through its ref), whose
 /// handlers must not run.
 pub(crate) fn removed(surface: &Surface, view: &NshView) {
-    crate::text_input::clear_sensitive(view);
+    view.state_mut().removed = true;
+    crate::text_input::retire_sensitive(view);
     let input = &surface.input;
     if view.state().style().cursor == Cursor::Grabbing {
         input.cursor_dirty.set(true);

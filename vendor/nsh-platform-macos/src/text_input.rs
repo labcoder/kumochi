@@ -4562,18 +4562,41 @@ fn set_hidden(input: &InputState, hidden: bool) {
     }
 }
 
-/// A removal animation may keep the editor mounted long after its owner is gone.
+/// The input's logical parents, not the superviews of its possibly raised pad.
+pub(crate) fn admitted(view: &NshView) -> bool {
+    std::iter::successors(Some(view.clone()), NshView::parent_view)
+        .all(|v| v.try_state().is_some_and(|s| !s.removed))
+}
+
+pub(crate) fn retire_sensitive(view: &NshView) {
+    for_sensitive(view, |input, field| {
+        field.erase();
+        if input.focused.replace(false)
+            && let Some((surface, owner, _)) = input.cx.get()
+        {
+            set_focused(&surface, &owner, false);
+        }
+        // The native responder can be outside the removed subtree when its pad is raised.
+        input.cx.unfocus();
+    });
+}
+
 pub(crate) fn clear_sensitive(view: &NshView) {
+    for_sensitive(view, |_, field| field.clear());
+}
+
+fn for_sensitive(view: &NshView, visit: fn(&InputState, &sensitive::Field)) {
     if view.state().input_count == 0 {
         return;
     }
-    if let Some(input) = view.state().input.clone()
+    let input = view.state().input.clone();
+    if let Some(input) = input
         && let Editor::Sensitive(field) = &*input.editor.borrow()
     {
-        field.clear();
+        visit(&input, field);
     }
     for child in view.child_views() {
-        clear_sensitive(&child);
+        for_sensitive(&child, visit);
     }
 }
 
