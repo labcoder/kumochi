@@ -1414,8 +1414,8 @@ baseline; the GPU columns are the local and nonlocal DXGI charges, not extra pri
 | Original retained, replacement rendering | 193.6–205.9 | 47.7 | 68.3 |
 | Both retained, no further shader open | 193.4–205.8 | 47.7 | 68.3 |
 
-These rows predate the release of retired shared sets, so the last two are an upper bound
-until they are measured again.
+These are historical measurements, taken before the recovery worker released retired shared
+sets; they have not been repeated since.
 
 A private finite marker confirmed the GPU had finished before each synthetic removal,
 without retiring the final small copy in wgpu. No D3D11 consumer imported the texture.

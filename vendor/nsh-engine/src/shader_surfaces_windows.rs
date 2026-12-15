@@ -208,9 +208,10 @@ static RETIRED: Mutex<Vec<Retired>> = Mutex::new(Vec::new());
 
 /// Drops every retained set, once the removed device's queue is waited for. The caller holds
 /// `d3d12.dll` loaded: a set's slots can hold the last wgpu context that keeps it loaded, and
-/// the set's raw fence, released after them, calls into it.
-// shortcut: a set retired after the replacement opened stays until exit, since recovery is
-// one-shot; tie each set to its own device's recovery if recovery ever repeats.
+/// the set's raw fence, released after them, calls into it. This closes only the producer's
+/// shared handles and fence; a consumer's opened copies are its own.
+// shortcut: a set retired after the recovery worker's last drain stays until exit, since
+// recovery is one-shot; tie each set to its own device's recovery if recovery ever repeats.
 pub(crate) fn release_retired() {
     let retired = std::mem::take(
         &mut *RETIRED

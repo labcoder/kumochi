@@ -185,8 +185,10 @@ impl Renderer {
                 // wgpu waits for the queue as it drops, at once on a removed device.
                 drop(self);
                 // Drained on every poll, so a set another surface retires late can't keep the
-                // adapter from offering a device.
+                // adapter from offering a device, and once more for a refused lookup or a set
+                // retired during the last poll.
                 let replacement = independent(luid, format, crate::shader_surfaces::release_retired);
+                crate::shader_surfaces::release_retired();
                 drop(instance);
                 replacement
             },
@@ -300,9 +302,17 @@ pub(super) fn independent(
     Some(renderer)
 }
 
+/// Tests refuse the system runtime lookup with this, and count the looks for the adapter.
+#[cfg(test)]
+pub(super) static SDK_REFUSED: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(super) static OFFERS: AtomicU8 = AtomicU8::new(0);
+
 /// A fresh instance and its adapter with `luid`, once that adapter offers a device: none does
 /// while the process's own removed device on it still lives.
 fn offered(luid: LUID, sdk: &wgpu::wgt::Dx12AgilitySDK) -> Option<(wgpu::Instance, wgpu::Adapter)> {
+    #[cfg(test)]
+    OFFERS.fetch_add(1, Ordering::Relaxed);
     let mut desc =
         super::shader_instance_descriptor(wgpu::Backends::DX12, wgpu::InstanceFlags::empty());
     desc.backend_options.dx12.agility_sdk = Some(sdk.clone());
@@ -323,6 +333,10 @@ fn adapter_luid(adapter: &wgpu::Adapter) -> Option<LUID> {
 }
 
 fn system_sdk() -> Option<wgpu::wgt::Dx12AgilitySDK> {
+    #[cfg(test)]
+    if SDK_REFUSED.load(Ordering::Relaxed) {
+        return None;
+    }
     let mut path = [0u16; 260];
     // SAFETY: the API has the size of the supplied writable buffer.
     let len = unsafe { GetSystemDirectoryW(Some(&mut path)) } as usize;

@@ -3147,9 +3147,21 @@ mod tests {
     }
 
     #[cfg(all(windows, feature = "dx12-shader-recovery"))]
+    #[test]
+    #[ignore = "requires an isolated process and the WARP adapter; run a_refused_runtime_lookup_still_releases_the_retained_sets --ignored"]
+    fn a_refused_runtime_lookup_still_releases_the_retained_sets() {
+        if isolated_removal(
+            "shader::tests::a_refused_runtime_lookup_still_releases_the_retained_sets",
+        ) {
+            exercise_removed_view(RemovedView::RefuseRuntime);
+        }
+    }
+
+    #[cfg(all(windows, feature = "dx12-shader-recovery"))]
     enum RemovedView {
         RecoverWarp,
         RecoverHardware,
+        RefuseRuntime,
     }
 
     #[cfg(all(windows, feature = "dx12-shader-recovery"))]
@@ -3158,7 +3170,7 @@ mod tests {
             Win32::{
                 Foundation::{
                     CloseHandle, CompareObjectHandles, DUPLICATE_SAME_ACCESS, DuplicateHandle,
-                    GetHandleInformation, HANDLE,
+                    HANDLE,
                 },
                 Graphics::Direct3D12::ID3D12Device5,
                 System::Threading::GetCurrentProcess,
@@ -3170,7 +3182,8 @@ mod tests {
         desc.backends = wgpu::Backends::DX12;
         desc.flags = wgpu::InstanceFlags::empty();
         let instance = wgpu::Instance::new(desc);
-        let warp = matches!(case, RemovedView::RecoverWarp);
+        let warp = !matches!(case, RemovedView::RecoverHardware);
+        let refuse = matches!(case, RemovedView::RefuseRuntime);
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             force_fallback_adapter: warp,
             ..Default::default()
@@ -3192,15 +3205,23 @@ mod tests {
             drop(singleton);
             independent
         };
-        let mut view = ShaderView::default();
-        view.set_size(size(px(1.0), px(1.0)), 1.0);
-        view.set_layer(Some(layer(
-            "fn shade(uv: vec2f) -> vec4f { return vec4f(0.0, 1.0, 0.0, 1.0); }",
-            &[],
-        )));
-        view.show_on_surfaces(true);
-        assert_eq!(texture_frame(&mut view, &old), vec![vec![[0, 255, 0, 255]]]);
+        // SAFETY: a read-only identity query on the live device.
+        let luid = unsafe { old.dx12.as_ref().unwrap().raw.GetAdapterLuid() };
+        let submitted = || {
+            let mut view = ShaderView::default();
+            view.set_size(size(px(1.0), px(1.0)), 1.0);
+            view.set_layer(Some(layer(
+                "fn shade(uv: vec2f) -> vec4f { return vec4f(0.0, 1.0, 0.0, 1.0); }",
+                &[],
+            )));
+            view.show_on_surfaces(true);
+            assert_eq!(texture_frame(&mut view, &old), vec![vec![[0, 255, 0, 255]]]);
+            view
+        };
+        let mut view = submitted();
+        let mut late = submitted();
         let shared = view.surface().expect("outstanding consumer fence");
+        let late_shared = late.surface().expect("outstanding consumer fence");
         let remove_at_rest = |r: &Renderer| {
             use windows::Win32::Graphics::Direct3D12::{D3D12_FENCE_FLAG_NONE, ID3D12Fence};
             assert!(
@@ -3238,40 +3259,75 @@ mod tests {
         view.reset_renderer();
         assert!(view.surface().is_none());
         assert!(!view.pending());
-        let mut flags = 0;
-        // SAFETY: a non-owning query; closing the handle early would make this fail.
-        unsafe { GetHandleInformation(HANDLE(shared.texture), &mut flags) }
-            .expect("retained shared texture");
-        // A reference of our own, so a reused handle value can't pass for the retained one.
-        let mut ours = HANDLE::default();
-        // SAFETY: duplicates a live handle of this process into a local this test closes.
-        unsafe {
-            DuplicateHandle(
-                GetCurrentProcess(),
-                HANDLE(shared.texture),
-                GetCurrentProcess(),
-                &mut ours,
-                0,
-                false,
-                DUPLICATE_SAME_ACCESS,
-            )
+        // References of our own, so a reused handle value can't pass for a retained one.
+        let ours = |texture| {
+            let mut ours = HANDLE::default();
+            // SAFETY: duplicates a live handle of this process into a local this test closes.
+            unsafe {
+                DuplicateHandle(
+                    GetCurrentProcess(),
+                    HANDLE(texture),
+                    GetCurrentProcess(),
+                    &mut ours,
+                    0,
+                    false,
+                    DUPLICATE_SAME_ACCESS,
+                )
+            }
+            .expect("a reference to the retained texture");
+            ours
+        };
+        // SAFETY: compares two handle values; the retained one may be closed or reused.
+        let retained = |ours, texture| unsafe { CompareObjectHandles(ours, HANDLE(texture)) }.as_bool();
+        let (first, second) = (ours(shared.texture), ours(late_shared.texture));
+        // WARP offers no device while a set holds its removed one, so its worker can't finish before
+        // the late set retires; a hardware adapter was seen offering one anyway.
+        let arrives_late = matches!(case, RemovedView::RecoverWarp);
+        if !arrives_late {
+            late.reset_renderer();
         }
-        .expect("a reference to the retained texture");
+        if refuse {
+            dx12::SDK_REFUSED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let (tx, rx) = mpsc::channel();
-        // The removed device and its retained set go with its replacement's opening.
+        // The removed device and its retained sets go with its replacement's opening.
         assert!(old.replace_dx12(move |r| tx.send(r).expect("test waiting")));
+        if arrives_late {
+            // The late set retires once a drain has released the first, while the worker still
+            // looks for the adapter its device holds.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while retained(first, shared.texture) {
+                assert!(Instant::now() < deadline, "a drain before the first look");
+                std::thread::yield_now();
+            }
+            late.reset_renderer();
+        }
         let reply = rx
             .recv_timeout(Duration::from_secs(15))
             .expect("the worker returned its verdict");
-        // SAFETY: compares two handle values; the retained one may be closed or reused.
-        let retained = unsafe { CompareObjectHandles(ours, HANDLE(shared.texture)) }.as_bool();
-        // SAFETY: the reference duplicated above, closed once.
-        unsafe { CloseHandle(ours) }.expect("our reference closes");
-        assert!(!retained, "the retained set was released");
+        let released = [
+            !retained(first, shared.texture),
+            !retained(second, late_shared.texture),
+        ];
+        for ours in [first, second] {
+            // SAFETY: a reference duplicated above, closed once.
+            unsafe { CloseHandle(ours) }.expect("our reference closes");
+        }
+        assert_eq!(released, [true, true], "both retained sets were released");
+        if refuse {
+            assert!(reply.is_none(), "no replacement without the system runtime");
+            assert_eq!(
+                dx12::OFFERS.load(std::sync::atomic::Ordering::Relaxed),
+                0,
+                "no device opened without the system runtime"
+            );
+            return;
+        }
         let new = reply.expect("proved replacement");
         assert_eq!(
-            new.adapter.get_info().device_type == wgpu::DeviceType::Cpu,
-            warp,
+            // SAFETY: a read-only identity query on the live replacement.
+            unsafe { new.dx12.as_ref().unwrap().raw.GetAdapterLuid() },
+            luid,
             "the replacement stays on the lost device's adapter"
         );
         view.show_on_surfaces(true);
