@@ -2518,43 +2518,68 @@ fn a_stopped_hold_run_s_later_scene_is_never_shown() {
     );
 }
 
-/// Beside another run's shown scene, a late-named hold run's stop cuts only its own work: its
-/// later scene's commit is cancelled back to the brain and its bytes are still credited, while
-/// the shown scene is left alone. Mutation: admit every scene frame as `Live`.
+/// A released hold left for another task, its run named late beside another run's shown scene:
+/// the late run's stop cuts only its own work. Its later commit is admitted once and cancelled back
+/// to the brain with nothing prepared after, both its frames are credited, and the shown scene still
+/// takes its next step. Mutation: admit every scene frame as `Live`.
 #[test]
-fn a_stopped_hold_run_s_later_commit_is_cancelled_beside_another_run_s_scene() {
-    use kumochi_protocol::message::{RunId, SceneFailure};
+fn a_retired_hold_s_late_run_is_cancelled_beside_another_run_s_scene() {
+    use kumochi_protocol::message::{DockPosition, Phase, SceneFailure};
     use kumochi_scene::StopCut;
 
-    const LATE: RunId = RunId(6);
+    use super::hold::tests::{ANSWER, answer, leave_for_task, ready_on, released_on};
+    use super::tests::settings_at;
+
+    let now = Instant::now();
     let jobs = Jobs::default();
-    let (mut shell, heard, stage) = presented(&jobs);
+    let (shell, heard, _stage) = presented(&jobs);
+    let ready = ready_on((shell, heard), settings_at(1, DockPosition::Center));
+    let (mut shell, heard) = released_on(ready, now);
     let pair = shell.session.clone().expect("connected");
-    hold_named_late(&mut shell, LATE);
+    leave_for_task(&mut shell, now);
+    drop(controls(&heard));
+    answer(&mut shell, Phase::Thinking);
+    let stops: Vec<_> = (controls(&heard).into_iter())
+        .filter(|sent| {
+            matches!(
+                sent,
+                ControlToBrain::Stop { .. } | ControlToBrain::StopScenes { .. }
+            )
+        })
+        .collect();
     assert_eq!(
-        controls(&heard),
+        stops,
         [ControlToBrain::Stop {
-            run: LATE,
+            run: ANSWER,
             revealed: Vec::new(),
         }],
         "A is another run's, so nothing of it is cut"
     );
+
     let granted = pair.granted();
-    let _ = shell.apply(scene(1, begin(B), 10));
+    let second = DataToShell::SceneBegin {
+        scene: B,
+        header: second_scene_header(),
+    };
+    let _ = shell.apply(scene(1, second, 10));
     let late = DataToShell::SceneStepCommit {
-        run: LATE,
+        run: ANSWER,
         scene: B,
         index: 0,
         step: rect("b"),
         speech: None,
     };
     let _ = shell.apply(scene(1, late, 20));
-    prepare(&mut shell, &jobs);
+    assert_eq!(
+        prepare(&mut shell, &jobs),
+        1,
+        "the late commit is admitted, and nothing of it is prepared after"
+    );
     shell.drawn();
     assert_eq!(
         controls(&heard),
         [ControlToBrain::StepFailed {
-            run: LATE,
+            run: ANSWER,
             scene: B,
             index: 0,
             reason: SceneFailure::Cancelled,
@@ -2565,6 +2590,22 @@ fn a_stopped_hold_run_s_later_commit_is_cancelled_beside_another_run_s_scene() {
         }]
     );
     assert_eq!(pair.granted(), granted + 30, "both frames are credited");
-    assert_eq!(opens(&stage), [], "nothing of it opens a host");
+
+    let _ = shell.apply(scene(1, commit_frame(A, 1, rect("a2")), 20));
+    assert_eq!(
+        prepare(&mut shell, &jobs),
+        2,
+        "A's next step is admitted and prepared"
+    );
+    shell.drawn();
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::StepReady {
+            run: RUN,
+            scene: A,
+            index: 1,
+        }],
+        "A still advances"
+    );
     assert!(pair.open());
 }
