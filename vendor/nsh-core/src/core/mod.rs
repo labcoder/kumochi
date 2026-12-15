@@ -8742,6 +8742,8 @@ impl<M: TextEngine> Core<M> {
                     input.composing = None;
                     flags |= dirty::INPUT | dirty::INPUT_VALUE;
                     self.measure_input(key);
+                    let id = self.nodes[key as usize].id;
+                    self.components.forget_text_values(id);
                 }
             }
             Prop::Sensitive(false) => {}

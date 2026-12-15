@@ -3362,7 +3362,8 @@ the input secure and clears any value it had. From then on the core keeps no val
 refuses `secure`, `value`, `defaultValue` and `Command::InsertText`. An insert queued before the
 input turned sensitive is dropped too, and no attribute store keeps a `value` or `defaultValue` for
 it: not the builder, in either order, nor a view reusing its node with an ordinary builder, nor a
-binding's later runs (`Core::seal_attrs`). Every event passes `Core::seal_sensitive` before any listener hears
+binding's later runs (`Core::seal_attrs`), and an input turned sensitive after it was bound loses
+the values the views kept for it. Every event passes `Core::seal_sensitive` before any listener hears
 it: the engine asks for every native event, and `Core::component_event` asks for hosts that
 dispatch without the engine. The seal is an allow-list. On a sensitive input it drops edits,
 compositions, pastes and drops. A submit keeps only its count, a key event keeps only a named key

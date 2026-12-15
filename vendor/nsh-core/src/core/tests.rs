@@ -76938,9 +76938,11 @@ mod sensitive_components {
         })
         .unwrap();
         c.commit();
+        let kept = c.components.kept_props(control);
+        assert!(!kept.contains(REUSED), "{kept}");
         c.component_event(change, EventKind::Press, &EventPayload::None);
         c.commit();
         let kept = c.components.kept_props(control);
-        assert!(!kept.contains(&format!("{REUSED}++")), "{kept}");
+        assert!(!kept.contains(REUSED), "{kept}");
     }
 }

@@ -10332,32 +10332,47 @@ fn page_content(url: &str) -> bool {
         && (scheme.eq_ignore_ascii_case("data") || scheme.eq_ignore_ascii_case("blob"))
 }
 
-#[cfg(test)]
 impl Components {
-    /// The props the views keep of node `id`, applied or bound, as debug text.
-    pub(super) fn kept_props(&self, id: NodeId) -> String {
-        fn walk(e: &Expanded, id: NodeId, out: &mut String) {
+    /// Runs `f` on every attribute store the views keep of node `id`: as applied in a view or a
+    /// region, and as its bindings last applied it.
+    fn each_attrs_of(&mut self, id: NodeId, mut f: impl FnMut(&mut Attrs)) {
+        fn walk(e: &mut Expanded, id: NodeId, f: &mut impl FnMut(&mut Attrs)) {
             if e.id == id {
-                out.push_str(&format!("{:?}", e.attrs.props));
+                f(&mut e.attrs);
             }
-            for child in &e.children {
-                walk(child, id, out);
+            for child in &mut e.children {
+                walk(child, id, f);
             }
         }
+        for inst in self.instances.values_mut() {
+            if let Some(root) = &mut inst.root {
+                walk(root, id, &mut f);
+            }
+            if let Some(bound) = inst.bound.get_mut(&id) {
+                f(&mut bound.attrs);
+            }
+        }
+        for region in self.regions.values_mut() {
+            for e in &mut region.children {
+                walk(e, id, &mut f);
+            }
+        }
+    }
+
+    /// Node `id` turned sensitive: the views keep none of the text values they gave it.
+    pub(super) fn forget_text_values(&mut self, id: NodeId) {
+        self.each_attrs_of(id, |attrs| {
+            attrs
+                .props
+                .retain(|p| !crate::element::host::is_text_value(p));
+        });
+    }
+
+    /// The props the views keep of node `id`, applied or bound, as debug text.
+    #[cfg(test)]
+    pub(super) fn kept_props(&mut self, id: NodeId) -> String {
         let mut out = String::new();
-        for inst in self.instances.values() {
-            if let Some(root) = &inst.root {
-                walk(root, id, &mut out);
-            }
-            if let Some(bound) = inst.bound.get(&id) {
-                out.push_str(&format!("{:?}", bound.attrs.props));
-            }
-        }
-        for region in self.regions.values() {
-            for e in &region.children {
-                walk(e, id, &mut out);
-            }
-        }
+        self.each_attrs_of(id, |attrs| out.push_str(&format!("{:?}", attrs.props)));
         out
     }
 }

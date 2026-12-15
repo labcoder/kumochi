@@ -408,7 +408,7 @@ index 37f94db..4b4d2e8 100644
  
      /// Puts `FOCUS_VISIBLE` on the focus while it shows and takes it off
 diff --git a/src/core/components.rs b/src/core/components.rs
-index 3f98e58..aba8618 100644
+index 3f98e58..b704498 100644
 --- a/src/core/components.rs
 +++ b/src/core/components.rs
 @@ -1,3 +1,4 @@
@@ -573,37 +573,52 @@ index 3f98e58..aba8618 100644
      /// Whether node `id` has a listener for `event` (a JS handler or a Rust
      /// component's), as the platform sees it mounted. The engine skips
      /// nodes without one when it fans a key notification out.
-@@ -10268,3 +10331,33 @@ fn page_content(url: &str) -> bool {
+@@ -10268,3 +10331,48 @@ fn page_content(url: &str) -> bool {
      url.contains(':')
          && (scheme.eq_ignore_ascii_case("data") || scheme.eq_ignore_ascii_case("blob"))
  }
 +
-+#[cfg(test)]
 +impl Components {
-+    /// The props the views keep of node `id`, applied or bound, as debug text.
-+    pub(super) fn kept_props(&self, id: NodeId) -> String {
-+        fn walk(e: &Expanded, id: NodeId, out: &mut String) {
++    /// Runs `f` on every attribute store the views keep of node `id`: as applied in a view or a
++    /// region, and as its bindings last applied it.
++    fn each_attrs_of(&mut self, id: NodeId, mut f: impl FnMut(&mut Attrs)) {
++        fn walk(e: &mut Expanded, id: NodeId, f: &mut impl FnMut(&mut Attrs)) {
 +            if e.id == id {
-+                out.push_str(&format!("{:?}", e.attrs.props));
++                f(&mut e.attrs);
 +            }
-+            for child in &e.children {
-+                walk(child, id, out);
++            for child in &mut e.children {
++                walk(child, id, f);
 +            }
 +        }
++        for inst in self.instances.values_mut() {
++            if let Some(root) = &mut inst.root {
++                walk(root, id, &mut f);
++            }
++            if let Some(bound) = inst.bound.get_mut(&id) {
++                f(&mut bound.attrs);
++            }
++        }
++        for region in self.regions.values_mut() {
++            for e in &mut region.children {
++                walk(e, id, &mut f);
++            }
++        }
++    }
++
++    /// Node `id` turned sensitive: the views keep none of the text values they gave it.
++    pub(super) fn forget_text_values(&mut self, id: NodeId) {
++        self.each_attrs_of(id, |attrs| {
++            attrs
++                .props
++                .retain(|p| !crate::element::host::is_text_value(p));
++        });
++    }
++
++    /// The props the views keep of node `id`, applied or bound, as debug text.
++    #[cfg(test)]
++    pub(super) fn kept_props(&mut self, id: NodeId) -> String {
 +        let mut out = String::new();
-+        for inst in self.instances.values() {
-+            if let Some(root) = &inst.root {
-+                walk(root, id, &mut out);
-+            }
-+            if let Some(bound) = inst.bound.get(&id) {
-+                out.push_str(&format!("{:?}", bound.attrs.props));
-+            }
-+        }
-+        for region in self.regions.values() {
-+            for e in &region.children {
-+                walk(e, id, &mut out);
-+            }
-+        }
++        self.each_attrs_of(id, |attrs| out.push_str(&format!("{:?}", attrs.props)));
 +        out
 +    }
 +}
@@ -647,7 +662,7 @@ index ae5519b..c393e23 100644
          }
      }
 diff --git a/src/core/mod.rs b/src/core/mod.rs
-index 6c63e63..a4f6585 100644
+index 6c63e63..edc6dc5 100644
 --- a/src/core/mod.rs
 +++ b/src/core/mod.rs
 @@ -1,3 +1,5 @@
@@ -814,7 +829,7 @@ index 6c63e63..a4f6585 100644
                  {
                      input.value_set = true;
                      input.value = value;
-@@ -8669,6 +8731,20 @@ impl<M: TextEngine> Core<M> {
+@@ -8669,6 +8731,22 @@ impl<M: TextEngine> Core<M> {
                      self.measure_input(key);
                  }
              }
@@ -829,13 +844,15 @@ index 6c63e63..a4f6585 100644
 +                    input.composing = None;
 +                    flags |= dirty::INPUT | dirty::INPUT_VALUE;
 +                    self.measure_input(key);
++                    let id = self.nodes[key as usize].id;
++                    self.components.forget_text_values(id);
 +                }
 +            }
 +            Prop::Sensitive(false) => {}
              prop => {
                  let Some(input) = node.input.as_mut() else {
                      return Ok(());
-@@ -8689,6 +8765,8 @@ impl<M: TextEngine> Core<M> {
+@@ -8689,6 +8767,8 @@ impl<M: TextEngine> Core<M> {
                          c.placeholder_color = color;
                          false
                      }
@@ -844,7 +861,7 @@ index 6c63e63..a4f6585 100644
                      Prop::Secure(secure) => {
                          c.secure = secure;
                          false
-@@ -11367,8 +11445,13 @@ impl<M: TextEngine> Core<M> {
+@@ -11367,8 +11447,13 @@ impl<M: TextEngine> Core<M> {
              };
              let mut flags = std::mem::take(&mut node.dirty);
              node.queued = false;
@@ -860,7 +877,7 @@ index 6c63e63..a4f6585 100644
                      flags |= dirty::TEXT_MOUNT;
                  }
                  // Whether it shows characters (`terminal_layout::Role`).
-@@ -12165,7 +12248,28 @@ impl<M: TextEngine> Core<M> {
+@@ -12165,7 +12250,28 @@ impl<M: TextEngine> Core<M> {
              .layout
              .expect("text block has layout");
          let colors_at_draw = self.text_engine.draws_colors_from_text();
@@ -889,7 +906,7 @@ index 6c63e63..a4f6585 100644
          cx.deferred = deferred;
          cx.spacers = spacers;
          let pretty_changed = cx.pretty.is_some() != pretty;
-@@ -12173,14 +12277,15 @@ impl<M: TextEngine> Core<M> {
+@@ -12173,14 +12279,15 @@ impl<M: TextEngine> Core<M> {
              cx.pretty = pretty.then(|| Box::new(Pretty::new()));
              cx.laid_out = None;
          }
@@ -907,7 +924,7 @@ index 6c63e63..a4f6585 100644
              && !inserted
              && cx.alignments == alignments
              && cx.options == options
-@@ -12194,7 +12299,8 @@ impl<M: TextEngine> Core<M> {
+@@ -12194,7 +12301,8 @@ impl<M: TextEngine> Core<M> {
          // from the text: its typesetting, measurements and final layout all
          // stand; the new text is mounted with the layout drawn (a fitted
          // text has a layout of its own text, made again).
@@ -917,7 +934,7 @@ index 6c63e63..a4f6585 100644
              && cx.alignments == alignments
              && cx.options == options
              && colors_at_draw
-@@ -12213,11 +12319,16 @@ impl<M: TextEngine> Core<M> {
+@@ -12213,11 +12321,16 @@ impl<M: TextEngine> Core<M> {
              return true;
          }
          cx.metadata_changed = false;
@@ -936,7 +953,7 @@ index 6c63e63..a4f6585 100644
          // Platform typesetting state embeds colors too (unless it draws
          // them from the text, above): rebuild it.
          cx.prepared = None;
-@@ -12227,7 +12338,9 @@ impl<M: TextEngine> Core<M> {
+@@ -12227,7 +12340,9 @@ impl<M: TextEngine> Core<M> {
              p.reset();
          }
          if !same_layout {
@@ -947,7 +964,7 @@ index 6c63e63..a4f6585 100644
              cx.cache = None;
              cx.baseline = None;
              cx.same_lines = None;
-@@ -13684,9 +13797,7 @@ impl<M: TextEngine> Core<M> {
+@@ -13684,9 +13799,7 @@ impl<M: TextEngine> Core<M> {
                      // a window's resize does to most text, typeset for nothing.
                      Some(l) if keeps_lines(cx, l, size) => (l.layout.clone(), false),
                      _ => {
@@ -958,7 +975,7 @@ index 6c63e63..a4f6585 100644
                          let layout =
                              engine.layout(prepared, Size::new(typeset(size.width), size.height));
                          (layout, true)
-@@ -13712,8 +13823,9 @@ impl<M: TextEngine> Core<M> {
+@@ -13712,8 +13825,9 @@ impl<M: TextEngine> Core<M> {
              // Release the platform typesetting state (CTFramesetter, PangoLayout,
              // IDWriteTextLayout) once final layout is produced. Live window
              // resizes keep it until `set_resizing(false)` to avoid re-preparing
@@ -970,7 +987,7 @@ index 6c63e63..a4f6585 100644
                  cx.prepared = None;
              }
          }
-@@ -13726,7 +13838,9 @@ impl<M: TextEngine> Core<M> {
+@@ -13726,7 +13840,9 @@ impl<M: TextEngine> Core<M> {
          {
              let mut prepared = std::mem::take(&mut self.measure_cache.prepared_layouts);
              for layout in prepared.drain(..) {
@@ -981,7 +998,7 @@ index 6c63e63..a4f6585 100644
                      cx.prepared = None;
                  }
              }
-@@ -15447,9 +15561,7 @@ fn lines_in_box<M: TextEngine>(
+@@ -15447,9 +15563,7 @@ fn lines_in_box<M: TextEngine>(
      if measured.height.0 <= height.0 + SLACK {
          return None;
      }
@@ -992,7 +1009,7 @@ index 6c63e63..a4f6585 100644
      let layout = engine.layout(prepared, Size::new(width, measured.height));
      let lines = engine.lines(&layout);
      let (fit, total) = match lines.as_slice() {
-@@ -15812,9 +15924,7 @@ fn text_baseline<M: TextEngine>(
+@@ -15812,9 +15926,7 @@ fn text_baseline<M: TextEngine>(
      {
          return baseline;
      }
@@ -1003,7 +1020,7 @@ index 6c63e63..a4f6585 100644
      let baseline = engine.first_baseline(prepared, Points(width));
      cx.baseline = Some((width, baseline));
      baseline
-@@ -16023,10 +16133,11 @@ fn measure_text<M: TextEngine>(
+@@ -16023,10 +16135,11 @@ fn measure_text<M: TextEngine>(
          return size;
      }
      let typed = max_width.map(Points);
@@ -1016,7 +1033,7 @@ index 6c63e63..a4f6585 100644
              Some(size) => size,
              None => {
                  cx.estimated = true;
-@@ -16045,7 +16156,7 @@ fn measure_text<M: TextEngine>(
+@@ -16045,7 +16158,7 @@ fn measure_text<M: TextEngine>(
      }
      // A limit on lines cuts the last one to the width.
      let greedy = engine.breaks_lines_greedily() && cx.text.max_lines == 0;
@@ -1025,7 +1042,7 @@ index 6c63e63..a4f6585 100644
          Some(size) => size,
          None => {
              // Far from the screen during a resize: it keeps its height for
-@@ -16059,9 +16170,10 @@ fn measure_text<M: TextEngine>(
+@@ -16059,9 +16172,10 @@ fn measure_text<M: TextEngine>(
                      last.height,
                  );
              }
@@ -1039,7 +1056,7 @@ index 6c63e63..a4f6585 100644
              // Round the width up to a device pixel so the text is never
              // laid out narrower than it measured (and wraps).
              let ratio = cache.pixel_ratio();
-@@ -16099,7 +16211,9 @@ fn measure_text<M: TextEngine>(
+@@ -16099,7 +16213,9 @@ fn measure_text<M: TextEngine>(
                  }
              };
              cache.measures += measures;
@@ -1051,7 +1068,7 @@ index 6c63e63..a4f6585 100644
                  cx.same_lines = Some(SameLines {
                      narrowest: size.width.0,
 diff --git a/src/core/tests.rs b/src/core/tests.rs
-index f7b1e56..5720439 100644
+index f7b1e56..13c4a98 100644
 --- a/src/core/tests.rs
 +++ b/src/core/tests.rs
 @@ -1,3 +1,4 @@
@@ -1229,7 +1246,7 @@ index f7b1e56..5720439 100644
  #[test]
  fn the_keyboard_focus_shows_no_tooltip_on_macos_and_ios() {
      use StyleValue::Number;
-@@ -76545,3 +76640,307 @@ fn canvas_current_color_paints_with_the_text_color() {
+@@ -76545,3 +76640,309 @@ fn canvas_current_color_paints_with_the_text_color() {
          CanvasOp::FillStyle(Paint::Color(Color(0xff00_00ff)))
      );
  }
@@ -1531,10 +1548,12 @@ index f7b1e56..5720439 100644
 +        })
 +        .unwrap();
 +        c.commit();
++        let kept = c.components.kept_props(control);
++        assert!(!kept.contains(REUSED), "{kept}");
 +        c.component_event(change, EventKind::Press, &EventPayload::None);
 +        c.commit();
 +        let kept = c.components.kept_props(control);
-+        assert!(!kept.contains(&format!("{REUSED}++")), "{kept}");
++        assert!(!kept.contains(REUSED), "{kept}");
 +    }
 +}
 diff --git a/src/core/views.rs b/src/core/views.rs
