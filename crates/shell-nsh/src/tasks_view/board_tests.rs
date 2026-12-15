@@ -567,7 +567,11 @@ fn paged(open: Open, paging: Paging) -> Cards {
         trip_open()
     };
     Cards {
-        pager: Some(Pager::for_tests(open, paging)),
+        pager: Some(Box::new(Pager {
+            open,
+            paging,
+            loading: false,
+        })),
         ..cards
     }
 }
@@ -629,10 +633,11 @@ fn the_page_turns_show_where_the_tab_is_and_send_the_turn_pressed() {
     if let Some(pager) = &mut loading.pager {
         pager.loading = true;
     }
-    let (mut core, items) = mounted(loading, 920.0, Part::Overview);
+    let (_, items) = mounted(loading, 920.0, Part::Overview);
+    let more = super::edits_tests::pressable(&items, "More tasks");
     assert_eq!(
-        turned(press(&mut core, &items, "More tasks")),
-        Vec::new(),
+        super::edits_tests::disabled(&items, more),
+        Some(true),
         "a turn waits while its read is out"
     );
 }

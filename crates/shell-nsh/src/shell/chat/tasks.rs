@@ -36,37 +36,14 @@ pub(super) struct Question {
     replacement: TaskReplacement,
 }
 
-/// The page turns the tab offers, for the visit and placement they were offered in: a press
-/// carries it back, so it turns only the page it was offered on.
-#[derive(Clone, PartialEq, Eq)]
+/// The page turns the tab offers, for the placement they were offered in: a press carries them
+/// back, so it turns only the page they were offered on.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Pager {
-    visit: Visit,
     pub(crate) open: Open,
     pub(crate) paging: Paging,
     /// A read is queued or in flight, so every turn waits.
     pub(crate) loading: bool,
-}
-
-impl fmt::Debug for Pager {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Pager")
-            .field("open", &self.open)
-            .field("paging", &self.paging)
-            .field("loading", &self.loading)
-            .finish_non_exhaustive()
-    }
-}
-
-#[cfg(test)]
-impl Pager {
-    pub(crate) fn for_tests(open: Open, paging: Paging) -> Box<Self> {
-        Box::new(Self {
-            visit: Visit::new(super::Host::Panel(1)),
-            open,
-            paging,
-            loading: false,
-        })
-    }
 }
 
 /// What the Tasks tab shows, as the pump last projected it. Its Debug prints no task's words.
@@ -452,7 +429,6 @@ impl super::Model {
         }
         Some(Box::new(Pager {
             paging: self.browse.task_paging()?,
-            visit: self.tasks.clone()?,
             open: self.overview.open,
             loading: self.browse.listing() || self.browse.tasks_held(),
         }))

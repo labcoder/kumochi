@@ -669,11 +669,9 @@ impl Chat {
             TasksInput::Leave => m.leave_tasks(),
             TasksInput::Search(words) => due = Some(m.overview.search_later(words, now)),
             TasksInput::Sleeping(sleeping) => m.overview.sleeping = sleeping,
+            // Browse turns only the page this was offered on, and none while a read is out.
             TasksInput::Page(pager, turn) => {
-                if pager.loading
-                    || m.pager().as_ref() != Some(&pager)
-                    || !m.browse.turn_tasks(pager.paging, turn)
-                {
+                if !m.browse.turn_tasks(pager.paging, turn) {
                     return None;
                 }
                 m.requests = true;

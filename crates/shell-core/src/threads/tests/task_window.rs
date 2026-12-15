@@ -295,8 +295,11 @@ fn a_turn_is_taken_once_and_only_from_the_page_it_was_offered_on() {
         result: TaskResult::Changed,
     });
     assert_eq!(offered(&browse), None, "a changed list's edges are stale");
+    assert_eq!(seeks(&mut browse), [(5, None, TaskSeek::First)]);
+    browse.apply(window(5, &[9, 8], Some(edge(8))));
+    assert_eq!(offered(&browse), Some((false, true, false)));
     browse.hide();
-    assert_eq!(offered(&browse), None);
+    assert_eq!(offered(&browse), None, "a hidden tab turns nothing");
 }
 
 fn saved(id: u64, state: TaskState) -> ThreadRow {

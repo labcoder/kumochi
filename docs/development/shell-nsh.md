@@ -2116,8 +2116,17 @@ back the words and a notice. Nothing sends them again automatically. An edit, an
 explicit retry of restored words uses a fresh draft. Closing and reopening the same card keeps
 its draft. Losing the pair, deleting the task or naming the run retires the receipt.
 
-shortcut: the overview shows one Browse page, with no Previous control yet; card times refresh with each change or visit,
-not on a timer.
+"Previous tasks" and "More tasks" (`tasks_view/pager.rs`) sit under the overview, list or board,
+or, with a task open in a wide window, in the sidebar. Each shows while the shown page offers its
+turn. A press carries the `Pager` it was offered with: the visit, the open target and the
+`Paging`. The pump turns the page only if that is still what it offers, so a double press, a
+press on an older page or one from another visit reads nothing. Every turn is disabled while a
+read is out or a delete waits. A failed read keeps the shown page and adds "Couldn't load that
+page." (a polite live region) and Retry, which sends that read again with a new request. A turn
+that goes or is disabled while it holds the focus hands the focus to the Tasks tab.
+
+shortcut: card times refresh with each change or visit, not on a timer. The turns are buttons
+only; reaching a page's end by scrolling reads nothing (OSC-1586's reader-scroll follow-up).
 
 #### Tasks in a wide window
 

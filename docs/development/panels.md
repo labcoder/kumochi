@@ -105,11 +105,14 @@ any `apply`, so a stale intent never undoes the move:
 Both functions select the list member's open thread only when it changes.
 
 NativeShell keeps both members of `Threads::task_pair()`: `bounded_pair()` with Browse reading
-`PageOf::Tasks` one page at a time (`threads/task_window.rs`). More (`more_threads`, whose
-control comes with the page controls) replaces the shown page with the one after its `next`
-edge, and a change reads the shown page again from where it started. A `Changed` reply keeps the
-shown rows and reads the first page; a new search or a reconnect starts from the first page and
-drops the totals until it lands. The two members share the four read slots. Chat
+`PageOf::Tasks` one page at a time (`threads/task_window.rs`). `Threads::task_paging` offers the
+turns on the shown page, a `Paging` naming the read that installed it: Previous before its
+`previous` edge, More after its `next` edge, and Retry when a read failed while it was shown.
+`turn_tasks` takes one only from the page it was offered on, and none while a read is out or a
+delete waits; the page it reads replaces the shown one. A change or a rename reads the shown page
+again from where it started. A `Changed` reply keeps the shown rows, drops both edges and reads
+the first page; a new search or a reconnect starts from the first page and drops the totals until
+it lands. The two members share the four read slots. Chat
 stays on Kumo's thread, so its reading position survives a tab switch. Browse lists tasks only
 while a host shows the Tasks tab:
 - The mount tells the pump when a Tasks visit begins and ends, as it does for Chat. Entering shows

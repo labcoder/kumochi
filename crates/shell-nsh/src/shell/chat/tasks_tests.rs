@@ -2998,4 +2998,8 @@ fn a_turn_reads_once_and_only_from_the_page_and_visit_it_was_offered_on() {
     assert!(failed.paging.retry);
     turn(&mut shell, &visit, &failed, Turn::Retry);
     assert_eq!(reads(&sent), [seek(4, TaskSeek::Before(edge(3)))]);
+    paged(&mut shell, 4, 4, (None, Some(edge(4))));
+    let typed = TasksInput::Search("trip".into());
+    let _ = shell.native(NativeEvent::Tasks(visit.clone(), typed), Instant::now());
+    assert_eq!(offered(&mut shell), None, "no turn while typed words wait");
 }
