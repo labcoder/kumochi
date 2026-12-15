@@ -297,7 +297,8 @@ fn a_page_read_that_runs_out_answers_page_failed_while_its_lease_can_still_send_
         },
     }));
     heard.recv_timeout(PATIENCE).unwrap();
-    *key.control.test.time.lock().unwrap() = Some(key.control.end - super::PAGE_ANSWER);
+    *key.control.test.time.lock().unwrap() =
+        Some(key.control.end.checked_sub(super::PAGE_ANSWER).unwrap());
     release.send(()).unwrap();
     assert_eq!(
         running.ack(),
