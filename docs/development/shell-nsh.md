@@ -3005,8 +3005,16 @@ into `Next::ProfileFolder`. The root asks shell-core's `platform::profile_folder
 pool for this edition's product folder in the per-user data root (`%LOCALAPPDATA%` on Windows,
 Application Support on the Mac). It answers only while that folder exists and is admitted as the
 storage layer admits it: the user's own, through plain names, and no junction or link out of the
-profile. It never creates the folder. The root then opens that one path with NativeShell's
-`open_path`, so Explorer or Finder shows it. Nothing else can be named, and the path isn't logged.
+profile. It never creates the folder: on Windows storage's `existing_product_folder` looks it
+up without making anything, as the Mac's `Support::product_folder` does. The answer is a
+`ProfileFolder` holding what admitted it, which the root keeps until NativeShell's `open_path`
+answers, or for 5 s if it doesn't, so Explorer or Finder shows that one path. On Windows the
+held handle may list the folder and shares read and write but not delete, so the folder itself
+can't be renamed or removed before the open, while Explorer can still list it and open what's in
+it; folders above it aren't pinned, so a moved or junctioned application data folder still works.
+A Mac descriptor can't pin a name, so there the open follows the admission by one hop off the
+blocking pool. The file manager looks the name up again itself in either case. Nothing else can be named,
+and the path isn't logged.
 If the folder isn't there or the system refuses, `NativeEvent::ProfileFolderFailed` puts a fixed
 line under the row until the next press or Settings visit.
 
@@ -3369,7 +3377,8 @@ its configuration (a refused one, a lost device) or fails to give a texture thre
 row is dropped, and the fill is drawn again; an opaque window never asks to host. Hiding or
 closing the window, removing the layer and replacing the Direct3D 12 device end hosting at once:
 the visual's content is cleared and committed before the surface goes, so a hidden dock holds no
-swap chain. Snapshots draw fills only from textures, so they miss a hosted one (a `shortcut:`
+swap chain. A fill whose window hid renders one frame to shared textures right away, collected as
+it comes back into sight, so the window's first frame after the show draws it. Snapshots draw fills only from textures, so they miss a hosted one (a `shortcut:`
 in `host.rs`). The hosting tests (`app_window/hosting_tests.rs`) need a GPU, so all of them are
 `#[ignore]`d: each runs by name with `--ignored`, locally, not in CI, and fails rather than skips
 without one. Some use nsh-engine's `test-support` hooks

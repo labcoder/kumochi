@@ -125,6 +125,7 @@ impl Hosted for HostedShader {
             && let Some(shader) = state.shader.as_mut()
         {
             end(shader);
+            super::hid(shader, self.id);
         }
     }
 }

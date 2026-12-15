@@ -10,18 +10,21 @@ use kumochi_storage::{
 };
 
 use crate::instance::{FirstTouchError, SessionLockError};
+use crate::platform::ProfileFolder;
 
 /// The profile's folder in Application Support, as [`profile_folder_in`] admits it.
-pub fn profile_folder() -> Option<PathBuf> {
+pub fn profile_folder() -> Option<ProfileFolder> {
     profile_folder_in(&super::support_dir().ok()?)
 }
 
 /// This product's folder in `support` when it's there and admitted: held through plain names
 /// from the root, the user's own, no link out of the profile. Creates nothing.
-fn profile_folder_in(support: &Path) -> Option<PathBuf> {
+fn profile_folder_in(support: &Path) -> Option<ProfileFolder> {
     let anchor = kumochi_storage::admit_support(support).ok()?;
     match anchor.product_folder(constants::DATA_DIR).ok()? {
-        ProductFolder::Held(_) => Some(support.join(constants::DATA_DIR)),
+        ProductFolder::Held(held) => {
+            Some(ProfileFolder::new(support.join(constants::DATA_DIR), held))
+        }
         ProductFolder::Missing(_) => None,
     }
 }
@@ -231,10 +234,11 @@ mod profile_tests {
             .create(&folder)
             .expect("the brain's product folder");
         let admitted = profile_folder_in(&support);
+        let admitted = admitted.as_ref().map(ProfileFolder::path);
+        assert_eq!(admitted, Some(folder.as_path()));
         std::fs::remove_dir_all(&support).expect("remove the fixture anchor");
-        assert_eq!((missing, made), (None, false), "nothing made");
-        assert_eq!(file, None);
-        assert_eq!(link, None);
-        assert_eq!(admitted, Some(folder));
+        assert_eq!((missing.is_none(), made), (true, false), "nothing made");
+        assert!(file.is_none());
+        assert!(link.is_none());
     }
 }
