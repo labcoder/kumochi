@@ -145,8 +145,8 @@ window:
   hold, then frames the window once at the saved position. A hidden dock is shown again only
   if its frame matches first. The dock checks frame and visibility after showing it before
   restoring input. If the saved frame also fails, the dock hides. Hide answers `Os`
-  if the window still reads back visible. Unlike Windows, the Mac checks each frame once and
-  doesn't read the window level. A pointer panel moved off its requested frame orders out
+  if the window still reads back visible. Unlike Windows, the Mac doesn't retry a refused
+  frame or read the window level. A pointer panel moved off its requested frame orders out
   instead of taking clicks elsewhere.
 - **Hide** orders the window out, forgets what was presented, and tells `DockPlaced(None)` if the
   dock was placed.
