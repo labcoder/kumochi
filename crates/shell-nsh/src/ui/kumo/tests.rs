@@ -461,7 +461,7 @@ fn kumo_steps_at_the_cap_for_its_focus_and_on_every_frame_uncapped() {
     let now = Instant::now();
     let working = run(Run::Working);
     for (preset, rate, steps) in [
-        ("working", KumoRate::Balanced, 144),
+        ("working", KumoRate::Balanced, 288),
         ("working:ambient", KumoRate::Balanced, 72),
         ("working", KumoRate::Uncapped, 288),
     ] {
@@ -470,7 +470,7 @@ fn kumo_steps_at_the_cap_for_its_focus_and_on_every_frame_uncapped() {
         let mut stage = Stage::new(working, now, VoiceLevel::default());
         stage.rate = rate;
         assert_eq!(stage.step(input, now).wake, Wake::Frame);
-        // Two seconds of a 144 Hz display's frames: 72 a second in focus, 36 ambient.
+        // Two seconds of a 144 Hz display's frames: every one in focus, 36 a second ambient.
         let stepped = (1..=288_u32)
             .filter(|frame| {
                 let at = now + Duration::from_secs_f64(f64::from(*frame) / 144.0);
@@ -875,7 +875,7 @@ fn the_welcome_face_follows_the_level_only_with_full_motion() {
             continue;
         }
         assert_eq!(first.wake, Wake::Frame);
-        // One second of a 144 Hz display's frames, 72 of them admitted at Balanced's pace.
+        // One second of a 144 Hz display's frames, every one admitted in focus.
         let shown: Vec<_> = (1..=144_u32)
             .filter_map(|frame| {
                 let at = now + Duration::from_secs_f64(f64::from(frame) / 144.0);
@@ -885,7 +885,7 @@ fn the_welcome_face_follows_the_level_only_with_full_motion() {
                 })
             })
             .collect();
-        assert_eq!(shown.len(), 72);
+        assert_eq!(shown.len(), 144);
         assert!(shown.iter().all(|(quiet, loud)| quiet != loud), "{shown:?}");
     }
 }

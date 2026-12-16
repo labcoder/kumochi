@@ -1542,8 +1542,8 @@ under `popout`, keeps a reachable title strip in place and otherwise centers it 
 work area. The normal frame retains native minimize, maximize and close; the empty header
 space drags it too. The window is opaque whatever the Backdrop setting, which is the dock's.
 Its header draws its own Kumo (`kumo::view::header_face`, through `surface_view::Mount::kumo`):
-the peek's facts, shaded at a header's pace (`Focus::Ambient`: Balanced's floor of at least 30
-frames a second, every refresh under Uncapped, as frame-rate.md says, and no blink at rest, so a
+the peek's facts, shaded at a header's pace (`Focus::Ambient`: Balanced's calm pace of every second
+refresh or fewer, near 30 frames a second, every refresh under Uncapped, as frame-rate.md says, and no blink at rest, so a
 settled header wakes nothing), and plain where shaders don't draw.
 
 ### Chat
