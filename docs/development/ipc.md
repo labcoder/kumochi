@@ -7,6 +7,10 @@ that server exits. A busy pipe is retried and a foreign server is refused. The c
 the server image before sending a greeting on either leg, opens the data leg only after Welcome,
 and writes the drawing-font startup frame before returning both pipes with their ordinary I/O
 timeouts restored. Those writes are not an acknowledgement that the brain accepted the data leg.
+`platform/connect.rs` holds what every route shares: the two-leg handshake, the greetings, the
+error taxonomy and the table that turns a brain's exit code into a refusal. Each launch route has
+its own module beside it: `connect/detached.rs` (the named pipes above), `connect/gate.rs` (the
+Windows scoped gate) and `connect/pair.rs` (the macOS child over its socket pairs).
 The link retains parked Quit, reconnect state, and the decision to publish Connected. On Linux,
 link preparation still reports Unsupported without opening a transport or starting a process.
 
@@ -552,7 +556,8 @@ then `into_legs` hands the same advanced readers and writers to `serve_split`. T
 text metrics go on as a value; a frame the shell sent right after them stays in the data
 reader, and a replayed TextMetrics would end serving as Broken.
 
-The shell's side lives in `shell-core`'s `platform/macos/leg.rs` and `connect_pair`, also
+The shell's side lives in `shell-core`'s `platform/macos/leg.rs` and `connect_pair`
+(`platform/connect/pair.rs`), also
 dormant: the link reaches them through `platform::connect`, but the Mac shell only opens the
 disconnected window. On macOS `session_id` is 0, since the instance item and lock are per user,
 and the named-pipe connector isn't built. On macOS the
