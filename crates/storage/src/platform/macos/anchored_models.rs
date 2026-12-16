@@ -1,7 +1,6 @@
-//! Model operations below the user's Application Support folder. The brain still refuses
-//! model storage on macOS outside its tests. A failure to locate the anchor is always
-//! `Untrusted::Io`, and a build with test hooks has no anchor until a test sets one apart from
-//! the real Application Support.
+//! Model operations below the user's Application Support folder, which the brain's macOS facade
+//! forwards. A failure to locate the anchor is always `Untrusted::Io`, and a build with test hooks
+//! has no anchor until a test sets one apart from the real Application Support.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -37,37 +36,62 @@ pub(crate) fn apart_from_support(root: &Path) -> bool {
     super::application_support_dir().is_ok_and(|support| apart(root, &support))
 }
 
-/// Whether neither path contains the other once each is resolved through its links. Resolving
-/// only looks up the names on the way; it opens and lists nothing.
+/// Whether neither path contains the other. Folders compare by device and inode, since an APFS
+/// firmlink gives one folder two resolved names. Only names are looked up; nothing is opened.
 #[cfg(any(test, feature = "test-support"))]
 fn apart(root: &Path, support: &Path) -> bool {
-    match (resolved(root), resolved(support)) {
-        (Some(root), Some(support)) => !root.starts_with(&support) && !support.starts_with(&root),
+    match (Located::of(root), Located::of(support)) {
+        (Some(root), Some(support)) => !root.within(&support) && !support.within(&root),
         _ => false,
     }
 }
 
-/// `path` with its deepest existing folder resolved through links and the missing names after it
-/// kept as named, or `None` when a lookup fails or a missing name isn't a plain one.
+/// A path as the identities of its deepest existing folder and that folder's ancestors, nearest
+/// first, and the missing plain names below it.
+// shortcut: a folder reached through a second mount of its volume has another `st_dev` and
+// compares as a different folder; compare volume UUIDs if a fixture parent can sit on such a mount.
 #[cfg(any(test, feature = "test-support"))]
-fn resolved(path: &Path) -> Option<PathBuf> {
-    let mut missing = Vec::new();
-    let mut at = path;
-    loop {
-        match std::fs::canonicalize(at) {
-            Ok(real) => {
-                return Some(
-                    missing
-                        .iter()
-                        .rev()
-                        .fold(real, |real, name| real.join(name)),
-                );
+struct Located {
+    chain: Vec<(u64, u64)>,
+    missing: Vec<OsString>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Located {
+    /// `None` when a lookup fails or a missing name isn't a plain one.
+    fn of(path: &Path) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt as _;
+        let mut missing = Vec::new();
+        let mut at = path;
+        let real = loop {
+            match std::fs::canonicalize(at) {
+                Ok(real) => break real,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    missing.push(at.file_name()?.to_owned());
+                    at = at.parent()?;
+                }
+                Err(_) => return None,
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                missing.push(at.file_name()?);
-                at = at.parent()?;
-            }
-            Err(_) => return None,
+        };
+        missing.reverse();
+        let chain = real
+            .ancestors()
+            .map(|folder| {
+                std::fs::metadata(folder)
+                    .ok()
+                    .map(|folder| (folder.dev(), folder.ino()))
+            })
+            .collect::<Option<_>>()?;
+        Some(Self { chain, missing })
+    }
+
+    /// Whether this is `outer` or below it. A missing `outer` can hold nothing that exists, so
+    /// then both must stop at the same folder and this one's missing names continue `outer`'s.
+    fn within(&self, outer: &Self) -> bool {
+        if outer.missing.is_empty() {
+            self.chain.contains(&outer.chain[0])
+        } else {
+            self.chain[0] == outer.chain[0] && self.missing.starts_with(&outer.missing)
         }
     }
 }

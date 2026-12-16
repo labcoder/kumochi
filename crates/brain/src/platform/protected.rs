@@ -1,7 +1,6 @@
 //! The brain's protected operations, one set on every target: kumochi-storage's on Windows; on
-//! macOS its chain checks, plus its model operations in the brain's tests until part B removes
-//! that test gate after the native check (OSC-1509), with the rest unsupported; unsupported
-//! elsewhere.
+//! macOS its chain checks and its anchored model operations, with the rest unsupported;
+//! unsupported elsewhere.
 
 #[cfg(target_os = "macos")]
 pub(crate) use kumochi_storage::{Left, PartialFile};
@@ -99,9 +98,8 @@ mod held {
 pub(crate) use held::{hold_chain, owner_only_dir, private_dir};
 
 /// kumochi-storage's macOS model operations, anchored below Application Support, with the
-/// brain's error. Only the brain's tests build them, and storage's test hooks hold them to a
-/// fixture anchor, until the native check (OSC-1509 part B) removes this module's test gate.
-#[cfg(all(target_os = "macos", test))]
+/// brain's error. Storage's test hooks hold the brain's tests to a fixture anchor instead.
+#[cfg(target_os = "macos")]
 mod models {
     use std::fs::File;
     use std::path::Path;
@@ -221,7 +219,7 @@ mod models {
     }
 }
 
-#[cfg(all(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 pub(crate) use models::{
     check_model_final, create_model_dir, create_model_write, discard_model, discard_model_partial,
     hold_model_chain, hold_model_creation, keep_model_final, model_file, model_final,
@@ -229,9 +227,9 @@ pub(crate) use models::{
     validate_model_path,
 };
 
-/// Model storage where nothing may hold it yet: off Windows, and in the Mac's shipped builds until
-/// part B (OSC-1509). Model holds there use the generic chain; the rest answer `Unsupported`.
-#[cfg(not(any(windows, all(target_os = "macos", test))))]
+/// Model storage where nothing may hold it: neither Windows nor the Mac. Model holds there use the
+/// generic chain; the rest answer `Unsupported`.
+#[cfg(not(any(windows, target_os = "macos")))]
 mod no_models {
     use std::fs::File;
     use std::path::Path;
@@ -242,7 +240,6 @@ mod no_models {
         Err(Untrusted::Unsupported)
     }
 
-    /// Today's generic chain, until the native check re-exports the anchored Mac forward.
     pub(crate) fn hold_model_chain(path: &Path) -> Result<Vec<File>, Untrusted> {
         super::hold_chain(path)
     }
@@ -357,7 +354,7 @@ mod no_models {
     }
 }
 
-#[cfg(not(any(windows, all(target_os = "macos", test))))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) use no_models::{
     check_model_final, create_model_dir, create_model_write, discard_model, discard_model_partial,
     hold_model_chain, hold_model_creation, keep_model_final, model_file, model_final,
