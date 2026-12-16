@@ -1,6 +1,7 @@
 //! Model operations below the user's Application Support folder. The brain still refuses
 //! model storage on macOS outside its tests. A failure to locate the anchor is always
-//! `Untrusted::Io`, and a build with test hooks has no anchor until a test sets one.
+//! `Untrusted::Io`, and a build with test hooks has no anchor until a test sets one apart from
+//! the real Application Support.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -13,15 +14,62 @@ use crate::{PartialFile, PublishRefused};
 #[cfg(any(test, feature = "test-support"))]
 static FIXTURE_ANCHOR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
-/// Roots this process's model storage at `anchor`. A build with test hooks never resolves
-/// Application Support, so until this runs every model operation refuses `Io`.
+/// Roots this process's model storage at `anchor`. A build with test hooks never falls back to
+/// Application Support for its model anchor: until this runs, finding the anchor refuses `Io`.
 ///
 /// # Panics
-/// When this process already anchored model storage somewhere else.
+/// When `anchor` and the user's Application Support share a folder, or that can't be ruled out,
+/// and when this process already anchored model storage somewhere else.
 #[cfg(any(test, feature = "test-support"))]
 pub fn anchor_models_at(anchor: &Path) {
+    assert!(
+        apart_from_support(anchor),
+        "a model fixture anchor must share no folder with the user's Application Support"
+    );
     let held = FIXTURE_ANCHOR.get_or_init(|| anchor.to_path_buf());
     assert_eq!(held, anchor, "one model anchor per process");
+}
+
+/// Whether a fixture `root` and the user's real Application Support share no folder. False when
+/// Support can't be located or either path can't be resolved, so a test fixture never lands there.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn apart_from_support(root: &Path) -> bool {
+    super::application_support_dir().is_ok_and(|support| apart(root, &support))
+}
+
+/// Whether neither path contains the other once each is resolved through its links. Resolving
+/// only looks up the names on the way; it opens and lists nothing.
+#[cfg(any(test, feature = "test-support"))]
+fn apart(root: &Path, support: &Path) -> bool {
+    match (resolved(root), resolved(support)) {
+        (Some(root), Some(support)) => !root.starts_with(&support) && !support.starts_with(&root),
+        _ => false,
+    }
+}
+
+/// `path` with its deepest existing folder resolved through links and the missing names after it
+/// kept as named, or `None` when a lookup fails or a missing name isn't a plain one.
+#[cfg(any(test, feature = "test-support"))]
+fn resolved(path: &Path) -> Option<PathBuf> {
+    let mut missing = Vec::new();
+    let mut at = path;
+    loop {
+        match std::fs::canonicalize(at) {
+            Ok(real) => {
+                return Some(
+                    missing
+                        .iter()
+                        .rev()
+                        .fold(real, |real, name| real.join(name)),
+                );
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                missing.push(at.file_name()?);
+                at = at.parent()?;
+            }
+            Err(_) => return None,
+        }
+    }
 }
 
 fn anchor() -> Result<PathBuf, Untrusted> {

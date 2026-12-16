@@ -1,6 +1,7 @@
 //! The brain's protected operations, one set on every target: kumochi-storage's on Windows; on
-//! macOS its chain checks, plus its model operations in the brain's tests until the native check
-//! turns them on (OSC-1509 part B), with the rest unsupported; unsupported elsewhere.
+//! macOS its chain checks, plus its model operations in the brain's tests until part B removes
+//! that test gate after the native check (OSC-1509), with the rest unsupported; unsupported
+//! elsewhere.
 
 #[cfg(target_os = "macos")]
 pub(crate) use kumochi_storage::{Left, PartialFile};
@@ -229,7 +230,7 @@ pub(crate) use models::{
 };
 
 /// Model storage where nothing may hold it yet: off Windows, and in the Mac's shipped builds until
-/// the native check (OSC-1509 part B).
+/// part B (OSC-1509). Model holds there use the generic chain; the rest answer `Unsupported`.
 #[cfg(not(any(windows, all(target_os = "macos", test))))]
 mod no_models {
     use std::fs::File;

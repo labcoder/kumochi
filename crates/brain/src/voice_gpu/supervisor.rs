@@ -511,13 +511,15 @@ mod tests {
             return;
         }
         for (reply, expected) in cases {
-            let worker = async {
-                let (request, answer) = requests.recv().await.expect("a request");
-                assert!(matches!(request, VoiceRequest::Load { dir } if dir == part));
-                answer.send(Ok((reply, Generation(0)))).expect("answered");
+            let load = voice.load(part.clone());
+            tokio::pin!(load);
+            let (request, answer) = tokio::select! {
+                loaded = &mut load => panic!("the load ended before the worker heard it: {loaded:?}"),
+                request = requests.recv() => request.expect("a request"),
             };
-            let (loaded, ()) = tokio::join!(voice.load(part.clone()), worker);
-            assert_eq!(loaded, expected);
+            assert!(matches!(request, VoiceRequest::Load { dir } if dir == part));
+            answer.send(Ok((reply, Generation(0)))).expect("answered");
+            assert_eq!(load.await, expected);
         }
         for (reply, expected) in [
             (VoiceReply::Unloaded, Ok(())),
@@ -579,8 +581,8 @@ mod tests {
         rig.actor.abort();
     }
 
-    /// Whether this platform's folder check refuses every path, as it does off Windows, so a Load
-    /// never reaches the worker.
+    /// Whether this build's folder check refuses every path, as it does where model storage is
+    /// unsupported (Linux, and the Mac outside tests), so a Load never reaches the worker.
     fn refuses_every_load(part: &Path) -> bool {
         ModelFiles::open(part, &[]).is_err_and(platform::is_unsupported)
     }
