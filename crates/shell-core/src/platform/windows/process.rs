@@ -4,11 +4,93 @@ use std::io;
 use std::os::windows::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
+use kumochi_protocol::constants::{GATE_SHELL_ARG, PARENT_BOUND};
 use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
 use windows::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
 };
+
+use crate::platform::child::{ChildOwner, Exit, Observation, Os, Report, SpawnWord};
+use crate::platform::{Failed, LinkError, Unconnected};
+
+struct GateChild {
+    command: Command,
+    pid: Arc<OnceLock<u32>>,
+    process: Option<Child>,
+    deadline: Instant,
+}
+
+fn spawn_before(deadline: Instant, spawn: impl FnOnce() -> io::Result<Child>) -> io::Result<Child> {
+    if Instant::now() >= deadline {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    spawn()
+}
+
+impl Os for GateChild {
+    fn auto_reaps(&self) -> bool {
+        false
+    }
+
+    fn spawn(&mut self) -> io::Result<()> {
+        let child = spawn_before(self.deadline, || self.command.spawn())?;
+        self.pid
+            .set(child.id())
+            .expect("the owner spawns just once");
+        self.process = Some(child);
+        Ok(())
+    }
+
+    fn poll(&mut self) -> Observation {
+        match self.process.as_mut().expect("spawned").try_wait() {
+            Ok(None) => Observation::Running,
+            Ok(Some(status)) => status.code().map_or(Observation::Lost, |code| {
+                Observation::Reaped(Exit::Code(code))
+            }),
+            Err(_) => Observation::Lost,
+        }
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+pub(crate) fn launch_gate(
+    exe: &Path,
+    word: &Arc<SpawnWord>,
+    deadline: Instant,
+) -> Result<(ChildOwner, u32), Failed> {
+    let mut command = command(exe);
+    command
+        .creation_flags(DETACHED_PROCESS.0 | CREATE_NEW_PROCESS_GROUP.0)
+        .arg(PARENT_BOUND)
+        .arg(format!("{GATE_SHELL_ARG}{}", std::process::id()));
+    let pid = Arc::new(OnceLock::new());
+    let os = GateChild {
+        command,
+        pid: Arc::clone(&pid),
+        process: None,
+        deadline,
+    };
+    let not_started = |error| Failed {
+        error: LinkError::Launch(error),
+        child: Some(Unconnected::NotSpawned),
+    };
+    let owner =
+        ChildOwner::start(os, Arc::clone(word), crate::link::QUIT_TIMEOUT).map_err(not_started)?;
+    match owner.spawned(deadline) {
+        Ok(Report::Spawned) => Ok((owner, *pid.get().expect("reported spawn"))),
+        Ok(Report::NotSpawned(error)) => Err(not_started(io::Error::other(error))),
+        _ => Err(Failed {
+            error: LinkError::ConnectExpired,
+            child: Some(Unconnected::Pending),
+        }),
+    }
+}
 
 /// Starts `exe` with no console, outside the shell's process group, and outside any job the
 /// shell is in where that job allows it, so the brain outlives whatever started the shell.
@@ -56,6 +138,18 @@ mod tests {
     use super::*;
 
     type Env = BTreeMap<OsString, OsString>;
+
+    #[test]
+    fn scoped_gate_does_not_start_a_child_after_the_owner_wakes_late() {
+        let deadline = Instant::now();
+        let error =
+            spawn_before(deadline, || Err(io::ErrorKind::PermissionDenied.into())).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        let early = Instant::now() + crate::link::QUIT_TIMEOUT;
+        let error =
+            spawn_before(early, || Err(io::ErrorKind::PermissionDenied.into())).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
 
     /// The environment of the process `command` starts from a parent whose environment is `env`.
     fn started(mut env: Env, command: &Command) -> Env {

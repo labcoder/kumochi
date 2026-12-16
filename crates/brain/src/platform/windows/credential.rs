@@ -30,20 +30,23 @@ pub fn store_instance(session: u32, capability: &Capability) -> Result<(), Crede
     Ok(entry(session)?.set_secret(capability.expose())?)
 }
 
-/// Deletes the capability. Deleting one that isn't there succeeds.
+/// Deletes the capability. Only an ordinary start accepts an already missing item.
 ///
 /// # Errors
 /// Fails when Credential Manager refuses the delete.
 pub fn delete_instance(session: u32) -> Result<(), CredentialError> {
     match entry(session)?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Ok(()) => Ok(()),
+        Err(keyring::Error::NoEntry) if !kumochi_protocol::constants::SCOPED_GATE => Ok(()),
         Err(error) => Err(error.into()),
     }
 }
 
 /// One entry per session, because each session runs its own brain.
 fn entry(session: u32) -> keyring::Result<Entry> {
-    Entry::new(INSTANCE_SERVICE, &instance_entry(session))
+    let account = kumochi_storage::GateRun::name(instance_entry(session))
+        .map_err(|error| keyring::Error::PlatformFailure(Box::new(error)))?;
+    Entry::new(INSTANCE_SERVICE, &account)
 }
 
 /// Windows Credential Manager with local-machine persistence, never profile roaming.

@@ -4,6 +4,7 @@
 mod admit;
 mod files;
 mod folders;
+mod gate;
 mod models;
 mod protected;
 
@@ -13,6 +14,7 @@ pub use files::{
     marker, private_dir, remove_tree, unmark,
 };
 pub use folders::{AppDataError, Today, local_app_data, roaming_app_data};
+pub use gate::GateRun;
 pub use models::{
     check_model_final, create_model_dir, create_model_write, discard_model, discard_model_partial,
     hold_model_creation, keep_model_final, model_file, model_final, open_model_write,

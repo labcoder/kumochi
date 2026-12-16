@@ -141,6 +141,14 @@ impl Shell {
     }
 
     pub(super) fn tray_reply(&mut self, reply: Reply, now: Instant) -> Option<Request> {
+        self.tray_reply_for::<{ kumochi_protocol::constants::SCOPED_GATE }>(reply, now)
+    }
+
+    pub(super) fn tray_reply_for<const SCOPED: bool>(
+        &mut self,
+        reply: Reply,
+        now: Instant,
+    ) -> Option<Request> {
         let (current, flow) = self.tray.pending?;
         match (reply, flow) {
             (Reply::MenuClosed(ticket, _), Flow::QuitAfterMenu) if current == ticket => {
@@ -149,6 +157,16 @@ impl Shell {
             }
             (Reply::MenuClosed(ticket, pick), Flow::Menu) if current == ticket => {
                 self.tray.pending = None;
+                if SCOPED
+                    && pick == Some(Pick::Quit)
+                    && !self.quitting_or_restarting()
+                    && self.attention.working().is_none()
+                    && let Some(session) = self.session.as_ref().filter(|s| s.open())
+                {
+                    let act = self.end(super::Act::TrayQuit(session.generation()));
+                    self.owed.extend(act.map(Owed::Act));
+                    return None;
+                }
                 pick.and_then(|pick| self.picked(pick, now))
             }
             (Reply::QuestionClosed(ticket), Flow::Quit(_)) if current == ticket => {

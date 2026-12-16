@@ -37,6 +37,30 @@ pub type PipeServer = NamedPipeServer;
 
 pub(crate) type PipeClient = NamedPipeClient;
 
+pub(crate) static GATE_SHELL: std::sync::OnceLock<super::super::ShellProcess> =
+    std::sync::OnceLock::new();
+
+pub(crate) fn admit_gate(pid: std::num::NonZeroU32) -> io::Result<()> {
+    let handle = open_process(
+        pid.get(),
+        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+    )?;
+    let expected = std::env::current_exe()?.with_file_name(kumochi_protocol::constants::SHELL_EXE);
+    if !process_image(handle.as_handle())?
+        .as_os_str()
+        .eq_ignore_ascii_case(expected.as_os_str())
+        || has_exited(handle.as_handle())?
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let shell = super::super::ShellProcess::new(pid.get(), handle);
+    kumochi_storage::GateRun::brain(pid, session_id()?, || matches!(shell.exited(), Ok(false)))
+        .map_err(io::Error::other)?;
+    GATE_SHELL
+        .set(shell)
+        .map_err(|_| io::ErrorKind::AlreadyExists.into())
+}
+
 pub(crate) fn open_bridge(name: &str, expected: &Path) -> Result<PipeClient, BridgeConnectError> {
     let pipe = ClientOptions::new().open(name)?;
     let server = server_image(&pipe)?;
@@ -252,7 +276,15 @@ pub fn client_process(server: &NamedPipeServer) -> io::Result<OwnedHandle> {
     if unsafe { GetNamedPipeClientProcessId(server.as_raw_handle(), &raw mut pid) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE)
+    let process = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE)?;
+    if kumochi_protocol::constants::SCOPED_GATE {
+        let expected = GATE_SHELL.get().ok_or(io::ErrorKind::PermissionDenied)?;
+        let actual = super::super::ShellProcess::new(pid, process.try_clone()?);
+        if !expected.same_live_process(&actual)? {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    Ok(process)
 }
 
 pub(crate) fn shell_connection(

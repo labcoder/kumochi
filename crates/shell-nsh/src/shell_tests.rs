@@ -100,6 +100,7 @@ fn name(act: Option<&Act>) -> &'static str {
         Some(Act::Opened) => "opened",
         Some(Act::Reconnecting) => "reconnecting",
         Some(Act::Quit) => "quit",
+        Some(Act::TrayQuit(_)) => "tray quit",
         Some(Act::Restart) => "restart",
         Some(Act::End(..)) => "end",
         Some(Act::Preview(..)) => "voice preview",

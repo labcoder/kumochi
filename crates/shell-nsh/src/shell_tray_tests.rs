@@ -95,6 +95,65 @@ fn saved_choice(shell: &mut Shell, generation: u64, update: Update) {
 }
 
 #[test]
+fn scoped_gate_only_the_first_tray_quit_can_name_the_connected_generation() {
+    let now = Instant::now();
+    let open = |shell: &mut Shell| {
+        shell.native(
+            NativeEvent::TrayMenu(crate::platform::test_tray_anchor([1900, 1030])),
+            now,
+        );
+        let [Ask::Menu(ticket, _, _)] = &asks(shell)[..] else {
+            panic!("the tray menu opened");
+        };
+        Reply::MenuClosed(*ticket, Some(Pick::Quit))
+    };
+    let (mut shell, _) = connected(now);
+    let pick = open(&mut shell);
+    shell.tray_reply_for::<true>(Reply::MenuClosed(Ticket::new(0), Some(Pick::Quit)), now);
+    assert!(!shell.quit);
+    shell.tray_reply_for::<true>(pick, now);
+    assert!(
+        shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Act(Act::TrayQuit(1))))
+    );
+    let backstop = super::Backstop::arm(
+        crate::platform::backstop::Limit::Start(now),
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+        |_| {},
+    )
+    .unwrap();
+    let owner = super::Quit::new(backstop, Some(shell.link.clone()));
+    assert!(matches!(owner.begin(), Some(super::Begun::Finish(_))));
+    let Some(Owed::Act(Act::TrayQuit(1))) = shell.owed.pop() else {
+        panic!("the earlier tray post is still queued");
+    };
+    assert!(owner.begin().is_none(), "the timer already won at the root");
+    let (mut shell, _) = connected(now);
+    let pick = open(&mut shell);
+    assert!(matches!(shell.closed(), Some(Act::Quit)));
+    shell.tray_reply_for::<true>(pick, now);
+    assert!(
+        !shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Act(Act::TrayQuit(_))))
+    );
+    let (mut shell, _) = connected(now);
+    let pick = open(&mut shell);
+    shell.native(NativeEvent::Picked(Pick::Quit), now);
+    shell.tray_reply_for::<true>(pick, now);
+    assert!(matches!(shell.owed.last(), Some(Owed::Act(Act::Quit))));
+    let (mut shell, _) = connected(now);
+    let pick = open(&mut shell);
+    assert!(shell.link.begin_quit());
+    shell.tray_reply_for::<true>(pick, now);
+    assert!(!shell.quit, "the link already owns Quit");
+}
+
+#[test]
 fn idle_and_ordinary_chat_quit_without_the_working_question() {
     let now = Instant::now();
     for ordinary_reply in [false, true] {

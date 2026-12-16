@@ -16,6 +16,9 @@ use crate::platform::{Untrusted, hold_chain, hold_plain, owner_only_dir, private
 
 #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
 pub(in crate::platform::host_machine) fn local_root() -> Option<PathBuf> {
+    if kumochi_protocol::constants::SCOPED_GATE {
+        return kumochi_storage::local_app_data(kumochi_storage::Today::KnownFolder).ok();
+    }
     kumochi_storage::known_folder(windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData).ok()
 }
 

@@ -79,11 +79,12 @@ use kumochi_protocol::message::{AudioSession, Narration};
 use kumochi_shell_core::instance::InstanceLock;
 use kumochi_shell_core::link::{self, LinkEvent, LinkHandle, LinkStart};
 use kumochi_shell_core::logging;
+use kumochi_shell_core::platform::GateRun;
 use kumochi_shell_core::presence::role::{Report, Role};
 use kumochi_shell_core::startup::{self, Refused};
 use nsh_core::desktop::QuitRequestOptions;
 use nsh_core::element::Root;
-use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, Components, run_app};
+use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, run_app};
 
 use super::app::ask;
 use crate::launch::{Launch, LaunchError};
@@ -96,7 +97,7 @@ impl super::Host for Windows {
         kumochi_shell_core::settings::VoiceModels::BOTH;
 
     /// The brain erases Credential Manager's entries, Kumochi's folders and its Claude Code folder.
-    const DELETE_EVERYTHING: bool = true;
+    const DELETE_EVERYTHING: bool = !constants::SCOPED_GATE;
 
     /// The binding of its own windows, the dock's keys and plain Esc, which fail together, the
     /// pointer's screen watch and the renderer's drawing stage.
@@ -135,30 +136,56 @@ impl super::Host for Windows {
 
 /// The GPUI shell's own start: the same lock and log, so the two shells exclude each other.
 fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), ExitCode> {
+    if constants::SCOPED_GATE
+        && (launch.is_err()
+            || !claim_shell(
+                |name| std::env::var_os(name).is_some(),
+                || GateRun::shell().is_ok(),
+            ))
+    {
+        return Err(ExitCode::FAILURE);
+    }
     startup::start(InstanceLock::admit_current_session, launch, || {
         logging::init(constants::SHELL_LOG)
     })
     .map_err(Refused::exit_code)
 }
 
+fn claim_shell(set: impl Fn(&str) -> bool, claim: impl FnOnce() -> bool) -> bool {
+    !set("NSH_FPS") && !set(nsh_core::restart::WAIT_FOR_ENV) && claim()
+}
+
+fn app_options(scope: Option<(std::path::PathBuf, String)>) -> AppOptions {
+    let (data_dir, app_id) = match scope {
+        None => (None, constants::SHELL_APP_ID.to_owned()),
+        Some((folder, id)) => (Some(folder), id),
+    };
+    AppOptions {
+        app_id,
+        data_dir,
+        title: constants::DISPLAY_NAME.to_owned(),
+        skip_taskbar: true,
+        cache: CacheOptions::off(),
+        ..AppOptions::default()
+    }
+}
+
 /// Runs the app until it quits, then ends the process: 0 when its message loop ended with 0, else 1.
 fn run(root: Root) -> ExitCode {
-    let components = Components::default();
-    binding::register(&components);
+    let Ok(scope) = constants::SCOPED_GATE.then(GateRun::shell_host).transpose() else {
+        return ExitCode::FAILURE;
+    };
+    let options = app_options(scope);
+    let root = if constants::SCOPED_GATE {
+        root.app_id(options.app_id.clone())
+    } else {
+        root
+    };
+    binding::register(&options.components);
     // shortcut: NativeShell's own `log` lines go nowhere, since their content (paths, foreign
     // error text) isn't vetted for Kumochi's log; bridge them through an allow-list of targets
     // once the shell shows something worth diagnosing.
-    run_app(
-        AppSource::Rust(root),
-        AppOptions {
-            app_id: constants::SHELL_APP_ID.to_owned(),
-            title: constants::DISPLAY_NAME.to_owned(),
-            skip_taskbar: true,
-            components,
-            cache: CacheOptions::off(),
-            ..AppOptions::default()
-        },
-    )
+    run_app(AppSource::Rust(root), options)
 }
 
 #[cfg(test)]
@@ -170,6 +197,30 @@ mod tests {
 
     use super::*;
     use crate::platform::Host as _;
+
+    #[test]
+    fn scoped_gate_refuses_native_host_overrides_before_claiming_the_run() {
+        for present in ["NSH_FPS", "NSH_RESTART_AFTER"] {
+            assert!(!claim_shell(|name| name == present, || panic!("claimed")));
+        }
+        assert!(claim_shell(|_| false, || true));
+        assert!(!claim_shell(|_| false, || false));
+    }
+
+    #[test]
+    fn scoped_gate_keeps_window_placement_and_toast_ownership_in_the_run() {
+        let ordinary = app_options(None);
+        assert_eq!(ordinary.data_dir, None);
+        assert_eq!(ordinary.app_id, constants::SHELL_APP_ID);
+        let folder = std::path::PathBuf::from(r"C:\fixture\local\window-state");
+        let id = format!(
+            "{}-run-0123456789abcdef0123456789abcdef-17",
+            constants::SHELL_APP_ID
+        );
+        let scoped = app_options(Some((folder.clone(), id.clone())));
+        assert_eq!(scoped.data_dir, Some(folder));
+        assert_eq!(scoped.app_id, id);
+    }
 
     #[test]
     fn the_binary_has_the_name_the_staging_task_copies() {

@@ -272,6 +272,81 @@ const CONFIRMED: Settlement = Settlement {
     item: Stage::Confirmed,
 };
 
+#[tokio::test]
+async fn scoped_gate_refuses_publication_after_peer_loss() {
+    let state = Arc::new(AtomicU8::new(0));
+    let peer = ShellProcess::fixture(7, Arc::clone(&state));
+    assert!(matches!(check_initiator(Some(&peer)), Ok(())));
+    for lost in [1, 2] {
+        state.store(lost, std::sync::atomic::Ordering::Release);
+        let mut startup = lifecycle(84);
+        assert!(matches!(
+            startup.publish_to(Some(&peer), |_, _| panic!("published after loss")),
+            Err(BrainError::GateIncomplete)
+        ));
+        assert!(!startup.published);
+    }
+}
+
+#[test]
+fn scoped_gate_seed_has_no_installed_parts_or_claude_lane_to_start() {
+    let seed = gate_seed(ThreadId(1));
+    let settings = seed.view();
+    assert!(settings.onboarded);
+    assert!(!seed.claude_code_enabled());
+    assert!(!settings.talk_back && !settings.show_screen && !settings.screen_holds);
+    assert!(seed.installed().is_empty() && seed.removing().is_empty());
+    assert!(seed.default_choice().display().unwrap().is_none());
+}
+
+#[test]
+fn scoped_gate_requires_a_served_quit_and_every_settlement_receipt() {
+    let ended = || Ok(Some(tokio::time::Instant::now() + PATIENCE));
+    assert!(matches!(scoped_exit(ended(), CONFIRMED, None), Ok(())));
+    assert!(matches!(
+        scoped_exit(Ok(None), CONFIRMED, None),
+        Err(BrainError::GateIncomplete)
+    ));
+    assert!(matches!(
+        scoped_exit(ended(), CONFIRMED, Some(tokio::time::Instant::now())),
+        Err(BrainError::GateIncomplete)
+    ));
+    for quit in [None, Some(Quit::Incomplete)] {
+        let mut settled = CONFIRMED;
+        settled.runtime.quit = quit;
+        assert!(matches!(
+            scoped_exit(ended(), settled, None),
+            Err(BrainError::GateIncomplete)
+        ));
+    }
+    let stages: [fn(&mut Settlement) -> &mut Stage; 6] = [
+        |s| &mut s.runtime.store,
+        |s| &mut s.runtime.settings,
+        |s| &mut s.runtime.claude,
+        |s| &mut s.runtime.account,
+        |s| &mut s.helpers,
+        |s| &mut s.item,
+    ];
+    for value in [
+        Stage::Late,
+        Stage::Unconfirmed,
+        Stage::Failed,
+        Stage::Outstanding,
+    ] {
+        for stage in stages {
+            let mut settled = CONFIRMED;
+            *stage(&mut settled) = value;
+            assert!(
+                matches!(
+                    scoped_exit(ended(), settled, None),
+                    Err(BrainError::GateIncomplete)
+                ),
+                "{settled:?}"
+            );
+        }
+    }
+}
+
 /// A fresh shell starts only once the old one ended, every stage settled and the profile lock
 /// was the last one held.
 #[tokio::test(start_paused = true)]

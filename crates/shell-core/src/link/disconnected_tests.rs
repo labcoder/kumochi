@@ -10,6 +10,308 @@ use kumochi_protocol::message::{AudioSession, ControlToBrain, Incarnation, Narra
 use super::{LinkEvent, LinkHandle, LinkState, QuitEnding, Session, Shared, prepare_disconnected};
 
 #[test]
+fn scoped_gate_requires_a_connected_generation_even_after_a_whole_quit_write() {
+    use super::{Attempt, QuitEnd, QuitOutcome};
+    use crate::platform::{Exit, Settled};
+
+    let attempt = Attempt::default();
+    let zero = Settled::Reaped(Exit::Code(0));
+    let delivered = |attempt: &Attempt, settled| {
+        QuitEnding::Ended(Some(QuitEnd {
+            generation: attempt.generation.get().copied(),
+            outcome: QuitOutcome::of(Some(attempt), settled),
+        }))
+    };
+    let now = Instant::now();
+    let deadline = now + Duration::from_secs(1);
+    attempt.quit_written.store(true, Ordering::Release);
+    assert!(!delivered(&attempt, zero).delivered(7, now, deadline));
+    attempt.generation.set(7).unwrap();
+    let clean = delivered(&attempt, zero);
+    assert!(clean.delivered(7, now, deadline));
+    assert!(!clean.delivered(6, now, deadline));
+    assert!(!clean.delivered(7, deadline, deadline));
+    for settled in [
+        Settled::Reaped(Exit::Code(1)),
+        Settled::Unsettled,
+        Settled::Lost,
+    ] {
+        assert!(!delivered(&attempt, settled).delivered(7, now, deadline));
+    }
+    attempt.quit_written.store(false, Ordering::Release);
+    assert!(!delivered(&attempt, zero).delivered(7, now, deadline));
+    assert!(!QuitEnding::Pending.delivered(7, now, deadline));
+}
+
+#[test]
+fn scoped_gate_does_not_credit_an_unconfirmed_pipe_end_even_if_the_child_exits_zero() {
+    use super::{Attempt, QuitOutcome};
+    use crate::platform::{Exit, Settled};
+
+    let attempt = Attempt::default();
+    attempt.generation.set(7).unwrap();
+    attempt.quit_written.store(true, Ordering::Release);
+    let zero = Settled::Reaped(Exit::Code(0));
+    let refused = QuitOutcome::Reaped(Exit::Code(0));
+    let link = LinkHandle::detached();
+    assert!(link.begin_quit());
+    assert_eq!(attempt.outcome::<false>(zero), QuitOutcome::Clean);
+    assert_eq!(attempt.outcome::<true>(zero), refused);
+    attempt.data_ended(super::reader::DataEnd::Cancelled, &link.shared);
+    attempt.control_eof.store(true, Ordering::Release);
+    assert_eq!(attempt.outcome::<true>(zero), refused);
+    for data_first in [false, true] {
+        let attempt = Attempt::default();
+        attempt.quit_written.store(true, Ordering::Release);
+        if data_first {
+            attempt.data_ended(super::reader::DataEnd::Eof, &link.shared);
+        }
+        attempt.control_eof.store(true, Ordering::Release);
+        if !data_first {
+            attempt.data_ended(super::reader::DataEnd::Cancelled, &link.shared);
+        }
+        assert_eq!(attempt.outcome::<true>(zero), QuitOutcome::Clean);
+        attempt.data_ended(super::reader::DataEnd::Failed, &link.shared);
+        assert_eq!(attempt.outcome::<true>(zero), refused);
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn scoped_gate_only_control_eof_can_finish_the_written_quit() {
+    use super::{Attempt, Attendance, QuitOutcome, Relaunch, watch};
+    use crate::platform::{Exit, Settled, test_pair};
+    use kumochi_protocol::frame::{self, Pipe};
+    use kumochi_protocol::message::ControlToShell;
+
+    for case in ["eof", "abort", "timeout", "protocol"] {
+        let name = format!(
+            r"\\.\pipe\{}-quit-{case}-{}",
+            kumochi_protocol::constants::OBJECT_PREFIX,
+            std::process::id()
+        );
+        let (server, client) = test_pair(&name).unwrap();
+        client.set_timeout(Some(Duration::from_millis(50)));
+        let link = LinkHandle::detached();
+        assert!(link.begin_quit());
+        let attempt = Attempt::default();
+        attempt.generation.set(7).unwrap();
+        attempt.quit_written.store(true, Ordering::Release);
+        match case {
+            "eof" => drop(server),
+            "abort" => client.abort(),
+            "timeout" => {}
+            "protocol" => frame::write(
+                &mut &server,
+                &ControlToShell::BuildMismatch {
+                    brain_build: "repeated".to_owned(),
+                },
+                Pipe::Control,
+            )
+            .unwrap(),
+            _ => unreachable!(),
+        }
+        let (out, _commands) = bounded(1);
+        let (events, _heard) = bounded(1);
+        watch::<true>(
+            &client,
+            &out,
+            &events,
+            7,
+            &link.shared,
+            None,
+            Relaunch::Never,
+            &mut Attendance::Lost,
+            &attempt,
+        );
+        let zero = Settled::Reaped(Exit::Code(0));
+        assert_eq!(
+            attempt.outcome::<true>(zero),
+            if case == "eof" {
+                QuitOutcome::Clean
+            } else {
+                QuitOutcome::Reaped(Exit::Code(0))
+            },
+            "{case}"
+        );
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn scoped_gate_quit_is_the_last_control_even_with_a_queued_pong() {
+    use super::{Attempt, write_control};
+    use kumochi_protocol::frame::{self, Pipe};
+
+    fn tail<const SCOPED: bool>() -> Option<ControlToBrain> {
+        let name = format!(
+            r"\\.\pipe\{}-quit-pong-{}",
+            kumochi_protocol::constants::OBJECT_PREFIX,
+            std::process::id()
+        );
+        let (server, client) = crate::platform::test_pair(&name).unwrap();
+        server.set_timeout(Some(Duration::from_secs(2)));
+        let (out, queue) = bounded(3);
+        for frame in [
+            ControlToBrain::Pong,
+            ControlToBrain::Quitting,
+            ControlToBrain::Pong,
+        ] {
+            out.try_send(frame).unwrap();
+        }
+        drop(out);
+        let attempt = Attempt::default();
+        let link = LinkHandle::detached();
+        assert!(link.begin_quit());
+        link.shared
+            .gate_quit_by
+            .set(Instant::now() + Duration::from_secs(2))
+            .unwrap();
+        let (notify, drain) = super::GateDrain::new(&bounded(1).1);
+        notify.send(()).unwrap();
+        write_control::<SCOPED>(
+            &client,
+            &queue,
+            &attempt,
+            &link.shared,
+            SCOPED.then_some(drain),
+        );
+        drop(client);
+        let read = || frame::read::<ControlToBrain>(&mut &server, Pipe::Control).unwrap();
+        assert_eq!(read(), Some(ControlToBrain::Pong));
+        assert_eq!(read(), Some(ControlToBrain::Quitting));
+        assert!(attempt.quit_written.load(Ordering::Acquire));
+        assert!(!attempt.fault.load(Ordering::Acquire));
+        read()
+    }
+    assert_eq!(tail::<true>(), None);
+    assert_eq!(tail::<false>(), Some(ControlToBrain::Pong));
+}
+
+#[test]
+#[cfg(windows)]
+fn scoped_gate_quit_bounds_an_admitted_data_write() {
+    use super::{Attempt, DataOut, write_control, write_data};
+    use kumochi_protocol::frame::{self, Pipe};
+    use std::sync::mpsc;
+
+    struct HeldCredit {
+        entered: mpsc::Sender<()>,
+        release: mpsc::Receiver<()>,
+    }
+
+    impl std::io::Write for HeldCredit {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.entered.send(()).unwrap();
+            self.release.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    for timely in [true, false] {
+        let name = format!(
+            r"\\.\pipe\{}-quit-credit-{}",
+            kumochi_protocol::constants::OBJECT_PREFIX,
+            std::process::id()
+        );
+        let (server, client) = crate::platform::test_pair(&name).unwrap();
+        server.set_timeout(Some(Duration::from_secs(2)));
+        let link = LinkHandle::detached();
+        let attempt = Attempt::default();
+        let session = Session::detached_queued(7, Incarnation(1));
+        session.grant(73);
+        let (data, pending) = bounded(1);
+        data.try_send(DataOut::Credit).unwrap();
+        let (entered, writing) = mpsc::channel();
+        let (resume, release) = mpsc::channel();
+        let held = HeldCredit { entered, release };
+        let (control, commands) = bounded(1);
+        let (done, finished) = mpsc::channel();
+        let patience = Duration::from_secs(2);
+        let (notify, drain) = super::GateDrain::new(&pending);
+        let retired = thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                let end = write_data::<true>(held, &pending, &session.io, &link.shared, || true);
+                assert_eq!(end, super::reader::DataEnd::Drained);
+                let _waiting = notify.send(());
+            });
+            writing.recv_timeout(patience).unwrap();
+            assert!(link.begin_quit());
+            let left = if timely {
+                patience
+            } else {
+                Duration::from_millis(50)
+            };
+            link.shared.gate_quit_by.set(Instant::now() + left).unwrap();
+            control.try_send(ControlToBrain::Quitting).unwrap();
+            drop(control);
+            scope.spawn(|| {
+                write_control::<true>(&client, &commands, &attempt, &link.shared, Some(drain));
+                done.send(()).unwrap();
+            });
+            if timely {
+                assert_eq!(
+                    finished.recv_timeout(Duration::from_millis(25)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                );
+                resume.send(()).unwrap();
+            }
+            let retired = finished.recv_timeout(patience);
+            if !timely {
+                resume.send(()).unwrap();
+            }
+            let closed = data.is_closed();
+            data.close();
+            writer.join().unwrap();
+            assert!(closed);
+            retired
+        });
+        let aborted = client.is_aborted();
+        drop(client);
+        assert_eq!(
+            frame::read::<ControlToBrain>(&mut &server, Pipe::Control).unwrap(),
+            timely.then_some(ControlToBrain::Quitting)
+        );
+        assert_eq!(retired, Ok(()));
+        assert_eq!(aborted, !timely);
+        assert_eq!(attempt.fault.load(Ordering::Acquire), !timely);
+        assert_eq!(attempt.quit_written.load(Ordering::Acquire), timely);
+    }
+}
+
+#[test]
+fn scoped_gate_does_not_send_queued_credit_during_quit() {
+    use super::{DataOut, write_data};
+    use kumochi_protocol::frame::{self, Pipe};
+    use kumochi_protocol::message::DataToBrain;
+
+    let link = LinkHandle::detached();
+    let session = Session::detached_queued(7, Incarnation(1));
+    let credit = |scoped| {
+        let (wake, queue) = bounded(1);
+        session.grant(73);
+        wake.try_send(DataOut::Credit).unwrap();
+        drop(wake);
+        let mut wire = Vec::new();
+        if scoped {
+            write_data::<true>(&mut wire, &queue, &session.io, &link.shared, || true);
+        } else {
+            write_data::<false>(&mut wire, &queue, &session.io, &link.shared, || true);
+        }
+        wire
+    };
+    let expected = frame::encode(&DataToBrain::Credit { bytes: 73 }, Pipe::Data).unwrap();
+    assert_eq!(credit(true), expected);
+    assert!(link.begin_quit());
+    assert_eq!(credit(false), expected);
+    assert!(credit(true).is_empty(), "credit after terminal admission");
+}
+
+#[test]
 fn unavailable_transport_reports_failed_without_retry_or_quit_work() {
     let (events, states) = bounded(1);
     let link = prepare_disconnected(&events).unwrap();
@@ -357,7 +659,7 @@ fn a_revoke_after_encoding_drops_the_held_pcm_and_the_writer_moves_on() {
         drop(send);
         let checks = Cell::new(0);
         let mut wire = Vec::new();
-        write_data(&mut wire, &queue, &queued, &link.shared, || {
+        write_data::<false>(&mut wire, &queue, &queued, &link.shared, || {
             checks.set(checks.get() + 1);
             if Some(checks.get()) == revoke_at {
                 assert!(

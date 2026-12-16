@@ -16,7 +16,7 @@ use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender, WeakSender};
-use kumochi_protocol::constants::StartMode;
+use kumochi_protocol::constants::{SCOPED_GATE, StartMode};
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
     AccountView, AudioSession, ClearChatOutcome, ConnectionsView, ControlToBrain, ControlToShell,
@@ -750,6 +750,7 @@ struct Shared {
     recovery_generation: AtomicU64,
     choice: AtomicU64,
     quit_sent: AtomicBool,
+    gate_quit_by: OnceLock<Instant>,
     /// The control pipe while connected, so Quit can bound its writes.
     control: Mutex<Option<Arc<PipeClient>>>,
     outbox: Mutex<Option<Outbox>>,
@@ -854,6 +855,28 @@ impl fmt::Debug for AtReady {
 struct Attempt {
     generation: OnceLock<u64>,
     quit_written: AtomicBool,
+    control_eof: AtomicBool,
+    fault: AtomicBool,
+}
+
+impl Attempt {
+    fn data_ended(&self, end: reader::DataEnd, shared: &Shared) {
+        let normal = match end {
+            reader::DataEnd::Drained => true,
+            reader::DataEnd::Eof => shared.quitting(),
+            reader::DataEnd::Cancelled => self.control_eof.load(Ordering::Acquire),
+            reader::DataEnd::Failed => false,
+        };
+        if !normal {
+            self.fault.store(true, Ordering::Release);
+        }
+    }
+
+    fn outcome<const SCOPED: bool>(&self, settled: platform::Settled) -> QuitOutcome {
+        let orderly = !SCOPED
+            || (self.control_eof.load(Ordering::Acquire) && !self.fault.load(Ordering::Acquire));
+        QuitOutcome::of(orderly.then_some(self), settled)
+    }
 }
 
 /// What [`LinkHandle::quit_end`] knows of how Quit ended the link.
@@ -865,6 +888,16 @@ pub(crate) enum QuitEnding {
     /// The link thread has returned. None when the attempt Quit ended owned no child, as for a
     /// detached brain, or when Quit came between attempts.
     Ended(Option<QuitEnd>),
+}
+
+impl QuitEnding {
+    fn delivered(self, generation: u64, observed: Instant, deadline: Instant) -> bool {
+        observed < deadline
+            && matches!(self, Self::Ended(Some(QuitEnd {
+                generation: Some(connected),
+                outcome: QuitOutcome::Clean,
+            })) if connected == generation)
+    }
 }
 
 /// How Quit ended the attempt it ended.
@@ -1610,44 +1643,71 @@ impl LinkHandle {
         self.finish_quit_by(Instant::now() + CONNECT_TIMEOUT + QUIT_TIMEOUT);
     }
 
+    /// Finishes a scoped request off the UI thread. Only the tray's connected generation that
+    /// delivered it and observed its child exit in time can supply the shell's half of the proof.
+    pub fn finish_gate_quit(&self, tray: Option<u64>, asked: Instant, limit: Instant) {
+        let deadline = (asked + CONNECT_TIMEOUT + QUIT_TIMEOUT).min(limit);
+        self.finish_quit_by(deadline);
+        if SCOPED_GATE
+            && let Some(generation) = tray
+            && !self.restarting()
+            && self
+                .quit_end()
+                .delivered(generation, Instant::now(), deadline)
+        {
+            tracing::info!("scoped gate tray quit delivered and child exited");
+        }
+    }
+
     /// [`Self::finish_quit`], waiting for the link to end only until `deadline`.
     pub(crate) fn finish_quit_by(&self, deadline: Instant) {
         let Some(worker) = &self.worker else {
             return;
         };
+        if SCOPED_GATE {
+            let _first = self.shared.gate_quit_by.set(deadline);
+        }
         let mut told = false;
         // shortcut: polls for the link's end; a joinable handle would avoid it, once Quit
         // needs more than this one wait.
         while !worker.done.is_closed() && Instant::now() < deadline {
             if !told {
-                let control = self
-                    .shared
-                    .control
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clone();
-                // A stalled brain can't hold the shell open.
-                if let Some(control) = control {
-                    control.set_timeout(Some(QUIT_TIMEOUT));
+                if !SCOPED_GATE {
+                    let control = self
+                        .shared
+                        .control
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clone();
+                    // A stalled brain can't hold the shell open.
+                    if let Some(control) = control {
+                        control.set_timeout(Some(QUIT_TIMEOUT));
+                    }
                 }
                 told = self.shared.tell_quit();
             }
-            thread::sleep(Duration::from_millis(10));
+            let poll = Duration::from_millis(10);
+            thread::sleep(if SCOPED_GATE {
+                poll.min(deadline.saturating_duration_since(Instant::now()))
+            } else {
+                poll
+            });
         }
         if !told && !self.shared.quit_sent.load(Ordering::Acquire) {
             tracing::warn!("couldn't tell the brain about Quit");
         }
         if !worker.done.is_closed() {
+            if SCOPED_GATE {
+                self.shared
+                    .output
+                    .end(self.shared.generations.load(Ordering::Acquire));
+            }
             tracing::warn!("the brain didn't close the pipe after Quit");
         }
     }
 
     /// How the last Quit ended the attempt it ended, with that attempt's generation once it was
     /// Connected. Read it after [`Self::finish_quit`]; it's Pending while the link thread runs.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "R2-D's first-turn route reads it")
-    )]
     pub(crate) fn quit_end(&self) -> QuitEnding {
         if self
             .worker
@@ -2341,7 +2401,11 @@ fn prepare_with(
         session,
         audio,
         shared: Arc::new(Shared::prepared(narration)),
-        relaunch,
+        relaunch: if SCOPED_GATE {
+            Relaunch::Never
+        } else {
+            relaunch
+        },
         at_ready,
         mode,
     };
@@ -2556,7 +2620,13 @@ impl Link {
                     error: platform::LinkError::Quitting,
                     child: None,
                 }) if events.is_closed() => return,
-                Err(platform::Failed { error, .. }) => {
+                Err(platform::Failed { error, child }) => {
+                    if SCOPED_GATE && let Some(child) = child {
+                        let _first = self.shared.quit_end.set(QuitEnd {
+                            generation: None,
+                            outcome: QuitOutcome::unconnected(child),
+                        });
+                    }
                     error.log_unreachable();
                     if self.relaunch == Relaunch::Never {
                         self.refuse(events, error.refusal());
@@ -2579,7 +2649,7 @@ impl Link {
                 if let Some(settled) = settled {
                     let _first = self.shared.quit_end.set(QuitEnd {
                         generation: attempt.generation.get().copied(),
-                        outcome: QuitOutcome::of(Some(&attempt), settled),
+                        outcome: attempt.outcome::<SCOPED_GATE>(settled),
                     });
                 }
                 return;
@@ -2676,6 +2746,14 @@ impl Link {
         }
         drop(sender);
         let deadline = Instant::now() + QUIT_TIMEOUT;
+        let deadline = if SCOPED_GATE {
+            let Some(&limit) = self.shared.gate_quit_by.get() else {
+                return false;
+            };
+            deadline.min(limit)
+        } else {
+            deadline
+        };
         while let Ok(message) = pending.try_recv() {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -2897,7 +2975,7 @@ impl Link {
         if !queued {
             self.shared.output.begin_quiet(generation);
         }
-        if self.quitting() {
+        if self.quitting() && !SCOPED_GATE {
             control.set_timeout(Some(QUIT_TIMEOUT));
             let _told = self.shared.tell_quit();
         } else if !queued {
@@ -2945,28 +3023,44 @@ impl Link {
                     }
                 })?;
             }
+            let (notify, drain) = SCOPED_GATE.then(|| GateDrain::new(&data_queue)).unzip();
             spawn_helper("link-control-writer", &mut helpers, {
                 let (control, attempt) = (Arc::clone(&control), Arc::clone(attempt));
-                let ended = ended.clone();
+                let mut ended = ended.clone();
                 move || {
-                    write_control(
+                    write_control::<SCOPED_GATE>(
                         &control,
                         &control_queue,
-                        &attempt.quit_written,
-                        #[cfg(any(test, feature = "test-support"))]
-                        &ended.shared.hold_control_writer,
+                        &attempt,
+                        &ended.shared,
+                        drain,
                     );
+                    if SCOPED_GATE && attempt.quit_written.load(Ordering::Acquire) {
+                        ended.queued = false;
+                    }
                     drop(ended);
                 }
             })?;
             spawn_helper("link-data-writer", &mut helpers, {
                 let (data, credit) = (Arc::clone(&data), Arc::clone(&credit));
-                let ended = ended.clone();
+                let mut ended = ended.clone();
+                let receipt = notify.map(|notify| (Arc::clone(attempt), notify));
                 let closing = Arc::clone(&closing);
                 move || {
-                    write_data(&*data, &data_queue, &credit, &ended.shared, || {
-                        ended.alive.load(Ordering::Acquire) && !closing.load(Ordering::Acquire)
-                    });
+                    let sent = write_data::<SCOPED_GATE>(
+                        &*data,
+                        &data_queue,
+                        &credit,
+                        &ended.shared,
+                        || ended.alive.load(Ordering::Acquire) && !closing.load(Ordering::Acquire),
+                    );
+                    if let Some((attempt, notify)) = receipt {
+                        attempt.data_ended(sent, &ended.shared);
+                        if sent == reader::DataEnd::Drained && ended.shared.quitting() {
+                            ended.queued = false;
+                            let _waiting = notify.send(());
+                        }
+                    }
                     drop(ended);
                 }
             })
@@ -2999,13 +3093,14 @@ impl Link {
             spawn_helper("link-data-reader", &mut helpers, {
                 let (data, control, events) =
                     (Arc::clone(&data), Arc::clone(&control), events.clone());
-                let (ended, credit) = (ended.clone(), Arc::clone(&credit));
+                let (mut ended, credit) = (ended.clone(), Arc::clone(&credit));
+                let receipt = SCOPED_GATE.then(|| Arc::clone(attempt));
                 let reader = reader.clone();
                 move || {
                     if let Some(reader) = &reader {
                         let _first = reader.set(thread::current());
                     }
-                    read_data(
+                    let end = read_data(
                         data.as_ref(),
                         || {
                             if !queued {
@@ -3017,12 +3112,19 @@ impl Link {
                         &credit,
                         queued.then_some((&ended.shared.output, credit.narrated.as_deref())),
                     );
+                    if let Some(attempt) = receipt {
+                        attempt.data_ended(end, &ended.shared);
+                        if end == reader::DataEnd::Eof && ended.shared.quitting() {
+                            ended.queued = false;
+                        }
+                    }
+                    drop(ended);
                 }
             })
         });
         let mut attendance = Attendance::Lost;
         match read {
-            Ok(()) if open => watch(
+            Ok(()) if open => watch::<SCOPED_GATE>(
                 &control,
                 &control_out,
                 events,
@@ -3031,6 +3133,7 @@ impl Link {
                 queued.then_some(&credit),
                 self.relaunch,
                 &mut attendance,
+                attempt,
             ),
             Ok(()) => {}
             Err(error) => tracing::error!(%error, "can't start the link's threads"),
@@ -3057,6 +3160,7 @@ impl Link {
         }
         for helper in helpers {
             if helper.join().is_err() {
+                attempt.fault.store(true, Ordering::Release);
                 tracing::error!("a link thread panicked");
             }
         }
@@ -3114,7 +3218,7 @@ fn wait_for_retry(events: &Sender<LinkEvent>, retries: &Receiver<()>, state: Lin
     clippy::too_many_arguments,
     reason = "the connection's pipes, ids and the link's policy, all read per message"
 )]
-fn watch(
+fn watch<const SCOPED: bool>(
     control: &PipeClient,
     out: &Sender<ControlToBrain>,
     events: &Sender<LinkEvent>,
@@ -3123,6 +3227,7 @@ fn watch(
     queued: Option<&Arc<SessionIo>>,
     relaunch: Relaunch,
     attendance: &mut Attendance,
+    attempt: &Attempt,
 ) {
     let mut named = (RunId(0), ThreadId(0));
     let mut opening = true;
@@ -3130,7 +3235,12 @@ fn watch(
         let read = frame::read::<ControlToShell>(&mut &*control, Pipe::Control);
         let first = std::mem::take(&mut opening);
         match read {
-            Ok(None) => return,
+            Ok(None) => {
+                if SCOPED && shared.quitting() && !control.is_aborted() {
+                    attempt.control_eof.store(true, Ordering::Release);
+                }
+                return;
+            }
             Ok(Some(ControlToShell::SpeechDecisionTaken(key))) => {
                 if !queued
                     .and_then(|io| io.narrated.as_ref())
@@ -3783,14 +3893,69 @@ pub mod credit_fixture {
     }
 }
 
+struct GateDrain {
+    data: Receiver<DataOut>,
+    drained: std::sync::mpsc::Receiver<()>,
+}
+
+impl GateDrain {
+    fn new(data: &Receiver<DataOut>) -> (std::sync::mpsc::SyncSender<()>, Self) {
+        let (notify, drained) = std::sync::mpsc::sync_channel(1);
+        (
+            notify,
+            Self {
+                data: data.clone(),
+                drained,
+            },
+        )
+    }
+
+    fn quit(&self, mut control: &PipeClient, shared: &Shared) -> Result<(), FrameError> {
+        use std::io::{Error, ErrorKind};
+        use std::sync::mpsc::RecvTimeoutError;
+
+        let by = shared
+            .gate_quit_by
+            .get()
+            .copied()
+            .ok_or_else(|| Error::from(ErrorKind::InvalidInput))?
+            .min(Instant::now() + QUIT_TIMEOUT);
+        self.data.close();
+        let frame = frame::encode(&ControlToBrain::Quitting, Pipe::Control)?;
+        self.drained
+            .recv_timeout(by.saturating_duration_since(Instant::now()))
+            .map_err(|error| {
+                Error::from(match error {
+                    RecvTimeoutError::Timeout => ErrorKind::TimedOut,
+                    RecvTimeoutError::Disconnected => ErrorKind::BrokenPipe,
+                })
+            })?;
+        let left = by.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Error::from(ErrorKind::TimedOut).into());
+        }
+        control.set_timeout(Some(left));
+        if control.write(&frame)? != frame.len() {
+            return Err(Error::from(ErrorKind::WriteZero).into());
+        }
+        if Instant::now() >= by {
+            return Err(Error::from(ErrorKind::TimedOut).into());
+        }
+        Ok(())
+    }
+}
+
 /// Writes queued control messages in order until the queue closes or the pipe fails. Marks
-/// `written` once `Quitting` was written whole, the receipt a clean Quit needs.
-fn write_control(
+/// the attempt once `Quitting` was written whole, the receipt a clean Quit needs.
+fn write_control<const SCOPED: bool>(
     control: &PipeClient,
     queue: &Receiver<ControlToBrain>,
-    written: &AtomicBool,
-    #[cfg(any(test, feature = "test-support"))] hold: &std::sync::atomic::AtomicU8,
+    attempt: &Attempt,
+    shared: &Shared,
+    mut drain: Option<GateDrain>,
 ) {
+    #[cfg(any(test, feature = "test-support"))]
+    let hold = &shared.hold_control_writer;
     while let Ok(message) = queue.recv_blocking() {
         #[cfg(any(test, feature = "test-support"))]
         if hold.load(Ordering::Acquire) != 0 {
@@ -3800,27 +3965,46 @@ fn write_control(
             }
             return;
         }
-        if let Err(error) = frame::write(&mut &*control, &message, Pipe::Control) {
+        let terminal = message == ControlToBrain::Quitting;
+        let result = if SCOPED && terminal {
+            drain
+                .take()
+                .expect("scoped writers have a drain")
+                .quit(control, shared)
+        } else {
+            frame::write(&mut &*control, &message, Pipe::Control)
+        };
+        if let Err(error) = result {
+            if SCOPED {
+                attempt.fault.store(true, Ordering::Release);
+                control.abort();
+            }
             tracing::debug!(%error, "control pipe write failed");
             return;
         }
-        if message == ControlToBrain::Quitting {
-            written.store(true, Ordering::Release);
+        if terminal {
+            attempt.quit_written.store(true, Ordering::Release);
+            if SCOPED {
+                return;
+            }
         }
     }
 }
 
 /// Writes queued turns in order, and after each wake-up any credit that has added up, until the
 /// queue closes or the pipe fails.
-fn write_data(
+fn write_data<const SCOPED: bool>(
     mut writer: impl Write,
     queue: &Receiver<DataOut>,
     credit: &SessionIo,
     shared: &Shared,
     open: impl Fn() -> bool,
-) {
+) -> reader::DataEnd {
     let mut encoded = Zeroizing::new(Vec::new());
     while let Ok(out) = queue.recv_blocking() {
+        if SCOPED && shared.quitting() {
+            continue;
+        }
         let submitted = match &out {
             DataOut::Submit(DataToBrain::MicPcm(_)) if shared.quitting() => Ok(()),
             DataOut::Submit(message) => {
@@ -3860,7 +4044,7 @@ fn write_data(
         };
         drop(out);
         let bytes = credit.bytes.swap(0, Ordering::SeqCst);
-        let credited = if bytes > 0 {
+        let credited = if bytes > 0 && (!SCOPED || !shared.quitting()) {
             frame::write(&mut writer, &DataToBrain::Credit { bytes }, Pipe::Data)
         } else {
             Ok(())
@@ -3869,12 +4053,18 @@ fn write_data(
             Ok(()) => {}
             Err(FrameError::Io(error)) => {
                 tracing::debug!(%error, "data pipe write failed");
-                return;
+                return reader::DataEnd::from_io(&error);
             }
             // Never one the shell sends: turns are checked against the cap before they're queued.
-            Err(error) => tracing::error!(%error, "a data message couldn't be encoded"),
+            Err(error) => {
+                tracing::error!(%error, "a data message couldn't be encoded");
+                if SCOPED {
+                    return reader::DataEnd::Failed;
+                }
+            }
         }
     }
+    reader::DataEnd::Drained
 }
 
 fn write_data_frame(

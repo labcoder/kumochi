@@ -74,6 +74,16 @@ pub(super) async fn read_control<const WATCH_FATAL: bool>(
     quit: &Cell<Option<Instant>>,
     fence: Option<&Fence>,
 ) -> Ended {
+    read_control_from::<WATCH_FATAL>(pipe, frames, quit, fence, crate::platform::gate_shell()).await
+}
+
+pub(super) async fn read_control_from<const WATCH_FATAL: bool>(
+    pipe: &mut (impl AsyncRead + Unpin),
+    frames: &mpsc::Sender<(ControlToBrain, usize)>,
+    quit: &Cell<Option<Instant>>,
+    fence: Option<&Fence>,
+    initiator: Option<&crate::platform::ShellProcess>,
+) -> Ended {
     loop {
         match ipc::read_sized::<ControlToBrain>(pipe, Pipe::Control).await {
             Ok(Some((
@@ -95,10 +105,16 @@ pub(super) async fn read_control<const WATCH_FATAL: bool>(
                     return Ended::Fatal(cause);
                 }
                 let deadline = Instant::now() + close_wait();
+                if initiator.is_some_and(|peer| !matches!(peer.exited(), Ok(false))) {
+                    return Ended::Lost;
+                }
                 quit.set(Some(deadline));
                 return Ended::Quit { deadline };
             }
             Ok(Some(sized)) => {
+                if kumochi_protocol::constants::SCOPED_GATE && !gate_control(&sized.0) {
+                    return Ended::Broken("unexpected scoped Gate request");
+                }
                 #[cfg(draw_replay)]
                 mark_shown(&sized.0);
                 if WATCH_FATAL {
@@ -124,6 +140,37 @@ pub(super) async fn read_control<const WATCH_FATAL: bool>(
                 return Ended::Lost;
             }
         }
+    }
+}
+
+fn gate_control(message: &ControlToBrain) -> bool {
+    matches!(
+        message,
+        ControlToBrain::Pong
+            | ControlToBrain::ReadModel { .. }
+            | ControlToBrain::AudioOutput { .. }
+            | ControlToBrain::QueuedAudioOutput(..)
+            | ControlToBrain::AudioOutputUnavailable { .. }
+            | ControlToBrain::FocusHint { .. }
+            | ControlToBrain::ScreenOfferFor(None)
+    )
+}
+
+#[test]
+fn scoped_gate_rejects_account_and_profile_changes_before_dispatch() {
+    use kumochi_protocol::message::{AccountOp, SettingsOp};
+
+    assert!(gate_control(&ControlToBrain::Pong));
+    for frame in [
+        ControlToBrain::AccountOp(AccountOp::SignIn),
+        ControlToBrain::AccountOp(AccountOp::LoadModels),
+        ControlToBrain::Settings(SettingsOp::SetTalkBack(true)),
+        ControlToBrain::EraseProfile {
+            request: 1,
+            remove_models: true,
+        },
+    ] {
+        assert!(!gate_control(&frame));
     }
 }
 

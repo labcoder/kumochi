@@ -57,6 +57,7 @@ fn act_name(act: &Act) -> &'static str {
         Act::Opened => "opened",
         Act::Reconnecting => "reconnecting",
         Act::Quit => "quit",
+        Act::TrayQuit(_) => "tray quit",
         Act::Restart => "restart",
         Act::End(..) => "end",
         Act::Preview(..) => "voice preview",

@@ -408,7 +408,9 @@ impl Brain {
         account.github.restore_default(config.github_default());
         account.github.tuning = config.github_tuning();
         let connections = &mut account.connections;
-        connections.configure_transport(config.model_tuning());
+        if !kumochi_protocol::constants::SCOPED_GATE {
+            connections.configure_transport(config.model_tuning());
+        }
         #[cfg(debug_assertions)]
         let mut fixture_engine = false;
         #[cfg(any(
@@ -1192,8 +1194,18 @@ impl Brain {
             (audio == AudioSession::QueuedRequired).then_some(Cell::new(Registration::Awaiting));
         let registration = registration.as_ref();
 
-        let control_reader =
-            read_control::<WATCH_FATAL>(&mut control_in, &controls_tx, &quit, fence);
+        let control_reader = async {
+            let read = read_control::<WATCH_FATAL>(&mut control_in, &controls_tx, &quit, fence);
+            if kumochi_protocol::constants::SCOPED_GATE {
+                tokio::select! {
+                    biased;
+                    () = ipc::ended(crate::platform::gate_shell()) => Ended::Lost,
+                    ended = read => ended,
+                }
+            } else {
+                read.await
+            }
+        };
         tokio::pin!(control_reader);
         // The writers outlive the select, unpolled, until the disposition is settled: dropping a
         // frame part way refuses a pair whose frames can't resume, turning ordinary loss fatal.
@@ -1271,6 +1283,7 @@ impl Brain {
         queue.borrow_mut().end_reads();
         // An erase's end isn't a loss: nothing the shell sent after it is waited for.
         if reading
+            && !kumochi_protocol::constants::SCOPED_GATE
             && !quitting
             && self.erase_ended().is_none()
             && (!WATCH_FATAL || !matches!(ended, Ended::Fatal(_)))
@@ -2312,6 +2325,15 @@ async fn read_data<const WATCH_FATAL: bool>(
     let probe = audio_fixture::probe();
     loop {
         let message = ipc::read::<DataToBrain>(pipe, Pipe::Data).await;
+        if kumochi_protocol::constants::SCOPED_GATE
+            && let Ok(Some(frame)) = &message
+            && !matches!(
+                frame,
+                DataToBrain::Credit { .. } | DataToBrain::PageRequest { .. }
+            )
+        {
+            return Ended::Broken("unexpected scoped Gate request");
+        }
         let fatal = if WATCH_FATAL {
             fence.and_then(Fence::check)
         } else {
