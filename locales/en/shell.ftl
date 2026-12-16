@@ -688,6 +688,7 @@ appearance-backdrop-help = What Kumo’s panels are made of
 appearance-backdrop-note = Blurred softens whatever is behind Kumo. Solid lets nothing through.
 appearance-blurred = Blurred
 appearance-solid = Solid
+appearance-glass = Glass
 appearance-kumo-rate = Kumo’s frame rate
 appearance-kumo-rate-help = Balanced draws every refresh when Kumo has your attention, about 30 otherwise
 appearance-kumo-balanced = Balanced

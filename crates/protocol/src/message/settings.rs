@@ -241,15 +241,18 @@ pub enum Look {
     Day,
 }
 
-/// The requested material, independent of what a particular system can draw.
+/// The requested material, independent of what a particular system can draw. The default is the
+/// richest, which each system lowers to what it can draw.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Backdrop {
     /// Tint the system blur where available.
-    #[default]
     Blurred,
     /// Draw the opaque surface.
     Solid,
+    /// Lightly tint the system's glass where available (macOS 26 and later).
+    #[default]
+    Glass,
 }
 
 /// How often the `NativeShell` Kumo may step an animation.
@@ -573,7 +576,7 @@ mod tests {
             (
                 wire_view(),
                 [1, b'K', 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
-                &[0, 0, 0, 0, 0, 1][..],
+                &[0, 0, 2, 0, 0, 1][..],
             ),
             (
                 SettingsView {
@@ -616,7 +619,7 @@ mod tests {
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
-                &[3, 0, 0, 0, 0, 1],
+                &[3, 0, 2, 0, 0, 1],
             ),
         ] {
             for (tag, suffix, message) in [
@@ -689,6 +692,7 @@ mod tests {
             (SettingsOp::SetLook(super::Look::Day), [18, 2]),
             (SettingsOp::SetBackdrop(super::Backdrop::Blurred), [19, 0]),
             (SettingsOp::SetBackdrop(super::Backdrop::Solid), [19, 1]),
+            (SettingsOp::SetBackdrop(super::Backdrop::Glass), [19, 2]),
             (SettingsOp::SetKumoRate(super::KumoRate::Balanced), [20, 0]),
             (SettingsOp::SetKumoRate(super::KumoRate::Uncapped), [20, 1]),
             (SettingsOp::SetWarnOnWorkingQuit(false), [22, 0]),
