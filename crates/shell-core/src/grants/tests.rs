@@ -34,7 +34,10 @@ fn revision(grants: &Grants, grant: Grant) -> u64 {
 fn keys_read(seen: Seen) -> Grants {
     let mut grants = Grants::new(&[Grant::Keys]);
     let read = read_of(&grants.refresh(), Grant::Keys);
-    assert_eq!(grants.read(Grant::Keys, read, Some(seen), true), []);
+    assert_eq!(
+        grants.read(Grant::Keys, read, Some(seen), Page::Current),
+        []
+    );
     grants
 }
 
@@ -48,7 +51,7 @@ fn pressed(
 ) -> (AttemptId, Vec<Effect>) {
     let read = read_of(&grants.press(grant, revision(grants, grant), how), grant);
     let id = grants.attempt.expect("the press opened an attempt").id;
-    (id, grants.read(grant, read, seen, true))
+    (id, grants.read(grant, read, seen, Page::Current))
 }
 
 /// Keys with System Settings open at the list pane.
@@ -93,7 +96,10 @@ fn a_refresh_only_reads_and_never_asks() {
     assert_eq!(effects.len(), 2);
     let keys = read_of(&effects, Grant::Keys);
     read_of(&effects, Grant::Screen);
-    assert_eq!(grants.read(Grant::Keys, keys, Some(OFF_ASKABLE), true), []);
+    assert_eq!(
+        grants.read(Grant::Keys, keys, Some(OFF_ASKABLE), Page::Current),
+        []
+    );
     let row = grants.row(Grant::Keys).expect("a row");
     assert_eq!((row.seen, row.prompt, row.open), (OFF_ASKABLE, true, None));
 }
@@ -105,10 +111,13 @@ fn wants_made_while_a_read_is_out_collapse_into_one_more_read() {
     let first = read_of(&grants.refresh(), Grant::Keys);
     assert_eq!(grants.refresh(), []);
     assert_eq!(grants.refresh(), []);
-    let effects = grants.read(Grant::Keys, first, Some(OFF), true);
+    let effects = grants.read(Grant::Keys, first, Some(OFF), Page::Current);
     let second = read_of(&effects, Grant::Keys);
     assert_ne!(second, first);
-    assert_eq!(grants.read(Grant::Keys, second, Some(OFF), true), []);
+    assert_eq!(
+        grants.read(Grant::Keys, second, Some(OFF), Page::Current),
+        []
+    );
 }
 
 /// Mutation: accept any read for the grant, or keep the read from before the press.
@@ -121,7 +130,7 @@ fn a_press_retires_the_read_before_it_so_a_late_answer_is_dropped() {
         Grant::Keys,
     );
     let before = grants.row(Grant::Keys);
-    assert_eq!(grants.read(Grant::Keys, stale, Some(ON), true), []);
+    assert_eq!(grants.read(Grant::Keys, stale, Some(ON), Page::Current), []);
     assert_eq!(
         grants.row(Grant::Keys),
         before,
@@ -129,7 +138,7 @@ fn a_press_retires_the_read_before_it_so_a_late_answer_is_dropped() {
     );
     let id = grants.attempt.expect("an attempt").id;
     assert_eq!(
-        grants.read(Grant::Keys, check, Some(OFF_ASKABLE), true),
+        grants.read(Grant::Keys, check, Some(OFF_ASKABLE), Page::Current),
         [Effect::Ask(id, Grant::Keys, How::Main)]
     );
 }
@@ -140,7 +149,7 @@ fn a_press_from_an_older_drawing_of_the_row_is_dropped() {
     let mut grants = keys_read(OFF_ASKABLE);
     let drawn = revision(&grants, Grant::Keys);
     let read = read_of(&grants.refresh(), Grant::Keys);
-    grants.read(Grant::Keys, read, Some(OFF), true);
+    grants.read(Grant::Keys, read, Some(OFF), Page::Current);
     assert_eq!(grants.press(Grant::Keys, drawn, How::Main), []);
     assert!(grants.attempt.is_none());
 }
@@ -154,8 +163,8 @@ fn one_attempt_takes_every_row() {
         read_of(&effects, Grant::Keys),
         read_of(&effects, Grant::Microphone),
     );
-    grants.read(Grant::Keys, keys, Some(OFF_ASKABLE), true);
-    grants.read(Grant::Microphone, mic, Some(OFF_ASKABLE), true);
+    grants.read(Grant::Keys, keys, Some(OFF_ASKABLE), Page::Current);
+    grants.read(Grant::Microphone, mic, Some(OFF_ASKABLE), Page::Current);
     let (id, _) = pressed(&mut grants, Grant::Keys, How::Main, Some(OFF_ASKABLE));
     for (grant, how) in [
         (Grant::Microphone, How::Main),
@@ -210,7 +219,7 @@ fn a_page_or_session_gone_by_the_check_ends_invalid_without_asking() {
     );
     let id = grants.attempt.expect("an attempt").id;
     assert_eq!(
-        grants.read(Grant::Keys, read, Some(OFF_ASKABLE), false),
+        grants.read(Grant::Keys, read, Some(OFF_ASKABLE), Page::Stale),
         [Effect::Release(id, End::Invalid)]
     );
     assert!(grants.attempt.is_none());
@@ -223,12 +232,12 @@ fn a_failed_read_keeps_the_last_truth_and_a_failed_check_still_asks() {
     let (id, effects) = pressed(&mut grants, Grant::Keys, How::Main, None);
     assert_eq!(effects, [Effect::Ask(id, Grant::Keys, How::Main)]);
     let row = grants.row(Grant::Keys).expect("a row");
-    assert_eq!((row.seen, row.failed), (OFF_ASKABLE, true));
+    assert_eq!((row.seen, row.failed), (OFF_ASKABLE, Page::Current));
     grants.asked(id, Ok(Route::Handed));
     let read = read_of(&grants.refresh(), Grant::Keys);
-    grants.read(Grant::Keys, read, Some(OFF), true);
+    grants.read(Grant::Keys, read, Some(OFF), Page::Current);
     let row = grants.row(Grant::Keys).expect("a row");
-    assert_eq!((row.seen, row.failed), (OFF, false));
+    assert_eq!((row.seen, row.failed), (OFF, Page::Stale));
 }
 
 /// The keys' alert reports nothing back. Mutations: keep the attempt open after Handed, or let a
@@ -242,7 +251,7 @@ fn a_handed_request_ends_the_attempt_and_spends_the_prompt_for_the_launch() {
         [Effect::Release(id, End::Handed)]
     );
     let read = read_of(&grants.refresh(), Grant::Keys);
-    grants.read(Grant::Keys, read, Some(OFF_ASKABLE), true);
+    grants.read(Grant::Keys, read, Some(OFF_ASKABLE), Page::Current);
     let row = grants.row(Grant::Keys).expect("a row");
     assert_eq!((row.seen, row.prompt, row.open), (OFF_ASKABLE, false, None));
     assert_eq!(
@@ -257,7 +266,7 @@ fn a_handed_request_ends_the_attempt_and_spends_the_prompt_for_the_launch() {
 fn a_microphone_no_ends_the_attempt_off_with_nothing_opened() {
     let mut grants = Grants::new(&[Grant::Microphone]);
     let read = read_of(&grants.refresh(), Grant::Microphone);
-    grants.read(Grant::Microphone, read, Some(OFF_ASKABLE), true);
+    grants.read(Grant::Microphone, read, Some(OFF_ASKABLE), Page::Current);
     let (id, _) = pressed(&mut grants, Grant::Microphone, How::Main, Some(OFF_ASKABLE));
     assert_eq!(grants.asked(id, Ok(Route::Prompt)), []);
     assert_eq!(
@@ -277,7 +286,7 @@ fn a_microphone_no_ends_the_attempt_off_with_nothing_opened() {
 fn an_answer_before_the_launch_reports_is_accepted_and_the_late_report_dropped() {
     let mut grants = Grants::new(&[Grant::Microphone]);
     let read = read_of(&grants.refresh(), Grant::Microphone);
-    grants.read(Grant::Microphone, read, Some(OFF_ASKABLE), true);
+    grants.read(Grant::Microphone, read, Some(OFF_ASKABLE), Page::Current);
     let (id, _) = pressed(&mut grants, Grant::Microphone, How::Main, Some(OFF_ASKABLE));
     assert_eq!(
         grants.answered(id, Access::On),
@@ -296,12 +305,15 @@ fn an_answer_before_the_launch_reports_is_accepted_and_the_late_report_dropped()
 fn the_dialogs_answer_retires_the_read_in_flight() {
     let mut grants = Grants::new(&[Grant::Microphone]);
     let read = read_of(&grants.refresh(), Grant::Microphone);
-    grants.read(Grant::Microphone, read, Some(OFF_ASKABLE), true);
+    grants.read(Grant::Microphone, read, Some(OFF_ASKABLE), Page::Current);
     let (id, _) = pressed(&mut grants, Grant::Microphone, How::Main, Some(OFF_ASKABLE));
     grants.asked(id, Ok(Route::Prompt));
     let before = read_of(&grants.refresh(), Grant::Microphone);
     grants.answered(id, Access::On);
-    assert_eq!(grants.read(Grant::Microphone, before, Some(OFF), true), []);
+    assert_eq!(
+        grants.read(Grant::Microphone, before, Some(OFF), Page::Current),
+        []
+    );
     assert_eq!(grants.row(Grant::Microphone).map(|r| r.seen), Some(ON));
 }
 
@@ -310,14 +322,14 @@ fn the_dialogs_answer_retires_the_read_in_flight() {
 fn a_handoff_ends_only_on_a_read_that_says_on() {
     let (mut grants, id) = following();
     let read = read_of(&grants.refresh(), Grant::Keys);
-    assert_eq!(grants.read(Grant::Keys, read, Some(OFF), true), []);
+    assert_eq!(grants.read(Grant::Keys, read, Some(OFF), Page::Current), []);
     let read = read_of(&grants.dropped(id), Grant::Keys);
     assert_eq!(
         grants.row(Grant::Keys).map(|r| r.open),
         Some(Some(Open::Settings(Guide::List)))
     );
     assert_eq!(
-        grants.read(Grant::Keys, read, Some(ON), true),
+        grants.read(Grant::Keys, read, Some(ON), Page::Current),
         [
             Effect::Helper(None),
             Effect::Release(id, End::Allowed),
@@ -331,7 +343,7 @@ fn a_handoff_ends_only_on_a_read_that_says_on() {
 fn the_microphone_is_never_guided_to_the_list() {
     let mut grants = Grants::new(&[Grant::Microphone]);
     let read = read_of(&grants.refresh(), Grant::Microphone);
-    grants.read(Grant::Microphone, read, Some(OFF), true);
+    grants.read(Grant::Microphone, read, Some(OFF), Page::Current);
     let (id, _) = pressed(&mut grants, Grant::Microphone, How::Main, Some(OFF));
     assert_eq!(
         grants.asked(id, Ok(Route::Settings(Guide::List))),
@@ -381,7 +393,7 @@ fn a_gone_window_ends_the_handoff_and_reads_once_more() {
             Effect::Read(Grant::Keys, read)
         ]
     );
-    assert_eq!(grants.read(Grant::Keys, read, Some(ON), true), []);
+    assert_eq!(grants.read(Grant::Keys, read, Some(ON), Page::Current), []);
     assert_eq!(
         grants.row(Grant::Keys).map(|r| (r.seen, r.open)),
         Some((ON, None))
@@ -432,7 +444,10 @@ fn not_now_while_checking_leaves_the_check_read_only_a_read() {
         grants.end(id, End::NotNow),
         [Effect::Release(id, End::NotNow)]
     );
-    assert_eq!(grants.read(Grant::Keys, read, Some(OFF_ASKABLE), true), []);
+    assert_eq!(
+        grants.read(Grant::Keys, read, Some(OFF_ASKABLE), Page::Current),
+        []
+    );
     assert_eq!(grants.row(Grant::Keys).map(|r| r.open), Some(None));
 }
 
@@ -466,7 +481,7 @@ fn the_revision_rises_only_when_the_row_changes() {
     let drawn = revision(&grants, Grant::Keys);
     let read = read_of(&grants.refresh(), Grant::Keys);
     assert_eq!(revision(&grants, Grant::Keys), drawn);
-    grants.read(Grant::Keys, read, Some(OFF_ASKABLE), true);
+    grants.read(Grant::Keys, read, Some(OFF_ASKABLE), Page::Current);
     assert_eq!(revision(&grants, Grant::Keys), drawn);
     grants.press(Grant::Keys, drawn, How::Main);
     assert_eq!(revision(&grants, Grant::Keys), drawn + 1);

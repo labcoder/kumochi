@@ -53,7 +53,7 @@ The rules, each held by a test in `grants/tests.rs`:
   takes a new id, which retires the read before it, and the dialog's answer retires any read
   started before it. A late answer can't overwrite a newer one or finish another attempt.
 - **Valid until dispatch.** The pump checks the pressing page and session at the press, and again
-  as `admitted` when the check read lands. Once `Ask` is out, the handoff stands.
+  as `Page` when the check read lands. Once `Ask` is out, the handoff stands.
 - **Every attempt ends by name.** `Effect::Release` carries the `End`: Allowed, Answered,
   Handed, Refused (with why), Not now, Dismissed, Invalid, Gone or Quit. A read that says off
   never ends a handoff. A gone Settings window is never success: the row is read once more.

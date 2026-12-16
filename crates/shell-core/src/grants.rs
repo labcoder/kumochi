@@ -104,6 +104,15 @@ pub enum End {
     Quit,
 }
 
+/// The pressing page and session, as the pump finds them when the attempt's check read lands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    /// Still shown and active, the same session, not quitting, the row's revision unchanged.
+    Current,
+    /// Anything else: the attempt ends `Invalid` before it asks.
+    Stale,
+}
+
 /// A read's identity: only the row's one read in flight is accepted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadId(u64);
@@ -231,13 +240,13 @@ impl Grants {
     }
 
     /// A read's answer, `None` when it failed. Dropped unless it's the row's one read in flight.
-    /// `admitted`: the pump has just checked the open attempt's page and session.
+    /// `page`: what the pump found as it checked the open attempt's page and session just now.
     pub fn read(
         &mut self,
         grant: Grant,
         id: ReadId,
         seen: Option<Seen>,
-        admitted: bool,
+        page: Page,
     ) -> Vec<Effect> {
         self.changing(|grants, effects| {
             let Some(index) = grants.index(grant) else {
@@ -259,7 +268,7 @@ impl Grants {
             if let Some(attempt) = grants.attempt.filter(|a| a.grant == grant) {
                 match attempt.phase {
                     Phase::Checking(checked) if checked == id => {
-                        if !admitted {
+                        if page == Page::Stale {
                             grants.finish(End::Invalid, effects);
                         } else if on {
                             grants.finish(End::Allowed, effects);
@@ -289,36 +298,33 @@ impl Grants {
             if row.revision != revision || (how == How::Request && !prompts(&row)) {
                 return;
             }
-            match grants.attempt {
-                Some(attempt) => {
-                    if attempt.grant != grant
-                        || !matches!(attempt.phase, Phase::Out(Some(Route::Settings(_))))
-                    {
-                        return;
-                    }
-                    match how {
-                        How::Settings => effects.push(Effect::Show(attempt.id)),
-                        How::Request => {
-                            grants.rows[index].spent = true;
-                            effects.push(Effect::Ask(attempt.id, grant, How::Request));
-                        }
-                        How::Main => {}
-                    }
+            let Some(attempt) = grants.attempt else {
+                let id = AttemptId(grants.take_id());
+                let read = ReadId(grants.take_id());
+                let row = &mut grants.rows[index];
+                row.reading = Some(read);
+                row.again = false;
+                grants.attempt = Some(Attempt {
+                    id,
+                    grant,
+                    how,
+                    phase: Phase::Checking(read),
+                });
+                effects.push(Effect::Read(grant, read));
+                return;
+            };
+            if attempt.grant != grant
+                || !matches!(attempt.phase, Phase::Out(Some(Route::Settings(_))))
+            {
+                return;
+            }
+            match how {
+                How::Settings => effects.push(Effect::Show(attempt.id)),
+                How::Request => {
+                    grants.rows[index].spent = true;
+                    effects.push(Effect::Ask(attempt.id, grant, How::Request));
                 }
-                None => {
-                    let id = AttemptId(grants.take_id());
-                    let read = ReadId(grants.take_id());
-                    let row = &mut grants.rows[index];
-                    row.reading = Some(read);
-                    row.again = false;
-                    grants.attempt = Some(Attempt {
-                        id,
-                        grant,
-                        how,
-                        phase: Phase::Checking(read),
-                    });
-                    effects.push(Effect::Read(grant, read));
-                }
+                How::Main => {}
             }
         })
     }
