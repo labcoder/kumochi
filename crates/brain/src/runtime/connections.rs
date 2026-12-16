@@ -159,7 +159,8 @@ impl fmt::Debug for ConnectionEvent {
 }
 
 pub(super) struct Connections {
-    pub(super) replacement: replacement::Replacement,
+    /// Boxed: inline, it pushes the brain's futures past clippy's `large_futures` bound.
+    pub(super) replacement: Box<replacement::Replacement>,
     generation: u64,
     key: Option<Secret<AnthropicKey>>,
     transport: Option<Transport>,
@@ -195,7 +196,7 @@ pub(super) struct Connections {
 impl Default for Connections {
     fn default() -> Self {
         Self {
-            replacement: replacement::Replacement::default(),
+            replacement: Box::default(),
             generation: 0,
             key: None,
             transport: None,
