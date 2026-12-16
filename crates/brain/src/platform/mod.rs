@@ -69,7 +69,7 @@ impl crate::startup::parent_bound::AdmissionPair for InheritedPair {
     )]
     fn admit(
         keyed: Self,
-        _: &ShellProcess,
+        _: &crate::shell_process::ShellProcess,
         _: tokio::time::Instant,
         _: impl FnOnce() -> kumochi_protocol::message::IssueSession,
     ) -> impl Future<Output = Option<Self>> {
@@ -88,7 +88,7 @@ impl crate::startup::parent_bound::AdmissionPair for InheritedPair {
         greeted: &mut Self,
         _: &mut crate::runtime::Brain,
         _: crate::runtime::Terminal,
-        _: &ShellProcess,
+        _: &crate::shell_process::ShellProcess,
         _: tokio::time::Instant,
     ) -> impl Future<Output = crate::runtime::Ended> {
         async move { match greeted.0 {} }
@@ -286,7 +286,7 @@ mod runtime_admission;
 mod session_lock;
 #[cfg(any(not(target_os = "macos"), test))]
 mod settings;
-pub(crate) mod shell_process;
+mod shell_process;
 pub(crate) mod speech_wire;
 mod tls_control;
 mod trust_roots;
@@ -297,7 +297,7 @@ pub(crate) mod voice_wire;
 mod voice_worker;
 
 pub(crate) use model_files::ModelFiles;
-pub(crate) use shell_process::ShellProcess;
+pub(crate) use shell_process::{ShellOwner, Unconfirmed, arm_parent};
 
 #[cfg(all(target_os = "macos", not(test)))]
 pub(crate) use macos::settings::{read_settings, write_settings};
@@ -350,7 +350,7 @@ pub(crate) fn test_is_link(metadata: &std::fs::Metadata) -> bool {
 }
 
 pub(crate) use connected_shell::connected_shell_pid;
-pub(super) use connected_shell::register_shell;
+pub(super) use connected_shell::{Registration, register_shell};
 #[cfg(not(target_os = "macos"))]
 pub(crate) const DATA_ROOT_ERROR: &str = "the local application data folder is unavailable";
 #[cfg(target_os = "macos")]
@@ -390,7 +390,7 @@ pub fn admit_gate(pid: std::num::NonZeroU32) -> std::io::Result<()> {
     }
 }
 
-pub(crate) fn gate_shell() -> Option<&'static ShellProcess> {
+pub(crate) fn gate_shell() -> Option<&'static crate::shell_process::ShellProcess> {
     #[cfg(windows)]
     if kumochi_protocol::constants::SCOPED_GATE {
         return windows::GATE_SHELL.get();
@@ -441,6 +441,15 @@ use windows::launch_containment;
 #[cfg(not(any(windows, target_os = "macos")))]
 const fn launch_containment(_: Mode) -> Containment {
     Containment::Unsupported
+}
+
+#[cfg(all(test, not(any(windows, target_os = "macos"))))]
+#[test]
+fn no_launch_mode_has_an_adapter_elsewhere() {
+    for mode in [Mode::Detached, Mode::ParentBound] {
+        assert_eq!(containment(mode), Containment::Unsupported, "{mode:?}");
+        assert!(!supports(mode), "{mode:?}");
+    }
 }
 
 pub(crate) use runtime_admission::{require_mode, serve_speech, serve_voice};

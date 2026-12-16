@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU8, AtomicUsize};
 use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
-use crate::platform::shell_process::Unconfirmed;
+use crate::shell_process::Unconfirmed;
 
 const KEY: [u8; CAPABILITY_LEN] = [0xA5; CAPABILITY_LEN];
 const OTHER: [u8; CAPABILITY_LEN] = [0x11; CAPABILITY_LEN];

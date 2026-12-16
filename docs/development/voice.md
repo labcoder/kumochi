@@ -115,8 +115,9 @@ redirect chain that started there may reach `release-assets.githubusercontent.co
 Signed CDN queries never enter diagnostics.
 
 Off Windows a trust refusal fails the download as `Transport`. Once roots load the downloader
-builds, and creating the protected model folder refuses with `Unsupported` before any request;
-the installer reports that platform limitation and does not requeue the download.
+builds. On Linux, which has no protected-path adapter, creating the protected model folder then
+refuses with `Unsupported` before any request; the installer reports that platform limitation and
+does not requeue the download.
 
 Existing final files are size- and SHA-256-checked; a bad final is removed before any request.
 Inspection retains delete access on that same handle, so only the file actually hashed can be
@@ -592,13 +593,12 @@ disabled `GPU_VOICE_ENABLED` switch. The view leaves it out and Settings has no 
 
 `kumochi-storage` exports the shared model operations on macOS. Its
 `platform/macos/anchored_models.rs` resolves Application Support and passes that anchor to the
-primitives in `models.rs`. The brain still uses its generic chain check and refuses model storage
-on macOS, except in its own tests, which forward to these operations on a fixture anchor until
-part B removes that test gate after the native check (OSC-1509). In shipped Mac builds,
-`hold_model_chain` stays the generic chain and the other model operations answer `Unsupported`.
+primitives in `models.rs`. The brain's macOS facade forwards all sixteen model operations to them
+(OSC-1509), so model downloads, loads and removals on the Mac go through this anchor.
 A build with storage's test support never falls back to Application Support for the model anchor:
-until a test sets one, finding the anchor refuses `Io`, and a fixture anchor that shares a folder
-with the real Support folder is refused. Windows guards held names by refusing to share them. A POSIX descriptor holds an object,
+until a test sets one, finding the anchor refuses `Io`. A fixture anchor that shares a folder with
+the real Support folder is refused, comparing each folder by device and inode, since an APFS
+firmlink gives one folder two resolved names. Windows guards held names by refusing to share them. A POSIX descriptor holds an object,
 not its name, so the Mac guarantee comes from somewhere else:
 
 - **One private anchor.** Every path must be below the Support anchor that `admit_support`
@@ -637,9 +637,8 @@ not its name, so the Mac guarantee comes from somewhere else:
   flush succeeds. `remove_private_file` runs the same two passes on one file in a private folder,
   and refuses a folder; `remove_private_tree` refuses a file.
 
-`hold_model_chain` holds the folders the model calls work in: `hold_chain` on Windows, and once
-the Mac forwards are activated, the anchored private
-chain there. `keep_model_final` keeps a final that hashed valid: it does nothing on Windows, where
+`hold_model_chain` holds the folders the model calls work in: `hold_chain` on Windows and the
+anchored private chain on the Mac. `keep_model_final` keeps a final that hashed valid: it does nothing on Windows, where
 the held handle guards the name; the Mac forward re-checks the seal and the name and redoes the
 folder and file flush. `discard_model` takes a final file and `discard_model_partial` consumes a
 partial's owner; on the Mac both check the held parent, the name and the file's identity before
@@ -648,8 +647,8 @@ deletes a folder and refuses a file, on both platforms. So the brain's `remove_m
 by kind for every model name it removes: the erase's entries, the models and logs folders, and a
 voice part's Remove. A leftover file in a kept part, such as an unfinished `.part`, goes as a file,
 and a file where a part's folder belongs goes too, so Remove never stays refused over it. `model_free_space` measures the held models
-folder: by path on Windows, through the descriptor (`fstatfs`) on the Mac. Once activated, the
-Mac refuses a hard-linked final. A sealed `.part` left by a stopped publish opens read-only and
+folder: by path on Windows, through the descriptor (`fstatfs`) on the Mac. The Mac refuses a
+hard-linked final. A sealed `.part` left by a stopped publish opens read-only and
 locked in the installer's preflight, and `resume_model_write` unseals it only after every final
 and partial is checked and every missing partial is created. So a refusal in the preflight or
 while acquiring partials unseals nothing, though a partial it just created stays. A resume that

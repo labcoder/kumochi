@@ -49,7 +49,8 @@ mod unsupported {
     use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
     use super::{BridgeConnectError, ClientRefused, Instance};
-    use crate::platform::{Job, ShellProcess};
+    use crate::platform::Job;
+    use crate::shell_process::ShellProcess;
 
     /// A native server can't exist without a platform pipe adapter.
     #[derive(Debug)]

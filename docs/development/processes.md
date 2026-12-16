@@ -156,17 +156,19 @@ sees its fixture worker end within two seconds. This is no kernel guarantee: a w
 when the brain dies can't run its watch, and nothing guarantees a stopped worker is resumed or
 signalled, so it can survive until something does.
 
-The dormant Darwin parent watch supplies exit evidence for a future parent-bound session. It
-registers just the original parent, verifies the kernel's receipt and checks lineage again
+The Darwin parent watch supplies the exit evidence of a parent-bound session: a macOS
+`first-light` Dev start arms it on the shell before admission (above). It registers just the original parent, verifies the kernel's receipt and checks lineage again
 before arming. Only that registration's `NOTE_EXIT` proves exit. If lineage changes without
 that note, the watcher polls once more and reports unconfirmed loss if no exit note arrives.
 It blocks in the kernel between one-second lineage checks, and a stop pipe lets an abandoned
 in-process attempt wake and join it. `ShellProcess::loss()` gives a receiver for the retained
-verdict on Mac and no receiver on Windows or Linux. Transport EOF doesn't change the verdict,
-and this watch doesn't enable Mac startup or shutdown.
+verdict on Mac and no receiver on Windows or Linux. The commit claim, the verdict and the fence
+are one shared machine (`crate::shell_process`); each platform supplies only a `ShellOwner`
+that reports its gate, verdict, receiver and exit: Darwin's parent watch, Windows' process
+handle with no watch, and nothing elsewhere. Transport EOF doesn't change the verdict.
 
-Before I1d wires the watch, use copied verdicts and release all watch borrows before teardown,
-especially before dropping the last `ShellProcess`. A borrow holds the watch read lock and can
+Use copied verdicts and release all watch borrows before teardown, especially before dropping
+the last `ShellProcess`. A borrow holds the watch read lock and can
 block publication while teardown joins the publisher. Keep that join off the async dispatcher
 and deadline-critical paths, and test retirement racing with publication.
 

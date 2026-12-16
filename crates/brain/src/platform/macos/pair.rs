@@ -21,11 +21,11 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
-use super::super::shell_process::Verdict;
 use super::stream::{RecordReader, RecordWriter};
 use crate::ipc;
-use crate::platform::ShellProcess;
 use crate::runtime::{Brain, Ended, Terminal};
+use crate::shell_process::ShellProcess;
+use crate::shell_process::Verdict;
 use crate::startup::parent_bound::AdmissionPair;
 use crate::tap::Tap;
 

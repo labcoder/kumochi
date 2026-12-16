@@ -14,9 +14,9 @@ use zeroize::{Zeroize as _, Zeroizing};
 
 use super::custody::SessionCustody;
 pub(crate) use crate::platform::Added;
-use crate::platform::ShellProcess;
-use crate::platform::shell_process::Verdict;
 use crate::runtime::Stage;
+use crate::shell_process::ShellProcess;
+use crate::shell_process::Verdict;
 
 type Key = Zeroizing<[u8; CAPABILITY_LEN]>;
 

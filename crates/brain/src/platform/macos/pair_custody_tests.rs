@@ -18,7 +18,8 @@ use kumochi_protocol::message::{
 use super::admit_tests::{Item, inherited, parent};
 use super::tests::{SHORT, bounded, by};
 use crate::ParentBoundError;
-use crate::platform::{ShellProcess, instance_fixture, instance_fixture_clean};
+use crate::platform::{instance_fixture, instance_fixture_clean};
+use crate::shell_process::ShellProcess;
 use crate::startup::custody::{CustodyError, SessionCustody};
 use crate::startup::parent_bound::fixture::{LoseAt, Script, run_on_fixtures};
 use crate::test_support::Scratch;

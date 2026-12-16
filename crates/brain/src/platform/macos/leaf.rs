@@ -7,7 +7,7 @@ use tokio::runtime;
 use tokio::sync::watch;
 
 use super::parent::ParentWatch;
-use crate::platform::shell_process::{Unconfirmed, Verdict};
+use crate::shell_process::{Unconfirmed, Verdict};
 
 /// A worker whose brain is gone, or can no longer be confirmed, exits with `EX_SOFTWARE`.
 const ORPHANED: libc::c_int = 70;
@@ -29,7 +29,7 @@ fn bind_with(
     end: impl FnOnce() + Send + 'static,
 ) -> Result<(), Unconfirmed> {
     let (_, watch) = arm()?;
-    end_on_loss(watch.loss(), move || {
+    end_on_loss(watch.receiver(), move || {
         let _held = watch;
         end();
     })

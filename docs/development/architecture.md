@@ -306,8 +306,11 @@ support table refuses before that anyway. On first light:
   preflight's latched answer. A valid legacy authority admits history only, not a vault.
 - `containment` is none: no Job and no helpers, so voice, Claude Code, the screen worker and
   speech stay unavailable. Worker assembly needs Kernel containment, so it can't run here.
-- The engine gets one model request. OAuth and catalog traffic don't draw on it, a second round
-  fails as spent, and the count is shared with the prerequisites so tests can read it.
+- The engine sends within the budget the prerequisites are given. Production passes one model
+  request (`FirstLight::production`): OAuth and catalog traffic don't draw on it, and a second round
+  fails as spent. Tests inject their own budget and read its shared count. The fixtures that
+  assert no request was sent hold one that counts every request, so the check doesn't depend on
+  production's cap. The draw replay's single run comes from its own receipt, not from this budget.
 
 ## Crates
 
@@ -399,12 +402,10 @@ The brain reaches every shared protected operation through one facade, `platform
 with one signature per operation on every target; Windows-only operations such as `hold_file` stay
 direct calls into `kumochi-storage`. On Windows the facade forwards to `kumochi-storage`. On macOS
 `hold_chain` and `owner_only_dir` forward, `private_dir` has nothing to add to a folder that is
-already private, and in shipped builds model holds use the generic chain; markers, plain holds,
-deletion and the other model operations return `Unsupported` until the native adapters are
-activated, except that an absent marker reads as none, so a profile that never owed anything opens.
-The brain's own tests already forward the model operations to storage's anchored ones (OSC-1509),
-so the native check runs the code its activation turns on; after that check, removing the test
-gate is what activates them. A marker is a
+already private, and the model operations forward to storage's anchored ones (OSC-1509);
+markers, plain holds and generic deletion return `Unsupported` until the erase's native adapters
+are activated, except that an absent marker reads as none, so a profile that never owed anything
+opens. A marker is a
 `Marker` on both systems, read with `len` and deleted with `unmark`. Deletion and marker
 durability still differ: macOS flushes the folder after an unmark or a deleted tree, checks the
 tree's own parent chain, and stops 32 folders deep, while Windows relies on the caller's held

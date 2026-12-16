@@ -143,8 +143,8 @@ fn whole_part(models: &Path, part: VoicePart) -> PathBuf {
 #[test]
 #[cfg_attr(
     not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
-              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
+              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
               runs it: `cargo test -p kumochi-brain --lib erase::`"
 )]
 fn a_complete_erase_leaves_only_the_held_locks() {
@@ -241,8 +241,8 @@ fn a_file_held_without_delete_sharing_remains_and_the_erase_stays_owed() {
 #[test]
 #[cfg_attr(
     not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
-              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
+              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
               runs it: `cargo test -p kumochi-brain --lib erase::`"
 )]
 fn a_crash_mid_erase_resumes_at_the_next_start() {
@@ -275,8 +275,8 @@ fn a_crash_mid_erase_resumes_at_the_next_start() {
 #[test]
 #[cfg_attr(
     not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
-              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
+              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
               runs it: `cargo test -p kumochi-brain --lib erase::`"
 )]
 fn a_crash_after_the_proof_finishes_without_judging_other_names() {
@@ -313,8 +313,8 @@ fn a_crash_after_the_proof_finishes_without_judging_other_names() {
 #[test]
 #[cfg_attr(
     not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
-              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
+              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
               runs it: `cargo test -p kumochi-brain --lib erase::`"
 )]
 fn an_empty_proof_from_a_stop_before_its_length_proves_nothing() {
@@ -406,8 +406,8 @@ fn a_proof_keeps_its_count_when_the_erase_resumes() {
 #[test]
 #[cfg_attr(
     not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
-              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
+              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
               runs it: `cargo test -p kumochi-brain --lib erase::`"
 )]
 fn credentials_that_wont_go_keep_their_authority() {
@@ -427,8 +427,8 @@ fn credentials_that_wont_go_keep_their_authority() {
 #[test]
 #[cfg_attr(
     not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
-              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
+              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
               runs it: `cargo test -p kumochi-brain --lib erase::`"
 )]
 fn a_complete_erase_counts_another_profiles_credential_and_leaves_it() {
@@ -463,8 +463,8 @@ fn a_complete_erase_counts_another_profiles_credential_and_leaves_it() {
 #[test]
 #[cfg_attr(
     not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
-              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
+              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
               runs it: `cargo test -p kumochi-brain --lib erase::`"
 )]
 fn an_unprovable_credential_keeps_the_erase_owed_even_with_no_authority_file() {
@@ -492,8 +492,8 @@ fn an_unprovable_credential_keeps_the_erase_owed_even_with_no_authority_file() {
 #[test]
 #[cfg_attr(
     not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
-              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
+              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
               runs it: `cargo test -p kumochi-brain --lib erase::`"
 )]
 fn a_container_that_stays_keeps_the_erase_owed() {
@@ -517,8 +517,8 @@ fn a_container_that_stays_keeps_the_erase_owed() {
 #[test]
 #[cfg_attr(
     not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
-              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
+              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
               runs it: `cargo test -p kumochi-brain --lib erase::`"
 )]
 fn keeping_models_with_no_settings_file_lists_nothing_and_finishes() {
@@ -540,8 +540,8 @@ fn keeping_models_with_no_settings_file_lists_nothing_and_finishes() {
 #[test]
 #[cfg_attr(
     not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
-              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
+              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
               runs it: `cargo test -p kumochi-brain --lib erase::`"
 )]
 fn a_roaming_folder_that_isnt_there_has_no_settings_and_makes_none() {
@@ -592,8 +592,8 @@ fn a_mixed_case_marker_survives_an_incomplete_erase() {
 #[test]
 #[cfg_attr(
     not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
-              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
+              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
               runs it: `cargo test -p kumochi-brain --lib erase::`"
 )]
 fn a_file_named_logs_or_models_goes_as_a_file() {
@@ -611,8 +611,8 @@ fn a_file_named_logs_or_models_goes_as_a_file() {
 #[test]
 #[cfg_attr(
     not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
-              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
+              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
               runs it: `cargo test -p kumochi-brain --lib erase::`"
 )]
 fn kept_models_keep_their_files_and_their_listing_alone() {
@@ -709,8 +709,8 @@ fn a_kept_listing_outlives_a_settings_folder_that_wont_empty() {
 #[test]
 #[cfg_attr(
     not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
-              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
+              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
               runs it: `cargo test -p kumochi-brain --lib erase::`"
 )]
 fn settings_with_a_second_name_are_never_believed_or_followed() {
@@ -740,8 +740,8 @@ fn settings_with_a_second_name_are_never_believed_or_followed() {
 #[test]
 #[cfg_attr(
     not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
-              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
+              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
               runs it: `cargo test -p kumochi-brain --lib erase::`"
 )]
 fn a_roaming_folder_inside_the_local_one_is_refused_before_anything_goes() {
@@ -764,8 +764,8 @@ const UNREADABLE: &[u8] = b"[voice\ninstalled = ";
 #[test]
 #[cfg_attr(
     not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
-              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
+              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
               runs it: `cargo test -p kumochi-brain --lib erase::`"
 )]
 fn models_can_be_kept_only_while_the_settings_say_which() {
@@ -798,8 +798,8 @@ fn models_can_be_kept_only_while_the_settings_say_which() {
 #[test]
 #[cfg_attr(
     not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
-              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
+              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
               runs it: `cargo test -p kumochi-brain --lib erase::`"
 )]
 fn keeping_no_models_finishes_over_unreadable_settings() {
@@ -819,8 +819,8 @@ fn keeping_no_models_finishes_over_unreadable_settings() {
 #[test]
 #[cfg_attr(
     not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
-              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
+              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
               runs it: `cargo test -p kumochi-brain --lib erase::`"
 )]
 fn a_recorded_keep_over_unreadable_settings_finishes_once_try_again_removes_the_models() {
@@ -907,8 +907,8 @@ fn a_failed_choice_of_removal_still_reports_the_models_left() {
 #[test]
 #[cfg_attr(
     not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
-              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
+              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
               runs it: `cargo test -p kumochi-brain --lib erase::`"
 )]
 fn choosing_removal_leaves_one_choice_with_the_proof_s_count() {
@@ -962,8 +962,8 @@ fn the_remote_confirmation_outlives_an_incomplete_attempt() {
 #[test]
 #[cfg_attr(
     not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
-              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
+              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
               runs it: `cargo test -p kumochi-brain --lib erase::`"
 )]
 fn a_marker_for_both_choices_is_refused_not_ignored() {
@@ -979,8 +979,8 @@ fn a_marker_for_both_choices_is_refused_not_ignored() {
 #[test]
 #[cfg_attr(
     not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
-              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
+              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
               runs it: `cargo test -p kumochi-brain --lib erase::`"
 )]
 fn claude_codes_lock_file_stays_released_and_unreported() {
@@ -998,8 +998,8 @@ fn claude_codes_lock_file_stays_released_and_unreported() {
 #[test]
 #[cfg_attr(
     not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
-              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
+              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
               runs it: `cargo test -p kumochi-brain --lib erase::`"
 )]
 fn claude_codes_lock_is_released_while_a_duplicate_handle_lives() {
@@ -1042,8 +1042,8 @@ fn no_pass_starts_once_the_settle_deadline_has_passed() {
 #[test]
 #[cfg_attr(
     not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
-              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
+              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
               runs it: `cargo test -p kumochi-brain --lib erase::`"
 )]
 fn a_claude_lock_with_something_in_it_is_claudes_data() {
@@ -1060,8 +1060,8 @@ fn a_claude_lock_with_something_in_it_is_claudes_data() {
 #[test]
 #[cfg_attr(
     not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets at OSC-1509's \
-              activation; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
+    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
+              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
               runs it: `cargo test -p kumochi-brain --lib erase::`"
 )]
 fn claude_codes_sign_in_marker_is_claudes_data() {

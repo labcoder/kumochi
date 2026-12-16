@@ -87,10 +87,10 @@ jobs:
         run: >-
           cargo test --locked --offline --no-fail-fast
           -p kumochi-brain --lib platform::process::
-      - name: Mac model facade and GPU voice load tests
+      - name: Mac model facade, model download and GPU voice load tests
         run: >-
           cargo test --locked --offline --no-fail-fast
-          -p kumochi-brain --lib -- platform::protected:: voice_gpu::supervisor::
+          -p kumochi-brain --lib -- platform::protected:: voice::download:: voice_gpu::supervisor::
       - name: Shared microphone tests
         run: >-
           cargo test --locked --offline --no-fail-fast
