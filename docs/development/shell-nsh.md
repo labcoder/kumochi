@@ -660,8 +660,11 @@ Tray **Settings… → Appearance** saves Look in the brain. The initial ordinar
 snapshot, accepted answers and reconnect snapshots use the same generation-checked path.
 The application root passes the saved Look to NativeShell's live color-scheme action, which
 updates the window surface, including any open Settings window and typing panel. Returning to
-Match system restores live system theme tracking. Gate capture presets can override display,
-but never write the choices to disk.
+Match system restores live system theme tracking, and the first commit after it is already in the
+system's scheme: NativeShell's core resolves the look over the system's scheme it last heard, which
+the Windows backend keeps reporting while a look is forced (below, OSC-924). The Mac backend still
+reports the forced look, so there a commit can show the old look until its next report. Gate
+capture presets can override display, but never write the choices to disk.
 Drawings follow the look: `Theme::light()` for Day and the dark default for Dusk. The pump hands
 a saved Day or Dusk to the drawing owner as soon as settings arrive, before the window has
 applied it, so a drawing recovered at connect never takes the system's palette by mistake. For
@@ -3379,6 +3382,19 @@ is the adapter picked. The
 engine's patch moves `vulkan` to a non-Windows dependency table, and `vendor/nsh-gpu` (the
 published 0.9.0 with its `patch.diff`) asks wgpu for no back ends itself, which would otherwise
 turn Vulkan back on. Other systems keep it.
+
+The Windows backend's patch reports the system's color scheme in the environment while the app
+forces Day or Dusk, as the field's contract says, and resolves the app's appearance only for what it
+draws itself (`system::dark`: the title bar, menus, the root's background, web views). Upstream
+reported the forced scheme, so the core and `colorScheme()`, which resolve the app's over it,
+took it for the system's. Returning to Match system then committed in the old look until the
+backend's next report, a round trip through the engine thread that a `WM_PAINT` can beat (OSC-924).
+An appearance change alone now leaves the environment as it is and re-themes the backend's own
+parts (`environment_applied`). The Mac, Linux, GPUI and terminal backends upstream still report
+the forced scheme. Upstreaming caveat: an embedder that forces a look only through
+`AppOptions::appearance`, with a root that never sets one, now gets the backend's chrome in that
+look and its components in the system's; Kumochi sets the look through the engine, so it never
+takes that path.
 
 The Windows backend's patch also releases an idle shader device. Upstream keeps a surface's
 device from its first shader mount until the window closes, with a hot driver thread at rest.

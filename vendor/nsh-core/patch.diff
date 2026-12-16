@@ -2936,10 +2936,20 @@ index c1d8952..27a5ab8 100644
          );
      }
 diff --git a/src/platform.rs b/src/platform.rs
-index b82ecd1..6654bc3 100644
+index b82ecd1..0533148 100644
 --- a/src/platform.rs
 +++ b/src/platform.rs
-@@ -459,6 +459,11 @@ pub struct Environment {
+@@ -446,7 +446,8 @@ pub struct Environment {
+     pub keyboard_height: Points,
+     /// Duration of the keyboard's show / hide animation in milliseconds.
+     pub keyboard_duration: f32,
+-    /// Light or dark appearance.
++    /// The system's light or dark appearance, whatever the app forces: the
++    /// core and `colorScheme()` resolve the app's [`Appearance`] over it.
+     pub color_scheme: ColorScheme,
+     /// Preferred text size relative to the default (1.0).
+     pub font_scale: f32,
+@@ -459,6 +460,11 @@ pub struct Environment {
      pub pixel_ratio: f32,
      /// A screen reader runs (VoiceOver, TalkBack).
      pub screen_reader: bool,
@@ -2951,7 +2961,7 @@ index b82ecd1..6654bc3 100644
      /// The platform's screen readers follow the active descendant a
      /// focused view names (`accessibilityActiveDescendant`): they read the
      /// element named as it changes while the focus stays. `nsh-base`'s
-@@ -664,6 +669,7 @@ impl Default for Environment {
+@@ -664,6 +670,7 @@ impl Default for Environment {
              reduce_motion: false,
              pixel_ratio: 1.0,
              screen_reader: false,
