@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use kumochi_protocol::constants::{AUTHORITY_FILE, CONFIG_FILE, STORE_FILE};
 use kumochi_protocol::message::{CAPABILITY_LEN, Incarnation, IssueSession};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
 use super::custody::{CustodyError, SessionCustody};
@@ -46,8 +46,14 @@ pub(in crate::startup) trait Prerequisites {
     fn preflight(&mut self, live: &mut dyn FnMut() -> bool) -> Result<(), ParentBoundError>;
     /// Refuses until every prerequisite is in place, before any process effect.
     fn ready(&self) -> Result<(), NotReady>;
-    /// Starts the process-wide services once the claim is committed.
-    fn init(&mut self) -> Result<ProcessInit, BrainError>;
+    /// The erase gate for the product folder `custody` holds, before anything is made in it.
+    ///
+    /// # Errors
+    /// A refusal when custody's root has moved, `EraseOwed` when the markers may owe an erase.
+    fn clear(&mut self, custody: &SessionCustody) -> Result<(), BrainError>;
+    /// Starts the process-wide services and makes the log's folder under `custody`, on this
+    /// thread, and returns the log's start.
+    fn log(&mut self, custody: &SessionCustody) -> Result<LogStart, BrainError>;
     /// Opens the profile under `custody`'s loan. Sets `acquired` once it holds a store, even if
     /// it fails after.
     fn open(
@@ -66,18 +72,41 @@ pub(in crate::startup) trait Prerequisites {
     fn containment(&mut self) -> Result<Option<Arc<Job>>, BrainError>;
 }
 
-/// What `init` started, held until the root has settled.
+/// The log's start: production's blocking work, which the root runs off the dispatcher, or a
+/// fixture's, already done on its own thread.
+pub(in crate::startup) enum LogStart {
+    Run(platform::LogInstall),
+    #[cfg_attr(
+        not(any(test, all(debug_assertions, feature = "test-support"))),
+        expect(dead_code, reason = "only the fixtures start their log in place")
+    )]
+    Done(ProcessInit),
+}
+
+/// What `log` started, held until the root has settled.
 #[derive(Default)]
 pub(in crate::startup) struct ProcessInit {
-    /// A test's thread-scoped subscriber; production installs the global one and holds nothing.
+    /// The started logger, closed after custody by dropping it off the dispatcher.
+    log: Option<Box<dyn Send>>,
+    /// A test's thread-scoped subscriber, which drops on the thread that installed it.
     #[cfg(test)]
     pub(in crate::startup) _scoped: Option<tracing::subscriber::DefaultGuard>,
+}
+
+impl ProcessInit {
+    fn logged(log: Box<dyn Send>) -> Self {
+        Self {
+            log: Some(log),
+            #[cfg(test)]
+            _scoped: None,
+        }
+    }
 }
 
 /// First light's prerequisites: ready only where parent-bound is supported, the macOS
 /// `first-light` Dev build. No name an earlier build wrote may be in the Keychain. The root is the
 /// one custody holds, an earlier run's or a new one; the store, the authority and the settings
-/// judge what's in it. There's no file log, no helpers and one model request.
+/// judge what's in it. The log is in its `logs`; there are no helpers and one model request.
 pub(in crate::startup) struct FirstLight {
     /// The run's model requests; OAuth and catalog traffic never draw on it.
     budget: Budget,
@@ -117,6 +146,33 @@ fn root_refusal() -> BrainError {
     BrainError::Store(StoreError::Folder(io::ErrorKind::AlreadyExists.into()))
 }
 
+/// A token custody lends nothing, so nothing is read or made under it.
+fn no_lock() -> BrainError {
+    BrainError::ProfileLock(io::ErrorKind::NotFound.into())
+}
+
+/// The erase gate on custody's held product folder: a root moved from custody's chain refuses
+/// before anything reads it, then the markers' read decides.
+pub(in crate::startup) fn clear_held(lock: &platform::InstanceLock) -> Result<(), BrainError> {
+    if !lock.intact() {
+        return Err(root_refusal());
+    }
+    erase_gate(&crate::erase::owed_held(lock))
+}
+
+/// What the erase markers' read means for a start: an erase they confirm is owed refuses as owed
+/// (80). A read that failed, or markers that contradict each other, confirm nothing either way,
+/// so they refuse as custody's root does (76), never as owed and never as nothing owed.
+pub(in crate::startup) fn erase_gate<T>(
+    read: &Result<Option<T>, platform::Untrusted>,
+) -> Result<(), BrainError> {
+    match read {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) => Err(BrainError::EraseOwed),
+        Err(_) => Err(root_refusal()),
+    }
+}
+
 /// Even a newly created root must still have no files the replay could open or replace.
 fn untouched(folder: &Path) -> bool {
     let databases = [STORE_FILE, AUTHORITY_FILE].into_iter().flat_map(|db| {
@@ -151,12 +207,14 @@ impl Prerequisites for FirstLight {
         }
     }
 
-    fn init(&mut self) -> Result<ProcessInit, BrainError> {
-        // shortcut: no file log, so first light is no G-2 evidence; the admitted brain log (L1)
-        // lands before `first-light` leaves `supports`.
+    fn clear(&mut self, custody: &SessionCustody) -> Result<(), BrainError> {
+        clear_held(custody.lock().ok_or_else(no_lock)?)
+    }
+
+    fn log(&mut self, custody: &SessionCustody) -> Result<LogStart, BrainError> {
         crate::logging::install_panic_hook();
         kumochi_scene::deferred::start()?;
-        Ok(ProcessInit::default())
+        platform::brain_log(custody.lock().ok_or_else(no_lock)?).map(LogStart::Run)
     }
 
     fn open(
@@ -167,10 +225,7 @@ impl Prerequisites for FirstLight {
         if std::mem::replace(&mut self.opened, true) {
             return Err(root_refusal());
         }
-        // A token custody lends nothing, so nothing opens.
-        let profile = custody
-            .lend()
-            .ok_or_else(|| BrainError::ProfileLock(io::ErrorKind::NotFound.into()))?;
+        let profile = custody.lend().ok_or_else(no_lock)?;
         // The store opens by pathname, so a root moved from custody's held chain opens nothing.
         if !custody.intact() {
             return Err(root_refusal());
@@ -347,14 +402,13 @@ impl<S: InstanceStore> Root<S> {
         }
     }
 
-    /// Starts the process services, then the shared stages, passing `checkpoint` after each.
+    /// Opens the profile, then starts the shared stages, passing `checkpoint` after each.
     /// Whatever started stays here on an error, for `settle`.
     pub(in crate::startup) fn start(
         &mut self,
         pre: &mut impl Prerequisites,
         mut checkpoint: impl FnMut(Checkpoint, &mut Stages) -> Result<(), BrainError>,
     ) -> Result<(), BrainError> {
-        self.init = Some(pre.init()?);
         let custody = self
             .instance
             .as_ref()
@@ -444,7 +498,10 @@ impl<S: InstanceStore> Root<S> {
             Ok(admitted) => admitted,
             Err(refused) => return (Err(refused), None),
         };
-        if let Err(refused) = self.stage(pre, shell, by, &P::cell(&greeted), &committed) {
+        if let Err(refused) = self
+            .stage(pre, shell, by, &P::cell(&greeted), &committed)
+            .await
+        {
             return (Err(refused), Some(greeted));
         }
         let terminal = Terminal::new(P::cell(&greeted), shell.loss());
@@ -461,14 +518,17 @@ impl<S: InstanceStore> Root<S> {
     /// Runs the stages for a committed admission, each behind a fence and the clock: on entry,
     /// again once the prerequisites are ready, then the preflight, live only while the parent,
     /// the clock and the session's `cell` all pass, and that check again once it returns,
-    /// whatever it answered, before anything starts; and at each checkpoint. A refusal keeps
-    /// what started for `settle`. Voice never starts here: this mode builds no models, and the
-    /// helpers start only what their containment allows.
+    /// whatever it answered, before anything starts; then the erase gate and the log, whose
+    /// blocking start runs off the dispatcher; the fence again, so a slow log opens nothing for a
+    /// shell that's gone; and at each checkpoint. A refusal keeps what started for `settle`.
+    /// Voice never starts here: this mode builds no models, and the helpers start only what their
+    /// containment allows.
     ///
     /// # Errors
     /// `Unsupported` when the prerequisites aren't ready, the preflight's own refusal while the
-    /// session is live, `Retired` or `EraseOwed` at profile open, otherwise `Refused`.
-    fn stage(
+    /// session is live, `EraseOwed` at the erase gate or the profile's open, `Retired` or `Busy`
+    /// at the open, otherwise `Refused`.
+    async fn stage(
         &mut self,
         pre: &mut impl Prerequisites,
         shell: &ShellProcess,
@@ -494,13 +554,25 @@ impl<S: InstanceStore> Root<S> {
             return Err(ParentBoundError::Refused);
         }
         checked?;
-        self.start(pre, |_, _| fence())
-            .map_err(|error| match error {
-                BrainError::Store(StoreError::Retired) => ParentBoundError::Retired,
-                BrainError::EraseOwed => ParentBoundError::EraseOwed,
-                BrainError::ProfileBusy => ParentBoundError::Busy,
-                _ => ParentBoundError::Refused,
-            })?;
+        let refusal = |error| match error {
+            BrainError::Store(StoreError::Retired) => ParentBoundError::Retired,
+            BrainError::EraseOwed => ParentBoundError::EraseOwed,
+            BrainError::ProfileBusy => ParentBoundError::Busy,
+            _ => ParentBoundError::Refused,
+        };
+        let custody = self
+            .instance
+            .as_ref()
+            .expect("admission holds the attempt before any stage starts")
+            .custody();
+        pre.clear(custody).map_err(refusal)?;
+        let init = match pre.log(custody).map_err(refusal)? {
+            LogStart::Done(init) => init,
+            LogStart::Run(start) => ProcessInit::logged(started(start).await.map_err(refusal)?),
+        };
+        self.init = Some(init);
+        fence().map_err(|_| ParentBoundError::Refused)?;
+        self.start(pre, |_, _| fence()).map_err(refusal)?;
         self.stages.jobs = pre.containment().map_err(|_| ParentBoundError::Refused)?;
         fence().map_err(|_| ParentBoundError::Refused)
     }
@@ -508,13 +580,14 @@ impl<S: InstanceStore> Root<S> {
     /// Quits the Brain by `quit` after an accepted Quit, closes it otherwise, or closes whatever
     /// started without one; drops the helpers, then `pair`, so the shell sees EOF only after
     /// those; then settles the instance attempt under custody, checks again that the root custody
-    /// holds is still the one it took, drops custody, and only then the process services.
+    /// holds is still the one it took, drops custody, and only then the process services: the
+    /// logger off the dispatcher, since its close joins a thread, and a test's subscriber here.
     pub(crate) async fn settle(self, quit: Option<Instant>, pair: impl Sized) -> Settled {
         let Self {
             admitting: _,
             mut stages,
             mut instance,
-            init: _init,
+            mut init,
         } = self;
         let runtime = match (stages.brain.take(), quit) {
             (Some(brain), Some(deadline)) => brain.quit(deadline).await,
@@ -535,7 +608,38 @@ impl<S: InstanceStore> Root<S> {
             None => Stage::Confirmed,
         };
         drop(instance);
+        if let Some(log) = init.as_mut().and_then(|init| init.log.take()) {
+            drop(tokio::task::spawn_blocking(move || drop(log)).await);
+        }
+        drop(init);
         Settled { runtime, item }
+    }
+}
+
+/// Runs a log's blocking start off the dispatcher and waits for its logger.
+async fn started(start: platform::LogInstall) -> Result<Box<dyn Send>, BrainError> {
+    let (sender, receiver) = oneshot::channel();
+    // A logger no one waits for any more closes here, on the blocking thread.
+    drop(tokio::task::spawn_blocking(move || {
+        drop(sender.send(start()));
+    }));
+    let mut claim = Claim(receiver);
+    (&mut claim.0).await.unwrap_or(Err(BrainError::Logging))
+}
+
+/// The waiting end of a log's start. Dropped before it took the logger, it closes that logger
+/// off the dispatcher, so an abandoned start never joins a thread there.
+struct Claim(oneshot::Receiver<Result<Box<dyn Send>, BrainError>>);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.0.close();
+        if let Ok(Ok(log)) = self.0.try_recv() {
+            match tokio::runtime::Handle::try_current() {
+                Ok(runtime) => drop(runtime.spawn_blocking(move || drop(log))),
+                Err(_) => drop(log),
+            }
+        }
     }
 }
 

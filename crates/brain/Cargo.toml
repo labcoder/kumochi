@@ -63,6 +63,7 @@ rustls-native-certs = "0.8"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
+kumochi-logging = { path = "../logging" }
 kumochi-session = { path = "../session" }
 kumochi-storage = { path = "../storage" }
 block2 = "=0.6.2"

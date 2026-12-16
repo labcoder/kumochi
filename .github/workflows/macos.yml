@@ -66,6 +66,12 @@ jobs:
         run: >-
           cargo test --locked --offline --no-fail-fast -p kumochi-brain --features first-light
           --lib --bins -- draw_stream_tests:: text_observation:: parent_bound:: draw_replay
+      - name: Parent-bound tests (default features)
+        run: >-
+          cargo test --locked --offline --no-fail-fast
+          -p kumochi-brain --lib startup::parent_bound::
+      - name: Brain entry tests
+        run: cargo test --locked --offline --no-fail-fast -p kumochi-brain --test entry
       - name: macOS worker custody tests
         run: >-
           cargo test --locked --offline --no-fail-fast

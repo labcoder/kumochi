@@ -274,6 +274,190 @@ async fn a_possible_erase_refuses_after_admission_without_opening_the_store() {
     assert!(!scratch.db().exists());
 }
 
+/// Only an erase the markers confirm ends the start as owed (80). A read that failed confirms
+/// nothing, so it's custody's refusal (76), never owed and never nothing owed. Mutation: map a
+/// failed read to owed.
+#[test]
+fn only_a_confirmed_erase_refuses_as_owed() {
+    use crate::platform::Untrusted;
+
+    assert!(matches!(erase_gate(&Ok::<Option<()>, _>(None)), Ok(())));
+    assert!(matches!(
+        erase_gate(&Ok(Some(()))),
+        Err(BrainError::EraseOwed)
+    ));
+    for error in [
+        Untrusted::Missing,
+        Untrusted::Reparse,
+        Untrusted::Unsafe,
+        Untrusted::Io,
+    ] {
+        assert!(
+            matches!(
+                erase_gate::<()>(&Err(error)),
+                Err(BrainError::Store(StoreError::Folder(refused)))
+                    if refused.kind() == io::ErrorKind::AlreadyExists
+            ),
+            "{error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_owed_erase_refuses_at_the_gate_before_the_log_or_the_store() {
+    let scratch = Scratch::new("root-erase-gate");
+    let (mut pre, _holding) = Scripted::new(&scratch, Start::Held);
+    pre.clear_error = Some(BrainError::EraseOwed);
+    let pair = FakePair::default();
+    assert_eq!(
+        staged(&pair, &live(), later(), &mut pre).await,
+        Err(ParentBoundError::EraseOwed)
+    );
+    assert_eq!(pre.calls, ["clear"]);
+    assert_eq!(pair.reached(), 2, "admitted, never served");
+    assert!(!scratch.dir().exists(), "no log and no store");
+}
+
+#[tokio::test]
+async fn a_busy_profile_refuses_before_any_stage_with_nothing_made() {
+    let scratch = Scratch::new("root-busy");
+    let (mut pre, _holding) = Scripted::new(&scratch, Start::Held);
+    let pair = FakePair::default();
+    let ran = Box::pin(run(
+        pair.clone(),
+        &live(),
+        later(),
+        &mut pre,
+        || Err(CustodyError::Busy),
+        || Ok(Slot::default()),
+    ))
+    .await;
+    assert_eq!(ran, Err(ParentBoundError::Busy));
+    assert!(pre.calls.is_empty(), "{:?}", pre.calls);
+    assert_eq!(pair.reached(), 0, "no READY");
+    assert!(!scratch.dir().exists(), "nothing made");
+}
+
+/// A started logger's stand-in: when it's dropped, reports whether that was on the test's own
+/// thread and whether custody was still held.
+struct Witness {
+    test: std::thread::ThreadId,
+    custody: Weak<()>,
+    dropped: mpsc::Sender<(bool, bool)>,
+}
+
+impl Witness {
+    fn new(custody: Weak<()>) -> (Self, mpsc::Receiver<(bool, bool)>) {
+        let (dropped, seen) = mpsc::channel();
+        let test = std::thread::current().id();
+        (
+            Self {
+                test,
+                custody,
+                dropped,
+            },
+            seen,
+        )
+    }
+}
+
+impl Drop for Witness {
+    fn drop(&mut self) {
+        let here = std::thread::current().id() == self.test;
+        self.dropped
+            .send((here, self.custody.upgrade().is_some()))
+            .ok();
+    }
+}
+
+/// The parent is lost while the log starts: the fence after the log refuses, nothing opens, and
+/// the finished logger closes at settlement, after custody and off the dispatcher. Mutations: no
+/// fence after the log; close the logger in place.
+#[tokio::test]
+async fn a_loss_during_a_slow_log_start_opens_nothing_and_closes_the_logger() {
+    let scratch = Scratch::new("root-slow-log");
+    let shell = live();
+    let token = Arc::new(());
+    let (witness, seen) = Witness::new(Arc::downgrade(&token));
+    let (mut pre, _holding) = Scripted::new(&scratch, Start::Held);
+    let lost = shell.clone();
+    pre.log_start = Some(Box::new(move || {
+        assert!(!lost.publish(1), "the claim came first");
+        let started: Box<dyn Send> = Box::new(witness);
+        Ok(started)
+    }));
+    let pair = FakePair::default();
+    let ran = Box::pin(run(
+        pair.clone(),
+        &shell,
+        later(),
+        &mut pre,
+        || Ok(SessionCustody::fixture(token)),
+        || Ok(Slot::default()),
+    ))
+    .await;
+    assert_eq!(ran, Err(ParentBoundError::Refused));
+    assert_eq!(pre.calls, ["clear", "log"]);
+    assert_eq!(pair.reached(), 2, "admitted, never served");
+    assert!(!scratch.db().exists(), "no store opened");
+    assert_eq!(
+        seen.try_recv(),
+        Ok((false, false)),
+        "closed off the dispatcher, after custody"
+    );
+}
+
+/// A start whose await is dropped before its logger is ready still closes that logger, on the
+/// blocking thread. Mutation: run the start on the dispatcher.
+#[tokio::test]
+async fn an_abandoned_log_start_closes_its_logger_off_the_dispatcher() {
+    let scratch = Scratch::new("root-abandoned-log");
+    let (witness, seen) = Witness::new(Weak::new());
+    let (entered_tx, entered) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let (mut pre, _holding) = Scripted::new(&scratch, Start::Held);
+    pre.log_start = Some(Box::new(move || {
+        entered_tx.send(()).ok();
+        released.recv_timeout(PATIENCE).ok();
+        let started: Box<dyn Send> = Box::new(witness);
+        Ok(started)
+    }));
+    let (pair, shell) = (FakePair::default(), live());
+    let mut running = Box::pin(staged(&pair, &shell, later(), &mut pre));
+    let waiting = tokio::task::spawn_blocking(move || entered.recv_timeout(PATIENCE));
+    timeout(PATIENCE, async {
+        tokio::select! {
+            ran = &mut running => panic!("the log start is held: {ran:?}"),
+            heard = waiting => heard.expect("the listener").expect("the start entered"),
+        }
+    })
+    .await
+    .expect("the start enters in time");
+    drop(running);
+    release.send(()).expect("the start waits");
+    assert_eq!(
+        seen.recv_timeout(PATIENCE),
+        Ok((false, false)),
+        "closed on the blocking thread"
+    );
+}
+
+/// A logger already handed over when its wait is dropped closes on a blocking thread, not on the
+/// dispatcher that dropped the wait. Mutation: `Claim` drops nothing itself.
+#[tokio::test]
+async fn a_logger_sent_to_a_dropped_wait_closes_off_the_dispatcher() {
+    let (witness, seen) = Witness::new(Weak::new());
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let started: Box<dyn Send> = Box::new(witness);
+    assert!(sender.send(Ok(started)).is_ok(), "the wait is open");
+    drop(Claim(receiver));
+    assert_eq!(
+        seen.recv_timeout(PATIENCE),
+        Ok((false, false)),
+        "closed on a blocking thread"
+    );
+}
+
 /// History another connection holds is a busy profile, which the shell shows as such.
 #[tokio::test]
 async fn a_shared_store_refuses_as_busy_after_admission() {
@@ -605,7 +789,7 @@ async fn run_to(name: &str, ends: Ended, lose: Option<LoseAt>) -> Ran {
     }
 }
 
-const STAGES: [&str; 4] = ["init", "open", "accounts", "containment"];
+const STAGES: [&str; 5] = ["clear", "log", "open", "accounts", "containment"];
 
 #[tokio::test]
 async fn a_served_quit_settles_every_stage_and_exits_cleanly() {
@@ -642,7 +826,7 @@ async fn a_loss_once_ready_stops_before_any_stage_starts() {
 async fn a_loss_after_the_claim_stops_at_the_next_checkpoint() {
     let ran = run_to("pb-lose-open", Ended::Lost, Some(LoseAt::Open)).await;
     assert_eq!(ran.result, Err(ParentBoundError::Incomplete));
-    assert_eq!(ran.calls, ["init", "open"]);
+    assert_eq!(ran.calls, ["clear", "log", "open"]);
     assert_eq!(ran.pair.reached(), 2, "admitted, never served");
     assert!(!ran.item.present());
     assert!(ran.custody.upgrade().is_none());
@@ -668,8 +852,12 @@ impl Prerequisites for Unready {
         Err(NotReady)
     }
 
-    fn init(&mut self) -> Result<ProcessInit, BrainError> {
-        panic!("init runs only once ready")
+    fn clear(&mut self, _: &SessionCustody) -> Result<(), BrainError> {
+        panic!("the erase gate runs only once ready")
+    }
+
+    fn log(&mut self, _: &SessionCustody) -> Result<LogStart, BrainError> {
+        panic!("the log starts only once ready")
     }
 
     fn open(&mut self, _: &SessionCustody, _: &mut bool) -> Result<OpenedState, BrainError> {
@@ -693,7 +881,7 @@ impl Prerequisites for Unready {
 
 /// A preflight over `calls` native calls that fires `during` once `after` of them were made, or
 /// before it answers when it makes none, as a latched answer does; it refuses the way first
-/// light does once `live` says no. `init` records that the stages started, and refuses.
+/// light does once `live` says no. `clear` records that the stages started, and refuses.
 struct Checking<F> {
     calls: usize,
     after: usize,
@@ -716,7 +904,7 @@ impl<F: FnMut()> Checking<F> {
 
 #[expect(
     clippy::panic_in_result_fn,
-    reason = "a stage past a refused init fails the test"
+    reason = "a stage past a refused erase gate fails the test"
 )]
 impl<F: FnMut()> Prerequisites for Checking<F> {
     fn preflight(&mut self, live: &mut dyn FnMut() -> bool) -> Result<(), ParentBoundError> {
@@ -739,13 +927,17 @@ impl<F: FnMut()> Prerequisites for Checking<F> {
         Ok(())
     }
 
-    fn init(&mut self) -> Result<ProcessInit, BrainError> {
+    fn clear(&mut self, _: &SessionCustody) -> Result<(), BrainError> {
         self.started = true;
         Err(BrainError::Process(io::ErrorKind::Interrupted.into()))
     }
 
+    fn log(&mut self, _: &SessionCustody) -> Result<LogStart, BrainError> {
+        panic!("no log starts once the erase gate refused")
+    }
+
     fn open(&mut self, _: &SessionCustody, _: &mut bool) -> Result<OpenedState, BrainError> {
-        panic!("nothing opens once init refused")
+        panic!("nothing opens once the erase gate refused")
     }
 
     fn accounts(
@@ -755,11 +947,11 @@ impl<F: FnMut()> Prerequisites for Checking<F> {
         _: Arc<SessionLock>,
         _: Option<BoundOpen>,
     ) -> Result<(Accounts, VaultHeld), BrainError> {
-        panic!("no accounts start once init refused")
+        panic!("no accounts start once the erase gate refused")
     }
 
     fn containment(&mut self) -> Result<Option<Arc<Job>>, BrainError> {
-        panic!("no containment once init refused")
+        panic!("no containment once the erase gate refused")
     }
 }
 
@@ -817,7 +1009,11 @@ async fn a_preflight_that_stays_live_makes_every_call_before_the_stages() {
     let pair = FakePair::default();
     let mut pre = Checking::new(3, 3, || {});
     let ran = staged(&pair, &live(), later(), &mut pre).await;
-    assert_eq!(ran, Err(ParentBoundError::Refused), "init refused");
+    assert_eq!(
+        ran,
+        Err(ParentBoundError::Refused),
+        "the erase gate refused"
+    );
     assert_eq!(pre.made, 3);
     assert!(pre.started, "the stages came after the preflight");
     assert_eq!(pair.reached(), 2);
@@ -846,8 +1042,8 @@ async fn unready_prerequisites_refuse_after_a_full_admission_before_any_stage() 
 
 /// A committed start whose parent is already lost, or whose clock already ran out, refuses on
 /// entry, before it asks whether it's ready.
-#[test]
-fn the_stage_driver_fences_on_entry_before_asking_whether_its_ready() {
+#[tokio::test]
+async fn the_stage_driver_fences_on_entry_before_asking_whether_its_ready() {
     for lost in [true, false] {
         let shell = live();
         let committed = shell.claim_commit().expect("the one claim");
@@ -860,7 +1056,7 @@ fn the_stage_driver_fences_on_entry_before_asking_whether_its_ready() {
         let (_session, cell) = watch::channel(false);
         let mut root = Root::<NoItem>::new();
         assert_eq!(
-            root.stage(&mut Unready { ask: false }, &shell, by, &cell, &committed),
+            Box::pin(root.stage(&mut Unready { ask: false }, &shell, by, &cell, &committed)).await,
             Err(ParentBoundError::Refused),
             "lost: {lost}"
         );
@@ -987,11 +1183,13 @@ mod first_light {
         legacy_absent(&OnceLock::new(), live, |_| Ok(errSecItemNotFound))
     }
 
-    /// First light's preflight, ready, open and containment, with the legacy check on fake status
-    /// answers, offline accounts on a fake vault and no process-wide init; it records whether the
-    /// authority was there before the accounts, and whether `open` was asked.
+    /// First light's preflight, ready, erase gate, open and containment, with the legacy check on
+    /// fake status answers, offline accounts on a fake vault and no process-wide services; with
+    /// `logs` it makes the log's folder as first light does, and installs no logger. It records
+    /// whether the authority was there before the accounts, and whether `open` was asked.
     struct Offline {
         inner: FirstLight,
+        logs: bool,
         authority: Option<bool>,
         opened: bool,
     }
@@ -1007,6 +1205,7 @@ mod first_light {
                     legacy,
                     ..FirstLight::new()
                 },
+                logs: false,
                 authority: None,
                 opened: false,
             }
@@ -1022,8 +1221,16 @@ mod first_light {
             self.inner.ready()
         }
 
-        fn init(&mut self) -> Result<ProcessInit, BrainError> {
-            Ok(ProcessInit::default())
+        fn clear(&mut self, custody: &SessionCustody) -> Result<(), BrainError> {
+            self.inner.clear(custody)
+        }
+
+        fn log(&mut self, custody: &SessionCustody) -> Result<LogStart, BrainError> {
+            if self.logs {
+                let lock = custody.lock().expect("real custody");
+                drop(platform::brain_log(lock)?);
+            }
+            Ok(LogStart::Done(ProcessInit::default()))
         }
 
         fn open(
@@ -1903,20 +2110,56 @@ mod first_light {
         clean(&support, &[SESSION_LOCK, STORE_FILE, AUTHORITY_FILE]);
     }
 
-    /// Run only by the test below, as a child: init installs process-wide services.
+    /// Run only by the test below, as a child in a fixture Support folder: the log installs the
+    /// process's logger. The scene service runs before the log's blocking start.
     #[test]
     #[ignore = "subprocess fixture that installs process-wide services"]
     fn init_child() {
         if std::env::var_os(INIT_CHILD).is_none() {
             return;
         }
-        let started = FirstLight::new().init().is_ok();
+        let support = std::env::current_dir().unwrap();
+        let custody = custody_at(&support).unwrap();
+        let mut pre = FirstLight::new();
+        let cleared = pre.clear(&custody).is_ok();
+        let Ok(LogStart::Run(start)) = pre.log(&custody) else {
+            std::process::exit(1);
+        };
+        let scene = kumochi_scene::deferred::running();
         let quiet = !tracing::dispatcher::has_been_set();
-        std::process::exit(if started && quiet && kumochi_scene::deferred::running() {
+        let logger = start();
+        let installed = logger.is_ok() && tracing::dispatcher::has_been_set();
+        // The writer drops what it hasn't written when the logger closes, so wait for the line.
+        let written = written_line(&support.join(DATA_DIR).join(LOGS_DIR));
+        drop(logger);
+        std::process::exit(if cleared && scene && quiet && installed && written {
             INITIALIZED
         } else {
             1
         });
+    }
+
+    /// Whether a whole `brain started` line reaches the one file in `logs` within 10 seconds.
+    fn written_line(logs: &Path) -> bool {
+        let by = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < by {
+            let line = std::fs::read_dir(logs)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+                .any(|text| {
+                    text.lines()
+                        .next()
+                        .is_some_and(|first| first.contains("brain started"))
+                        && text.contains('\n')
+                });
+            if line {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
     }
 
     fn fixture_exit(dir: &Path, test: &str) -> Option<i32> {
@@ -1960,15 +2203,207 @@ mod first_light {
         status.code()
     }
 
+    /// The one log file in `product`'s `logs`, read and removed with its folder.
+    fn take_log(product: &Path) -> (String, Vec<u8>) {
+        let logs = product.join(LOGS_DIR);
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(&logs).expect("the brain's logs") {
+            let path = entry.expect("a log").path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            found.push((name, std::fs::read(&path).expect("read the log")));
+            std::fs::remove_file(&path).expect("remove the log");
+        }
+        std::fs::remove_dir(&logs).expect("remove the logs folder");
+        assert_eq!(found.len(), 1, "one file a day");
+        found.remove(0)
+    }
+
+    /// First light's log runs the admitted logger in custody's `logs`: one `kumochi-brain` file
+    /// whose first line is the fixed start line, and no line names the Support folder.
+    /// Mutation: the start writes no first line.
     #[test]
-    fn first_light_init_starts_the_services_with_no_file_log_or_subscriber() {
-        let scratch = Scratch::new("fl-init");
-        std::fs::create_dir_all(scratch.dir()).expect("scratch folder");
-        assert_eq!(fixture_exit(scratch.dir(), "init_child"), Some(INITIALIZED));
-        assert_eq!(
-            std::fs::read_dir(scratch.dir()).expect("scratch").count(),
-            0,
-            "no log folder or file"
+    #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+    fn first_light_logs_to_custodys_folder_through_the_admitted_logger() {
+        use crate::test_support::SENTINEL;
+        use kumochi_protocol::constants::{BRAIN_EXE, BRAIN_LOG, EDITION};
+
+        let support = offline_fixture(&format!("fl-init-{SENTINEL}"));
+        assert_eq!(fixture_exit(&support, "init_child"), Some(INITIALIZED));
+        let product = support.join(DATA_DIR);
+        assert_eq!(entries(&product), sorted(&[LOGS_DIR, SESSION_LOCK]));
+        let (name, bytes) = take_log(&product);
+        clean(&support, &[SESSION_LOCK]);
+        assert!(name.starts_with(&format!("{BRAIN_LOG}.")), "{name}");
+        let text = String::from_utf8(bytes).expect("text lines");
+        let first = text.lines().next().unwrap_or_default();
+        let fields = format!(
+            " INFO {BRAIN_EXE}: brain started build={:?} identity={DATA_DIR:?} edition={EDITION:?}",
+            kumochi_protocol::BUILD_ID
         );
+        assert!(first.ends_with(&fields), "{first}");
+        assert!(!text.contains(SENTINEL), "no line names the Support folder");
+    }
+
+    /// An owed erase refuses after admission with nothing made: no brain log, no store, no
+    /// authority; the settlement is clean, so the start ends 80. The held read admits the marker
+    /// first, so a read that always failed couldn't pass. Mutation: the gate reads nothing.
+    #[tokio::test]
+    #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+    async fn an_owed_erase_refuses_before_the_log_and_the_store() {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        use crate::erase::{Models, owed_held};
+
+        const MARKER: &str = "erase-keep-models.pending";
+        let support = offline_fixture("fl-erase-owed");
+        drop(SessionCustody::bootstrap_at(&support).expect("an earlier run's root"));
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(support.join(DATA_DIR).join(MARKER))
+            .expect("an owed erase");
+        let custody = custody_at(&support).expect("custody");
+        let lock = custody.lock().expect("real custody");
+        assert_eq!(lock.marker_len(MARKER), Ok(Some(0)));
+        assert!(matches!(owed_held(lock), Ok(Some(owed)) if owed.models == Models::Keep));
+        drop(custody);
+        let mut pre = Offline {
+            logs: true,
+            ..Offline::new()
+        };
+        assert_eq!(
+            run_quit(&support, &mut pre, || Ok(Slot::default())).await,
+            Err(ParentBoundError::EraseOwed)
+        );
+        assert!(!pre.opened, "no store opened");
+        clean(&support, &[MARKER, SESSION_LOCK]);
+    }
+
+    /// A root moved from custody's chain after custody took it: the erase gate refuses before
+    /// anything is read or made (76 at the stage), and settlement fails the instance, so the
+    /// process ends 70. Mutation: the gate skips its chain check.
+    #[tokio::test]
+    #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+    async fn a_root_moved_before_the_gate_makes_nothing_and_settles_incomplete() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        let support = offline_fixture("fl-gate-moved");
+        let (product, moved) = (support.join(DATA_DIR), support.join("moved"));
+        let move_root = || {
+            std::fs::rename(&product, &moved).expect("move the root");
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&product)
+                .expect("a stand-in root");
+        };
+        let custody = custody_at(&support).expect("custody");
+        move_root();
+        assert!(matches!(
+            FirstLight::new().clear(&custody),
+            Err(BrainError::Store(StoreError::Folder(error)))
+                if error.kind() == io::ErrorKind::AlreadyExists
+        ));
+        drop(custody);
+        let restore = || {
+            std::fs::remove_dir(&product).expect("remove the stand-in");
+            std::fs::rename(&moved, &product).expect("restore the root");
+        };
+        restore();
+        let mut pre = Offline {
+            logs: true,
+            ..Offline::new()
+        };
+        let ran = timeout(
+            PATIENCE,
+            Box::pin(run(
+                FakePair::ending(Ended::Quit { deadline: later() }),
+                &live(),
+                later(),
+                &mut pre,
+                || {
+                    let custody = custody_at(&support);
+                    move_root();
+                    custody
+                },
+                || Ok(Slot::default()),
+            )),
+        )
+        .await
+        .expect("the run settles");
+        assert_eq!(ran, Err(ParentBoundError::Incomplete));
+        assert!(!pre.opened);
+        assert!(entries(&product).is_empty(), "nothing in the stand-in");
+        restore();
+        clean(&support, &[SESSION_LOCK]);
+    }
+
+    /// A marker the held read can't admit, a folder at its name, confirms nothing: the start is
+    /// custody's refusal (76), never an owed erase (80), and nothing is logged or opened.
+    /// Mutation: map a failed read to owed.
+    #[tokio::test]
+    #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+    async fn an_unreadable_marker_refuses_as_custody_not_as_owed() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        const MARKER: &str = "erase-remove-models.pending";
+        let support = offline_fixture("fl-erase-unread");
+        drop(SessionCustody::bootstrap_at(&support).expect("an earlier run's root"));
+        let marker = support.join(DATA_DIR).join(MARKER);
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&marker)
+            .expect("a folder at the marker's name");
+        let custody = custody_at(&support).expect("custody");
+        assert_eq!(
+            custody.lock().expect("real custody").marker_len(MARKER),
+            Err(crate::platform::Untrusted::Unsafe)
+        );
+        drop(custody);
+        let mut pre = Offline {
+            logs: true,
+            ..Offline::new()
+        };
+        assert_eq!(
+            run_quit(&support, &mut pre, || Ok(Slot::default())).await,
+            Err(ParentBoundError::Refused)
+        );
+        assert!(!pre.opened, "no store opened");
+        assert_eq!(
+            entries(&support.join(DATA_DIR)),
+            sorted(&[MARKER, SESSION_LOCK]),
+            "no log"
+        );
+        std::fs::remove_dir(&marker).expect("remove the marker folder");
+        clean(&support, &[SESSION_LOCK]);
+    }
+
+    /// A link at `logs` refuses the log (76) and nothing follows it or opens the store.
+    #[tokio::test]
+    #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+    async fn a_refused_logs_folder_ends_the_start_before_the_store() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        let support = offline_fixture("fl-logs-link");
+        drop(SessionCustody::bootstrap_at(&support).expect("an earlier run's root"));
+        let elsewhere = support.join("elsewhere");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&elsewhere)
+            .expect("a link target");
+        std::os::unix::fs::symlink(&elsewhere, support.join(DATA_DIR).join(LOGS_DIR))
+            .expect("a link at logs");
+        let mut pre = Offline {
+            logs: true,
+            ..Offline::new()
+        };
+        assert_eq!(
+            run_quit(&support, &mut pre, || Ok(Slot::default())).await,
+            Err(ParentBoundError::Refused)
+        );
+        assert!(!pre.opened, "no store opened");
+        assert!(entries(&elsewhere).is_empty(), "the link wasn't followed");
+        std::fs::remove_dir(&elsewhere).expect("remove the link target");
+        clean(&support, &[LOGS_DIR, SESSION_LOCK]);
     }
 }

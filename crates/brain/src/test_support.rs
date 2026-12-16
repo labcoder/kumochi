@@ -301,9 +301,10 @@ pub(crate) fn files(dir: &Path) -> std::collections::BTreeMap<std::ffi::OsString
 }
 
 /// Runs the test `name` again alone in a child process, for a test whose process-wide state (the
-/// drawing receipt's observation, or a long hold of the spawn lock) must not reach the tests beside
-/// it; true in the parent, once the child passed.
-#[cfg(any(windows, all(draw_replay, debug_assertions)))]
+/// drawing receipt's observation, a long hold of the spawn lock, or the process's logger) must not
+/// reach the tests beside it; true in the parent, once the child passed. An ignored test's child
+/// runs too.
+#[cfg(any(windows, target_os = "macos", all(draw_replay, debug_assertions)))]
 #[expect(
     clippy::disallowed_methods,
     reason = "the isolated fixture child is spawned under the shared spawn lock"
@@ -317,7 +318,7 @@ pub(crate) fn ran_in_child(name: &str) -> bool {
     }
     let spawn = crate::platform::spawn_lock();
     let child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name])
+        .args(["--exact", "--include-ignored", name])
         .env(CHILD, "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

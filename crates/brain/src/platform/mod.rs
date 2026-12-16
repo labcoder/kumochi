@@ -158,6 +158,19 @@ impl InstanceLock {
     pub(crate) fn intact(&self) -> bool {
         match *self {}
     }
+
+    pub(crate) fn marker_len(&self, _: &str) -> Result<Option<u64>, Untrusted> {
+        match *self {}
+    }
+}
+
+/// A log's blocking start, owned, so it runs off the dispatcher. It returns the started logger,
+/// which closes when dropped.
+pub(crate) type LogInstall = Box<dyn FnOnce() -> Result<Box<dyn Send>, crate::BrainError> + Send>;
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn brain_log(lock: &InstanceLock) -> Result<LogInstall, crate::BrainError> {
+    match *lock {}
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -226,6 +239,8 @@ pub(crate) use macos::instance::tests::{
 };
 #[cfg(target_os = "macos")]
 pub(crate) use macos::instance::{InstanceLock, KeychainItem as InstanceItem, instance_custody};
+#[cfg(target_os = "macos")]
+pub(crate) use macos::log::brain_log;
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::capture::{display_at, screen_capturer};

@@ -74,7 +74,7 @@ impl<P: AdmissionPair> AdmissionPair for Observed<P> {
     }
 }
 
-const STAGES: [&str; 4] = ["init", "open", "accounts", "containment"];
+const STAGES: [&str; 5] = ["clear", "log", "open", "accounts", "containment"];
 
 /// A valid profile no default matches, so only a hand-over of this exact value passes.
 const PROFILE: TextMetricsV1 = TextMetricsV1 {

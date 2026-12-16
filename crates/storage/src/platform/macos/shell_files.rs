@@ -183,8 +183,9 @@ impl AdmittedLock {
     }
 
     /// Creates or admits `logs` beneath the product folder this lock was taken in, through the held
-    /// descriptors, on handles of its own. The lock's checked chain doesn't grow, so a later fault
-    /// at `logs` fails the storage, not [`AdmittedLock::check`].
+    /// descriptors, on handles of its own. The lock's checked chain doesn't grow, so for a lock
+    /// that holds only the product folder's chain a later fault at `logs` fails the storage, not
+    /// [`AdmittedLock::check`].
     ///
     /// # Errors
     /// As [`open_shell_storage`]'s `logs` step: a chain that no longer passes, a moved product
@@ -200,7 +201,9 @@ impl AdmittedLock {
     /// The length of the regular file `name` directly in the held product folder, or `None` when
     /// nothing has that name. It is admitted as [`crate::marker`] admits a marker, and an absent
     /// name's folder is flushed first, as there. The chain is checked before and after; no link
-    /// is followed and no descriptor is lent.
+    /// is followed and no descriptor is lent. Closing the file it opened drops this process's
+    /// POSIX record locks on it, which is safe as designed: the session lock is `flock`, and the
+    /// brain reads its erase markers before SQLite opens anything.
     ///
     /// # Errors
     /// A name that isn't one component, a chain that no longer passes, a link, folder, second

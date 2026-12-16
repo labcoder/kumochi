@@ -648,10 +648,13 @@ fn open_state_held(
 ) -> Result<OpenedState, BrainError> {
     let folder = profile.data_dir().to_owned();
     // shortcut: a parent-bound start can't run an owed erase, so it refuses to open; run it here
-    // when this platform's credential store can name every entry.
-    if !matches!(erase::owed(&folder), Ok(None)) {
-        return Err(BrainError::EraseOwed);
-    }
+    // when this platform's credential store can name every entry. Custody's loan reads through
+    // its held chain, as the erase gate did; a test's own lock reads its folder by pathname.
+    parent_bound::erase_gate(
+        &profile
+            .custody()
+            .map_or_else(|| erase::owed(&folder), erase::owed_held),
+    )?;
     let store = folder.join(STORE_FILE);
     OpenedState::open_marking(
         || {
