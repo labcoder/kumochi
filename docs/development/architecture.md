@@ -378,9 +378,12 @@ The brain reaches every shared protected operation through one facade, `platform
 with one signature per operation on every target; Windows-only operations such as `hold_file` stay
 direct calls into `kumochi-storage`. On Windows the facade forwards to `kumochi-storage`. On macOS
 `hold_chain` and `owner_only_dir` forward, `private_dir` has nothing to add to a folder that is
-already private, and model holds use the generic chain; markers, plain holds, deletion and the
-other model operations return `Unsupported` until the native adapters are activated, except that
-an absent marker reads as none, so a profile that never owed anything opens. A marker is a
+already private, and in shipped builds model holds use the generic chain; markers, plain holds,
+deletion and the other model operations return `Unsupported` until the native adapters are
+activated, except that an absent marker reads as none, so a profile that never owed anything opens.
+The brain's own tests already forward the model operations to storage's anchored ones (OSC-1509),
+so the native check runs the code its activation turns on; after that check, removing the test
+gate is what activates them. A marker is a
 `Marker` on both systems, read with `len` and deleted with `unmark`. Deletion and marker
 durability still differ: macOS flushes the folder after an unmark or a deleted tree, checks the
 tree's own parent chain, and stops 32 folders deep, while Windows relies on the caller's held
@@ -415,7 +418,10 @@ That has to fail safe, so test support only ever takes something away: a device 
 stub that reports itself unavailable, never the other way round.
 
 Storage's test support can't fail safe that way: its pause hooks stall a protected walk or write,
-and the Mac's model anchor moves where models live. Neither can the vendored NativeShell crates':
+and the Mac's model anchor moves where models live. With test support on, the Mac's model anchor
+is only the one a test sets: before that, finding the anchor refuses `Io` rather than falling back
+to the user's real Application Support, and setting it refuses a root that shares a folder with
+that Support folder, resolved through links. Neither can the vendored NativeShell crates':
 nsh-engine's hooks remove a Direct3D 12 device or fail a shader visual's waits, and
 nsh-platform-windows's turns them on. So `kumochi-storage`, `nsh-engine` and `nsh-platform-windows` refuse
 to compile `test-support` without debug assertions, and no release build can carry them, whatever
