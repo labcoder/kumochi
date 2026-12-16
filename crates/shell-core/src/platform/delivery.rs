@@ -131,6 +131,11 @@ mod tests {
     use super::{EventTime, KeyLayout, Refusal};
 
     #[test]
+    fn an_event_read_in_no_layout_is_current() {
+        assert!(EventTime::new(Instant::now()).layout_current());
+    }
+
+    #[test]
     fn a_refused_rearm_names_the_check_that_refused() {
         let at = EventTime::new(Instant::now());
         assert_eq!(at.recovery_time(), Err(Refusal::Unread));
