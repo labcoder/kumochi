@@ -660,7 +660,7 @@ fn spawn_and_subscriber_failure_revoke_and_release_unpublished_owners() {
     assert_eq!(fixture.namespaces.load(Ordering::SeqCst), 0);
     let owner = start(&fixture, today());
     let late = owner.writer();
-    let failed = owner.publish(|dispatch| {
+    let failed = owner.publish(Targets::new(), |dispatch| {
         drop(dispatch);
         Err(StartError::Subscriber)
     });
@@ -756,4 +756,32 @@ fn loss_counters_saturate_instead_of_wrapping() {
     counts.add(Count::Full, usize::MAX);
     counts.add(Count::Full, 1);
     assert_eq!(counts.snapshot().get(Count::Full), usize::MAX);
+}
+
+#[test]
+fn a_filtered_target_writes_nothing_and_the_build_level_still_caps_an_allowed_one() {
+    let fixture = Arc::new(Fixture::default());
+    let (paused, arrived, release) = pause();
+    *fixture.write_pause.lock().unwrap() = Some(paused);
+    let filter = Targets::new()
+        .with_default(tracing::Level::TRACE)
+        .with_target("dropped", tracing::level_filters::LevelFilter::OFF);
+    let owner = start(&fixture, today())
+        .publish(filter, |dispatch| {
+            tracing::dispatcher::with_default(&dispatch, || {
+                tracing::error!(target: "dropped", "FILTERED_MARKER");
+                tracing::trace!(target: "allowed", "BELOW_LEVEL_MARKER");
+                tracing::info!(target: "allowed", "kept");
+            });
+            Ok(())
+        })
+        .unwrap();
+    arrived.recv_timeout(WAIT).unwrap();
+    release.send(()).unwrap();
+    let counts = owner.close();
+    let written = String::from_utf8(fixture.bytes.lock().unwrap().clone()).unwrap();
+    assert!(written.ends_with(" INFO allowed: kept\n"), "{written}");
+    assert_eq!(written.lines().count(), 1, "{written}");
+    assert_eq!(counts.get(Count::Submitted), 1);
+    assert_eq!(counts.get(Count::Written), 1);
 }

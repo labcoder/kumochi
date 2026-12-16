@@ -78,9 +78,9 @@ jobs:
         run: >-
           cargo test --locked --offline --no-fail-fast
           -p kumochi-brain -p kumochi-shell-core --lib platform::trust_roots::mac_tls::
-      - name: Shell logging tests
+      - name: Logging tests
         run: >-
-          cargo test --locked --offline --no-fail-fast -p kumochi-shell-core --lib platform::logging::
+          cargo test --locked --offline --no-fail-fast -p kumochi-logging
       - name: Host anchor and custody tests
         run: >-
           cargo test --locked --offline --no-fail-fast

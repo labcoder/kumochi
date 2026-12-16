@@ -1,0 +1,43 @@
+# The Mac file logger
+
+`crates/logging` (`kumochi-logging`) writes a process's `tracing` events to the product folder's
+`logs`, through storage's admitted file operations. Today the Mac shell uses it
+(`shell-core`'s `platform::macos::Admitted`); it is a crate of its own so the parent-bound brain
+can use the same writer. Windows processes keep `tracing_appender` in their own `logging`
+modules, with synchronous writes; moving them onto this logger would be a separate change.
+
+```mermaid
+flowchart LR
+  Events["tracing events<br/>(any thread)"] -- "format, then try_send<br/>never blocks" --> Queue["queue<br/>64 records, 4096 bytes each"]
+  Queue --> Worker["writer thread<br/>rolls over on a new UTC day"]
+  Worker -- "append_log, retain_logs" --> Storage["ShellStorage<br/>(held product folder)"]
+  Panic["panic hook"] -- "location only, synchronous" --> Storage
+```
+
+## Contract
+
+- **Files.** `<prefix>.<date>.log`, one per process role and UTC day, seven kept. Prefixes are
+  letters, digits, `-` and `_` only. Files are opened and pruned only through `ShellStorage`, so the
+  writer never resolves a path again or follows a link ([store](store.md#macos-shell-file-admission)).
+- **Levels.** DEBUG in debug builds, INFO in release. `Logger::install`'s `filter` drops targets on
+  top of that; the shell passes none.
+- **Content.** Lines hold fixed messages, kinds, counts and numeric codes. Never prompts,
+  transcripts, screen text, images or tool arguments; secrets print `***`. A panic writes its
+  location only. A record that fails to format is dropped whole, never written in part.
+- **Losses are counted, not waited on.** A full queue, a contended or oversize record, a write or
+  open failure each counts and drops that record. The queue bound is its capacity, not a bound on
+  total loss. The panic line can be omitted too (inside the sink, after close or a refusal).
+- **Failures.** A failed open on rollover isn't retried that day. An admission refusal from the
+  folder is terminal: nothing more is written. A start that can't open the first file, spawn the
+  writer or install the subscriber fails and leaves no file owner behind.
+- **Close.** Dropping the `Logger` stops intake, joins the writer and flushes, so it blocks: drop it
+  before any window exists or in off-UI cleanup, never on a UI thread. The shell's `Admitted`
+  drops it before the instance lock. In a release build `panic = "abort"` runs the hook, then exits
+  without this cleanup.
+
+## Tests
+
+`cargo test -p kumochi-logging` runs the writer's tests against a fake store on every host. The
+admitted file operations are storage's, tested there. The shell's
+`a_logger_that_fails_after_its_file_opens_hands_the_held_lock_back` (ignored; it needs a
+commissioned fixture parent) checks that a failed install hands the lock back.
