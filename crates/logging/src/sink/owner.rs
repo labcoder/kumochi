@@ -9,12 +9,14 @@ use std::thread::{self, JoinHandle};
 
 use time::{Date, OffsetDateTime};
 use tracing_subscriber::field::RecordFields;
+use tracing_subscriber::filter::Targets;
 use tracing_subscriber::fmt::{
     FmtContext, FormatEvent, FormatFields, FormattedFields, MakeWriter, format,
 };
+use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::registry::LookupSpan;
 
-use crate::platform::logging::{Error, Log, Retention, Store};
+use super::{Error, Log, Retention, Store};
 
 /// Proposed queued-copy bounds, not measured responsiveness or formatting-allocation bounds.
 const QUEUE_RECORDS: usize = 64;
@@ -446,12 +448,16 @@ fn subscriber<L: Log + 'static>(
         .finish()
 }
 
+/// Why the logger didn't start.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum StartError {
+pub enum StartError {
+    /// The first day's file couldn't be opened, or its folder refused admission.
     #[error("initial log acquisition failed: {0}")]
     Storage(#[from] Error),
+    /// The writer thread couldn't be created.
     #[error("log worker creation failed")]
     Spawn(io::ErrorKind),
+    /// Something already installed the process's subscriber.
     #[error("logging was already started")]
     Subscriber,
 }
@@ -510,11 +516,20 @@ impl<B: Store> Logging<B> {
     pub(crate) fn writer(&self) -> Writer<B::Log> {
         self.writer.clone()
     }
-    pub(crate) fn install(self) -> Result<Self, StartError>
+    /// Installs the logger as the process's subscriber and panic hook. `filter` drops targets
+    /// on top of the build's level.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(
+            dead_code,
+            reason = "only the Mac's admitted storage installs it; other hosts run its tests"
+        )
+    )]
+    pub(crate) fn install(self, filter: Targets) -> Result<Self, StartError>
     where
         B::Log: 'static,
     {
-        let owner = self.publish(|dispatch| {
+        let owner = self.publish(filter, |dispatch| {
             tracing::dispatcher::set_global_default(dispatch).map_err(|_| StartError::Subscriber)
         })?;
         let writer = owner.writer();
@@ -523,12 +538,13 @@ impl<B: Store> Logging<B> {
     }
     fn publish(
         self,
+        filter: Targets,
         install: impl FnOnce(tracing::Dispatch) -> Result<(), StartError>,
     ) -> Result<Self, StartError>
     where
         B::Log: 'static,
     {
-        let subscriber = subscriber(self.writer(), format::format());
+        let subscriber = subscriber(self.writer(), format::format()).with(filter);
         if let Err(error) = install(tracing::Dispatch::new(subscriber)) {
             self.close();
             return Err(error);

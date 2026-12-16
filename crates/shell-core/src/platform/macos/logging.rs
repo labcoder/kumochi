@@ -1,19 +1,14 @@
-//! Opaque admitted files; no pathname reconstruction or descriptor escape.
-
-use std::io;
+//! The shell's logger in its lock's admitted storage.
 
 use crate::instance::InstanceLock;
+use kumochi_logging::Logger;
 use kumochi_protocol::constants;
-use kumochi_storage::{AcquisitionError, AdmittedLog, ShellStorage};
-use time::Date;
-
-use crate::platform::logging::owner::Logging;
-use crate::platform::logging::{self, Error, Log, Retention, Store};
+use tracing_subscriber::filter::{LevelFilter, Targets};
 
 /// Startup admission: the logger and the lock whose storage it writes to.
 /// Field order is drop order, so the logger closes and joins before the lock is released.
 pub struct Admitted {
-    _logging: Logging<Backend>,
+    _logging: Logger,
     _instance: InstanceLock,
 }
 
@@ -27,66 +22,15 @@ impl Admitted {
         let Some(storage) = instance.storage().cloned() else {
             return Err(instance);
         };
-        match Logging::start(Backend::new(storage, constants::SHELL_LOG)).and_then(Logging::install)
-        {
+        // No target filter beyond the build's level, which the logger applies.
+        let filter = Targets::new().with_default(LevelFilter::TRACE);
+        match Logger::install(storage, constants::SHELL_LOG, filter) {
             Ok(logging) => Ok(Self {
                 _logging: logging,
                 _instance: instance,
             }),
             Err(_) => Err(instance),
         }
-    }
-}
-
-pub(crate) struct Backend {
-    storage: ShellStorage,
-    prefix: String,
-}
-
-impl Backend {
-    pub(crate) fn new(storage: ShellStorage, prefix: &str) -> Self {
-        Self {
-            storage,
-            prefix: prefix.to_owned(),
-        }
-    }
-}
-
-impl Store for Backend {
-    type Log = AdmittedLog;
-
-    fn open(&mut self, day: Date) -> Result<AdmittedLog, Error> {
-        self.storage
-            .append_log(&logging::filename(&self.prefix, day)?)
-            .map_err(classify)
-    }
-
-    fn retain(&mut self, current: &AdmittedLog) -> Result<Retention, Error> {
-        self.storage
-            .retain_logs(&self.prefix, logging::KEEP_FILES, current)
-            .map(|r| Retention {
-                skipped: r.skipped,
-                incomplete: r.incomplete,
-            })
-            .map_err(classify)
-    }
-}
-
-impl Log for AdmittedLog {
-    fn append(&self, bytes: &[u8]) -> io::Result<()> {
-        let mut log = self;
-        io::Write::write_all(&mut log, bytes)
-    }
-    fn flush(&self) -> io::Result<()> {
-        let mut log = self;
-        io::Write::flush(&mut log)
-    }
-}
-
-fn classify(error: AcquisitionError) -> Error {
-    match error {
-        AcquisitionError::Open(kind) => Error::Open(kind),
-        AcquisitionError::Admission(_) => Error::SecurityRefused,
     }
 }
 

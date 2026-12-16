@@ -15,8 +15,6 @@ pub mod input;
 #[cfg(test)]
 #[path = "keys_conformance_tests.rs"]
 mod keys_conformance_tests;
-#[cfg(target_os = "macos")]
-pub(crate) mod logging;
 #[cfg_attr(
     not(any(test, target_os = "macos")),
     expect(
