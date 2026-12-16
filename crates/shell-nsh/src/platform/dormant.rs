@@ -175,15 +175,16 @@ impl<T: DormantAids> Aids for T {
     }
 
     fn microphones(natives: &Sender<NativeEvent>, work: Work) {
-        drop(natives.try_send(match work {
-            Work::Observe(ticket) => {
-                NativeEvent::MicrophoneObserved(ticket, Observation::Unavailable)
-            }
-            Work::Privacy(ticket) => {
-                NativeEvent::MicrophonePrivacy(ticket, PrivacyLaunch::Unavailable)
-            }
-        }));
+        no_microphones(natives, work);
     }
+}
+
+/// No microphone is listed, and the privacy settings aren't opened.
+pub(super) fn no_microphones(natives: &Sender<NativeEvent>, work: Work) {
+    drop(natives.try_send(match work {
+        Work::Observe(ticket) => NativeEvent::MicrophoneObserved(ticket, Observation::Unavailable),
+        Work::Privacy(ticket) => NativeEvent::MicrophonePrivacy(ticket, PrivacyLaunch::Unavailable),
+    }));
 }
 
 impl<T: DormantKeys> Keys for T {
@@ -352,6 +353,8 @@ mod tests {
 
     impl DormantPanels for Idle {}
 
+    impl DormantAids for Idle {}
+
     /// The Mac's keys are its own, and `macos.rs` checks its whole report.
     #[test]
     fn no_dormant_role_is_wired() {
@@ -428,7 +431,7 @@ mod tests {
 
     #[test]
     fn nothing_is_said_and_no_microphone_is_found() {
-        let said = Os::announce_start(None, Owner::detached());
+        let said = Idle::announce_start(None, Owner::detached());
         assert!(said.is_closed(), "every announcement is dropped");
         let (natives, heard) = async_channel::unbounded();
         Os::microphones(&natives, Work::Observe(1));

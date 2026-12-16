@@ -454,8 +454,9 @@ Match system (`AppsUseLightTheme`), the Mac reads `AppleInterfaceStyle`, which t
 appearance leaves alone, and `Unsupported` says dark, the palette's default.
 
 `dormant.rs` answers `Watch`, `Login` and `Aids` for a backend marked `DormantWatch`, `DormantLogin` and
-`DormantAids`: the Mac's login and aids, one file per role under `platform/macos/` until each lands, and `Unsupported`,
-though its `start` refuses before the root runs. `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
+`DormantAids`, which only `Unsupported` carries now, though its `start` refuses before the root runs.
+The Mac answers each in its own file under `platform/macos/`; its screen and fullscreen watches and
+its microphone list still answer as the dormant ones do. `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
 `DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
 menu bar item and serves the typing panel. `Keys` answers for a backend marked `DormantKeys`:
 `Unsupported`, whose `escape` would be its own plain Esc lease if it had one. A dormant `REPORT` wires none of those roles, so the pump fails the
@@ -564,9 +565,10 @@ nothing is saved beside it, so a choice the user made in Task Manager is what th
 - The platform's `Login` trait owns the entry. On Windows (`platform/windows/login.rs`) it is the
   per-user Run value, named for the edition (`ProductIdentity::display_name`, so a Dev build
   never touches an installed Kumochi) and holding this executable's quoted path, read with Task
-  Manager's Startup apps record of it (`login_state`). The Mac's `SMAppService` status is the
-  same contract, but its backend is dormant: `LOGIN` is false, nothing asks the system, and the
-  row isn't drawn.
+  Manager's Startup apps record of it (`login_state`). On the Mac (`platform/macos/login.rs`) it
+  is NativeShell's `LoginItem`, `SMAppService.mainApp`, whose approval wait in System Settings'
+  Login Items reads as `OffInStartupApps`. `LOGIN` stays false there until a signed bundle's
+  register, approval and removal are checked, so the row isn't drawn and nothing asks the system.
 - General showing asks `GeneralPress::ReadLogin` where the system keeps an entry (as Voice asks
   for its microphones), since Startup apps can change it meanwhile; a switch press asks
   `OpenAtLogin` under the settings view it was pressed on. The pump keeps one read or change out
@@ -1350,7 +1352,7 @@ existing Needs you notice after a completion doesn't speak. The alert carries on
 localized status, never the task title, and its `Debug` prints a length.
 
 The adapter delivers in pump order and defers an alert during a nested native placement.
-Before raising it, the UI thread checks the opening read back as shown, the pump's live
+On Windows, before raising it, the UI thread checks the opening read back as shown, the pump's live
 witness, and whether the link is quitting or restarting after an erase. Closing, replacing the
 peek with Chat or a drag preview, losing the dock, or ending the shell invalidates a queued alert.
 This does not cancel speech Windows already accepted.
@@ -1381,9 +1383,13 @@ unchanged), so it isn't used. An event raised on a window's
 host provider reached no UI Automation client, so the alert has its own provider, written by hand
 because windows-rs's `#[implement]` can't answer an unsupported pattern with a null pointer. It
 isn't agile, so COM calls it on the UI thread, and once the dock's binding retires it answers
-`UIA_E_ELEMENTNOTAVAILABLE`. NVDA, JAWS, other Narrator settings and macOS are unverified; a
-macOS adapter would post `NSAccessibilityAnnouncementRequestedNotification` on the application
-at medium priority.
+`UIA_E_ELEMENTNOTAVAILABLE`. NVDA, JAWS and other Narrator settings are unverified.
+
+On the Mac (`platform/macos/aids.rs`) NativeShell's `announce_for_accessibility` is the
+adapter: its Mac backend posts `NSAccessibilityAnnouncementRequestedNotification` on the
+application at medium priority, which needs no window of its own. The UI thread only reads the
+confirmed dock's peek opening, after any Place; the witness, quit and erase checks and the call run on the
+engine thread, where NativeShell takes it. `VoiceOver` hearing it is unverified.
 
 ### The tray
 
@@ -3542,7 +3548,8 @@ row and inset (`scroll::reader_sample`). A counted scroll command drops trackpad
 shown, so End or Latest is never followed by an older reader move carrying the command's count.
 `cargo test -p nsh-platform-macos --lib reader_input` and `--lib a_counted_command` check them. The patch also drops the package's dev-dependencies, which only its integration tests
 use, so Cargo runs its unit tests from the workspace. The tray tests run only on a Mac:
-`cargo test -p nsh-platform-macos --lib tray::tests`.
+`cargo test -p nsh-platform-macos --lib tray::tests`. The patch also exports the backend's
+`LoginItem`, which the core reaches only asynchronously and without its approval wait.
 
 The macOS patch implements `sensitive::Editors` for a single line. `Surface::new` installs the
 main-thread handler; a ticket finds a mounted editor by node and process-wide epoch, not by

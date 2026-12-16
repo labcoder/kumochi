@@ -66,7 +66,7 @@ const JOB_NOT_FOUND: isize = 6;
 const LAUNCH_DENIED_BY_USER: isize = 11;
 
 /// The app bundle's login item.
-pub(crate) struct LoginItem;
+pub struct LoginItem;
 
 // Each call drains what it autoreleased (the errors, their descriptions):
 // the core's login item thread lives as long as the app and has no run
