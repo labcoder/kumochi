@@ -159,7 +159,10 @@ as does a 400 `invalid_request_error` naming the exact `anthropic-workspace-id` 
 server, transport or catalog failures keep it Unconfirmed for a later Check.
 
 An entry takes pictures only when its own `capabilities.image_input.supported` is a literal
-`true`; absent, `null` or any other value means no, and never fails the Check. The other flags
+`true`; absent, `null` or any other value means no, and never fails the Check. The
+`capabilities` object is read by the brain's literal JSON reader (`json::literal`), so serde_json's
+embedded raw-value object is a plain object and a member name repeated anywhere in it refuses the
+whole object: that entry gets no picture or effort support. The other flags
 keep the documented-model list. That fact reaches the screen gate only while it is fresh: the
 current key's latest Check verified it. An inconclusive Check, a failed load, a refusal or a
 replaced key clears it, and only the next verifying Check of the current generation restores it,
@@ -918,6 +921,9 @@ up to 200 distinct slugs outside the final offer, including supported rows beyon
 They're for default repair only and authorize neither a request nor image capture. If a
 further distinct slug doesn't fit, the account can't prove a saved choice disappeared, so it
 doesn't repair that choice.
+Each row's members are read one by one by the literal JSON reader (`json::literal`): a member it
+refuses, or whose name the row repeats, counts as absent, so it confers no effort or image support,
+and serde_json's embedded raw-value object is never read as the value it wraps.
 An admitted row takes images only if its own `input_modalities` array names `"image"`. Those
 slugs go to the coordinator with the account's availability, the only fact a `ChatGPT` send's
 picture is granted on; no read, or a cleared list, lists none.

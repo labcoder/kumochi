@@ -9,13 +9,13 @@ use kumochi_protocol::message::{ConnectionKind, ModelSlug, RunId, ThreadId};
 use serde_json::{Value, json};
 
 use super::{EventKind, NewEvent, Store, StoreError};
-use crate::connections::anthropic::request::{literal, members};
 use crate::connections::chat::request::Call;
 use crate::connections::facts;
 use crate::context::{Body, ConnectionTag, Route};
 use crate::dispatch::ToolOutput;
 use crate::engines::anthropic::encode::{KeyHistory, ToolUse};
 use crate::engines::{CallId, DRAW, Opaque};
+use crate::json::{literal, members};
 
 /// The longest stored result read back: a full tool output, plus its call id, escaped, and the
 /// framing around them.
