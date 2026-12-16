@@ -13,6 +13,7 @@ use tokio::sync::Notify;
 use tokio::time::{Duration, timeout};
 use zeroize::Zeroizing;
 
+mod replacement;
 mod staging;
 
 #[tokio::test]

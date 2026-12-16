@@ -30,7 +30,7 @@ enum Record {
     Revocations,
 }
 
-fn setup(name: &str) -> (Scratch, PathBuf, String, FakeStore) {
+pub(super) fn setup(name: &str) -> (Scratch, PathBuf, String, FakeStore) {
     let scratch = Scratch::new(name);
     let path = scratch.db().with_file_name(SESSION_LOCK);
     let service = format!(
@@ -45,7 +45,7 @@ fn open(store: &FakeStore, service: &str, path: &Path) -> Vault<FakeStore> {
 }
 
 /// The vault's authority file, as another process would see it.
-fn raw(path: &Path) -> Connection {
+pub(super) fn raw(path: &Path) -> Connection {
     Connection::open(path.with_file_name(authority::FILE)).expect("raw authority connection")
 }
 

@@ -54,8 +54,12 @@ mod proof;
 #[path = "account_task_tests.rs"]
 mod task_tests;
 
-#[derive(Debug)]
 pub(super) enum Work {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no live replacement ingress yet")
+    )]
+    Replacement(super::connections::replacement::Job),
     Stage(super::connections::StageWork),
     Account(Job),
     GitHub {
@@ -70,6 +74,12 @@ pub(super) enum Work {
     Proof {
         reply: oneshot::Sender<Proof>,
     },
+}
+
+impl std::fmt::Debug for Work {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Work")
+    }
 }
 
 /// What a caller of [`Accounts::access`] gets: the bearer, or why there's none.
@@ -217,6 +227,7 @@ pub(crate) struct Accounts {
     pub(super) jobs: Option<std_mpsc::Sender<Work>>,
     /// Fires once the credential thread has dropped the vault and its session lock.
     released: Option<oneshot::Receiver<()>>,
+    released_at: Option<Instant>,
     events_tx: mpsc::UnboundedSender<Input>,
     events: mpsc::UnboundedReceiver<Input>,
     /// The live attempt; dropping it fences the opener and aborts the listener.
@@ -345,6 +356,7 @@ impl Accounts {
             state,
             jobs: Some(jobs),
             released: Some(released),
+            released_at: None,
             events_tx,
             events,
             listener: None,
@@ -391,13 +403,28 @@ impl Accounts {
 
     /// Fences credential-issuing work for an erase: false, with nothing fenced, while any is
     /// queued or out.
-    pub(crate) fn fence_issuing(&self) -> bool {
-        self.state.gate.fence()
+    pub(crate) fn fence_issuing(&mut self) -> bool {
+        if !self.gate().fence() {
+            return false;
+        }
+        self.connections.replacement.supersede();
+        true
     }
 
-    #[cfg(all(test, windows))]
     pub(crate) fn gate(&self) -> &crate::connections::issuing::Gate {
         &self.state.gate
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no live replacement ingress yet")
+    )]
+    pub(super) async fn worker_stopped(&mut self) {
+        if let Some(released) = &mut self.released {
+            self.released_at = released.await.ok().map(|()| Instant::now());
+            self.released = None;
+            self.jobs = None;
+        }
     }
 
     /// The erase let go: the gate hands out permits again and `GitHub`'s held work resumes.
@@ -904,8 +931,11 @@ impl Accounts {
                 released.await.map_or(Stage::Failed, |()| Stage::Late)
             }
         } else {
-            Stage::Failed
+            self.released_at
+                .take()
+                .map_or(Stage::Failed, |at| Stage::seen(at, deadline))
         };
+        self.connections.replacement.stopped();
         while self.github.verifying() {
             let verified = self.github.next_verification().await;
             self.handle(Event::Verification(verified));
@@ -1086,6 +1116,10 @@ fn spawn<S: CredentialStore + 'static>(
             // and only a worker that can abandon a call would bound the wait.
             for job in queued {
                 let job = match job {
+                    Work::Replacement(job) => {
+                        job.run(&mut worker);
+                        continue;
+                    }
                     Work::Stage(work) => {
                         if reads
                             .send(Event::Connection(work.run(&mut worker)))
