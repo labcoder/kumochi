@@ -583,6 +583,32 @@ fn a_profile_another_brain_holds_is_busy_and_any_other_failure_is_not() {
     ));
 }
 
+/// A store whose presence can't be checked refuses with that error: it's neither opened as there
+/// nor adopted or created as missing. Mutation: an unchecked store counts as missing.
+#[test]
+fn a_store_whose_presence_cant_be_checked_refuses_and_makes_nothing() {
+    let scratch = test_support::Scratch::new("store-presence");
+    std::fs::create_dir_all(scratch.dir()).expect("scratch folder");
+    let profile = profile_lock(
+        &scratch
+            .db()
+            .with_file_name(kumochi_protocol::constants::SESSION_LOCK),
+    )
+    .expect("the profile");
+    let unchecked = scratch.dir().join("history\0.db");
+    assert!(matches!(
+        open_history(&profile, &unchecked),
+        Err(BrainError::Store(store::StoreError::Folder(error)))
+            if error.kind() == io::ErrorKind::InvalidInput
+    ));
+    let mut made: Vec<_> = std::fs::read_dir(scratch.dir())
+        .expect("the scratch folder")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    made.sort();
+    assert_eq!(made, [kumochi_protocol::constants::SESSION_LOCK]);
+}
+
 #[test]
 fn a_brain_refused_the_profile_never_opens_the_store() {
     let scratch = test_support::Scratch::new("profile-store");
