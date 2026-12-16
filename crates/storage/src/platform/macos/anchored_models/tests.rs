@@ -31,6 +31,10 @@ impl Anchor {
             std::env::var_os("STORAGE_ADMISSION_FIXTURE_PARENT")
                 .expect("an explicitly commissioned fixture parent"),
         );
+        assert!(
+            super::apart_from_support(&parent),
+            "the fixture parent shares no folder with the user's Application Support"
+        );
         let held = crate::hold_chain(&parent).expect("admit the fixture parent's chain");
         let held = held.last().expect("the held fixture parent");
         let nanos = SystemTime::now()
@@ -152,6 +156,74 @@ fn paths_refuse_outside_the_anchor_before_opening_anything() {
         "a final's path passes, then the absent anchor"
     );
     set_anchor(None);
+}
+
+#[test]
+fn a_test_build_without_an_anchor_never_falls_back_to_application_support() {
+    set_anchor(None);
+    let support = crate::application_support_dir().expect("a user Application Support candidate");
+    let models = support
+        .join(kumochi_protocol::constants::DATA_DIR)
+        .join("models/part");
+    assert_eq!(
+        validate_model_path(&models),
+        Err(Untrusted::Io),
+        "refused at the anchor, before the path check that would admit it"
+    );
+}
+
+#[test]
+fn a_fixture_anchor_must_share_no_folder_with_support() {
+    let support = Path::new("/kumochi-never-exists/Library/Application Support");
+    for (root, expected) in [
+        ("/kumochi-never-exists/Library/Application Support", false),
+        (
+            "/kumochi-never-exists/Library/Application Support/Kumochi/fixture",
+            false,
+        ),
+        ("/kumochi-never-exists/Library", false),
+        (
+            "/kumochi-never-exists/Library/Application Support/../fixture",
+            false,
+        ),
+        (
+            "/kumochi-never-exists/Library/Application Support Fixture",
+            true,
+        ),
+        ("/kumochi-never-exists/tmp/fixture", true),
+    ] {
+        assert_eq!(super::apart(Path::new(root), support), expected, "{root}");
+    }
+}
+
+#[test]
+fn a_fixture_anchor_reached_through_a_link_into_support_is_refused() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("a clock after 1970")
+        .as_nanos();
+    let base = std::env::temp_dir()
+        .canonicalize()
+        .expect("the temp folder")
+        .join(format!("kumochi-apart-{}-{nanos}", std::process::id()));
+    let support = base.join("Support");
+    fs::create_dir_all(&support).expect("a fixture support folder");
+    let alias = base.join("alias");
+    std::os::unix::fs::symlink(&support, &alias).expect("an owned link");
+
+    let into_support = super::apart(&alias.join("fixture"), &support);
+    let support_by_link = super::apart(&support.join("fixture"), &alias);
+    let beside = super::apart(&base.join("fixture"), &alias);
+
+    fs::remove_file(&alias).expect("the link");
+    fs::remove_dir(&support).expect("the fixture support folder");
+    fs::remove_dir(&base).expect("the fixture base");
+    assert!(!into_support, "a root named through a link into Support");
+    assert!(
+        !support_by_link,
+        "Support named through a link over the root"
+    );
+    assert!(beside, "a sibling of Support");
 }
 
 #[test]

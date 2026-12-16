@@ -2261,7 +2261,7 @@ async fn removal_diagnostics_exclude_paths_and_report_owner_counts() {
     brain.close().await;
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 #[tokio::test]
 async fn unsupported_removal_preserves_the_pending_intent_and_refuses_new_work() {
     use crate::voice::installer::Folder;

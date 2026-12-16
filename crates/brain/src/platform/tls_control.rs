@@ -69,18 +69,14 @@ impl ConnectCut {
     }
 }
 
-#[cfg(target_os = "macos")]
+/// Runs `work` under the connect control: the earliest deadline of every enclosing scope, the
+/// download's cancel and the enclosing cuts. Only the macOS TLS boundary reads it today.
 pub(crate) fn connect_scope<T>(
     by: Instant,
     cancel: Option<&watch::Receiver<bool>>,
     work: impl Future<Output = T>,
 ) -> impl Future<Output = T> {
     scope(Some(by), cancel, None, work)
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn connect_scope<F>(_: Instant, _: Option<&watch::Receiver<bool>>, work: F) -> F {
-    work
 }
 
 pub(crate) fn connect_timeout_at<T>(
@@ -90,7 +86,6 @@ pub(crate) fn connect_timeout_at<T>(
     connect_scope(by, None, timeout_at(by, work))
 }
 
-#[cfg(target_os = "macos")]
 pub(crate) fn connect_owned_scope<T, F: Future<Output = T>>(
     by: Option<Instant>,
     cut: &Arc<ConnectCut>,
@@ -99,12 +94,6 @@ pub(crate) fn connect_owned_scope<T, F: Future<Output = T>>(
     scope(by, None, Some(cut), work)
 }
 
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn connect_owned_scope<F>(_: Option<Instant>, _: &Arc<ConnectCut>, work: F) -> F {
-    work
-}
-
-#[cfg(target_os = "macos")]
 fn scope<T, F: Future<Output = T>>(
     by: Option<Instant>,
     cancel: Option<&watch::Receiver<bool>>,
@@ -116,148 +105,153 @@ fn scope<T, F: Future<Output = T>>(
     CURRENT.scope(control, work)
 }
 
-#[cfg(target_os = "macos")]
-pub(crate) async fn connect_with_cut<T>(
+/// Adds `cut` to the enclosing connect control for `work`; outside any scope `work` runs as is.
+///
+/// # Errors
+/// `Interrupted` when the control already holds this cut or all three.
+pub(crate) fn connect_with_cut<T>(
     cut: Arc<ConnectCut>,
     work: impl Future<Output = io::Result<T>>,
-) -> io::Result<T> {
-    if let Ok(mut control) = CURRENT.try_with(Clone::clone) {
-        control.add_cut(cut)?;
-        return CURRENT.scope(control, work).await;
+) -> impl Future<Output = io::Result<T>> {
+    // Boxed: a connect is many kilobytes, too large for every caller's future to hold inline.
+    let work = Box::pin(work);
+    async move {
+        if let Ok(mut control) = CURRENT.try_with(Clone::clone) {
+            control.add_cut(cut)?;
+            return CURRENT.scope(control, work).await;
+        }
+        work.await
     }
-    work.await
 }
 
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn connect_with_cut<F>(_: Arc<ConnectCut>, work: F) -> F {
-    work
+#[derive(Clone, Default)]
+pub(in crate::platform) struct Control {
+    by: Option<std::time::Instant>,
+    cuts: [Option<Arc<ConnectCut>>; 3],
+    download: Option<watch::Receiver<bool>>,
+    invalid: bool,
 }
 
-#[cfg(target_os = "macos")]
-use mac::CURRENT;
-#[cfg(target_os = "macos")]
-pub(super) use mac::Control;
+tokio::task_local! {
+    static CURRENT: Control;
+}
 
-#[cfg(target_os = "macos")]
-mod mac {
-    use super::{Arc, ConnectCut, Instant, io, watch};
-
-    #[derive(Clone, Default)]
-    pub(in crate::platform) struct Control {
-        by: Option<std::time::Instant>,
-        cuts: [Option<Arc<ConnectCut>>; 3],
-        download: Option<watch::Receiver<bool>>,
-        invalid: bool,
+impl Control {
+    fn restrict(
+        &mut self,
+        by: Option<Instant>,
+        cancel: Option<&watch::Receiver<bool>>,
+        cut: Option<&Arc<ConnectCut>>,
+    ) {
+        if let Some(by) = by.map(Instant::into_std) {
+            self.by = Some(self.by.map_or(by, |outer| outer.min(by)));
+        }
+        if let Some(cancel) = cancel {
+            if let Some(outer) = &self.download {
+                self.invalid |= !outer.same_channel(cancel);
+            } else {
+                self.download = Some(cancel.clone());
+            }
+        }
+        if let Some(cut) = cut {
+            self.invalid |= self.add_cut(Arc::clone(cut)).is_err();
+        }
     }
 
-    tokio::task_local! {
-        pub(super) static CURRENT: Control;
+    fn add_cut(&mut self, cut: Arc<ConnectCut>) -> io::Result<()> {
+        if self.cuts.iter().flatten().any(|on| Arc::ptr_eq(on, &cut)) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let free = self
+            .cuts
+            .iter_mut()
+            .find(|slot| slot.is_none())
+            .ok_or(io::ErrorKind::Interrupted)?;
+        *free = Some(cut);
+        Ok(())
     }
 
-    impl Control {
-        pub(super) fn restrict(
-            &mut self,
-            by: Option<Instant>,
-            cancel: Option<&watch::Receiver<bool>>,
-            cut: Option<&Arc<ConnectCut>>,
-        ) {
-            if let Some(by) = by.map(Instant::into_std) {
-                self.by = Some(self.by.map_or(by, |outer| outer.min(by)));
-            }
-            if let Some(cancel) = cancel {
-                if let Some(outer) = &self.download {
-                    self.invalid |= !outer.same_channel(cancel);
-                } else {
-                    self.download = Some(cancel.clone());
-                }
-            }
+    #[cfg(test)]
+    pub(in crate::platform) fn fixture(by: std::time::Instant, cut: Arc<ConnectCut>) -> Self {
+        Self {
+            by: Some(by),
+            cuts: [Some(cut), None, None],
+            ..Self::default()
+        }
+    }
+}
+
+#[cfg_attr(
+    not(any(test, target_os = "macos")),
+    expect(
+        dead_code,
+        reason = "only the macOS TLS boundary reads the connect control"
+    )
+)]
+impl Control {
+    pub(in crate::platform) fn current() -> io::Result<Self> {
+        CURRENT
+            .try_with(Clone::clone)
+            .ok()
+            .filter(|control| control.by.is_some() && !control.invalid)
+            .ok_or_else(|| io::ErrorKind::PermissionDenied.into())
+    }
+
+    pub(in crate::platform) fn deadline(
+        &self,
+        connect_cap: std::time::Duration,
+    ) -> std::time::Instant {
+        let cap = std::time::Instant::now() + connect_cap;
+        self.by.map_or(cap, |by| by.min(cap))
+    }
+
+    pub(in crate::platform) fn cancelled(&self) -> bool {
+        self.cuts.iter().flatten().any(|cut| cut.closed())
+            || self
+                .download
+                .as_ref()
+                .is_some_and(|cancel| *cancel.borrow())
+    }
+
+    pub(in crate::platform) async fn until_cancelled(&self) {
+        async fn cut_closed(cut: Option<&ConnectCut>) {
             if let Some(cut) = cut {
-                self.invalid |= self.add_cut(Arc::clone(cut)).is_err();
+                cut.until_closed().await;
+            } else {
+                std::future::pending::<()>().await;
             }
         }
-
-        pub(super) fn add_cut(&mut self, cut: Arc<ConnectCut>) -> io::Result<()> {
-            if self.cuts.iter().flatten().any(|on| Arc::ptr_eq(on, &cut)) {
-                return Err(io::ErrorKind::Interrupted.into());
-            }
-            let free = self
-                .cuts
-                .iter_mut()
-                .find(|slot| slot.is_none())
-                .ok_or(io::ErrorKind::Interrupted)?;
-            *free = Some(cut);
-            Ok(())
-        }
-
-        pub(in crate::platform) fn current() -> io::Result<Self> {
-            CURRENT
-                .try_with(Clone::clone)
-                .ok()
-                .filter(|control| control.by.is_some() && !control.invalid)
-                .ok_or_else(|| io::ErrorKind::PermissionDenied.into())
-        }
-
-        #[cfg(test)]
-        pub(in crate::platform) fn fixture(by: std::time::Instant, cut: Arc<ConnectCut>) -> Self {
-            Self {
-                by: Some(by),
-                cuts: [Some(cut), None, None],
-                ..Self::default()
-            }
-        }
-
-        pub(in crate::platform) fn deadline(
-            &self,
-            connect_cap: std::time::Duration,
-        ) -> std::time::Instant {
-            let cap = std::time::Instant::now() + connect_cap;
-            self.by.map_or(cap, |by| by.min(cap))
-        }
-
-        pub(in crate::platform) fn cancelled(&self) -> bool {
-            self.cuts.iter().flatten().any(|cut| cut.closed())
-                || self
-                    .download
-                    .as_ref()
-                    .is_some_and(|cancel| *cancel.borrow())
-        }
-
-        pub(in crate::platform) async fn until_cancelled(&self) {
-            async fn cut_closed(cut: Option<&ConnectCut>) {
-                if let Some(cut) = cut {
-                    cut.until_closed().await;
-                } else {
-                    std::future::pending::<()>().await;
+        tokio::select! {
+            () = cut_closed(self.cuts[0].as_deref()) => {},
+            () = cut_closed(self.cuts[1].as_deref()) => {},
+            () = cut_closed(self.cuts[2].as_deref()) => {},
+            () = async {
+                if let Some(mut cancel) = self.download.clone()
+                    && cancel.wait_for(|closed| *closed).await.is_ok()
+                {
+                    return;
                 }
-            }
-            tokio::select! {
-                () = cut_closed(self.cuts[0].as_deref()) => {},
-                () = cut_closed(self.cuts[1].as_deref()) => {},
-                () = cut_closed(self.cuts[2].as_deref()) => {},
-                () = async {
-                    if let Some(mut cancel) = self.download.clone()
-                        && cancel.wait_for(|closed| *closed).await.is_ok()
-                    {
-                        return;
-                    }
-                    std::future::pending::<()>().await;
-                } => {},
-            }
-        }
-
-        pub(in crate::platform) fn with<T>(
-            &self,
-            poll: impl FnOnce() -> io::Result<T>,
-        ) -> io::Result<T> {
-            let mut held = [None, None, None];
-            for (guard, cut) in held.iter_mut().zip(&self.cuts) {
-                *guard = cut.as_deref().map(ConnectCut::lock).transpose()?;
-            }
-            let download = self.download.as_ref().map(watch::Receiver::borrow);
-            if download.as_ref().is_some_and(|closed| **closed) {
-                return Err(io::ErrorKind::Interrupted.into());
-            }
-            poll()
+                std::future::pending::<()>().await;
+            } => {},
         }
     }
+
+    pub(in crate::platform) fn with<T>(
+        &self,
+        poll: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
+        let mut held = [None, None, None];
+        for (guard, cut) in held.iter_mut().zip(&self.cuts) {
+            *guard = cut.as_deref().map(ConnectCut::lock).transpose()?;
+        }
+        let download = self.download.as_ref().map(watch::Receiver::borrow);
+        if download.as_ref().is_some_and(|closed| **closed) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        poll()
+    }
 }
+
+#[cfg(test)]
+#[path = "tls_control_tests.rs"]
+mod tests;
