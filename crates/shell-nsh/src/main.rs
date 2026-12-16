@@ -86,6 +86,9 @@ fn main() -> ExitCode {
         edition = constants::EDITION,
         "shell started"
     );
+    if constants::SCOPED_GATE {
+        tracing::info!(mode = constants::SCOPED_GATE_MARKER, "launch mode");
+    }
     // NativeShell usually ends the process itself, so what the start took is held until it does.
     let _held = held;
     platform::app::run(&launch, deadline, backstop)

@@ -167,7 +167,7 @@ pub(crate) struct ChildOwner {
 #[derive(Default)]
 struct Ending {
     winner: Option<Settled>,
-    hook: Option<Box<dyn FnOnce() + Send>>,
+    hook: Option<Box<dyn FnOnce(Settled) + Send>>,
 }
 
 /// Custody's one terminal point, shared by the owner, its watchdog and the link.
@@ -209,7 +209,7 @@ impl Terminal {
         drop(ending);
         self.ended.notify_all();
         if let Some(hook) = hook {
-            hook();
+            hook(settled);
         }
         (settled, true)
     }
@@ -261,13 +261,17 @@ impl ChildOwner {
     /// is, on whichever thread ends it. A later hook replaces one that hasn't run. Never waits for
     /// the child.
     pub(crate) fn on_settled(&self, hook: impl FnOnce() + Send + 'static) {
+        self.on_end(move |_| hook());
+    }
+
+    pub(crate) fn on_end(&self, hook: impl FnOnce(Settled) + Send + 'static) {
         let mut ending = self.terminal.lock();
-        if ending.winner.is_none() {
+        if let Some(winner) = ending.winner {
+            drop(ending);
+            hook(winner);
+        } else {
             ending.hook = Some(Box::new(hook));
-            return;
         }
-        drop(ending);
-        hook();
     }
 
     /// Whether custody has ended, read under the lock that publishes how, before any hook runs.
@@ -1008,6 +1012,26 @@ mod tests {
             Settled::Unsettled,
         ] {
             assert!(!settled.is_clean(), "{settled:?}");
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn scoped_gate_failed_handshake_keeps_the_actual_child_result() {
+        use crate::platform::{Failed, LinkError, connect::finish_gate_attempt};
+
+        for result in [Settled::Reaped(Exit::Code(0)), Settled::Lost] {
+            let fake = Fake::with(|script| {
+                script.lost = result == Settled::Lost;
+                script.exits = Some((Instant::now(), Exit::Code(0)));
+            });
+            let owner = started(&fake, &Arc::default());
+            assert!(matches!(
+                finish_gate_attempt(owner, Err(LinkError::Rejected)),
+                Err(Failed { error: LinkError::Rejected, child: Some(Unconnected::Settled(actual)) }) if actual == result
+            ));
+            let script = fake.script();
+            assert_eq!((script.spawns, script.kills), (1, 0));
         }
     }
 

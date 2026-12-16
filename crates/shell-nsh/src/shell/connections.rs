@@ -131,7 +131,8 @@ impl std::fmt::Debug for Mounted {
 
 impl Shell {
     fn admits_connections(&self, host: Host) -> bool {
-        !self.quit
+        !kumochi_protocol::constants::SCOPED_GATE
+            && !self.quit
             && !self.inert()
             && match host {
                 Host::Welcome(window) => {

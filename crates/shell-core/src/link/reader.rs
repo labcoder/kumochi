@@ -72,6 +72,24 @@ pub fn scene_naming(message: &DataToShell) -> Option<Naming<'_>> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DataEnd {
+    Drained,
+    Eof,
+    Cancelled,
+    Failed,
+}
+
+impl DataEnd {
+    pub(super) fn from_io(error: &std::io::Error) -> Self {
+        if error.kind() == std::io::ErrorKind::ConnectionAborted {
+            Self::Cancelled
+        } else {
+            Self::Failed
+        }
+    }
+}
+
 /// Reads data frames and passes them on until the pipe ends. A malformed frame, or the data pipe
 /// ending, ends the whole connection, so the link reconnects instead of leaving the shell
 /// connected with nothing arriving.
@@ -83,13 +101,13 @@ pub(super) fn read_data(
     generation: u64,
     credit: &SessionIo,
     queued: Option<(&output::OutputOwner, Option<&narrated::Narrated>)>,
-) {
+) -> DataEnd {
     let mut ingress = queued::Reader::default();
     let mut reader = Counted {
         inner: BufReader::with_capacity(READ_BUFFER, data),
         bytes: 0,
     };
-    loop {
+    let end = loop {
         reader.bytes = 0;
         match frame::read::<DataToShell>(&mut reader, Pipe::Data) {
             Ok(Some(message)) => {
@@ -99,7 +117,7 @@ pub(super) fn read_data(
                     match ingress.frame(owner, generation, message, bytes, credit, narrated) {
                         Ok(Some(message)) => message,
                         Ok(None) => continue,
-                        Err(()) => break,
+                        Err(()) => break DataEnd::Failed,
                     }
                 } else {
                     message
@@ -127,19 +145,20 @@ pub(super) fn read_data(
                     }
                 };
                 if events.send_blocking(event).is_err() {
-                    break;
+                    break DataEnd::Failed;
                 }
             }
-            Ok(None) => break,
+            Ok(None) => break DataEnd::Eof,
             Err(FrameError::Io(error)) => {
                 tracing::debug!(%error, "data pipe closed");
-                break;
+                break DataEnd::from_io(&error);
             }
             Err(error) => {
                 tracing::warn!(%error, "the brain broke the data pipe's protocol");
-                break;
+                break DataEnd::Failed;
             }
         }
-    }
+    };
     finish();
+    end
 }

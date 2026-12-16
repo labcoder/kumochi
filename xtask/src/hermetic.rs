@@ -67,6 +67,7 @@ pub(crate) fn require_compatible(exe: &Path, role: &str) -> Result<()> {
     // shortcut: marker strings catch mix-ups, not tampering; use attestation if provenance is needed.
     ensure!(
         contains(GATE_EDITION)
+            && !contains(kumochi_protocol::constants::SCOPED_GATE_MARKER)
             && contains(role)
             && contains(LOCAL_APPDATA_OVERRIDE)
             && contains(ROAMING_APPDATA_OVERRIDE)
@@ -979,6 +980,25 @@ mod tests {
             features(&["kumochi-brain"], &old.join("missing")).expect("no shell read"),
             "kumochi-protocol/gate-identity"
         );
+    }
+
+    #[test]
+    fn scoped_gate_images_are_not_ordinary_gate_prebuilts() {
+        let dir = scratch::dir("gate-mode");
+        for (name, role) in [(SHELL_EXE, SHELL_ROLE), (BRAIN_EXE, BRAIN_ROLE)] {
+            let exe = dir.join(name);
+            let ordinary = image(role, ProductIdentity::GATE);
+            fs::write(&exe, &ordinary).unwrap();
+            require_compatible(&exe, role).expect("ordinary Gate remains compatible");
+            fs::write(&exe, format!("{ordinary}|kumochi-launch-scoped-pair")).unwrap();
+            let refused = require_compatible(&exe, role).expect_err("a one-shot pair");
+            assert_eq!(
+                refused.to_string(),
+                format!(
+                    "{name} does not have the expected Gate identity, role and folder override; rebuild it"
+                )
+            );
+        }
     }
 
     #[test]

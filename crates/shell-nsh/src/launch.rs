@@ -50,7 +50,16 @@ pub(crate) enum LaunchError {
 impl Launch {
     /// The flags in `args`, the program name left out.
     pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Self, LaunchError> {
+        if constants::SCOPED_GATE {
+            return Self::scoped_gate(args);
+        }
         Self::parse_in::<GATE_IDENTITY>(draw_admission(StartMode::Draw), args)
+    }
+
+    fn scoped_gate(args: impl Iterator<Item = OsString>) -> Result<Self, LaunchError> {
+        let launch = Self::parse_in::<false>(Ok(StartMode::Normal), args)?;
+        launch.quit_after.ok_or(LaunchError::QuitDelay)?;
+        Ok(launch)
     }
 
     /// The flags in `args`, taking the typing opener and Kumo's preset only in a `GATE` build, and
@@ -130,6 +139,26 @@ mod tests {
             open_typing_after: None,
             kumo: None,
             draw_timing: false,
+        }
+    }
+
+    #[test]
+    fn scoped_gate_requires_a_deadline_and_rejects_other_gate_modes() {
+        let parse = |args: &[&str]| Launch::scoped_gate(args.iter().map(Into::into));
+        let timed = "--quit-after-ms=120000";
+        assert_eq!(parse(&[timed]), Ok(after(120_000)));
+        assert_eq!(parse(&[]), Err(LaunchError::QuitDelay));
+        assert_eq!(parse(&[timed, timed]), Err(LaunchError::Repeated));
+        assert_eq!(
+            parse(&["--quit-after-ms=120001"]),
+            Err(LaunchError::QuitDelay)
+        );
+        for extra in [
+            "--draw-timing",
+            "--open-typing-after-ms=1",
+            "--kumo-preset=ready",
+        ] {
+            assert_eq!(parse(&[timed, extra]), Err(LaunchError::Unknown));
         }
     }
 

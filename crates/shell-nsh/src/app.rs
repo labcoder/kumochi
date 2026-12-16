@@ -194,6 +194,7 @@ pub(crate) fn shortcut_section() -> AnyElement {
 
 /// The backstop's handle for the root, since props take only values the engine can decode.
 static BACKSTOP: OnceLock<Backstop> = OnceLock::new();
+static GATE_DEADLINE: OnceLock<Instant> = OnceLock::new();
 
 /// When a Gate build's launch asked the typing panel to open, from the root's mount.
 static OPEN_TYPING: OnceLock<Duration> = OnceLock::new();
@@ -373,7 +374,22 @@ impl Component for EmptyApp {
             Act::Opened => backstop.tell(Order::Connected(Instant::now())),
             Act::Reconnecting => backstop.tell(Order::Reconnecting(Instant::now())),
             Act::Quit => ask_quit(&owner, root, &natives, &quit_panel, &cleanups),
-            Act::Restart => leave(owner.restart(), root, &natives, &quit_panel, &cleanups),
+            Act::TrayQuit(generation) => leave(
+                owner.begin(),
+                Some(generation),
+                root,
+                &natives,
+                &quit_panel,
+                &cleanups,
+            ),
+            Act::Restart => leave(
+                owner.restart(),
+                None,
+                root,
+                &natives,
+                &quit_panel,
+                &cleanups,
+            ),
             // Detached: ending waits briefly on the output owner's lock, never on this thread.
             Act::End(link, session) => drop(blocking(move || {
                 link.end(&session);
@@ -909,12 +925,13 @@ fn ask_quit(
     panel: &Rc<panel::Panel>,
     cleanups: &Receiver<()>,
 ) {
-    leave(owner.begin(), root, natives, panel, cleanups);
+    leave(owner.begin(), None, root, natives, panel, cleanups);
 }
 
 /// The one way out, quit or restart, once `begun` is the first ask's.
 fn leave(
     begun: Option<Begun>,
+    tray: Option<u64>,
     root: Owner,
     natives: &Sender<NativeEvent>,
     panel: &Rc<panel::Panel>,
@@ -939,7 +956,11 @@ fn leave(
                 Begun::Finish(link) => {
                     let decided = link.clone();
                     // Quit goes on however the wait ended.
-                    let _ended = blocking(move || link.finish_quit()).await;
+                    let _ended = blocking(move || match GATE_DEADLINE.get() {
+                        Some(&limit) => link.finish_gate_quit(tray, asked, limit),
+                        None => link.finish_quit(),
+                    })
+                    .await;
                     decided.restarting()
                 }
                 Begun::Now => false,
@@ -1002,6 +1023,13 @@ async fn retire(natives: &Sender<NativeEvent>, cleanups: Receiver<()>) {
 
 /// Runs the root until the app quits, reading what a Gate launch asked for from `launch`.
 pub(crate) fn run(launch: &Launch, deadline: Option<Instant>, backstop: Backstop) -> ExitCode {
+    if constants::SCOPED_GATE
+        && let Some(limit) = deadline
+    {
+        GATE_DEADLINE
+            .set(limit)
+            .expect("a scoped shell starts once");
+    }
     BACKSTOP
         .set(backstop)
         .expect("the app runs once in a process");

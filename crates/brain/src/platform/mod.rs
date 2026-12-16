@@ -348,6 +348,45 @@ pub(crate) use folders::trusted_fixture_root;
 #[cfg(target_os = "macos")]
 pub use folders::{config_dir, data_dir};
 pub use pipe::Instance;
+
+/// Pins the initiating Windows shell and its disposable profile before discovery.
+///
+/// # Errors
+/// Refuses a missing or mismatched peer, an unusable run or any other platform.
+pub fn admit_gate(pid: std::num::NonZeroU32) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        windows::admit_gate(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
+pub(crate) fn gate_shell() -> Option<&'static ShellProcess> {
+    #[cfg(windows)]
+    if kumochi_protocol::constants::SCOPED_GATE {
+        return windows::GATE_SHELL.get();
+    }
+    None
+}
+
+pub(crate) fn instance_pipe(
+    pipe: kumochi_protocol::frame::Pipe,
+    session: u32,
+    instance: Instance,
+) -> std::io::Result<PipeServer> {
+    let name = pipe.name(session);
+    #[cfg(windows)]
+    if kumochi_protocol::constants::SCOPED_GATE {
+        let name = kumochi_storage::GateRun::name(name).map_err(std::io::Error::other)?;
+        return create_owner_only(&name, Instance::Only);
+    }
+    create_owner_only(&name, instance)
+}
+
 pub(crate) use pipe::{BridgeConnectError, ClientRefused};
 #[cfg(not(windows))]
 pub(crate) use pipe::{PipeClient, bridge_peer, client_image, open_bridge, shell_connection};

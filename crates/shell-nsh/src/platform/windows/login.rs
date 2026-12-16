@@ -18,7 +18,7 @@ const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
 impl Login for super::Windows {
-    const LOGIN: bool = true;
+    const LOGIN: bool = !kumochi_protocol::constants::SCOPED_GATE;
 
     fn login() -> Option<LoginState> {
         Entry::user().state(&command()?)
@@ -31,6 +31,9 @@ impl Login for super::Windows {
 
 /// This executable's quoted path, as the Run value holds it.
 fn command() -> Option<String> {
+    if kumochi_protocol::constants::SCOPED_GATE {
+        return None;
+    }
     Some(format!("\"{}\"", std::env::current_exe().ok()?.display()))
 }
 

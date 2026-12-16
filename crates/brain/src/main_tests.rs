@@ -16,6 +16,32 @@ mod scratch;
 mod test_args;
 
 #[test]
+fn scoped_gate_requires_one_canonical_shell_pid_and_no_other_mode() {
+    let parse = |args: &[&str]| super::gate_shell(args.iter().map(Into::into));
+    for bad in ["", "0", "+1", "01", "-1", "4294967296", "1x"] {
+        assert_eq!(
+            parse(&[constants::PARENT_BOUND, &format!("--gate-shell={bad}")]),
+            None
+        );
+    }
+    let args = [constants::PARENT_BOUND, "--gate-shell=4294967295"];
+    assert_eq!(parse(&args).unwrap().get(), u32::MAX);
+    assert!(matches!(
+        route(args.into_iter().map(Into::into)),
+        Route::BadArguments
+    ));
+    for bad in [
+        &[][..],
+        &args[..1],
+        &args[1..],
+        &[args[0], args[1], args[1]],
+        &[args[0], args[1], constants::DRAW_REPLAY_ARG],
+    ] {
+        assert_eq!(parse(bad), None);
+    }
+}
+
+#[test]
 fn only_the_first_flag_selects_a_route() {
     const LAUNCH: &str = "0123456789abcdef0123456789abcdef";
     let diagnostics = [

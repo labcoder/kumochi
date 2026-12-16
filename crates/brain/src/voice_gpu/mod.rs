@@ -28,6 +28,9 @@ pub use supervisor::{DEADLINES, Deadlines, GpuVoiceHandle, GpuVoiceSupervisor, S
 /// Deletes the worker's container profile, and with it the shader cache in its folder, once the
 /// GPU part is gone. It blocks.
 pub(crate) fn forget_container() {
+    if kumochi_protocol::constants::SCOPED_GATE {
+        return;
+    }
     if let Err(error) = Container::delete(VOICE_CONTAINER) {
         tracing::warn!(kind = ?error.kind(), "the GPU voice's container wasn't deleted");
     }

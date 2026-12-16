@@ -266,7 +266,7 @@ fn gone() -> HRESULT {
 }
 
 impl crate::platform::Aids for super::Windows {
-    const MICROPHONES: bool = true;
+    const MICROPHONES: bool = !kumochi_protocol::constants::SCOPED_GATE;
 
     const DOCUMENTS: bool = true;
 
@@ -275,7 +275,9 @@ impl crate::platform::Aids for super::Windows {
     }
 
     fn microphones(natives: &Sender<NativeEvent>, work: Work) {
-        super::voice_devices::work(natives, work);
+        if Self::MICROPHONES {
+            super::voice_devices::work(natives, work);
+        }
     }
 }
 

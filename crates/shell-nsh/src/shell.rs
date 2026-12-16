@@ -95,6 +95,8 @@ pub(crate) enum Act {
     Reconnecting,
     /// The link won't come back, or never started: quit.
     Quit,
+    /// A scoped tray Quit on this connected generation.
+    TrayQuit(u64),
     /// An erase this shell asked for may be recorded: end for the fresh shell the brain starts,
     /// without Quit.
     Restart,

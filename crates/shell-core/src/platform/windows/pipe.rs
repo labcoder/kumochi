@@ -93,10 +93,14 @@ impl PipeClient {
     /// # Errors
     /// Fails when the server's process can't be queried.
     pub(crate) fn server_image(&self) -> io::Result<PathBuf> {
+        process_image(self.server_pid()?)
+    }
+
+    pub(crate) fn server_pid(&self) -> io::Result<u32> {
         let mut pid = 0;
         // SAFETY: the handle is open for the borrow and `pid` is a writable u32.
         unsafe { GetNamedPipeServerProcessId(self.raw(), &raw mut pid) }?;
-        process_image(pid)
+        Ok(pid)
     }
 
     /// Bounds each later read and write; `None` waits forever. A transfer that times out is
@@ -177,7 +181,7 @@ impl Read for &PipeClient {
             ReadFile(handle, Some(buf), None, Some(overlapped))
         }) {
             Err(error) if error.code() == ERROR_BROKEN_PIPE.to_hresult() => Ok(0),
-            result => result.map_err(io::Error::from),
+            result => result.map_err(transfer_error),
         }
     }
 }
@@ -188,13 +192,23 @@ impl Write for &PipeClient {
         self.transfer(|handle, overlapped| unsafe {
             WriteFile(handle, Some(buf), None, Some(overlapped))
         })
-        .map_err(io::Error::from)
+        .map_err(transfer_error)
     }
 
     /// Waits until the brain has read everything written.
     fn flush(&mut self) -> io::Result<()> {
         // SAFETY: the handle is open for the borrow.
         unsafe { FlushFileBuffers(self.raw()) }.map_err(io::Error::from)
+    }
+}
+
+fn transfer_error(error: windows::core::Error) -> io::Error {
+    if kumochi_protocol::constants::SCOPED_GATE
+        && error.code() == ERROR_OPERATION_ABORTED.to_hresult()
+    {
+        io::ErrorKind::ConnectionAborted.into()
+    } else {
+        error.into()
     }
 }
 

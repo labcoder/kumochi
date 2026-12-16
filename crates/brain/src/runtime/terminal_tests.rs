@@ -148,6 +148,46 @@ fn initial_values_are_checked_even_when_the_receivers_have_seen_them() {
     assert_eq!(fence.check(), Some(Fatal::Refused));
 }
 
+#[tokio::test(start_paused = true)]
+async fn scoped_gate_quit_checks_the_peer_between_watcher_polls() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    for state in [1, 2, 0] {
+        let alive = Arc::new(AtomicU8::new(0));
+        let peer = crate::platform::ShellProcess::fixture(7, Arc::clone(&alive));
+        let (frames, _heard) = mpsc::channel(1);
+        let (mut input, mut shell) = tokio::io::duplex(256);
+        let quit = Cell::new(None);
+        let mut read = pin!(async {
+            tokio::select! {
+                biased;
+                () = ipc::ended(Some(&peer)) => Ended::Lost,
+                ended = super::controls::read_control_from::<false>(&mut input, &frames, &quit, None, Some(&peer)) => ended,
+            }
+        });
+        assert_eq!(poll_once(read.as_mut()), Poll::Pending);
+        shell
+            .write_all(&control(&ControlToBrain::Quitting))
+            .await
+            .unwrap();
+        alive.store(state, Ordering::Release);
+        let ended = poll_once(read.as_mut());
+        if state == 0 {
+            alive.store(1, Ordering::Release);
+            assert_eq!(
+                ended,
+                Poll::Ready(Ended::Quit {
+                    deadline: quit.get().unwrap()
+                })
+            );
+        } else {
+            assert_eq!(ended, Poll::Ready(Ended::Lost));
+            assert_eq!(quit.get(), None);
+        }
+    }
+}
+
 #[tokio::test]
 async fn fatal_refuses_quit_on_first_and_resumed_reads() {
     for resumed in [false, true] {

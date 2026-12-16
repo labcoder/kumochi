@@ -106,6 +106,13 @@ pub fn roaming_app_data() -> Result<PathBuf, AppDataError> {
 }
 
 fn resolve(today: Today, half: Half) -> Result<PathBuf, AppDataError> {
+    if kumochi_protocol::constants::SCOPED_GATE {
+        let pair = super::gate::roots()?;
+        return Ok(match half {
+            Half::Local => pair.local.clone(),
+            Half::Roaming => pair.roaming.clone(),
+        });
+    }
     let inputs = Inputs {
         overrides: &|half| {
             if HONOURS_APPDATA_OVERRIDE {

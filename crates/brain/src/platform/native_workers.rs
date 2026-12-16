@@ -57,7 +57,7 @@ pub(crate) fn prepare(
 
 /// First in `prepare`, so a mode without Job containment, a parent-bound Group included,
 /// removes nothing and starts no worker.
-fn kernel_contained(mode: Mode) -> Result<(), BrainError> {
+pub(crate) fn kernel_contained(mode: Mode) -> Result<(), BrainError> {
     if super::containment(mode) == Containment::RuntimeEnabled(ContainmentTier::Kernel) {
         Ok(())
     } else {
