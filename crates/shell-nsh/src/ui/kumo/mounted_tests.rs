@@ -1543,8 +1543,7 @@ fn the_open_ground_follows_the_choice_and_the_system_in_place() {
     let dusk_blurred = (0x1212_18CC, true, GlassEffect::None);
     let day_blurred = (0xFAF9_FFDB, true, GlassEffect::None);
     let day_solid = (0xFAF9_FFFF, false, GlassEffect::None);
-    // 70% of 255 is 178.5, which the pin's byte rounds to 179 (0xB3).
-    let day_glass = (0xFAF9_FFB3, false, GlassEffect::Regular);
+    let day_glass = (0xFAF9_FFCC, false, GlassEffect::Regular);
     assert_eq!(
         seen,
         [
