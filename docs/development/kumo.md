@@ -289,8 +289,9 @@ for a frame arms it. The face's delta-stepped `Animator` sits inside, out of rea
 clocks can't mix: one pose table and one `FrameState` serve both.
 
 - **What eases.** Besides the face, each state adds an accent: Ready's dark light, Listening's
-  and Needs you's lift, Speaking's mouth, Thinking's lower right lid, Done's smile, Something
-  failed's droop, Offline's grey half opacity and Quiet's 0.8. A state's own motion belongs to
+  and Needs you's lift, Speaking's mouth, Thinking's lower right lid (half a lid further, so it
+  sits two pixels lower at the peek's 64 px), Done's smile, Something failed's droop, Offline's
+  grey half opacity and Quiet's 0.8. A state's own motion belongs to
   its accent too: Done's hop and fading light, Needs you's pulse, the rain and the failure's
   sag, Thinking's lean and Working's bob. A change eases the accent from what the state before
   showed at that instant, at the face's rate and landing rule, so no channel jumps, not even
