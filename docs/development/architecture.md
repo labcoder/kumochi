@@ -218,8 +218,8 @@ One resolver serves two funnels:
   side connections and the authority's included, and so are `-journal`, `-wal` and `-shm`. A folder
   sync after a create or delete gets a duplicate of the held folder.
 - **The store's own file operations**, the `platform` functions the store calls for presence,
-  length, removal (the background leftover sweep included) and adoption's publish, flush and
-  confirm.
+  length, removal (the background leftover sweep included) and adoption's exclusive create,
+  publish, flush and confirm.
 
 Both resolve a path only if its folder is exactly the product path custody walked and its last
 name is one the store or the authority uses (`store::held_names`, built from the purge's own

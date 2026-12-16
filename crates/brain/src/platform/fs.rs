@@ -96,6 +96,10 @@ pub(crate) fn remove_file(path: &Path) -> io::Result<()> {
 pub(crate) fn create_new_file(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
+    #[cfg(target_os = "macos")]
+    if super::macos::held_store::bound() {
+        return super::macos::held_store::create_new_file(path);
+    }
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

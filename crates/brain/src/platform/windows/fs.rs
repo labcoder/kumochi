@@ -11,7 +11,8 @@ use windows_sys::Win32::Foundation::{
     ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    FILE_FLAG_OPEN_REPARSE_POINT, GetDiskFreeSpaceExW, MOVEFILE_REPLACE_EXISTING,
+    MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
 
 /// Moves `from` over `to` and returns only once the move is on disk. Unlike `std::fs::rename`,
@@ -51,9 +52,13 @@ pub(crate) fn len(path: &Path) -> io::Result<u64> {
 /// # Errors
 /// Fails with `AlreadyExists` when something is named `path`, or as the create fails.
 pub(crate) fn create_new_file(path: &Path) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    // A link at the name, even a dangling one, is a name already there: never its target made.
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
         .map(drop)
 }
@@ -183,7 +188,7 @@ mod tests {
     };
     use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
-    use super::{confirm_file, flush_file, publish_file, waiting_out_holds};
+    use super::{confirm_file, create_new_file, flush_file, publish_file, waiting_out_holds};
 
     /// Opens `path` the way a scanner does, so it can't be moved or opened for writing until the
     /// handle drops.
@@ -193,6 +198,25 @@ mod tests {
             .share_mode(FILE_SHARE_READ)
             .open(path)
             .expect("held")
+    }
+
+    /// A link at the name, even one whose target is missing, is a name already there: the
+    /// exclusive create neither follows it nor makes its target.
+    #[test]
+    fn an_exclusive_create_refuses_a_dangling_link_and_makes_no_target() {
+        let scratch = crate::scratch::dir("create-new-link");
+        let (target, link) = (scratch.join("target"), scratch.join("kumochi.db"));
+        crate::platform::test_symlink_file(&target, &link).expect("a dangling link");
+        assert_eq!(
+            create_new_file(&link).map_err(|error| error.kind()),
+            Err(io::ErrorKind::AlreadyExists)
+        );
+        assert!(!target.exists(), "the link's target wasn't made");
+        create_new_file(&target).expect("a free name is made");
+        assert_eq!(
+            create_new_file(&target).map_err(|error| error.kind()),
+            Err(io::ErrorKind::AlreadyExists)
+        );
     }
 
     #[test]

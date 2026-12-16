@@ -81,6 +81,8 @@ jobs:
             -- --ignored --test-threads=1 platform::macos::pair::custody_tests::
           cargo test --locked --offline --no-fail-fast -p kumochi-brain --features first-light --lib \
             -- --ignored --test-threads=1 startup::parent_bound::tests::first_light::
+          cargo test --locked --offline --no-fail-fast -p kumochi-storage --lib \
+            -- --ignored --test-threads=1 platform::macos::shell_files::tests::native_
       - name: Brain entry tests
         run: cargo test --locked --offline --no-fail-fast -p kumochi-brain --test entry
       - name: macOS worker custody tests

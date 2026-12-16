@@ -252,6 +252,15 @@ pub(in crate::platform) fn len(path: &Path) -> io::Result<u64> {
     Ok(stat.st_size.cast_unsigned())
 }
 
+/// Creates an empty file at the name `path` in the held folder with SQLite's permissions, never
+/// over anything there, a link included.
+pub(in crate::platform) fn create_new_file(path: &Path) -> io::Result<()> {
+    let (folder, leaf) = resolve_path(path)?;
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    rustix::fs::openat(folder, &leaf, flags, Mode::from_raw_mode(0o644))?;
+    Ok(())
+}
+
 /// Removes the name `path` from the held folder.
 pub(in crate::platform) fn remove_file(path: &Path) -> io::Result<()> {
     let (folder, leaf) = resolve_path(path)?;
