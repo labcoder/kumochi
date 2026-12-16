@@ -26,7 +26,8 @@ use crate::platform::Connection;
 use crate::platform::child::{
     ChildOwner, Exit, Observation, Os, Refusal, Report, Settled, SpawnWord, Unconnected,
 };
-use crate::platform::connect::{Failed, LinkError, connect_pair_with};
+use crate::platform::connect::pair::connect_pair_with;
+use crate::platform::connect::{Failed, LinkError};
 
 /// The owner's grace before a kill, and its wait after one.
 const WAIT: Duration = Duration::from_millis(300);
