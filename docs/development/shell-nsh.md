@@ -3660,11 +3660,54 @@ Navigation skips transition images of sensitive subtrees. A ticket requires a li
 no outstanding change or selection notification.
 If clearing fails the editor and its cached drawing are discarded; no draft is handed out twice.
 
-`WM_CHAR` decodes on the stack. The UI thread tracks protected presses by scan code and extended
-bit (virtual key if no scan) through key-up. A focus change, even away and back, invalidates
-the owner for repeats. Synthetic menu actions don't change ownership. Copy and cut stay off even
-when shown. The field stays dormant: ownership of queued characters through translation and
-shortcut routing is not established.
+Typing belongs to the backend alone. The contract is C1–C6 in `nsh_core::sensitive`, and
+`sensitive::key_action` says what a key can be on each OS. On Windows, a key's removal decides
+whose it is and its dispatch decides what it means:
+
+```mermaid
+sequenceDiagram
+    participant Q as Thread queue
+    participant H as WH_GETMESSAGE hook
+    participant L as Message loop
+    participant W as Window procedure
+    Q->>H: WM_KEYDOWN removed
+    H->>H: turn::claim stores one turn, id n
+    H->>L: WM_NSH_FIELDKEY(n)
+    L->>L: TranslateMessage ignores it
+    L->>W: DispatchMessage
+    W->>W: turn::take(n), translate, type or command
+```
+
+`turn::claim` runs before `TranslateMessage`. A held field key comes first, on any window of
+the thread. Then a new key is the loop's while a menu or move/size loop runs. Otherwise only a
+sensitive field focused in the receiving root, with no dialog over it, owns keys, and modifiers
+and lock keys stay the system's. An owned key becomes `WM_NSH_FIELDKEY` with a fresh turn id, so
+no character of it is ever queued. With no sensitive input on the thread, it leaves every key as
+it was. One turn is stored at a time. The next key-down removal, a protected release's removal,
+each focus change, a take or clear of the draft, a dialog and a loop's entry empty it, so a key
+acts only in the dispatch right after its own removal. A press ends at its release's removal,
+so a late release can't end a newer press of the same key; until then its repeats are the field's
+and do nothing once its focus interval ends.
+
+At dispatch the key's text comes from one `ToUnicodeEx` that changes no state, checked clean by
+translating the layout's own Space with no keys held. Only when a dead key from elsewhere is
+pending does a stateful Space with an empty key state spend it, twice at most, before the key is
+translated again; if it won't clear, the key types nothing. Those Spaces are the only stateful
+translation the backend makes. A dead key pressed in the field types nothing (D12, the owner's
+call, reversible in `turn::dead_key_in_field`). Paste carries any character, including those a
+layout reaches only through a dead key, such as `'` on US-International or `_` on Greek
+Polytonic. Printable text with Ctrl held goes first, by virtual key, to the window's shortcuts,
+the app's bindings, the menu's shortcuts and the field's own commands, never to a raw key
+listener; AltGr text always types. A `VK_PACKET` unit is read at its removal, and a surrogate
+pair across two packets types one character. Text goes in through the splice `fill` uses, whole
+or not at all, while the field still owns the focus interval the key went down in, its input
+method is detached and no paste is pending. Queued `WM_CHAR`s never reach a sensitive field.
+
+A menu or move/size loop entered while another field key is held ends at once (`EndMenu`,
+`WM_CANCELMODE`), so a repeat can't reach the loop's own translation. The loop count resets in
+the outer message loop, so a missed exit notification can't keep it open. Binding a field
+refuses on a thread without the hook. Copy and cut stay off even when shown. The field stays
+dormant: the shell's key row isn't editable until the native checks pass.
 An alert or action sheet owns its window's keys and blocks covered sensitive menu actions.
 Otherwise the focused sensitive field takes fresh Ctrl+V, Shift+Insert and plain Return
 (main or keypad) before application shortcuts. Modified Return never submits a sensitive field.

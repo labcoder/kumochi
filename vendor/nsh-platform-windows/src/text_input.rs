@@ -318,6 +318,8 @@ pub(crate) struct InputState {
     admission: RefCell<Option<sensitive::Admission>>,
     group: std::cell::OnceCell<Box<sensitive::Group>>,
     awaiting_first_admission: Cell<bool>,
+    /// The input method is detached from this sensitive field's windows, as of its last focus.
+    ime_off: Cell<bool>,
 }
 
 /// Creates and configures a windowless RichEdit control with `bits`.
@@ -438,6 +440,7 @@ impl InputState {
                 admission: RefCell::default(),
                 group: std::cell::OnceCell::new(),
                 awaiting_first_admission: Cell::new(true),
+                ime_off: Cell::new(false),
             }
         })
     }
@@ -2116,6 +2119,8 @@ fn move_focus(surface: &Rc<Surface>, old: Option<NshView>, view: Option<&NshView
             }
         }
         FOCUS.with(|f| f.borrow_mut().entry(surface.key()).or_default().view = None);
+        // A key removed for the old field, not yet dispatched, and its held presses end with it.
+        sensitive::turn::cancel();
         crate::input::set_state(surface, old, state::FOCUSED, false);
         send(surface, old, EventKind::Blur, || EventPayload::None);
         old.changed();
@@ -2152,8 +2157,9 @@ fn move_focus(surface: &Rc<Surface>, old: Option<NshView>, view: Option<&NshView
 /// field and on the host window RichEdit reads its input context from, and
 /// detaches it from every other window of the surface.
 fn update_ime(surface: &Surface) {
-    let shown = FOCUS
-        .with(|f| f.borrow().get(&surface.key()).and_then(|f| f.view.clone()))
+    let focused = FOCUS.with(|f| f.borrow().get(&surface.key()).and_then(|f| f.view.clone()));
+    let shown = focused
+        .clone()
         .filter(|v| {
             input_of(v).is_some_and(|input| {
                 let c = input.config.borrow();
@@ -2161,7 +2167,15 @@ fn update_ime(surface: &Surface) {
             })
         })
         .map(|v| crate::app_window::hwnd_showing(surface, &v));
+    // A sensitive field's windows must really be detached, or it types nothing.
+    let sensitive = focused.and_then(|v| {
+        let input = input_of(&v).filter(|input| input.is_sensitive())?;
+        Some((input, crate::app_window::hwnd_showing(surface, &v)))
+    });
     let host = surface.hwnd();
+    let mut detached = sensitive
+        .as_ref()
+        .is_some_and(|(_, w)| !w.is_invalid() && !host.is_invalid());
     for hwnd in crate::app_window::hwnds(surface).into_iter().chain([host]) {
         if hwnd.is_invalid() {
             continue;
@@ -2169,9 +2183,19 @@ fn update_ime(surface: &Surface) {
         let on = shown.is_some_and(|w| hwnd == w || hwnd == host);
         // SAFETY: plain calls on the surface's live windows; a null context
         // with no flags detaches the IME, IACE_DEFAULT restores the window's own.
-        unsafe {
-            let _ = ImmAssociateContextEx(hwnd, HIMC::default(), if on { IACE_DEFAULT } else { 0 });
+        let done = unsafe {
+            ImmAssociateContextEx(hwnd, HIMC::default(), if on { IACE_DEFAULT } else { 0 })
         }
+        .as_bool();
+        if sensitive
+            .as_ref()
+            .is_some_and(|(_, w)| hwnd == *w || hwnd == host)
+        {
+            detached &= done && !on;
+        }
+    }
+    if let Some((input, _)) = sensitive {
+        input.ime_off.set(detached);
     }
 }
 
@@ -2847,7 +2871,8 @@ pub(crate) fn char_input(surface: &Rc<Surface>, text: &str) {
     let Some(input) = input_of(&view) else {
         return;
     };
-    if !input.config.borrow().editable {
+    // A sensitive field's text comes only from its own keys (`sensitive::turn`) and `fill`.
+    if !input.config.borrow().editable || input.is_sensitive() {
         return;
     }
     let filtered;
@@ -3362,7 +3387,7 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent, origin: KeyOrigin) ->
     input.follow(&view);
     let paste_key = paste_key(event);
     if input.is_sensitive() && (vk == VK_RETURN.0 || paste_key) {
-        crate::input::hold_edit_key(event);
+        crate::input::hold_edit_key(surface, event);
         if (paste_key && input.group.get().is_some() && origin != KeyOrigin::Native)
             || event.repeat
             || input.paste_pending()

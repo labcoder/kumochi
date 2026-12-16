@@ -370,13 +370,15 @@ pub(crate) struct Surface {
 impl Surface {
     /// A surface with no app and no window yet.
     pub(crate) fn new(environment: Environment) -> Rc<Surface> {
+        // The thread's key hook exists before any sensitive editor (`UiThread::current`).
+        let ui_thread = crate::window::UiThread::current();
         crate::text_input::sensitive::install();
         let key = NEXT_KEY.fetch_add(1, Ordering::Relaxed);
         let root = NshView::new(ROOT_ID, nsh_core::ViewKind::View);
         let mounter = Mounter::new(root.clone());
         let surface = Rc::new(Surface {
             key,
-            ui_thread: crate::window::UiThread::current(),
+            ui_thread,
             root: root.clone(),
             views: mounter.views.clone(),
             mounter: RefCell::new(mounter),
