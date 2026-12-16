@@ -411,7 +411,7 @@ fn open_history(
 
     let authority = profile.authority_path();
     // Under the writer lock, so no cooperating writer creates or removes either file meanwhile.
-    let present = |path: &std::path::Path| match std::fs::symlink_metadata(path) {
+    let present = |path: &std::path::Path| match platform::len(path) {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(BrainError::Store(store::StoreError::Folder(error))),

@@ -45,6 +45,31 @@ pub(crate) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
     .map_err(io::Error::from)
 }
 
+/// Whether `path` is known not to exist, without following a link at it; one that can't be
+/// checked may exist.
+#[cfg(unix)]
+pub(crate) fn missing(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
+/// The length of the file at `path`, through a link at it.
+///
+/// # Errors
+/// Fails as `std::fs::metadata` does, with `NotFound` when nothing is there.
+#[cfg(unix)]
+pub(crate) fn len(path: &Path) -> io::Result<u64> {
+    std::fs::metadata(path).map(|metadata| metadata.len())
+}
+
+/// Removes the file at `path`, or the link there.
+///
+/// # Errors
+/// Fails as `std::fs::remove_file` does, with `NotFound` when nothing is there.
+#[cfg(unix)]
+pub(crate) fn remove_file(path: &Path) -> io::Result<()> {
+    std::fs::remove_file(path)
+}
+
 /// Flushes a just-written file's contents and metadata to disk.
 #[cfg(unix)]
 pub(crate) fn flush_file(path: &Path) -> io::Result<()> {

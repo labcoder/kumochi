@@ -5,6 +5,12 @@ The brain keeps threads, their events and runs in one SQLite file,
 admitted override or the Known Folder in Gate and debug builds; see [architecture](architecture.md)), through `rusqlite` with SQLite and FTS5 built in. Only the
 brain opens it. The code is `crates/brain/src/store/`.
 
+Outside SQLite, the store's file operations at startup and in cleanup go through functions the
+brain's `platform` module exports on every host. Those are the presence and length checks, the
+removal of leftovers and of an unfinished adoption, and adoption's publish, flush and confirm.
+Each is the `std::fs` call it replaced, and each host keeps its own bodies, so a host can hold
+them to the profile's folder without touching the store.
+
 Store errors format as fixed messages and include the extended SQLite code when available.
 The typed SQLite error stays available for handling, but isn't exposed through the error chain.
 Warnings name the failed operation without including record IDs or SQLite's text, which can quote
