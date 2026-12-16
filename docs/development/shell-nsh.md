@@ -115,11 +115,26 @@ reject a hide still waiting for full screen to end. Unlike explicit `Focus`, thi
 the app, so a delayed request can't take back the keyboard after a switch away.
 
 The Mac runner's `on_user_quit` hook sends Quit from the Dock, app menu or Command-Q to the
-same pump decision as tray Quit, including the working-task warning and Cancel. AppKit's
-ordinary termination request is cancelled while the shell decides. NativeShell checks the
+same pump decision as tray Quit, including the working-task warning and Cancel. NativeShell checks the
 `aevt`/`quit` Apple event's `why?` parameter (falling back to the attribute). Only actual
 logout (`rlgo`), restart (`rest`) and shutdown (`shut`) reach the root's system quit listener,
 with the system reply pending. Quit All, missing and unknown reasons remain user quits.
+The app menu's Quit and Command-Q come with no Apple event, so AppKit's termination is
+cancelled while the shell decides. Any other quit Apple event, such as the Dock's Quit or
+System Settings' Quit & Reopen after a privacy grant, has a sender waiting for the outcome.
+So the runner answers it `TerminateLater` while the same pump decision runs, and owes AppKit
+a [reply](https://developer.apple.com/documentation/appkit/nsapplication/reply(toapplicationshouldterminate:)).
+The shell's quit approves it. The pump's decline refuses it at once and makes a later Quit the
+app's own. That decline is `Ask::Declined`, sent through `Host::quit_declined`, and the pump
+sends it when it accepts a Cancel (the question's or General's), when a question closes before
+anyone answers it, and when a quit is asked for while a cancelled question closes. A Cancel the
+pump ignores, because Quit already won, declines nothing. Answering Cancel and then quitting
+anyway closed Kumochi without Settings reopening it (OSC-1741). A user decision has no
+deadline: it lasts as long as the question, so the question never outlives the request. A
+repeat request gets Cancel and adds no second promise. A logout, restart or shutdown during
+the decision still reaches the system listener, and the decision's Cancel no longer refuses
+it. Only a session end can add a second wait, since refusing it would stop the logout. Its
+110-second expiry refuses each wait, and an approval's one reply ends the process.
 The quit's last
 step, `Host::release`, empties the slot on the blocking pool: the log closes, then the lock is
 released. The quit writes nothing after it; a later line from NativeShell's teardown or the link's
@@ -130,8 +145,8 @@ first, from the link's `Refusal`: a brain whose custody refused the data folder 
 folder and the way out, a busy brain its 75, anything else its kind in words. Two profile refusals
 after READY also get a line, without changing the shell's exit code: preserve and move the folder
 aside if the store is missing or empty and an old copy may remain (79), or finish a possible pending erase
-with a build that can complete it (80). After a logout's quit, `AppKit`
-ends the process itself. `main` holds the slot (`Hold`) for the process's life, as Windows'
+with a build that can complete it (80). After a quit Apple event's quit, logout's included,
+`AppKit` ends the process itself, with status 0 and no stderr line. `main` holds the slot (`Hold`) for the process's life, as Windows'
 `main` holds its lock, and empties it if the quit didn't.
 
 **The dock's window.** The Mac's `REPORT` wires `Surfaces`, `Escape`, `Drawing` and `Keys`,
