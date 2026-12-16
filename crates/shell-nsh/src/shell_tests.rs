@@ -991,7 +991,7 @@ fn an_open_peek_announces_completion_and_distinct_failures_without_the_task() {
     };
     for id in [7, 8] {
         shell.apply(run(2, id, Phase::Thinking, None));
-        assert_eq!(said(&mut shell), (vec![], Some("Working".to_owned())));
+        assert_eq!(said(&mut shell), (vec![], Some("Thinking".to_owned())));
         shell.apply(run(2, id, Phase::Done, None));
         shell.apply(finished(id, "private-task-title"));
         let order: Vec<_> = shell

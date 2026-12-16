@@ -703,7 +703,9 @@ names (Control + Command on a Mac; see the composer below). It shows the default
 chord, the only one heard outside Settings yet, and only while the keys are `Armed`: a build whose
 `Report` wires no `Keys` shows no hint, and a lost one shows the shortcut failure. The second line
 is the glance row: the voice word, with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
-model name truncates.
+model name truncates. While the talk keys are down and a task runs, whether it shows Thinking or
+Working, it reads "Task still running" instead. `Attention::working` says a task runs, not the
+mood, since Kumo's own chat thinks with the same face.
 
 The root owns three values:
 
