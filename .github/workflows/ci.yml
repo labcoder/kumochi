@@ -225,7 +225,8 @@ jobs:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
       # The carried backend's reader rows, which Chat's reading place rests on (OSC-1715), and its
-      # file-request worker's answer when its thread can't start (#1479).
+      # file-request worker's answer when its thread can't start (#1479), and the reuse of a
+      # see-through frame's backdrop placement list (OSC-1380).
       - name: Test (the Windows backend's reader rows and file requests)
         if: matrix.lane != 'workspace' && steps.select.outputs.full == 'true'
         shell: bash
@@ -235,7 +236,7 @@ jobs:
           [[ ${#fonts[@]} -eq 1 && -d "${fonts[0]}" ]] || { echo "want one NativeShell checkout: ${fonts[*]}"; exit 1; }
           mkdir -p examples/gallery
           cp -R "${fonts[0]}" examples/gallery/
-          cargo test -p nsh-platform-windows --locked --lib -- scroll::tests::reader file_requests::tests
+          cargo test -p nsh-platform-windows --locked --lib -- scroll::tests::reader file_requests::tests render::tests::backdrop_placements_reuse
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}

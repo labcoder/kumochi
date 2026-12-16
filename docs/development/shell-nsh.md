@@ -3578,7 +3578,9 @@ motion-cache text tests assert no colour fringes; upstream's versions skip that 
 host. A file request whose worker thread can't start is answered failed at once
 (`file_requests::answer_unstarted`); upstream only logs it, so Open folder's caller waited for
 good and never showed its failure line. Of the vendored tests, CI runs only this backend's reader
-rows (`scroll::tests::reader`, below). The rest run with `cargo test -p nsh-platform-windows --lib`,
+rows (`scroll::tests::reader`, below), its file requests and its backdrop placement reuse
+(`render::tests::backdrop_placements_reuse`, which skips without Windows 11 and Direct3D). The
+rest run with `cargo test -p nsh-platform-windows --lib`,
 with NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the
 repository root.
 
