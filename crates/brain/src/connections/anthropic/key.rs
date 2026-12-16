@@ -3,6 +3,7 @@
 use std::fmt;
 
 use kumochi_protocol::Secret;
+use kumochi_protocol::key_submission;
 use kumochi_protocol::message::{KeyRejection, validate_anthropic_key};
 use zeroize::Zeroizing;
 
@@ -23,6 +24,10 @@ impl AnthropicKey {
         let key = Zeroizing::new(key.to_owned());
         drop(bytes);
         Ok(Secret::new(Self(key)))
+    }
+
+    pub(crate) fn from_submission(key: &key_submission::Key<'_>) -> Secret<Self> {
+        Secret::new(Self(Zeroizing::new(key.expose().to_owned())))
     }
 
     /// Borrow the key only at the credential-store or HTTP boundary.

@@ -6,7 +6,6 @@ use crate::connections::account::Worker;
 use crate::connections::issuing::Permit;
 use crate::connections::vault::replacement::{Base, CheckedKey, Failure, Saved, Target};
 use crate::platform::credential::{CredentialStore, SecretBytes};
-use kumochi_protocol::Secret;
 use kumochi_protocol::key_submission::{Binding, Error as BodyError};
 use kumochi_protocol::message::{IssueSession, KeyRejection};
 use std::num::NonZeroU64;
@@ -14,7 +13,6 @@ use std::pin::Pin;
 use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
-use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::runtime) struct Attempt {
@@ -355,9 +353,8 @@ impl Accounts {
             unreachable!()
         };
         let transport = c.transport.clone().ok_or(Outcome::Unverified)?;
-        let bytes = Secret::new(Zeroizing::new(key.expose().as_bytes().to_vec()));
+        let key = AnthropicKey::from_submission(&key);
         drop(body);
-        let key = AnthropicKey::parse(bytes).map_err(Outcome::Rejected)?;
         let check = p.fence.clone();
         let by = p.by;
         let verification = Box::pin(async move {

@@ -217,7 +217,8 @@ metadata only. A matching FIFO preflight installs the exact base and private bod
 Only the matching ready slot can take one already-opened submission. An incomplete or
 different binding leaves the slot available. Once the full binding matches, malformed
 contents end the attempt as `Unverified` and locally rejected keys as `Rejected`.
-Neither starts a GET or queues another notice.
+Neither starts a GET or queues another notice. On acceptance the brain copies the validated
+borrow directly into the zeroizing `AnthropicKey` and drops the opened body before the check.
 The attempt owns the check future; preflight and delivery count against its original deadline.
 The existing catalog budget and endpoint apply, with the earlier of the 30-second submission
 and 15-second provider deadlines checked inside
