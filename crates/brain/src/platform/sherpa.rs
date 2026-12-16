@@ -10,7 +10,9 @@ mod abi;
 #[cfg(windows)]
 mod staging;
 mod telemetry;
-#[cfg(all(test, windows))]
+// Two attributes, so clippy still sees the module as test code.
+#[cfg(test)]
+#[cfg(windows)]
 pub(crate) mod tests;
 
 use std::ffi::{CStr, CString, c_char};
