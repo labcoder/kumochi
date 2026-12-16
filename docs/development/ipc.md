@@ -432,6 +432,19 @@ Admission and failure preserve the working key and catalog; only a committed
 replacement starts its catalog check. The shell link emits both replies as
 generation-tagged KeyStage events for the separate Accounts paste consumer.
 
+### Dormant private submission layout
+
+`protocol::key_submission` defines only a fixed, 2,096-byte body, not a pipe message,
+tap record or encryption scheme. No current sender or receiver uses it. The first 48
+bytes are `ANTHSUB` and version byte 1, the negotiated `IssueSession` incarnation
+and epoch, request number (three little-endian `u64`s), target byte and little-endian
+`u64` revision (0/zero for missing, 1/nonzero for present), little-endian `u16` key
+length and five zero bytes. The remaining 2,048 bytes hold the canonical 16–2,048
+key bytes followed by zero padding. A receiver must supply the independently expected
+binding, not its local session counter. The check lends the key without trimming or
+copying it. Endpoint owners must protect and wipe their buffers; a layout match proves
+neither peer identity nor provider acceptance.
+
 ## Transport
 
 The shell and the brain talk over two named pipes per Windows session: **control** for small,

@@ -4,6 +4,7 @@
 pub mod constants;
 pub mod frame;
 pub mod geometry;
+pub mod key_submission;
 pub mod message;
 pub mod platform;
 mod secret;
