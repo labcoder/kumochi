@@ -5,7 +5,8 @@ use super::{BUILD_ID, ControlToShell, LinkError, Pipe, frame, welcome};
 #[cfg(target_os = "macos")]
 #[test]
 fn only_reaped_recovery_codes_name_a_remedy_and_first_touch_wins() {
-    use super::{FirstTouchError, Refusal};
+    use super::Refusal;
+    use crate::instance::FirstTouchError;
     use crate::platform::child::{Exit, Settled};
 
     for (code, expected) in [(79, Refusal::StoreRetired), (80, Refusal::EraseOwed)] {
@@ -31,6 +32,37 @@ fn only_reaped_recovery_codes_name_a_remedy_and_first_touch_wins() {
             LinkError::Tuning.after_settlement(settled).refusal(),
             Refusal::Connect
         );
+    }
+}
+
+#[test]
+fn every_route_reads_a_brain_exit_code_the_same_way() {
+    use super::{LinkState, Refusal};
+
+    for (code, kind, refusal, state) in [
+        (75, "profile_busy", Refusal::BrainBusy, LinkState::Busy),
+        (77, "store_full", Refusal::Connect, LinkState::StoreFull),
+        (
+            78,
+            "folder_untrusted",
+            Refusal::FolderUntrusted,
+            LinkState::Failed,
+        ),
+        (
+            79,
+            "store_retired",
+            Refusal::StoreRetired,
+            LinkState::Failed,
+        ),
+        (80, "erase_owed", Refusal::EraseOwed, LinkState::Failed),
+    ] {
+        let error = LinkError::exited(code).unwrap();
+        assert_eq!(error.diagnostic(), (kind, None), "{code}");
+        assert_eq!(error.refusal(), refusal, "{code}");
+        assert_eq!(error.state(), state, "{code}");
+    }
+    for code in [-1, 0, 1, 69, 70, 76, 81, 101, 75 + 256] {
+        assert!(LinkError::exited(code).is_none(), "{code}");
     }
 }
 
@@ -70,7 +102,8 @@ fn build_mismatch_log_does_not_include_the_peer_build() {
 fn retry_log_keeps_frame_io_kind_without_error_text() {
     use std::time::{Duration, Instant};
 
-    use super::{FrameError, connect_with};
+    use super::FrameError;
+    use super::detached::connect_with;
 
     check_connect_log("retrying", "frame_io", "DEBUG", |foreign, native| {
         let mut outcomes = [

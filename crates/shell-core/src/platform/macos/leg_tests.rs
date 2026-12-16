@@ -22,7 +22,8 @@ use crate::instance::FirstTouchError;
 use crate::link::DrawingText;
 use crate::platform::Connection;
 use crate::platform::SpawnWord;
-use crate::platform::connect::{LinkError, after_ready, connect_pair, not_started, over_pair};
+use crate::platform::connect::LinkError;
+use crate::platform::connect::pair::{after_ready, connect_pair, not_started, over_pair};
 
 /// A synthetic group secret; no real key is ever used here.
 pub(in crate::platform::macos) const SECRET: [u8; SECRET_LEN] = [0x5A; SECRET_LEN];

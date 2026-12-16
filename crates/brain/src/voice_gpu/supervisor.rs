@@ -394,7 +394,9 @@ impl Drop for Speech {
 mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+    #[cfg(not(target_os = "macos"))]
+    use std::time::Instant;
 
     use super::{DEADLINES, GpuVoice, GpuVoiceHandle, Spoken};
     use crate::platform::voice_wire::{
@@ -509,13 +511,15 @@ mod tests {
             return;
         }
         for (reply, expected) in cases {
-            let worker = async {
-                let (request, answer) = requests.recv().await.expect("a request");
-                assert!(matches!(request, VoiceRequest::Load { dir } if dir == part));
-                answer.send(Ok((reply, Generation(0)))).expect("answered");
+            let load = voice.load(part.clone());
+            tokio::pin!(load);
+            let (request, answer) = tokio::select! {
+                loaded = &mut load => panic!("the load ended before the worker heard it: {loaded:?}"),
+                request = requests.recv() => request.expect("a request"),
             };
-            let (loaded, ()) = tokio::join!(voice.load(part.clone()), worker);
-            assert_eq!(loaded, expected);
+            assert!(matches!(request, VoiceRequest::Load { dir } if dir == part));
+            answer.send(Ok((reply, Generation(0)))).expect("answered");
+            assert_eq!(load.await, expected);
         }
         for (reply, expected) in [
             (VoiceReply::Unloaded, Ok(())),
@@ -577,13 +581,14 @@ mod tests {
         rig.actor.abort();
     }
 
-    /// Whether this platform's folder check refuses every path, as it does off Windows, so a Load
-    /// never reaches the worker.
+    /// Whether this build's folder check refuses every path, as it does where model storage is
+    /// unsupported (Linux, and the Mac outside tests), so a Load never reaches the worker.
     fn refuses_every_load(part: &Path) -> bool {
         ModelFiles::open(part, &[]).is_err_and(platform::is_unsupported)
     }
 
     /// Renames `folder` to `name` beside it and back: `Ok` or the rename's OS error.
+    #[cfg(not(target_os = "macos"))]
     fn renamed(folder: &Path, name: &str) -> Result<(), Option<i32>> {
         let moved = folder.with_file_name(name);
         let renamed = std::fs::rename(folder, &moved);
@@ -593,11 +598,21 @@ mod tests {
         renamed.map_err(|error| error.raw_os_error())
     }
 
-    /// A part folder at `dir` holding an empty file for each weight.
+    /// A part folder at `dir` holding an empty file for each weight. On Unix the folders are
+    /// private and the files sealed, as the installer leaves them.
     fn part_in(dir: &std::path::Path) -> PathBuf {
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(std::fs::DirBuilder::new().recursive(true), 0o700)
+            .create(dir)
+            .expect("a part folder");
+        #[cfg(not(unix))]
         std::fs::create_dir_all(dir).expect("a part folder");
         for file in VoicePart::SpokenRepliesGpu.files() {
-            std::fs::write(dir.join(file.name), b"").expect("a file");
+            let path = dir.join(file.name);
+            std::fs::write(&path, b"").expect("a file");
+            #[cfg(unix)]
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o400))
+                .expect("a sealed file");
         }
         dir.to_path_buf()
     }
@@ -770,7 +785,9 @@ mod tests {
     }
 
     /// From the request until the worker's answer, neither the part folder nor the folder above it
-    /// can be renamed; once the Load has ended, both can.
+    /// can be renamed; once the Load has ended, both can. On the Mac a held folder binds the
+    /// folder, not its name, so nothing refuses the rename there.
+    #[cfg(not(target_os = "macos"))]
     #[tokio::test]
     async fn the_brain_holds_the_parts_folders_until_the_load_ends() {
         let mut rig = fixture::start::<GpuVoice>();
@@ -806,7 +823,8 @@ mod tests {
     }
 
     /// A caller that stops waiting once the Load reaches the worker leaves the part folder held
-    /// until the worker answers.
+    /// until the worker answers. As above, the Mac doesn't refuse renaming a held folder.
+    #[cfg(not(target_os = "macos"))]
     #[tokio::test]
     async fn a_dropped_load_keeps_the_folders_held_until_the_worker_answers() {
         let mut rig = fixture::start::<GpuVoice>();
