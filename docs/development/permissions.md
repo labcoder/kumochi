@@ -33,10 +33,12 @@ stateDiagram-v2
     Checking --> Launching: the read says off or fails, Ask
     Launching --> Question: asked Prompt
     Launching --> Idle: asked Handed, or refused
+    Launching --> Idle: a read says on or the dialog answers first
     Launching --> Settings: asked Settings, Follow and Helper
     Question --> Idle: answered (Allowed or Answered)
     Settings --> Settings: a read says off, a drop, Show, Ask macOS instead
     Settings --> Idle: a read says on (Allowed)
+    Checking --> Idle: end
     Launching --> Idle: end
     Question --> Idle: end
     Settings --> Idle: end (Not now, Dismissed, Invalid, Gone, Quit)
@@ -61,13 +63,20 @@ The rules, each held by a test in `grants/tests.rs`:
   backend reports where the ask led. The late report is dropped.
 - **The last truth stays.** A failed read keeps the last `Seen` and sets `failed`. A failed
   check still asks.
-- **The prompt budget isn't status.** A prompt, a request that tells nothing back, the dialog's
-  answer or a `Spent` refusal uses this launch's prompt. No read or refresh gives it back, and
-  Ask macOS instead is refused once it's used.
-- **Cancel is state first.** `end` clears the attempt, then releases it. Every callback for a
-  dead id does nothing, so it can't ask, show a helper or announce.
+- **The prompt budget isn't status.** An ask that could prompt uses this launch's prompt as it
+  goes out, so no order of reports, endings and reads can lose it. Only a live report that nothing
+  prompted gives it back: System Settings opened, or the ask was refused as unopened, unprepared or
+  inactive. A `Spent` refusal keeps it used, and no read or refresh gives it back. Once it's used,
+  a main press goes out as `How::Settings` and Ask macOS instead is refused.
+- **Cancel is state first.** `RowState::open` carries the attempt's `AttemptId` from the press
+  on, so Not now can end it while its check is still out. `end` clears the attempt and retires
+  its row's read and any read wanted meanwhile, then releases it. A late read for that row and
+  every callback for the dead id do nothing, so they can't change the row, read again, ask, show a
+  helper or announce. Gone then reads the row afresh.
 - **The microphone is never guided to the list.** Its pane has no Add button, so a `List` guide
   becomes `Switch`.
 
 The machine has no timers and no deadlines on the person. Not now is drawn in the row whenever
-`RowState::open` is set, helper or not.
+`RowState::open` is set, helper or not, and ends the attempt by the ticket drawn with it. A press
+raises the revision, so the pump compares a check's admission against the revision drawn after the
+press.
