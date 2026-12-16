@@ -64,8 +64,8 @@ pub(super) struct HoldOwner {
     stops: SpeakerStops<Session>,
     /// When a busy speaker is offered its stop again.
     stop_retry: Option<Instant>,
-    /// The pair and run whose speaker stop is covered while the run or its hold can still stop.
-    quieted: Option<(u64, RunId)>,
+    /// Covered speaker stops for the live run, retiring hold and speech ahead of its input's name.
+    quieted: Vec<(u64, RunId)>,
     /// The drain of speech a hold cut, and the wake it last owed the pump.
     barge: Barge<DrainSend>,
     barge_woken: Option<Instant>,
@@ -161,8 +161,8 @@ impl HoldOwner {
             Sent::StopSpeaker(run) => self.stop_speaker(session, run, Told::Brain),
             Sent::Seal(Some(run)) => {
                 let target = (session.generation(), run);
-                if self.adoption() == Some(target) {
-                    self.quieted = Some(target);
+                if self.adoption() == Some(target) && !self.quieted.contains(&target) {
+                    self.quieted.push(target);
                 }
                 session.stop_playback(run);
             }
@@ -177,12 +177,11 @@ impl HoldOwner {
 
     pub(super) fn stop_speaker(&mut self, session: Session, run: RunId, told: Told) {
         let target = (session.generation(), run);
-        if self.quieted == Some(target) {
+        if self.quieted.contains(&target) {
             return;
         }
-        if self.adoption() == Some(target) || (told == Told::SpeakerOnly && self.quieted.is_none())
-        {
-            self.quieted = Some(target);
+        if self.adoption() == Some(target) || told == Told::SpeakerOnly {
+            self.quieted.push(target);
         }
         self.stops.push(session, run, told);
     }
@@ -857,15 +856,17 @@ impl Shell {
         if let Some(retired) = self.chat.take_retired(None) {
             self.retire_hold(retired, now);
         }
-        self.hold.quieted = self.hold.quieted.filter(|&(pair, run)| {
+        if !self.hold.quieted.is_empty() {
+            let pair = self.session.as_ref().map(Session::generation);
+            let adopted = self.hold.adoption();
             let runs = self.chat.runs();
-            self.session
-                .as_ref()
-                .is_some_and(|s| s.generation() == pair)
-                && (self.hold.adoption() == Some((pair, run))
-                    || run > runs.newest_run()
-                    || runs.stoppable() == Some(run))
-        });
+            let named = runs.newest_run().max(self.sample.last_run);
+            let live = runs.stoppable();
+            self.hold.quieted.retain(|&(generation, run)| {
+                Some(generation) == pair
+                    && (run > named || live == Some(run) || adopted == Some((generation, run)))
+            });
+        }
     }
 
     fn retire_hold(&mut self, retired: Retirement, now: Instant) {

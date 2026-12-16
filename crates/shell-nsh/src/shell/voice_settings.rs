@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use kumochi_protocol::message::{
-    ControlToBrain, MicrophoneId, VoicePreviewAction, VoicePreviewState,
+    ControlToBrain, MicrophoneId, RunId, VoicePreviewAction, VoicePreviewState,
 };
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::wanted::Generation;
@@ -171,6 +171,8 @@ pub(crate) struct SampleView {
 #[derive(Debug, Default)]
 pub(super) struct Sample {
     request: u32,
+    /// Samples name their speech here instead of in `RunState`.
+    pub(super) last_run: RunId,
     submitting: Option<VoicePreviewAction>,
     view: SampleView,
 }
@@ -361,7 +363,7 @@ impl Shell {
     pub(super) fn sample_heard(&mut self, request: u32, state: VoicePreviewState) {
         if self.sample.view.active && self.sample.request == request {
             match state {
-                VoicePreviewState::Started(_) => {}
+                VoicePreviewState::Started(run) => self.sample.last_run = run,
                 VoicePreviewState::Finished | VoicePreviewState::Unavailable => {
                     self.sample.submitting = None;
                     self.sample.view = SampleView {
@@ -374,6 +376,7 @@ impl Shell {
     }
 
     pub(super) fn sample_disconnected(&mut self) {
+        self.sample.last_run = RunId::default();
         self.sample.submitting = None;
         self.sample.view = SampleView::default();
     }

@@ -1283,6 +1283,223 @@ fn a_half_closed_typed_reply_cut_by_escape_still_owes_only_the_wire_stop() {
     }
 }
 
+fn cut_speech(voice: &mut VoiceBox, run: RunId, now: Instant) {
+    use kumochi_shell_core::escape::SpeechEscapeOwner;
+
+    escape::speak(&voice.shell, Some((run.0, now + Duration::from_secs(60))));
+    voice.deliver(NativeEvent::Tick, now);
+    let effect = crate::platform::shell::KeyEffect::Escape(SpeechEscapeOwner::Outside);
+    voice.deliver(NativeEvent::Keys { stamp: 1, effect }, now);
+    assert_eq!(quieted(&voice.shell), [(run, true)]);
+    assert_eq!(stops(&voice.controls()), Vec::<&ControlToBrain>::new());
+}
+
+#[test]
+fn an_early_successor_keeps_its_own_speaker_stop() {
+    early_successors(Branch::Typed, &[LATER]);
+}
+
+#[test]
+fn an_early_successor_keeps_its_own_speaker_stop_and_drawing_cut() {
+    early_successors(Branch::Drawn, &[LATER]);
+}
+
+#[test]
+fn a_second_early_successor_neither_evicts_nor_covers_the_first() {
+    for branch in BRANCHES {
+        early_successors(branch, &[LATER, RunId(7)]);
+        early_successors(branch, &[RunId(7)]);
+    }
+}
+
+#[test]
+fn early_speaker_stops_follow_the_pending_turn_limit_and_retire_at_naming() {
+    use kumochi_protocol::message::{AudioSession, MAX_PENDING_TURNS};
+    use kumochi_shell_core::runs::Refused;
+
+    let now = Instant::now();
+    let mut voice = VoiceBox::open(Branch::Typed, now);
+    let pair = voice.shell.open_session().expect("pair 1");
+    let (commands, _tail) = voice.shell.link.output().scripted(1);
+    let submit = |voice: &VoiceBox| {
+        voice.shell.chat.runs_mut().submit_with_audio(
+            "next",
+            AudioSession::QueuedRequired,
+            |message| voice.shell.link.send_data(&pair, message),
+        )
+    };
+    let turns = 1..u32::try_from(MAX_PENDING_TURNS).expect("turn limit");
+    for turn in turns.clone() {
+        assert_eq!(submit(&voice), Ok(()));
+        cut_speech(&mut voice, RunId(u64::from(turn)), now);
+    }
+    assert_eq!(submit(&voice), Err(Refused::Busy));
+    let stop = voice.press(now);
+    voice.deliver(stop, now);
+    for turn in turns {
+        let run = RunId(u64::from(turn));
+        state(
+            &mut voice.shell,
+            1,
+            run,
+            Phase::Thinking,
+            Some(RunOrigin::Typed { turn }),
+        );
+        voice.deliver(NativeEvent::Tick, now);
+        assert_eq!(stops(&voice.controls()), [&plain_stop(run)]);
+    }
+    assert_eq!(
+        commands.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    );
+    assert_eq!(voice.shell.hold.quieted, []);
+}
+
+#[test]
+fn a_voice_sample_names_its_own_early_cut_without_a_chat_run_state() {
+    use kumochi_protocol::message::VoicePreviewState;
+
+    let now = Instant::now();
+    let mut voice = VoiceBox::open(Branch::Typed, now);
+    voice.shell.sample_plays();
+    cut_speech(&mut voice, RUN, now);
+    voice.shell.apply(LinkEvent::VoicePreview {
+        generation: 1,
+        request: 0,
+        state: VoicePreviewState::Started(RUN),
+    });
+    voice.shell.chat_settle(now);
+    assert_eq!(voice.shell.hold.quieted, []);
+    assert_eq!(voice.shell.chat.runs().newest_run(), RunId(0));
+}
+
+fn early_successors(branch: Branch, cuts: &[RunId]) {
+    use kumochi_protocol::message::AudioSession;
+
+    let now = Instant::now();
+    let mut voice = VoiceBox::open(branch, now);
+    let pair = voice.shell.open_session().expect("pair 1");
+    let (commands, _tail) = voice.shell.link.output().scripted(1);
+    let named = |voice: &mut VoiceBox, run, turn| {
+        state(
+            &mut voice.shell,
+            1,
+            run,
+            Phase::Answering,
+            Some(RunOrigin::Typed { turn }),
+        );
+        voice.shell.chat_settle(now);
+    };
+    voice.send("first", now);
+    named(&mut voice, RUN, 1);
+    state(&mut voice.shell, 1, RUN, Phase::Done, None);
+    let first = voice.press(now);
+    cut_speech(&mut voice, RUN, now);
+    let third = cuts.contains(&RunId(7));
+    for (turn, run) in [(2, LATER)]
+        .into_iter()
+        .chain(third.then_some((3, RunId(7))))
+    {
+        speech_pair(&voice, None);
+        voice
+            .shell
+            .chat
+            .runs_mut()
+            .submit_with_audio("next", AudioSession::QueuedRequired, |message| {
+                voice.shell.link.send_data(&pair, message)
+            })
+            .expect("the quiet pair takes the next typed turn");
+        assert!(
+            matches!(voice.data.try_recv(), Ok(DataToBrain::TextSubmit { turn: sent, .. }) if sent == turn)
+        );
+        assert_eq!(voice.shell.chat.runs().stoppable(), Some(RUN));
+        if cuts.contains(&run) {
+            cut_speech(&mut voice, run, now);
+        }
+    }
+
+    let scenes = [
+        (RUN, SceneId(20)),
+        (LATER, SceneId(21)),
+        (RunId(7), SceneId(22)),
+    ];
+    let _work = match branch {
+        Branch::Typed => None,
+        Branch::Drawn => Some(drawn(
+            &mut voice,
+            &scenes[..2 + usize::from(third)],
+            &[],
+            now,
+        )),
+    };
+    let check = |voice: &mut VoiceBox, (target, scene)| {
+        voice.deliver(NativeEvent::Tick, now + RECHECK);
+        let told = voice.controls();
+        match branch {
+            Branch::Typed => assert_eq!(stops(&told), [&plain_stop(target)]),
+            Branch::Drawn => assert!(
+                matches!(
+                    stops(&told).as_slice(),
+                    [ControlToBrain::StopScenes { run, cuts }]
+                        if *run == target && cuts.iter().map(|cut| cut.scene).eq([scene])
+                ),
+                "{:?}",
+                stops(&told)
+            ),
+        }
+        let expected = if target == LATER && !cuts.contains(&LATER) {
+            vec![Command::Stop(LATER)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            commands.try_iter().collect::<Vec<_>>(),
+            expected,
+            "{target:?}"
+        );
+    };
+    voice.deliver(first, now);
+    check(&mut voice, scenes[0]);
+    run_end(&mut voice.shell, 1, RUN);
+    named(&mut voice, LATER, 2);
+    let next = voice.press(now);
+    voice.deliver(next, now);
+    check(&mut voice, scenes[1]);
+    if third {
+        named(&mut voice, RunId(7), 3);
+        check(&mut voice, scenes[2]);
+    }
+    assert!(pair.open());
+}
+
+#[test]
+fn an_early_cut_does_not_cover_the_same_run_number_on_the_next_pair() {
+    let now = Instant::now();
+    let mut voice = VoiceBox::open(Branch::Typed, now);
+    voice.send("first", now);
+    cut_speech(&mut voice, LATER, now);
+    voice.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    voice.shell.link.set_recorded_generation(2);
+    let (commands, _tail) = voice.shell.link.output().scripted(2);
+    voice
+        .shell
+        .apply(LinkEvent::Connected(Session::detached(2, Incarnation(2))));
+    voice.shell.apply(settings_at(2, DockPosition::Center));
+    voice.deliver(
+        NativeEvent::Chat(voice.visit.clone(), chat::Input::Enter),
+        now,
+    );
+    state(&mut voice.shell, 2, LATER, Phase::Answering, None);
+    let stop = voice.press(now);
+    voice.deliver(stop, now);
+    voice.deliver(NativeEvent::Tick, now + RECHECK);
+    assert_eq!(stops(&voice.controls()), [&plain_stop(LATER)]);
+    assert_eq!(
+        commands.try_iter().collect::<Vec<_>>(),
+        [Command::Stop(LATER)]
+    );
+}
+
 #[test]
 fn a_half_closed_run_keeps_its_local_stop() {
     half_closed(Branch::Typed, 0);

@@ -1911,12 +1911,17 @@ sequenceDiagram
   `Runs::stoppable_for` requires the shown run, a turn sent by then or a named gesture's run.
   The pump fences that run and `stop_named` stops its own drawing and speaker before `Veto::StopFor`
   retires the matching hold and ends only that pair's claims through the pressed turn. A barge
-  or Esc can already have stopped the speaker. `HoldOwner::stop_speaker` shares one stop for
-  that pair and run from a cut before the first state through the last chance to stop the run
-  or retire its hold. `Done` can end the hold before `RunEnd` closes the data side. A local stop
-  keeps its retry budget and cannot end the pair. The pump still sends any owed run stop and
-  scene cuts, but neither that send nor retirement queues a second speaker stop. A refused
-  send still seals the pair.
+  or Esc can already have stopped the speaker. `HoldOwner::stop_speaker` shares one stop per
+  exact pair and run. A local stop keeps its retry budget and cannot end the pair. The pump
+  still sends any owed run stop and scene cuts, but neither that send nor retirement queues a
+  second speaker stop. A refused send still seals the pair.
+
+  The speaker can move on before the pump applies `RunEnd` or names the next run. Each settle
+  keeps coverage for a stoppable run, a retiring adoption and cuts ahead of the control stream.
+  Those early cuts belong to outstanding inputs, not a history: fewer than `MAX_PENDING_TURNS`
+  typed turns can await names, and a new hold needs its admission back through that same control
+  stream. Samples name their speech with `VoicePreviewState::Started`, not a chat `RunState`.
+  A new pair inherits no coverage.
   `Runs::cancel_through` cancels those turns. A cancelled turn named late owns its stop, so
   its late commits are cancelled too. Later turns keep their words, and new holds, waiting
   sends and covers stay. Esc keeps its own order and stops whatever moves.
