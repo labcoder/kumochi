@@ -92,7 +92,11 @@ displays (top-left global points, each mode's pixel size and whether it mirrors)
 same arrangements the screen worker's `capture/layout.rs` refuses: none, mirrored, a fractional
 or mixed scale, a fractional or overflowing rectangle, or overlapping displays. It also refuses an
 arrangement with no display at the Quartz origin. So the shell never places onto a desktop whose
-picture the worker would refuse. A pointer is given to its display in points, before scaling.
+picture the worker would refuse. A pointer is given to its display in points, before scaling. The same mapping gives the
+NativeShell hold its pointer (`cursor`, a null-source `CGEvent`'s location) and the primary
+display with the desktop's scale (`primary_display`), each read from Quartz on any thread with no
+permission, and none on an arrangement it refuses. `TransparencyWatch` follows Reduce
+Transparency on the main thread for the dock's backdrop.
 The work area comes from AppKit's bottom-left `visibleFrame`, flipped against the primary display
 and rounded inwards to whole pixels; a frame that is empty or leaves the primary display has no work area.
 The Mac dock also gets the primary display's full width. On macOS 12 and later a positive
@@ -233,8 +237,18 @@ nothing. The icon is
 removed on the window's `WM_NCDESTROY`, while the handle still names it, and from then on
 neither Explorer's `TaskbarCreated` re-add nor the drop touches the handle. A re-add is a plain
 add, so one sent while the icon still exists is refused and leaves one icon. After the menu,
-nothing is posted to the window once its destruction witness is set. The notification area
-returns no error code, so a refusal is `WindowError::Tray`.
+nothing is posted to the window once its destruction witness is set.
+The standalone menu borrows the foreground for a hidden owner window, which the tray's click lets
+it take, and by default gives it back to the app that had it after every pick. NativeShell opts
+in with `TrayIcon::hand_over_window_picks`, since Open as window, Settings and Quit (its
+question) may open a Kumochi window: given back first, Windows would refuse that window the front
+and it would open behind. With the opt-in, the owner keeps the foreground for that window's own
+activation, and the shell calls `TrayIcon::give_back` at once for a pick it opens no window for
+(Welcome, an inert shell, a Quit that asks nothing). Give-back, the next menu, `forget` and a
+five-second timer each end the handover: the foreground goes back to the saved app only while the
+owner still has it, then the owner is destroyed. A kept owner hides as soon as it loses
+activation, so Windows never hands the front back to it. GPUI's tray doesn't opt in.
+The notification area returns no error code, so a refusal is `WindowError::Tray`.
 
 `kumochi --smoke` shows the panel programmatically after one second and requests the same
 graceful Quit after ten seconds, without moving the pointer or sending input. Initial surfaces are

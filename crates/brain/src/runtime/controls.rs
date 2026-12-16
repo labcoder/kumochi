@@ -122,6 +122,11 @@ pub(super) async fn read_control_from<const WATCH_FATAL: bool>(
                 quit.set(Some(deadline));
                 return Ended::Quit { deadline };
             }
+            // A private frame follows the marker and can't be skipped, and nothing here receives
+            // one yet.
+            Ok(Some((ControlToBrain::Connection(ConnectionOp::SubmitAnthropicKey { .. }), _))) => {
+                return Ended::Broken("unexpected key submission");
+            }
             Ok(Some(sized)) => {
                 if kumochi_protocol::constants::SCOPED_GATE && !gate_control(&sized.0) {
                     return Ended::Broken("unexpected scoped Gate request");

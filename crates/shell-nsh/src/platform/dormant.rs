@@ -29,9 +29,14 @@ use super::shell::{
 };
 use super::{Aids, Dock, EscapeSource, Keys, Log, Panels, Surfaces, Watch};
 
-/// A backend that serves none of the roles below yet, so each answers as this module does. Its
-/// `REPORT` leaves the keys unwired. The pump fails plain Esc and the screen watch.
-pub(crate) trait Dormant {}
+/// A backend that watches nothing on the screen yet. The pump fails the screen watch.
+pub(crate) trait DormantWatch {}
+
+/// A backend that keeps no sign-in entry yet.
+pub(crate) trait DormantLogin {}
+
+/// A backend that says nothing and lists no microphone yet.
+pub(crate) trait DormantAids {}
 
 /// A backend with no dock keys yet, whose plain Esc, if `REPORT` wires it, is a lease of its own.
 pub(crate) trait DormantKeys {
@@ -105,7 +110,7 @@ impl<T: DormantDock> Dock for T {
 }
 
 /// Nothing on the screen is watched.
-impl<T: Dormant> Watch for T {
+impl<T: DormantWatch> Watch for T {
     type Summary = ();
     type Unwatched = Unwatched;
 
@@ -146,7 +151,7 @@ impl<T: Dormant> Watch for T {
 }
 
 /// No sign-in entry is kept, so General shows no row for one, and nothing asks the system.
-impl<T: Dormant> super::Login for T {
+impl<T: DormantLogin> super::Login for T {
     const LOGIN: bool = false;
 
     fn login() -> Option<super::LoginState> {
@@ -159,7 +164,7 @@ impl<T: Dormant> super::Login for T {
 }
 
 /// Nothing is said and no microphone is listed.
-impl<T: Dormant> Aids for T {
+impl<T: DormantAids> Aids for T {
     // shortcut: no package places the documents beside the executable here, so About offers
     // neither; look for them once the Mac's packaging decides where they live.
     const DOCUMENTS: bool = false;

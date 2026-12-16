@@ -13,7 +13,10 @@ use super::{
     Act, ControlToBrain, LinkEvent, NativeEvent, Next, Owed, Pick, SettingsPress, Shell,
     TypingEvent, Update,
 };
+use crate::platform::erase::Page;
 use crate::platform::settings_view::GeneralPress;
+use kumochi_shell_core::onboarding::Welcome;
+use kumochi_shell_core::presence::wanted::Tab;
 
 fn activity(shell: &mut Shell, thread: ThreadId) {
     shell.apply(settings_at(1, DockPosition::Center));
@@ -1109,4 +1112,58 @@ fn only_the_live_popout_and_current_settings_can_cancel_the_same_question() {
     assert_eq!(asks(&mut shell), [Ask::Dismiss(ticket)]);
     assert!(!shell.quit);
     assert!(heard.is_empty());
+}
+
+/// The Windows tray menu keeps the foreground for a pick that may open a window; the pump gives
+/// it back for every pick that opens none, such as Settings during Welcome or a Quit with no
+/// question. Mutation: never give it back, and Welcome's Settings leaves the keyboard nowhere.
+#[test]
+fn a_tray_pick_gives_the_foreground_back_unless_it_opens_a_window() {
+    let now = Instant::now();
+    let pick = |shell: &mut Shell, pick: Option<Pick>| {
+        shell.owed.clear();
+        shell.native(
+            NativeEvent::TrayMenu(crate::platform::test_tray_anchor([1900, 1030])),
+            now,
+        );
+        let [Ask::Menu(ticket, _, _)] = asks(shell)[..] else {
+            panic!("the tray menu opened");
+        };
+        shell.native(NativeEvent::Tray(Reply::MenuClosed(ticket, pick)), now);
+        let given_back = |owed: &Owed| matches!(owed, Owed::Next(Next::TrayGiveBack));
+        let window = |owed: &Owed| matches!(owed, Owed::Next(Next::Window(_)));
+        (
+            shell.owed.iter().any(given_back),
+            shell.owed.iter().any(window),
+        )
+    };
+    let settings = Some(Pick::Window(Tab::Settings));
+    let (mut ready, _) = connected(now);
+    assert_eq!(
+        pick(&mut ready, settings),
+        (false, true),
+        "ready: Settings opens"
+    );
+    let (mut welcome, _) = connected(now);
+    welcome.show(Page::Welcome(Welcome::Shortcut));
+    assert_eq!(
+        pick(&mut welcome, settings),
+        (true, false),
+        "Welcome refuses it"
+    );
+    for other in [
+        None,
+        Some(Pick::Position(DockPosition::Center)),
+        Some(Pick::Quit),
+    ] {
+        let (mut shell, _) = connected(now);
+        assert_eq!(pick(&mut shell, other), (true, false), "{other:?}");
+    }
+    let (mut busy, _) = connected(now);
+    working(&mut busy);
+    assert_eq!(
+        pick(&mut busy, Some(Pick::Quit)),
+        (false, false),
+        "Quit asks first"
+    );
 }

@@ -688,6 +688,10 @@ impl crate::platform::Dock for super::Windows {
         super::tray::ask_menu(ticket, at, escape, root, natives);
     }
 
+    fn tray_give_back() {
+        super::tray::give_back();
+    }
+
     fn watch_cleanup(reports: Sender<CleanupFailure>) {
         watch_cleanup(reports);
     }
