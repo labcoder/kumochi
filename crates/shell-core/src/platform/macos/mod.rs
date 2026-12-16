@@ -90,7 +90,7 @@ pub(crate) use child::{NotStarted, start_brain};
 pub(crate) use core_dumps::limit_core_dumps;
 pub use instance::profile_folder;
 pub(crate) use instance::{read_instance, try_acquire_existing_lock, try_acquire_instance_lock};
-pub(crate) use keys::keyboard_ticks;
+pub(crate) use keys::{keyboard_ticks, layout_current};
 pub use kumochi_storage::application_support_dir as support_dir;
 pub(crate) use leg::{PipeClient, Secret, initiate, read_ready};
 pub use logging::Admitted;

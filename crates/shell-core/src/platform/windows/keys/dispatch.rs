@@ -46,7 +46,7 @@ use super::raw::normalize_keyboard;
 use super::raw::{RawKey, exact_chord, foreground_layout, key_event, read_key};
 use crate::input::hold::{InputReason, InputStage};
 use crate::input::{Edge, Event, Key, PhysicalKey};
-use crate::platform::delivery::{Deliver, EventTime, Refusal};
+use crate::platform::delivery::{Deliver, EventTime, KeyLayout, Refusal};
 use crate::platform::screen_watch;
 
 #[path = "focused.rs"]
@@ -369,7 +369,7 @@ impl Keys {
                     self.mark_coverage_boundary();
                     return Some((physical.lose(), None));
                 }
-                at.layout = layout;
+                at.layout = layout.map(KeyLayout::from);
                 previous.is_some_and(|old| Some(old) != layout)
             }
             // Any key can be the first to see a switch, such as AltGr's right Alt.
