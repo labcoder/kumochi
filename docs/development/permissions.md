@@ -71,3 +71,36 @@ The rules, each held by a test in `grants/tests.rs`:
 
 The machine has no timers and no deadlines on the person. Not now is drawn in the row whenever
 `RowState::open` is set, helper or not.
+
+## The helper's place
+
+During a handoff, a small helper sits beside System Settings' window. `grants::place` decides
+where, in desktop points (origin at the primary display's top left, y growing down), as
+NativeShell's `displays()` and the system's window list give them:
+
+- the display is the one whose visible area holds the **most of the window's area**;
+- that area is inset by 8 points, then the helper goes 8 points **under** the window with right
+  edges aligned, else 8 points **over** it, else nowhere, so it never covers the pane;
+- the position is clamped on both axes after the inset.
+
+A window on no display, an area smaller than the helper, or a size that isn't a number gives no
+helper. The row has every control, so no helper loses nothing.
+
+## Following the window
+
+`grants::follow::Follow` holds the rules for following that window, as pure code over samples a
+platform takes. The platform reads only the process id, window id, layer, bounds and on-screen flag,
+never a title, an owner name or pixels. Times come in as `Instant`s, so the tests need no sleeps.
+
+| Stage | Looks | Ends |
+| --- | --- | --- |
+| Finding, after the pane opens | A scan every 100 ms, at most 30 | The largest ordered-in normal-layer window, or nothing after the 30th scan |
+| Tracking one window id | That window, 30 a second while its frame changed in the last 300 ms, else 5 a second | Lost from the list |
+| Replacing a lost window | A scan every 500 ms, at most 3 | A replacement, tracked by its own id, or `Gone`, told once |
+| Behind, minimized or another Space | None | `front(true)`, which looks at once |
+
+The helper first shows once the frame has been still for 120 ms, and again after every return to
+the front. After that, each change of frame is told as it happens. Only changes are told, because
+the pump's channel is unbounded. A red-button close leaves System Settings running, so the follow
+ends on the window, not the process. A window never found stays quiet; Show System Settings starts a
+new follow.

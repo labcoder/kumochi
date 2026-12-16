@@ -522,5 +522,8 @@ fn prompts(row: &Row) -> bool {
     row.seen.offer == Offer::Prompt && !row.spent
 }
 
+pub mod follow;
+pub mod place;
+
 #[cfg(test)]
 mod tests;
