@@ -337,7 +337,13 @@ impl Attention {
         if !matches!(facts.mood(now), Mood::Ready | Mood::Quiet) {
             return view;
         }
-        if self.working().is_some() {
+        if self
+            .last_run
+            .as_ref()
+            .is_some_and(|last| last.live && last.phase == Phase::Thinking)
+        {
+            view.facts.run = Run::Thinking;
+        } else if self.working().is_some() {
             view.facts.run = Run::Working;
         } else if let Some(Announcement {
             completion: Completion::ChatFailed(at, cause),

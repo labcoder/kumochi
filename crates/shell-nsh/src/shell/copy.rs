@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use kumochi_protocol::message::{ErrorKey, PartState, ShortcutChord};
+use kumochi_protocol::message::{ErrorKey, PartState, ShortcutChord, WorkingTask};
 use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::input::shortcut;
 use kumochi_shell_core::presence::geometry::peek::Action;
@@ -104,6 +104,7 @@ impl PeekCopy {
                 LinkState::Connected,
                 KeysRole::default(),
                 Offer::None,
+                None,
                 None,
             )
             .render()
@@ -209,6 +210,7 @@ impl<'a> Key<'a> {
         keys: KeysRole,
         offer: Offer,
         hold: Option<Text>,
+        working: Option<WorkingTask>,
     ) -> Self {
         let mut key = Self::mood(mood);
         if mood == Mood::Failed {
@@ -263,7 +265,10 @@ impl<'a> Key<'a> {
             if matches!(mood, Mood::NeedsYou | Mood::Done) {
                 key.detail = Cow::Borrowed(notice.unwrap_or_default());
             }
-            if mood == Mood::Working && keys.current.is_some() {
+            if working.is_some()
+                && matches!(mood, Mood::Thinking | Mood::Working)
+                && keys.current.is_some()
+            {
                 key.second = Some(Text::PeekTaskRunning);
             } else {
                 key.second = glance.voice;
@@ -642,10 +647,12 @@ mod tests {
         let mut shell = shell();
         shell.apply(settings_at(1, DockPosition::Center));
         shell.apply(phase(Phase::Thinking));
-        assert_lines(&mut shell, "Working", "", None, false);
+        assert_lines(&mut shell, "Thinking", "", None, false);
         let now = Instant::now();
         let key = |effect| NativeEvent::Keys { stamp: 1, effect };
         shell.native(key(KeyEffect::Recognized(GestureId(7))), now);
+        assert_lines(&mut shell, "Thinking", "Task still running", None, false);
+        shell.apply(phase(Phase::Answering));
         assert_lines(&mut shell, "Working", "Task still running", None, false);
         shell.native(key(KeyEffect::Ended(GestureId(8))), now);
         assert_eq!(lines(&mut shell), None);
@@ -658,6 +665,32 @@ mod tests {
             "Check your shortcut settings.",
             None,
             true,
+        );
+    }
+
+    /// Mutation: warn whenever Kumo thinks, not only while a task runs.
+    #[test]
+    fn a_hold_while_kumo_s_chat_thinks_warns_of_no_task() {
+        let mut shell = shell();
+        shell.apply(settings_at(1, DockPosition::Center));
+        shell.apply(LinkEvent::RunState {
+            generation: 1,
+            run: RunId(7),
+            thread: ThreadId(1),
+            phase: Phase::Thinking,
+            error: None,
+            origin: None,
+        });
+        assert_lines(&mut shell, "Thinking", "", None, false);
+        let key = NativeEvent::Keys {
+            stamp: 1,
+            effect: KeyEffect::Recognized(GestureId(7)),
+        };
+        shell.native(key, Instant::now());
+        assert_eq!(
+            lines(&mut shell),
+            None,
+            "the peek still says Thinking alone"
         );
     }
 

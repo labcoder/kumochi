@@ -137,7 +137,7 @@ fn only_a_completed_chat_clear_or_a_newer_run_retires_the_failed_chat() {
     }
     let mut attention = failed();
     phase(&mut attention, 1, MAIN, 8, Phase::Thinking, None);
-    assert_eq!(view(&attention, now, AT).facts.run, Run::None);
+    assert_eq!(view(&attention, now, AT).facts.run, Run::Thinking);
 }
 
 #[test]
@@ -288,7 +288,7 @@ fn an_unstored_follow_up_leaves_the_previous_done_visible_and_openable() {
     phase(&mut attention, 1, TASK, 3, Phase::Thinking, None);
     let stale = row(TASK, 1, TaskState::Done, TaskRunOutcome::Done);
     snapshot(&mut attention, 1, Some(stale), now, AT);
-    assert_eq!(view(&attention, now, AT).facts.run, Run::Working);
+    assert_eq!(view(&attention, now, AT).facts.run, Run::Thinking);
     assert_eq!(view(&attention, now, AT).notice, None);
     assert_eq!(attention.acknowledge_open(1, &done, wall(AT)), None);
 
@@ -326,7 +326,7 @@ fn a_committed_follow_up_retires_the_old_done_and_respects_foreground_feedback()
     snapshot(&mut attention, 1, Some(done.clone()), now, AT);
     assert_eq!(view(&attention, now, AT).notice, None);
     assert_eq!(attention.acknowledge_open(1, &done, wall(AT)), None);
-    assert_eq!(view(&attention, now, AT).facts.mood(now), Mood::Working);
+    assert_eq!(view(&attention, now, AT).facts.mood(now), Mood::Thinking);
     phase(&mut attention, 1, TASK, 3, Phase::Interrupted, None);
     assert_eq!(view(&attention, now, AT).facts, Facts::READY);
     assert_eq!(view(&attention, now, AT).notice, None);
@@ -532,7 +532,7 @@ fn exact_open_delete_and_newer_work_each_retire_the_hop_without_replay() {
             }
             _ => {
                 phase(&mut attention, 1, OTHER, 4, Phase::Thinking, None);
-                assert_eq!(view(&attention, now, AT).facts.run, Run::Working);
+                assert_eq!(view(&attention, now, AT).facts.run, Run::Thinking);
                 assert_eq!(view(&attention, now, AT).notice, None);
                 phase(&mut attention, 1, OTHER, 4, Phase::Failed, None);
             }
@@ -608,4 +608,29 @@ fn counts_follow_only_the_current_pair_and_clear_when_it_ends() {
     assert_eq!(attention.counts(), None);
     attention.apply(&counts(2, 4), || panic!("counts read no clock"));
     assert_eq!(attention.counts(), None);
+}
+
+#[test]
+fn each_live_run_thinks_before_it_works_or_answers() {
+    let now = Instant::now();
+    let mut attention = Attention::default();
+    pair(&mut attention, 1, now);
+    let mut seen = Vec::new();
+    for (thread, run) in [(MAIN, 5), (TASK, 6)] {
+        for step in [Phase::Thinking, Phase::Answering, Phase::Done] {
+            phase(&mut attention, 1, thread, run, step, None);
+            seen.push(view(&attention, now, AT).facts.mood(now));
+        }
+    }
+    assert_eq!(
+        seen,
+        [
+            Mood::Thinking,
+            Mood::Ready,
+            Mood::Ready,
+            Mood::Thinking,
+            Mood::Working,
+            Mood::Ready
+        ]
+    );
 }

@@ -331,8 +331,10 @@ change dropped the gap from the motion clock, and the drift wrapped every two se
 to 0 on settling.
 
 `presence::kumo::task::Attention` follows the NativeShell reducer's link events. Settings
-identify Kumo's main thread; only the brain's latest live run on another thread contributes
-Working, whether or not this shell sent the turn. A matching thread row may supply its title.
+identify Kumo's main thread. The brain's latest live run shows Thinking while its phase is
+Thinking, on Kumo's chat or a task; after that only a run on another thread contributes Working,
+whether or not this shell sent the turn, and Kumo's own streaming reply leaves Ready to its reply
+expression. A matching thread row may supply its title.
 Terminal marks come only from the current pair's committed attention snapshot, not from the
 terminal run phase or a task list read. A live completion names its own task for the 1.5-second
 hop, then the standing notice returns. A standing Done still has its title and status but doesn't
@@ -532,8 +534,8 @@ below.
 
 Known limits:
 
-- Nothing in this shell sets Thinking yet, so it is seen only through a preset. Live, Kumo shows
-  every other state: the pending hold's status sets Listening, and the voice setting Quiet.
+- Live, the brain's run phase sets Thinking, the pending hold's status Listening and the voice
+  setting Quiet.
 - The 72 to 88 ms stall above was the pin's Windows backend opening the GPU device on the UI
   thread. It now opens it with `Renderer::open`, off that thread, so a peek that opens before
   the device waits for it without blocking.
