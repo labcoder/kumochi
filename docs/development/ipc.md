@@ -447,6 +447,38 @@ body size is a malformed submission for that slot. The check lends the key witho
 or copying it. Endpoint owners must protect and wipe their buffers; a layout match proves
 neither peer identity nor provider acceptance.
 
+The same module defines the private frame on the wire, `FRAME_LEN` (2,100 bytes): the
+control pipe's 4-byte little-endian length (2,096) followed by the body, so a shell can
+keep the whole frame in one guarded buffer and write it once. `draft_region` is where a
+typed draft goes, and `Binding::pack_draft` turns it into a frame in place: it trims the
+draft as `validate_anthropic_key` does (the only trimming anywhere on this path), writes
+the length, binding and key length, and zeroes the rest. Any refusal leaves the whole
+frame zeroed. A body's first byte (`A`) is not a `ControlToBrain` tag, so a body read as
+a control frame fails to decode.
+
+### Dormant key check controls
+
+These tags let a typed key be checked before anything is saved (OSC-1755). No shell
+sends them yet. Each carries metadata only; the tap records just the op name, with no
+length or payload.
+
+- `BeginAnthropicKeyCheck { request, target }` starts an attempt against the saved
+  revision `target` (`None` when no key is saved).
+- `SubmitAnthropicKey { request }` is the marker for one private frame that follows it
+  directly on the control pipe. Until the brain can receive one, its reader ends the
+  pair on a marker, because the frame that follows can't be skipped.
+- `CommitAnthropicKey { request }` saves the checked key. It is the only step that
+  changes the key's route, so it is the only one that ends a hold.
+- `CancelAnthropicKeyCheck { request }` gives the attempt up.
+- `AnthropicKeyCheck { request, outcome }` tells the shell where the attempt stands:
+  `ReadyToSubmit`, `Checked`, `Rejected`, `Unverified`, `Committed(revision)`,
+  `Failed(Changed | Unavailable | Unknown)`, or `PairUnsupported`. Only
+  `PairUnsupported` is standing: the connection can't carry a key, and retrying on it
+  can't help. Each `Failed` kind can pass.
+
+Today the brain answers every Begin with `Failed(Unavailable)` and ignores Commit and
+Cancel.
+
 ## Transport
 
 The shell and the brain talk over two named pipes per Windows session: **control** for small,

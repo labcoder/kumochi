@@ -33,8 +33,9 @@ pub use account::{
 };
 pub use connections::{
     ANTHROPIC_KEY_BYTES, ClaudeCodeView, ClaudeVersion, ConnectionKind, ConnectionOp,
-    ConnectionsView, KeyRecoveryRead, KeyRejection, KeyRemovalFailure, KeyStageFailure, KeyStageId,
-    KeyStagePlan, KeyView, Unsupported, VersionError, validate_anthropic_key,
+    ConnectionsView, KeyCheckFailure, KeyCheckOutcome, KeyRecoveryRead, KeyRejection,
+    KeyRemovalFailure, KeyStageFailure, KeyStageId, KeyStagePlan, KeyView, Unsupported,
+    VersionError, validate_anthropic_key,
 };
 pub use content::Content;
 pub use erase::{Category, EraseState, Remaining};
@@ -1029,6 +1030,13 @@ pub enum ControlToShell {
     },
     /// The tasks tab's counts, current on connect and on change. Appended.
     TaskCounts(TaskCounts),
+    /// Where a key check stands, sent only on the connection that began it. Appended.
+    AnthropicKeyCheck {
+        /// The shell's attempt number.
+        request: u64,
+        /// Its state; one terminal outcome per attempt.
+        outcome: KeyCheckOutcome,
+    },
 }
 
 /// What a screen hold carried into its turn. A picture (`Attached`, `Screen`) is told only once a
@@ -1752,6 +1760,102 @@ mod tests {
         assert_eq!(
             frame::read(&mut bytes.as_slice(), Pipe::Control).unwrap(),
             Some(tuning)
+        );
+    }
+
+    #[test]
+    fn key_check_tags_append_and_only_commit_changes_the_hold_route() {
+        use super::{ConnectionOp, KeyCheckFailure, KeyCheckOutcome, KeyRejection};
+
+        for (op, bytes, route) in [
+            (
+                ConnectionOp::BeginAnthropicKeyCheck {
+                    request: 4,
+                    target: None,
+                },
+                vec![17, 9, 4, 0],
+                false,
+            ),
+            (
+                ConnectionOp::BeginAnthropicKeyCheck {
+                    request: 4,
+                    target: Some(7),
+                },
+                vec![17, 9, 4, 1, 7],
+                false,
+            ),
+            (
+                ConnectionOp::SubmitAnthropicKey { request: 4 },
+                vec![17, 10, 4],
+                false,
+            ),
+            (
+                ConnectionOp::CommitAnthropicKey { request: 4 },
+                vec![17, 11, 4],
+                true,
+            ),
+            (
+                ConnectionOp::CancelAnthropicKeyCheck { request: 4 },
+                vec![17, 12, 4],
+                false,
+            ),
+            (
+                ConnectionOp::ReconcileAnthropicKey { request: 4 },
+                vec![17, 8, 4],
+                true,
+            ),
+        ] {
+            assert_eq!(op.changes_hold_route(), route, "{op:?}");
+            let message = ControlToBrain::Connection(op);
+            assert_eq!(postcard::to_allocvec(&message).unwrap(), bytes);
+            let frame = frame::encode(&message, Pipe::Control).unwrap();
+            assert_eq!(
+                frame::read(&mut frame.as_slice(), Pipe::Control).unwrap(),
+                Some(message)
+            );
+        }
+        for (outcome, tail) in [
+            (KeyCheckOutcome::ReadyToSubmit, vec![0]),
+            (KeyCheckOutcome::Checked, vec![1]),
+            (KeyCheckOutcome::Rejected(KeyRejection::Format), vec![2, 0]),
+            (KeyCheckOutcome::Unverified, vec![3]),
+            (KeyCheckOutcome::Committed(9), vec![4, 9]),
+            (
+                KeyCheckOutcome::Failed(KeyCheckFailure::Changed),
+                vec![5, 0],
+            ),
+            (
+                KeyCheckOutcome::Failed(KeyCheckFailure::Unavailable),
+                vec![5, 1],
+            ),
+            (
+                KeyCheckOutcome::Failed(KeyCheckFailure::Unknown),
+                vec![5, 2],
+            ),
+            (KeyCheckOutcome::PairUnsupported, vec![6]),
+        ] {
+            let message = ControlToShell::AnthropicKeyCheck {
+                request: 3,
+                outcome,
+            };
+            let mut bytes = vec![47, 3];
+            bytes.extend(tail);
+            assert_eq!(postcard::to_allocvec(&message).unwrap(), bytes);
+            let frame = frame::encode(&message, Pipe::Control).unwrap();
+            assert_eq!(
+                frame::read(&mut frame.as_slice(), Pipe::Control).unwrap(),
+                Some(message)
+            );
+        }
+        assert_eq!(
+            format!(
+                "{:?}",
+                ControlToBrain::Connection(ConnectionOp::BeginAnthropicKeyCheck {
+                    request: 4,
+                    target: Some(7)
+                })
+            ),
+            "Connection(BeginAnthropicKeyCheck)"
         );
     }
 

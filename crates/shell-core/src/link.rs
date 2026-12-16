@@ -663,8 +663,8 @@ impl Session {
                         | SettingsOp::SetHoldToTalk(false)
                         | SettingsOp::RemoveVoice(VoicePart::SpeechInput)
                 )
-                | ControlToBrain::Connection(_)
         ) || matches!(message, ControlToBrain::AccountOp(op) if op.changes_hold_route())
+            || matches!(message, ControlToBrain::Connection(op) if op.changes_hold_route())
             || self.io.queued
                 && matches!(message, ControlToBrain::Settings(op) if changes_hold_consent(op))
     }
@@ -3679,6 +3679,8 @@ fn watch<const SCOPED: bool>(
             Ok(Some(ControlToShell::VoiceHoldStopAccepted { gesture })) => {
                 shared.accept_microphone_stop(generation, gesture);
             }
+            // This shell never begins a key check, so there is no attempt to answer.
+            Ok(Some(ControlToShell::AnthropicKeyCheck { .. })) => {}
             Ok(Some(
                 reply @ (ControlToShell::AnthropicKeyStage { .. }
                 | ControlToShell::AnthropicKeyStageDone { .. }
