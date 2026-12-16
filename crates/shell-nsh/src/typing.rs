@@ -27,8 +27,8 @@ use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
 use nsh_core::element::{
     Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
     IntoElements, Memo, ParentElement, SharedString, Signal, Styled, View, after_render, cleanup,
-    color, computed, dynamic, effect, element_ref, px, reduce_motion, request_animation_frame,
-    stored, text, untracked, view, when,
+    computed, dynamic, effect, element_ref, px, reduce_motion, request_animation_frame, stored,
+    text, untracked, view, when,
 };
 use nsh_core::overlay::Placement;
 use nsh_core::{LiveRegion, PressEvent, SubmitBehavior};
@@ -533,8 +533,6 @@ fn field_input(
             .p(px(FIELD_PAD))
             .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
             .line_height(leading)
-            // Muted text falls under 4.5:1 on Dusk glass over a light desktop; three quarters of the ink holds it.
-            .placeholder_color(|| color(theme().foreground.opacity(0.75)))
             .rounded(px(16.0))
     })
 }

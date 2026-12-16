@@ -47,6 +47,8 @@ pub(crate) fn text_input() -> Input {
     input()
         .text_color(|| theme().foreground)
         .caret_color(|| color(theme().foreground))
+        // Unset, Windows paints a placeholder at half the ink, under 4.5:1 on glass and on `secondary`; three quarters holds it.
+        .placeholder_color(|| color(theme().foreground.opacity(0.75)))
 }
 
 /// Declares `$name`, one variant per token, with `ALL` and each one's name in the theme file.
@@ -203,8 +205,12 @@ pub(crate) mod tests {
     use std::collections::BTreeSet;
 
     use nsh_core::color::{Rgba, black, white};
-    use nsh_core::element::{AdaptiveColor, FONT_MONO, FONT_SANS};
-    use nsh_core::{Color, JsonValue, MountItem};
+    use nsh_core::element::{
+        AdaptiveColor, Component, Environment, FONT_MONO, FONT_SANS, IntoElement, NoEvent,
+        ParentElement, Root, Scope, view,
+    };
+    use nsh_core::platform::Idiom;
+    use nsh_core::{ApproxTextEngine, Color, Core, JsonValue, MountItem, Points};
 
     use super::*;
 
@@ -436,6 +442,79 @@ pub(crate) mod tests {
                     contrast(Rgba::from(text), chip) >= 4.5,
                     "{look}: its words read on {ground:?}"
                 );
+            }
+        }
+    }
+
+    struct EmptyField;
+
+    impl Component for EmptyField {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            view().child(text_input().placeholder("Search"))
+        }
+    }
+
+    #[test]
+    fn an_empty_text_input_reads_on_the_grounds_of_the_tasks_and_model_searches() {
+        for look in [Look::Day, Look::Dusk] {
+            let mut core = Core::new(
+                ApproxTextEngine,
+                nsh_core::Size::new(Points(240.0), Points(40.0)),
+            );
+            core.set_environment(Environment {
+                idiom: Idiom::Desktop,
+                ..Environment::default()
+            });
+            core.set_tokens(tokens().expect("the theme file is JSON"));
+            core.set_appearance(appearance(look));
+            core.mount_root(&Root::new::<EmptyField>(|| ()));
+            let items = core.commit().expect("the field mounted").items;
+            let config = items
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::Input { config, .. } => Some(config),
+                    _ => None,
+                })
+                .expect("the field");
+            // Windows and macOS paint an unset placeholder at half the ink.
+            let ink = Rgba::from(
+                config
+                    .placeholder_color
+                    .unwrap_or(config.style.color.with_alpha(0.5)),
+            );
+            let color = |name: &str| {
+                let token = core.tokens().color(name).expect(name);
+                Rgba::from(if look == Look::Day {
+                    token.light
+                } else {
+                    token.dark
+                })
+            };
+            let glass = color("glass");
+            let grounds = [
+                ("solid", color("background")),
+                ("glass over black", Rgba::from(black()).blend(glass)),
+                ("glass over white", Rgba::from(white()).blend(glass)),
+            ];
+            for (ground, base) in grounds {
+                // The Tasks search fills `secondary` over the panel; the model search sits on `popover`.
+                for (search, surface) in [
+                    ("Tasks", base.blend(color("secondary"))),
+                    ("Models", base.blend(color("popover"))),
+                ] {
+                    let ratio = contrast(surface.blend(ink), surface);
+                    assert!(
+                        ratio >= 4.5,
+                        "{look:?}: the {search} placeholder on {ground} is {ratio}:1"
+                    );
+                    assert!(
+                        ratio < contrast(color("foreground"), surface),
+                        "{look:?}: the {search} placeholder on {ground} stays secondary"
+                    );
+                }
             }
         }
     }

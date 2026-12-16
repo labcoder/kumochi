@@ -682,9 +682,11 @@ it asks for is `ui::theme::Backdrop`: Blurred, the default, or Solid.
   (`windows_backdrop`), a host backdrop brush placed under the view's box and corners.
 - **Solid:** the opaque `background`.
 
-Both get a one-point `border` hairline. The pill stays `background`. The composer's placeholder
-is three quarters of `foreground`: on the composer's `card` over Dusk glass over a white desktop,
-the tokens give about 5.2:1 for the placeholder and 4.1:1 for `muted-foreground`.
+Both get a one-point `border` hairline. The pill stays `background`. Every text field's
+placeholder (`ui::theme::text_input`, which the composer and the Tasks and model searches share)
+is three quarters of `foreground`; left unset, Windows paints half, which is under 4.5:1 on the
+Tasks search's `secondary` fill on glass. On the composer's `card` over Dusk glass over a white
+desktop, the tokens give about 5.2:1 for the placeholder and 4.1:1 for `muted-foreground`.
 The main tab track (`muted`) and the narrow Tasks list's cards have that same tint. Their
 secondary text (`ui::text::muted_on_card`) uses `foreground` at 75% in Day and 85% in Dusk
 so it stays readable as the hover and press fills deepen. A list card's unsent-reply notice
