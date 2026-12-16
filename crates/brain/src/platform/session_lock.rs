@@ -25,19 +25,18 @@ pub enum SessionLockError {
 /// Keep this guard for the brain's whole session, including until all blocking vault work ends.
 #[must_use = "dropping the guard releases account-session ownership"]
 pub struct SessionLock {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "held only for its drop, which releases the lock")
-    )]
     guard: Guard,
     /// The credential authority beside the locked file, fixed when the lock was taken.
     authority: PathBuf,
 }
 
 /// What holds the lock: this guard's own file, or session custody's shared lock.
-#[expect(
-    dead_code,
-    reason = "a lent guard is held only for its drop, which releases the lock"
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "a file guard is held only for its drop, which releases the lock"
+    )
 )]
 enum Guard {
     File(UnlockOnDrop),
@@ -84,6 +83,14 @@ impl SessionLock {
         self.authority
             .parent()
             .expect("an absolute authority file has a folder")
+    }
+
+    /// Custody's held lock when this guard is custody's loan, for reads through its held chain.
+    pub(crate) fn custody(&self) -> Option<&super::InstanceLock> {
+        match &self.guard {
+            Guard::Lent(lock) => Some(lock),
+            Guard::File(_) => None,
+        }
     }
 
     /// Custody's held lock, shared through its `loan`, in the product folder its acquisition

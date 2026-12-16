@@ -62,6 +62,11 @@ impl SessionCustody {
         Some(Arc::new(SessionLock::lent(Loan(Arc::clone(lock)))))
     }
 
+    /// The held lock, for the erase gate's read and the log's folder; a token custody holds none.
+    pub(in crate::startup) fn lock(&self) -> Option<&platform::InstanceLock> {
+        self.held.as_deref()
+    }
+
     /// Whether the root custody holds still passes its check; a token custody holds none to lose.
     pub(in crate::startup) fn intact(&self) -> bool {
         self.held.as_ref().is_none_or(|lock| lock.intact())

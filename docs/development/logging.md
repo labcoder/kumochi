@@ -1,10 +1,11 @@
 # The Mac file logger
 
 `crates/logging` (`kumochi-logging`) writes a process's `tracing` events to the product folder's
-`logs`, through storage's admitted file operations. Today the Mac shell uses it
-(`shell-core`'s `platform::macos::Admitted`); it is a crate of its own so the parent-bound brain
-can use the same writer. Windows processes keep `tracing_appender` in their own `logging`
-modules, with synchronous writes; moving them onto this logger would be a separate change.
+`logs`, through storage's admitted file operations. The Mac shell uses it
+(`shell-core`'s `platform::macos::Admitted`), and so does the parent-bound brain
+(`brain`'s `platform::macos::log`), each with its own prefix. Windows processes keep
+`tracing_appender` in their own `logging` modules, with synchronous writes; moving them onto this
+logger would be a separate change.
 
 ```mermaid
 flowchart LR
@@ -20,7 +21,8 @@ flowchart LR
   letters, digits, `-` and `_` only. Files are opened and pruned only through `ShellStorage`, so the
   writer never resolves a path again or follows a link ([store](store.md#macos-shell-file-admission)).
 - **Levels.** DEBUG in debug builds, INFO in release. `Logger::install`'s `filter` drops targets on
-  top of that; the shell passes none.
+  top of that; the shell passes none, and the brain passes its own (`logging::filter`), which drops
+  the dependencies whose events can carry text.
 - **Content.** Lines hold fixed messages, kinds, counts and numeric codes. Never prompts,
   transcripts, screen text, images or tool arguments; secrets print `***`. A panic writes its
   location only. A record that fails to format is dropped whole, never written in part.
@@ -32,12 +34,28 @@ flowchart LR
   writer or install the subscriber fails and leaves no file owner behind.
 - **Close.** Dropping the `Logger` stops intake, joins the writer and flushes, so it blocks: drop it
   before any window exists or in off-UI cleanup, never on a UI thread. The shell's `Admitted`
-  drops it before the instance lock. In a release build `panic = "abort"` runs the hook, then exits
-  without this cleanup.
+  drops it before the instance lock. The brain's root drops it after custody, under
+  `spawn_blocking`, never on its dispatcher. In a release build `panic = "abort"` runs the hook,
+  then exits without this cleanup.
+
+## The parent-bound brain's log
+
+The brain's `logs` comes from custody's held chain: `AdmittedLock::open_logs` makes or admits it
+under the product folder custody locked, without growing the chain the lock checks, so a fault at
+`logs` fails the log, not the profile's settlement. The log starts only after the erase gate, so an
+owed erase never writes a brain line, and a brain whose log can't start doesn't start (76). Its
+first line is `brain started` with the build, identity and edition, under the executable's target,
+as the Windows brain writes it. Nothing it logs names the Support folder's path
+([architecture](architecture.md#parent-bound-startup)).
 
 ## Tests
 
 `cargo test -p kumochi-logging` runs the writer's tests against a fake store on every host. The
 admitted file operations are storage's, tested there. The shell's
 `a_logger_that_fails_after_its_file_opens_hands_the_held_lock_back` (ignored; it needs a
-commissioned fixture parent) checks that a failed install hands the lock back.
+commissioned fixture parent) checks that a failed install hands the lock back. The brain's
+`first_light_logs_to_custodys_folder_through_the_admitted_logger` runs first light's log in a
+child process and checks the first line, and
+`the_brain_log_names_no_prompt_path_or_token` serves a fixture turn under real custody with the
+production log, in a child, and checks that a marker planted in the prompt, the Support path and
+the streamed text is in no line, as text or bytes; both need the fixture parent.

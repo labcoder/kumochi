@@ -4191,6 +4191,7 @@ dependencies = [
  "intl",
  "keyring",
  "kumochi-audio",
+ "kumochi-logging",
  "kumochi-protocol",
  "kumochi-scene",
  "kumochi-session",

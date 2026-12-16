@@ -13,9 +13,9 @@ use tokio::sync::mpsc as async_mpsc;
 use zeroize::Zeroizing;
 
 use super::{
-    Accounts, AdmissionPair, BrainError, InstanceStore, Instant, Job, NotReady, OAuthTuning,
-    OpenedState, ParentBoundError, Prerequisites, ProcessInit, SessionCustody, SessionLock,
-    ShellProcess, TokenTuning, VaultHeld, run,
+    Accounts, AdmissionPair, BrainError, InstanceStore, Instant, Job, LogStart, NotReady,
+    OAuthTuning, OpenedState, ParentBoundError, Prerequisites, ProcessInit, SessionCustody,
+    SessionLock, ShellProcess, TokenTuning, VaultHeld, clear_held, run,
 };
 #[cfg(test)]
 use crate::connections::error::VaultError;
@@ -92,7 +92,8 @@ pub(crate) enum LoseAt {
 }
 
 /// A scratch store, accounts whose release waits on the hold, and a subscriber scoped to this
-/// thread; it records each stage it ran and can publish a loss at one of them.
+/// thread, or the production log in custody's folder; it records each stage it ran and can
+/// publish a loss at one of them.
 pub(super) struct Scripted<'a> {
     scratch: &'a Scratch,
     start: Start,
@@ -100,7 +101,13 @@ pub(super) struct Scripted<'a> {
     hold: Option<(async_mpsc::UnboundedSender<()>, mpsc::Receiver<()>)>,
     pub(super) calls: Vec<&'static str>,
     #[cfg(test)]
+    pub(super) clear_error: Option<BrainError>,
+    /// A log start to run in place of the scoped subscriber.
+    #[cfg(test)]
+    pub(super) log_start: Option<crate::platform::LogInstall>,
+    #[cfg(test)]
     pub(super) open_error: Option<BrainError>,
+    admitted_log: bool,
     lose: Option<(LoseAt, ShellProcess)>,
     settings: bool,
 }
@@ -115,7 +122,12 @@ impl<'a> Scripted<'a> {
             hold: Some(parts),
             calls: Vec::new(),
             #[cfg(test)]
+            clear_error: None,
+            #[cfg(test)]
+            log_start: None,
+            #[cfg(test)]
             open_error: None,
+            admitted_log: false,
             lose: None,
             settings: true,
         };
@@ -134,18 +146,37 @@ impl Prerequisites for Scripted<'_> {
         Ok(())
     }
 
-    fn init(&mut self) -> Result<ProcessInit, BrainError> {
-        self.calls.push("init");
+    /// Custody's held read where it holds a lock; a token custody's scratch root has no gate.
+    fn clear(&mut self, custody: &SessionCustody) -> Result<(), BrainError> {
+        self.calls.push("clear");
+        #[cfg(test)]
+        if let Some(error) = self.clear_error.take() {
+            return Err(error);
+        }
+        custody.lock().map_or(Ok(()), clear_held)
+    }
+
+    fn log(&mut self, custody: &SessionCustody) -> Result<LogStart, BrainError> {
+        self.calls.push("log");
+        #[cfg(test)]
+        if let Some(start) = self.log_start.take() {
+            return Ok(LogStart::Run(start));
+        }
+        if self.admitted_log {
+            let lock = custody.lock().expect("the admitted log needs real custody");
+            return crate::platform::brain_log(lock).map(LogStart::Run);
+        }
         #[cfg(test)]
         {
             let logs = crate::logging::file_subscriber(&self.scratch.dir().join("logs"), "brain")
                 .map_err(|_| BrainError::Process(io::ErrorKind::Other.into()))?;
-            Ok(ProcessInit {
+            Ok(LogStart::Done(ProcessInit {
                 _scoped: Some(tracing::subscriber::set_default(logs)),
-            })
+                ..ProcessInit::default()
+            }))
         }
         #[cfg(not(test))]
-        Ok(ProcessInit::default())
+        Ok(LogStart::Done(ProcessInit::default()))
     }
 
     fn open(
@@ -238,6 +269,8 @@ pub(crate) struct Script {
     /// scratch folder isn't an admitted Support anchor, so its settings read as unreadable, and
     /// that refuses each turn in a thread with no saved model.
     pub(crate) no_settings: bool,
+    /// Starts the production log in the folder real custody holds, as the process's logger.
+    pub(crate) admitted_log: bool,
 }
 
 /// Runs a parent-bound start on `pair` with the fixture stages, `custody` and `item`, as
@@ -255,6 +288,7 @@ pub(crate) async fn run_on_fixtures<S: InstanceStore, P: AdmissionPair>(
     let (mut pre, holding) = Scripted::new(scratch, Start::Held);
     pre.script = script.fixture;
     pre.settings = !script.no_settings;
+    pre.admitted_log = script.admitted_log;
     pre.lose = script.lose.map(|at| (at, shell.clone()));
     match script.hold {
         Some(hold) => hold.send(holding).expect("the test takes the hold"),

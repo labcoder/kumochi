@@ -21,6 +21,7 @@ pub(super) mod instance;
 )]
 #[expect(unsafe_code, reason = "a worker whose brain is gone ends with _exit")]
 pub(super) mod leaf;
+pub(super) mod log;
 #[expect(unsafe_code, reason = "reads the inherited sockets' options")]
 pub(super) mod pair;
 #[expect(
