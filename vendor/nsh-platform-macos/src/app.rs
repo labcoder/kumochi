@@ -952,7 +952,7 @@ define_class!(
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, app: &NSApplication) -> NSApplicationTerminateReply {
             let handler = RUNNING.with_borrow(|running| running.as_ref()?.on_user_quit);
-            if let Some(reply) = termination_request(system_quit(), handler) {
+            if let Some(reply) = termination_request(quit_source(), handler) {
                 return reply;
             }
             finish_running(app);
@@ -1102,8 +1102,9 @@ pub(crate) fn close_main_window(key: u64) -> bool {
 /// Stops its engine and returns from [`run_app`]. May be called from any thread;
 /// the request is dispatched to AppKit's main thread. With no standalone runner
 /// this has no effect; embedded hosts own their application lifecycle.
-/// With an intercepted system quit pending, runs the engine's cleanup
-/// first, then approves AppKit's process termination instead of returning.
+/// With a quit Apple event or a system quit pending, runs the engine's
+/// cleanup first, then approves AppKit's process termination instead of
+/// returning.
 pub fn quit_app() {
     dispatch2::DispatchQueue::main().exec_async(|| {
         if RUNNING.with(|running| running.borrow().is_some())
@@ -1113,8 +1114,9 @@ pub fn quit_app() {
             let system =
                 RUNNING.with(|running| running.borrow_mut().as_mut().unwrap().quit_requests.take());
             // Stop the engine and flush storage before AppKit can exit
-            // the process. Only a system request uses AppKit termination;
-            // ordinary Quit still returns ownership to run_app's caller.
+            // the process. Only a request with a pending reply uses AppKit
+            // termination; the app's own Quit still returns ownership to
+            // run_app's caller.
             if system {
                 // Keep AppKit's event loop running to finish termination.
                 stop_running();
@@ -1140,12 +1142,61 @@ pub(crate) fn restart_app() {
     });
 }
 
-fn termination_request(system: bool, handler: Option<fn()>) -> Option<NSApplicationTerminateReply> {
-    if !system && let Some(ask) = handler {
-        ask();
-        return Some(NSApplicationTerminateReply::TerminateCancel);
+/// The app's own Quit is cancelled while the app decides; a quit Apple event's answer waits
+/// for that decision, since AppKit sends it to the event's sender as the reply.
+fn termination_request(
+    source: QuitSource,
+    handler: Option<fn()>,
+) -> Option<NSApplicationTerminateReply> {
+    match (source, handler) {
+        (QuitSource::SessionEnding, _) | (_, None) => ask_quit(source == QuitSource::SessionEnding),
+        (QuitSource::App, Some(ask)) => {
+            ask();
+            Some(NSApplicationTerminateReply::TerminateCancel)
+        }
+        (QuitSource::Requested, Some(ask)) => {
+            let reply = owe_reply();
+            ask();
+            Some(reply)
+        }
     }
-    ask_quit(system)
+}
+
+/// Keeps AppKit's termination pending until [`quit_app`] approves it or the request is
+/// cancelled, so a quit Apple event's sender is told whether the app quit.
+// shortcut: the app's decision reports no Cancel, so a declined request is refused only at the
+// expiry; report the decision's Cancel to the runner if a sender needs the refusal sooner.
+fn owe_reply() -> NSApplicationTerminateReply {
+    let owed = RUNNING.with(|running| {
+        let mut running = running.borrow_mut();
+        let running = running.as_mut()?;
+        running.quit_requests.request(true);
+        Some((running.view.surface().key(), running.quit_requests.serial))
+    });
+    match owed {
+        Some((key, serial)) => {
+            expire_reply(key, serial);
+            NSApplicationTerminateReply::TerminateLater
+        }
+        None => NSApplicationTerminateReply::TerminateCancel,
+    }
+}
+
+/// AppKit gives logout two minutes. Explicitly cancel before that deadline rather than
+/// leaving our pending state behind.
+fn expire_reply(key: u64, serial: u64) {
+    crate::surface::after(110_000, move || {
+        let expired = RUNNING.with(|running| {
+            running.borrow().as_ref().is_some_and(|running| {
+                running.view.surface().key() == key
+                    && running.quit_requests.serial == serial
+                    && running.quit_requests.pending == Some(true)
+            })
+        });
+        if expired {
+            cancel_quit_request(key);
+        }
+    });
 }
 
 /// Reports a standalone quit request without waiting for the engine.
@@ -1167,21 +1218,7 @@ fn ask_quit(system: bool) -> Option<NSApplicationTerminateReply> {
         crate::chrome::ask_quit(&surface);
     }
     if system {
-        // AppKit gives logout two minutes. Explicitly cancel before that
-        // deadline rather than leaving our pending state behind.
-        let key = surface.key();
-        crate::surface::after(110_000, move || {
-            let expired = RUNNING.with(|running| {
-                running.borrow().as_ref().is_some_and(|running| {
-                    running.view.surface().key() == key
-                        && running.quit_requests.serial == serial
-                        && running.quit_requests.pending == Some(true)
-                })
-            });
-            if expired {
-                cancel_quit_request(key);
-            }
-        });
+        expire_reply(surface.key(), serial);
         Some(NSApplicationTerminateReply::TerminateLater)
     } else {
         Some(NSApplicationTerminateReply::TerminateCancel)
@@ -1240,25 +1277,36 @@ pub(crate) fn cancel_quit_request(key: u64) {
     }
 }
 
-/// Whether the quit AppKit asks about is the system's: logging out,
-/// restarting or shutting down send the app a quit Apple event with a
-/// reason (`keyAEQuitReason`); the Quit item, Command-Q and the Dock's
-/// Quit carry none.
-fn system_quit() -> bool {
+/// Where the quit AppKit asks about came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QuitSource {
+    /// The app's own Quit item, Command-Q or `terminate:`: nobody waits for an answer.
+    App,
+    /// Another process's quit Apple event, such as the Dock's Quit or System Settings' Quit &
+    /// Reopen. AppKit answers it with the termination's outcome, `userCanceledErr` unless the
+    /// app quits.
+    Requested,
+    /// Logging out, restarting or shutting down: a quit Apple event with that reason
+    /// (`keyAEQuitReason`).
+    SessionEnding,
+}
+
+/// The source of the quit AppKit asks about, from the Apple event it is handling, if any.
+fn quit_source() -> QuitSource {
     /// `keyAEQuitReason`, `'why?'`.
     const QUIT_REASON: u32 = u32::from_be_bytes(*b"why?");
     let Some(class) = AnyClass::get(c"NSAppleEventManager") else {
-        return false;
+        return QuitSource::App;
     };
     // SAFETY: Foundation's shared Apple event manager on the main thread.
     let manager: Option<Retained<AnyObject>> = unsafe { msg_send![class, sharedAppleEventManager] };
     let Some(manager) = manager else {
-        return false;
+        return QuitSource::App;
     };
     // SAFETY: the manager's current NSAppleEventDescriptor, nil outside an event.
     let event: Option<Retained<AnyObject>> = unsafe { msg_send![&manager, currentAppleEvent] };
     let Some(event) = event else {
-        return false;
+        return QuitSource::App;
     };
     // SAFETY: NSAppleEventDescriptor returns an AEEventClass (UInt32).
     let class: u32 = unsafe { msg_send![&event, eventClass] };
@@ -1281,15 +1329,17 @@ fn system_quit() -> bool {
             unsafe { msg_send![&reason, typeCodeValue] }
         }
     };
-    session_ending(class, id, parameter.map(code), attribute.map(code))
+    quit_event(class, id, parameter.map(code), attribute.map(code))
 }
 
-fn session_ending(class: u32, id: u32, parameter: Option<u32>, attribute: Option<u32>) -> bool {
-    class == u32::from_be_bytes(*b"aevt")
-        && id == u32::from_be_bytes(*b"quit")
-        && parameter
-            .or(attribute)
-            .is_some_and(|reason| matches!(&reason.to_be_bytes(), b"shut" | b"rest" | b"rlgo"))
+fn quit_event(class: u32, id: u32, parameter: Option<u32>, attribute: Option<u32>) -> QuitSource {
+    if class != u32::from_be_bytes(*b"aevt") || id != u32::from_be_bytes(*b"quit") {
+        return QuitSource::App;
+    }
+    match parameter.or(attribute).map(u32::to_be_bytes) {
+        Some(reason) if matches!(&reason, b"shut" | b"rest" | b"rlgo") => QuitSource::SessionEnding,
+        _ => QuitSource::Requested,
+    }
 }
 
 /// Ends the standalone event loop, returning process ownership to its caller.
@@ -1598,39 +1648,55 @@ mod tests {
 
     use super::{ActivationPolicy, AppOptions, AppSource, Bundle, activation_policy, secondary};
 
+    /// Only logout, restart and shutdown bypass the user's confirmation, and every other quit
+    /// Apple event (the Dock's Quit, System Settings' Quit & Reopen, Quit All) still has a sender
+    /// waiting for the reply, unlike the app's own Quit.
     #[test]
-    fn only_session_ending_quit_reasons_bypass_user_confirmation() {
-        use super::session_ending;
+    fn quit_apple_events_are_told_apart_from_the_apps_own_quit() {
+        use super::{QuitSource, quit_event};
         let class = u32::from_be_bytes(*b"aevt");
         let quit = u32::from_be_bytes(*b"quit");
         let all = Some(u32::from_be_bytes(*b"quia"));
-        assert!(!session_ending(class, quit, None, None));
+        assert_eq!(quit_event(class, quit, None, None), QuitSource::Requested);
         for reason in [*b"shut", *b"rest", *b"rlgo"] {
             let code = Some(u32::from_be_bytes(reason));
-            assert!(session_ending(class, quit, code, None));
-            assert!(session_ending(class, quit, None, code));
-            assert!(!session_ending(class, quit, all, code));
-            assert!(!session_ending(class, 0, code, None));
-            assert!(!session_ending(0, quit, None, code));
+            assert_eq!(
+                quit_event(class, quit, code, None),
+                QuitSource::SessionEnding
+            );
+            assert_eq!(
+                quit_event(class, quit, None, code),
+                QuitSource::SessionEnding
+            );
+            assert_eq!(quit_event(class, quit, all, code), QuitSource::Requested);
+            assert_eq!(quit_event(class, 0, code, None), QuitSource::App);
+            assert_eq!(quit_event(0, quit, None, code), QuitSource::App);
         }
         for ordinary in [*b"quia", *b"logo", *b"????"] {
             let code = Some(u32::from_be_bytes(ordinary));
-            assert!(!session_ending(class, quit, code, None));
-            assert!(!session_ending(class, quit, None, code));
+            assert_eq!(quit_event(class, quit, code, None), QuitSource::Requested);
+            assert_eq!(quit_event(class, quit, None, code), QuitSource::Requested);
         }
     }
 
     #[test]
     fn only_ordinary_termination_is_redirected_to_the_host() {
+        use super::QuitSource;
         use objc2_app_kit::NSApplicationTerminateReply;
         use std::cell::Cell;
         thread_local!(static ASKED: Cell<u8> = const { Cell::new(0) });
         let ask = || ASKED.set(ASKED.get() + 1);
-        assert_eq!(super::termination_request(true, Some(ask)), None);
-        assert_eq!(ASKED.get(), 0);
-        assert_eq!(super::termination_request(false, None), None);
         assert_eq!(
-            super::termination_request(false, Some(ask)),
+            super::termination_request(QuitSource::SessionEnding, Some(ask)),
+            None
+        );
+        assert_eq!(ASKED.get(), 0);
+        for source in [QuitSource::App, QuitSource::Requested] {
+            assert_eq!(super::termination_request(source, None), None);
+        }
+        assert_eq!(ASKED.get(), 0);
+        assert_eq!(
+            super::termination_request(QuitSource::App, Some(ask)),
             Some(NSApplicationTerminateReply::TerminateCancel)
         );
         assert_eq!(ASKED.get(), 1);
