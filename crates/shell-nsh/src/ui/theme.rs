@@ -425,9 +425,10 @@ pub(crate) mod tests {
     fn inline_code_reads_as_a_chip_with_readable_text_in_both_looks() {
         let tokens = tokens().expect("the theme file is JSON");
         let color = |name: &str| tokens.color(name).expect(name);
-        let (solid, glass, code, text) = (
+        let (solid, glass, thin, code, text) = (
             color("background"),
             color("glass"),
+            color(Tone::GlassThin.token()),
             color(Tone::Code.token()),
             color("foreground"),
         );
@@ -445,13 +446,28 @@ pub(crate) mod tests {
                 a: 1.0,
             },
         );
-        for (look, solid, glass, code, text) in [
-            ("Day", solid.light, glass.light, code.light, text.light),
-            ("Dusk", solid.dark, glass.dark, code.dark, text.dark),
+        for (look, solid, glass, thin, code, text) in [
+            (
+                "Day",
+                solid.light,
+                glass.light,
+                thin.light,
+                code.light,
+                text.light,
+            ),
+            (
+                "Dusk", solid.dark, glass.dark, thin.dark, code.dark, text.dark,
+            ),
         ] {
-            // The solid ground, and the blurred one over the darkest and the lightest desktop.
-            let glass = Rgba::from(glass);
-            for ground in [Rgba::from(solid), black.blend(glass), white.blend(glass)] {
+            // The solid ground, and Blurred's and Glass's over the darkest and the lightest desktop.
+            let (glass, thin) = (Rgba::from(glass), Rgba::from(thin));
+            for ground in [
+                Rgba::from(solid),
+                black.blend(glass),
+                white.blend(glass),
+                black.blend(thin),
+                white.blend(thin),
+            ] {
                 let chip = ground.blend(Rgba::from(code));
                 // The pin's own faint tint, which the owner couldn't see, reached 1.29.
                 assert!(
@@ -513,11 +529,13 @@ pub(crate) mod tests {
                     token.dark
                 })
             };
-            let glass = color("glass");
+            let (glass, thin) = (color("glass"), color(Tone::GlassThin.token()));
             let grounds = [
                 ("solid", color("background")),
                 ("glass over black", Rgba::from(black()).blend(glass)),
                 ("glass over white", Rgba::from(white()).blend(glass)),
+                ("glass-thin over black", Rgba::from(black()).blend(thin)),
+                ("glass-thin over white", Rgba::from(white()).blend(thin)),
             ];
             for (ground, base) in grounds {
                 // The Tasks search fills `secondary` over the panel; the model search sits on `popover`.
