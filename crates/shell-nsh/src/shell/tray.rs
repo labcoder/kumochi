@@ -54,6 +54,8 @@ pub(crate) enum Ask {
     Saving(Ticket),
     SaveFailed(Ticket),
     Dismiss(Ticket),
+    /// Quit was declined: a quit another app asked for and still waits on is refused.
+    Declined,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +129,11 @@ impl Shell {
                 self.tray.pending = Some((ticket, Flow::QuitAfterMenu));
                 return;
             }
+            Some((_, Flow::Quit(Question::Closing))) => {
+                // Its Cancel already won; a quit asked for meanwhile is declined with it.
+                self.owed.push(Owed::Next(Next::Tray(Ask::Declined)));
+                return;
+            }
             Some((_, Flow::QuitAfterMenu | Flow::Quit(_))) => return,
             Some((_, Flow::WaitingForMenu(_))) => self.tray.pending = None,
             None => {}
@@ -170,20 +177,25 @@ impl Shell {
                 }
                 self.picked_from_menu(pick, now)
             }
-            (Reply::QuestionClosed(ticket), Flow::Quit(_)) if current == ticket => {
+            (Reply::QuestionClosed(ticket), Flow::Quit(question)) if current == ticket => {
                 self.tray.pending = None;
+                self.closed_undecided(question);
                 None
             }
-            (Reply::QuestionUnproved(ticket), Flow::Quit(_)) if current == ticket => {
+            (Reply::QuestionUnproved(ticket), Flow::Quit(question)) if current == ticket => {
                 self.tray.pending = None;
                 self.tray.unproved = true;
+                self.closed_undecided(question);
                 None
             }
             (Reply::Answer(ticket, Decision::Cancel), _)
                 if self.tray.quit_action() == QuitAction::Cancel(ticket) =>
             {
                 self.tray.pending = Some((ticket, Flow::Quit(Question::Closing)));
-                self.owed.push(Owed::Next(Next::Tray(Ask::Dismiss(ticket))));
+                self.owed.extend([
+                    Owed::Next(Next::Tray(Ask::Dismiss(ticket))),
+                    Owed::Next(Next::Tray(Ask::Declined)),
+                ]);
                 None
             }
             (
@@ -230,6 +242,14 @@ impl Shell {
             ]);
         } else {
             self.quit_save_failed(ticket);
+        }
+    }
+
+    /// A question that closed before anyone answered it declined the quit; Cancel's own close
+    /// already did.
+    fn closed_undecided(&mut self, question: Question) {
+        if question != Question::Closing {
+            self.owed.push(Owed::Next(Next::Tray(Ask::Declined)));
         }
     }
 
