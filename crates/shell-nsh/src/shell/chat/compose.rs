@@ -436,7 +436,7 @@ impl Shell {
                 run.and_then(|run| m.runs.fence_run(run))
             };
             if let Some(ControlToBrain::Stop { run, revealed }) = fenced {
-                self.stop_pressed(&session, run, revealed);
+                self.stop_named(session, run, revealed, now);
             }
         }
         self.chat.0.borrow_mut().veto(Veto::StopFor {

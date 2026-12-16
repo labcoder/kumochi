@@ -61,11 +61,8 @@ pub(super) struct HoldOwner {
     pub(super) stops: SpeakerStops<Session>,
     /// When a busy speaker is offered its stop again.
     stop_retry: Option<Instant>,
-    /// The run whose speaker stop the last told stop offered or sealed, on its pair.
-    offered: Option<(u64, RunId)>,
-    /// The run a box's Stop already offered its speaker's stop, on its pair: the hold it retires
-    /// in the same event doesn't offer another.
-    quieted: Option<(u64, RunId)>,
+    /// The adopted hold whose speaker stop was already queued or sealed, even by a later barge.
+    quieted: Option<(GestureId, u64, RunId)>,
     /// The drain of speech a hold cut, and the wake it last owed the pump.
     barge: Barge<DrainSend>,
     barge_woken: Option<Instant>,
@@ -157,15 +154,16 @@ impl HoldOwner {
     /// next; one refused on an open pair stops that run's queued playback now, before the pair
     /// ends.
     pub(super) fn sent(&mut self, session: Session, sent: Sent) {
+        if let Sent::StopSpeaker(run) | Sent::Seal(Some(run)) = sent
+            && let Some(hold) = &self.state.pending
+            && hold.session().generation() == session.generation()
+            && hold.run().is_some_and(|tail| tail.run == run)
+        {
+            self.quieted = Some((hold.token().gesture(), session.generation(), run));
+        }
         match sent {
-            Sent::StopSpeaker(run) => {
-                self.offered = Some((session.generation(), run));
-                self.stops.push(session, run, Told::Brain);
-            }
-            Sent::Seal(Some(run)) => {
-                self.offered = Some((session.generation(), run));
-                session.stop_playback(run);
-            }
+            Sent::StopSpeaker(run) => self.stops.push(session, run, Told::Brain),
+            Sent::Seal(Some(run)) => session.stop_playback(run),
             Sent::Seal(None) | Sent::Told | Sent::Refused => {}
         }
     }
@@ -512,15 +510,6 @@ impl Shell {
         }
     }
 
-    /// [`Self::stop_named`] for a box's Stop: the speaker stop it offers stands for the one
-    /// its hold's retirement would offer in the same event.
-    pub(super) fn stop_pressed(&mut self, session: &Session, run: RunId, revealed: Vec<u32>) {
-        self.hold.offered = None;
-        self.stop_named(session.clone(), run, revealed, Instant::now());
-        self.hold.quieted =
-            (self.hold.offered.take()).filter(|offered| *offered == (session.generation(), run));
-    }
-
     /// `run` on the open pair, if its speech is bound there.
     fn speaks(&self, run: RunId) -> Option<(u64, RunId)> {
         let session = self.session.as_ref().filter(|session| session.open())?;
@@ -845,7 +834,10 @@ impl Shell {
     pub(super) fn carry_out(&mut self, now: Instant) {
         let retired = self.chat.take_retired(None);
         let Some(gesture) = retired.as_ref().and_then(Retirement::gesture) else {
-            self.hold.quieted = None;
+            self.hold.quieted = self
+                .hold
+                .quieted
+                .filter(|(g, _, _)| self.hold.state.owns(*g));
             return;
         };
         if self.hold.state.owns(gesture) {
@@ -882,14 +874,19 @@ impl Shell {
     /// Follows a retirement's published cancel: an adopted run's speaker goes quiet, or a failed
     /// cancel seals its pair.
     fn publish(&mut self, retired: Retirement, enqueued: Enqueued) {
-        let pair = retired.cancel().map(|(_, pair)| pair);
+        let cancel = retired.cancel();
+        let quieted = self
+            .hold
+            .quieted
+            .take_if(|(gesture, pair, _)| Some((*gesture, *pair)) == cancel);
         let follow = self
             .chat
             .custody(|custody| custody.published(retired, enqueued));
-        let session = (self.session.clone()).filter(|s| Some(s.generation()) == pair);
+        let session = (self.session.clone())
+            .filter(|s| cancel.is_some_and(|(_, pair)| pair == s.generation()));
         // A seal needs nothing more: a failed enqueue already ended its pair (`owner::enqueue`).
         if let (Follow::Quiet(tail), Some(session)) = (follow, session)
-            && self.hold.quieted != Some((session.generation(), tail.run))
+            && quieted.is_none_or(|(_, _, run)| run != tail.run)
         {
             self.hold.stops.push(session, tail.run, Told::Brain);
             // Offered in this turn: the event's own drain may already have run.

@@ -1118,7 +1118,11 @@ fn speech_pair(voice: &VoiceBox, active: Option<RunId>) {
     });
 }
 
-fn overlapping(branch: Branch, now: Instant) -> VoiceBox {
+fn overlapping(
+    branch: Branch,
+    now: Instant,
+    refusals: u32,
+) -> (VoiceBox, std::sync::mpsc::Receiver<Command>) {
     let mut voice = VoiceBox::open(branch, now);
     released(&mut voice, now);
     let session = voice.shell.open_session().expect("pair 1");
@@ -1133,6 +1137,8 @@ fn overlapping(branch: Branch, now: Instant) -> VoiceBox {
     assert_eq!(released.count(), 1, "G1 was released");
     state(&mut voice.shell, 1, RUN, Phase::Thinking, HOLD);
     assert_eq!(voice.shell.chat.runs().stoppable(), Some(RUN));
+    let (commands, _tail) = voice.shell.link.output().scripted(1);
+    voice.shell.link.set_recorded_generation(1);
     speech_pair(&voice, Some(RUN));
     voice
         .shell
@@ -1153,20 +1159,47 @@ fn overlapping(branch: Branch, now: Instant) -> VoiceBox {
         pointer: None,
         cut: Some((RUN, true, None)),
     };
+    voice.shell.link.output().refuse(refusals);
     key(&mut voice.shell, recognized, now);
     voice.shell.chat_settle(now);
     let held = voice.shell.chat.custody(|custody| custody.holding());
     assert_eq!(held, Some((G1, 1)), "G1 is still custody's");
     assert_eq!(voice.shell.hold.barge.gesture(), Some(G2), "G2 waits");
     assert!(voice.shell.link.input_is(G2), "G2 owns the input");
-    voice
+    (voice, commands)
+}
+
+#[test]
+fn a_stop_during_the_barge_speaker_retry_keeps_one_stop() {
+    for branch in BRANCHES {
+        let now = Instant::now();
+        let (mut voice, commands) = overlapping(branch, now, 1);
+        assert!(!voice.shell.hold.stops.is_empty());
+        assert_eq!(
+            commands.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        );
+        let stop = voice.press(now);
+        voice.deliver(stop, now);
+        for tick in 1..=3 {
+            voice.deliver(NativeEvent::Tick, now + STOP_RETRY * tick);
+        }
+        assert_eq!(
+            commands.try_iter().collect::<Vec<_>>(),
+            [Command::Stop(RUN)]
+        );
+        assert_eq!(
+            voice.shell.open_session().map(|pair| pair.generation()),
+            Some(1)
+        );
+    }
 }
 
 #[test]
 fn a_stop_shown_while_waiting_follows_the_hold_into_custody() {
     for visit_lost in [false, true] {
         let now = Instant::now();
-        let mut voice = overlapping(Branch::Typed, now);
+        let (mut voice, commands) = overlapping(Branch::Typed, now, 0);
         let shown = voice.shell.composer_for_tests().expect("open chat");
         let stop = shown.stop.expect("G1 is still working");
         speech_pair(&voice, None);
@@ -1190,6 +1223,10 @@ fn a_stop_shown_while_waiting_follows_the_hold_into_custody() {
         assert_eq!(cancellations(&voice.controls()), [G2]);
         assert_eq!(voice.shell.chat.custody(|c| c.holding()), None);
         assert!(!voice.shell.hold.state.owns(G2));
+        assert_eq!(
+            commands.try_iter().collect::<Vec<_>>(),
+            [Command::Stop(RUN), Command::Pause(2)]
+        );
     }
 }
 
@@ -1201,7 +1238,7 @@ fn a_stop_names_both_a_released_hold_and_the_hold_waiting_on_its_speech() {
             for visit_lost in [false, true] {
                 let case = format!("{branch:?} quiet first {quiet_first} visit lost {visit_lost}");
                 let now = Instant::now();
-                let mut voice = overlapping(branch, now);
+                let (mut voice, commands) = overlapping(branch, now, 0);
                 let starts = voice.count_starts();
                 let stop = voice.press(now);
                 assert!(
@@ -1246,6 +1283,11 @@ fn a_stop_names_both_a_released_hold_and_the_hold_waiting_on_its_speech() {
                     voice.shell.chat.custody(|c| c.holding()),
                     None,
                     "{case}: G1 retired"
+                );
+                assert_eq!(
+                    commands.try_iter().collect::<Vec<_>>(),
+                    [Command::Stop(RUN)],
+                    "{case}"
                 );
 
                 warm(&mut voice.shell, G3, at);
