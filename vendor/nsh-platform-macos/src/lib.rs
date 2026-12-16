@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive editor admission (docs/development/shell-nsh.md).
 //! macOS backend for nsh: AppKit views for nodes, CoreText for text.
 //!
 //! - Each node is an [`view::NshView`] (a flipped, layer-backed `NSView`
@@ -93,4 +94,5 @@ pub use crate::{
     native::{ComponentContext, ComponentFactory, Components, NativeComponent},
     presenting::{native_view, presenting_view},
     text::CoreTextEngine,
+    text_input::bind_sensitive,
 };

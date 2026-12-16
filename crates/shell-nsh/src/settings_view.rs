@@ -300,9 +300,11 @@ pub(super) fn welcome_connections(
     active: impl Fn() -> bool + Copy + 'static,
     send: impl Fn(Input) + Clone + 'static,
 ) -> impl IntoElement {
+    let window = current_window();
+    let visible = computed(move || window.state().is_some_and(|s| s.visible && !s.minimized));
     connections_view::Mount::new(active, send.clone()).section(
         settings,
-        active,
+        move || active() && visible.get(),
         send,
         Mode::Welcome,
     )

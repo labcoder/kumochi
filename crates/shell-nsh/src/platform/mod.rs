@@ -485,6 +485,22 @@ pub(crate) const ADOPTED: &str = "adopted";
 
 /// The shared windows' asks of the system, on the UI thread.
 pub(crate) trait Panels {
+    fn bind_key(
+        _host: shell::connections::Host,
+        _binding: shell::connections::KeyBinding,
+        _ticket: nsh_core::sensitive::Ticket,
+        _eye: (NodeId, Arc<std::sync::atomic::AtomicU64>),
+        _submit: (
+            NodeId,
+            impl Fn() -> bool + 'static,
+            impl Fn(nsh_core::sensitive::Ticket) -> bool + 'static,
+        ),
+        _paste: impl Fn(u64, Weak<()>) -> Option<Weak<()>> + 'static,
+        _intent: impl Fn(nsh_core::sensitive::SensitiveState) -> bool + 'static,
+    ) -> bool {
+        false
+    }
+
     /// Whether the pop-out's window is confirmed hidden; `false` leaves the hide unconfirmed.
     fn popout_hidden() -> bool;
 

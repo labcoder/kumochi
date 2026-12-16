@@ -91,9 +91,10 @@ use windows::{
 use windows_numerics::Vector2;
 
 use crate::{
-    input::{KeyEvent, Modifiers},
+    input::{KeyEvent, KeyOrigin, Modifiers},
     render::{color_f, rect_f},
     surface::Surface,
+    text_input::sensitive::EditTarget,
     view::NshView,
 };
 
@@ -156,6 +157,7 @@ pub(crate) struct Popup {
     /// What the items of a menu of the platform's own do, by id - 1 (the
     /// app's menus report their ids instead).
     actions: Vec<Action>,
+    field: Option<EditTarget>,
     /// The selectable area this popup was requested on, if any.
     area: Option<NshView>,
     /// The app's `Menu.popup` waits for it to close (the tray's menu is
@@ -168,6 +170,34 @@ pub(crate) struct Popup {
 
 /// What an item of a menu of the platform's own does.
 pub(crate) type Action = Rc<dyn Fn(&Rc<Surface>)>;
+
+fn choose_local(surface: &Rc<Surface>, action: &Action, field: Option<&EditTarget>) {
+    if field.is_none_or(|target| target.choose(surface)) {
+        action(surface);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn pending_wake(surface: &Surface) -> impl FnOnce() -> Option<Popup> + '_ {
+    let (hwnd, request) = surface.chrome.popup_wake.get();
+    move || take_popup(surface, hwnd, request)
+}
+
+#[cfg(test)]
+pub(crate) fn pending_paste(surface: &Surface) -> impl Fn(&Rc<Surface>) + use<> {
+    let popup = pending_wake(surface)().expect("edit menu");
+    let paste = popup
+        .items
+        .iter()
+        .find_map(|item| match item {
+            MenuItem::Action(a) if a.enabled && a.shortcut == MenuRole::Paste.shortcut(false) => {
+                Some(a.id)
+            }
+            _ => None,
+        })
+        .expect("enabled Paste");
+    move |s| choose_local(s, &popup.actions[paste as usize - 1], popup.field.as_ref())
+}
 
 /// A surface's chrome.
 #[derive(Default)]
@@ -186,6 +216,7 @@ pub(crate) struct Chrome {
     bars: RefCell<Vec<Bar>>,
     /// The context menu to show once the batch is applied.
     popup: RefCell<Option<Popup>>,
+    popup_wake: Cell<(HWND, usize)>,
     /// The last context-menu request, consumed by the app's next popup.
     pub(crate) context_area: RefCell<Option<NshView>>,
     /// The loads of its icons, which it opens once it has or after
@@ -223,6 +254,7 @@ impl Chrome {
             at,
             end: false,
             actions: Vec::new(),
+            field: None,
             area: self.context_area.take(),
             awaited: true,
             edit_menu: false,
@@ -540,9 +572,16 @@ pub(crate) fn command(surface: &Rc<Surface>, command: &DesktopCommand) {
 
 /// Asks the message loop to show the context menu waiting; it takes the
 /// menu, so a second ask does nothing.
-fn post_popup(hwnd: HWND) {
+fn post_popup(hwnd: HWND, request: usize) {
     // SAFETY: posting to a window of this thread.
-    let _ = unsafe { PostMessageW(Some(hwnd), crate::window::WM_NSH_MENU, WPARAM(0), LPARAM(0)) };
+    let _ = unsafe {
+        PostMessageW(
+            Some(hwnd),
+            crate::window::WM_NSH_MENU,
+            WPARAM(request),
+            LPARAM(0),
+        )
+    };
 }
 
 /// Shows `menu` from the message loop: `TrackPopupMenuEx` runs one of its
@@ -552,9 +591,11 @@ fn post_popup(hwnd: HWND) {
 pub(crate) fn popup(surface: &Surface, hwnd: HWND, menu: Popup) {
     let mut sources = Vec::new();
     MenuItem::each_icon(&menu.items, &mut |icon| sources.push(icon.clone()));
+    let request = surface.chrome.popup_wake.get().1.wrapping_add(1);
+    surface.chrome.popup_wake.set((hwnd, request));
     *surface.chrome.popup.borrow_mut() = Some(menu);
     if sources.is_empty() {
-        post_popup(hwnd);
+        post_popup(hwnd, request);
         return;
     }
     let (_, scale) = icon_size(hwnd);
@@ -566,13 +607,13 @@ pub(crate) fn popup(surface: &Surface, hwnd: HWND, menu: Popup) {
             crate::image::load_menu_icon(surface, source, scale, move |_| {
                 waiting.set(waiting.get() - 1);
                 if waiting.get() == 0 {
-                    post_popup(hwnd);
+                    post_popup(hwnd, request);
                 }
             })
         })
         .collect();
     *surface.chrome.popup_icons.borrow_mut() = loads;
-    crate::image::after(ICON_WAIT, move || post_popup(hwnd));
+    crate::image::after(ICON_WAIT, move || post_popup(hwnd, request));
 }
 
 /// The owner that showed the app's context menu went
@@ -615,7 +656,7 @@ pub(crate) enum LocalItem {
 /// Shows a context menu of the platform's own (a text field's) at the
 /// pointer.
 pub(crate) fn popup_actions(surface: &Surface, items: Vec<LocalItem>) {
-    popup_actions_at(surface, items, None, false);
+    popup_local(surface, items, None, false, false, None);
 }
 
 /// Shows a context menu of the platform's own at `at` (in the window's
@@ -626,14 +667,20 @@ pub(crate) fn popup_actions_at(
     items: Vec<LocalItem>,
     at: Option<(f32, f32)>,
     end: bool,
+    field: EditTarget,
 ) {
-    popup_local(surface, items, at, end, false);
+    popup_local(surface, items, at, end, false, Some(field));
 }
 
 /// Shows an input's edit menu (`Command::OpenEditMenu`) at `at` (in the
 /// window's points); [`close_edit_menu`] closes it.
-pub(crate) fn popup_edit_menu(surface: &Surface, items: Vec<LocalItem>, at: (f32, f32)) {
-    popup_local(surface, items, Some(at), false, true);
+pub(crate) fn popup_edit_menu(
+    surface: &Surface,
+    items: Vec<LocalItem>,
+    at: (f32, f32),
+    field: EditTarget,
+) {
+    popup_local(surface, items, Some(at), false, true, Some(field));
 }
 
 /// Closes the edit menu an input opened (`Command::CloseEditMenu`): one
@@ -659,6 +706,7 @@ fn popup_local(
     at: Option<(f32, f32)>,
     end: bool,
     edit_menu: bool,
+    field: Option<EditTarget>,
 ) {
     let mut actions = Vec::new();
     let items: Vec<MenuItem> = items
@@ -700,6 +748,7 @@ fn popup_local(
             at,
             end,
             actions,
+            field,
             area: None,
             awaited: false,
             edit_menu,
@@ -719,6 +768,7 @@ pub(crate) fn popup_tray(surface: &Surface, items: Arc<[MenuItem]>, at: (f32, f3
             at: Some(at),
             end: false,
             actions: Vec::new(),
+            field: None,
             area: None,
             awaited: false,
             edit_menu: false,
@@ -2598,7 +2648,7 @@ pub(crate) fn menu_command(surface: &Rc<Surface>, hwnd: HWND, command: u16) {
         .find(|b| b.hwnd == hwnd)
         .and_then(|b| b.entries.get((command as usize).wrapping_sub(1)).copied());
     if let Some(entry) = entry {
-        choose(surface, hwnd, entry.id, entry.role, None);
+        choose_from(surface, hwnd, entry.id, entry.role, None, KeyOrigin::Native);
     }
 }
 
@@ -2611,6 +2661,17 @@ fn choose(
     id: u32,
     role: Option<MenuRole>,
     area: Option<&NshView>,
+) {
+    choose_from(surface, hwnd, id, role, area, KeyOrigin::Synthetic);
+}
+
+fn choose_from(
+    surface: &Rc<Surface>,
+    hwnd: HWND,
+    id: u32,
+    role: Option<MenuRole>,
+    area: Option<&NshView>,
+    origin: KeyOrigin,
 ) {
     let host = surface.hwnd();
     match role {
@@ -2650,7 +2711,7 @@ fn choose(
                 MenuRole::Paste => (0x56, false),
                 _ => (0x41, false),
             };
-            crate::input::key(
+            crate::input::dispatch_key(
                 surface,
                 KeyEvent {
                     vk,
@@ -2667,6 +2728,7 @@ fn choose(
                     translated: false,
                     time: None,
                 },
+                origin,
             );
         }
         _ => {}
@@ -2690,20 +2752,42 @@ fn close_by_menu(hwnd: HWND) {
     let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
 }
 
+fn take_popup(surface: &Surface, hwnd: HWND, request: usize) -> Option<Popup> {
+    surface
+        .chrome
+        .popup
+        .borrow_mut()
+        .take_if(|_| surface.chrome.popup_wake.get() == (hwnd, request))
+}
+
 /// `WM_NSH_MENU`: shows the context menu asked for.
-pub(crate) fn show_popup(surface: &Rc<Surface>, hwnd: HWND) {
+pub(crate) fn show_popup(surface: &Rc<Surface>, hwnd: HWND, request: usize) {
     let Some(Popup {
         items,
         at,
         end,
         actions,
+        field,
         area,
         awaited,
         edit_menu,
-    }) = surface.chrome.popup.borrow_mut().take()
+    }) = take_popup(surface, hwnd, request)
     else {
         return;
     };
+    let hwnd = if hwnd == surface.hwnd() {
+        crate::app_window::focused_hwnd(surface).unwrap_or(hwnd)
+    } else {
+        hwnd
+    };
+    let current = || {
+        field.as_ref().is_none_or(|field| {
+            crate::app_window::enter_hwnd(surface, hwnd).is_some_and(|_root| field.current(surface))
+        })
+    };
+    if !current() {
+        return;
+    }
     let mut entries = Vec::new();
     let mut icons = Vec::new();
     let bitmaps: Rc<RefCell<IconBitmaps>> = Rc::default();
@@ -2741,6 +2825,11 @@ pub(crate) fn show_popup(surface: &Rc<Surface>, hwnd: HWND) {
         if !crate::window::in_background() {
             let _ = SetForegroundWindow(hwnd);
         }
+        if !current() {
+            drop(loads);
+            let _ = DestroyMenu(menu);
+            return;
+        }
         #[cfg(feature = "dev")]
         if actions.is_empty() {
             *surface.chrome.tracked_popup.borrow_mut() = Some(items.clone());
@@ -2777,10 +2866,17 @@ pub(crate) fn show_popup(surface: &Rc<Surface>, hwnd: HWND) {
         match actions.get((entry.id as usize).wrapping_sub(1)) {
             Some(action) => {
                 if let Some(_root) = crate::app_window::enter_hwnd(surface, hwnd) {
-                    action(surface);
+                    choose_local(surface, action, field.as_ref());
                 }
             }
-            None => choose(surface, hwnd, entry.id, entry.role, area.as_ref()),
+            None => choose_from(
+                surface,
+                hwnd,
+                entry.id,
+                entry.role,
+                area.as_ref(),
+                KeyOrigin::Native,
+            ),
         }
     }
     // The app's `Menu.popup` promise settles, unless the core closed it.
@@ -2838,7 +2934,7 @@ pub(crate) fn shortcut_key(vk: u16) -> Option<Key> {
 /// chosen (true), before the app gets the key; its role acts on the window
 /// the key was pressed in. Full screen's, in a window that cannot go full
 /// screen, chooses nothing: the key goes on to the app.
-pub(crate) fn shortcut(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+pub(crate) fn shortcut(surface: &Rc<Surface>, event: &KeyEvent, origin: KeyOrigin) -> bool {
     let Some(key) = shortcut_key(event.vk) else {
         return false;
     };
@@ -2868,7 +2964,7 @@ pub(crate) fn shortcut(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
             {
                 return false;
             }
-            choose(surface, hwnd, id, role, None);
+            choose_from(surface, hwnd, id, role, None, origin);
             true
         }
         None => false,

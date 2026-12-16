@@ -444,6 +444,72 @@ fn connections_mount_disconnect_requires_its_own_cancel_first_consent() {
 }
 
 #[test]
+fn inline_binding_requires_a_current_visit_and_ends_at_coverage() {
+    use std::sync::Arc;
+
+    let now = Instant::now();
+    let (mut shell, _controls) = with_panel(now);
+    let visit = Visit::default();
+    shell.connections_input(PANEL, Input::Enter(visit.clone()), now);
+    let mount = Arc::new(());
+    let ask = |shell: &mut Shell, visit: Visit| {
+        let (tx, rx) = async_channel::bounded(1);
+        shell.connections_input(
+            PANEL,
+            Input::BindKey(
+                visit,
+                shell.connections.admission().unwrap(),
+                Arc::downgrade(&mount),
+                tx,
+            ),
+            now,
+        );
+        rx.try_recv().ok()
+    };
+    assert!(ask(&mut shell, visit.clone()).is_none());
+    shell.connections.last.inline = Some(super::Inline {
+        verified: false,
+        busy: false,
+    });
+    assert!(ask(&mut shell, Visit::default()).is_none());
+    let (host, binding) = ask(&mut shell, visit.clone()).expect("current host");
+    assert_eq!(host, PANEL);
+    assert!(binding.live());
+    let original = shell.connections.admission().unwrap();
+    shell.connections.set_session(None);
+    assert!(!binding.live());
+    shell.connections.set_session(Some(1));
+    let (tx, rx) = async_channel::bounded(1);
+    shell.connections_input(
+        PANEL,
+        Input::BindKey(visit.clone(), original, Arc::downgrade(&mount), tx),
+        now,
+    );
+    assert!(rx.is_closed());
+    let (_, fresh) = ask(&mut shell, visit.clone()).expect("fresh grant");
+    assert!(!binding.live());
+    assert!(fresh.live());
+    drop(mount);
+    assert!(!fresh.live());
+    assert!(visit.live());
+}
+
+#[test]
+fn replacing_and_leaving_a_visit_revoke_only_its_native_authority() {
+    let now = Instant::now();
+    let (mut shell, _) = with_panel(now);
+    let old = Visit::default();
+    let new = Visit::default();
+    shell.connections_input(PANEL, Input::Enter(old.clone()), now);
+    shell.connections_input(PANEL, Input::Enter(new.clone()), now);
+    assert!(!old.live());
+    shell.connections_input(PANEL, Input::Leave(old), now);
+    assert!(new.live());
+    shell.connections_input(PANEL, Input::Leave(new.clone()), now);
+    assert!(!new.live());
+}
+
+#[test]
 fn connections_mount_rejects_a_press_from_a_replaced_visit_even_if_the_row_is_current() {
     let now = Instant::now();
     let (mut shell, controls) = with_panel(now);

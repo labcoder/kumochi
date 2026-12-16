@@ -67,6 +67,44 @@ pub(crate) fn compact(
     sized(label, kind, Size::Compact.metrics(), disabled)
 }
 
+pub(crate) fn key_eye(
+    label: String,
+    shown: impl Fn() -> bool + Copy + 'static,
+    disabled: impl Fn() -> bool + 'static,
+) -> nsh_base::ToggleElement {
+    use super::control::{Pressable, clear};
+    use nsh_core::element::{ImageSrc, svg};
+
+    let outline = ImageSrc::svg_markup(
+        r#"<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M1 10 Q10 -3 19 10 Q10 23 1 10 Z"/><circle cx="10" cy="10" r="3"/></svg>"#,
+    );
+    let hidden = ImageSrc::svg_markup(
+        r#"<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M1 10 Q10 -3 19 10 Q10 23 1 10 Z M2 2 L18 18"/><circle cx="10" cy="10" r="3"/></svg>"#,
+    );
+    nsh_base::toggle()
+        .accessibility_label(label)
+        .pressed(shown)
+        .disabled(disabled)
+        .size(px(34.0))
+        .rounded_md()
+        .border_1()
+        .border_color(|| nsh_base::theme().input)
+        .items_center()
+        .justify_center()
+        .pressable(clear, || nsh_base::theme().foreground)
+        .child(
+            svg(move || {
+                if shown() {
+                    hidden.clone()
+                } else {
+                    outline.clone()
+                }
+            })
+            .size(px(18.0))
+            .text_color(|| nsh_base::theme().foreground),
+        )
+}
+
 /// A compact Link whose confirmation keeps the original button's layout and interaction.
 pub(crate) fn compact_link_with_confirmation(
     label: impl IntoReactive<SharedString>,

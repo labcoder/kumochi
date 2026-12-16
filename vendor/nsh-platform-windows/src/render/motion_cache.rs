@@ -407,7 +407,8 @@ fn scan_node(node: &NshView, is_root: bool, backdrop_readers: &[WeakView], out: 
     if state.has_unclipped_natives()
         || state.natives.iter().any(|n| n.item.composed())
         || crate::shader::composed(&state)
-        || (state.input.is_some() && crate::text_input::is_composing(node))
+        || (state.input.is_some()
+            && (crate::text_input::is_sensitive(node) || crate::text_input::is_composing(node)))
         || state.style.windows_backdrop.is_some()
         || state.style.blend_mode != BlendMode::Normal
         || has_backdrop_filter(&state)

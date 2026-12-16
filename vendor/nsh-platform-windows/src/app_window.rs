@@ -1,4 +1,4 @@
-// Modified for Kumochi: Windows shader recovery, partial frames of composing windows and shader views on visuals (docs/development/shell-nsh.md).
+// Modified for Kumochi: Windows shader recovery, partial frames of composing windows, shader views on visuals and sensitive inputs (docs/development/shell-nsh.md).
 //! The app's own windows besides its main one (`<Window>`, `window()`,
 //! `Window.open`): each shows a dialog root (a `modal` node, anywhere in
 //! the tree) of the same engine in a top-level window of its own instead of
@@ -194,6 +194,7 @@ impl AppWindow {
     pub(super) fn mark_hidden(&self, surface: &Surface) {
         self.hidden.set(true);
         crate::text::retire_selection_within(surface.key(), &self.view);
+        crate::text_input::sensitive::retire_within(surface, &self.view);
     }
 }
 
@@ -1292,6 +1293,7 @@ fn report_now(surface: &Surface, window: &AppWindow) {
         return;
     };
     if window.state.replace(Some(state)) != Some(state) {
+        crate::text_input::sensitive::sync(surface);
         report(surface, window.id, WindowEvent::State(Box::new(state)));
     }
 }
@@ -1468,7 +1470,7 @@ pub(crate) fn handle(
         WM_GETOBJECT => Some(crate::access::get_object(surface, id, hwnd, wparam, lparam)),
         // A context menu this window asked for (`Menu.popup` in it).
         crate::window::WM_NSH_MENU => {
-            crate::chrome::show_popup(surface, hwnd);
+            crate::chrome::show_popup(surface, hwnd, wparam.0);
             Some(Some(LRESULT(0)))
         }
         // Its menu bar (the application menu's): drawn dark with the app,
@@ -2781,7 +2783,11 @@ mod tests {
                 translated: false,
                 time: None,
             };
-            assert!(crate::chrome::shortcut(surface, &ctrl_w));
+            assert!(crate::chrome::shortcut(
+                surface,
+                &ctrl_w,
+                crate::input::KeyOrigin::Native
+            ));
         }
         assert!(
             close_posted(first),
