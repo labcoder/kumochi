@@ -246,6 +246,20 @@ fn a_check_that_finds_it_on_ends_allowed_without_asking() {
     assert_eq!((row.seen, row.open), (ON, None));
 }
 
+/// Nothing is out while the check reads. Mutation: take a report before the ask.
+#[test]
+fn a_report_before_the_ask_does_nothing() {
+    let mut grants = read_as(Grant::Keys, OFF_ASKABLE);
+    let (id, read) = press(&mut grants, Grant::Keys, How::Main);
+    let row = grants.row(Grant::Keys);
+    assert_eq!(grants.asked(id, Err(Refused::Inactive)), []);
+    assert_eq!(grants.row(Grant::Keys), row);
+    assert_eq!(
+        grants.read(Grant::Keys, read, Some(OFF_ASKABLE), Page::Current),
+        [Effect::Ask(id, Grant::Keys, How::Main)]
+    );
+}
+
 /// Mutation: ask without the pump's admission when the check lands.
 #[test]
 fn a_page_or_session_gone_by_the_check_ends_invalid_without_asking() {
@@ -584,6 +598,36 @@ fn a_handoff_takes_show_and_one_ask_macos_instead_and_stays_open() {
         state(&grants, Grant::Keys).open,
         Some((id, Open::Settings(Guide::List)))
     );
+}
+
+/// Ask macOS instead from an open handoff asked nothing. Mutations: refund only before the
+/// handoff, or refund a report with no ask out.
+#[test]
+fn a_handoffs_ask_macos_instead_refused_unasked_gives_the_prompt_back() {
+    for refused in [Refused::Unopened, Refused::Unprepared, Refused::Inactive] {
+        let (mut grants, id) = following();
+        for _ in 0..2 {
+            assert_eq!(
+                grants.press(Grant::Keys, revision(&grants, Grant::Keys), How::Request),
+                [Effect::Ask(id, Grant::Keys, How::Request)]
+            );
+            assert!(!state(&grants, Grant::Keys).prompt, "{refused:?}");
+            assert_eq!(grants.asked(id, Err(refused)), [], "{refused:?}");
+            assert!(state(&grants, Grant::Keys).prompt, "{refused:?}");
+        }
+        assert_eq!(
+            grants.press(Grant::Keys, revision(&grants, Grant::Keys), How::Request),
+            [Effect::Ask(id, Grant::Keys, How::Request)]
+        );
+        assert_eq!(grants.asked(id, Ok(Route::Handed)), []);
+        assert_eq!(grants.asked(id, Err(refused)), [], "no ask is out");
+        let row = state(&grants, Grant::Keys);
+        assert_eq!(
+            (row.prompt, row.open),
+            (false, Some((id, Open::Settings(Guide::List)))),
+            "{refused:?}"
+        );
+    }
 }
 
 /// A drop's read is out and another is wanted as the person ends the handoff. Mutations: let the

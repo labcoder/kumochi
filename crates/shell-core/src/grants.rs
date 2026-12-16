@@ -179,6 +179,8 @@ enum Phase {
 struct Attempt {
     id: AttemptId,
     grant: Grant,
+    /// The ask awaiting its report: as pressed until dispatch, as sent until its report, then
+    /// Settings until Ask macOS instead sends another.
     how: How,
     phase: Phase,
 }
@@ -322,6 +324,10 @@ impl Grants {
                 How::Settings => effects.push(Effect::Show(attempt.id)),
                 How::Request => {
                     grants.rows[index].spent = true;
+                    grants.attempt = Some(Attempt {
+                        how: How::Request,
+                        ..attempt
+                    });
                     effects.push(Effect::Ask(attempt.id, grant, How::Request));
                 }
                 How::Main => {}
@@ -332,7 +338,10 @@ impl Grants {
     /// The backend reports where the ask led.
     pub fn asked(&mut self, id: AttemptId, route: Result<Route, Refused>) -> Vec<Effect> {
         self.changing(|grants, effects| {
-            let Some(attempt) = grants.live(id) else {
+            let Some(attempt) = grants
+                .live(id)
+                .filter(|a| !matches!(a.phase, Phase::Checking(_)))
+            else {
                 return;
             };
             let Some(index) = grants.index(attempt.grant) else {
@@ -344,9 +353,6 @@ impl Grants {
             ) {
                 grants.rows[index].spent = true;
             }
-            if attempt.phase != Phase::Out(None) {
-                return;
-            }
             if attempt.how != How::Settings
                 && matches!(
                     route,
@@ -355,6 +361,13 @@ impl Grants {
                 )
             {
                 grants.rows[index].spent = false;
+            }
+            grants.attempt = Some(Attempt {
+                how: How::Settings,
+                ..attempt
+            });
+            if attempt.phase != Phase::Out(None) {
+                return;
             }
             match route {
                 Ok(Route::Prompt) => grants.set_phase(Phase::Out(Some(Route::Prompt))),
