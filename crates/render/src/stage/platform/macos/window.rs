@@ -1,7 +1,7 @@
 //! The stage thread's host on the Mac (docs/development/render.md): a generation of the stage's
 //! one `Remote`, kept in a stage-thread local so its generations and its occlusion outlive each
 //! host, the `CAMetalLayer` wgpu's surface draws to, and the transaction it is made and its
-//! surface configured in. Every op on the panel itself runs on main. No Mac build opens one yet.
+//! surface configured in. Every op on the panel itself runs on main.
 
 use std::{
     cell::{Cell, RefCell},
@@ -24,10 +24,10 @@ use crate::stage::{HostFailure, OpenFailure, Opened, Stack};
 #[cfg(test)]
 mod tests;
 
-/// Whether this build may open a host panel. None does until first light's checklist
-/// (docs/development/render.md) has run on the window server; until then every open answers
-/// `Window`, with nothing made and nothing posted to main.
-pub(crate) const HOSTING: bool = false;
+/// Whether this build may open a host panel: on since first light's replay drew through one
+/// (docs/development/render.md). While it is false every open answers `Window`, with nothing made
+/// and nothing posted to main.
+pub(crate) const HOSTING: bool = true;
 
 /// No panel was made, or none is left.
 const WINDOW: OpenFailure = OpenFailure {

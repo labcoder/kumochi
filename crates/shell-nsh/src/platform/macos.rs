@@ -110,7 +110,7 @@ impl Timers for Mac {
 impl Scheme for Mac {
     /// The system's appearance as System Settings keeps it, which the app's own appearance, set
     /// by the look, leaves alone; light when the key is absent.
-    // shortcut: unchecked on a Mac (Auto appearance, how soon a change is seen, agreement with the window's System); check before render's `HOSTING` lets a Mac drawing show.
+    // shortcut: read once on a Mac, in Dark, where the drawing took the dark look; Light, Auto appearance and how soon a change is seen are unchecked, check them at the first-light desk session.
     fn system_dark() -> bool {
         NSUserDefaults::standardUserDefaults()
             .stringForKey(ns_string!("AppleInterfaceStyle"))

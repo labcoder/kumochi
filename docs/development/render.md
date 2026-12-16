@@ -139,8 +139,7 @@ pass the mesh's reservation, fails its picture as `Failure::Build`.
 
 `Gpu` (`src/stage/gpu.rs`, with drawing in `gpu/draw.rs` and its shader `gpu/draw.wgsl`) is the
 stage side's one device: Direct3D 12's on Windows and Metal's on the Mac, the back end the
-platform module names (`platform::BACKEND`). Only the stage side names wgpu. The Mac's device is
-dormant: no Mac build opens a host or draws yet, and only its tests open one.
+platform module names (`platform::BACKEND`). Only the stage side names wgpu.
 
 - **Opening.** `Gpu::open` refuses as `GpuFailure::NoAdapter` when the build has no such
   back end (`wgpu::Instance::enabled_backend_features`, checked before an instance exists,
@@ -741,7 +740,7 @@ make one on themselves, and its text profile makes one on its probe's thread
 ([shell-nsh.md](shell-nsh.md#the-drawing-owners-port)), so no COM or Core Foundation object
 crosses a thread. Its shaping is `Shaper` in `stage/platform/windows/text.rs` and
 `stage/platform/macos/text.rs`, one set of names on both; on any other system `Measure::new` is
-refused. The Mac's shaper is dormant: no Mac build draws yet. The family, rule, bounds, fit,
+refused. The family, rule, bounds, fit,
 breaks and `shaped` below hold on both systems; the formats, DirectWrite's ellipsis and the text
 source are DirectWrite's alone, and [the Mac's measure](#the-macs-measure) says what the Mac does
 instead.
@@ -1035,12 +1034,11 @@ to see the host left out of it; that is S2 of the native session.
 `AppKit` objects belong to the main thread, so on the Mac the stage thread never holds one. The
 registry in `platform/macos/hosts.rs` keeps every host panel on main, and the stage thread names
 its host by a generation number. The panel is `platform/macos/panel.rs`'s and the stage side's
-`Window` is `platform/macos/window.rs`'s. Both are dormant: `Window::open` answers `Window` with
-nothing made and nothing posted while `HOSTING` is false, which it stays until the first-light
-checklist below has run on the window server, so only the quit's sweep below runs today.
-`kumochi_render::HOSTS` exports that gate (true on Windows), and the shell starts a live presenter
-only where it is true, so normal first light never sends a retained drawing to the dormant host;
-only first light's replay, on a fresh profile, is answered `Window`.
+`Window` is `platform/macos/window.rs`'s. `HOSTING` is on since first light's replay drew through
+the panel (step 8 of the checklist below); were it false, `Window::open` would answer `Window`
+with nothing made and nothing posted. `kumochi_render::HOSTS` exports that gate (true on
+Windows), and the shell starts a live presenter only where it is true, so a first-light build
+presents a retained drawing as well as the replay's.
 
 - **Ops.** The stage thread's end, `Remote`, asks each op with a deadline: `open(opener, until,
   grace)`, `ask(op, until)` and `destroy(until)`. Each posts the op to main's dispatch queue with
@@ -1181,8 +1179,10 @@ takes the panel's observer off its center, on a real notification center.
 
 #### First-light checklist
 
-These need the window server, so no test here takes them. They run in the first-light session,
-before `HOSTING` flips, and each records what it saw.
+These need the window server, so no test here takes them. They run in a first-light session, and
+each records what it saw. `HOSTING` flipped on step 8, with step 1 recorded and the panel read
+over the whole primary display at the status level; steps 2 to 7 are still owed, and most need a
+hosted drawing to look at.
 
 1. **The delegate chain.** Under root-layer hosting, record every layer's delegate from the metal
    layer up; the metal layer's reads back as `NoWindow` and wgpu-hal's probe never reaches a view.
@@ -1522,8 +1522,7 @@ has its own, below; on any other system there is no raster, so every label fails
   Dropping the raster clears the page once more.
 
 The Mac's raster, `stage/platform/macos/raster.rs`, draws the same page with Core Graphics and
-Core Text and keeps every rule above but COM and the pass, which Core Graphics doesn't have. It
-is dormant: no Mac build draws yet.
+Core Text and keeps every rule above but COM and the pass, which Core Graphics doesn't have.
 
 - **The page.** A `CGBitmapContext` that allocates and holds the page's bytes: device RGB,
   premultiplied first and 32-bit little-endian, so B, G, R, A in memory, `limits::PAGE` at one
