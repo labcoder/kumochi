@@ -93,6 +93,16 @@ pub(in crate::startup) struct ProcessInit {
     pub(in crate::startup) _scoped: Option<tracing::subscriber::DefaultGuard>,
 }
 
+impl ProcessInit {
+    fn logged(log: Box<dyn Send>) -> Self {
+        Self {
+            log: Some(log),
+            #[cfg(test)]
+            _scoped: None,
+        }
+    }
+}
+
 /// First light's prerequisites: ready only where parent-bound is supported, the macOS
 /// `first-light` Dev build. No name an earlier build wrote may be in the Keychain. The root is the
 /// one custody holds, an earlier run's or a new one; the store, the authority and the settings
@@ -548,10 +558,7 @@ impl<S: InstanceStore> Root<S> {
         pre.clear(custody).map_err(refusal)?;
         let init = match pre.log(custody).map_err(refusal)? {
             LogStart::Done(init) => init,
-            LogStart::Run(start) => ProcessInit {
-                log: Some(started(start).await.map_err(refusal)?),
-                ..ProcessInit::default()
-            },
+            LogStart::Run(start) => ProcessInit::logged(started(start).await.map_err(refusal)?),
         };
         self.init = Some(init);
         fence().map_err(|_| ParentBoundError::Refused)?;

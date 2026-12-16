@@ -29,6 +29,7 @@ pub(crate) fn brain_log(lock: &InstanceLock) -> Result<LogInstall, BrainError> {
             edition = EDITION,
             "brain started"
         );
-        Ok(Box::new(logger) as Box<dyn Send>)
+        let started: Box<dyn Send> = Box::new(logger);
+        Ok(started)
     }))
 }

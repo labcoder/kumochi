@@ -354,7 +354,8 @@ async fn a_loss_during_a_slow_log_start_opens_nothing_and_closes_the_logger() {
     let lost = shell.clone();
     pre.log_start = Some(Box::new(move || {
         assert!(!lost.publish(1), "the claim came first");
-        Ok(Box::new(witness) as Box<dyn Send>)
+        let started: Box<dyn Send> = Box::new(witness);
+        Ok(started)
     }));
     let pair = FakePair::default();
     let ran = Box::pin(run(
@@ -389,7 +390,8 @@ async fn an_abandoned_log_start_closes_its_logger_off_the_dispatcher() {
     pre.log_start = Some(Box::new(move || {
         entered_tx.send(()).ok();
         released.recv_timeout(PATIENCE).ok();
-        Ok(Box::new(witness) as Box<dyn Send>)
+        let started: Box<dyn Send> = Box::new(witness);
+        Ok(started)
     }));
     let (pair, shell) = (FakePair::default(), live());
     let mut running = Box::pin(staged(&pair, &shell, later(), &mut pre));

@@ -343,8 +343,7 @@ fn a_held_marker_gone_after_its_look_is_an_error_not_absent() {
     let path = scratch.join("marker");
     mark_len(&path, 3).expect("a marker");
     let (folder, name, user) = held_parent(&path).expect("the held folder");
-    let gone = path.clone();
-    let _hook = on_step(move |_| fs::remove_file(&gone).expect("deleted after the look"));
+    let _hook = on_step(move |_| fs::remove_file(&path).expect("deleted after the look"));
     let before = flushes();
     assert_eq!(held_marker_len(&folder, &name, user), Err(Untrusted::Io));
     assert_eq!(flushes(), before, "an error flushes nothing");
