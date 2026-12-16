@@ -3391,7 +3391,10 @@ took it for the system's. Returning to Match system then committed in the old lo
 backend's next report, a round trip through the engine thread that a `WM_PAINT` can beat (OSC-924).
 An appearance change alone now leaves the environment as it is and re-themes the backend's own
 parts (`environment_applied`). The Mac, Linux, GPUI and terminal backends upstream still report
-the forced scheme.
+the forced scheme. Upstreaming caveat: an embedder that forces a look only through
+`AppOptions::appearance`, with a root that never sets one, now gets the backend's chrome in that
+look and its components in the system's; Kumochi sets the look through the engine, so it never
+takes that path.
 
 The Windows backend's patch also releases an idle shader device. Upstream keeps a surface's
 device from its first shader mount until the window closes, with a hot driver thread at rest.
