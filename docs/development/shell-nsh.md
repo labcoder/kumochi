@@ -3552,7 +3552,8 @@ memos its owner made wherever the disposal started: a window the OS closed, a re
 value's `Drop` run as they are freed finds no hold. The same
 abort makes the component-failure display test-only in release: any other panic in a component
 still ends the shell, and so would one inside `svg::guarded`, which Kumochi doesn't use for
-untrusted SVG today.
+untrusted SVG today. In an abort build, `guarded` now fails closed with `Error::Panicked`,
+and the `svg` ban in `deny.toml` stays.
 
 The core's patch also adds `ListLayout::follow_end_while`, `follow_end` as a bound setting that
 `None` turns off. Upstream sets following only as a list is made, so Chat made its list again each

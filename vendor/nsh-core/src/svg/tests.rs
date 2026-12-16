@@ -316,6 +316,21 @@ fn svg_raster_invalid_data_is_an_error() {
     );
 }
 
+/// An abort build cannot catch a renderer panic, so it must not call the
+/// renderer. Stable `cargo test` cannot abort, so it passes on the old code
+/// too. The command that fails before the fix is
+/// `RUSTFLAGS="-C panic=abort -Zpanic_abort_tests" cargo +nightly test -p nsh-core --features svg --lib svg::tests::an_abort_build_does_not_call_the_renderer -- --exact`.
+#[test]
+fn an_abort_build_does_not_call_the_renderer() {
+    let entered = std::cell::Cell::new(false);
+    let result = guarded(|| -> Result<(), Error> {
+        entered.set(true);
+        panic!("renderer");
+    });
+    assert_eq!(result, Err(Error::Panicked));
+    assert_eq!(entered.get(), cfg!(panic = "unwind"));
+}
+
 /// `cargo test --release -p nsh-core --features svg bench_svg_icon -- --ignored --nocapture`
 #[test]
 #[ignore]

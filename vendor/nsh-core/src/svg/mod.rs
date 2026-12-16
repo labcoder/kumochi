@@ -28,8 +28,10 @@
 //! drawing (`layers.rs`). The text limit applies before usvg lays the text
 //! out, which it does while parsing; the system font database is scanned only
 //! when a document lays out text. A panic in the parser or the renderer is an
-//! [`Error`] too: the backends call these functions where an unwinding panic
-//! would abort the process (GCD blocks, JNI functions).
+//! [`Error`] when this crate unwinds: the backends call these functions where
+//! an unwinding panic would abort the process (GCD blocks, JNI functions). A
+//! build that aborts on panic never calls them, and returns that error
+//! instead: nothing there can catch a panic.
 //!
 //! Sizes are in points: a CSS pixel of the SVG (its root `width` / `height`,
 //! else its `viewBox`) is one point. Icons and logos carry a `viewBox`; one
@@ -40,7 +42,6 @@ use std::{
     collections::{HashMap, HashSet},
     fmt,
     io::Read,
-    panic,
 };
 
 use resvg::{
@@ -206,10 +207,21 @@ pub fn sniff(bytes: &[u8]) -> bool {
 }
 
 /// Runs `f`, turning a panic into [`Error::Panicked`].
+///
+/// A build that aborts on panic cannot catch one, so it does not call `f`.
 fn guarded<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
-    // Nothing `f` touches outlives it, so a half-done parse or drawing is
-    // never seen again.
-    panic::catch_unwind(panic::AssertUnwindSafe(f)).unwrap_or(Err(Error::Panicked))
+    #[cfg(panic = "unwind")]
+    {
+        // Nothing `f` touches outlives it, so a half-done parse or drawing is
+        // never seen again.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(Err(Error::Panicked))
+    }
+    #[cfg(panic = "abort")]
+    {
+        // shortcut: an abort build cannot catch a renderer panic, so it never calls one; upgrade when rasterizing runs in another process.
+        drop(f);
+        Err(Error::Panicked)
+    }
 }
 
 /// The USVGs font database, loaded once: text in an SVG drawn by a canvas
