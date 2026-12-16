@@ -140,7 +140,6 @@ fn mount_input(
     parent: NodeId,
     config: InputConfig,
 ) -> (NshView, Rc<InputState>) {
-    let sensitive = config.sensitive;
     let mut events = EventMask::default();
     for kind in [
         EventKind::SensitiveChange,
@@ -177,13 +176,14 @@ fn mount_input(
         ],
     );
     let view = surface.view(id).expect("view");
-    if sensitive {
-        // An area, as a laid-out field has: the keyboard acts only on a field it can see.
-        view.state_mut().frame =
-            Bounds::new(Point::default(), Size::new(Points(200.0), Points(40.0)));
-    }
+    laid_out(&view);
     let input = input_of(&view).expect("input");
     (view, input)
+}
+
+/// An area, as a laid-out field has: the keyboard acts only on a field it can see.
+fn laid_out(view: &NshView) {
+    view.state_mut().frame = Bounds::new(Point::default(), Size::new(Points(200.0), Points(40.0)));
 }
 
 fn sensitive_input(
@@ -1568,7 +1568,11 @@ fn observing_the_field_does_not_own_its_lifetime() {
     assert_eq!(input.with_editor(Editor::is_empty), Some(true));
     main_visible(&s, true, false);
     focus(&field);
-    draft(&s, "fresh");
+    assert_eq!(
+        try_draft(&s, "fresh"),
+        Err(Refused::Stale),
+        "a field nobody observes takes no typing"
+    );
     main_visible(&s, false, false);
     assert_eq!(input.with_editor(Editor::is_empty), Some(true));
     main_visible(&s, true, false);
@@ -2113,7 +2117,12 @@ fn a_mount_focus_waits_for_admission_but_respects_later_commands() {
             m.end_batch(&s);
         }
         assert_eq!(focused(&s).map(|v| v.id()), expected);
-        draft(&s, MARKER);
+        laid_out(&s.view(122).unwrap());
+        if expected == Some(122) {
+            draft(&s, MARKER);
+        } else {
+            assert_eq!(try_draft(&s, MARKER), Err(Refused::Stale));
+        }
         let current = heard(&s, &mut Log::new(), 122);
         let want = if expected == Some(122) { MARKER } else { "" };
         assert_eq!(
