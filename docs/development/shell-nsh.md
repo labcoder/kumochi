@@ -1877,9 +1877,10 @@ sequenceDiagram
   `Runs::stoppable_for` requires the shown run, a turn sent by then or a named gesture's run.
   The pump fences that run and `stop_named` stops its own drawing and speaker before `Veto::StopFor`
   retires the matching hold and ends only that pair's claims through the pressed turn. A barge
-  can already have stopped the adopted run. `HoldOwner::sent` records the gesture, pair and run
-  only when the speaker stop is queued or the pair seals. Retirement then leaves that one stop
-  and its remaining retries alone, even across pump turns.
+  can already have stopped the adopted run's speaker. `HoldOwner::stop_speaker` queues one stop
+  for that gesture, pair and run. If audio saw the terminal state first, its local stop keeps
+  its own retry budget and cannot end the pair. The pump still sends any owed run stop, but
+  neither that send nor retirement queues a second speaker stop. A refused send still seals the pair.
   `Runs::cancel_through` cancels those turns. A cancelled turn named late owns its stop, so
   its late commits are cancelled too. Later turns keep their words, and new holds, waiting
   sends and covers stay. Esc keeps its own order and stops whatever moves.

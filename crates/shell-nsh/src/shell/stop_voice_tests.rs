@@ -12,7 +12,8 @@ use kumochi_protocol::message::{
     Content, DataToBrain, MicPcm, RunId, SceneFailure, SceneId, ThreadOp,
 };
 use kumochi_render::fixture as stage;
-use kumochi_shell_core::link::policy::STOP_RETRY;
+use kumochi_shell_core::link::output::ActiveRun;
+use kumochi_shell_core::link::policy::{STOP_RETRY, STOP_TRIES, Told};
 use kumochi_shell_core::presenter::Completion;
 use kumochi_shell_core::presenter::fixture as drawing;
 use kumochi_shell_core::runs::RunDisposition;
@@ -1098,11 +1099,11 @@ fn a_stop_from_an_old_pair_leaves_the_new_pair_s_turn_of_the_same_number() {
     }
 }
 
-fn speech_pair(voice: &VoiceBox, active: Option<RunId>) {
-    use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
+fn speech_pair(voice: &VoiceBox, active: Option<ActiveRun>) {
+    use kumochi_shell_core::link::output::{PairForTests, TurnBlock};
 
     let session = voice.shell.open_session().expect("pair 1");
-    session.present_for_tests(active);
+    session.present_for_tests(active.map(ActiveRun::run));
     voice.shell.link.output().speech_for_tests(|speech| {
         speech.pair = Some(PairForTests {
             session: 1,
@@ -1111,7 +1112,7 @@ fn speech_pair(voice: &VoiceBox, active: Option<RunId>) {
             } else {
                 TurnBlock::Open
             },
-            active: active.map(ActiveRun::Live),
+            active,
             ready: active.is_none(),
             turns: active.is_none(),
         });
@@ -1121,6 +1122,7 @@ fn speech_pair(voice: &VoiceBox, active: Option<RunId>) {
 fn overlapping(
     branch: Branch,
     now: Instant,
+    active: ActiveRun,
     refusals: u32,
 ) -> (VoiceBox, std::sync::mpsc::Receiver<Command>) {
     let mut voice = VoiceBox::open(branch, now);
@@ -1139,7 +1141,7 @@ fn overlapping(
     assert_eq!(voice.shell.chat.runs().stoppable(), Some(RUN));
     let (commands, _tail) = voice.shell.link.output().scripted(1);
     voice.shell.link.set_recorded_generation(1);
-    speech_pair(&voice, Some(RUN));
+    speech_pair(&voice, Some(active));
     voice
         .shell
         .link
@@ -1173,7 +1175,7 @@ fn overlapping(
 fn a_stop_during_the_barge_speaker_retry_keeps_one_stop() {
     for branch in BRANCHES {
         let now = Instant::now();
-        let (mut voice, commands) = overlapping(branch, now, 1);
+        let (mut voice, commands) = overlapping(branch, now, ActiveRun::Live(RUN), 1);
         assert!(!voice.shell.hold.stops.is_empty());
         assert_eq!(
             commands.try_recv(),
@@ -1196,10 +1198,78 @@ fn a_stop_during_the_barge_speaker_retry_keeps_one_stop() {
 }
 
 #[test]
+fn a_terminal_barge_owns_the_speaker_even_before_the_pump_hears_the_end() {
+    for branch in BRANCHES {
+        for visit_lost in [true, false] {
+            let now = Instant::now();
+            let (mut voice, commands) = overlapping(branch, now, ActiveRun::Ended(RUN), 0);
+            assert_eq!(quieted(&voice.shell), [(RUN, true)]);
+            let stop = voice.press(now);
+            if visit_lost {
+                voice.deliver(
+                    NativeEvent::Chat(Visit::new(Host::Panel(1)), chat::Input::Enter),
+                    now,
+                );
+            }
+            escape::speak(&voice.shell, Some((RUN.0, now)));
+            voice.deliver(stop, now);
+            voice.deliver(NativeEvent::Tick, now + RECHECK);
+            let told = voice.controls();
+            assert_eq!(cancellations(&told), [G1]);
+            if visit_lost {
+                assert_eq!(stops(&told), Vec::<&ControlToBrain>::new());
+            } else {
+                assert_eq!(stops(&told), [&plain_stop(RUN)]);
+            }
+            assert_eq!(quieted(&voice.shell), [], "{branch:?}, lost {visit_lost}");
+            assert_eq!(
+                commands.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Empty)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_busy_terminal_barge_spends_only_its_local_retry_budget() {
+    let now = Instant::now() + Duration::from_secs(60);
+    let (mut voice, commands) = overlapping(Branch::Typed, now, ActiveRun::Ended(RUN), 1);
+    let pair = voice.shell.open_session().expect("pair 1");
+    let front = |shell: &Shell| {
+        shell
+            .hold
+            .stops
+            .front()
+            .map(|(pair, run, told)| (pair.generation(), run, told))
+    };
+    assert_eq!(front(&voice.shell), Some((1, RUN, Told::SpeakerOnly)));
+    let stop = voice.press(now);
+    voice.deliver(
+        NativeEvent::Chat(Visit::new(Host::Panel(1)), chat::Input::Enter),
+        now,
+    );
+    voice.deliver(stop, now);
+    let told = voice.controls();
+    assert_eq!(cancellations(&told), [G1]);
+    assert_eq!(stops(&told), Vec::<&ControlToBrain>::new());
+    for tick in 1..u32::from(STOP_TRIES) {
+        assert_eq!(front(&voice.shell), Some((1, RUN, Told::SpeakerOnly)));
+        voice.shell.link.output().refuse(2);
+        voice.shell.drain_stops(now + STOP_RETRY * tick);
+    }
+    assert!(pair.open());
+    assert_eq!(front(&voice.shell), None);
+    assert_eq!(
+        commands.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    );
+}
+
+#[test]
 fn a_stop_shown_while_waiting_follows_the_hold_into_custody() {
     for visit_lost in [false, true] {
         let now = Instant::now();
-        let (mut voice, commands) = overlapping(Branch::Typed, now, 0);
+        let (mut voice, commands) = overlapping(Branch::Typed, now, ActiveRun::Live(RUN), 0);
         let shown = voice.shell.composer_for_tests().expect("open chat");
         let stop = shown.stop.expect("G1 is still working");
         speech_pair(&voice, None);
@@ -1238,7 +1308,7 @@ fn a_stop_names_both_a_released_hold_and_the_hold_waiting_on_its_speech() {
             for visit_lost in [false, true] {
                 let case = format!("{branch:?} quiet first {quiet_first} visit lost {visit_lost}");
                 let now = Instant::now();
-                let (mut voice, commands) = overlapping(branch, now, 0);
+                let (mut voice, commands) = overlapping(branch, now, ActiveRun::Live(RUN), 0);
                 let starts = voice.count_starts();
                 let stop = voice.press(now);
                 assert!(

@@ -347,7 +347,8 @@ impl Shell {
         };
         match stop {
             SpeechStop::Speaker => {
-                self.hold.stops.push(session, press.run, Told::SpeakerOnly);
+                self.hold
+                    .stop_speaker(session, press.run, Told::SpeakerOnly);
                 Stopped::Speaker
             }
             SpeechStop::Run if self.fence_spoken(press.run, session, now) => Stopped::Run,

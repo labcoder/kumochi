@@ -58,7 +58,7 @@ pub(super) struct HoldOwner {
     mic: Option<Started>,
     /// Speaker stops for runs the brain took a stop of, offered in order; a hold's resume waits
     /// for them.
-    pub(super) stops: SpeakerStops<Session>,
+    stops: SpeakerStops<Session>,
     /// When a busy speaker is offered its stop again.
     stop_retry: Option<Instant>,
     /// The adopted hold whose speaker stop was already queued or sealed, even by a later barge.
@@ -154,18 +154,32 @@ impl HoldOwner {
     /// next; one refused on an open pair stops that run's queued playback now, before the pair
     /// ends.
     pub(super) fn sent(&mut self, session: Session, sent: Sent) {
-        if let Sent::StopSpeaker(run) | Sent::Seal(Some(run)) = sent
-            && let Some(hold) = &self.state.pending
-            && hold.session().generation() == session.generation()
-            && hold.run().is_some_and(|tail| tail.run == run)
-        {
-            self.quieted = Some((hold.token().gesture(), session.generation(), run));
-        }
         match sent {
-            Sent::StopSpeaker(run) => self.stops.push(session, run, Told::Brain),
-            Sent::Seal(Some(run)) => session.stop_playback(run),
+            Sent::StopSpeaker(run) => self.stop_speaker(session, run, Told::Brain),
+            Sent::Seal(Some(run)) => {
+                self.quieted = self.adoption(session.generation(), run).or(self.quieted);
+                session.stop_playback(run);
+            }
             Sent::Seal(None) | Sent::Told | Sent::Refused => {}
         }
+    }
+
+    fn adoption(&self, pair: u64, run: RunId) -> Option<(GestureId, u64, RunId)> {
+        let hold = self.state.pending.as_ref()?;
+        (hold.session().generation() == pair && hold.run()?.run == run).then_some((
+            hold.token().gesture(),
+            pair,
+            run,
+        ))
+    }
+
+    pub(super) fn stop_speaker(&mut self, session: Session, run: RunId, told: Told) {
+        if let Some(adoption) = self.adoption(session.generation(), run)
+            && self.quieted.replace(adoption) == Some(adoption)
+        {
+            return;
+        }
+        self.stops.push(session, run, told);
     }
 
     /// Wakes the gates' dispatcher after this event.
