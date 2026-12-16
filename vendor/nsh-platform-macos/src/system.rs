@@ -18,9 +18,10 @@
 //! app's other windows waits for the answer.
 //!
 //! The environment follows:
-//! - the color scheme: the app's appearance (`nsh.json` `"appearance"`,
-//!   `setColorScheme`; [`set_appearance`]) when it forces one, else the
-//!   root view's effective appearance (the window's, the system's), live;
+//! - the color scheme: the system's, the application's effective
+//!   appearance, live, whatever the app forces; the surface draws in the
+//!   app's appearance (`nsh.json` `"appearance"`, `setColorScheme`;
+//!   [`set_appearance`]) over it ([`dark`]);
 //! - the locale (`Intl`'s default): `NSLocale.currentLocale` (the region
 //!   format of System Settings), live;
 //! - the locale settings (`localeSettings()`), read together with the other
@@ -202,7 +203,8 @@ struct System {
     surfaces: Vec<Weak<Surface>>,
     /// Notification observers, kept for as long as the thread runs.
     observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
-    /// Observes `NSWorkspace.voiceOverEnabled`.
+    /// Observes `NSWorkspace.voiceOverEnabled` and
+    /// `NSApplication.effectiveAppearance`.
     voice_over: Option<Retained<Observer>>,
     /// Monitors OS memory pressure (`DISPATCH_SOURCE_TYPE_MEMORYPRESSURE`).
     memory_pressure: Option<MemoryPressureWatcher>,
@@ -252,11 +254,11 @@ pub(crate) fn appearance_changed(surface: &Rc<Surface>) {
     update(surface);
 }
 
-/// The color scheme: the app's appearance, else the root view's.
+/// The system's color scheme, whatever the app forces: the core and
+/// `colorScheme()` resolve the app's appearance over it. The root view's
+/// would be the forced one, so it is the application's effective appearance.
 pub(crate) fn color_scheme(surface: &Surface) -> ColorScheme {
-    let system = if surface
-        .root
-        .ns()
+    if NSApplication::sharedApplication(surface.mtm)
         .effectiveAppearance()
         .name()
         .to_string()
@@ -265,8 +267,17 @@ pub(crate) fn color_scheme(surface: &Surface) -> ColorScheme {
         ColorScheme::Dark
     } else {
         ColorScheme::Light
-    };
-    surface.appearance.get().resolve(system)
+    }
+}
+
+/// True when the surface draws in its dark appearance: the app's, else the
+/// system's.
+pub(crate) fn dark(surface: &Surface) -> bool {
+    surface
+        .appearance
+        .get()
+        .resolve(surface.environment.get().color_scheme)
+        == ColorScheme::Dark
 }
 
 /// Starts following the system's settings.
@@ -399,16 +410,23 @@ fn install(mtm: MainThreadMarker) {
             },
         ])
         .collect();
-    // VoiceOver posts no notification: its setting is observed.
+    // VoiceOver and the system's appearance post no notification the app
+    // hears while it forces its own: their settings are observed.
     // SAFETY: NSObject's initializer.
     let observer: Retained<Observer> = unsafe { msg_send![Observer::alloc(mtm), init] };
     // SAFETY: the observer is kept (and never removed) while the thread
-    // runs; `voiceOverEnabled` is a KVO-compliant property of the
-    // workspace.
+    // runs; `voiceOverEnabled` and `effectiveAppearance` are KVO-compliant
+    // properties of the workspace and the application.
     unsafe {
         workspace.addObserver_forKeyPath_options_context(
             &observer,
             ns_string!("voiceOverEnabled"),
+            NSKeyValueObservingOptions::New,
+            std::ptr::null_mut(),
+        );
+        NSApplication::sharedApplication(mtm).addObserver_forKeyPath_options_context(
+            &observer,
+            ns_string!("effectiveAppearance"),
             NSKeyValueObservingOptions::New,
             std::ptr::null_mut(),
         );
@@ -667,7 +685,7 @@ fn follow_background(surface: &Surface) {
         });
     let color = app.unwrap_or(if !surface.standalone.get() {
         nsh_core::Color::rgba(0, 0, 0, 0)
-    } else if surface.environment.get().color_scheme == ColorScheme::Dark {
+    } else if dark(surface) {
         nsh_core::Color::rgba(10, 10, 10, 255)
     } else {
         nsh_core::Color::rgba(255, 255, 255, 255)
@@ -978,8 +996,9 @@ fn end_dialogs(surface: &Surface, only: Option<u32>) {
     }
 }
 
-/// The app's appearance (`setColorScheme`, `nsh.json`): the environment,
-/// the hosted AppKit views and the dialogs follow.
+/// The app's appearance (`setColorScheme`, `nsh.json`): the hosted AppKit
+/// views, the dialogs and what this backend draws follow. The environment
+/// keeps the system's scheme, which the core resolves the app's over.
 pub(crate) fn set_appearance(surface: &Rc<Surface>, appearance: nsh_core::platform::Appearance) {
     if surface.appearance.replace(appearance) == appearance {
         return;
@@ -989,7 +1008,7 @@ pub(crate) fn set_appearance(surface: &Rc<Surface>, appearance: nsh_core::platfo
         .ns()
         .setAppearance(ns_appearance(appearance).as_deref());
     crate::window::set_appearance(surface, ns_appearance(appearance).as_deref());
-    update(surface);
+    environment_applied(surface);
 }
 
 /// The AppKit appearance of `appearance` (`None`: the system's).
@@ -1863,6 +1882,38 @@ mod tests {
         MemoryPressureWatcher, Shows, answered_index, has_pasted_types, next_alone,
         on_memory_pressure, paste_item, pasted_html, sync_background_trim, trim_background_caches,
     };
+
+    #[test]
+    fn the_environment_keeps_the_systems_scheme_under_the_apps_appearance() {
+        use nsh_core::platform::Appearance;
+        use nsh_engine::ColorScheme;
+        use objc2_app_kit::{NSAppearance, NSAppearanceNameDarkAqua, NSApplication};
+
+        use super::{color_scheme, dark, set_appearance};
+
+        // The core and `colorScheme()` resolve the app's appearance over the
+        // reported scheme: one resolved already would leave them Light when
+        // the app follows a dark system again.
+        let _guard = crate::text::detached_views_lock();
+        let surface = crate::text::mounted_surface();
+        let app = NSApplication::sharedApplication(surface.mtm);
+        // SAFETY: an immutable AppKit constant.
+        app.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
+        let report = || {
+            let mut env = surface.environment.get();
+            env.color_scheme = color_scheme(&surface);
+            surface.set_environment(env);
+        };
+        report();
+        set_appearance(&surface, Appearance::Light);
+        report();
+        let forced = (surface.environment.get().color_scheme, dark(&surface));
+        set_appearance(&surface, Appearance::System);
+        let following = (surface.environment.get().color_scheme, dark(&surface));
+        app.setAppearance(None);
+        assert_eq!(forced, (ColorScheme::Dark, false));
+        assert_eq!(following, (ColorScheme::Dark, true));
+    }
 
     #[test]
     fn alerts_on_their_own_show_one_at_a_time_oldest_first() {
