@@ -834,7 +834,8 @@ pub enum ControlToShell {
         reason: CaptureFailure,
     },
     /// Both Claude connections: once per connection after `Settings` and `Account` and before
-    /// `Scenes`, after every change, and once per [`ControlToBrain::Connection`].
+    /// `Scenes`, after every change, and once per [`ControlToBrain::Connection`] other than a key
+    /// check's steps.
     Connections(ConnectionsView),
     /// Drop all of `run`'s outstanding speech and its queued presentation; the shell answers
     /// with one [`ControlToBrain::SpeechStopped`] once its output is quiet.

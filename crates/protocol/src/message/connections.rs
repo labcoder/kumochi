@@ -23,7 +23,8 @@ pub enum ConnectionKind {
     LocalChat,
 }
 
-/// Something the user asked of a Claude connection; answered by one
+/// Something the user asked of a Claude connection. A key check's steps are answered by
+/// [`crate::message::ControlToShell::AnthropicKeyCheck`] or not directly; every other op by one
 /// [`crate::message::ControlToShell::Connections`].
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConnectionOp {

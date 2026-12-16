@@ -434,7 +434,7 @@ generation-tagged KeyStage events for the separate Accounts paste consumer.
 
 ### Dormant private submission layout
 
-`protocol::key_submission` defines only a fixed, 2,096-byte body, not a pipe message,
+`protocol::key_submission` defines a fixed, 2,096-byte body, which is not a pipe message,
 tap record or encryption scheme. No current sender or receiver uses it. The first 48
 bytes are `ANTHSUB` and version byte 1, the negotiated `IssueSession` incarnation
 and epoch, request number (three little-endian `u64`s), target byte and little-endian
@@ -466,7 +466,8 @@ length or payload.
   revision `target` (`None` when no key is saved).
 - `SubmitAnthropicKey { request }` is the marker for one private frame that follows it
   directly on the control pipe. Until the brain can receive one, its reader ends the
-  pair on a marker, because the frame that follows can't be skipped.
+  pair on a marker, because the frame that follows can't be skipped. The erase-maintenance
+  reader never receives one, so it ends that connection on a marker the same way.
 - `CommitAnthropicKey { request }` saves the checked key. It is the only step that
   changes the key's route, so it is the only one that ends a hold.
 - `CancelAnthropicKeyCheck { request }` gives the attempt up.
