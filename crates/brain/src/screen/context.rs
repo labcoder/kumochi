@@ -20,7 +20,6 @@ mod tests;
 pub(crate) struct ScreenContext {
     /// Declared first so it drops first: the registration ends after `Drop` zeroes the bytes and
     /// before they're freed.
-    #[cfg(windows)]
     #[serde(skip)]
     dump: Option<crate::platform::DumpExclusion>,
     #[serde(serialize_with = "jpeg_bytes")]
@@ -120,12 +119,7 @@ impl ScreenContext {
 
     /// The image for the run that takes it: its buffer and dump registration move, with no copy.
     pub(crate) fn into_jpeg(mut self) -> crate::context::Jpeg {
-        crate::context::Jpeg::sealed(
-            std::mem::take(&mut self.jpeg),
-            self.size,
-            #[cfg(windows)]
-            self.dump.take(),
-        )
+        crate::context::Jpeg::sealed(std::mem::take(&mut self.jpeg), self.size, self.dump.take())
     }
 
     /// A sealed 4x3 context around `jpeg`, for tests outside the screen module.
@@ -146,7 +140,6 @@ impl ScreenContext {
 
     fn sealed(jpeg: Zeroizing<Vec<u8>>, size: [u32; 2], transform: CaptureTransform) -> Self {
         Self {
-            #[cfg(windows)]
             dump: crate::platform::DumpExclusion::new(jpeg.as_ptr(), jpeg.capacity()),
             jpeg,
             size,

@@ -11,14 +11,14 @@ pub enum Mode {
     ParentBound,
 }
 
-/// Whether this build has the native adapters for the requested mode. Parent-bound is a macOS
-/// `first-light` build only, until a held store and an admitted log land.
+/// Whether this build has the native adapters for the requested mode and admits it at runtime,
+/// as the platform backend's containment states.
 #[must_use]
 pub const fn supports(mode: Mode) -> bool {
-    match mode {
-        Mode::Detached => cfg!(windows),
-        Mode::ParentBound => cfg!(all(target_os = "macos", feature = "first-light")),
-    }
+    matches!(
+        super::containment(mode),
+        super::Containment::RuntimeEnabled(_)
+    )
 }
 
 /// Whether a parent-bound start may take its descriptors as `identity`: the feature is a build
@@ -59,17 +59,8 @@ mod tests {
     use super::{Mode, admits_parent_bound, supports};
 
     #[test]
-    fn only_a_mac_first_light_build_supports_parent_bound() {
-        assert_eq!(supports(Mode::Detached), cfg!(windows));
-        assert_eq!(
-            supports(Mode::ParentBound),
-            cfg!(all(target_os = "macos", feature = "first-light"))
-        );
-    }
-
-    #[test]
     fn only_the_dev_edition_of_a_supporting_build_admits_parent_bound() {
-        let dev = cfg!(all(target_os = "macos", feature = "first-light"));
+        let dev = supports(Mode::ParentBound);
         for (identity, admitted) in [
             (ProductIdentity::DEV, dev),
             (ProductIdentity::GATE, false),
