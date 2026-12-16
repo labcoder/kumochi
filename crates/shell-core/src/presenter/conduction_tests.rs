@@ -983,6 +983,55 @@ fn authenticated_narration(case: NarratedCase) {
 }
 
 #[test]
+fn a_speech_promise_waits_for_ui_registration_before_binding_once() {
+    use super::{FRAME, credit, only_admission};
+    use crate::runs::RunDisposition;
+    use kumochi_protocol::message::SpeechPromise;
+    use kumochi_scene::deferred::Deferred;
+
+    let key = assignment(LIVE, 0);
+    let (mut p, now) = fixture([key]);
+    begin(&mut p, LIVE, now);
+    let frame = DataToShell::SceneStepCommit {
+        run: RUN,
+        scene: LIVE,
+        index: 0,
+        step: drawing(),
+        speech: Some(SpeechPromise {
+            output_generation: key.output,
+            segment: key.segment,
+        }),
+    };
+    assert!(
+        p.data_with_disposition(
+            GENERATION,
+            Deferred::new(frame, 0),
+            FRAME,
+            crate::runs::Registration::Unknown,
+            now
+        )
+        .unwrap()
+        .is_empty()
+    );
+    assert!(p.conductor_view(now).is_none());
+    let effects = p
+        .registered(GENERATION, RUN, RunDisposition::Live, now)
+        .unwrap();
+    assert_eq!(credit(&effects), 0);
+    let effects = p.completed(only_admission(effects).run(), now).unwrap();
+    assert_eq!(credit(&effects), FRAME);
+    let job = only_job(effects);
+    assert_eq!(p.conductor_view(now).unwrap().binding.assignment, key);
+    assert!(
+        p.registered(GENERATION, RUN, RunDisposition::Live, now)
+            .unwrap()
+            .is_empty()
+    );
+    prepared(&mut p, job, now);
+    assert_eq!(p.conductor_view(now).unwrap().view, View::Eligible);
+}
+
+#[test]
 fn onset_installs_once_and_only_accepted_paint_reports_shown() {
     let key = assignment(LIVE, 0);
     let (mut p, now) = fixture([key]);

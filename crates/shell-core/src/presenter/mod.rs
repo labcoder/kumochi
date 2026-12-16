@@ -75,7 +75,7 @@ use kumochi_scene::{
 };
 
 use activation::Activation;
-use admit::Lane;
+use admit::{Held, Lane};
 pub use paint::{Drawn, Frames, PaintTicket, Sample, SceneCache, Stage};
 pub use prepare::{AdmitJob, Completion, PrepareJob, RecoveryJob};
 use recovery::Phase;
@@ -88,7 +88,7 @@ pub use timing::{DrawKey, DrawTiming};
 use watch::Watch;
 
 use crate::platform::screen_watch::{Changed, Sources};
-use crate::runs::RunDisposition;
+use crate::runs::{Registration, RunDisposition};
 
 /// The layout algorithm this shell prepares with; the brain stores it with each scene.
 const LAYOUT_VERSION: u32 = 2;
@@ -165,8 +165,8 @@ pub struct Presenter {
     frames: Rc<RefCell<Frames>>,
     /// The one commit being admitted; later scene frames wait in `held` behind it.
     lane: Option<Lane>,
-    /// Live frames waiting for recovery or the admission lane, with their withheld credit.
-    held: VecDeque<(Deferred<DataToShell>, u32, RunDisposition)>,
+    /// Live frames waiting for recovery, run registration or admission, with withheld credit.
+    held: VecDeque<(Deferred<DataToShell>, u32, Held)>,
     held_bytes: u32,
     /// A clear came before recovery was described, so the held live scenes clear once applied.
     clear_after_recovery: bool,
@@ -354,7 +354,7 @@ impl Presenter {
         generation: u64,
         frame: Deferred<DataToShell>,
         bytes: u32,
-        disposition: RunDisposition,
+        disposition: impl Into<Registration>,
         now: Instant,
     ) -> Result<Vec<Effect>, Broken> {
         let mut out = Out::default();
@@ -375,7 +375,6 @@ impl Presenter {
                 self.assembled(effect, now, &mut out)?;
             }
             Err(frame) if current => {
-                self.judge(&frame, now, &mut out)?;
                 let removed = matches!(
                     &*frame,
                     DataToShell::ScenesRemoved { .. } | DataToShell::ScenesReplaced { .. }
@@ -388,14 +387,23 @@ impl Presenter {
                             | DataToShell::SceneCutApplied { .. }
                             | DataToShell::SceneEnd { .. }
                     );
+                let recovery_removal = removed && !matches!(self.phase, Phase::Live);
+                let disposition = if recovery_removal {
+                    Held::Judged(RunDisposition::Live)
+                } else {
+                    self.classify(&frame, disposition.into(), now, &mut out)?
+                };
                 let direct = if matches!(self.phase, Phase::Live) {
                     self.lane.is_none()
                         && self.held.is_empty()
                         && !self.waits_for_consumption(&frame)
                 } else {
-                    removed
+                    recovery_removal
                 };
-                if scene && direct {
+                if scene
+                    && direct
+                    && let Held::Judged(disposition) = disposition
+                {
                     self.live(frame, bytes, disposition, now, &mut out)?;
                 } else if scene {
                     let lane = self.lane.as_ref().map_or(0, |lane| lane.bytes);
@@ -665,7 +673,7 @@ impl Presenter {
             } = &**frame
                 && *owner == run
             {
-                *disposition = RunDisposition::Stopped;
+                disposition.stop();
                 for (slot, id) in owned.iter_mut().zip(self.scenes.keys()) {
                     if id == scene {
                         *slot = Some(*id);

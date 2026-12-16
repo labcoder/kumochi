@@ -15,9 +15,32 @@ use kumochi_protocol::message::{DataToShell, RunId, SceneId};
 use kumochi_scene::deferred::Deferred;
 
 use super::{
-    AdmitJob, Broken, DEADLINE, Effect, MAX_WORKERS, Out, Phase, Presenter, RetirementLane,
-    RunDisposition, wire_bytes,
+    AdmitJob, Broken, DEADLINE, Effect, MAX_WORKERS, Out, Phase, Presenter, Registration,
+    RetirementLane, RunDisposition, wire_bytes,
 };
+
+#[derive(Clone, Copy)]
+pub(super) enum Held {
+    AwaitingName,
+    Unjudged(RunDisposition),
+    Judged(RunDisposition),
+}
+
+impl Held {
+    pub(super) fn live(self) -> bool {
+        matches!(
+            self,
+            Self::Judged(RunDisposition::Live) | Self::Unjudged(RunDisposition::Live)
+        )
+    }
+
+    pub(super) fn stop(&mut self) {
+        match self {
+            Self::AwaitingName => {}
+            Self::Unjudged(state) | Self::Judged(state) => *state = RunDisposition::Stopped,
+        }
+    }
+}
 
 pub(super) struct Lane {
     pub(super) id: u64,
@@ -48,6 +71,73 @@ impl Lane {
 }
 
 impl Presenter {
+    pub(super) fn classify(
+        &mut self,
+        frame: &DataToShell,
+        disposition: Registration,
+        now: Instant,
+        out: &mut Out,
+    ) -> Result<Held, Broken> {
+        let disposition = match (frame, disposition) {
+            (_, Registration::Named(disposition)) => disposition,
+            (DataToShell::SceneStepCommit { scene, .. }, _) if self.cleared.contains(scene) => {
+                RunDisposition::Stopped
+            }
+            (DataToShell::SceneStepCommit { .. }, Registration::Unknown) => {
+                return Ok(Held::AwaitingName);
+            }
+            _ => return Err(Broken::Order),
+        };
+        if self
+            .held
+            .back()
+            .is_some_and(|(_, _, state)| !matches!(state, Held::Judged(_)))
+        {
+            return Ok(Held::Unjudged(disposition));
+        }
+        if let DataToShell::SceneStepCommit { run, scene, .. } = *frame {
+            self.judge(run, scene, disposition, now, out)?;
+            if !self.held.is_empty() {
+                self.drain(now, out)?;
+            }
+        }
+        Ok(Held::Judged(disposition))
+    }
+
+    pub(crate) fn has_held_frames(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    /// A later first state proves an earlier registration was missed on ordered control.
+    pub(crate) fn registered(
+        &mut self,
+        generation: u64,
+        run: RunId,
+        disposition: RunDisposition,
+        now: Instant,
+    ) -> Result<Vec<Effect>, Broken> {
+        let mut out = Out::default();
+        if self.generation != Some(generation) {
+            return Ok(out.finish());
+        }
+        for (frame, _, state) in &mut self.held {
+            if let Held::AwaitingName = state
+                && let DataToShell::SceneStepCommit {
+                    run: owner, scene, ..
+                } = **frame
+            {
+                if owner == run {
+                    *state = Held::Unjudged(disposition);
+                } else if owner < run && !self.cleared.contains(&scene) {
+                    return Err(Broken::Order);
+                }
+            }
+        }
+        self.check_marks(now, &mut out)?;
+        self.drain(now, &mut out)?;
+        Ok(out.finish())
+    }
+
     pub(super) fn waits_for_consumption(&self, frame: &DataToShell) -> bool {
         matches!(frame, DataToShell::SceneStepCommit { scene, .. }
             if self.scenes.get(scene).is_some_and(|scene| scene.pending_consumption.is_some()))
@@ -153,13 +243,31 @@ impl Presenter {
     /// wake that can no longer serve it drops it.
     pub(super) fn drain(&mut self, now: Instant, out: &mut Out) -> Result<(), Broken> {
         while self.lane.is_none() && matches!(self.phase, Phase::Live) {
-            let Some((frame, _, _)) = self.held.front() else {
+            let Some((frame, _, state)) = self.held.front() else {
                 return Ok(());
+            };
+            let disposition = match *state {
+                Held::AwaitingName => {
+                    if !matches!(**frame, DataToShell::SceneStepCommit { scene, .. } if self.cleared.contains(&scene))
+                    {
+                        return Ok(());
+                    }
+                    RunDisposition::Stopped
+                }
+                Held::Unjudged(disposition) => {
+                    if let DataToShell::SceneStepCommit { run, scene, .. } = **frame {
+                        self.held[0].2 = Held::Judged(disposition);
+                        self.judge(run, scene, disposition, now, out)?;
+                        continue;
+                    }
+                    disposition
+                }
+                Held::Judged(disposition) => disposition,
             };
             if self.waits_for_consumption(frame) {
                 return Ok(());
             }
-            let (frame, bytes, disposition) = self
+            let (frame, bytes, _) = self
                 .held
                 .pop_front()
                 .expect("the front frame was just read");

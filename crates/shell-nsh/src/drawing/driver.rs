@@ -2,17 +2,17 @@ use std::convert::Infallible;
 use std::time::Instant;
 
 use kumochi_protocol::message::{
-    ControlToBrain, DataToShell, MAX_VISIBLE_SCENES, MaxFrameRate, SceneDescriptorV1,
+    ControlToBrain, DataToShell, MAX_VISIBLE_SCENES, MaxFrameRate, RunId, SceneDescriptorV1,
 };
 use kumochi_scene::deferred::Deferred;
 use kumochi_scene::display::TextMeasure;
 use kumochi_scene::text::Bounded;
-use kumochi_shell_core::link::policy::Sent;
+use kumochi_shell_core::link::policy::{self, Sent};
 use kumochi_shell_core::link::{LinkHandle, Session};
 use kumochi_shell_core::presence::frame_rate::FrameLoop;
 use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::presenter::{Completion, Presenter, Sample};
-use kumochi_shell_core::runs::RunDisposition;
+use kumochi_shell_core::runs::{Applied, Registration};
 use kumochi_shell_core::settings::Settings;
 
 use super::cover::HostDriver;
@@ -54,6 +54,18 @@ impl Driver<'_> {
         owner::draw_changed(self);
     }
 
+    pub(crate) fn registered(&mut self, generation: u64, run: RunId, applied: &Applied) {
+        if let Some(effects) = policy::registered(
+            &mut self.drawings.presenter,
+            self.session.as_ref(),
+            generation,
+            run,
+            applied,
+        ) {
+            owner::scene_effects(self, effects);
+        }
+    }
+
     /// The connection's `ScenesV1`; a legacy `Scenes` passes an empty list.
     pub(crate) fn described(
         &mut self,
@@ -76,7 +88,7 @@ impl Driver<'_> {
         generation: u64,
         frame: Deferred<DataToShell>,
         bytes: u32,
-        disposition: RunDisposition,
+        disposition: impl Into<Registration>,
     ) {
         if self.generation() == Some(generation) {
             self.place();

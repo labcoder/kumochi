@@ -2645,27 +2645,38 @@ fn refused_scene_paint_does_not_orphan_queued_narration(cx: &mut gpui_kit::TestA
     ]);
     submit_draft(&owner, "fail the installed scene", cx);
     let deadline = Instant::now() + Duration::from_secs(3);
+    let mut named = None;
+    let mut prefix = None;
     let (run, scene) = loop {
         assert!(
             Instant::now() < deadline,
             "the real unpromised step arrived"
         );
         let event = fixture::next(&events);
-        let prefix = match &event {
-            LinkEvent::SceneData { frame, .. } => match &**frame {
-                DataToShell::SceneStepCommit {
+        match &event {
+            LinkEvent::RunState {
+                run,
+                origin: Some(_),
+                ..
+            } => named = Some(*run),
+            LinkEvent::SceneData { frame, .. } => {
+                if let DataToShell::SceneStepCommit {
                     run,
                     scene,
                     index: 0,
                     speech: None,
                     ..
-                } => Some((*run, *scene)),
-                _ => None,
-            },
-            _ => None,
-        };
+                } = &**frame
+                {
+                    prefix = Some((*run, *scene));
+                }
+            }
+            _ => {}
+        }
         apply(event, cx);
-        if let Some(key) = prefix {
+        if let Some(key) = prefix
+            && named == Some(key.0)
+        {
             break key;
         }
     };

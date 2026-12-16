@@ -938,8 +938,11 @@ flowchart LR
 
 - **Intake.** `connected` starts the presenter on the session's generation. `described` passes the
   connection's `ScenesV1`, or an empty list for a legacy `Scenes`. `scene` passes every scene
-  frame as a live run's (`Presenter::data`), stale ones included, so the presenter drops them and
-  the session earns only what it credits. `ended` forgets the session and its drawings without
+  frame with the runs' classification, stale ones included so the presenter drops them.
+  A commit can await its run's first state in the [scene queue](scene.md). A cancelled input's
+  first state cuts only its own scenes, not a queued successor. After the stop and
+  watch updates, `registered` resumes it only on the same open session. The session earns
+  only what the presenter credits. `ended` forgets the session and its drawings without
   ending it (`owner::forget_scene_connection`). `connected` and `ended` then redraw, as the GPUI
   shell does after every link change, so the host follows a presenter the change emptied.
 - **Controls.** `send_control` sends on the open session. `send_stop` sends through `Sent::send`:
@@ -1063,8 +1066,8 @@ flowchart LR
 - **Not wired yet.** Narration, the plain escape, activity and run changes do nothing: this shell asks for plain narration and has no run state to update. Where it doesn't
   draw, the shell starts neither the drawing owner nor `text_profiles`, so it measures
   nothing, opens no host and refuses every drawing. Where it draws, each scene frame carries its
-  run's `scene_disposition`, so a stopped run's later commit is admitted and dropped, and a hold's
-  run named after its hold ended is stopped through `hold_run_stop`, as the GPUI shell does.
+  run's `scene_disposition`, so a stopped run's later commit is admitted and dropped, and a
+  cancelled input's newly named run is stopped through `named_run_stop`, as in the GPUI shell.
 - **Draw timing.** A Gate build's `--draw-timing` gives the pump the replay's question. It
   stands in for a hold: once its pair admits turns, `ask_fixture` wakes the stage as a hold's
   start does and sends the question once the stage has reported `Warmed` (or stopped, so a
