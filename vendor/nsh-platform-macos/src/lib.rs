@@ -1,4 +1,5 @@
-// Modified for Kumochi: sensitive editor admission (docs/development/shell-nsh.md).
+// Modified for Kumochi: sensitive editor admission and the login item's export
+// (docs/development/shell-nsh.md).
 //! macOS backend for nsh: AppKit views for nodes, CoreText for text.
 //!
 //! - Each node is an [`view::NshView`] (a flipped, layer-backed `NSView`
@@ -91,6 +92,7 @@ pub use crate::{
         set_components, set_ui_sets,
     },
     image::AssetBase,
+    login_item::LoginItem,
     native::{ComponentContext, ComponentFactory, Components, NativeComponent},
     presenting::{native_view, presenting_view},
     text::CoreTextEngine,

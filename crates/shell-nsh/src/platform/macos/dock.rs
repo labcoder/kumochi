@@ -3,6 +3,7 @@
 //! presents it. The pump is told each placement that changes what it confirmed.
 
 use std::cell::Cell;
+use std::num::NonZeroU64;
 
 use kumochi_protocol::geometry::WindowRef;
 use kumochi_shell_core::escape::Front;
@@ -342,6 +343,11 @@ pub(super) fn busy() -> bool {
     PLACING.get()
 }
 
+/// The peek opening the confirmed dock shows, for an announcement to match.
+pub(super) fn peek_opening() -> Option<NonZeroU64> {
+    PLACED.get().and_then(|g| g.peek_opening)
+}
+
 /// Confirms the dock shows as `g`, telling the pump if that changed, then whether the pointer
 /// is over it, which the pump hears only of a dock it knows.
 fn confirm(g: DockGeometry) {
@@ -610,6 +616,18 @@ mod tests {
         assert_eq!(heard_placements(&heard), [Some(placed)]);
         present(OPEN);
         assert_eq!(heard_placements(&heard), [Some(opened(placed, 2))]);
+    }
+
+    /// An announcement matches the opening the confirmed dock shows. Mutation: keep the opening
+    /// after the peek closes.
+    #[test]
+    fn an_announcement_reads_the_confirmed_peeks_opening() {
+        let (_placed, _heard) = a_placed_dock();
+        assert_eq!(peek_opening(), None);
+        present(OPEN);
+        assert_eq!(peek_opening(), NonZeroU64::new(1));
+        present(Presentation::default());
+        assert_eq!(peek_opening(), None);
     }
 
     #[test]
