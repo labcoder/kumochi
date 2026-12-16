@@ -65,6 +65,7 @@ pub fn bind_sensitive(
             .get()
             .is_none_or(|s| s.filled || s.shown || s.epoch != ticket.epoch)
         || button == submit
+        || !crate::window::hooked()
         || [&button, &submit].into_iter().any(|control| {
             control == &field
                 || !crate::input::holds(&root, control)
@@ -153,26 +154,59 @@ impl InputState {
         };
         if !self.binding_live()
             || !(group.host)(group.window)
-            || crate::system::dialog_shown(&surface)
             || crate::app_window::hwnd_showing(&surface, &view) != group.window
-            || live_root(&surface, &view).as_ref() != Some(&root)
-            || !self
-                .admission
-                .borrow()
-                .as_ref()
-                .is_some_and(|a| a.observed && a.root.ptr_eq(&root))
-            || !self.config.borrow().editable
-            || !crate::keyboard::seen(&view)
+            || !self.ready(&surface, &view, &root)
         {
             return false;
         }
         matches!(access, Access::Host)
-            || (self.active.get()
-                && self.focused.get()
-                && crate::text_input::receiving(&surface).as_ref() == Some(&view))
+            || self.receives(&surface, &view)
             || (matches!(access, Access::Pair)
                 && crate::keyboard::focused_in(&surface, root.id())
                     .is_some_and(|v| group.eye.ptr_eq(&v)))
+    }
+
+    /// What every access needs of the field in `root`, bound or not.
+    fn ready(&self, surface: &Surface, view: &NshView, root: &NshView) -> bool {
+        !crate::system::dialog_shown(surface)
+            && live_root(surface, view).as_ref() == Some(root)
+            && self
+                .admission
+                .borrow()
+                .as_ref()
+                .is_some_and(|a| a.observed && a.root.ptr_eq(root))
+            && self.config.borrow().editable
+            && crate::keyboard::seen(view)
+    }
+
+    fn receives(&self, surface: &Surface, view: &NshView) -> bool {
+        self.active.get()
+            && self.focused.get()
+            && crate::text_input::receiving(surface).as_ref() == Some(view)
+    }
+
+    /// The owner check for a key the field types: the field still owns the focus interval
+    /// `generation` its key went down in, it is focused, editable and shown in its live root, no
+    /// paste is pending, the thread's hook is installed and the input method is detached; a bound
+    /// field also needs its host, lifetime and window. Run at dispatch and again around the write.
+    pub(super) fn owns_turn(&self, surface: &Surface, view: &NshView, generation: u64) -> bool {
+        crate::window::hooked() && self.ime_off.get() && self.owns_edit(surface, view, generation)
+    }
+
+    /// [`Self::owns_turn`] without the thread's key machinery (the hook and the input method):
+    /// the field's own side of the check.
+    pub(super) fn owns_edit(&self, surface: &Surface, view: &NshView, generation: u64) -> bool {
+        if self.paste_pending()
+            || super::key_owner(surface, surface.input_root().id()) != Some(generation)
+        {
+            return false;
+        }
+        if self.group.get().is_some() {
+            return self.allows(Access::Field);
+        }
+        live_root(surface, view).is_some_and(|root| {
+            self.binding_live() && self.ready(surface, view, &root) && self.receives(surface, view)
+        })
     }
 
     pub(super) fn authorize(
