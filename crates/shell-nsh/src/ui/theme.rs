@@ -394,8 +394,11 @@ pub(crate) mod tests {
             })
         };
         let desktop = if look == Look::Day { black() } else { white() };
+        // Glass's material picks its own light or dark base, so its worst case is near the bare
+        // desktop's, as Blurred's is.
         let blurred = Rgba::from(desktop).blend(color("glass"));
-        for ground in [color("background"), blurred] {
+        let glass = Rgba::from(desktop).blend(color(Tone::GlassThin.token()));
+        for ground in [color("background"), blurred, glass] {
             let surface = fills.iter().fold(ground, |base, fill| base.blend(*fill));
             let ratio = contrast(surface.blend(ink), surface);
             assert!(

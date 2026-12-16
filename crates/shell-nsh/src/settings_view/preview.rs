@@ -24,7 +24,7 @@ pub(super) fn look(look: Look) -> View {
 }
 
 /// Backdrop `backdrop`'s picture: the panel in this look over what is behind it, blurred through
-/// the `glass` tint, through Glass's lighter `glass-thin` tint, or covered by the opaque
+/// the `glass` tint, through Glass's `glass-thin` tint, or covered by the opaque
 /// `background`.
 pub(super) fn backdrop(backdrop: Backdrop) -> View {
     let ground = || view().h_full().justify_center().px(px(15.0));

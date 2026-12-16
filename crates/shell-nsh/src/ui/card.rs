@@ -22,21 +22,29 @@ use crate::ui::keycap::keycap;
 use crate::ui::motion::Reveal;
 use crate::ui::theme::{Backdrop, Size, Tone, length};
 
-fn surface(layer: View, reveal: Reveal) -> View {
+/// `layer` placed on the reveal's bounds, with the system's glass behind it while `glass` says so:
+/// one bound style part, so a moving reveal resolves one refinement a frame, glass or not.
+fn surface(layer: View, reveal: Reveal, glass: impl Fn() -> bool + 'static) -> View {
     layer.absolute().style_with(move |s| {
         let Some([left, top, width, height, radius]) = reveal.bounds.get() else {
             return s.hidden();
         };
-        s.left(px(left))
+        let s = s
+            .left(px(left))
             .top(px(top))
             .w(px(width))
             .h(px(height))
-            .rounded(px(radius))
+            .rounded(px(radius));
+        if glass() {
+            s.glass_effect(GlassEffect::Regular)
+        } else {
+            s
+        }
     })
 }
 
 /// The peek's and the panel's one ground: the `glass` tint over the system's blur when Blurred is
-/// asked for, the lighter `glass-thin` tint over the system's glass for Glass, the opaque
+/// asked for, the `glass-thin` tint over the system's glass for Glass, the opaque
 /// `background` otherwise, each with a hairline. It must stay a plain sibling: a filter, an
 /// offscreen layer or a rounded clip around it would lose or spill the material.
 pub(crate) fn ground(reveal: Reveal, backdrop: Memo<Backdrop>) -> View {
@@ -56,16 +64,9 @@ pub(crate) fn ground(reveal: Reveal, backdrop: Memo<Backdrop>) -> View {
         })
         .windows_backdrop(move || blurred().then(WindowsBackdrop::default))
         .macos_backdrop(move || blurred().then(behind_window))
-        .style_with(move |s| {
-            if glass() {
-                s.glass_effect(GlassEffect::Regular)
-            } else {
-                s
-            }
-        })
         .border_1()
         .border_color(|| theme().border);
-    surface(ground, reveal).opacity(move || {
+    surface(ground, reveal, glass).opacity(move || {
         if reveal.reduced() {
             reveal.visible()
         } else {
@@ -380,7 +381,7 @@ pub(crate) fn lines(
         })
         .child(first)
         .child(row);
-    surface(view(), reveal)
+    surface(view(), reveal, || false)
         .overflow_hidden()
         .role(AccessibilityRole::Group)
         .label(DEFAULT_ASSISTANT_NAME)

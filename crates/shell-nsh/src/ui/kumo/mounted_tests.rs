@@ -1530,7 +1530,8 @@ fn the_open_ground_follows_the_choice_and_the_system_in_place() {
             .expect("the ground's style");
         seen.push((
             style.background_color.0,
-            style.windows_backdrop.is_some() && style.macos_backdrop.is_some(),
+            style.windows_backdrop.is_some(),
+            style.macos_backdrop.is_some(),
             style.glass_effect,
         ));
         assert!(
@@ -1540,10 +1541,10 @@ fn the_open_ground_follows_the_choice_and_the_system_in_place() {
             "the open ground repaints in place"
         );
     }
-    let dusk_blurred = (0x1212_18CC, true, GlassEffect::None);
-    let day_blurred = (0xFAF9_FFDB, true, GlassEffect::None);
-    let day_solid = (0xFAF9_FFFF, false, GlassEffect::None);
-    let day_glass = (0xFAF9_FFCC, false, GlassEffect::Regular);
+    let dusk_blurred = (0x1212_18CC, true, true, GlassEffect::None);
+    let day_blurred = (0xFAF9_FFDB, true, true, GlassEffect::None);
+    let day_solid = (0xFAF9_FFFF, false, false, GlassEffect::None);
+    let day_glass = (0xFAF9_FFD6, false, false, GlassEffect::Regular);
     assert_eq!(
         seen,
         [

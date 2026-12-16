@@ -700,9 +700,11 @@ what they need from the system (Solid nothing, Blurred a blur, Glass the system'
 `ui::theme::effective` lowers the choice to the richest the system draws, so the Glass default
 is Blurred on Windows.
 
-- **Glass** (macOS 26 and later): the lighter `glass-thin` tint over NativeShell's
-  `glass_effect` (Regular), an `NSGlassEffectView` under the view's box and corners. It asks for
-  no `macos_backdrop`, which NativeShell would draw instead.
+- **Glass** (macOS 26 and later): the `glass-thin` tint over NativeShell's `glass_effect`
+  (Regular), an `NSGlassEffectView` under the view's box and corners. It asks for no
+  `macos_backdrop`, which NativeShell would draw instead. The glass picks a light or a dark base
+  whatever the look, so the tint is as thick as muted text needs over either: Day's 84% is a
+  little lighter than its `glass`, Dusk's 80% matches it.
 - **Blurred:** the `glass` tint over NativeShell's per-view Windows backdrop
   (`windows_backdrop`), a host backdrop brush placed under the view's box and corners, or on
   the Mac its behind-window, always active `NSVisualEffectView` (`macos_backdrop`).
