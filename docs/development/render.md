@@ -1130,7 +1130,8 @@ holds the object. No test makes a window or a panel.
   outlive each host, so a stale op or a stale note from the host before can't reach the next.
   `Window`'s methods take `&self` and borrow it for one op each.
 - **The stage's window.** `open` reads the main display through Core Graphics (pixels and points of
-  its mode, so its scale), makes a `CAMetalLayer` and hands it to the opener, which main runs. An
+  its mode, so its scale), makes a `CAMetalLayer` inside an explicit transaction (see Configure)
+  and hands it to the opener, which main runs. An
   open main doesn't answer in time is destroyed with one op's grace, so a late open main has closed
   since reads gone and the host machine closes rather than losing the session; one main never ran
   reads not gone. Each other op waits `MAIN_OP_DEADLINE`. `moved` reads the display through Core
@@ -1156,7 +1157,14 @@ holds the object. No test makes a window or a panel.
   included, and after it, still inside, takes the layer's lock and sets
   `allowsNextDrawableTimeout = YES` (wgpu's configure turns it off, which would let an acquire
   wait for ever). wgpu's configure itself sets `opaque = NO` for the post-multiplied alpha. The
-  surface is made on the layer with `CoreAnimationLayer`, and wgpu retains it.
+  surface is made on the layer with `CoreAnimationLayer`, and wgpu retains it. The layer is
+  made under the same guard, since `CAMetalLayer`'s init is a write too. One made outside a
+  transaction on a thread with no run loop presents every frame without error and shows none:
+  the window server composites the frame and background main commits, and no drawable (measured
+  on macOS 26.5 with plain Metal and with wgpu; a `CATransaction` flush after the init also
+  cures it). Nothing in the process reads differently, so no test here can show it: the layer's
+  `contents` is the same object either way, and an in-process `CARenderer` draws the layer's
+  drawables either way. The checklist's composite step is its check.
 
 The stage side's tests (`platform/macos/window/tests.rs`) run the registry on a fake main thread: an
 open answers `Window` with nothing left unless main made the panel (the opener's own `NoWindow`
@@ -1199,6 +1207,9 @@ before `HOSTING` flips, and each records what it saw.
 7. **Cold open.** `STAGE_SLACK` must also cover a cold device open when no warm came first,
    about 300 ms on the reference machine. Measure it on the Mac, and if it doesn't fit, raise the
    slack against the open's budget or warm the device first.
+8. **The composite.** A capture of the panel alone, by its window number, shows the replayed
+   drawing's pixels. A capture that is all clear while the stage reports every present shown
+   means the layer's drawables never reached the window server (see Configure).
 
 Also recorded there: that right after `close`, inside its autorelease pool and once the entry lets
 go, the panel's weak reference reads nil and its number finds no window, so `Destroy` answers `Gone`
