@@ -708,6 +708,7 @@ async fn unspoken_crash_keeps_the_step_without_an_unsettled_reply() {
                 thread: ThreadId(2),
                 before: None,
             },
+            None,
         )
         .expect("recovered Chat page")
     else {

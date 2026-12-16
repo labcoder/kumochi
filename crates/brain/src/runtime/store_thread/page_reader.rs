@@ -312,7 +312,7 @@ pub(super) fn spawn_reader(
                         #[cfg(test)]
                         || wait_at(gate, hooks.observed.as_ref()),
                     )),
-                    StoreOp::ReadPage { key, page } => {
+                    StoreOp::ReadPage { key, page, working } => {
                         let request = key.request;
                         let reply = if open {
                             side.read_until(&answerable(&key.control), |conn, control| {
@@ -326,7 +326,7 @@ pub(super) fn spawn_reader(
                                                 }
                                                 let read =
                                                     crate::store::context::Snapshot::begin(conn)?;
-                                                let reply = read.page(request, page)?;
+                                                let reply = read.page(request, page, working)?;
                                                 read.end()?;
                                                 Ok(reply)
                                             })

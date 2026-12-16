@@ -731,7 +731,7 @@ flowchart LR
 |---|---|---|
 | `PageRequest` | Shell to brain, data | `request`, `PageOf::Threads { search, after }`, `PageOf::Events { thread, before }`, `PageOf::EventsAfter { thread, after }` or `PageOf::Tasks { search, seek }` |
 | `ThreadList` | Brain to shell, data | `request`, thread rows (`id`, `title`, `updated_ms`, `kind`, optional `choice`, optional `task`, `last_line`), `next` |
-| `TaskPage` | Brain to shell, data | `request` and a `TaskResult`: `Window` (task rows as in `ThreadList`, `previous` and `next` as `TaskEdge`s, `TaskTotals` with `needs_you`, `done`, `earlier`, `sleeping`, `as_of_ms`), `Changed` or `Narrow` |
+| `TaskPage` | Brain to shell, data | `request` and a `TaskResult`: `Window` (task rows as in `ThreadList`, `previous` and `next` as `TaskEdge`s, `TaskTotals` with `needs_you`, `done`, `earlier`, `sleeping`, `working`, `as_of_ms`), `Changed` or `Narrow` |
 | `Page` | Brain to shell, data | `request`, `thread`, events (`id`, `created_ms`, optional `run`, `kind`, `text`, `cut`), `next` |
 | `PageFailed` | Brain to shell, data | `request`; the read failed and the brain logged its kind |
 
@@ -754,12 +754,20 @@ A task page reads the Tasks list in both directions. `PageOf::Tasks` (tag 3) see
 tag 29) lists up to 50 tasks in list order, never Kumo's chat, with each edge set only when a
 task lies beyond it. The same statement counts every task the list holds into `TaskTotals`, so
 the totals and rows come from one snapshot at `as_of_ms`; a search counts only its matching
-tasks. A search ranks as the threads search does, and its words never print in `Debug`. When
-the frame is too big, the rows farthest from the seek go first and that edge moves in. Both
-tags are appended, so every existing frame's bytes are unchanged. A search materializes at most
-`SEARCH_HITS + 1` ranked hits for the join and grouping. The extra hit yields `Narrow` (result
-tag 2, appended after `Changed`) with no rows, edges or totals, so a broad search never claims a
-prefix as its whole result. FTS5 can still scan all phrase matches to compute BM25 weights
+tasks. `working` names the one admitted working task and the saved state it's counted in, but
+only while its run is the task's latest active one in that same snapshot, so a stale
+announcement reports nothing. Its saved bucket keeps counting it; a reader that shows it as
+Working moves it there. It reads the page again only when `working` names a different run than
+its newest announcement, or when a committed change invalidates the list: `None` also means
+the list doesn't hold the task, as a search excluding it does, so it never starts a reread.
+A search ranks as the threads search does, and its words never
+print in `Debug`. When the frame is too big, the rows farthest from the seek go first and that
+edge moves in. Both tags are appended, so frames older than them are unchanged; `Window` gained
+`working`, which only a matched build reads, since pairs refuse each other otherwise. A search
+materializes at most `SEARCH_HITS + 1` ranked hits for the join and grouping. The extra hit
+yields `Narrow` (result tag 2, appended after `Changed`) with no rows, edges or totals, so a
+broad search never claims a prefix as its whole result. FTS5 can still scan all phrase
+matches to compute BM25 weights
 ([store](store.md#page-reads-and-checkpoints) has the budget's measurements).
 
 ```mermaid

@@ -114,6 +114,7 @@ fn list(store: &Store, search: Option<&str>, after: Option<ThreadCursor>) -> Dat
                 search: search.map(str::to_owned),
                 after,
             },
+            None,
         )
         .expect("page")
 }
@@ -121,7 +122,7 @@ fn list(store: &Store, search: Option<&str>, after: Option<ThreadCursor>) -> Dat
 fn events(store: &Store, thread: ThreadId, before: Option<EventId>) -> DataToShell {
     store
         .pages()
-        .read_page(u32::MAX, PageOf::Events { thread, before })
+        .read_page(u32::MAX, PageOf::Events { thread, before }, None)
         .expect("page")
 }
 
@@ -134,7 +135,10 @@ pub(super) fn task_rows(store: &Store, search: Option<&str>, now: i64) -> Vec<Th
         threads,
         next: None,
         ..
-    } = store.pages().read_page_with_clock(1, page, || now).unwrap()
+    } = store
+        .pages()
+        .read_page_with_clock(1, page, None, || now)
+        .unwrap()
     else {
         panic!("one task list page");
     };
@@ -795,7 +799,7 @@ fn a_search_continues_after_its_cursor_thread_is_deleted_and_refuses_a_non_finit
             }),
         };
         assert!(matches!(
-            store.pages().read_page(1, page),
+            store.pages().read_page(1, page, None),
             Err(StoreError::Read)
         ));
     }
@@ -1138,7 +1142,7 @@ fn page_reads_release_the_snapshot_before_a_passive_checkpoint() {
             before: None,
         },
     ] {
-        store.pages().read_page(1, page).expect("read");
+        store.pages().read_page(1, page, None).expect("read");
         add(&mut store, "after the read", "more");
         let (busy, frames, copied): (i64, i64, i64) = helper
             .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
@@ -1228,6 +1232,7 @@ fn page_failures_never_expose_sqlite_content() {
                 thread,
                 before: None,
             },
+            None,
         )
         .expect_err("refused");
     assert_eq!(format!("{error:?}"), "Read");
