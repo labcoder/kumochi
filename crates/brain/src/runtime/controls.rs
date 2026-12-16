@@ -2,8 +2,8 @@ use std::cell::Cell;
 
 use kumochi_protocol::frame::Pipe;
 use kumochi_protocol::message::{
-    AudioSession, ControlToBrain, ControlToShell, MAX_VISIBLE_SCENES, Narration, OutputGeneration,
-    SettingsOp, ThreadOp, check_rate,
+    AudioSession, ConnectionOp, ControlToBrain, ControlToShell, MAX_VISIBLE_SCENES, Narration,
+    OutputGeneration, SettingsOp, ThreadOp, check_rate,
 };
 use kumochi_protocol::tap::{Direction, Tapped};
 use tokio::io::AsyncRead;
@@ -110,6 +110,11 @@ pub(super) async fn read_control_from<const WATCH_FATAL: bool>(
                 }
                 quit.set(Some(deadline));
                 return Ended::Quit { deadline };
+            }
+            // A private frame follows the marker and can't be skipped, and nothing here receives
+            // one yet.
+            Ok(Some((ControlToBrain::Connection(ConnectionOp::SubmitAnthropicKey { .. }), _))) => {
+                return Ended::Broken("unexpected key submission");
             }
             Ok(Some(sized)) => {
                 if kumochi_protocol::constants::SCOPED_GATE && !gate_control(&sized.0) {
@@ -506,8 +511,10 @@ impl Brain {
         if let ControlToBrain::Connection(op) = message {
             self.connection_op(op, Some(link))
                 .map_err(|Full| Ended::Lost)?;
-            self.screen_holds_changed(link)
-                .map_err(|Full| Ended::Lost)?;
+            if op.changes_hold_route() {
+                self.screen_holds_changed(link)
+                    .map_err(|Full| Ended::Lost)?;
+            }
             return Ok(None);
         }
         #[cfg(all(windows, debug_assertions, feature = "test-support"))]

@@ -1077,6 +1077,7 @@ pub(crate) fn welcome(control: &mut impl Read) -> Result<IssueSession, LinkError
             | ControlToShell::AnthropicKeyStageDone { .. }
             | ControlToShell::AnthropicKeyRemoved { .. }
             | ControlToShell::AnthropicKeyReconciled { .. }
+            | ControlToShell::AnthropicKeyCheck { .. }
             | ControlToShell::SpeechRevoked { .. }
             | ControlToShell::SpeechDecisionTaken(..)
             | ControlToShell::QueuedAudioRegistered(..)
