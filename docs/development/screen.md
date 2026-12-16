@@ -230,7 +230,9 @@ never cross the pipe**. Only the hold's seal exports one image (below).
 
   Windows uses QPC ticks. macOS uses continuous nanoseconds
   (`clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)`), so native and Rosetta processes do not exchange
-  architecture-dependent ticks. A suspend spends the grant. This supports only the ticket clock;
+  architecture-dependent ticks. Only the reading is native: stamps, time left, ages, tick spans
+  and frame units come from one set of counter arithmetic (`platform/counter.rs`) at the
+  backend's frequency, 10^9 on macOS. A suspend spends the grant. This supports only the ticket clock;
   macOS doesn't capture yet and doesn't read shell input age. Verify suspend and resume
   before enabling capture. The producer passes the original stamp and its reader with the local
   bound to both adapter methods. Windows uses the conservative projection on its QPC-backed
@@ -602,7 +604,9 @@ library's buffers of plaintext not yet sent, the socket's buffers (ciphertext), 
 since no buffer is page-locked.
 
 On Windows, a frame's pixel buffer and the sealed JPEG are each registered with
-`WerRegisterExcludedMemoryBlock` while they hold content. That keeps the block out of Windows
+`WerRegisterExcludedMemoryBlock` while they hold content. Other systems have no such in-process
+exclusion, so there `DumpExclusion` is an empty type that is never made, and the image types hold
+it without OS branches. That keeps the block out of Windows
 Error Reporting's reports only: not out of dumps a debugger or another tool takes, nor out of a
 system memory dump, and a process can register only a limited number of blocks. A frame's buffer
 stays registered while it's reused and is unregistered once zeroed, before it's freed. The JPEG is

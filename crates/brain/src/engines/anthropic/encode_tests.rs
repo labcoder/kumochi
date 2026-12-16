@@ -1161,12 +1161,7 @@ fn built_refused_and_replied_carriers_print_no_content() {
 fn sealed(len: usize) -> Jpeg {
     let mut bytes = vec![b'M'; len];
     bytes[..4].copy_from_slice(&[0xFF, 0xD8, 0xFF, 0xE0]);
-    Jpeg::sealed(
-        zeroize::Zeroizing::new(bytes),
-        [8, 8],
-        #[cfg(windows)]
-        None,
-    )
+    Jpeg::sealed(zeroize::Zeroizing::new(bytes), [8, 8], None)
 }
 
 fn image_block(image: &Jpeg) -> Value {

@@ -275,7 +275,6 @@ pub(crate) struct Jpeg(Arc<Image>);
 struct Image {
     /// Declared first so it drops first: the registration ends after `Drop` zeroes the bytes and
     /// before they're freed.
-    #[cfg(windows)]
     _dump: Option<crate::platform::DumpExclusion>,
     bytes: Zeroizing<Vec<u8>>,
     capture_size: Option<[u32; 2]>,
@@ -301,10 +300,9 @@ impl Jpeg {
     pub(crate) fn sealed(
         bytes: Zeroizing<Vec<u8>>,
         capture_size: [u32; 2],
-        #[cfg(windows)] dump: Option<crate::platform::DumpExclusion>,
+        dump: Option<crate::platform::DumpExclusion>,
     ) -> Self {
         Self(Arc::new(Image {
-            #[cfg(windows)]
             _dump: dump,
             bytes,
             capture_size: Some(capture_size),
@@ -320,7 +318,6 @@ impl Jpeg {
         let bytes = Zeroizing::new(bytes);
         bytes.starts_with(&[0xFF, 0xD8, 0xFF]).then(|| {
             Self(Arc::new(Image {
-                #[cfg(windows)]
                 _dump: None,
                 bytes,
                 capture_size: None,
