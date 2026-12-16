@@ -3,14 +3,14 @@
 use std::time::Duration;
 
 use kumochi_protocol::message::{
-    DeliveryProof, DraftId, EventId, HistoryFailureCause, RunId, ShortcutChord, ThreadId,
+    DeliveryProof, DraftId, EventId, HistoryFailureCause, RepeatHow, RunId, ShortcutChord, ThreadId,
 };
 use kumochi_shell_core::input::shortcut;
 use kumochi_shell_core::runs::Shown;
 use kumochi_shell_core::runs::{Asking, RepeatRefusal};
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::HistoryEdge;
-use kumochi_shell_core::threads::chat::{Answer, Delivery, Mine, Notice, Repeat, Row, RowKey};
+use kumochi_shell_core::threads::chat::{Answer, Delivery, Mine, Notice, Row, RowKey};
 use nsh_base::text_view::Document;
 use nsh_base::theme;
 use nsh_core::canvas::{LineCap, LineJoin};
@@ -355,13 +355,13 @@ fn delivery_line(
             .accessibility_live_region(|| LiveRegion::Polite)
             .child(caption(reason))
     });
-    let Some(how) = mine.repeat.how() else {
+    let Some(how) = mine.repeat else {
         return line.children(reason);
     };
     let sending = mine.asking == Asking::Sending;
     let label = strings.get(match mine.repeat {
         _ if sending => Text::ChatSending,
-        Repeat::AskAgain => Text::ChatAskAgain,
+        Some(RepeatHow::AskAgain) => Text::ChatAskAgain,
         _ => Text::ChatTryAgain,
     });
     let name = body.map_or_else(

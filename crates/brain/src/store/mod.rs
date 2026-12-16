@@ -926,7 +926,7 @@ fn configured(conn: Connection) -> Result<Connection, StoreError> {
 }
 
 pub(crate) fn protect_restore(path: &Path) -> Result<(), StoreError> {
-    if !purge::missing(&purge::old(path)) && std::fs::metadata(path).is_ok_and(|m| m.len() == 0) {
+    if !purge::missing(&purge::old(path)) && crate::platform::len(path).is_ok_and(|len| len == 0) {
         return Err(StoreError::Retired);
     }
     Ok(())

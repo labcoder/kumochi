@@ -30,6 +30,30 @@ pub(crate) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
     waiting_out_holds(|| move_file(from, to, 0), || thread::sleep(HOLD_PAUSE))
 }
 
+/// Whether the entry named `path` is a regular file, not following a link there.
+///
+/// # Errors
+/// Fails as `std::fs::symlink_metadata` does: `NotFound` only when nothing is named `path`.
+pub(crate) fn entry_is_file(path: &Path) -> io::Result<bool> {
+    std::fs::symlink_metadata(path).map(|metadata| metadata.is_file())
+}
+
+/// The length of the file at `path`, through a link at it.
+///
+/// # Errors
+/// Fails as `std::fs::metadata` does, with `NotFound` when nothing is there.
+pub(crate) fn len(path: &Path) -> io::Result<u64> {
+    std::fs::metadata(path).map(|metadata| metadata.len())
+}
+
+/// Removes the file at `path`, or the link there.
+///
+/// # Errors
+/// Fails as `std::fs::remove_file` does, with `NotFound` when nothing is there.
+pub(crate) fn remove_file(path: &Path) -> io::Result<()> {
+    std::fs::remove_file(path)
+}
+
 /// Flushes a just-written file's contents and metadata to disk, waiting out a scanner's hold as
 /// [`publish_file`] does.
 pub(crate) fn flush_file(path: &Path) -> io::Result<()> {
