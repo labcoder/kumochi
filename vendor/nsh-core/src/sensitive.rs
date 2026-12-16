@@ -4,6 +4,27 @@
 //! fills it, shows or hides it and clears it only through the operations here. Each runs in order
 //! on the main thread after the batch of the turn that asked, and is refused there when the input
 //! moved on since the app last heard from it ([`Ticket`]).
+//!
+//! # Typing
+//!
+//! Every backend that lets a sensitive input be typed into meets one contract; nothing above the
+//! backends sees any of it.
+//!
+//! - **C1** Typed text is produced and committed inside the backend during the key event that
+//!   typed it. It is never an app event, a queued message or a value. Any input the field does
+//!   not type is consumed, never handed to the system to translate.
+//! - **C2** Its owner is the focus interval in which the key went down. An edit for an ended
+//!   interval is dropped, never redirected.
+//! - **C3** A typing edit goes in whole or not at all.
+//! - **C4** [`key_action`] says what a key can be, on every backend.
+//! - **C5** The field never puts an unfinished dead key anywhere outside the backend. On Windows a
+//!   dead key pressed in the field types nothing. One pending from elsewhere is not composed into
+//!   the field, except where it appears and disappears between two adjacent system calls: then
+//!   one typing edit (up to two units per character, possibly more than one character) can
+//!   differ from what the keys type elsewhere. No field text leaves through that case. On the Mac
+//!   this is unmeasured.
+//! - **C6** Capability is checked where the field is bound, on that thread: a backend that cannot
+//!   keep a typed key away from the system's own translation refuses the binding.
 
 use std::{
     cell::RefCell,
@@ -245,6 +266,90 @@ fn holds_no_string(payload: &EventPayload) -> bool {
     }
 }
 
+/// A key as a sensitive input's backend names it for [`key_action`]: only what the table needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldKey {
+    /// Shift, Control, Alt, the Windows or Command key (left and right), and the lock keys.
+    Modifier,
+    /// A key that never types on any layout: Enter, Tab, Escape, Backspace, Delete, the arrows,
+    /// Home, End, Page Up and Down (the keypad's with Num Lock off too), the function keys, the
+    /// Menu key, Insert, Pause, Print Screen, and the browser and media keys.
+    Named(Named),
+    /// Any other key, by the letter its shortcut names when it has one (`V` for paste).
+    Other(Option<char>),
+}
+
+/// The named keys [`key_action`] treats apart from the rest of [`FieldKey::Named`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Named {
+    /// Insert: Shift+Insert pastes on Windows and Linux.
+    Insert,
+    /// F10: Shift+F10 opens the context menu, as the Menu key does.
+    F10,
+    /// Any other named key.
+    Other,
+}
+
+/// What a key pressed in a sensitive input is ([`key_action`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyAction {
+    /// A modifier or lock key: the system's own, it types nothing.
+    Modifier,
+    /// The platform's paste chord: a paste request, never typed text.
+    Paste,
+    /// The platform's select-all chord.
+    SelectAll,
+    /// A command key or chord that never types.
+    Named,
+    /// It types the text the layout gives it.
+    Type,
+    /// It types only if no binding of the app and no command of the field takes it: printable
+    /// text with the platform's command modifier held (Ctrl on Windows and Linux, Command on
+    /// Apple systems), offered to them first by its key, never by its text.
+    BindingOrType,
+    /// Any other key: a command, which types nothing.
+    Command,
+}
+
+/// What `key`, pressed with `modifiers` in a sensitive input on `os`, is. `has_text` says whether
+/// the layout gives it printable text with those modifiers. In order: modifier and lock keys; the
+/// paste and select-all chords; the named keys, and on Windows any Alt chord without Ctrl or any
+/// Windows-key chord; then text, which a held command modifier offers to the bindings first, except
+/// on Windows' AltGr level (Ctrl and Alt both held), whose text always types; else a command.
+pub fn key_action(
+    key: FieldKey,
+    has_text: bool,
+    modifiers: crate::keymap::Modifiers,
+    os: crate::platform::Os,
+) -> KeyAction {
+    use crate::platform::Os;
+    let m = modifiers;
+    let apple = matches!(os, Os::MacOs | Os::Ios);
+    let command = if apple { m.cmd } else { m.ctrl };
+    match key {
+        FieldKey::Modifier => return KeyAction::Modifier,
+        FieldKey::Other(Some('v')) if command && !m.alt => return KeyAction::Paste,
+        FieldKey::Named(Named::Insert) if !apple && m.shift && !m.ctrl && !m.alt => {
+            return KeyAction::Paste;
+        }
+        FieldKey::Other(Some('a')) if command && !m.alt && !m.shift => return KeyAction::SelectAll,
+        FieldKey::Named(_) => return KeyAction::Named,
+        FieldKey::Other(_) => {}
+    }
+    if os == Os::Windows && ((m.alt && !m.ctrl) || m.cmd) {
+        return KeyAction::Named;
+    }
+    if !has_text {
+        return KeyAction::Command;
+    }
+    let alt_graph = os == Os::Windows && m.ctrl && m.alt;
+    if command && !alt_graph {
+        KeyAction::BindingOrType
+    } else {
+        KeyAction::Type
+    }
+}
+
 /// Why a sensitive operation did nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
@@ -414,6 +519,139 @@ mod tests {
     use super::*;
 
     const MARKER: &str = "sk-ant-MARKER-7f3a";
+
+    #[test]
+    fn the_key_table_names_what_each_key_can_be_on_windows_and_the_mac() {
+        use crate::{keymap::Modifiers, platform::Os};
+        let held = |ctrl, alt, shift, cmd| Modifiers {
+            ctrl,
+            alt,
+            shift,
+            cmd,
+            alt_graph: false,
+        };
+        let none = held(false, false, false, false);
+        let ctrl = held(true, false, false, false);
+        let alt = held(false, true, false, false);
+        let ctrl_alt = held(true, true, false, false);
+        let shift = held(false, false, true, false);
+        let cmd = held(false, false, false, true);
+        let letter = |c| FieldKey::Other(Some(c));
+        let named = FieldKey::Named(Named::Other);
+        let cases = [
+            // (key, has text, modifiers, Windows, Mac)
+            (
+                FieldKey::Modifier,
+                false,
+                ctrl,
+                KeyAction::Modifier,
+                KeyAction::Modifier,
+            ),
+            (
+                letter('v'),
+                false,
+                ctrl,
+                KeyAction::Paste,
+                KeyAction::Command,
+            ),
+            (letter('v'), false, cmd, KeyAction::Named, KeyAction::Paste),
+            (
+                FieldKey::Named(Named::Insert),
+                false,
+                shift,
+                KeyAction::Paste,
+                KeyAction::Named,
+            ),
+            (
+                letter('a'),
+                false,
+                ctrl,
+                KeyAction::SelectAll,
+                KeyAction::Command,
+            ),
+            (
+                letter('a'),
+                false,
+                cmd,
+                KeyAction::Named,
+                KeyAction::SelectAll,
+            ),
+            (named, false, none, KeyAction::Named, KeyAction::Named),
+            (
+                FieldKey::Named(Named::F10),
+                false,
+                shift,
+                KeyAction::Named,
+                KeyAction::Named,
+            ),
+            // Alt without Ctrl never types on Windows; Option types on the Mac.
+            (letter('k'), true, alt, KeyAction::Named, KeyAction::Type),
+            // Space types.
+            (
+                FieldKey::Other(Some(' ')),
+                true,
+                none,
+                KeyAction::Type,
+                KeyAction::Type,
+            ),
+            (
+                FieldKey::Other(None),
+                true,
+                shift,
+                KeyAction::Type,
+                KeyAction::Type,
+            ),
+            // Khmer's printing Ctrl level asks the bindings first; Windows' AltGr level types.
+            (
+                letter(','),
+                true,
+                ctrl,
+                KeyAction::BindingOrType,
+                KeyAction::Type,
+            ),
+            (
+                letter('q'),
+                true,
+                ctrl_alt,
+                KeyAction::Type,
+                KeyAction::Type,
+            ),
+            (
+                letter('k'),
+                true,
+                cmd,
+                KeyAction::Named,
+                KeyAction::BindingOrType,
+            ),
+            // Ctrl+Alt with no text on a layout without AltGr reaches the bindings.
+            (
+                letter('k'),
+                false,
+                ctrl_alt,
+                KeyAction::Command,
+                KeyAction::Command,
+            ),
+            (
+                letter('k'),
+                false,
+                ctrl,
+                KeyAction::Command,
+                KeyAction::Command,
+            ),
+        ];
+        for (key, text, modifiers, windows, mac) in cases {
+            assert_eq!(
+                key_action(key, text, modifiers, Os::Windows),
+                windows,
+                "{key:?} {modifiers:?} on Windows"
+            );
+            assert_eq!(
+                key_action(key, text, modifiers, Os::MacOs),
+                mac,
+                "{key:?} {modifiers:?} on the Mac"
+            );
+        }
+    }
 
     #[test]
     fn a_wipe_zeroes_the_whole_capacity() {
