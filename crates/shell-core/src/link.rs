@@ -3679,8 +3679,6 @@ fn watch<const SCOPED: bool>(
             Ok(Some(ControlToShell::VoiceHoldStopAccepted { gesture })) => {
                 shared.accept_microphone_stop(generation, gesture);
             }
-            // This shell never begins a key check, so there is no attempt to answer.
-            Ok(Some(ControlToShell::AnthropicKeyCheck { .. })) => {}
             Ok(Some(
                 reply @ (ControlToShell::AnthropicKeyStage { .. }
                 | ControlToShell::AnthropicKeyStageDone { .. }
@@ -3824,7 +3822,10 @@ fn watch<const SCOPED: bool>(
                     return;
                 }
             }
-            Ok(Some(ControlToShell::NoVisual { .. })) => {}
+            // This shell never begins a key check, so there is no attempt to answer.
+            Ok(Some(
+                ControlToShell::NoVisual { .. } | ControlToShell::AnthropicKeyCheck { .. },
+            )) => {}
             Ok(Some(ControlToShell::FixtureEngineActive)) => {
                 #[cfg(debug_assertions)]
                 if events

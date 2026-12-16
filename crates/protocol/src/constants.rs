@@ -203,7 +203,7 @@ pub const EDITION: &str = if cfg!(feature = "gate-identity") {
 pub const GATE_IDENTITY: bool = cfg!(feature = "gate-identity");
 
 /// Whether a typed Anthropic key is checked before it is saved (OSC-1755). Off until its
-/// activation, which lands after the NativeShell cut-over. Each side reads it once and passes it
+/// activation, which lands after the `NativeShell` cut-over. Each side reads it once and passes it
 /// on as a value, so tests cover both states.
 pub const VERIFIED_KEY_ENTRY: bool = false;
 
