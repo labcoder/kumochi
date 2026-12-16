@@ -323,10 +323,7 @@ fn messages(state: Rc<ProxyState>) -> Messages {
                 TrayMessage::NotTray => {}
                 TrayMessage::Seen | TrayMessage::SecondaryPress => return None,
                 TrayMessage::Select(point) | TrayMessage::Menu(point) => {
-                    let pick = tray.menu(&state.menu(), point, &state.hover.destroyed);
-                    // This shell opens no window for a pick, so the menu's foreground goes back.
-                    tray.give_back();
-                    match pick {
+                    match tray.menu(&state.menu(), point, &state.hover.destroyed) {
                         Ok(Some(TrayPick::Position(index))) => {
                             send(&state.hover.events, PresenceEvent::Position(index));
                         }

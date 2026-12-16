@@ -176,6 +176,7 @@ fn menu_picking(tray: &TrayIcon, pick: Option<TrayPick>) -> (Option<TrayPick>, H
 #[test]
 fn a_pick_that_opens_a_window_keeps_the_menu_owner_until_its_handover_ends() {
     let tray = add(None).expect("an icon");
+    tray.hand_over_window_picks();
     for (pick, kept) in [
         (Some(TrayPick::Settings), true),
         (Some(TrayPick::OpenWindow), true),
@@ -209,6 +210,7 @@ fn a_pick_that_opens_a_window_keeps_the_menu_owner_until_its_handover_ends() {
 #[test]
 fn a_kept_owner_hides_on_deactivation_and_ends_at_give_back_or_the_next_menu() {
     let tray = add(None).expect("an icon");
+    tray.hand_over_window_picks();
     let (_, owner) = menu_picking(&tray, Some(TrayPick::Settings));
     assert!(styled_visible(owner), "kept, shown and still in front");
     // SAFETY: this thread's live window, told it lost activation, as a window taking it does.
@@ -237,6 +239,46 @@ fn a_kept_owner_hides_on_deactivation_and_ends_at_give_back_or_the_next_menu() {
     })
     .expect("a menu");
     assert!(!alive_at_next_menu.get(), "the next menu ends it first");
+}
+
+/// Without the opt-in, as for GPUI's tray, every pick ends the menu's owner with the menu, as
+/// before OSC-1761, and the owner never hides itself on deactivation. Mutations: hand over by
+/// default; hide every owner on deactivation.
+#[test]
+fn an_icon_that_never_opted_in_ends_every_owner_with_its_menu() {
+    let tray = add(None).expect("an icon");
+    for pick in [
+        Some(TrayPick::Settings),
+        Some(TrayPick::OpenWindow),
+        Some(TrayPick::Quit),
+        Some(TrayPick::Position(0)),
+        None,
+    ] {
+        let shown_after_deactivation = Cell::new(false);
+        let owner = Cell::new(HWND::default());
+        let answer = tray
+            .with_popup(&Cell::new(false), |target, _, _| {
+                let hwnd = target.hwnd();
+                owner.set(hwnd);
+                // SAFETY: this thread's live window, told it lost activation.
+                unsafe {
+                    SendMessageW(
+                        hwnd,
+                        WM_ACTIVATE,
+                        Some(WPARAM(usize::try_from(WA_INACTIVE).expect("fits"))),
+                        None,
+                    )
+                };
+                shown_after_deactivation.set(styled_visible(hwnd));
+                Ok(super::MenuExit::Tracked(pick))
+            })
+            .expect("a menu");
+        assert_eq!(
+            (answer, shown_after_deactivation.get(), exists(owner.get())),
+            (pick, true, false),
+            "{pick:?}"
+        );
+    }
 }
 
 #[test]

@@ -24,12 +24,15 @@ const HANDOVER_MS: u32 = 5_000;
 struct State {
     /// Cleared at `WM_NCDESTROY`.
     live: Cell<bool>,
+    /// Set while the window is kept for a pick's window.
+    handed: Cell<bool>,
     /// The app to give the foreground back to when a handover ends with nothing else in front.
     back_to: Cell<Option<Foreground>>,
 }
 
 /// A popup menu needs an activatable owner, not the non-activating tray callback receiver.
-/// It hides as soon as it loses activation, so Windows never activates it again.
+/// Once handed over, it hides as soon as it loses activation, so Windows never activates it
+/// again.
 pub(super) struct MenuWindow {
     hwnd: HWND,
     state: Rc<State>,
@@ -58,6 +61,7 @@ impl MenuWindow {
             hwnd,
             state: Rc::new(State {
                 live: Cell::new(true),
+                handed: Cell::new(false),
                 back_to: Cell::default(),
             }),
         };
@@ -94,6 +98,7 @@ impl MenuWindow {
         let armed = self.live()
             && unsafe { SetTimer(Some(self.hwnd), HANDOVER_TIMER, HANDOVER_MS, None) } != 0;
         if armed {
+            self.state.handed.set(true);
             self.state.back_to.set(back_to);
         }
         armed
@@ -160,6 +165,8 @@ unsafe extern "system" fn witness(
         return LRESULT(0);
     } else if message == WM_ACTIVATE
         && u32::try_from(wparam.0 & 0xFFFF).is_ok_and(|state| state == WA_INACTIVE)
+        // SAFETY: the subclass holds its reference until `WM_NCDESTROY`.
+        && unsafe { &*shared }.handed.get()
         && let Err(error) = place(hwnd, SWP_HIDEWINDOW)
     {
         tracing::debug!(code = %os_code(&error), "can't hide the tray menu owner");

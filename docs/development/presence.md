@@ -235,16 +235,15 @@ neither Explorer's `TaskbarCreated` re-add nor the drop touches the handle. A re
 add, so one sent while the icon still exists is refused and leaves one icon. After the menu,
 nothing is posted to the window once its destruction witness is set.
 The standalone menu borrows the foreground for a hidden owner window, which the tray's click lets
-it take. A dismissal, Open, a position, Retry or Stop gives it back to the app that had it.
-Open as window, Settings and Quit may open a Kumochi window (Quit's question): given back first,
-Windows would refuse that window the front and it would open behind. So the owner keeps the
-foreground for that window's own activation, and the shell decides: for a pick it opens no window
-for (Welcome, an inert shell, a Quit that asks nothing) it calls `TrayIcon::give_back` at once.
-Give-back, the next menu, `forget` and a five-second timer each end the handover: the foreground
-goes back to the saved app only while the owner still has it, then the owner is destroyed. The
-owner hides as soon as it loses activation, so Windows never hands the front back to it. GPUI's
-tray offers no window picks, and its Quit asks nothing, so its picks give the foreground back as
-before.
+it take, and by default gives it back to the app that had it after every pick. NativeShell opts
+in with `TrayIcon::hand_over_window_picks`, since Open as window, Settings and Quit (its
+question) may open a Kumochi window: given back first, Windows would refuse that window the front
+and it would open behind. With the opt-in, the owner keeps the foreground for that window's own
+activation, and the shell calls `TrayIcon::give_back` at once for a pick it opens no window for
+(Welcome, an inert shell, a Quit that asks nothing). Give-back, the next menu, `forget` and a
+five-second timer each end the handover: the foreground goes back to the saved app only while the
+owner still has it, then the owner is destroyed. A kept owner hides as soon as it loses
+activation, so Windows never hands the front back to it. GPUI's tray doesn't opt in.
 The notification area returns no error code, so a refusal is `WindowError::Tray`.
 
 `kumochi --smoke` shows the panel programmatically after one second and requests the same

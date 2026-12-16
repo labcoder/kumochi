@@ -112,6 +112,7 @@ impl TrayState {
         let shown = Icon::load(for_taskbar());
         match add(proxy, shown.as_ref().map(|icon| icon.handle), &text) {
             Ok(tray) => {
+                tray.hand_over_window_picks();
                 let icon = Rc::new(tray);
                 TIP.with_borrow_mut(|(_, installed)| *installed = Rc::downgrade(&icon));
                 drop(self.tray.set(icon));

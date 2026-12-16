@@ -74,6 +74,8 @@ pub struct TrayIcon {
     added: Cell<bool>,
     registration: Cell<u64>,
     menu_open: Cell<bool>,
+    /// Whether a pick that may open a window keeps the menu's foreground for it; off by default.
+    hands_over: Cell<bool>,
     /// The last standalone menu's owner, kept for the window its pick opens.
     handed: RefCell<Option<MenuWindow>>,
     notify: Notify,
@@ -128,6 +130,7 @@ impl TrayIcon {
             added: Cell::new(false),
             registration: Cell::new(0),
             menu_open: Cell::new(false),
+            hands_over: Cell::new(false),
             handed: RefCell::default(),
             notify,
         };
@@ -199,7 +202,8 @@ impl TrayIcon {
             let target = MenuTarget::Popup(owner.hwnd());
             let live = || registered() && owner.live();
             let answer = show(target, from, &live);
-            if live()
+            if self.hands_over.get()
+                && live()
                 && matches!(answer, Ok(MenuExit::Tracked(Some(pick))) if hands_over(pick))
                 && owner.hand_over(previous)
             {
@@ -261,6 +265,14 @@ impl TrayIcon {
         let registration = self.registration.get();
         let live = || self.registered(registration) && !destroyed.get();
         Ok(show(&live)?.filter(|_| live()))
+    }
+
+    /// Opts this icon into the handover: after Open as window, Settings or Quit the standalone
+    /// menu's owner keeps the foreground for the window the pick opens, until
+    /// [`give_back`](Self::give_back), the next menu, `forget` or five seconds end it. An owner
+    /// that opens windows for picks calls this once; otherwise every pick gives it back at once.
+    pub fn hand_over_window_picks(&self) {
+        self.hands_over.set(true);
     }
 
     /// Ends the last pick's handover: the foreground goes back to the app that had it unless a
