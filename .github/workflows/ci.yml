@@ -226,8 +226,9 @@ jobs:
           TMP: ${{ runner.temp }}
       # The carried backend's reader rows, which Chat's reading place rests on (OSC-1715), its
       # file-request worker's answer when its thread can't start (#1479), the system's scheme
-      # it keeps reporting under a forced look (OSC-924), and its text input.
-      - name: Test (the Windows backend's reader rows, file requests, color scheme and text input)
+      # it keeps reporting under a forced look (OSC-924), its text input, and the reuse of a
+      # see-through frame's backdrop placement list (OSC-1380).
+      - name: Test (the Windows backend's reader rows, file requests, color scheme, text input and backdrop reuse)
         if: matrix.lane != 'workspace' && steps.select.outputs.full == 'true'
         shell: bash
         run: |
@@ -240,7 +241,8 @@ jobs:
             system::tests::the_environment_keeps_the_systems_scheme_under_the_apps_appearance \
             text_input::sensitive text_input::tests::rich_text_ \
             text_input::tests::a_scale_change_reaches_explicitly_formatted_text \
-            richedit::tests::try_selection_and_try_set_selection keymap::tests::
+            richedit::tests::try_selection_and_try_set_selection keymap::tests:: \
+            render::tests::backdrop_placements_reuse
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
