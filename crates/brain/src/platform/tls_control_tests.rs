@@ -1,9 +1,11 @@
+use std::future::poll_fn;
 use std::io;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::watch;
-use tokio::time::Instant;
+use tokio::sync::{oneshot, watch};
+use tokio::time::{Instant, timeout};
 
 use super::{ConnectCut, Control, connect_owned_scope, connect_scope, connect_with_cut};
 
@@ -94,7 +96,7 @@ async fn a_repeated_or_fourth_cut_refuses_the_connect() {
 }
 
 #[tokio::test]
-async fn a_closed_cut_or_cancelled_download_ends_the_wait_and_refuses_polls() {
+async fn a_closed_cut_refuses_polls_and_ends_the_wait_at_once() {
     let by = Instant::now() + Duration::from_secs(5);
     let stop = Arc::new(ConnectCut::default());
     let control = Control::fixture(by.into_std(), Arc::clone(&stop));
@@ -107,23 +109,64 @@ async fn a_closed_cut_or_cancelled_download_ends_the_wait_and_refuses_polls() {
         control.with(|| Ok(1)).unwrap_err().kind(),
         io::ErrorKind::Interrupted
     );
-    tokio::time::timeout(Duration::from_secs(5), control.until_cancelled())
+    timeout(Duration::from_secs(5), control.until_cancelled())
         .await
         .unwrap();
+}
 
-    let (cancel, download) = watch::channel(false);
-    let control = connect_scope(by, Some(&download), async { Control::current() })
-        .await
-        .unwrap();
-    assert!(!control.cancelled());
-    let waiting = control.until_cancelled();
-    cancel.send(true).unwrap();
-    tokio::time::timeout(Duration::from_secs(5), waiting)
-        .await
-        .unwrap();
-    assert!(control.cancelled());
+#[tokio::test]
+async fn closing_a_cut_wakes_a_pending_wait() {
+    let by = Instant::now() + Duration::from_secs(5);
+    let stop = Arc::new(ConnectCut::default());
+    let control = Control::fixture(by.into_std(), Arc::clone(&stop));
+    let control = woken_by(control, || stop.close()).await;
     assert_eq!(
         control.with(|| Ok(1)).unwrap_err().kind(),
         io::ErrorKind::Interrupted
     );
+}
+
+#[tokio::test]
+async fn cancelling_the_download_wakes_a_pending_wait() {
+    let by = Instant::now() + Duration::from_secs(5);
+    let (cancel, download) = watch::channel(false);
+    let control = connect_scope(by, Some(&download), async { Control::current() })
+        .await
+        .unwrap();
+    let control = woken_by(control, || cancel.send(true).unwrap()).await;
+    assert_eq!(
+        control.with(|| Ok(1)).unwrap_err().kind(),
+        io::ErrorKind::Interrupted
+    );
+}
+
+/// Cancels only once a task's wait has returned Pending, then bounds the join.
+async fn woken_by(control: Control, cancel: impl FnOnce()) -> Control {
+    assert!(!control.cancelled());
+    let (registered, pending) = oneshot::channel();
+    let mut registered = Some(registered);
+    let task = tokio::spawn(async move {
+        {
+            let mut waiting = pin!(control.until_cancelled());
+            poll_fn(|cx| {
+                let result = waiting.as_mut().poll(cx);
+                if result.is_pending()
+                    && let Some(registered) = registered.take()
+                {
+                    registered.send(()).unwrap();
+                }
+                result
+            })
+            .await;
+        }
+        control
+    });
+    pending.await.unwrap();
+    cancel();
+    let control = timeout(Duration::from_secs(5), task)
+        .await
+        .expect("cancelling wakes the pending wait")
+        .unwrap();
+    assert!(control.cancelled());
+    control
 }
