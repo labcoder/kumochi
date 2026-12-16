@@ -1,5 +1,6 @@
 //! Model operations below the user's Application Support folder. The brain still refuses
-//! model storage on macOS. A failure to locate the anchor is always `Untrusted::Io`.
+//! model storage on macOS outside its tests. A failure to locate the anchor is always
+//! `Untrusted::Io`, and a build with test hooks has no anchor until a test sets one.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -12,8 +13,8 @@ use crate::{PartialFile, PublishRefused};
 #[cfg(any(test, feature = "test-support"))]
 static FIXTURE_ANCHOR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
-/// Roots this process's model storage at `anchor` instead of Application Support, so another
-/// crate's tests never reach the real folder.
+/// Roots this process's model storage at `anchor`. A build with test hooks never resolves
+/// Application Support, so until this runs every model operation refuses `Io`.
 ///
 /// # Panics
 /// When this process already anchored model storage somewhere else.
@@ -28,10 +29,17 @@ fn anchor() -> Result<PathBuf, Untrusted> {
     if let Some(anchor) = tests::ANCHOR.with(|anchor| anchor.borrow().clone()) {
         return Ok(anchor);
     }
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(anchor) = FIXTURE_ANCHOR.get() {
-        return Ok(anchor.clone());
-    }
+    default_anchor()
+}
+
+/// A build carrying test hooks never falls back to the user's real folder.
+#[cfg(any(test, feature = "test-support"))]
+fn default_anchor() -> Result<PathBuf, Untrusted> {
+    FIXTURE_ANCHOR.get().cloned().ok_or(Untrusted::Io)
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn default_anchor() -> Result<PathBuf, Untrusted> {
     super::application_support_dir().map_err(|_| Untrusted::Io)
 }
 

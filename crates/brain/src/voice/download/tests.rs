@@ -199,7 +199,7 @@ impl Downloader {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 #[tokio::test]
 async fn protected_path_refusal_preserves_files_and_never_connects() {
     let server = Server::start(vec![]);

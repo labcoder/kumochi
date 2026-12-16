@@ -593,7 +593,9 @@ disabled `GPU_VOICE_ENABLED` switch. The view leaves it out and Settings has no 
 `kumochi-storage` exports the shared model operations on macOS. Its
 `platform/macos/anchored_models.rs` resolves Application Support and passes that anchor to the
 primitives in `models.rs`. The brain still uses its generic chain check and refuses model storage
-on macOS. Windows guards held names by refusing to share them. A POSIX descriptor holds an object,
+on macOS, except in its own tests, which forward to these operations on a fixture anchor until the
+native check activates them (OSC-1509). A build with storage's test support never resolves
+Application Support: until a test sets the anchor, every model operation refuses `Io`. Windows guards held names by refusing to share them. A POSIX descriptor holds an object,
 not its name, so the Mac guarantee comes from somewhere else:
 
 - **One private anchor.** Every path must be below the Support anchor that `admit_support`

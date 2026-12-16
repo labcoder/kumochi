@@ -155,6 +155,17 @@ fn paths_refuse_outside_the_anchor_before_opening_anything() {
 }
 
 #[test]
+fn a_test_build_without_an_anchor_never_resolves_application_support() {
+    set_anchor(None);
+    let support = crate::application_support_dir().expect("a user Application Support candidate");
+    assert_eq!(
+        validate_model_path(&support.join("Kumochi Dev/models/part")),
+        Err(Untrusted::Io),
+        "refused at the anchor, before the path check that would admit it"
+    );
+}
+
+#[test]
 #[ignore = "requires exact-head review and a bounded native run with P set to a newly \
             commissioned canonical, private, empty 0700 APFS fixture parent: \
             `STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline \
