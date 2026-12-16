@@ -738,6 +738,7 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Typing(ask)) => format!("{ask:?}"),
             Owed::Next(Next::Window(ask)) => format!("{ask:?}"),
             Owed::Next(Next::Tray(ask)) => format!("{ask:?}"),
+            Owed::Next(Next::TrayGiveBack) => "tray give back".to_owned(),
             Owed::Next(Next::Exclusion(ask, _)) => format!("{:?} {:?}", ask.op, ask.slot),
             Owed::Next(Next::Wake(_)) => "wake".to_owned(),
             Owed::Next(Next::Screen(_)) => "screen".to_owned(),
@@ -3029,7 +3030,8 @@ fn a_stopped_link_arms_only_retry_and_quit() {
         // welcome; one the owner heard shows its own notice first and gives the Esc back after.
         let expected: &[&str] = match each {
             Press::Hold(_) => &["talk escape GestureId(3)", "peek Some(Open)", "wake"],
-            _ => &["peek Some(Open)", "wake"],
+            Press::Menu(_) => &["tray give back", "peek Some(Open)", "wake"],
+            Press::Native(_) => &["peek Some(Open)", "wake"],
         };
         let at = later + Duration::from_secs(60) * u32::try_from(n).expect("few");
         shell.native(NativeEvent::Tick, at);

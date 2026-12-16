@@ -41,6 +41,12 @@ take clicks away from the app underneath.
 The line itself has no label. Its status, Offline, **Check settings** and **Settings not
 saved** show in the peek.
 
+The line steps aside while another app is full screen on the main display, and while the
+Kumochi window is open; it comes back when that app leaves full screen, or when you minimize
+or close the window. An ordinarily maximized window doesn't hide it. On Windows, an app in front
+whose borderless window covers the whole main display counts as full screen; full screen on
+another display, and exclusive modes with no such window, aren't noticed.
+
 Use the tray menu to choose one of nine positions: top, middle or bottom, aligned left,
 center or right. Kumochi saves this choice and restores it when you restart. A choice made
 while disconnected moves the dock immediately and is sent when the background process reconnects.
@@ -58,7 +64,9 @@ drag doesn't start on Windows; on the Mac it goes on without Esc.
 
 In NativeShell, right-click the icon for the tray menu; on the Mac, click the menu bar icon
 either way. **Open as window** opens Chat in a
-separate window, and **Settings** opens Settings there. **Retry** appears for a failed
+separate window, and **Settings** opens it on Settings. On Windows the window comes to the front
+with the keyboard, unless Windows refuses it, for example while an app running as administrator
+is in front. During Welcome both do nothing. **Retry** appears for a failed
 background connection after automatic retries end.
 
 **Quit Kumochi** shuts down the app and its background process. If a task is Working,
