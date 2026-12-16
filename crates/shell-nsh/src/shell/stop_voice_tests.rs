@@ -1239,6 +1239,150 @@ fn a_terminal_barge_owns_the_speaker_even_before_the_pump_hears_the_end() {
 }
 
 #[test]
+fn a_half_closed_typed_reply_cut_by_escape_still_owes_only_the_wire_stop() {
+    use kumochi_shell_core::escape::SpeechEscapeOwner;
+
+    for speech_first in [false, true] {
+        let now = Instant::now();
+        let mut voice = VoiceBox::open(Branch::Typed, now);
+        voice.send("speak", now);
+        let answer = |voice: &mut VoiceBox| {
+            state(
+                &mut voice.shell,
+                1,
+                RUN,
+                Phase::Answering,
+                Some(RunOrigin::Typed { turn: 1 }),
+            );
+            state(&mut voice.shell, 1, RUN, Phase::Done, None);
+            voice.shell.chat_settle(now);
+        };
+        let stop = voice.press(now);
+        if !speech_first {
+            answer(&mut voice);
+        }
+        let (commands, _tail) = voice.shell.link.output().scripted(1);
+        voice.shell.link.set_recorded_generation(1);
+        escape::speak(&voice.shell, Some((RUN.0, now + Duration::from_secs(60))));
+        voice.deliver(NativeEvent::Tick, now);
+        let effect = crate::platform::shell::KeyEffect::Escape(SpeechEscapeOwner::Outside);
+        voice.deliver(NativeEvent::Keys { stamp: 1, effect }, now);
+        assert_eq!(quieted(&voice.shell), [(RUN, true)]);
+        assert_eq!(stops(&voice.controls()), Vec::<&ControlToBrain>::new());
+        if speech_first {
+            answer(&mut voice);
+        }
+        voice.deliver(stop, now);
+        voice.deliver(NativeEvent::Tick, now + RECHECK);
+        assert_eq!(stops(&voice.controls()), [&plain_stop(RUN)]);
+        assert_eq!(
+            commands.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty),
+            "speech first: {speech_first}"
+        );
+    }
+}
+
+#[test]
+fn a_half_closed_run_keeps_its_local_stop() {
+    half_closed(Branch::Typed, 0);
+}
+
+#[test]
+fn a_half_closed_drawing_keeps_its_local_stop() {
+    half_closed(Branch::Drawn, 0);
+}
+
+#[test]
+fn a_half_closed_run_keeps_its_original_busy_budget() {
+    for branch in BRANCHES {
+        half_closed(branch, 1);
+    }
+}
+
+fn half_closed(branch: Branch, refusals: u32) {
+    let now = Instant::now() + Duration::from_secs(60);
+    let (mut voice, commands) = overlapping(branch, now, ActiveRun::Ended(RUN), refusals);
+    let pair = voice.shell.open_session().expect("pair 1");
+    let (owned, other) = (SceneId(20), SceneId(21));
+    let _work = match branch {
+        Branch::Typed => None,
+        Branch::Drawn => Some(drawn(&mut voice, &[(RUN, owned), (LATER, other)], &[], now)),
+    };
+    let check = |told: &[ControlToBrain], target: RunId, scene: SceneId, activated| {
+        assert_eq!(cancellations(told), []);
+        let cut = kumochi_scene::StopCut {
+            activated,
+            ..drawing::zero_cut()
+        };
+        match branch {
+            Branch::Typed => assert_eq!(stops(told), [&plain_stop(target)]),
+            Branch::Drawn => assert!(
+                matches!(
+                    stops(told).as_slice(),
+                    [ControlToBrain::StopScenes { run, cuts }]
+                        if *run == target && cuts.iter().map(|c| (c.scene, &c.cut))
+                            .eq([(scene, &cut)])
+                ),
+                "{:?}",
+                stops(told)
+            ),
+        }
+    };
+    let stop = voice.press(now);
+    state(&mut voice.shell, 1, RUN, Phase::Done, None);
+    voice.shell.chat_settle(now);
+    assert!(!voice.shell.hold.state.owns(G1));
+    assert_eq!(voice.shell.chat.runs().stoppable(), Some(RUN));
+    if refusals == 0 {
+        assert_eq!(quieted(&voice.shell), [(RUN, true)]);
+        escape::speak(&voice.shell, Some((RUN.0, now)));
+    }
+    voice.deliver(stop, now);
+    check(&voice.controls(), RUN, owned, 0);
+    if refusals == 0 {
+        voice.deliver(NativeEvent::Tick, now + RECHECK);
+        assert_eq!(quieted(&voice.shell), []);
+    } else {
+        for tick in 1..u32::from(STOP_TRIES) {
+            let front = voice.shell.hold.stops.front();
+            assert_eq!(
+                front.map(|(s, r, t)| (s.generation(), r, t)),
+                Some((1, RUN, Told::SpeakerOnly))
+            );
+            voice.shell.link.output().refuse(2);
+            voice.shell.drain_stops(now + STOP_RETRY * tick);
+        }
+        voice.shell.link.output().refuse(0);
+    }
+    assert_eq!(voice.shell.hold.stops.front().map(|(_, r, t)| (r, t)), None);
+    assert!(pair.open());
+    assert_eq!(
+        commands.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    );
+
+    let at = now + Duration::from_secs(1);
+    run_end(&mut voice.shell, 1, RUN);
+    state(
+        &mut voice.shell,
+        1,
+        LATER,
+        Phase::Thinking,
+        Some(RunOrigin::Typed { turn: 2 }),
+    );
+    assert_eq!(voice.shell.chat.runs().stoppable(), Some(LATER));
+    let next = voice.press(at);
+    voice.deliver(next, at);
+    voice.deliver(NativeEvent::Tick, at + RECHECK);
+    check(&voice.controls(), LATER, other, 1);
+    assert_eq!(
+        commands.try_iter().collect::<Vec<_>>(),
+        [Command::Stop(LATER)]
+    );
+}
+
+#[test]
 fn a_busy_terminal_barge_spends_only_its_local_retry_budget() {
     let now = Instant::now() + Duration::from_secs(60);
     let (mut voice, commands) = overlapping(Branch::Typed, now, ActiveRun::Ended(RUN), 1);

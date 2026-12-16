@@ -64,8 +64,8 @@ pub(super) struct HoldOwner {
     stops: SpeakerStops<Session>,
     /// When a busy speaker is offered its stop again.
     stop_retry: Option<Instant>,
-    /// The adopted hold whose speaker stop was already queued or sealed, even by a later barge.
-    quieted: Option<(GestureId, u64, RunId)>,
+    /// The pair and run whose speaker stop is covered while the run or its hold can still stop.
+    quieted: Option<(u64, RunId)>,
     /// The drain of speech a hold cut, and the wake it last owed the pump.
     barge: Barge<DrainSend>,
     barge_woken: Option<Instant>,
@@ -160,27 +160,29 @@ impl HoldOwner {
         match sent {
             Sent::StopSpeaker(run) => self.stop_speaker(session, run, Told::Brain),
             Sent::Seal(Some(run)) => {
-                self.quieted = self.adoption(session.generation(), run).or(self.quieted);
+                let target = (session.generation(), run);
+                if self.adoption() == Some(target) {
+                    self.quieted = Some(target);
+                }
                 session.stop_playback(run);
             }
             Sent::Seal(None) | Sent::Told | Sent::Refused => {}
         }
     }
 
-    fn adoption(&self, pair: u64, run: RunId) -> Option<(GestureId, u64, RunId)> {
+    fn adoption(&self) -> Option<(u64, RunId)> {
         let hold = self.state.pending.as_ref()?;
-        (hold.session().generation() == pair && hold.run()?.run == run).then_some((
-            hold.token().gesture(),
-            pair,
-            run,
-        ))
+        Some((hold.session().generation(), hold.run()?.run))
     }
 
     pub(super) fn stop_speaker(&mut self, session: Session, run: RunId, told: Told) {
-        if let Some(adoption) = self.adoption(session.generation(), run)
-            && self.quieted.replace(adoption) == Some(adoption)
-        {
+        let target = (session.generation(), run);
+        if self.quieted == Some(target) {
             return;
+        }
+        if self.adoption() == Some(target) || (told == Told::SpeakerOnly && self.quieted.is_none())
+        {
+            self.quieted = Some(target);
         }
         self.stops.push(session, run, told);
     }
@@ -852,20 +854,28 @@ impl Shell {
     /// Carries out the hold custody retired: the voice owner ends it if it still holds it, which
     /// enqueues its one cancel (`Step::Cancelled`); otherwise the cancel goes from here.
     pub(super) fn carry_out(&mut self, now: Instant) {
-        let retired = self.chat.take_retired(None);
-        let Some(gesture) = retired.as_ref().and_then(Retirement::gesture) else {
-            self.hold.quieted = self
-                .hold
-                .quieted
-                .filter(|(g, _, _)| self.hold.state.owns(*g));
+        if let Some(retired) = self.chat.take_retired(None) {
+            self.retire_hold(retired, now);
+        }
+        self.hold.quieted = self.hold.quieted.filter(|&(pair, run)| {
+            let runs = self.chat.runs();
+            self.session
+                .as_ref()
+                .is_some_and(|s| s.generation() == pair)
+                && (self.hold.adoption() == Some((pair, run))
+                    || run > runs.newest_run()
+                    || runs.stoppable() == Some(run))
+        });
+    }
+
+    fn retire_hold(&mut self, retired: Retirement, now: Instant) {
+        let Some(gesture) = retired.gesture() else {
             return;
         };
         if self.hold.state.owns(gesture) {
-            if let Some(retired) = retired {
-                self.chat.retire(retired);
-            }
+            self.chat.retire(retired);
             self.end_hold(Text::HoldCancelled, now);
-        } else if let Some(retired) = retired {
+        } else {
             let enqueued = match retired.cancel() {
                 Some(_) => self.owner(|_, mut cx| {
                     cx.link.revoke_input_of(gesture);
@@ -878,7 +888,6 @@ impl Shell {
         }
         // An owner that ended it without a cancel owed none: nothing is left to publish.
         let _unpublished = self.chat.take_retired(None);
-        self.hold.quieted = None;
     }
 
     /// The voice owner ended `gesture`'s hold on `pair`, its cancel `enqueued`: custody's
@@ -895,20 +904,14 @@ impl Shell {
     /// cancel seals its pair.
     fn publish(&mut self, retired: Retirement, enqueued: Enqueued) {
         let cancel = retired.cancel();
-        let quieted = self
-            .hold
-            .quieted
-            .take_if(|(gesture, pair, _)| Some((*gesture, *pair)) == cancel);
         let follow = self
             .chat
             .custody(|custody| custody.published(retired, enqueued));
         let session = (self.session.clone())
             .filter(|s| cancel.is_some_and(|(_, pair)| pair == s.generation()));
         // A seal needs nothing more: a failed enqueue already ended its pair (`owner::enqueue`).
-        if let (Follow::Quiet(tail), Some(session)) = (follow, session)
-            && quieted.is_none_or(|(_, _, run)| run != tail.run)
-        {
-            self.hold.stops.push(session, tail.run, Told::Brain);
+        if let (Follow::Quiet(tail), Some(session)) = (follow, session) {
+            self.hold.stop_speaker(session, tail.run, Told::Brain);
             // Offered in this turn: the event's own drain may already have run.
             self.drain_stops(Instant::now());
         }

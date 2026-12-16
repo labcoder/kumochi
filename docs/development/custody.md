@@ -281,8 +281,9 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
   (`shell/hold.rs`), consumes each `Retirement`: a hold the voice owner still holds ends there
   (`Owner::end`, whose `Step::Cancelled` reports the cancel's enqueue), and any other gets its one
   `GestureCancel` from `owner::enqueue`. `published` then decides the rest: `Follow::Quiet` queues
-  the adopted run's speaker stop unless a stop for that adoption already took responsibility for
-  it (including a later hold's barge). A refused cancel has already ended its pair. The settle,
+  the adopted run's speaker stop unless that pair and run already have one (including a later
+  hold's barge). The cancel debt belongs to the gesture; the speaker stop stays covered while
+  the run is stoppable, even after `Done`. A refused cancel has already ended its pair. The settle,
   a confirmed delete (`retire_on`, only that task's hold) and a new hold all retire through it.
   A run named after its released hold was retired is stopped by name (`stop_named`: its own scenes
   cut on a drawing shell, else `tell_stop`), so its speaker stop follows, or a refusal seals the pair.
