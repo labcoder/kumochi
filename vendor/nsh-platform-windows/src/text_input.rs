@@ -117,17 +117,17 @@ use windows::{
                 CFE_ITALIC, CFM_CHARSET, CFM_COLOR, CFM_FACE, CFM_ITALIC, CFM_LCID, CFM_SIZE,
                 CFM_SPACING, CFM_WEIGHT, CHARFORMAT2W, EM_CANREDO, EM_EXSETSEL, EM_GETLANGOPTIONS,
                 EM_GETSCROLLPOS, EM_REDO, EM_SETCHARFORMAT, EM_SETEDITSTYLE, EM_SETEDITSTYLEEX,
-                EM_SETEVENTMASK, EM_SETLANGOPTIONS, EM_SETSCROLLPOS, EM_SETTEXTMODE,
-                EM_SETTYPOGRAPHYOPTIONS, EM_STOPGROUPTYPING, ENM_CHANGE, ENM_ENDCOMPOSITION,
-                ENM_SELCHANGE, ENM_STARTCOMPOSITION, IMF_IMEALWAYSSENDNOTIFY, IMF_SPELLCHECKING,
-                IMF_TKBPREDICTION, PFA_CENTER, PFA_JUSTIFY, PFA_LEFT, PFA_RIGHT, PFM_ALIGNMENT,
-                PFM_LINESPACING, PFM_RTLPARA, SCF_ALL, SCF_DEFAULT, SES_EX_NOACETATESELECTION,
-                SES_USECTF, TM_MULTICODEPAGE, TM_MULTILEVELUNDO, TM_RICHTEXT,
-                TO_ADVANCEDTYPOGRAPHY, TXTBIT_AUTOWORDSEL, TXTBIT_CHARFORMATCHANGE,
-                TXTBIT_CLIENTRECTCHANGE, TXTBIT_D2DDWRITE, TXTBIT_DISABLEDRAG, TXTBIT_EXTENTCHANGE,
-                TXTBIT_HIDESELECTION, TXTBIT_MAXLENGTHCHANGE, TXTBIT_MULTILINE,
-                TXTBIT_PARAFORMATCHANGE, TXTBIT_READONLY, TXTBIT_RICHTEXT, TXTBIT_SCROLLBARCHANGE,
-                TXTBIT_USEPASSWORD, TXTBIT_WORDWRAP,
+                EM_SETEVENTMASK, EM_SETLANGOPTIONS, EM_SETPARAFORMAT, EM_SETSCROLLPOS,
+                EM_SETTEXTMODE, EM_SETTYPOGRAPHYOPTIONS, EM_STOPGROUPTYPING, ENM_CHANGE,
+                ENM_ENDCOMPOSITION, ENM_SELCHANGE, ENM_STARTCOMPOSITION, IMF_IMEALWAYSSENDNOTIFY,
+                IMF_SPELLCHECKING, IMF_TKBPREDICTION, PARAFORMAT2, PFA_CENTER, PFA_JUSTIFY,
+                PFA_LEFT, PFA_RIGHT, PFM_ALIGNMENT, PFM_LINESPACING, PFM_RTLPARA, SCF_ALL,
+                SCF_DEFAULT, SES_EX_NOACETATESELECTION, SES_USECTF, TM_MULTICODEPAGE,
+                TM_MULTILEVELUNDO, TM_RICHTEXT, TO_ADVANCEDTYPOGRAPHY, TXTBIT_AUTOWORDSEL,
+                TXTBIT_CHARFORMATCHANGE, TXTBIT_CLIENTRECTCHANGE, TXTBIT_D2DDWRITE,
+                TXTBIT_DISABLEDRAG, TXTBIT_EXTENTCHANGE, TXTBIT_HIDESELECTION,
+                TXTBIT_MAXLENGTHCHANGE, TXTBIT_MULTILINE, TXTBIT_PARAFORMATCHANGE, TXTBIT_READONLY,
+                TXTBIT_RICHTEXT, TXTBIT_SCROLLBARCHANGE, TXTBIT_USEPASSWORD, TXTBIT_WORDWRAP,
             },
             Input::{
                 Ime::{
@@ -253,6 +253,10 @@ pub(crate) struct InputState {
     origin: Cell<(i32, i32)>,
     client_transform: Cell<richedit::ClientTransform>,
     scale: Cell<f32>,
+    /// The scale the text's format was last pushed at, and whether a
+    /// composition held a push back.
+    applied_format: Cell<Option<u32>>,
+    format_push_pending: Cell<bool>,
     /// User edits reported to the engine.
     count: Cell<u32>,
     /// The text as last reported to the engine (or set by it).
@@ -411,6 +415,8 @@ impl InputState {
                 origin: Cell::new((0, 0)),
                 client_transform: Cell::new(richedit::ClientTransform::Identity),
                 scale: Cell::new(0.0),
+                applied_format: Cell::new(None),
+                format_push_pending: Cell::new(false),
                 count: Cell::new(0),
                 reported_text: RefCell::default(),
                 reported: Cell::new((0, 0)),
@@ -1079,8 +1085,9 @@ impl InputState {
             return;
         };
         let s = self.scale.get().max(0.01);
+        let dpi = richedit::dpi(surface.hwnd());
         // Points → pixels → the twips RichEdit converts back at GDI's DPI.
-        let twips = 1440.0 / richedit::dpi(surface.hwnd());
+        let twips = 1440.0 / dpi;
         let config = self.config.borrow();
         let style = &config.style;
         let color = self.anim_color.get().unwrap_or(style.color);
@@ -1171,6 +1178,24 @@ impl InputState {
                 | TXTBIT_MAXLENGTHCHANGE
                 | TXTBIT_SCROLLBARCHANGE,
         );
+        // The props are only the default format: an existing run or
+        // paragraph keeps the one it was made with, so a scale change is
+        // pushed onto it too (#1760, #1764).
+        let key = s.to_bits();
+        match self.applied_format.get() {
+            // The first apply has no text made at another scale to fix.
+            None => self.applied_format.set(Some(key)),
+            Some(applied) if applied != key => {
+                if composing {
+                    // The composition owns the text: pushed when it ends.
+                    self.format_push_pending.set(true);
+                } else {
+                    self.push_scale_to_text(e);
+                    self.applied_format.set(Some(key));
+                }
+            }
+            Some(_) => {}
+        }
         if self.use_gdi.get() == resolved.gdi_custom {
             self.font_generation.set(generation);
         }
@@ -1213,6 +1238,51 @@ impl InputState {
             e.send(EM_SETLANGOPTIONS, 0, want as isize);
         }
         self.update_client_on(e);
+    }
+
+    /// Pushes the scale-dependent format (text size, spacing and line
+    /// pitch) onto the text RichEdit already laid out: the host props are
+    /// only the default format, and an existing run or paragraph keeps the
+    /// one it was made with (#1760, #1764). Nothing enters the undo stack,
+    /// and the selection and the scroll go back as they were.
+    fn push_scale_to_text(&self, e: &Editor) {
+        let (cf, pf) = {
+            let p = e.props();
+            let mut cf = CHARFORMAT2W::default();
+            cf.Base.cbSize = size_of::<CHARFORMAT2W>() as u32;
+            cf.Base.dwMask = CFM_SIZE | CFM_SPACING;
+            cf.Base.yHeight = p.char_format.Base.yHeight;
+            cf.sSpacing = p.char_format.sSpacing;
+            let mut pf = PARAFORMAT2::default();
+            pf.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
+            pf.Base.dwMask = PFM_LINESPACING;
+            pf.bLineSpacingRule = p.para_format.bLineSpacingRule;
+            pf.dyLineSpacing = p.para_format.dyLineSpacing;
+            (cf, pf)
+        };
+        // Read before the format changes: the position is a pixel offset
+        // that the new line height would move under.
+        let (start, end) = e.selection();
+        let mut scroll = windows::Win32::Foundation::POINT::default();
+        e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+        e.without_undo(|| {
+            e.send(
+                EM_SETCHARFORMAT,
+                SCF_ALL as usize | SCF_NOKBUPDATE,
+                &cf as *const _ as isize,
+            );
+            if self.multiline() {
+                // EM_SETPARAFORMAT takes the selection: all of it, then back.
+                if e.send(EM_SETSEL, 0, -1).1 {
+                    e.send(EM_SETPARAFORMAT, 0, &pf as *const _ as isize);
+                    let restored = e.try_set_selection(start, end) || e.try_set_selection(end, end);
+                    debug_assert!(restored, "the selection could not be put back");
+                    e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+                }
+            } else {
+                e.send(EM_SETPARAFORMAT, 0, &pf as *const _ as isize);
+            }
+        });
     }
 
     fn limit_of(&self, e: &Editor) -> u32 {
@@ -1636,6 +1706,10 @@ impl Hosted for InputState {
 /// shortcuts, pastes insert plain text and RichEdit's drag and drop is off.
 const TEXT_MODE: i32 = TM_RICHTEXT.0 | TM_MULTILEVELUNDO.0 | TM_MULTICODEPAGE.0;
 
+/// `SCF_NOKBUPDATE`: set a character format without letting RichEdit switch
+/// the keyboard layout to its language.
+const SCF_NOKBUPDATE: usize = 0x0020;
+
 /// The property bits of a config (DirectWrite drawing, rich text as
 /// [`TEXT_MODE`] says, lines, read-only, password); RichEdit's own drag and
 /// drop stays off (the window is the drop target of files).
@@ -1681,7 +1755,6 @@ fn metrics(layout: &IDWriteTextLayout) -> DWRITE_TEXT_METRICS {
 /// without triggering keyboard-layout auto-switching (`SCF_NOKBUPDATE`) or
 /// polluting the user's undo stack.
 fn apply_lcid_to(e: &Editor, lcid: u32) {
-    const SCF_NOKBUPDATE: usize = 0x0020;
     let mut cf = CHARFORMAT2W::default();
     cf.Base.cbSize = size_of::<CHARFORMAT2W>() as u32;
     cf.Base.dwMask = CFM_LCID;
@@ -2450,9 +2523,12 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
             set_value(view, input, &text, count);
         }
         let target_lcid = locale_to_lcid(input.config.borrow().locale);
+        // A scale change the composition held back is pushed now.
+        let push = input.format_push_pending.replace(false);
         if input.pending_gdi.get().is_some()
             || input.font_generation.get() != crate::text::font_generation()
             || input.applied_lcid.get() != target_lcid
+            || push
         {
             input.apply_formats();
         }
@@ -3698,6 +3774,64 @@ mod tests {
         assert!(x > 90.0 && (y - 2.0).abs() < 0.01 && (h - 20.0).abs() < 0.5);
         let (_, y, _, h) = indicator_thumb((100.0, 50.0), 0, max, max - page, page, s).unwrap();
         assert!((y + h - 48.0).abs() < 0.01);
+    }
+
+    /// A scale change reaches text that already carries an explicit format:
+    /// the field's format is pushed onto it, not only made the default
+    /// (#1760, #1764).
+    #[test]
+    fn a_scale_change_reaches_explicitly_formatted_text() {
+        use windows::Win32::UI::Controls::RichEdit::{
+            CHARFORMAT2W, EM_GETCHARFORMAT, EM_GETPARAFORMAT, SCF_SELECTION,
+        };
+
+        let surface = Surface::new(Default::default());
+        let (view, input, cfg) = make_input_with_family(&surface, 5002, "Segoe UI", "ab");
+        config(&surface, &view, &cfg);
+        // An explicit format on the text, as an edit, a paste or an undo can
+        // leave it.
+        let mut cf = CHARFORMAT2W::default();
+        cf.Base.cbSize = size_of::<CHARFORMAT2W>() as u32;
+        cf.Base.dwMask = CFM_SIZE;
+        cf.Base.yHeight = 900;
+        let mut pf = PARAFORMAT2::default();
+        pf.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
+        pf.Base.dwMask = PFM_LINESPACING;
+        pf.bLineSpacingRule = 4;
+        pf.dyLineSpacing = 900;
+        editor(&input).send(EM_SETSEL, 0, -1);
+        editor(&input).send(
+            EM_SETCHARFORMAT,
+            SCF_SELECTION as usize,
+            &cf as *const _ as isize,
+        );
+        editor(&input).send(EM_SETPARAFORMAT, 0, &pf as *const _ as isize);
+        // The window changes scale and the field follows it: the real path.
+        for (pixels, scale) in [((510, 150), 1.5), ((340, 100), 1.0)] {
+            surface.resized(pixels, scale);
+            input.follow(&view);
+            let (height, line) = {
+                let e = editor(&input);
+                let p = e.props();
+                (p.char_format.Base.yHeight, p.para_format.dyLineSpacing)
+            };
+            let mut got_cf = CHARFORMAT2W::default();
+            got_cf.Base.cbSize = size_of::<CHARFORMAT2W>() as u32;
+            editor(&input).send(
+                EM_GETCHARFORMAT,
+                SCF_SELECTION as usize,
+                &mut got_cf as *mut _ as isize,
+            );
+            let mut got_pf = PARAFORMAT2::default();
+            got_pf.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
+            editor(&input).send(EM_GETPARAFORMAT, 0, &mut got_pf as *mut _ as isize);
+            assert_eq!(got_cf.Base.yHeight, height, "text height at {scale}x");
+            assert_eq!(got_pf.dyLineSpacing, line, "line spacing at {scale}x");
+            assert_ne!(
+                got_pf.dyLineSpacing, 900,
+                "the explicit format is gone at {scale}x"
+            );
+        }
     }
 
     #[test]

@@ -11,7 +11,8 @@ use std::path::Path;
 use kumochi_protocol::voice::NativeFile;
 
 use super::{LlamaError, Verified};
-use crate::platform::windows::{Library, RawExport, missing_dependency, modules, system_dir};
+use crate::platform::library::{Library, RawExport};
+use crate::platform::windows::{missing_dependency, modules, system_dir};
 
 /// ggml's `GGML_BACKEND_DEVICE_TYPE_GPU`: a discrete device with its own memory.
 const DEVICE_GPU: c_int = 1;
