@@ -10,13 +10,14 @@ use kumochi_shell_core::presence::role::Report;
 use nsh_core::desktop::QuitRequestOptions;
 use nsh_core::element::Root;
 
-use super::dormant::{Dormant, DormantDock, DormantKeys, DormantPanels, DormantSurfaces};
+use super::dormant::{
+    DormantAids, DormantDock, DormantKeys, DormantLogin, DormantPanels, DormantSurfaces,
+    DormantWatch,
+};
 use super::{Host, Scheme, Timers};
 use crate::launch::{Launch, LaunchError};
 
 pub(crate) struct Unsupported;
-
-impl Dormant for Unsupported {}
 
 /// Nothing to hold: no frame loop runs here.
 pub(crate) struct OnTime;
@@ -43,6 +44,12 @@ impl DormantSurfaces for Unsupported {}
 impl DormantDock for Unsupported {}
 
 impl DormantPanels for Unsupported {}
+
+impl DormantWatch for Unsupported {}
+
+impl DormantLogin for Unsupported {}
+
+impl DormantAids for Unsupported {}
 
 impl Host for Unsupported {
     /// No brain here erases anything.
