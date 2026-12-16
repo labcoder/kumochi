@@ -748,9 +748,13 @@ NativeShell then drops the brush, and nothing in the panel-sized overlay is blur
 
 While the ground shows Blurred, NativeShell redraws the whole overlay each frame instead of only
 what changed, since it finds the backdrop's place by drawing the views. It places the blur after
-the swap chain presents, and starts a fresh placement list for each such frame: one allocation a
-frame inside NativeShell, not in Kumochi. That costs something while the peek or panel is open,
-not at rest.
+the swap chain presents. The vendored Windows backend carries upstream's reuse of the placement
+list (longbridge/nsh#5540, merged after 0.9.0): the surface keeps the list of its last presented
+frame, emptied, and the next see-through frame fills it again. A frame that fails to draw or
+present drops it and costs one regrow, and so does a presented frame that
+collects no backdrops, such as an opaque window's: the surface keeps one list for all its
+windows, and that frame hands back an empty one in its place. The full redraw costs something while the peek or
+panel is open, not at rest.
 
 Keep the ground a plain sibling with uniform corners. A filter, a blend mode, an offscreen
 transition or a rounded clip around it would lose the blur or let it show past the corners.

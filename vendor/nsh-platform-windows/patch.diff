@@ -3367,7 +3367,7 @@ index 64f0e21..1d17e80 100644
  }
  
 diff --git a/src/render.rs b/src/render.rs
-index 81580bb..09979fe 100644
+index 81580bb..9a89ce3 100644
 --- a/src/render.rs
 +++ b/src/render.rs
 @@ -1,3 +1,4 @@
@@ -3592,7 +3592,7 @@ index 81580bb..09979fe 100644
          .map(|rects| merged(pixel_rects(&rects, scale, size)));
      // All of it outside the window (an animation scrolled away): the window
      // already shows this frame, and drawing it whole would cost every frame.
-@@ -2003,7 +2070,11 @@ pub(crate) fn frame(surface: &Rc<Surface>) -> bool {
+@@ -2003,10 +2070,15 @@ pub(crate) fn frame(surface: &Rc<Surface>) -> bool {
              }
              drop(swap);
              surface.items_placed(drawn.items, redraw.as_deref());
@@ -3605,7 +3605,11 @@ index 81580bb..09979fe 100644
              if let Some(base) = surface.base.borrow().as_deref() {
                  base.backdrops_placed(&drawn.backdrops);
              }
-@@ -2356,11 +2427,12 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
++            surface.keep_backdrops(drawn.backdrops);
+         }
+         Err(err) if err.code() == D2DERR_RECREATE_TARGET => {
+             drop(swap);
+@@ -2356,11 +2428,12 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
          }
      };
      // What changed, in pixels (`None`: everything), as the main window's
@@ -3620,7 +3624,7 @@ index 81580bb..09979fe 100644
          .map(|rects| merged(pixel_rects(&rects, scale, size)));
      if changed.as_ref().is_some_and(Vec::is_empty) && chain.shows_a_frame() {
          return false;
-@@ -2382,6 +2454,7 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
+@@ -2382,6 +2455,7 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
      let window = Some((root, size));
      let fps = surface.fps();
      let started = fps.as_ref().map(|_| std::time::Instant::now());
@@ -3628,7 +3632,7 @@ index 81580bb..09979fe 100644
      let drawn = draw_into(
          surface,
          &gfx,
-@@ -2421,13 +2494,18 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
+@@ -2421,16 +2495,22 @@ pub(crate) fn window_frame(surface: &Rc<Surface>, frame: WindowFrame<'_>) -> boo
              }
              drop(swap);
              crate::surface::items_placed(hwnd, placed, drawn.items, redraw.as_deref());
@@ -3649,7 +3653,11 @@ index 81580bb..09979fe 100644
              if let Some(base) = base {
                  base.backdrops_placed(&drawn.backdrops);
              }
-@@ -2705,6 +2783,8 @@ pub(crate) fn draw_into(
++            surface.keep_backdrops(drawn.backdrops);
+         }
+         Err(err) if err.code() == D2DERR_RECREATE_TARGET => {
+             *swap = None;
+@@ -2705,10 +2785,12 @@ pub(crate) fn draw_into(
      // Views record where the window's frame painted them (a window of the
      // app's own draws its root alone, whose views are its own).
      cx.records = !offscreen;
@@ -3658,7 +3666,12 @@ index 81580bb..09979fe 100644
      // A see-through window (it clears to transparent) shows the system's
      // blur under its backdrop views.
      if !offscreen && background.a <= 0.0 && crate::backdrop::supported() {
-@@ -2718,6 +2798,7 @@ pub(crate) fn draw_into(
+-        cx.backdrops = Some(Vec::new());
++        cx.backdrops = Some(surface.take_backdrops());
+     }
+     let (w, h) = match window {
+         Some(root) => {
+@@ -2718,6 +2800,7 @@ pub(crate) fn draw_into(
          None => surface.size(),
      };
      cx.window = Some(rect_f(0.0, 0.0, w, h));
@@ -3666,7 +3679,7 @@ index 81580bb..09979fe 100644
      cx.split = composition.map(|composition| Split {
          composition,
          size: pixels,
-@@ -2854,7 +2935,7 @@ pub(crate) fn snapshot(
+@@ -2854,7 +2937,7 @@ pub(crate) fn snapshot(
  }
  
  #[cfg(test)]
@@ -3675,7 +3688,7 @@ index 81580bb..09979fe 100644
      use nsh_core::{BoxShadow, Edges, Effects, NodeId, TransformKind};
  
      use super::*;
-@@ -2935,7 +3016,7 @@ mod tests {
+@@ -2935,7 +3018,7 @@ mod tests {
      }
  
      /// A target bitmap of `size` pixels and a way to read it back.
@@ -3684,7 +3697,7 @@ index 81580bb..09979fe 100644
          let props = D2D1_BITMAP_PROPERTIES1 {
              pixelFormat: D2D1_PIXEL_FORMAT {
                  format: DXGI_FORMAT_B8G8R8A8_UNORM,
-@@ -2954,7 +3035,7 @@ mod tests {
+@@ -2954,7 +3037,7 @@ mod tests {
          unsafe { gfx.dc.CreateBitmap(size, None, 0, &props) }.unwrap()
      }
  
@@ -3693,7 +3706,59 @@ index 81580bb..09979fe 100644
          let props = D2D1_BITMAP_PROPERTIES1 {
              pixelFormat: D2D1_PIXEL_FORMAT {
                  format: DXGI_FORMAT_B8G8R8A8_UNORM,
-@@ -5470,19 +5551,6 @@ mod tests {
+@@ -3336,6 +3419,51 @@ mod tests {
+         assert_eq!(at.alpha, 1.0);
+     }
+ 
++    /// A see-through window's frames collect their backdrops' placements in
++    /// one buffer, which the surface keeps between frames.
++    #[test]
++    fn backdrop_placements_reuse_the_buffer_of_the_frame_before() {
++        let Ok(gfx) = gfx::get() else {
++            return;
++        };
++        if !crate::backdrop::supported() {
++            return;
++        }
++        let size = (240, 140);
++        let app = crate::app::AppView::new(
++            None,
++            crate::app::AppOptions {
++                size: (240, 140),
++                transparent: true,
++                skip_taskbar: true,
++                ..Default::default()
++            },
++        )
++        .unwrap();
++        let surface = app.surface().clone();
++        surface.resized(size, 1.0);
++        let card = view(
++            Some(&surface.root),
++            2,
++            ViewKind::View,
++            rect(10.0, 20.0, 100.0, 50.0),
++        );
++        card.state_mut().style.windows_backdrop = Some(nsh_core::WindowsBackdrop::default());
++        let back = target(&gfx, size);
++        let first = draw_into(&surface, &gfx, &back, 1.0, false, None, None, None).unwrap();
++        assert_eq!(first.backdrops.len(), 1);
++        let buffer = first.backdrops.as_ptr();
++        let capacity = first.backdrops.capacity();
++        surface.keep_backdrops(first.backdrops);
++        // Takes the address of a buffer that was freed instead of kept.
++        let _decoy = Vec::<crate::compose::Placement>::with_capacity(capacity);
++        let second = draw_into(&surface, &gfx, &back, 1.0, false, None, None, None).unwrap();
++        // SAFETY: the test's own window.
++        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(app.hwnd()) };
++        assert_eq!(second.backdrops.len(), 1);
++        assert_eq!(second.backdrops.as_ptr(), buffer);
++    }
++
+     /// A uniform background fill draws a rounded rectangle and makes no
+     /// geometry; corners that differ make one.
+     #[test]
+@@ -5470,19 +5598,6 @@ mod tests {
          (text, layout, measured)
      }
  
@@ -3713,7 +3778,7 @@ index 81580bb..09979fe 100644
      #[test]
      fn translating_subtree_caches_and_skips_descendant_draws() {
          let Ok(gfx) = gfx::get() else {
-@@ -5575,12 +5643,11 @@ mod tests {
+@@ -5575,12 +5690,11 @@ mod tests {
      }
  
      #[test]
@@ -3728,7 +3793,7 @@ index 81580bb..09979fe 100644
          let white = Color::rgba(255, 255, 255, 255);
  
          for scale in [1.0f32, 1.25, 1.5, 2.0] {
-@@ -5664,7 +5731,7 @@ mod tests {
+@@ -5664,7 +5778,7 @@ mod tests {
                  let got = read_opaque(&gfx, &cached_bmp, size);
                  let want = read_opaque(&gfx, &uncached_bmp, size);
  
@@ -3737,7 +3802,7 @@ index 81580bb..09979fe 100644
                  let x0 = ((40.0 + 12.0) * scale).floor() as u32;
                  let x1 = ((40.0 + 12.0 + measured.width.0) * scale)
                      .ceil()
-@@ -5698,19 +5765,17 @@ mod tests {
+@@ -5698,19 +5812,17 @@ mod tests {
                      "scale {scale} tier_self_bg {tier_self_bg}: cached text differed from uncached"
                  );
                  assert!(ink > 0, "expected rendered text ink at scale {scale}");
@@ -3762,7 +3827,7 @@ index 81580bb..09979fe 100644
          let Ok(gfx) = gfx::get() else {
              return;
          };
-@@ -5742,7 +5807,7 @@ mod tests {
+@@ -5742,7 +5854,7 @@ mod tests {
          );
          pane.state_mut().style.background_color = Color::TRANSPARENT;
  
@@ -3771,7 +3836,7 @@ index 81580bb..09979fe 100644
          let tv = view(
              Some(&pane),
              8,
-@@ -5781,7 +5846,7 @@ mod tests {
+@@ -5781,7 +5893,7 @@ mod tests {
              None,
          )
          .unwrap();
@@ -3780,7 +3845,7 @@ index 81580bb..09979fe 100644
          assert_eq!(motion_cache_bytes_for_test(), 0);
  
          let direct = opaque_target(&gfx, size);
-@@ -5790,24 +5855,26 @@ mod tests {
+@@ -5790,24 +5902,26 @@ mod tests {
          let want = read_opaque(&gfx, &direct, size);
          assert_eq!(got, want);
  
@@ -5070,7 +5135,7 @@ index f0545e4..7f6e66a 100644
  
  /// Whether `state` draws its children through its shader now
 diff --git a/src/surface.rs b/src/surface.rs
-index ad903ef..363cd34 100644
+index ad903ef..d701f10 100644
 --- a/src/surface.rs
 +++ b/src/surface.rs
 @@ -1,3 +1,4 @@
@@ -5133,7 +5198,7 @@ index ad903ef..363cd34 100644
      pending: RefCell<Arc<AtomicBool>>,
      /// The queue is being drained ([`Surface::drain`]).
      draining: Cell<bool>,
-@@ -285,11 +303,16 @@ pub(crate) struct Surface {
+@@ -285,11 +303,19 @@ pub(crate) struct Surface {
      shader_device: RefCell<ShaderDevice>,
      /// A one-shot retry of a published open that found a busy view.
      shader_retry: Cell<bool>,
@@ -5145,12 +5210,15 @@ index ad903ef..363cd34 100644
      /// per-root queries prune dead readers without depending on `NodeId` reuse
      /// ([`crate::shader::backdrop_areas_in`]).
      pub(crate) backdrop_readers: RefCell<Vec<WeakView>>,
++    /// The buffer a see-through window's frame collects its backdrops'
++    /// placements in, kept between frames ([`Surface::keep_backdrops`]).
++    backdrop_places: RefCell<Vec<crate::compose::Placement>>,
 +    /// Includes views deleted from the node map but still painted by a removal animation.
 +    pub(crate) shader_views: RefCell<Vec<WeakView>>,
      /// Where `asset:/` image URIs resolve ([`crate::image::set_asset_base`]).
      pub(crate) asset_base: RefCell<Option<crate::image::AssetBase>>,
      /// The engine's sounds and players ([`crate::audio`]).
-@@ -367,6 +390,7 @@ impl Surface {
+@@ -367,6 +393,7 @@ impl Surface {
              recorded_events: RefCell::new(None),
              launch_links: RefCell::new(Vec::new()),
              rx: RefCell::new(None),
@@ -5158,7 +5226,7 @@ index ad903ef..363cd34 100644
              pending: RefCell::new(Arc::new(AtomicBool::new(false))),
              draining: Cell::new(false),
              drain_deferred: Cell::new(false),
-@@ -403,8 +427,14 @@ impl Surface {
+@@ -403,9 +430,16 @@ impl Surface {
              epoch: std::time::Instant::now(),
              on_error: RefCell::new(None),
              on_hot_update_failed: RefCell::new(None),
@@ -5172,9 +5240,11 @@ index ad903ef..363cd34 100644
 +            shader_idle: Cell::new(None),
 +            shader_views: Default::default(),
              backdrop_readers: RefCell::default(),
++            backdrop_places: RefCell::default(),
              asset_base: RefCell::new(None),
              audio: Default::default(),
-@@ -449,10 +479,18 @@ impl Surface {
+             image_cache: RefCell::new(None),
+@@ -449,10 +483,18 @@ impl Surface {
      /// shader's current layer is started when the device arrives; navigation
      /// never replays a transition.
      pub(crate) fn shader_renderer(&self) -> Option<Rc<Renderer>> {
@@ -5195,7 +5265,7 @@ index ad903ef..363cd34 100644
              ShaderDevice::Unopened => {}
          }
          let (tx, result) = crossbeam_channel::bounded(1);
-@@ -475,12 +513,23 @@ impl Surface {
+@@ -475,12 +517,23 @@ impl Surface {
          None
      }
  
@@ -5220,7 +5290,7 @@ index ad903ef..363cd34 100644
              return;
          };
          if !published.load(Ordering::Acquire) || self.shader_retry.get() {
-@@ -508,9 +557,21 @@ impl Surface {
+@@ -508,9 +561,21 @@ impl Surface {
      }
  
      fn install_shader_renderer(&self, renderer: Option<Renderer>, views: Vec<NshView>) {
@@ -5243,7 +5313,7 @@ index ad903ef..363cd34 100644
              for view in views {
                  crate::shader::renderer_opened(self, &view, &renderer);
              }
-@@ -519,6 +580,57 @@ impl Surface {
+@@ -519,6 +584,57 @@ impl Surface {
          }
      }
  
@@ -5301,7 +5371,7 @@ index ad903ef..363cd34 100644
      /// A worker wake never changes the engine's wake flag. A nested message
      /// during a batch or resize drain leaves delivery to its outer drain.
      pub(crate) fn shader_ready(&self) {
-@@ -527,6 +639,82 @@ impl Surface {
+@@ -527,6 +643,82 @@ impl Surface {
          }
      }
  
@@ -5384,7 +5454,7 @@ index ad903ef..363cd34 100644
      /// Settles [`Surface::shader_renderer`] as opened without a device, as
      /// on a machine with none (tests open no GPU device).
      #[cfg(test)]
-@@ -534,6 +722,13 @@ impl Surface {
+@@ -534,6 +726,13 @@ impl Surface {
          *self.shader_device.borrow_mut() = ShaderDevice::Open(None);
      }
  
@@ -5398,7 +5468,7 @@ index ad903ef..363cd34 100644
      /// A drawing fixture without a running message loop needs the settled
      /// device, not the fallback used during startup.
      #[cfg(test)]
-@@ -541,9 +736,11 @@ impl Surface {
+@@ -541,9 +740,11 @@ impl Surface {
          let _ = self.shader_renderer();
          let renderer = match &*self.shader_device.borrow() {
              ShaderDevice::Open(renderer) => return renderer.is_some(),
@@ -5413,7 +5483,27 @@ index ad903ef..363cd34 100644
              ShaderDevice::Unopened => panic!("device open did not start"),
          };
          let available = renderer.is_some();
-@@ -704,6 +901,7 @@ impl Surface {
+@@ -574,6 +775,19 @@ impl Surface {
+         self.key
+     }
+ 
++    /// The empty buffer for the next see-through frame's backdrop
++    /// placements.
++    pub(crate) fn take_backdrops(&self) -> Vec<crate::compose::Placement> {
++        std::mem::take(&mut *self.backdrop_places.borrow_mut())
++    }
++
++    /// Keeps the buffer of a frame's backdrop placements, emptied, so the
++    /// next frame fills it again without allocating.
++    pub(crate) fn keep_backdrops(&self, mut placed: Vec<crate::compose::Placement>) {
++        placed.clear();
++        *self.backdrop_places.borrow_mut() = placed;
++    }
++
+     /// The window it draws into (invalid before it has one).
+     pub(crate) fn hwnd(&self) -> HWND {
+         HWND(self.hwnd.load(Ordering::Acquire) as *mut _)
+@@ -704,6 +918,7 @@ impl Surface {
      /// Starts `config`'s app, replacing what ran.
      pub(crate) fn start(self: &Rc<Self>, mut config: EngineConfig) {
          self.stop();
@@ -5421,7 +5511,7 @@ index ad903ef..363cd34 100644
          // The main window's state and the displays are known from the
          // first frame on (an embedded surface's window is the host's).
          let top_level = crate::window_state::top_level(self.hwnd());
-@@ -713,7 +911,7 @@ impl Surface {
+@@ -713,7 +928,7 @@ impl Surface {
          let displays = top_level.then(crate::window_state::displays);
          let env = self.environment.get();
          config.viewport = env.window;
@@ -5430,7 +5520,7 @@ index ad903ef..363cd34 100644
          // A test session's app: the test's storage, network and trace.
          #[cfg(feature = "dev")]
          if let Some(model) = &*self.test_model.borrow() {
-@@ -726,6 +924,7 @@ impl Surface {
+@@ -726,6 +941,7 @@ impl Surface {
              tx,
              pending: pending.clone(),
          };
@@ -5438,7 +5528,7 @@ index ad903ef..363cd34 100644
          *self.rx.borrow_mut() = Some(rx);
          *self.pending.borrow_mut() = pending;
          let family = crate::text::ui_family();
-@@ -735,6 +934,9 @@ impl Surface {
+@@ -735,6 +951,9 @@ impl Surface {
          let tokens = self.host_tokens.borrow().clone();
          let launch = self.launch_links.take();
          let setup = |control: &EngineControl| {
@@ -5448,7 +5538,7 @@ index ad903ef..363cd34 100644
              if tokens.is_some() {
                  control.set_tokens(tokens);
              }
-@@ -784,9 +986,14 @@ impl Surface {
+@@ -784,9 +1003,14 @@ impl Surface {
              return;
          }
          self.stop_deferred.set(false);
@@ -5465,7 +5555,7 @@ index ad903ef..363cd34 100644
          crate::quit_request::stopped(self);
          // Dropping the engine joins its thread.
          self.control.borrow_mut().take();
-@@ -842,6 +1049,21 @@ impl Surface {
+@@ -842,6 +1066,21 @@ impl Surface {
          self.control(|c| c.dispatch_event(id, kind, payload));
      }
  
@@ -5487,7 +5577,7 @@ index ad903ef..363cd34 100644
      /// A queue as an engine's ([`Surface::start`]'s sink) for a test
      /// without one: what it is sent wakes the window and is drained there.
      #[cfg(test)]
-@@ -896,11 +1118,25 @@ impl Surface {
+@@ -896,11 +1135,25 @@ impl Surface {
          // The embedding app's settings over the system's.
          self.host_environment.get().apply(&mut environment);
          if self.environment.replace(environment) != environment {
@@ -5514,7 +5604,7 @@ index ad903ef..363cd34 100644
      /// Tells the engine the window size and scale the app sees
      /// (`windowSize()`, `pixelRatio()`, the size classes): its primary
      /// window's, the first of its own windows still open
-@@ -924,7 +1160,7 @@ impl Surface {
+@@ -924,7 +1177,7 @@ impl Surface {
          // (`set_environment` applies it again), which a live resize would
          // otherwise do on every step.
          self.environment.set(env);
@@ -5523,7 +5613,7 @@ index ad903ef..363cd34 100644
      }
  
      /// The window's client area is `pixels` big at `scale` pixels per point.
-@@ -1193,6 +1429,7 @@ impl Surface {
+@@ -1193,6 +1446,7 @@ impl Surface {
                  self.0.set(false);
              }
          }
@@ -5531,7 +5621,7 @@ index ad903ef..363cd34 100644
          self.invalid.set(false);
          let deferred = {
              self.painting.set(true);
-@@ -1290,14 +1527,28 @@ impl Surface {
+@@ -1290,14 +1544,28 @@ impl Surface {
  
      /// The composed items the frame just shown drew, where they go, and
      /// the layers it drew (how many items are below each): tells them, and
@@ -5563,7 +5653,7 @@ index ad903ef..363cd34 100644
      }
  
      /// Applies what the engine sent (`WM_NSH_WAKE`).
-@@ -1339,6 +1590,7 @@ impl Surface {
+@@ -1339,6 +1607,7 @@ impl Surface {
              .as_ref()
              .map(|_| std::time::Instant::now());
          self.pending.borrow().store(false, Ordering::Release);
@@ -5571,7 +5661,7 @@ index ad903ef..363cd34 100644
          let messages: Vec<Message> = match &*self.rx.borrow() {
              Some(rx) => rx.try_iter().collect(),
              None => return,
-@@ -1367,6 +1619,9 @@ impl Surface {
+@@ -1367,6 +1636,9 @@ impl Surface {
      /// Handles what the engine sent; true when it applied a batch.
      fn handle(self: &Rc<Self>, message: Message) -> bool {
          match message {
@@ -5581,7 +5671,7 @@ index ad903ef..363cd34 100644
              Message::Batch(batch) => {
                  self.apply(&batch);
                  return true;
-@@ -1699,6 +1954,7 @@ impl Surface {
+@@ -1699,6 +1971,7 @@ impl Surface {
          if self.mounter.try_borrow_mut().is_err() {
              return;
          }
@@ -5589,7 +5679,7 @@ index ad903ef..363cd34 100644
          let started = self
              .fps
              .borrow()
-@@ -1809,20 +2065,25 @@ pub(crate) fn items_placed(
+@@ -1809,20 +2082,25 @@ pub(crate) fn items_placed(
  /// The composed items a window's frame drew (`last`: what its last frame
  /// drew), where they go, and its layers: tells them, and the ones no
  /// longer drawn, and stacks them in `composition`
@@ -5618,7 +5708,7 @@ index ad903ef..363cd34 100644
      }
      for item in &old {
          if !composed.iter().any(|c| Rc::ptr_eq(&c.item, item)) {
-@@ -1836,7 +2097,11 @@ pub(crate) fn composed_placed(
+@@ -1836,7 +2114,11 @@ pub(crate) fn composed_placed(
      }
      if let Some(composition) = composition {
          composition.arrange(&visuals, layers);
@@ -5630,7 +5720,7 @@ index ad903ef..363cd34 100644
  }
  
  /// What changed in a window since its last frame: the main window's
-@@ -2195,6 +2460,66 @@ mod tests {
+@@ -2195,6 +2477,66 @@ mod tests {
          assert!(!surface.wants_frames());
      }
  
@@ -5697,7 +5787,7 @@ index ad903ef..363cd34 100644
      #[test]
      fn a_sent_shader_wake_returns_to_the_loop_before_installing() {
          let surface = Surface::new(Environment::default());
-@@ -2288,6 +2613,18 @@ mod tests {
+@@ -2288,6 +2630,18 @@ mod tests {
              *surface.shader_device.borrow(),
              ShaderDevice::Unopened
          ));
@@ -5716,7 +5806,7 @@ index ad903ef..363cd34 100644
      }
  
      #[test]
-@@ -2653,6 +2990,78 @@ mod tests {
+@@ -2653,6 +3007,78 @@ mod tests {
          nsh_core::prelude::view()
      }
  
