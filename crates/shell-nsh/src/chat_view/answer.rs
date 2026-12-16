@@ -30,7 +30,7 @@ const COPY_CODE: &str = "copy-code";
 const ADDRESS_CHARS: usize = 80;
 const NOTE_FOR: Duration = Duration::from_secs(3);
 /// How much a code block's Copy code shows at rest; under the pointer or the keyboard it shows in full.
-pub(super) const COPY_AT_REST: f32 = 0.6;
+pub(super) const COPY_AT_REST: f32 = 0.75;
 /// The share of the chat's width prose may take; code blocks and tables may take all of it.
 pub(super) const READING_WIDTH: f32 = 0.85;
 /// The parts that hold lines of prose, each held to the reading width of the block it is in. Lists
@@ -251,7 +251,7 @@ fn link_ink() -> AdaptiveColor {
 fn copy_face(word: String) -> impl IntoElement {
     let sheets = canvas(|| {
         let pen = Painter::new()
-            .stroke_style(color(theme().muted_foreground))
+            .stroke_style(color(theme().foreground))
             .line_width(1.2)
             .line_cap(LineCap::Round)
             .line_join(LineJoin::Round);
@@ -275,7 +275,7 @@ fn copy_face(word: String) -> impl IntoElement {
         .child(
             text(word)
                 .text_size(|| px(length(Size::TextCaption, 12.0)))
-                .text_color(|| theme().muted_foreground),
+                .text_color(|| theme().foreground),
         )
 }
 
@@ -334,6 +334,37 @@ mod tests {
     use super::*;
     use crate::platform::TextEngine;
     use crate::ui::theme::tokens;
+
+    #[test]
+    fn copy_reads_at_rest_on_solid_and_blurred_code_blocks() {
+        use crate::ui::theme::{Look, appearance, tests::assert_card_text};
+
+        struct Answer;
+
+        impl Component for Answer {
+            type Props = ();
+            type Event = NoEvent;
+
+            fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+                rich(
+                    computed(|| read("```\nx\n```")),
+                    &Rc::new(Strings::english()),
+                )
+            }
+        }
+
+        for look in [Look::Day, Look::Dusk] {
+            let mut core = Core::new(
+                TextEngine::default(),
+                Extent::new(Points(420.0), Points(400.0)),
+            );
+            core.set_tokens(tokens().expect("the product theme"));
+            core.set_appearance(appearance(look));
+            core.mount_root(&Root::new::<Answer>(|| ()));
+            let batch = core.commit().expect("the answer");
+            assert_card_text(&core, &batch.items, look, "Copy", None);
+        }
+    }
 
     /// Each link's span node with its text, underline and fill colours.
     fn links(batch: &MountBatch) -> Vec<(NodeId, u32, Option<u32>, Option<u32>)> {

@@ -13,6 +13,7 @@ use crate::ui::{
     keycap::keycap,
     motion::{ComposerFrame, LIGHT_MS},
     picker,
+    text::muted_on_card,
     theme::{Size, Tone, text_input},
 };
 use kumochi_shell_core::custody::Why;
@@ -170,7 +171,7 @@ pub(crate) fn header(
                                         if selected() {
                                             theme().foreground
                                         } else {
-                                            theme().muted_foreground
+                                            muted_on_card()
                                         }
                                     }),
                             )
@@ -904,13 +905,18 @@ mod tests {
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
             let mut navigation = Navigation::default();
             navigation.choose(Tab::Settings, Intent::Roved);
+            let navigation = signal(navigation);
             header(
-                signal(navigation),
+                navigation,
                 signal(true),
                 std::array::from_fn(|_| element_ref()),
                 || None,
                 (|| false, || 0),
-                |_, _| {},
+                move |tab, intent| {
+                    navigation.update(|n| {
+                        n.choose(tab, intent);
+                    });
+                },
                 (view().w(px(40.0)), view()),
             )
         }
@@ -918,10 +924,12 @@ mod tests {
 
     #[test]
     fn the_selected_tab_is_marked_by_its_label_and_accent_pill_not_an_underline() {
-        /// Day's `accent`, `foreground` and `muted-foreground`, the look a fresh core draws.
+        use nsh_core::tailwind::state::{HOVERED, PRESSED};
+
+        /// Day's `accent`, `foreground` and the quieter ink on the tab track.
         const DAY_ACCENT: u32 = 0x1B1A_2B1A;
         const DAY_INK: u32 = 0x1B1A_2BFF;
-        const DAY_MUTED: u32 = 0x5553_6BFF;
+        const DAY_MUTED: u32 = 0x1B1A_2BBF;
         let mut core = Core::new(
             TextEngine::default(),
             Extent::new(Points(520.0), Points(60.0)),
@@ -960,6 +968,52 @@ mod tests {
             })
             .count();
         assert_eq!(accent, 1, "one pill, under the selected tab");
+
+        let mut items = batch.items;
+        for (look, pill, selected, target) in [
+            (Look::Day, DAY_ACCENT, "Settings", "Chat"),
+            (Look::Dusk, 0xF5F3_FF1A, "Chat", "Settings"),
+        ] {
+            core.set_appearance(palette::appearance(look));
+            items.extend(core.commit().map_or_default(|b| b.items));
+            let tab = items
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::ViewProps { id, props }
+                        if props.accessibility.role == nsh_core::AccessibilityRole::Tab
+                            && props.accessibility.label.as_deref() == Some(target) =>
+                    {
+                        Some(*id)
+                    }
+                    _ => None,
+                })
+                .expect("the unselected tab");
+            let accent = items
+                .iter()
+                .rev()
+                .find_map(|item| match item {
+                    MountItem::ViewStyle { style, .. } if style.background_color.0 == pill => {
+                        Some(style.background_color)
+                    }
+                    _ => None,
+                })
+                .expect("the selected tab's accent pill");
+            palette::tests::assert_card_text(&core, &items, look, selected, Some(accent));
+            for state in [0, HOVERED, HOVERED | PRESSED] {
+                core.set_states(tab, state);
+                items.extend(core.commit().map_or_default(|b| b.items));
+                palette::tests::assert_card_text(&core, &items, look, target, None);
+            }
+            assert!(core.component_event(
+                tab,
+                nsh_core::EventKind::Press,
+                &nsh_core::EventPayload::Press(PressEvent::default())
+            ));
+            items.extend(core.commit().expect("the newly selected tab").items);
+            palette::tests::assert_card_text(&core, &items, look, target, Some(accent));
+            palette::tests::assert_card_text(&core, &items, look, selected, None);
+            core.set_states(tab, 0);
+        }
     }
 
     struct Counted<const N: u32>;
