@@ -1,7 +1,7 @@
 //! The shell's logger in its lock's admitted storage.
 
 use crate::instance::InstanceLock;
-use kumochi_logging::Logger;
+use kumochi_logging::platform::Logger;
 use kumochi_protocol::constants;
 use tracing_subscriber::filter::{LevelFilter, Targets};
 

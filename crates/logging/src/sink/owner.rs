@@ -270,7 +270,7 @@ impl Drop for Entered {
 }
 
 impl<L: Log> Writer<L> {
-    fn panic_at(&self, at: Option<&Location<'_>>) {
+    pub(crate) fn panic_at(&self, at: Option<&Location<'_>>) {
         let cell = &self.0;
         let Some(_entered) = Entered::enter() else {
             cell.counts.add(Count::PanicOmitted, 1);
@@ -516,27 +516,9 @@ impl<B: Store> Logging<B> {
     pub(crate) fn writer(&self) -> Writer<B::Log> {
         self.writer.clone()
     }
-    /// Installs the logger as the process's subscriber and panic hook. `filter` drops targets
-    /// on top of the build's level.
-    #[cfg_attr(
-        not(target_os = "macos"),
-        expect(
-            dead_code,
-            reason = "only the Mac's admitted storage installs it; other hosts run its tests"
-        )
-    )]
-    pub(crate) fn install(self, filter: Targets) -> Result<Self, StartError>
-    where
-        B::Log: 'static,
-    {
-        let owner = self.publish(filter, |dispatch| {
-            tracing::dispatcher::set_global_default(dispatch).map_err(|_| StartError::Subscriber)
-        })?;
-        let writer = owner.writer();
-        std::panic::set_hook(Box::new(move |info| writer.panic_at(info.location())));
-        Ok(owner)
-    }
-    fn publish(
+    /// Publishes the subscriber through `install`, layering `filter` on top of the build's level.
+    /// A refused publication closes the owner.
+    pub(crate) fn publish(
         self,
         filter: Targets,
         install: impl FnOnce(tracing::Dispatch) -> Result<(), StartError>,
