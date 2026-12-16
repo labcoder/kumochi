@@ -389,15 +389,13 @@ fn a_mounted_kumo_uses_live_rate_changes_without_animating_quiet() {
     let refresh = Duration::from_nanos(6_944_444);
     REFRESH_HZ.set(Some(144.0));
     RATES.set(vec![(3200, KumoRate::Uncapped), (4500, KumoRate::Balanced)]);
-    // Ambient, where Balanced and Uncapped differ: in focus both draw every refresh. Its asks
-    // wait on timers, which fire before the refresh they precede, as `refresh` runs them.
+    // Ambient, where Balanced and Uncapped differ: in focus both draw every refresh. Asks, not
+    // shader writes, since a pose equal to the last writes nothing: Balanced asks for the refresh
+    // before each drawn one and that one (72 of 144), Uncapped for every refresh.
     let (mut working, _) = mount("working:ambient", &[]);
-    let mut writes = [0; 3];
+    let mut asks = [0; 3];
     for frame in 1..=834 {
-        let (_, _, items) = working.refresh(refresh);
-        let stepped = items
-            .iter()
-            .any(|item| matches!(item, MountItem::Shader { layer: Some(_), .. }));
+        let (asked, _, _) = working.refresh(refresh);
         let interval = match frame {
             300..=443 => Some(0),
             490..=633 => Some(1),
@@ -405,10 +403,10 @@ fn a_mounted_kumo_uses_live_rate_changes_without_animating_quiet() {
             _ => None,
         };
         if let Some(interval) = interval {
-            writes[interval] += usize::from(stepped);
+            asks[interval] += usize::from(asked);
         }
     }
-    assert_eq!(writes, [36, 144, 36]);
+    assert_eq!(asks, [72, 144, 72]);
     drop(working);
 
     RATES.set(vec![(2500, KumoRate::Uncapped)]);
