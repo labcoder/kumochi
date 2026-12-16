@@ -84,6 +84,11 @@ its own device's break, and stale known makes cannot be passed as new presses. T
 also owns the bounded active-coverage watchdog: it must report expiry as uncertainty before
 accepting another edge. The reducer's gesture deadline only governs hold and tap timing.
 
+A gesture event (`EventTime`) carries the layout it was read in only as an opaque `KeyLayout`
+token, which the platform's `layout_current` judges: Windows compares it with the foreground
+thread's layout, the Mac counts every event current because a keycode is a physical position, and
+a system with no key reader counts none current.
+
 Right Alt and Esc are never participants. AltGr arrives as a synthetic left Ctrl followed by
 right Alt, so with Win held it can briefly complete left Ctrl+Win. The right Alt edge, reported
 as another key or as uncertainty, cancels that candidate when it arrives. Nothing guarantees

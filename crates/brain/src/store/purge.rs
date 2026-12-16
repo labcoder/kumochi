@@ -374,7 +374,7 @@ impl Leftovers {
     /// removal succeeded: another process holding it with delete sharing can keep a deleted
     /// file's name until it closes the file.
     pub fn remove(&self) -> io::Result<()> {
-        self.remove_with(|path| fs::remove_file(path))
+        self.remove_with(platform::remove_file)
     }
 
     /// [`Leftovers::remove`], removing each file with `unlink`.
@@ -445,10 +445,7 @@ fn purged(db: &Path) -> impl Iterator<Item = PathBuf> + '_ {
         }))
 }
 
-/// Whether `path` is known not to exist; one that can't be checked may exist.
-pub(super) fn missing(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
-}
+pub(super) use platform::missing;
 
 /// The old store a swap left beside `db`.
 pub(super) fn old(db: &Path) -> PathBuf {

@@ -4,7 +4,7 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
-use crate::unlock::UnlockOnDrop;
+use crate::platform::unlock::UnlockOnDrop;
 
 #[cfg(test)]
 pub(crate) mod conformance;

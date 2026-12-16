@@ -99,6 +99,13 @@ const LISTENED: u64 =
 /// A fire date past any the timer is set to: it sleeps until it is.
 const NEVER: f64 = 1.0e10;
 
+/// A Mac key code is a physical position and no layout synthesizes a chord key, as Windows'
+/// right-Alt layouts do with a left Ctrl, so an event's layout is always current. A hold's end can
+/// then be continuous, which matters only once the Mac holds the screen; today it doesn't.
+pub(crate) const fn layout_current(_: Option<crate::platform::delivery::KeyLayout>) -> bool {
+    true
+}
+
 /// Nanoseconds since boot, not counting sleep: `CLOCK_UPTIME_RAW`, the clock `Instant` reads
 /// here. A key event's `CGEventTimestamp` is taken to count the same nanoseconds, as
 /// `CGEventTypes.h` says, unscaled: were it mach ticks, a press would read as before the voice was

@@ -614,8 +614,8 @@ not its name, so the Mac guarantee comes from somewhere else:
   flushes. It unlocks before closing so an inherited copy can't prolong the lock on normal
   release. If unlocking fails, the failure is logged by its kind and release depends on the last
   close. Storage's `UnlockOnDrop` is this rule's one owner for the partial and the Mac's admitted
-  locks; the brain's session and Claude Code locks share its own copy, since storage builds only
-  for the Mac and Windows.
+  locks; the brain's session and Claude Code locks share its own copy, since storage's locks build
+  only for the Mac and Windows.
 - **Sealed finals.** `seal_and_publish` seals the partial (0400 for a model, 0500 for a staged native
   library) and flushes it, so its bytes and seal are durable before it's visible, then renames it
   with `RENAME_EXCL`, so an arrival at the final name is kept. It then flushes the folder and the
@@ -658,9 +658,9 @@ its bytes unchanged.
 ### One partial owner
 
 Both adapters hand out a partial as `kumochi_storage::PartialFile`, one type in
-`crates/storage/src/partial.rs`. It takes the lock once and releases it before its close. It
+`crates/storage/src/platform/partial.rs`. It takes the lock once and releases it before its close. It
 exposes `Read`, `Seek`, `Write`, `len`, `set_len` and `sync_all`, never the raw descriptor, so
-nothing can copy it. `crates/storage/src/partial/conformance.rs` checks each row below, and for
+nothing can copy it. `crates/storage/src/platform/partial/conformance.rs` checks each row below, and for
 discards that the held partial is deleted. Windows runs it in CI. On the Mac, the operations case
 runs on a temporary file and the rest are native. That a Mac discard refuses a replaced name is
 `native_discard_deletes_only_the_object_it_holds`; Windows can't replace a held partial's name.
