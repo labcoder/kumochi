@@ -137,7 +137,9 @@ a name no such build knows, and the old names are never read again:
   file refuses the copy (`Shared`), and the brain exits as `ProfileBusy`, exit code 75, the same
   refusal as when another session holds the profile lock; one that arrives later finds the file
   busy until the copy is published. That covers a missing old file too: an old build that creates
-  it first is copied, and one that comes later can't commit there before `history.db` exists. The
+  it first is copied, and one that comes later can't commit there before `history.db` exists.
+  An old file the start made itself is removed as soon as the copy is confirmed, so a fresh
+  profile is left with no old name even when the start exits before the store thread sweeps. The
   copy reads the old file's WAL, so commits a crash left only there are carried. The copy is
   synced, then renamed to `history.db` without replacing a file already there (`MoveFileExW`
   without `MOVEFILE_REPLACE_EXISTING` on Windows, `renameat` with `RENAME_NOREPLACE`, or
@@ -161,7 +163,7 @@ a name no such build knows, and the old names are never read again:
   leaving the old file as it was. A failure, or a crash, after the rename can leave `history.db`
   in place but unproven on disk, so every start that finds both `history.db` and `kumochi.db`
   confirms `history.db` again before the store opens, and refuses as `Adopt` while that fails:
-  the old file is removed only by a store that opened, so only after a start confirmed the copy. A
+  a found old file is removed only by a store that opened, so only after a start confirmed the copy. A
   purge an old build left mid-swap (`kumochi.db.purge-old` beside a missing or empty `kumochi.db`)
   refuses as `Retired` before anything is created, as for the store itself.
 - **The old names are swept at every start.** `kumochi.db`, its `-wal`, `-shm` and `-journal`,

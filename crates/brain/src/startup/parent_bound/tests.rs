@@ -1620,8 +1620,7 @@ mod first_light {
 
     /// A root an earlier run or a crash left opens by what its files say: an empty or shell-only
     /// root, and settings that are garbage or empty, open (settings fall back to defaults); a
-    /// store that isn't a database refuses, and its Debug carries none of the file's bytes. An
-    /// open leaves the old store name its adoption made, since only the store thread sweeps it.
+    /// store that isn't a database refuses, and its Debug carries none of the file's bytes.
     /// Mutations: custody refuses a folder already there (every open row fails); unreadable
     /// settings refuse the open (the garbage row fails).
     #[test]
@@ -1690,7 +1689,7 @@ mod first_light {
             let mut left: Vec<&str> = planted.iter().map(|(name, _)| *name).collect();
             left.push(SESSION_LOCK);
             if opens {
-                left.extend([STORE_FILE, AUTHORITY_FILE, LEGACY_STORE_FILE]);
+                left.extend([STORE_FILE, AUTHORITY_FILE]);
             }
             left.sort_unstable();
             left.dedup();

@@ -81,6 +81,7 @@ pub(super) fn adopt_with(
     // A missing old file is created empty and locked like a found one, so a build from before the
     // lock can't create and commit to it between this check and the publication: whatever it
     // wrote first is copied, and anything later finds the file busy until the store is published.
+    let made = purge::missing(&old);
     let conn = Connection::open_with_flags(
         &old,
         OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -113,6 +114,15 @@ pub(super) fn adopt_with(
             ?error,
             "the store's unfinished copy stays until the next start"
         );
+    }
+    drop(conn);
+    // The file this start made has served its purpose once the copy is confirmed, so it goes now
+    // rather than waiting for the store thread's sweep, which a quick exit can beat.
+    if made
+        && copied.is_ok()
+        && let Err(error) = discard(&old, &DATABASE)
+    {
+        tracing::warn!(?error, "the old name stays until the store thread's sweep");
     }
     copied
 }

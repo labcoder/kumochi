@@ -549,7 +549,8 @@ fn a_file_arriving_at_the_stores_name_during_adoption_is_kept() {
 }
 
 /// With no old file, the start creates one empty and locks it like a found one until the store is
-/// published, so a build from before the lock can't commit there unseen in between.
+/// published, so a build from before the lock can't commit there unseen in between; once the copy
+/// is confirmed it removes the file it made. Mutation: the made file is left for the sweep.
 #[test]
 fn an_old_build_cant_commit_under_the_old_name_before_the_publication() {
     let scratch = Scratch::new("adopt-fresh");
@@ -571,10 +572,13 @@ fn an_old_build_cant_commit_under_the_old_name_before_the_publication() {
     })
     .expect("a fresh store");
     assert_eq!(rival, Some(Err(Some(rusqlite::ErrorCode::DatabaseBusy))));
+    assert!(
+        !old.exists(),
+        "the file it made goes once the copy is confirmed"
+    );
     let store = Store::open(&db).expect("the store");
     assert_eq!(titles(&store), Vec::<String>::new());
-    store.leftovers().remove().expect("the empty old file goes");
-    assert!(!old.exists());
+    assert!(!store.leftovers().exist(), "nothing is left to sweep");
 }
 
 /// The copy takes the old file's exclusive lock, so it's refused while a build from before the
