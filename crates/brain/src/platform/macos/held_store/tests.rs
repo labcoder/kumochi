@@ -384,11 +384,7 @@ fn the_first_open_observation_refuses_a_bypassed_hook() {
     }
     let product = Product::new("held-store-bypass");
     product.bind();
-    // SAFETY: SQLite's registered VFS lives for the process.
-    let set = unsafe { (*posix()).xSetSystemCall }.expect("xSetSystemCall");
-    // SAFETY: a nul-terminated name; a null call puts back SQLite's own open.
-    let reset = unsafe { set(posix(), c"open".as_ptr(), None) };
-    assert_eq!(reset, ffi::SQLITE_OK);
+    unhook_open();
     drop(Store::open(&product.store()).expect("opened by pathname"));
     assert!(
         product.store().exists(),
