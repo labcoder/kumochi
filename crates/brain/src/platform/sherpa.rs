@@ -1,36 +1,33 @@
 //! Parakeet through sherpa-onnx's C API, loaded at run time under a fixed policy (see
-//! `docs/development/voice.md`, "Speech input").
+//! `docs/development/voice.md`, "Speech input"). The ABI here is shared; only Windows has a load
+//! policy yet (`staging.rs`), so elsewhere nothing constructs [`Sherpa`].
 //!
 //! Nothing here is `Send`: the libraries, the recognizer, its streams and their results all live
 //! on the thread that loaded them, and each guard borrows from the one that made it, so the borrow
 //! checker keeps the native destroy order: result, stream, recognizer, sherpa-onnx, ONNX Runtime.
 
 mod abi;
+#[cfg(windows)]
+mod staging;
 mod telemetry;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) mod tests;
 
 use std::ffi::{CStr, CString, c_char};
-use std::fmt::Write as _;
-use std::fs::File;
-use std::io::{self, Read as _, Write as _};
 use std::marker::PhantomData;
 use std::mem;
-use std::os::windows::fs::OpenOptionsExt as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::ptr::NonNull;
 
-use kumochi_protocol::constants;
 use kumochi_protocol::message::MAX_TRANSCRIPT_BYTES;
-use kumochi_protocol::voice::{NATIVE_FILES, NativeFile};
-use sha2::{Digest as _, Sha256};
 
 use self::abi::{RawRecognizer, RawStream, RecognizerConfig, RecognizerResult};
-use super::windows::{Library, RawExport, missing_dependency, modules, open_locked, system_dir};
-use super::{Untrusted, hold_chain, owner_only_dir};
-use kumochi_storage::hold_file;
+use super::Untrusted;
+use super::library::{Library, RawExport};
 
 pub(crate) use super::speech_wire::NativeError;
+#[cfg(windows)]
+pub(crate) use staging::staging_root;
 
 /// Decoder threads [S5].
 const THREADS: i32 = 8;
@@ -38,30 +35,11 @@ const VERSION: &[u8] = b"2.0.1";
 /// The v2.0.1 release's short commit, as its `SherpaOnnxGetGitSha1` reports it (read on the
 /// reference machine).
 const GIT_SHA1: &[u8] = b"af2d8d81";
-const SHERPA: &str = "sherpa-onnx-c-api.dll";
-/// Where the pins are staged, under the trusted root.
-const STAGE: [&str; 2] = ["natives", "sherpa-onnx-2.0.1"];
-const ORT: &str = "onnxruntime.dll";
 const MODEL_FILES: [&str; 4] = [
     "encoder.int8.onnx",
     "decoder.int8.onnx",
     "joiner.int8.onnx",
     "tokens.txt",
-];
-
-/// Every module the two pinned DLLs import by name, lower case, from the import tables in
-/// `docs/development/voice-natives.md`; `measure_native_imports` keeps it honest.
-pub(crate) const NATIVE_CLOSURE: [&str; 10] = [
-    SHERPA,
-    ORT,
-    "msvcp140.dll",
-    "msvcp140_1.dll",
-    "vcruntime140.dll",
-    "vcruntime140_1.dll",
-    "ucrtbase.dll",
-    "dbghelp.dll",
-    "setupapi.dll",
-    "dxgi.dll",
 ];
 
 type CreateRecognizer =
@@ -162,49 +140,26 @@ pub(crate) struct Sherpa {
     _sherpa_dll: Option<Library>,
     _ort_dll: Option<Library>,
     _not_send: PhantomData<*const ()>,
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     _release: Option<tests::Release>,
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     fake: Option<std::sync::Arc<std::sync::Mutex<tests::Fake>>>,
 }
 
 impl Sherpa {
-    /// Loads both pinned DLLs, staged from `source` into `root` (see [`stage`]). In order,
-    /// stopping at the first failure: refuses if any module of their import closure is already
-    /// loaded from an unexpected folder; stages and holds them; loads ONNX Runtime and turns its
-    /// telemetry off, then loads sherpa-onnx, by full path with imports from the system folder
-    /// only, while every folder above them and their verified handles stay held; checks that every
-    /// new module is a pin or a system module; then resolves the exports and checks the release.
-    pub(crate) fn load(source: &Path, root: &Path) -> Result<Self, NativeError> {
-        let system = system_dir().map_err(|_| NativeError::Load)?;
-        let before = modules().map_err(|_| NativeError::Load)?;
-        let natives = STAGE
-            .iter()
-            .fold(root.to_owned(), |dir, name| dir.join(name));
-        check_closure(&before, &system, &natives)?;
-        let staged = stage(source, root, NATIVE_FILES)?;
-        let ort = staged.load_ort()?;
-        let telemetry_off = telemetry::disable(&ort)?;
-        let sherpa = staged.load_sherpa(telemetry_off)?;
-        drop(staged);
-        let after = modules().map_err(|_| NativeError::Unexpected)?;
-        if check_closure(&after, &system, &natives).is_err()
-            || !only_expected_added(&before, &after, &system, &natives)
-        {
-            return Err(NativeError::Unexpected);
-        }
-        let loaded = Self {
+    /// Takes sherpa-onnx and the ONNX Runtime it imports, both loaded under the platform's policy,
+    /// and resolves the exports Kumochi calls.
+    fn new(sherpa: Library, ort: Library) -> Result<Self, NativeError> {
+        Ok(Self {
             fns: Fns::resolve(&sherpa)?,
             _sherpa_dll: Some(sherpa),
             _ort_dll: Some(ort),
             _not_send: PhantomData,
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             _release: None,
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             fake: None,
-        };
-        loaded.check_release()?;
-        Ok(loaded)
+        })
     }
 
     fn check_release(&self) -> Result<(), NativeError> {
@@ -246,10 +201,10 @@ impl Sherpa {
         model.provider = c"cpu".as_ptr();
         model.model_type = c"nemo_transducer".as_ptr();
         config.decoding_method = c"greedy_search".as_ptr();
-        #[cfg(not(test))]
+        #[cfg(not(all(test, windows)))]
         // SAFETY: `config` matches c-api.h's layout and every string it points to outlives the call.
         let raw = unsafe { (self.fns.create_recognizer)(&raw const config) };
-        #[cfg(test)]
+        #[cfg(all(test, windows))]
         let raw = tests::create_for(self, &config);
         let raw = NonNull::new(raw.cast_mut()).ok_or(NativeError::Create)?;
         Ok(Recognizer {
@@ -260,7 +215,7 @@ impl Sherpa {
     }
 
     /// A table of test functions with no library behind it.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     fn with_fns(fns: Fns, fake: std::sync::Arc<std::sync::Mutex<tests::Fake>>) -> Self {
         Self {
             fns,
@@ -393,223 +348,20 @@ impl Drop for ResultGuard<'_> {
     }
 }
 
-/// The trusted root natives are staged under: Kumochi's folder in the local application data
-/// folder the shell reports, never the environment's `LOCALAPPDATA`, or the admitted override
-/// in a Gate or debug build. Its parent's chain is held while it's made.
-pub(crate) fn staging_root() -> Result<PathBuf, NativeError> {
-    let parent = kumochi_storage::local_app_data(kumochi_storage::Today::KnownFolder)
-        .map_err(|_| NativeError::Unsafe)?;
-    let _parent = hold_chain(&parent).map_err(|_| NativeError::Unsafe)?;
-    let root = parent.join(constants::DATA_DIR);
-    super::product_folder(&root).map_err(|_| NativeError::Unsafe)?;
-    Ok(root)
-}
-
-/// The pins staged in an owner-only folder. Every folder from the volume root down to it, and
-/// each staged DLL, stays open until this drops, so none of their names can be rebound.
-pub(crate) struct Staged {
-    dir: PathBuf,
-    // Fields drop in order: the files before the folders above them.
-    files: Vec<(&'static str, File)>,
-    _folders: Vec<File>,
-}
-
-/// Only this module loads a staged DLL by name, so sherpa-onnx can't load without
-/// [`telemetry::TelemetryOff`].
-mod load {
-    use super::{Library, NativeError, ORT, SHERPA, Staged, missing_dependency, telemetry};
-
-    impl Staged {
-        pub(super) fn load_ort(&self) -> Result<Library, NativeError> {
-            self.load(ORT)
-        }
-
-        pub(super) fn load_sherpa(
-            &self,
-            _: telemetry::TelemetryOff,
-        ) -> Result<Library, NativeError> {
-            self.load(SHERPA)
-        }
-
-        #[cfg(test)]
-        pub(super) fn load_named(&self, name: &str) -> Result<Library, NativeError> {
-            self.load(name)
-        }
-
-        /// Loads the staged DLL `name` by full path while its verified handle is held.
-        fn load(&self, name: &str) -> Result<Library, NativeError> {
-            if !self.files.iter().any(|(staged, _)| *staged == name) {
-                return Err(NativeError::Missing);
-            }
-            Library::load(&self.dir.join(name)).map_err(|error| {
-                if missing_dependency(&error) {
-                    NativeError::Dependency
-                } else {
-                    NativeError::Load
-                }
-            })
-        }
-    }
-}
-
-/// Stages `pins` from `source` into `root\natives\sherpa-onnx-2.0.1`. `root` and every folder
-/// above it must be trusted (see `platform::windows::protected`); the two staging folders are
-/// made owner-only. A staged file that matches its pin is kept; any other is replaced by a copy
-/// read through a source handle that refuses writers and checked while it streams. Each staged
-/// file is then opened against writers and deleters, checked and verified through that handle.
-pub(crate) fn stage(
-    source: &Path,
-    root: &Path,
-    pins: &[NativeFile],
-) -> Result<Staged, NativeError> {
-    let mut folders = hold_chain(root).map_err(untrusted)?;
-    let mut dir = root.to_owned();
-    for name in STAGE {
-        dir.push(name);
-        folders.push(owner_only_dir(&dir).map_err(untrusted)?);
-    }
-    let mut files = Vec::with_capacity(pins.len());
-    for pin in pins {
-        let path = dir.join(pin.name);
-        let held = match hold_verified(&path, pin) {
-            Err(NativeError::Missing | NativeError::Pin) => {
-                copy_pin(&source.join(pin.name), &path, pin)?;
-                hold_verified(&path, pin)?
-            }
-            held => held?,
-        };
-        files.push((pin.name, held));
-    }
-    Ok(Staged {
-        dir,
-        files,
-        _folders: folders,
-    })
-}
-
 fn untrusted(error: Untrusted) -> NativeError {
     match error {
         Untrusted::Missing => NativeError::Missing,
         Untrusted::Reparse => NativeError::Reparse,
         Untrusted::Unsafe => NativeError::Unsafe,
         Untrusted::Io => NativeError::Load,
+        #[cfg(not(windows))]
+        Untrusted::Unsupported => NativeError::Load,
     }
 }
 
-fn hold_verified(path: &Path, pin: &NativeFile) -> Result<File, NativeError> {
-    let mut file = hold_file(path).map_err(untrusted)?;
-    check_pin(&mut file, pin.bytes, pin.sha256, None)?;
-    Ok(file)
-}
-
-/// Copies `source` to the new file `path`, checking it against `pin` as it streams; a copy
-/// that fails or doesn't match is removed.
-fn copy_pin(source: &Path, path: &Path, pin: &NativeFile) -> Result<(), NativeError> {
-    let mut from = open_locked(source).map_err(|error| match error.kind() {
-        io::ErrorKind::NotFound => NativeError::Missing,
-        _ => NativeError::Load,
-    })?;
-    match std::fs::remove_file(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => return Err(NativeError::Load),
-    }
-    let mut to = File::options()
-        .write(true)
-        .create_new(true)
-        .share_mode(0)
-        .open(path)
-        .map_err(|_| NativeError::Load)?;
-    let copied = check_pin(&mut from, pin.bytes, pin.sha256, Some(&mut to))
-        .and_then(|()| to.sync_all().map_err(|_| NativeError::Load));
-    drop(to);
-    if copied.is_err() {
-        std::fs::remove_file(path).ok();
-    }
-    copied
-}
-
-/// Reads `file` to its end, also into `copy` when given, and checks its size and SHA-256.
-fn check_pin(
-    file: &mut File,
-    bytes: u64,
-    sha256: &str,
-    mut copy: Option<&mut File>,
-) -> Result<(), NativeError> {
-    if file.metadata().map_err(|_| NativeError::Load)?.len() != bytes {
-        return Err(NativeError::Pin);
-    }
-    let mut hash = Sha256::new();
-    let mut buffer = vec![0; 1 << 16];
-    loop {
-        let count = match file.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(count) => count,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return Err(NativeError::Load),
-        };
-        hash.update(&buffer[..count]);
-        if let Some(copy) = copy.as_deref_mut() {
-            copy.write_all(&buffer[..count])
-                .map_err(|_| NativeError::Load)?;
-        }
-    }
-    let mut hex = String::with_capacity(64);
-    for byte in hash.finalize() {
-        write!(hex, "{byte:02x}").expect("writing to a String can't fail");
-    }
-    if hex != sha256 {
-        return Err(NativeError::Pin);
-    }
-    Ok(())
-}
-
-/// Refuses when a module named like one in [`NATIVE_CLOSURE`] is loaded from anywhere but its
-/// expected place: the pins exactly at `natives`, everything else directly in `system`. Windows
-/// binds an import to a loaded module of that name whatever folder it came from.
-pub(crate) fn check_closure(
-    loaded: &[PathBuf],
-    system: &Path,
-    natives: &Path,
-) -> Result<(), NativeError> {
-    for path in loaded {
-        let Some(name) = path.file_name() else {
-            continue;
-        };
-        let name = name.to_string_lossy().to_lowercase();
-        if !NATIVE_CLOSURE.contains(&name.as_str()) {
-            continue;
-        }
-        let expected = if name == SHERPA || name == ORT {
-            same_path(path, &natives.join(&name))
-        } else {
-            path.parent().is_some_and(|dir| same_path(dir, system))
-        };
-        if !expected {
-            return Err(NativeError::Conflict);
-        }
-    }
-    Ok(())
-}
-
-/// Whether every module in `after` but not `before` is a pin at `natives` or a system module.
-pub(crate) fn only_expected_added(
-    before: &[PathBuf],
-    after: &[PathBuf],
-    system: &Path,
-    natives: &Path,
-) -> bool {
-    let pins = [natives.join(SHERPA), natives.join(ORT)];
-    after
-        .iter()
-        .filter(|path| !before.iter().any(|old| same_path(old, path)))
-        .all(|path| {
-            pins.iter().any(|pin| same_path(pin, path))
-                || path.parent().is_some_and(|dir| same_path(dir, system))
-        })
-}
-
-/// Windows paths compare without case.
-fn same_path(a: &Path, b: &Path) -> bool {
-    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+#[cfg(all(test, any(windows, target_os = "macos")))]
+#[test]
+fn a_library_without_the_c_api_lacks_its_exports() {
+    let library = Library::load(&super::library::tests::system_library()).expect("it loads");
+    assert_eq!(Fns::resolve(&library).map(drop), Err(NativeError::Symbol));
 }

@@ -55,6 +55,7 @@ xn = { version = "=0.2.13", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"
 rustix = { version = "1", features = ["fs", "process"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
@@ -64,7 +65,6 @@ rustls-native-certs = "0.8"
 core-foundation = "0.10"
 kumochi-session = { path = "../session" }
 kumochi-storage = { path = "../storage" }
-libc = "=0.2.191"
 block2 = "=0.6.2"
 objc2 = "=0.6.5"
 security-framework = "3.7"

@@ -1,15 +1,13 @@
 //! Verify-and-hold for the pinned natives, before anything loads.
 
 use std::ffi::CString;
-use std::fmt::Write as _;
 use std::fs::File;
-use std::io::Read as _;
 use std::path::Path;
 
 use kumochi_protocol::voice::{NativeFile, VoicePart};
-use sha2::{Digest as _, Sha256};
 
 use super::LlamaError;
+use crate::platform::library::{PinError, check_pin};
 use crate::platform::{ModelFiles, Untrusted};
 
 /// The pinned libraries, checked and held in their folder. Nothing can write, delete or rename
@@ -32,7 +30,7 @@ pub(crate) fn verify(dir: &Path, pins: &[NativeFile]) -> Result<Verified, LlamaE
     let names = pins.iter().map(|pin| pin.name).collect::<Vec<_>>();
     let mut held = hold(dir, &names)?;
     for (file, pin) in held.files.iter_mut().zip(pins) {
-        check(file, pin.bytes, pin.sha256)?;
+        check_pin(file, pin.bytes, pin.sha256, None).map_err(pin_error)?;
     }
     for entry in std::fs::read_dir(dir).map_err(|_| LlamaError::Io)? {
         let name = entry.map_err(|_| LlamaError::Io)?.file_name();
@@ -70,7 +68,7 @@ pub(crate) fn verify_weights(dir: &Path) -> Result<Weights, LlamaError> {
     };
     let mut held = hold(dir, &[backbone.name, projector.name])?;
     for (file, pin) in held.files.iter_mut().zip([backbone, projector]) {
-        check(file, pin.bytes, pin.sha256)?;
+        check_pin(file, pin.bytes, pin.sha256, None).map_err(pin_error)?;
     }
     let path = dir.join(projector.name);
     let projector = path
@@ -93,27 +91,9 @@ fn hold(dir: &Path, names: &[&str]) -> Result<ModelFiles, LlamaError> {
     })
 }
 
-/// Refuses `file` unless it has `bytes` bytes whose SHA-256 is `sha256`, read through the handle.
-fn check(file: &mut File, bytes: u64, sha256: &str) -> Result<(), LlamaError> {
-    if file.metadata().map_err(|_| LlamaError::Io)?.len() != bytes {
-        return Err(LlamaError::Pin);
+fn pin_error(error: PinError) -> LlamaError {
+    match error {
+        PinError::Mismatch => LlamaError::Pin,
+        PinError::Io => LlamaError::Io,
     }
-    let mut hash = Sha256::new();
-    let mut buffer = vec![0; 1 << 16];
-    loop {
-        match file.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(count) => hash.update(&buffer[..count]),
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => return Err(LlamaError::Io),
-        }
-    }
-    let mut hex = String::with_capacity(64);
-    for byte in hash.finalize() {
-        write!(hex, "{byte:02x}").map_err(|_| LlamaError::Io)?;
-    }
-    if hex != sha256 {
-        return Err(LlamaError::Pin);
-    }
-    Ok(())
 }
