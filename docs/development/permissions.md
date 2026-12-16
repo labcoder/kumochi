@@ -97,7 +97,7 @@ never a title, an owner name or pixels. Times come in as `Instant`s, so the test
 | Finding, after the pane opens | A scan every 100 ms, at most 30 | The largest ordered-in normal-layer window, or nothing after the 30th scan |
 | Tracking one window id | That window, 30 a second while its frame changed in the last 300 ms, else 5 a second | Lost from the list |
 | Replacing a lost window | A scan every 500 ms, at most 3 | A replacement, tracked by its own id, or `Gone`, told once |
-| Behind, minimized or another Space | None | `front(true)`, which looks at once |
+| Behind, minimized or another Space | None | `front`, which looks at once |
 
 The helper first shows once the frame has been still for 120 ms, and again after every return to
 the front. After that, each change of frame is told as it happens. Only changes are told, because

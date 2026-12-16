@@ -1,6 +1,6 @@
 //! Where a helper goes beside another app's window: under it with right edges aligned, else over
 //! it, else nowhere, on the display that holds most of the window. Desktop points with the origin
-//! at the primary display's top left and y growing down, as NativeShell's `displays()` and the
+//! at the primary display's top left and y growing down, as `NativeShell`'s `displays()` and the
 //! system's window list give them.
 
 /// A rectangle in desktop points.

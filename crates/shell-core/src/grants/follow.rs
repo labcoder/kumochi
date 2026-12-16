@@ -176,10 +176,19 @@ impl Follow {
         self.tell(shown.then_some(window.bounds))
     }
 
-    /// The followed app came to the front, or stopped being there: another app came forward, a
-    /// Space changed, or the Mac slept. In front again, the window is looked at now and the helper
-    /// waits for it to settle once more.
-    pub fn front(&mut self, now: Instant, front: bool) -> Option<Told> {
+    /// The followed app is in front again, or a wake asks for a fresh look: it looks now, and the
+    /// helper waits for the window to settle once more.
+    pub fn front(&mut self, now: Instant) -> Option<Told> {
+        self.pause(now, Some(now))
+    }
+
+    /// The followed app stopped being in front: another app came forward, a Space changed, or the
+    /// Mac slept. The helper hides and nothing is looked at until [`Follow::front`].
+    pub fn behind(&mut self, now: Instant) -> Option<Told> {
+        self.pause(now, None)
+    }
+
+    fn pause(&mut self, now: Instant, at: Option<Instant>) -> Option<Told> {
         if matches!(self.stage, Stage::Abandoned | Stage::Gone) {
             return None;
         }
@@ -191,7 +200,7 @@ impl Follow {
                 shown: false,
             };
         }
-        self.at = front.then_some(now);
+        self.at = at;
         self.tell(None)
     }
 

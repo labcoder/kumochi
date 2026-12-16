@@ -127,7 +127,7 @@ fn finding_stops_after_thirty_scans_a_tenth_of_a_second_apart() {
     }
     assert_eq!(follow.scanned(ms(start, 2900), None), None);
     assert_eq!(follow.next(), None);
-    assert_eq!(follow.front(ms(start, 3000), true), None);
+    assert_eq!(follow.front(ms(start, 3000)), None);
     assert_eq!(follow.next(), None, "abandoned stays quiet");
 }
 
@@ -151,7 +151,7 @@ fn a_lost_window_is_replaced_within_three_scans_or_gone_once() {
         follow.scanned(ms(start, 1300), Some(&[window(9, SETTINGS)])),
         None
     );
-    assert_eq!(follow.front(ms(start, 1400), true), None);
+    assert_eq!(follow.front(ms(start, 1400)), None);
 }
 
 /// Mutation: keep following the old id.
@@ -193,7 +193,7 @@ fn ordered_out_or_behind_hides_stops_looking_and_settles_again_on_return() {
         Some(Told::Anchor(None))
     );
     assert_eq!(follow.next(), None);
-    assert_eq!(follow.front(ms(start, 1000), true), None);
+    assert_eq!(follow.front(ms(start, 1000)), None);
     assert_eq!(follow.next(), Some((ms(start, 1000), Look::Window(7))));
     assert_eq!(
         follow.looked(ms(start, 1000), Some(window(7, SETTINGS))),
@@ -203,10 +203,7 @@ fn ordered_out_or_behind_hides_stops_looking_and_settles_again_on_return() {
         follow.looked(ms(start, 1120), Some(window(7, SETTINGS))),
         Some(Told::Anchor(Some(SETTINGS)))
     );
-    assert_eq!(
-        follow.front(ms(start, 1200), false),
-        Some(Told::Anchor(None))
-    );
+    assert_eq!(follow.behind(ms(start, 1200)), Some(Told::Anchor(None)));
     assert_eq!(follow.next(), None);
-    assert_eq!(follow.front(ms(start, 1300), false), None, "told once");
+    assert_eq!(follow.behind(ms(start, 1300)), None, "told once");
 }
