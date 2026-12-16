@@ -60,8 +60,8 @@ executable maps it to a code:
 | `Busy`: another session holds the instance, another connection holds the history at startup, or first light's legacy stop | 75, `BRAIN_EXIT_BUSY`, shared with the shell |
 | `Untrusted`: custody didn't admit this edition's data folder, a folder above it or its lock (not this user's, not private, a link) | 78, `BRAIN_EXIT_FOLDER_UNTRUSTED`, shared with the shell |
 | `Retired`: the store is missing or empty and an old copy may remain after a purge | 79, `BRAIN_EXIT_STORE_RETIRED` |
-| `EraseOwed`: a pending erase can't be ruled out | 80, `BRAIN_EXIT_ERASE_OWED` |
-| `Refused`: the descriptors, hardening, the parent, the pair, the greeting, the commit claim, or serving that ended other than by a Quit | 76 |
+| `EraseOwed`: the erase markers, read through custody's held folder, confirm a pending erase. Read at the gate before the log, it writes no brain line; the open's recheck reads them again after the log | 80, `BRAIN_EXIT_ERASE_OWED` |
+| `Refused`: the descriptors, hardening, the parent, the pair, the greeting, the commit claim, a root moved from custody's chain, erase markers that can't be read or admitted, a log that can't start, or serving that ended other than by a Quit | 76 |
 
 Detached keeps 75 for a busy profile, and exits 77, `BRAIN_EXIT_STORE_FULL`, when Credential
 Manager refuses to publish the instance capability with os error 8 (`ERROR_NOT_ENOUGH_MEMORY`,
@@ -102,7 +102,10 @@ back to uncontained workers.
 ## Containment tiers
 
 `platform::containment(mode)` reports a tier separately from runtime admission. A tier does not
-establish custody of any particular process. Windows Detached is runtime-enabled at **Kernel**:
+establish custody of any particular process. Each backend states its own answer
+(`launch_containment` in `platform/windows` and `platform/macos`; other systems have none), and
+`platform::supports(mode)` is true exactly when that answer is runtime-enabled, so no shared file
+decides admission by OS. Windows Detached is runtime-enabled at **Kernel**:
 helpers join a Job from creation, and closing the last Job handle ends its contents. Existing
 Windows jobs, nesting, and bridge peer checks are unchanged.
 
@@ -153,17 +156,19 @@ sees its fixture worker end within two seconds. This is no kernel guarantee: a w
 when the brain dies can't run its watch, and nothing guarantees a stopped worker is resumed or
 signalled, so it can survive until something does.
 
-The dormant Darwin parent watch supplies exit evidence for a future parent-bound session. It
-registers just the original parent, verifies the kernel's receipt and checks lineage again
+The Darwin parent watch supplies the exit evidence of a parent-bound session: a macOS
+`first-light` Dev start arms it on the shell before admission (above). It registers just the original parent, verifies the kernel's receipt and checks lineage again
 before arming. Only that registration's `NOTE_EXIT` proves exit. If lineage changes without
 that note, the watcher polls once more and reports unconfirmed loss if no exit note arrives.
 It blocks in the kernel between one-second lineage checks, and a stop pipe lets an abandoned
 in-process attempt wake and join it. `ShellProcess::loss()` gives a receiver for the retained
-verdict on Mac and no receiver on Windows or Linux. Transport EOF doesn't change the verdict,
-and this watch doesn't enable Mac startup or shutdown.
+verdict on Mac and no receiver on Windows or Linux. The commit claim, the verdict and the fence
+are one shared machine (`crate::shell_process`); each platform supplies only a `ShellOwner`
+that reports its gate, verdict, receiver and exit: Darwin's parent watch, Windows' process
+handle with no watch, and nothing elsewhere. Transport EOF doesn't change the verdict.
 
-Before I1d wires the watch, use copied verdicts and release all watch borrows before teardown,
-especially before dropping the last `ShellProcess`. A borrow holds the watch read lock and can
+Use copied verdicts and release all watch borrows before teardown, especially before dropping
+the last `ShellProcess`. A borrow holds the watch read lock and can
 block publication while teardown joins the publisher. Keep that join off the async dispatcher
 and deadline-critical paths, and test retirement racing with publication.
 
@@ -278,9 +283,9 @@ custody rules live in shared code (`shell-core/platform/child.rs`), so every pla
 against a scripted child; macOS supplies the system calls (`platform/macos/child.rs`):
 `posix_spawn` with an empty environment, an exact-pid `waitpid(WNOHANG)`, SIGKILL, and a read of
 SIGCHLD's disposition. On macOS the link's attempts go through `platform::connect` to
-`connect_pair`, which returns the child's owner with the connection; Windows and Linux keep
-`connect_brain` and get no owner. Nothing reaches the link on macOS yet: the Mac shell opens only
-the disconnected window, so no child starts.
+`connect_pair` (`platform/connect/pair.rs`), which returns the child's owner with the connection;
+Windows and Linux keep the detached route's `connect_brain` and get no owner. On macOS only the
+debug Dev NativeShell build with the `first-light` feature links, so only it starts a child.
 
 - **What the child inherits.** `start_brain` makes the two socket pairs (`platform/macos/pair.rs`)
   and spawns the brain with `--parent-bound` as its only argument, an empty environment and

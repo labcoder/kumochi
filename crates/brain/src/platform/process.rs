@@ -53,16 +53,7 @@ pub enum Containment {
 /// Reports the adapter for a launch mode, without changing runtime admission.
 #[must_use]
 pub const fn containment(mode: Mode) -> Containment {
-    match mode {
-        Mode::Detached if cfg!(windows) => Containment::RuntimeEnabled(ContainmentTier::Kernel),
-        Mode::ParentBound if super::supports(Mode::ParentBound) => {
-            Containment::RuntimeEnabled(ContainmentTier::Group)
-        }
-        Mode::ParentBound if cfg!(target_os = "macos") => {
-            Containment::Staged(ContainmentTier::Group)
-        }
-        _ => Containment::Unsupported,
-    }
+    super::launch_containment(mode)
 }
 
 /// Exercises the real parent watch in the shell's isolated headless child fixture.
@@ -77,8 +68,7 @@ pub fn group_parent_fixture(
 ) -> std::io::Result<()> {
     use std::io;
 
-    use super::ShellProcess;
-    use super::shell_process::Verdict;
+    use crate::shell_process::{ShellProcess, Verdict};
 
     let shell = ShellProcess::arm_parent().map_err(io::Error::other)?;
     shell
@@ -172,34 +162,5 @@ impl fmt::Debug for Spawned {
             .field("stdout", &self.stdout.is_some())
             .field("stderr", &self.stderr.is_some())
             .finish()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Containment, ContainmentTier, Mode, containment};
-
-    #[test]
-    fn only_windows_detached_and_mac_first_light_can_attempt_runtime_admission() {
-        let (detached, parent_bound) = if cfg!(windows) {
-            (
-                Containment::RuntimeEnabled(ContainmentTier::Kernel),
-                Containment::Unsupported,
-            )
-        } else if cfg!(all(target_os = "macos", feature = "first-light")) {
-            (
-                Containment::Unsupported,
-                Containment::RuntimeEnabled(ContainmentTier::Group),
-            )
-        } else if cfg!(target_os = "macos") {
-            (
-                Containment::Unsupported,
-                Containment::Staged(ContainmentTier::Group),
-            )
-        } else {
-            (Containment::Unsupported, Containment::Unsupported)
-        };
-        assert_eq!(containment(Mode::Detached), detached);
-        assert_eq!(containment(Mode::ParentBound), parent_bound);
     }
 }

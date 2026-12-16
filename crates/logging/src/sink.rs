@@ -1,4 +1,4 @@
-//! File ownership boundary for the dormant shared logger.
+//! File ownership boundary for the shared logger.
 
 use std::io;
 
@@ -6,12 +6,13 @@ use time::Date;
 
 pub(crate) mod owner;
 
-pub(crate) const KEEP_FILES: usize = 7;
-
+/// Why a log file couldn't be opened or pruned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum Error {
+pub enum Error {
+    /// Creating, opening or writing the file failed.
     #[error("log object operation failed")]
     Open(io::ErrorKind),
+    /// The file or its folder failed admission: owner, mode, type or identity.
     #[error("log object admission refused")]
     SecurityRefused,
 }

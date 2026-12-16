@@ -663,8 +663,8 @@ impl Session {
                         | SettingsOp::SetHoldToTalk(false)
                         | SettingsOp::RemoveVoice(VoicePart::SpeechInput)
                 )
-                | ControlToBrain::Connection(_)
         ) || matches!(message, ControlToBrain::AccountOp(op) if op.changes_hold_route())
+            || matches!(message, ControlToBrain::Connection(op) if op.changes_hold_route())
             || self.io.queued
                 && matches!(message, ControlToBrain::Settings(op) if changes_hold_consent(op))
     }
@@ -3822,7 +3822,10 @@ fn watch<const SCOPED: bool>(
                     return;
                 }
             }
-            Ok(Some(ControlToShell::NoVisual { .. })) => {}
+            // This shell never begins a key check, so there is no attempt to answer.
+            Ok(Some(
+                ControlToShell::NoVisual { .. } | ControlToShell::AnthropicKeyCheck { .. },
+            )) => {}
             Ok(Some(ControlToShell::FixtureEngineActive)) => {
                 #[cfg(debug_assertions)]
                 if events

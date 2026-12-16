@@ -327,3 +327,24 @@ fn an_absent_marker_flushes_its_folder() {
     assert!(matches!(marker(&path), Ok(None)));
     assert_eq!(flushes(), before + 1);
 }
+
+#[test]
+fn a_held_absent_marker_flushes_its_folder() {
+    let scratch = Scratch::new();
+    let (folder, name, user) = held_parent(&scratch.join("marker")).expect("the held folder");
+    let before = flushes();
+    assert_eq!(held_marker_len(&folder, &name, user), Ok(None));
+    assert_eq!(flushes(), before + 1);
+}
+
+#[test]
+fn a_held_marker_gone_after_its_look_is_an_error_not_absent() {
+    let scratch = Scratch::new();
+    let path = scratch.join("marker");
+    mark_len(&path, 3).expect("a marker");
+    let (folder, name, user) = held_parent(&path).expect("the held folder");
+    let _hook = on_step(move |_| fs::remove_file(&path).expect("deleted after the look"));
+    let before = flushes();
+    assert_eq!(held_marker_len(&folder, &name, user), Err(Untrusted::Io));
+    assert_eq!(flushes(), before, "an error flushes nothing");
+}

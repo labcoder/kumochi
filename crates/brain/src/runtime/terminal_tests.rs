@@ -23,7 +23,7 @@ use super::{
 };
 use crate::coordinator::StoreOp;
 use crate::ipc;
-use crate::platform::shell_process::{Unconfirmed, Verdict};
+use crate::shell_process::{Unconfirmed, Verdict};
 use crate::tap::Tap;
 use crate::test_support::{self, Scratch};
 
@@ -155,7 +155,7 @@ async fn scoped_gate_quit_checks_the_peer_between_watcher_polls() {
 
     for state in [1, 2, 0] {
         let alive = Arc::new(AtomicU8::new(0));
-        let peer = crate::platform::ShellProcess::fixture(7, Arc::clone(&alive));
+        let peer = crate::shell_process::ShellProcess::fixture(7, Arc::clone(&alive));
         let (frames, _heard) = mpsc::channel(1);
         let (mut input, mut shell) = tokio::io::duplex(256);
         let quit = Cell::new(None);
@@ -281,6 +281,36 @@ async fn a_quit_latches_without_waiting_for_room_and_keeps_only_its_prefix() {
     pair.send_replace(true);
     parent.send_replace(Verdict::Exited);
     assert_eq!(fence.check(), None);
+}
+
+#[tokio::test]
+async fn a_key_submission_marker_ends_the_pair_before_its_frame_is_read() {
+    use kumochi_protocol::message::ConnectionOp;
+
+    let (frames, mut accepted) = mpsc::channel(4);
+    let quit = Cell::new(None);
+    let marker = ControlToBrain::Connection(ConnectionOp::SubmitAnthropicKey { request: 1 });
+    let private = [0x41; 64];
+    let bytes = [
+        control(&delete(FIRST)),
+        control(&marker),
+        private.to_vec(),
+        control(&delete(LATER)),
+    ]
+    .concat();
+    let mut input = bytes.as_slice();
+    assert_eq!(
+        timeout(
+            LIMIT,
+            read_control::<false>(&mut input, &frames, &quit, None)
+        )
+        .await
+        .unwrap(),
+        Ended::Broken("unexpected key submission")
+    );
+    assert_eq!(accepted.try_recv().unwrap().0, delete(FIRST));
+    assert_eq!(accepted.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+    assert_eq!(input, [private.to_vec(), control(&delete(LATER))].concat());
 }
 
 fn exhausted_queue() -> std::cell::RefCell<DataQueue> {

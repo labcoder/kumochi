@@ -2739,7 +2739,6 @@ fn a_screenshot_arrives_before_its_purpose_on_each_route() {
     let image = Jpeg::sealed(
         Zeroizing::new(vec![0xFF, 0xD8, 0xFF, 0xD9]),
         Geometry::FIXTURE.picture,
-        #[cfg(windows)]
         None,
     );
     let screen = Screen::Picture(image, None, Geometry::FIXTURE);

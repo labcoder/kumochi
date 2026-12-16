@@ -23,7 +23,8 @@ pub enum ConnectionKind {
     LocalChat,
 }
 
-/// Something the user asked of a Claude connection; answered by one
+/// Something the user asked of a Claude connection. A key check's steps are answered by
+/// [`crate::message::ControlToShell::AnthropicKeyCheck`] or not directly; every other op by one
 /// [`crate::message::ControlToShell::Connections`].
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConnectionOp {
@@ -61,6 +62,52 @@ pub enum ConnectionOp {
         /// The shell's outstanding recovery check number.
         request: u64,
     },
+    /// Start checking a typed key before anything is saved; no key travels with it.
+    BeginAnthropicKeyCheck {
+        /// The shell's attempt number, unique on this connection.
+        request: u64,
+        /// The saved revision the key would replace, or `None` when no key is saved.
+        target: Option<u64>,
+    },
+    /// The marker for one private key frame that follows it directly on this pipe. Sent only
+    /// after [`KeyCheckOutcome::ReadyToSubmit`] for the same attempt.
+    SubmitAnthropicKey {
+        /// The attempt the frame belongs to.
+        request: u64,
+    },
+    /// Save the key the attempt checked; the only step that changes the saved key.
+    CommitAnthropicKey {
+        /// The checked attempt.
+        request: u64,
+    },
+    /// Give up the attempt; nothing is saved.
+    CancelAnthropicKeyCheck {
+        /// The attempt to give up.
+        request: u64,
+    },
+}
+
+impl ConnectionOp {
+    /// Whether dispatch must fence held input and any sign-in owned by the shell. A key check's
+    /// steps before its Commit change no route.
+    #[must_use]
+    pub const fn changes_hold_route(self) -> bool {
+        match self {
+            Self::BeginAnthropicKeyCheck { .. }
+            | Self::SubmitAnthropicKey { .. }
+            | Self::CancelAnthropicKeyCheck { .. } => false,
+            Self::AnthropicKeyStaged { .. }
+            | Self::CheckAnthropicKey
+            | Self::RemoveAnthropicKey { .. }
+            | Self::ConnectClaudeCode
+            | Self::CancelClaudeSignIn
+            | Self::DisconnectClaudeCode
+            | Self::FindClaudeCode
+            | Self::BeginAnthropicKeyStage { .. }
+            | Self::ReconcileAnthropicKey { .. }
+            | Self::CommitAnthropicKey { .. } => true,
+        }
+    }
 }
 
 impl fmt::Debug for ConnectionOp {
@@ -78,6 +125,10 @@ impl fmt::Debug for ConnectionOp {
             Self::FindClaudeCode => f.write_str("FindClaudeCode"),
             Self::BeginAnthropicKeyStage { .. } => f.write_str("BeginAnthropicKeyStage"),
             Self::ReconcileAnthropicKey { .. } => f.write_str("ReconcileAnthropicKey"),
+            Self::BeginAnthropicKeyCheck { .. } => f.write_str("BeginAnthropicKeyCheck"),
+            Self::SubmitAnthropicKey { .. } => f.write_str("SubmitAnthropicKey"),
+            Self::CommitAnthropicKey { .. } => f.write_str("CommitAnthropicKey"),
+            Self::CancelAnthropicKeyCheck { .. } => f.write_str("CancelAnthropicKeyCheck"),
         }
     }
 }
@@ -137,6 +188,36 @@ pub enum KeyRemovalFailure {
     Changed,
     /// The worker couldn't commit the removal; the same revision can be retried.
     Unconfirmed,
+}
+
+/// Where one key check stands ([`ConnectionOp::BeginAnthropicKeyCheck`]). Content-free.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KeyCheckOutcome {
+    /// The brain is ready for the attempt's private frame.
+    ReadyToSubmit,
+    /// The provider accepted the key; nothing is saved until the shell commits it.
+    Checked,
+    /// The key was refused, locally or by the provider. Nothing changed.
+    Rejected(KeyRejection),
+    /// The key couldn't be checked. Nothing changed.
+    Unverified,
+    /// The key is saved at this authority revision.
+    Committed(u64),
+    /// The attempt couldn't run or finish.
+    Failed(KeyCheckFailure),
+    /// This connection can't carry a key at all; retrying on it can't help.
+    PairUnsupported,
+}
+
+/// Why a key check failed. Each can pass, unlike [`KeyCheckOutcome::PairUnsupported`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KeyCheckFailure {
+    /// The attempt or the saved key moved on.
+    Changed,
+    /// The key store or its worker couldn't take the work now.
+    Unavailable,
+    /// The save may or may not have committed; a recovery check settles it.
+    Unknown,
 }
 
 /// What the matching recovery Check established in the local credential store.

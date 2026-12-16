@@ -1,7 +1,8 @@
 //! `cargo xtask mac-bundle`: the Dev shell app with the brain nested in it as a background
 //! helper, each with its own provisioning profile, signed with a passed-in Apple Development
 //! identity (or, with `--beta`, a Developer ID one), checked as shipped, and its brain launched
-//! once to show the system accepts its entitlements.
+//! once to show the system accepts its entitlements. A `--beta` bundle is then notarized when
+//! this Mac has notarytool's keychain profile.
 
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,8 @@ use serde_json::{Value, json};
 use plist::{catalog_line, plist};
 use process::{bounded, command, pipe, wait_for};
 
+mod icon;
+mod notarize;
 mod plist;
 mod process;
 
@@ -61,6 +64,8 @@ pub(crate) const USAGE: &str =
                     Developer ID profiles), check the signed apps carry no get-task-allow,
                     the hardened runtime and their embedded profiles' App ID prefix and
                     groups, and launch the brain once: it must exit 69, not be killed;
+                    --beta then notarizes and staples it with notarytool's kumochi-notary
+                    keychain profile, or says it's dormant when this Mac has none;
                     prints no team, identity, profile or path";
 
 /// Which identity and profiles sign the bundle.
@@ -70,6 +75,15 @@ enum Mode {
     Dev,
     /// Developer ID, with Developer ID profiles, for beta artifacts.
     Beta,
+}
+
+/// Whether a signature carries Apple's secure timestamp, which notarization requires.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Timestamp {
+    /// Apple's timestamp service countersigns it, a network call.
+    Secure,
+    /// None, so signing stays offline.
+    Omitted,
 }
 
 /// Which shell the bundle carries.
@@ -186,6 +200,14 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     };
     checked(&utc_now()?)?;
     let (team, prefix) = (&shell.profile.team, &shell.profile.prefix);
+    let notary = notarize::profile();
+    // Asked before the build, so broken credentials fail fast and a dormant beta stays unstamped.
+    let notarizing = args.mode == Mode::Beta && notarize::configured(&notary)?;
+    let timestamp = if notarizing {
+        Timestamp::Secure
+    } else {
+        Timestamp::Omitted
+    };
 
     std::fs::create_dir(&args.out).context("creating the output folder, which must not exist")?;
     let features = args.features();
@@ -211,7 +233,8 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
                 role.microphone,
             ))?,
         )?;
-        sign(app, &file, &args.identity).with_context(|| format!("signing the {}", role.name))?;
+        sign(app, &file, &args.identity, timestamp)
+            .with_context(|| format!("signing the {}", role.name))?;
     }
     command(
         "/usr/bin/codesign",
@@ -229,6 +252,12 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         println!("{summary}");
     }
     println!("signed, verified and launched the bundle in the output folder");
+    if notarizing {
+        notarize::notarize(&shell_app, &args.out, &notary)?;
+        println!("notarized the bundle and stapled its ticket");
+    } else if args.mode == Mode::Beta {
+        println!("{}", notarize::dormant(&notary));
+    }
     Ok(())
 }
 
@@ -708,6 +737,9 @@ fn info(role: &Role<'_>) -> Result<Value> {
         Ui::MenuBar => info["LSUIElement"] = Value::Bool(true),
         Ui::Background => info["LSBackgroundOnly"] = Value::Bool(true),
     }
+    if role.ui != Ui::Background {
+        info["CFBundleIconFile"] = Value::String(icon::ICON_FILE.to_owned());
+    }
     if role.microphone == Microphone::Reads {
         info["NSMicrophoneUsageDescription"] = Value::String(catalog_line(
             include_str!("../../locales/en/shell.ftl"),
@@ -831,30 +863,44 @@ fn stage(role: &Role<'_>, app: &Path, built: &[(String, PathBuf)]) -> Result<()>
         &role.profile.bytes,
     )?;
     std::fs::write(contents.join("Info.plist"), plist(&info(role)?)?)?;
+    if role.ui != Ui::Background {
+        std::fs::create_dir(contents.join("Resources"))?;
+        std::fs::write(
+            contents.join(format!("Resources/{}.icns", icon::ICON_FILE)),
+            icon::app_icon()?,
+        )?;
+    }
     Ok(())
 }
 
-fn sign(app: &Path, entitlements: &Path, identity: &str) -> Result<()> {
+fn sign(app: &Path, entitlements: &Path, identity: &str, timestamp: Timestamp) -> Result<()> {
     let entitlements = entitlements
         .to_str()
         .context("an entitlements path that is text")?;
-    // shortcut: no secure timestamp or notarization, so a downloaded beta is refused by
-    // Gatekeeper on other Macs; add both before the beta leaves the owner's Macs.
     command(
         "/usr/bin/codesign",
-        &[
-            "--force",
-            "--timestamp=none",
-            "--options",
-            "runtime",
-            "--entitlements",
-            entitlements,
-            "--sign",
-            identity,
-        ],
+        &sign_args(entitlements, identity, timestamp),
         app,
     )
     .map(drop)
+}
+
+/// codesign's arguments before the app. Only a bundle that will be notarized is given a secure
+/// timestamp; every other signs offline.
+fn sign_args<'a>(entitlements: &'a str, identity: &'a str, timestamp: Timestamp) -> [&'a str; 8] {
+    [
+        "--force",
+        match timestamp {
+            Timestamp::Secure => "--timestamp",
+            Timestamp::Omitted => "--timestamp=none",
+        },
+        "--options",
+        "runtime",
+        "--entitlements",
+        entitlements,
+        "--sign",
+        identity,
+    ]
 }
 
 /// Runs `program` once, expecting exit 69 within `wait`. The brain refuses a bare launch with

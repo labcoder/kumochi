@@ -28,17 +28,30 @@ On Linux, direct file-logging startup returns `NativeRuntime` before resolving a
 ## macOS shell-file admission
 
 On macOS the shell's instance lock and file logger use these primitives: startup takes the lock
-in the admitted product folder, then starts the logger in the same storage. The logger and its
-owner live in shell-core (`platform::macos::Admitted`, over `platform::logging`), so either shell
-can start it.
+in the admitted product folder, then starts the logger in the same storage. The owner lives in
+shell-core (`platform::macos::Admitted`), so either shell can start it; the logger is
+`crates/logging` ([the Mac file logger](logging.md)).
+
+A lock that holds only the product folder's chain, as the parent-bound brain's custody does, reaches
+the rest of the folder through that chain without growing it:
+
+- `AdmittedLock::open_logs` makes or admits `logs` under the product folder on descriptors of its
+  own, and returns the storage the logger writes to. It checks the chain first, so a product folder
+  moved since locking gets no `logs`. A link or unsafe object at `logs` is refused, never repaired.
+  For a product-only lock, a later fault at `logs` fails that storage, not the lock's `check`.
+- `AdmittedLock::marker_len` reads the length of one plain file directly in the product folder,
+  admitted as `marker` admits an erase marker: `None` only when nothing has the name, after the
+  product folder is flushed so the absence is durable. A link, a folder, a second name, an invalid
+  name or a moved product folder is an error, never `None`. It lends no descriptor.
 
 The macOS shell-file primitives admit an OS-discovered Support candidate without
 creating its ancestors. The read-only anchor walk independently requires local, ownership-enforced
 APFS volumes; product/log directories and private files cannot cross the Support volume. Legacy
 `hold_chain` still refuses every device crossing. A name recheck compares a folder's identity,
 owner and mode but not its link count, which moves as subfolders come and go. Private directories require current UID/0700;
-regular files require current UID/0600, one link, the same ACL/identity inspection, and checked
-no-follow/nontruncating relative acquisition. Opaque lock/log owners retain their admitted
+lock and log files require current UID/0600, one link, the same ACL/identity inspection, and checked
+no-follow/nontruncating relative acquisition. An erase marker isn't held to 0600: `marker` and
+`marker_len` take any plain file with one name that only this user may change. Opaque lock/log owners retain their admitted
 ancestors, expose no file/descriptor/path escape, and logs support shared-reference append writes.
 Creation/open I/O errors are distinct from failed privacy/type/ACL/identity admission.
 

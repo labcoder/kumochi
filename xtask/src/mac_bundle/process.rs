@@ -4,7 +4,7 @@
 use std::io::Write as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, ensure};
@@ -85,17 +85,34 @@ pub(super) fn pipe(program: &str, args: &[&str], input: &[u8]) -> Result<Vec<u8>
     bounded(program, &mut command, Some(input), TOOL_WAIT)
 }
 
-/// Runs `command` in its own process group within `wait`, feeding `input` and draining both
-/// outputs as it runs, so a large one can't stall it. At the deadline the whole group is stopped
-/// once, so a helper holding a pipe ends too; a pipe still open [`STOP_GRACE`] later fails the
-/// task instead of holding it. The child is reaped on every path, and only after its pipes settle.
-/// Its stderr isn't shown, because it can name the team or the identity.
+/// Runs `command` like [`output`] and requires it to succeed; its stdout. Its stderr isn't shown,
+/// because it can name the team or the identity.
 pub(super) fn bounded(
     program: &str,
     command: &mut Command,
     input: Option<&[u8]>,
     wait: Duration,
 ) -> Result<Vec<u8>> {
+    let output = output(program, command, input, wait)?;
+    ensure!(
+        output.status.success(),
+        "{program} failed ({}, {} bytes of stderr withheld)",
+        output.status,
+        output.stderr.len()
+    );
+    Ok(output.stdout)
+}
+
+/// Runs `command` in its own process group within `wait`, feeding `input` and draining both
+/// outputs as it runs, so a large one can't stall it. At the deadline the whole group is stopped
+/// once, so a helper holding a pipe ends too; a pipe still open [`STOP_GRACE`] later fails the
+/// task instead of holding it. The child is reaped on every path, and only after its pipes settle.
+pub(super) fn output(
+    program: &str,
+    command: &mut Command,
+    input: Option<&[u8]>,
+    wait: Duration,
+) -> Result<Output> {
     use std::io::Read as _;
     let deadline = Instant::now() + wait;
     let mut child = command
@@ -181,12 +198,15 @@ pub(super) fn bounded(
         .filter(|_| !late)
         .with_context(|| format!("{program} didn't finish within {wait:?}"))?;
     let [written, out, err] = streams.map(|stream| stream.context("a pipe result"));
-    let err = err??;
-    ensure!(
-        status.success(),
-        "{program} failed ({status}, {} bytes of stderr withheld)",
-        err.len()
-    );
-    written??;
-    out?.map_err(Into::into)
+    let stderr = err??;
+    let stdout = out??;
+    // A child that failed may have stopped reading its input first, so its status comes first.
+    if status.success() {
+        written??;
+    }
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }

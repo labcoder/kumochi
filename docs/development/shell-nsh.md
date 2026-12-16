@@ -115,11 +115,26 @@ reject a hide still waiting for full screen to end. Unlike explicit `Focus`, thi
 the app, so a delayed request can't take back the keyboard after a switch away.
 
 The Mac runner's `on_user_quit` hook sends Quit from the Dock, app menu or Command-Q to the
-same pump decision as tray Quit, including the working-task warning and Cancel. AppKit's
-ordinary termination request is cancelled while the shell decides. NativeShell checks the
+same pump decision as tray Quit, including the working-task warning and Cancel. NativeShell checks the
 `aevt`/`quit` Apple event's `why?` parameter (falling back to the attribute). Only actual
 logout (`rlgo`), restart (`rest`) and shutdown (`shut`) reach the root's system quit listener,
 with the system reply pending. Quit All, missing and unknown reasons remain user quits.
+The app menu's Quit and Command-Q come with no Apple event, so AppKit's termination is
+cancelled while the shell decides. Any other quit Apple event, such as the Dock's Quit or
+System Settings' Quit & Reopen after a privacy grant, has a sender waiting for the outcome.
+So the runner answers it `TerminateLater` while the same pump decision runs, and owes AppKit
+a [reply](https://developer.apple.com/documentation/appkit/nsapplication/reply(toapplicationshouldterminate:)).
+The shell's quit approves it. The pump's decline refuses it at once and makes a later Quit the
+app's own. That decline is `Ask::Declined`, sent through `Host::quit_declined`, and the pump
+sends it when it accepts a Cancel (the question's or General's), when a question closes before
+anyone answers it, and when a quit is asked for while a cancelled question closes. A Cancel the
+pump ignores, because Quit already won, declines nothing. Answering Cancel and then quitting
+anyway closed Kumochi without Settings reopening it (OSC-1741). A user decision has no
+deadline: it lasts as long as the question, so the question never outlives the request. A
+repeat request gets Cancel and adds no second promise. A logout, restart or shutdown during
+the decision still reaches the system listener, and the decision's Cancel no longer refuses
+it. Only a session end can add a second wait, since refusing it would stop the logout. Its
+110-second expiry refuses each wait, and an approval's one reply ends the process.
 The quit's last
 step, `Host::release`, empties the slot on the blocking pool: the log closes, then the lock is
 released. The quit writes nothing after it; a later line from NativeShell's teardown or the link's
@@ -130,8 +145,8 @@ first, from the link's `Refusal`: a brain whose custody refused the data folder 
 folder and the way out, a busy brain its 75, anything else its kind in words. Two profile refusals
 after READY also get a line, without changing the shell's exit code: preserve and move the folder
 aside if the store is missing or empty and an old copy may remain (79), or finish a possible pending erase
-with a build that can complete it (80). After a logout's quit, `AppKit`
-ends the process itself. `main` holds the slot (`Hold`) for the process's life, as Windows'
+with a build that can complete it (80). After a quit Apple event's quit, logout's included,
+`AppKit` ends the process itself, with status 0 and no stderr line. `main` holds the slot (`Hold`) for the process's life, as Windows'
 `main` holds its lock, and empties it if the quit didn't.
 
 **The dock's window.** The Mac's `REPORT` wires `Surfaces`, `Escape`, `Drawing` and `Keys`,
@@ -453,9 +468,10 @@ Each backend answers `Scheme` itself: Windows reads the registry value its windo
 Match system (`AppsUseLightTheme`), the Mac reads `AppleInterfaceStyle`, which the app's own
 appearance leaves alone, and `Unsupported` says dark, the palette's default.
 
-`dormant.rs` answers every trait but `Host` and `Scheme` for a backend that marks itself `Dormant`: the
-Mac, until each of its roles lands, and `Unsupported`, though its `start` refuses before the root
-runs. `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
+`dormant.rs` answers `Watch`, `Login` and `Aids` for a backend marked `DormantWatch`, `DormantLogin` and
+`DormantAids`, which only `Unsupported` carries now, though its `start` refuses before the root runs.
+The Mac answers each in its own file under `platform/macos/`; its screen and fullscreen watches and
+its microphone list still answer as the dormant ones do. `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
 `DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
 menu bar item and serves the typing panel. `Keys` answers for a backend marked `DormantKeys`:
 `Unsupported`, whose `escape` would be its own plain Esc lease if it had one. A dormant `REPORT` wires none of those roles, so the pump fails the
@@ -524,7 +540,7 @@ Settings is drawn as Paper lays it out, from five more:
   the pointer's tint lies over the picture only, not behind the ring and label. The picture is
   hidden from screen readers, so the radio keeps its name, role, checked state and arrow keys.
   `settings_view::preview` draws the pictures: Dusk's and Day's skies stay the same in either
-  look, and the backdrops show this look's `glass` and `background`. The skies, the blur behind
+  look, and the backdrops show this look's `glass-thin`, `glass` and `background`. The skies, the blur behind
   and Solid's stripes are `preview-*` tokens. The picture dims while the choice can't be made.
   `ui::tab::section_tab` is the section list's row.
 
@@ -564,9 +580,10 @@ nothing is saved beside it, so a choice the user made in Task Manager is what th
 - The platform's `Login` trait owns the entry. On Windows (`platform/windows/login.rs`) it is the
   per-user Run value, named for the edition (`ProductIdentity::display_name`, so a Dev build
   never touches an installed Kumochi) and holding this executable's quoted path, read with Task
-  Manager's Startup apps record of it (`login_state`). The Mac's `SMAppService` status is the
-  same contract, but its backend is dormant: `LOGIN` is false, nothing asks the system, and the
-  row isn't drawn.
+  Manager's Startup apps record of it (`login_state`). On the Mac (`platform/macos/login.rs`) it
+  is NativeShell's `LoginItem`, `SMAppService.mainApp`, whose approval wait in System Settings'
+  Login Items reads as `OffInStartupApps`. `LOGIN` stays false there until a signed bundle's
+  register, approval and removal are checked, so the row isn't drawn and nothing asks the system.
 - General showing asks `GeneralPress::ReadLogin` where the system keeps an entry (as Voice asks
   for its microphones), since Startup apps can change it meanwhile; a switch press asks
   `OpenAtLogin` under the settings view it was pressed on. The pump keeps one read or change out
@@ -662,8 +679,7 @@ The application root passes the saved Look to NativeShell's live color-scheme ac
 updates the window surface, including any open Settings window and typing panel. Returning to
 Match system restores live system theme tracking, and the first commit after it is already in the
 system's scheme: NativeShell's core resolves the look over the system's scheme it last heard, which
-the Windows backend keeps reporting while a look is forced (below, OSC-924). The Mac backend still
-reports the forced look, so there a commit can show the old look until its next report. Gate
+both backends keep reporting while a look is forced (below, OSC-924 and OSC-1758). Gate
 capture presets can override display, but never write the choices to disk.
 Drawings follow the look: `Theme::light()` for Day and the dark default for Dusk. The pump hands
 a saved Day or Dusk to the drawing owner as soon as settings arrive, before the window has
@@ -679,13 +695,22 @@ without remounting, restarting the animation, or waking a settled pose.
 ### The backdrop
 
 The peek and the Chat panel are one view, `ui::card::ground`, which grows along the reveal. What
-it asks for is `ui::theme::Backdrop`: Blurred, the default, or Solid.
+it asks for is `ui::theme::Backdrop`: Glass, the default, Blurred, or Solid. They are ordered by
+what they need from the system (Solid nothing, Blurred a blur, Glass the system's glass), and
+`ui::theme::effective` lowers the choice to the richest the system draws, so the Glass default
+is Blurred on Windows.
 
+- **Glass** (macOS 26 and later): the `glass-thin` tint over NativeShell's `glass_effect`
+  (Regular), an `NSGlassEffectView` under the view's box and corners. It asks for no
+  `macos_backdrop`, which NativeShell would draw instead. The glass picks a light or a dark base
+  whatever the look, so the tint is as thick as muted text needs over either: Day's 84% is a
+  little lighter than its `glass`, Dusk's 80% matches it.
 - **Blurred:** the `glass` tint over NativeShell's per-view Windows backdrop
-  (`windows_backdrop`), a host backdrop brush placed under the view's box and corners.
+  (`windows_backdrop`), a host backdrop brush placed under the view's box and corners, or on
+  the Mac its behind-window, always active `NSVisualEffectView` (`macos_backdrop`).
 - **Solid:** the opaque `background`.
 
-Both get a one-point `border` hairline. The pill stays `background`. Every text field's
+Each gets a one-point `border` hairline. The pill stays `background`. Every text field's
 placeholder (`ui::theme::text_input`, which the composer and the Tasks and model searches share)
 is three quarters of `foreground`; left unset, Windows paints half, which is under 4.5:1 on the
 Tasks search's `secondary` fill on glass. On the composer's `card` over Dusk glass over a white
@@ -712,8 +737,10 @@ The root owns three values:
 - `requested`: the last confirmed choice from the brain, shared with the Settings window.
 - `drawable`: the richest backdrop the system can draw now. It starts at Solid.
 - `backdrop`: the requested material limited to what is drawable, which the ground reads.
-  If Blurred is unavailable, Settings hides its Backdrop row and the card is Solid without
-  changing the saved choice. The pill and the Settings page remain opaque.
+  Settings lists only the backdrops the system draws, richest first, and marks the effective
+  one, so a saved Glass reads as Blurred on Windows. With only Solid drawable it hides its
+  Backdrop row and the card is Solid without changing the saved choice. The pill and the
+  Settings page remain opaque.
 
 The ground's colour and its backdrop are reactive props, so a change repaints an open peek or
 panel in place.
@@ -732,6 +759,16 @@ panel in place.
   fails later sends Solid.
 - An accepted quit queues the unsubscribe on the UI thread at once, before the binding's retire,
   whose barrier a timeout skips.
+
+On the Mac, `platform::macos::watch` feeds it through shell-core's `TransparencyWatch`: Solid
+while Reduce Transparency is on, otherwise Glass where AppKit has `NSGlassEffectView` (looked up
+once at start; macOS 26 and later) and Blurred before it. Reduce Transparency (System Settings →
+Accessibility → Display) is read on the main thread right after subscribing to
+`NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification` and again at each, which asks for no
+permission, so Glass falls back to Solid live. Its `cursor` and `primary_display` are read on
+shell-core's `desktop`, and its input counter is shell-core's
+`keys::input_stamp` (`CLOCK_MONOTONIC_RAW`, the brain's Mac clock); the screen and fullscreen
+watches stay dormant. The diagram below is the Windows path.
 
 ```mermaid
 flowchart LR
@@ -1344,7 +1381,7 @@ existing Needs you notice after a completion doesn't speak. The alert carries on
 localized status, never the task title, and its `Debug` prints a length.
 
 The adapter delivers in pump order and defers an alert during a nested native placement.
-Before raising it, the UI thread checks the opening read back as shown, the pump's live
+On Windows, before raising it, the UI thread checks the opening read back as shown, the pump's live
 witness, and whether the link is quitting or restarting after an erase. Closing, replacing the
 peek with Chat or a drag preview, losing the dock, or ending the shell invalidates a queued alert.
 This does not cancel speech Windows already accepted.
@@ -1375,9 +1412,13 @@ unchanged), so it isn't used. An event raised on a window's
 host provider reached no UI Automation client, so the alert has its own provider, written by hand
 because windows-rs's `#[implement]` can't answer an unsupported pattern with a null pointer. It
 isn't agile, so COM calls it on the UI thread, and once the dock's binding retires it answers
-`UIA_E_ELEMENTNOTAVAILABLE`. NVDA, JAWS, other Narrator settings and macOS are unverified; a
-macOS adapter would post `NSAccessibilityAnnouncementRequestedNotification` on the application
-at medium priority.
+`UIA_E_ELEMENTNOTAVAILABLE`. NVDA, JAWS and other Narrator settings are unverified.
+
+On the Mac (`platform/macos/aids.rs`) NativeShell's `announce_for_accessibility` is the
+adapter: its Mac backend posts `NSAccessibilityAnnouncementRequestedNotification` on the
+application at medium priority, which needs no window of its own. The UI thread only reads the
+confirmed dock's peek opening, after any Place; the witness, quit and erase checks and the call run on the
+engine thread, where NativeShell takes it. `VoiceOver` hearing it is unverified.
 
 ### The tray
 
@@ -1522,8 +1563,11 @@ custody's, so an older editor can't overwrite them after a handover.
 
 Open as window asks `presence::wanted::Surfaces` for a window generation. The native owner
 reports `Shown` and shows the contents once the new window is visible; the reducer then hides the
-old panel. Focus never gates that: Windows can refuse it to a window opened after the tray menu
-closes, and the requested tab's field focus then waits for the first real focus. A tray open that
+old panel. On Windows a tray pick opens it in front: the menu's owner keeps the foreground the
+tray's click gave it until the window takes it, and the pump's `Next::TrayGiveBack` returns it at
+once for a pick that opens nothing (presence.md, the tray). Focus still never gates `Shown`:
+Windows can refuse it, for example with an elevated app in front, and the requested tab's field
+focus then waits for the first real focus. A tray open that
 reuses a shown window selects its tab at once, with the same wait for the field. Back to the dock asks for a panel on the current tab and keeps the window until
 the panel reports `Activated`. A refused panel leaves the window open. Close hides the pop-out
 without quitting; close confirms the native window is hidden, not just minimized. Minimize leaves
@@ -2022,7 +2066,10 @@ sequenceDiagram
   (`on_key_with`, `When::Always`), since a focused text field never hands those to a view's key
   listener on Windows; so Tab doesn't leave the search, and Esc closes only the picker, never the
   panel. Enter is the search's submit. The highlighted row scrolls into view. Leaving the chat
-  closes it, and a pick that couldn't be sent puts it back on the chip's model.
+  closes it, and a pick that couldn't be sent puts it back on the chip's model. The panel and the
+  pop-out both mount the box and Settings › Models over one projection, so `model_chip` opens its
+  popover only while its host is admitted (Settings' also while it's on Settings). Otherwise a
+  hidden host's popover opened too; macOS shows it in a child panel of its hidden window (OSC-1766).
 - **The model line.** A committed choice comes back as a stored `ModelChanged` event and is shown
   as a centred caption, "Now on Terra · High", named by shell-core's `picker::changed_line` from
   the catalogs the pump copies into the chat on each `Models`. A model no catalog lists is named
@@ -3439,11 +3486,16 @@ reported the forced scheme, so the core and `colorScheme()`, which resolve the a
 took it for the system's. Returning to Match system then committed in the old look until the
 backend's next report, a round trip through the engine thread that a `WM_PAINT` can beat (OSC-924).
 An appearance change alone now leaves the environment as it is and re-themes the backend's own
-parts (`environment_applied`). The Mac, Linux, GPUI and terminal backends upstream still report
-the forced scheme. Upstreaming caveat: an embedder that forces a look only through
-`AppOptions::appearance`, with a root that never sets one, now gets the backend's chrome in that
-look and its components in the system's; Kumochi sets the look through the engine, so it never
-takes that path.
+parts (`environment_applied`). The macOS backend's patch keeps the same contract (OSC-1758): its
+environment reads the application's effective appearance, not the root view's, which the app's
+look forces, and observes it by key-value observing, since a forced root hears no system change.
+Its `system::dark` colors the surface's background and the navigation backdrops, which a look
+change re-colors, and the scroll indicators, which take the look when they next show. The Linux, GPUI and terminal backends upstream still report the forced scheme.
+Upstreaming caveats: an embedder that forces a look only through `AppOptions::appearance`, with a
+root that never sets one, now gets the backend's chrome in that look and its components in the
+system's; on the Mac, an embedded `AppView` takes its host application's appearance as the
+system's, not its host window's. Kumochi sets the look through the engine in its own windows, so it
+never takes either path.
 
 The Windows backend's patch also releases an idle shader device. Upstream keeps a surface's
 device from its first shader mount until the window closes, with a hot driver thread at rest.
@@ -3525,7 +3577,8 @@ row and inset (`scroll::reader_sample`). A counted scroll command drops trackpad
 shown, so End or Latest is never followed by an older reader move carrying the command's count.
 `cargo test -p nsh-platform-macos --lib reader_input` and `--lib a_counted_command` check them. The patch also drops the package's dev-dependencies, which only its integration tests
 use, so Cargo runs its unit tests from the workspace. The tray tests run only on a Mac:
-`cargo test -p nsh-platform-macos --lib tray::tests`.
+`cargo test -p nsh-platform-macos --lib tray::tests`. The patch also exports the backend's
+`LoginItem`, which the core reaches only asynchronously and without its approval wait.
 
 The macOS patch implements `sensitive::Editors` for a single line. `Surface::new` installs the
 main-thread handler; a ticket finds a mounted editor by node and process-wide epoch, not by

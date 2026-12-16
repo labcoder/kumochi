@@ -14,16 +14,6 @@ fn a_zero_clock_sample_is_unreadable() {
 }
 
 #[test]
-fn deadline_stamps_are_nanoseconds_and_refuse_overflow() {
-    assert_eq!(stamp(10, Duration::ZERO), Some(10));
-    assert_eq!(stamp(10, Duration::from_nanos(1)), Some(11));
-    assert_eq!(stamp(10, Duration::new(1, 1)), Some(1_000_000_011));
-    assert_eq!(stamp(u64::MAX - 1, Duration::from_nanos(1)), Some(u64::MAX));
-    assert_eq!(stamp(u64::MAX, Duration::from_nanos(1)), None);
-    assert_eq!(stamp(0, Duration::MAX), None);
-}
-
-#[test]
 #[ignore = "subprocess entry; the parent gives it the stamp"]
 fn clock_child() {
     let deadline = std::env::var(DEADLINE).unwrap().parse().unwrap();

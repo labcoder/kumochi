@@ -1,3 +1,7 @@
+use std::thread;
+
+use super::detached::{connect_with, handshake_or_probe, open};
+use super::gate::gate_server;
 use super::*;
 
 #[test]

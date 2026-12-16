@@ -11,7 +11,8 @@ pub fn data_dir() -> Option<PathBuf> {
 
 /// The root trusted test scratch goes under: the commissioned fixture parent a native run names,
 /// else the temp folder, spelled canonically because storage never follows a link. Model storage
-/// is anchored there, so tests never reach Application Support.
+/// is anchored there, so tests never reach Application Support: storage refuses, before any
+/// scratch is made, a root that shares a folder with it.
 #[cfg(test)]
 pub(crate) fn trusted_fixture_root() -> PathBuf {
     let root = std::env::var_os("STORAGE_ADMISSION_FIXTURE_PARENT")

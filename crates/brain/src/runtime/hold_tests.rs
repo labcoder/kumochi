@@ -1713,7 +1713,7 @@ async fn data_eof_fences_before_grace_and_only_the_old_authenticated_stop_clears
 
 #[tokio::test]
 async fn capture_owner_exit_admits_only_the_new_recording_with_the_same_gesture() {
-    use crate::platform::ShellProcess;
+    use crate::shell_process::ShellProcess;
     use std::sync::atomic::AtomicU8;
 
     const A: [i16; 2] = [410, -860];
@@ -2032,7 +2032,7 @@ async fn loading_waits_only_for_the_same_held_gesture_and_never_fetches() {
 
 #[tokio::test]
 async fn a_replayed_receipt_from_the_same_live_shell_admits_the_next_hold() {
-    use crate::platform::ShellProcess;
+    use crate::shell_process::ShellProcess;
     use std::sync::atomic::AtomicU8;
     let scratch = Scratch::new("hold-replay-admits");
     let (mut brain, _release, _decoded, _) = input(&scratch, Vec::new(), "must not decode").await;
@@ -2103,7 +2103,7 @@ async fn sent_within(
 /// read, one acceptance once it can, the next hold is admitted, and no tick work is left.
 #[tokio::test]
 async fn an_unreadable_replayed_receipt_is_accepted_on_the_idle_connections_tick() {
-    use crate::platform::ShellProcess;
+    use crate::shell_process::ShellProcess;
     use std::sync::atomic::AtomicU8;
     let window = std::time::Duration::from_millis(1200);
     let scratch = Scratch::new("hold-replay-unreadable-idle");

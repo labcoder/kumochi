@@ -13,51 +13,74 @@ use nsh_core::element::{
     SharedString, Signal, Styled, View, cleanup, color, computed, dynamic, effect, px,
     run_on_main_thread, text, view, when,
 };
-use nsh_core::{AccessibilityRole, WindowsBackdrop};
+use nsh_core::{
+    AccessibilityRole, GlassEffect, MacOsBackdrop, MacOsBackdropBlending, WindowsBackdrop,
+};
 
 use crate::platform::shell::{DockGeometry, Hint, PeekCopy};
 use crate::ui::keycap::keycap;
 use crate::ui::motion::Reveal;
 use crate::ui::theme::{Backdrop, Size, Tone, length};
 
-fn surface(layer: View, reveal: Reveal) -> View {
+/// `layer` placed on the reveal's bounds, with the system's glass behind it while `glass` says so:
+/// one bound style part, so a moving reveal resolves one refinement a frame, glass or not.
+fn surface(layer: View, reveal: Reveal, glass: impl Fn() -> bool + 'static) -> View {
     layer.absolute().style_with(move |s| {
         let Some([left, top, width, height, radius]) = reveal.bounds.get() else {
             return s.hidden();
         };
-        s.left(px(left))
+        let s = s
+            .left(px(left))
             .top(px(top))
             .w(px(width))
             .h(px(height))
-            .rounded(px(radius))
+            .rounded(px(radius));
+        if glass() {
+            s.glass_effect(GlassEffect::Regular)
+        } else {
+            s
+        }
     })
 }
 
 /// The peek's and the panel's one ground: the `glass` tint over the system's blur when Blurred is
-/// asked for, the opaque `background` otherwise, both with a hairline. It must stay a plain
-/// sibling: a filter, an offscreen layer or a rounded clip around it would lose or spill the blur.
+/// asked for, the `glass-thin` tint over the system's glass for Glass, the opaque
+/// `background` otherwise, each with a hairline. It must stay a plain sibling: a filter, an
+/// offscreen layer or a rounded clip around it would lose or spill the material.
 pub(crate) fn ground(reveal: Reveal, backdrop: Memo<Backdrop>) -> View {
     let blurred = move || backdrop.get() == Backdrop::Blurred;
-    // shortcut: Blurred is a request; a window whose blur NativeShell can't make shows the tint
-    // over unblurred content and the app isn't told. Report a gap seen on a real machine upstream.
+    let glass = move || backdrop.get() == Backdrop::Glass;
+    // shortcut: Blurred and Glass are requests; a window whose material NativeShell can't make
+    // shows the tint over unblurred content and the app isn't told. Report a gap seen upstream.
     let ground = view()
         .bg(move || {
             let t = theme();
-            match t.color(Tone::Glass.token()) {
-                Some(glass) if blurred() => glass,
-                _ => t.background,
-            }
+            let tint = match backdrop.get() {
+                Backdrop::Blurred => t.color(Tone::Glass.token()),
+                Backdrop::Glass => t.color(Tone::GlassThin.token()),
+                Backdrop::Solid => None,
+            };
+            tint.unwrap_or(t.background)
         })
         .windows_backdrop(move || blurred().then(WindowsBackdrop::default))
+        .macos_backdrop(move || blurred().then(behind_window))
         .border_1()
         .border_color(|| theme().border);
-    surface(ground, reveal).opacity(move || {
+    surface(ground, reveal, glass).opacity(move || {
         if reveal.reduced() {
             reveal.visible()
         } else {
             1.0
         }
     })
+}
+
+/// The Mac's blur of what is behind the dock's transparent window, always active, since the dock
+/// never becomes key.
+fn behind_window() -> MacOsBackdrop {
+    let mut backdrop = MacOsBackdrop::default();
+    backdrop.blending = MacOsBackdropBlending::BehindWindow;
+    backdrop
 }
 
 pub(crate) fn contact(geometry: Signal<Option<DockGeometry>>, reveal: Reveal) -> View {
@@ -358,7 +381,7 @@ pub(crate) fn lines(
         })
         .child(first)
         .child(row);
-    surface(view(), reveal)
+    surface(view(), reveal, || false)
         .overflow_hidden()
         .role(AccessibilityRole::Group)
         .label(DEFAULT_ASSISTANT_NAME)

@@ -1,6 +1,7 @@
 //! The brain's instance item, whose calls storage makes, and the session custody lock in this
 //! edition's admitted product folder.
 
+use std::ffi::OsStr;
 use std::fs::TryLockError;
 use std::path::{Path, PathBuf};
 
@@ -8,9 +9,10 @@ use kumochi_protocol::constants::{DATA_DIR, ProductIdentity, SESSION_LOCK, Start
 use kumochi_protocol::message::CAPABILITY_LEN;
 use kumochi_storage::{
     AcquisitionError, AdmittedLock, ApplicationSupportError, InstanceWriter, ItemError,
-    ProductFolder, admit_support, application_support_dir, instance_edition,
+    ProductFolder, ShellStorage, admit_support, application_support_dir, instance_edition,
 };
 
+use crate::platform::Untrusted;
 use crate::startup::custody::CustodyError;
 use crate::startup::instance::{Added, InstanceStore};
 
@@ -70,6 +72,22 @@ impl InstanceLock {
     /// check stays possible: the store opens by pathname.
     pub(crate) fn intact(&self) -> bool {
         self.lock.check().is_ok()
+    }
+
+    /// The length of the erase marker `name` in the held product folder, or `None` when nothing
+    /// has that name, read through the held chain as storage's `marker_len` reads it.
+    pub(crate) fn marker_len(&self, name: &str) -> Result<Option<u64>, Untrusted> {
+        self.lock
+            .marker_len(OsStr::new(name))
+            .map_err(|error| match error {
+                AcquisitionError::Admission(error) => error.into(),
+                AcquisitionError::Open(_) => Untrusted::Io,
+            })
+    }
+
+    /// `logs` under the held product folder, made or admitted through the held chain.
+    pub(super) fn open_logs(&self) -> Result<ShellStorage, AcquisitionError> {
+        self.lock.open_logs()
     }
 }
 

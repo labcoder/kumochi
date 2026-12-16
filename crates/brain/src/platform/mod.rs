@@ -69,7 +69,7 @@ impl crate::startup::parent_bound::AdmissionPair for InheritedPair {
     )]
     fn admit(
         keyed: Self,
-        _: &ShellProcess,
+        _: &crate::shell_process::ShellProcess,
         _: tokio::time::Instant,
         _: impl FnOnce() -> kumochi_protocol::message::IssueSession,
     ) -> impl Future<Output = Option<Self>> {
@@ -88,7 +88,7 @@ impl crate::startup::parent_bound::AdmissionPair for InheritedPair {
         greeted: &mut Self,
         _: &mut crate::runtime::Brain,
         _: crate::runtime::Terminal,
-        _: &ShellProcess,
+        _: &crate::shell_process::ShellProcess,
         _: tokio::time::Instant,
     ) -> impl Future<Output = crate::runtime::Ended> {
         async move { match greeted.0 {} }
@@ -158,6 +158,19 @@ impl InstanceLock {
     pub(crate) fn intact(&self) -> bool {
         match *self {}
     }
+
+    pub(crate) fn marker_len(&self, _: &str) -> Result<Option<u64>, Untrusted> {
+        match *self {}
+    }
+}
+
+/// A log's blocking start, owned, so it runs off the dispatcher. It returns the started logger,
+/// which closes when dropped.
+pub(crate) type LogInstall = Box<dyn FnOnce() -> Result<Box<dyn Send>, crate::BrainError> + Send>;
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn brain_log(lock: &InstanceLock) -> Result<LogInstall, crate::BrainError> {
+    match *lock {}
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -226,6 +239,8 @@ pub(crate) use macos::instance::tests::{
 };
 #[cfg(target_os = "macos")]
 pub(crate) use macos::instance::{InstanceLock, KeychainItem as InstanceItem, instance_custody};
+#[cfg(target_os = "macos")]
+pub(crate) use macos::log::brain_log;
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::capture::{display_at, screen_capturer};
@@ -248,8 +263,18 @@ pub(crate) fn locate_claude(
 pub use windows::{WindowProbe, WindowSample, WindowSession};
 
 mod connected_shell;
+#[cfg(any(windows, target_os = "macos", test))]
+mod counter;
 #[cfg(not(windows))]
 mod fs;
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(
+        dead_code,
+        reason = "the Mac speech load policy is its first caller (G4)"
+    )
+)]
+mod library;
 #[cfg(target_os = "macos")]
 mod macos;
 mod model_files;
@@ -261,7 +286,7 @@ mod runtime_admission;
 mod session_lock;
 #[cfg(any(not(target_os = "macos"), test))]
 mod settings;
-pub(crate) mod shell_process;
+mod shell_process;
 pub(crate) mod speech_wire;
 mod tls_control;
 mod trust_roots;
@@ -272,7 +297,7 @@ pub(crate) mod voice_wire;
 mod voice_worker;
 
 pub(crate) use model_files::ModelFiles;
-pub(crate) use shell_process::ShellProcess;
+pub(crate) use shell_process::{ShellOwner, Unconfirmed, arm_parent};
 
 #[cfg(all(target_os = "macos", not(test)))]
 pub(crate) use macos::settings::{read_settings, write_settings};
@@ -325,7 +350,7 @@ pub(crate) fn test_is_link(metadata: &std::fs::Metadata) -> bool {
 }
 
 pub(crate) use connected_shell::connected_shell_pid;
-pub(super) use connected_shell::register_shell;
+pub(super) use connected_shell::{Registration, register_shell};
 #[cfg(not(target_os = "macos"))]
 pub(crate) const DATA_ROOT_ERROR: &str = "the local application data folder is unavailable";
 #[cfg(target_os = "macos")]
@@ -365,7 +390,7 @@ pub fn admit_gate(pid: std::num::NonZeroU32) -> std::io::Result<()> {
     }
 }
 
-pub(crate) fn gate_shell() -> Option<&'static ShellProcess> {
+pub(crate) fn gate_shell() -> Option<&'static crate::shell_process::ShellProcess> {
     #[cfg(windows)]
     if kumochi_protocol::constants::SCOPED_GATE {
         return windows::GATE_SHELL.get();
@@ -387,6 +412,8 @@ pub(crate) fn instance_pipe(
     create_owner_only(&name, instance)
 }
 
+#[cfg(target_os = "macos")]
+use macos::launch_containment;
 pub(crate) use pipe::{BridgeConnectError, ClientRefused};
 #[cfg(not(windows))]
 pub(crate) use pipe::{PipeClient, bridge_peer, client_image, open_bridge, shell_connection};
@@ -407,6 +434,24 @@ pub(crate) use protected::{
     remove_model_entry, remove_tree, resume_model_write, unmark, validate_model_path,
 };
 pub use runtime_admission::{Mode, admits_parent_bound, supports};
+#[cfg(windows)]
+use windows::launch_containment;
+
+/// No other system has a launch adapter.
+#[cfg(not(any(windows, target_os = "macos")))]
+const fn launch_containment(_: Mode) -> Containment {
+    Containment::Unsupported
+}
+
+#[cfg(all(test, not(any(windows, target_os = "macos"))))]
+#[test]
+fn no_launch_mode_has_an_adapter_elsewhere() {
+    for mode in [Mode::Detached, Mode::ParentBound] {
+        assert_eq!(containment(mode), Containment::Unsupported, "{mode:?}");
+        assert!(!supports(mode), "{mode:?}");
+    }
+}
+
 pub(crate) use runtime_admission::{require_mode, serve_speech, serve_voice};
 pub(crate) use session_lock::UnlockOnDrop;
 pub use session_lock::{SessionLock, SessionLockError};
@@ -423,6 +468,19 @@ pub(crate) use trust_roots::{
 };
 #[cfg(windows)]
 pub(crate) use windows::DumpExclusion;
+
+/// A buffer kept out of crash dumps. Only Windows Error Reporting lets a process exclude its own
+/// blocks, so elsewhere no registration is ever made and this can't exist.
+#[cfg(not(windows))]
+#[derive(Debug)]
+pub(crate) enum DumpExclusion {}
+
+#[cfg(not(windows))]
+impl DumpExclusion {
+    pub(crate) fn new(_start: *const u8, _len: usize) -> Option<Self> {
+        None
+    }
+}
 #[cfg(windows)]
 pub(crate) use windows::{PipeClient, bridge_peer, open_bridge, shell_connection};
 
@@ -477,8 +535,11 @@ pub(crate) fn spawn_lock_until(
     }
 }
 
-#[cfg(windows)]
 #[expect(unsafe_code, reason = "calls into the pinned sherpa-onnx C API")]
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "the Mac speech worker activates it (G4)")
+)]
 pub(crate) mod sherpa;
 
 #[cfg_attr(

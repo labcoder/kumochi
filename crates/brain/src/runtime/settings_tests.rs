@@ -550,7 +550,7 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
             shell.settled().await.appearance,
             AppearanceSettings {
                 look: Look::MatchSystem,
-                backdrop: Backdrop::Blurred,
+                backdrop: Backdrop::Glass,
                 kumo_rate: KumoRate::Balanced,
             }
         );
@@ -566,7 +566,7 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
             shell.answer().await.appearance,
             AppearanceSettings {
                 look: Look::Day,
-                backdrop: Backdrop::Blurred,
+                backdrop: Backdrop::Glass,
                 kumo_rate: KumoRate::Balanced,
             }
         );

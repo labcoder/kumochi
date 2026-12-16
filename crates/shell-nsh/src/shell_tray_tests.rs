@@ -13,7 +13,10 @@ use super::{
     Act, ControlToBrain, LinkEvent, NativeEvent, Next, Owed, Pick, SettingsPress, Shell,
     TypingEvent, Update,
 };
+use crate::platform::erase::Page;
 use crate::platform::settings_view::GeneralPress;
+use kumochi_shell_core::onboarding::Welcome;
+use kumochi_shell_core::presence::wanted::Tab;
 
 fn activity(shell: &mut Shell, thread: ThreadId) {
     shell.apply(settings_at(1, DockPosition::Center));
@@ -180,10 +183,14 @@ fn a_cancel_cannot_quit_or_reopen_until_that_question_withdraws() {
     working(&mut shell);
     let old = question(&mut shell, now);
     answer(&mut shell, old, Decision::Cancel, now);
-    assert_eq!(asks(&mut shell), [Ask::Dismiss(old)]);
+    assert_eq!(asks(&mut shell), [Ask::Dismiss(old), Ask::Declined]);
     answer(&mut shell, old, Decision::Quit { suppress: true }, now);
     shell.native(NativeEvent::Picked(Pick::Quit), now);
-    assert_eq!(asks(&mut shell), []);
+    assert_eq!(
+        asks(&mut shell),
+        [Ask::Declined],
+        "a quit asked for while Cancel closes the question is declined with it"
+    );
     assert!(!shell.quit);
     assert!(heard.is_empty(), "Cancel does not save anything");
     shell.native(NativeEvent::Tray(Reply::QuestionClosed(old)), now);
@@ -223,7 +230,7 @@ fn native_user_quit_asks_during_work_and_only_confirmation_ends_the_shell() {
     };
     let first = ask(&mut shell);
     answer(&mut shell, first, Decision::Cancel, now);
-    assert_eq!(asks(&mut shell), [Ask::Dismiss(first)]);
+    assert_eq!(asks(&mut shell), [Ask::Dismiss(first), Ask::Declined]);
     shell.native(NativeEvent::Tray(Reply::QuestionUnproved(first)), now);
     assert!(!shell.quit);
     assert!(shell.tray.blocks_capture());
@@ -401,7 +408,7 @@ fn a_pending_quit_question_still_allows_general_from_the_confirmed_peek() {
     assert_eq!(asks(&mut shell), []);
     assert!(!shell.quit);
     answer(&mut shell, ticket, Decision::Cancel, now);
-    assert_eq!(asks(&mut shell), [Ask::Dismiss(ticket)]);
+    assert_eq!(asks(&mut shell), [Ask::Dismiss(ticket), Ask::Declined]);
 }
 
 #[test]
@@ -524,7 +531,7 @@ fn a_cancelled_dialogs_saved_opt_out_clears_only_the_quit_warning_refusal() {
     assert_eq!(asks(&mut shell), [Ask::Saving(ticket)]);
     assert_eq!(heard.try_recv(), Ok(opt_out));
     answer(&mut shell, ticket, Decision::Cancel, now);
-    assert_eq!(asks(&mut shell), [Ask::Dismiss(ticket)]);
+    assert_eq!(asks(&mut shell), [Ask::Dismiss(ticket), Ask::Declined]);
     shell.native(NativeEvent::Tray(Reply::QuestionClosed(ticket)), now);
     refuse(&mut shell, ErrorKey::ConfigUnreadable);
     saved_choice(&mut shell, 1, Update::Unsolicited);
@@ -591,7 +598,7 @@ fn an_answer_at_the_save_deadline_cannot_quit_even_before_the_tick() {
         "a stale checked response cannot retry a save"
     );
     answer(&mut shell, ticket, Decision::Cancel, deadline);
-    assert_eq!(asks(&mut shell), [Ask::Dismiss(ticket)]);
+    assert_eq!(asks(&mut shell), [Ask::Dismiss(ticket), Ask::Declined]);
 }
 
 #[test]
@@ -626,7 +633,7 @@ fn an_unproved_withdrawal_keeps_capture_fenced_without_disabling_tray_quit() {
     working(&mut shell);
     let old = question(&mut shell, now);
     answer(&mut shell, old, Decision::Cancel, now);
-    assert_eq!(asks(&mut shell), [Ask::Dismiss(old)]);
+    assert_eq!(asks(&mut shell), [Ask::Dismiss(old), Ask::Declined]);
     shell.native(NativeEvent::Tray(Reply::QuestionUnproved(old)), now);
     assert!(shell.tray.blocks_capture());
     let current = question(&mut shell, now);
@@ -800,7 +807,7 @@ fn general_cancels_only_the_quit_ticket_its_current_host_showed() {
     };
     let stale = mounted_general_button(&mut shell, "Cancel Quit");
     answer(&mut shell, old, Decision::Cancel, now);
-    assert_eq!(asks(&mut shell), [Ask::Dismiss(old)]);
+    assert_eq!(asks(&mut shell), [Ask::Dismiss(old), Ask::Declined]);
     shell.native(NativeEvent::Tray(Reply::QuestionClosed(old)), now);
     let current = question(&mut shell, now);
     assert_ne!(current, old);
@@ -837,7 +844,7 @@ fn general_cancels_only_the_quit_ticket_its_current_host_showed() {
         "stale ticket, opening or settings view"
     );
     send(&mut shell, 1, cancel.clone());
-    assert_eq!(asks(&mut shell), [Ask::Dismiss(current)]);
+    assert_eq!(asks(&mut shell), [Ask::Dismiss(current), Ask::Declined]);
     send(&mut shell, 1, cancel.clone());
     assert_eq!(asks(&mut shell), [], "no duplicate dismissal");
     saved_choice(&mut shell, 1, Update::Answer);
@@ -922,7 +929,10 @@ fn mounted_general_offers_cancel_only_until_the_question_starts_closing() {
     core.run_component_tasks();
     items.extend(core.commit().expect("General updates on Open").items);
     let (button, cancel) = press_general_button(&mut core, &items, "Cancel Quit");
-    assert_eq!(deliver(&mut shell, cancel), [Ask::Dismiss(ticket)]);
+    assert_eq!(
+        deliver(&mut shell, cancel),
+        [Ask::Dismiss(ticket), Ask::Declined]
+    );
     core.run_component_tasks();
     items.extend(core.commit().expect("General updates on Closing").items);
     assert!(
@@ -1106,7 +1116,91 @@ fn only_the_live_popout_and_current_settings_can_cancel_the_same_question() {
         SettingsPress::General { generation: 2, .. }
     ));
     window(&mut shell, WindowEvent::Settings(current, fresh));
-    assert_eq!(asks(&mut shell), [Ask::Dismiss(ticket)]);
+    assert_eq!(asks(&mut shell), [Ask::Dismiss(ticket), Ask::Declined]);
     assert!(!shell.quit);
     assert!(heard.is_empty());
+}
+
+/// The Windows tray menu keeps the foreground for a pick that may open a window; the pump gives
+/// it back for every pick that opens none, such as Settings during Welcome or a Quit with no
+/// question. Mutation: never give it back, and Welcome's Settings leaves the keyboard nowhere.
+#[test]
+fn a_tray_pick_gives_the_foreground_back_unless_it_opens_a_window() {
+    let now = Instant::now();
+    let pick = |shell: &mut Shell, pick: Option<Pick>| {
+        shell.owed.clear();
+        shell.native(
+            NativeEvent::TrayMenu(crate::platform::test_tray_anchor([1900, 1030])),
+            now,
+        );
+        let [Ask::Menu(ticket, _, _)] = asks(shell)[..] else {
+            panic!("the tray menu opened");
+        };
+        shell.native(NativeEvent::Tray(Reply::MenuClosed(ticket, pick)), now);
+        let given_back = |owed: &Owed| matches!(owed, Owed::Next(Next::TrayGiveBack));
+        let window = |owed: &Owed| matches!(owed, Owed::Next(Next::Window(_)));
+        (
+            shell.owed.iter().any(given_back),
+            shell.owed.iter().any(window),
+        )
+    };
+    let settings = Some(Pick::Window(Tab::Settings));
+    let (mut ready, _) = connected(now);
+    assert_eq!(
+        pick(&mut ready, settings),
+        (false, true),
+        "ready: Settings opens"
+    );
+    let (mut welcome, _) = connected(now);
+    welcome.show(Page::Welcome(Welcome::Shortcut));
+    assert_eq!(
+        pick(&mut welcome, settings),
+        (true, false),
+        "Welcome refuses it"
+    );
+    for other in [
+        None,
+        Some(Pick::Position(DockPosition::Center)),
+        Some(Pick::Quit),
+    ] {
+        let (mut shell, _) = connected(now);
+        assert_eq!(pick(&mut shell, other), (true, false), "{other:?}");
+    }
+    let (mut busy, _) = connected(now);
+    working(&mut busy);
+    assert_eq!(
+        pick(&mut busy, Some(Pick::Quit)),
+        (false, false),
+        "Quit asks first"
+    );
+}
+
+#[test]
+fn a_question_closed_before_its_answer_declines_the_quit_once() {
+    let now = Instant::now();
+    let (mut shell, _heard) = connected(now);
+    working(&mut shell);
+    let ticket = question(&mut shell, now);
+    shell.native(NativeEvent::Tray(Reply::QuestionClosed(ticket)), now);
+    assert_eq!(asks(&mut shell), [Ask::Declined]);
+    shell.native(NativeEvent::Tray(Reply::QuestionClosed(ticket)), now);
+    assert_eq!(asks(&mut shell), []);
+    assert!(!shell.quit);
+    let unproved = question(&mut shell, now);
+    shell.native(NativeEvent::Tray(Reply::QuestionUnproved(unproved)), now);
+    assert_eq!(asks(&mut shell), [Ask::Declined]);
+}
+
+#[test]
+fn a_cancel_after_quit_won_declines_nothing() {
+    let now = Instant::now();
+    let (mut shell, _heard) = connected(now);
+    working(&mut shell);
+    let ticket = question(&mut shell, now);
+    answer(&mut shell, ticket, Decision::Quit { suppress: false }, now);
+    assert!(shell.quit);
+    assert_eq!(asks(&mut shell), [Ask::Dismiss(ticket)]);
+    answer(&mut shell, ticket, Decision::Cancel, now);
+    shell.native(NativeEvent::Tray(Reply::QuestionClosed(ticket)), now);
+    assert_eq!(asks(&mut shell), []);
 }

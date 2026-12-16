@@ -190,6 +190,10 @@ pub(crate) trait Host {
     /// Which requests beyond the app's own reach the root's one quit.
     fn quit_requests() -> QuitRequestOptions;
 
+    /// The shell declined Quit: a quit another app asked for and still waits on, as the Mac's
+    /// Dock or System Settings do, is refused now.
+    fn quit_declined() {}
+
     /// The app window and pop-out eligible for switching. Windows already lists each separately.
     fn watch_normal_windows(_windows: impl Fn() -> NormalWindows + Clone + 'static) {}
 
@@ -314,6 +318,10 @@ pub(crate) trait Dock {
     fn grant_pull(_stamp: u64) -> bool {
         false
     }
+
+    /// Gives back the foreground the tray menu kept for a pick's window, unless a window took
+    /// it. Only Windows lends the menu's foreground to the window a pick opens.
+    fn tray_give_back() {}
 
     /// Offers the tray's Retry under `id`, or withdraws it; whether an offer is shown.
     fn offer(id: Option<u64>) -> Option<bool>;

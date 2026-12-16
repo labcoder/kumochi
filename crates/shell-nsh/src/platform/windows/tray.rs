@@ -67,6 +67,12 @@ pub(super) fn tooltip(text: &str) {
     }
 }
 
+pub(super) fn give_back() {
+    if let Some(tray) = TIP.with_borrow(|(_, tray)| tray.upgrade()) {
+        tray.give_back();
+    }
+}
+
 pub(super) fn secondary_held() -> bool {
     TIP.with_borrow(|(_, tray)| tray.upgrade())
         .is_some_and(|tray| tray.secondary_held())
@@ -106,6 +112,7 @@ impl TrayState {
         let shown = Icon::load(for_taskbar());
         match add(proxy, shown.as_ref().map(|icon| icon.handle), &text) {
             Ok(tray) => {
+                tray.hand_over_window_picks();
                 let icon = Rc::new(tray);
                 TIP.with_borrow_mut(|(_, installed)| *installed = Rc::downgrade(&icon));
                 drop(self.tray.set(icon));

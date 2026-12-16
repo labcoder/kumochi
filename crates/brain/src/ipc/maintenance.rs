@@ -9,9 +9,10 @@
 
 use kumochi_protocol::frame::Pipe;
 use kumochi_protocol::message::{
-    Category, ControlToBrain, ControlToShell, EraseState, IssueSession, Remaining, ShellTuning,
+    Category, ConnectionOp, ControlToBrain, ControlToShell, EraseState, IssueSession, Remaining,
+    ShellTuning,
 };
-use tokio::io::{AsyncWrite, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout_at};
 
@@ -201,33 +202,57 @@ impl Pipes {
             .map_err(|_| SessionError::Timeout)??;
         let (mut control_in, mut control_out) = tokio::io::split(&mut self.control);
         status(&mut control_out, tap, None, owed.state).await?;
-        let mut told = owed.told();
-        loop {
-            let read = read::<ControlToBrain>(&mut control_in, Pipe::Control);
-            tokio::pin!(read);
-            let frame = loop {
-                tokio::select! {
-                    frame = &mut read => break frame,
-                    request = owed.finish(connection), if owed.running.is_some() => {
-                        let sent = status(&mut control_out, tap, request, owed.state).await;
-                        if owed.complete() {
-                            return Ok(Some(Maintained::Complete(owed.state)));
-                        }
-                        sent?;
-                        told = owed.told();
+        serve_frames(
+            &mut control_in,
+            &mut control_out,
+            tap,
+            erase,
+            owed,
+            connection,
+        )
+        .await
+    }
+}
+
+/// Hears one greeted shell's frames and the erase together. None: the shell left, or sent what
+/// maintenance can't read past.
+async fn serve_frames(
+    control_in: &mut (impl AsyncRead + Unpin),
+    control_out: &mut (impl AsyncWrite + Unpin),
+    tap: &mut Tap,
+    erase: &mut impl FnMut(Models) -> JoinHandle<EraseState>,
+    owed: &mut Owed,
+    connection: u64,
+) -> Result<Option<Maintained>, SessionError> {
+    let mut told = owed.told();
+    loop {
+        let read = read::<ControlToBrain>(control_in, Pipe::Control);
+        tokio::pin!(read);
+        let frame = loop {
+            tokio::select! {
+                frame = &mut read => break frame,
+                request = owed.finish(connection), if owed.running.is_some() => {
+                    let sent = status(control_out, tap, request, owed.state).await;
+                    if owed.complete() {
+                        return Ok(Some(Maintained::Complete(owed.state)));
                     }
+                    sent?;
+                    told = owed.told();
                 }
-            };
-            match frame {
-                Ok(Some(ControlToBrain::Quitting)) => return Ok(Some(Maintained::Quit)),
-                Ok(Some(frame)) => {
-                    if let Some((request, state)) =
-                        owed.answer(connection, told, &frame, &mut *erase)
-                    {
-                        status(&mut control_out, tap, Some(request), state).await?;
-                    }
+            }
+        };
+        match frame {
+            Ok(Some(ControlToBrain::Quitting)) => return Ok(Some(Maintained::Quit)),
+            // A private key frame follows its marker and can't be skipped; maintenance has no
+            // receiver, so the connection ends with it unread.
+            Ok(
+                None | Some(ControlToBrain::Connection(ConnectionOp::SubmitAnthropicKey { .. })),
+            )
+            | Err(_) => return Ok(None),
+            Ok(Some(frame)) => {
+                if let Some((request, state)) = owed.answer(connection, told, &frame, &mut *erase) {
+                    status(control_out, tap, Some(request), state).await?;
                 }
-                Ok(None) | Err(_) => return Ok(None),
             }
         }
     }
@@ -337,5 +362,47 @@ mod tests {
         );
         assert_eq!(owed.finish(1).await, Some(1));
         assert!(owed.complete());
+    }
+
+    /// A key submission marker ends the connection before its private frame is read: here a Try
+    /// again stands in for the frame, and reading it would start an erase.
+    #[tokio::test]
+    async fn a_key_submission_marker_ends_the_connection_with_what_follows_unread() {
+        use kumochi_protocol::frame;
+
+        let mut owed = Owed {
+            running: None,
+            state: attempt(incomplete()).await,
+            finished: 0,
+        };
+        let marker = frame::encode(
+            &ControlToBrain::Connection(ConnectionOp::SubmitAnthropicKey { request: 1 }),
+            Pipe::Control,
+        )
+        .unwrap();
+        let suffix = frame::encode(
+            &ControlToBrain::EraseProfile {
+                request: 2,
+                remove_models: true,
+            },
+            Pipe::Control,
+        )
+        .unwrap();
+        let wire = [marker, suffix.clone()].concat();
+        let mut input = wire.as_slice();
+        let mut out = Vec::new();
+        let served = serve_frames(
+            &mut input,
+            &mut out,
+            &mut Tap::default(),
+            &mut |_| panic!("the frame after the marker started an erase"),
+            &mut owed,
+            1,
+        )
+        .await;
+        assert!(matches!(served, Ok(None)), "{served:?}");
+        assert_eq!(input, &suffix[..]);
+        assert_eq!(out, Vec::<u8>::new());
+        assert!(owed.running.is_none());
     }
 }

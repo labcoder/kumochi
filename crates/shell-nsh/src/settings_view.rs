@@ -26,7 +26,7 @@ use crate::ui::radio::card;
 use crate::ui::setting::{self, title};
 use crate::ui::tab::section_tab;
 use crate::ui::text::{body, caption, muted};
-use crate::ui::theme::{LiveAppearance, Size, length};
+use crate::ui::theme::{LiveAppearance, Size, draws, effective, length};
 
 #[path = "settings_view/about.rs"]
 mod about;
@@ -240,10 +240,13 @@ pub(super) fn content(
                         Section::Connections => connections
                             .section(settings, active, connect.clone(), Mode::Settings)
                             .into_element(),
-                        Section::Models => {
-                            models::content(screen, displayed_generation.get(), preference.clone())
-                                .into_element()
-                        }
+                        Section::Models => models::content(
+                            screen,
+                            visible,
+                            displayed_generation.get(),
+                            preference.clone(),
+                        )
+                        .into_element(),
                         Section::Shortcut => when(visible, shortcut).into_element(),
                         Section::About => about_section(screen, preference.clone()),
                         Section::Privacy => {
@@ -356,33 +359,44 @@ fn appearance_section(
             |saving| saving.look,
             move |choice| look(AppearanceChange::Look(choice)),
         ))
-        .child(when(
-            move || appearance.drawable.get() == Backdrop::Blurred,
-            move || {
-                let backdrop = backdrop.clone();
+        .child(dynamic(move || {
+            let drawable = appearance.drawable.get();
+            let listed = backdrops(drawable);
+            let backdrop = backdrop.clone();
+            (listed.len() > 1).then(|| {
                 view()
                     .gap(|| px(length(Size::GapGroupHeader, 8.0)))
                     .child(appearance_choices(
                         screen,
                         Text::AppearanceBackdrop,
                         Some(Text::AppearanceBackdropHelp),
-                        [
-                            (Backdrop::Blurred, Text::AppearanceBlurred),
-                            (Backdrop::Solid, Text::AppearanceSolid),
-                        ]
-                        .map(|(backdrop, text)| (backdrop, text, preview::backdrop(backdrop))),
-                        move || appearance.saved.get().backdrop,
+                        listed
+                            .into_iter()
+                            .map(|(backdrop, text)| (backdrop, text, preview::backdrop(backdrop))),
+                        move || effective(appearance.saved.get().backdrop, drawable),
                         |saving| saving.backdrop,
                         move |choice| backdrop(AppearanceChange::Backdrop(choice)),
                     ))
                     .child(caption(
                         Strings::english().get(Text::AppearanceBackdropNote),
                     ))
-            },
-        ))
+            })
+        }))
         .child(not_saved(screen, |refused| {
             refused.look || refused.backdrop
         }))
+}
+
+/// The backdrops a system that draws up to `drawable` lists, richest first, with their names.
+fn backdrops(drawable: Backdrop) -> Vec<(Backdrop, Text)> {
+    [
+        (Backdrop::Glass, Text::AppearanceGlass),
+        (Backdrop::Blurred, Text::AppearanceBlurred),
+        (Backdrop::Solid, Text::AppearanceSolid),
+    ]
+    .into_iter()
+    .filter(|(backdrop, _)| draws(drawable, *backdrop))
+    .collect()
 }
 
 /// The refusal of a save of the choices `mine` picks, said where they are made.
@@ -447,11 +461,11 @@ fn frame_rate(
     })
 }
 
-fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
+fn appearance_choices<T: Copy + Eq + 'static>(
     screen: Signal<Screen>,
     label: Text,
     help: Option<Text>,
-    choices: [(T, Text, View); N],
+    choices: impl IntoIterator<Item = (T, Text, View)>,
     selected: impl Fn() -> T + Copy + 'static,
     pending: fn(AppearanceFields) -> bool,
     save: impl Fn(T) + Clone + 'static,
@@ -504,4 +518,32 @@ fn about_section(
         }
     })
     .into_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_system_lists_the_backdrops_it_draws_richest_first() {
+        let names = |drawable| -> Vec<Text> {
+            backdrops(drawable)
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect()
+        };
+        assert_eq!(names(Backdrop::Solid), [Text::AppearanceSolid]);
+        assert_eq!(
+            names(Backdrop::Blurred),
+            [Text::AppearanceBlurred, Text::AppearanceSolid]
+        );
+        assert_eq!(
+            names(Backdrop::Glass),
+            [
+                Text::AppearanceGlass,
+                Text::AppearanceBlurred,
+                Text::AppearanceSolid
+            ]
+        );
+    }
 }

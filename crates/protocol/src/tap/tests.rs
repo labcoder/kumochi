@@ -560,6 +560,56 @@ fn staging_frames_are_indistinguishable_at_different_encoded_widths() {
 }
 
 #[test]
+fn key_check_frames_record_only_their_op() {
+    use crate::message::KeyCheckOutcome;
+    let frames = [
+        record(
+            Direction::ToBrain,
+            &ControlToBrain::Connection(ConnectionOp::BeginAnthropicKeyCheck {
+                request: 7,
+                target: Some(3),
+            }),
+        ),
+        record(
+            Direction::ToShell,
+            &ControlToShell::AnthropicKeyCheck {
+                request: 7,
+                outcome: KeyCheckOutcome::ReadyToSubmit,
+            },
+        ),
+        record(
+            Direction::ToBrain,
+            &ControlToBrain::Connection(ConnectionOp::SubmitAnthropicKey { request: 7 }),
+        ),
+        record(
+            Direction::ToBrain,
+            &ControlToBrain::Connection(ConnectionOp::CommitAnthropicKey { request: 7 }),
+        ),
+        record(
+            Direction::ToBrain,
+            &ControlToBrain::Connection(ConnectionOp::CancelAnthropicKeyCheck { request: 7 }),
+        ),
+    ];
+    let file = recording(&frames);
+    let mut reader = &file[MAGIC.len()..];
+    for op in [
+        "BeginAnthropicKeyCheck",
+        "AnthropicKeyCheck",
+        "SubmitAnthropicKey",
+        "CommitAnthropicKey",
+        "CancelAnthropicKeyCheck",
+    ] {
+        let record = read(&mut reader).expect("read").expect("check record");
+        assert_eq!(
+            (record.op.as_str(), record.len, record.payload.as_ref()),
+            (op, 0, None)
+        );
+        assert_eq!(record.describe(), op);
+    }
+    assert_eq!(read(&mut reader).expect("end"), None);
+}
+
+#[test]
 fn a_forged_payload_for_an_unlisted_op_still_prints_redacted() {
     let payload = encode(&view(), Pipe::Control).expect("encodes")[HEADER_LEN..].to_vec();
     let forged = Record {

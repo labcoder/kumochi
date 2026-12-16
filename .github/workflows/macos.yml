@@ -66,10 +66,20 @@ jobs:
         run: >-
           cargo test --locked --offline --no-fail-fast -p kumochi-brain --features first-light
           --lib --bins -- draw_stream_tests:: text_observation:: parent_bound:: draw_replay
+      - name: Parent-bound tests (default features)
+        run: >-
+          cargo test --locked --offline --no-fail-fast
+          -p kumochi-brain --lib startup::parent_bound::
+      - name: Brain entry tests
+        run: cargo test --locked --offline --no-fail-fast -p kumochi-brain --test entry
       - name: macOS worker custody tests
         run: >-
           cargo test --locked --offline --no-fail-fast
           -p kumochi-brain --lib platform::process::
+      - name: Mac model facade, model download and GPU voice load tests
+        run: >-
+          cargo test --locked --offline --no-fail-fast
+          -p kumochi-brain --lib -- platform::protected:: voice::download:: voice_gpu::supervisor::
       - name: Shared microphone tests
         run: >-
           cargo test --locked --offline --no-fail-fast
@@ -78,9 +88,9 @@ jobs:
         run: >-
           cargo test --locked --offline --no-fail-fast
           -p kumochi-brain -p kumochi-shell-core --lib platform::trust_roots::mac_tls::
-      - name: Shell logging tests
+      - name: Logging tests
         run: >-
-          cargo test --locked --offline --no-fail-fast -p kumochi-shell-core --lib platform::logging::
+          cargo test --locked --offline --no-fail-fast -p kumochi-logging
       - name: Host anchor and custody tests
         run: >-
           cargo test --locked --offline --no-fail-fast
@@ -92,6 +102,16 @@ jobs:
         run: >-
           cargo test --locked --offline --no-fail-fast
           -p kumochi-shell-core --lib voice::
+      # The carried backend keeps reporting the system's scheme under a forced look (OSC-1758).
+      - name: NativeShell macOS backend color scheme test
+        run: |
+          # Its unit tests embed NativeShell's gallery fonts, from the pinned git checkout.
+          fonts=("${CARGO_HOME:-$HOME/.cargo}"/git/checkouts/nsh-*/*/examples/gallery/fonts)
+          [[ ${#fonts[@]} -eq 1 && -d "${fonts[0]}" ]] || { echo "want one NativeShell checkout: ${fonts[*]}"; exit 1; }
+          mkdir -p examples/gallery
+          cp -R "${fonts[0]}" examples/gallery/
+          cargo test --locked --offline -p nsh-platform-macos --lib \
+            system::tests::the_environment_keeps_the_systems_scheme_under_the_apps_appearance
       - name: Mac bundle task tests (offline, ad-hoc signing only)
         run: >-
           cargo test --locked --offline -p xtask mac_bundle::

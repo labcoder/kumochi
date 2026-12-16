@@ -22,9 +22,9 @@ use super::admit_tests::{Item, inherited, parent};
 use super::serve;
 use super::tests::{SHORT, bounded, by, hello};
 use crate::ParentBoundError;
-use crate::platform::ShellProcess;
-use crate::platform::shell_process::Verdict;
 use crate::runtime::{Brain, Ended, Fatal, Seen, Terminal};
+use crate::shell_process::ShellProcess;
+use crate::shell_process::Verdict;
 use crate::startup::custody::SessionCustody;
 use crate::startup::parent_bound::fixture::{Holding, Script, run_on_fixtures};
 use crate::startup::parent_bound::{AdmissionPair, Root};
@@ -74,7 +74,7 @@ impl<P: AdmissionPair> AdmissionPair for Observed<P> {
     }
 }
 
-const STAGES: [&str; 4] = ["init", "open", "accounts", "containment"];
+const STAGES: [&str; 5] = ["clear", "log", "open", "accounts", "containment"];
 
 /// A valid profile no default matches, so only a hand-over of this exact value passes.
 const PROFILE: TextMetricsV1 = TextMetricsV1 {

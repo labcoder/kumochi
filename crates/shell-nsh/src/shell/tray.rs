@@ -6,7 +6,7 @@ use kumochi_protocol::message::DEFAULT_WARN_ON_WORKING_QUIT;
 use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::settings::{QuitWarningAnswer, Save};
 
-use super::{Next, Owed, Pick, Request, Shell};
+use super::{Next, Owed, Pick, Request, Shell, WindowAsk};
 use crate::platform::TrayAnchor;
 
 const SAVE_BY: Duration = Duration::from_secs(2);
@@ -54,6 +54,8 @@ pub(crate) enum Ask {
     Saving(Ticket),
     SaveFailed(Ticket),
     Dismiss(Ticket),
+    /// Quit was declined: a quit another app asked for and still waits on is refused.
+    Declined,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +129,11 @@ impl Shell {
                 self.tray.pending = Some((ticket, Flow::QuitAfterMenu));
                 return;
             }
+            Some((_, Flow::Quit(Question::Closing))) => {
+                // Its Cancel already won; a quit asked for meanwhile is declined with it.
+                self.owed.push(Owed::Next(Next::Tray(Ask::Declined)));
+                return;
+            }
             Some((_, Flow::QuitAfterMenu | Flow::Quit(_))) => return,
             Some((_, Flow::WaitingForMenu(_))) => self.tray.pending = None,
             None => {}
@@ -153,7 +160,7 @@ impl Shell {
         match (reply, flow) {
             (Reply::MenuClosed(ticket, _), Flow::QuitAfterMenu) if current == ticket => {
                 self.tray.pending = None;
-                self.picked(Pick::Quit, now)
+                self.picked_from_menu(Some(Pick::Quit), now)
             }
             (Reply::MenuClosed(ticket, pick), Flow::Menu) if current == ticket => {
                 self.tray.pending = None;
@@ -164,25 +171,31 @@ impl Shell {
                     && let Some(session) = self.session.as_ref().filter(|s| s.open())
                 {
                     let act = self.end(super::Act::TrayQuit(session.generation()));
+                    self.owed.push(Owed::Next(Next::TrayGiveBack));
                     self.owed.extend(act.map(Owed::Act));
                     return None;
                 }
-                pick.and_then(|pick| self.picked(pick, now))
+                self.picked_from_menu(pick, now)
             }
-            (Reply::QuestionClosed(ticket), Flow::Quit(_)) if current == ticket => {
+            (Reply::QuestionClosed(ticket), Flow::Quit(question)) if current == ticket => {
                 self.tray.pending = None;
+                self.closed_undecided(question);
                 None
             }
-            (Reply::QuestionUnproved(ticket), Flow::Quit(_)) if current == ticket => {
+            (Reply::QuestionUnproved(ticket), Flow::Quit(question)) if current == ticket => {
                 self.tray.pending = None;
                 self.tray.unproved = true;
+                self.closed_undecided(question);
                 None
             }
             (Reply::Answer(ticket, Decision::Cancel), _)
                 if self.tray.quit_action() == QuitAction::Cancel(ticket) =>
             {
                 self.tray.pending = Some((ticket, Flow::Quit(Question::Closing)));
-                self.owed.push(Owed::Next(Next::Tray(Ask::Dismiss(ticket))));
+                self.owed.extend([
+                    Owed::Next(Next::Tray(Ask::Dismiss(ticket))),
+                    Owed::Next(Next::Tray(Ask::Declined)),
+                ]);
                 None
             }
             (
@@ -232,6 +245,14 @@ impl Shell {
         }
     }
 
+    /// A question that closed before anyone answered it declined the quit; Cancel's own close
+    /// already did.
+    fn closed_undecided(&mut self, question: Question) {
+        if question != Question::Closing {
+            self.owed.push(Owed::Next(Next::Tray(Ask::Declined)));
+        }
+    }
+
     fn quit_save_failed(&mut self, ticket: Ticket) {
         self.tray.pending = Some((ticket, Flow::Quit(Question::SaveFailed)));
         self.owed
@@ -261,6 +282,21 @@ impl Shell {
                 self.quit_save_failed(ticket);
             }
         }
+    }
+
+    /// Applies a menu's pick. The Windows tray menu kept the foreground for a pick that may open
+    /// a window; unless this one asked for the window or started Quit's question, it goes back
+    /// first.
+    fn picked_from_menu(&mut self, pick: Option<Pick>, now: Instant) -> Option<Request> {
+        let from = self.owed.len();
+        let request = pick.and_then(|pick| self.picked(pick, now));
+        let window = |owed: &Owed| matches!(owed, Owed::Next(Next::Window(WindowAsk::Show { .. })));
+        if !self.owed[from..].iter().any(window)
+            && !matches!(self.tray.pending, Some((_, Flow::Quit(_))))
+        {
+            self.owed.insert(from, Owed::Next(Next::TrayGiveBack));
+        }
+        request
     }
 
     fn warn_on_working_quit(&self) -> bool {

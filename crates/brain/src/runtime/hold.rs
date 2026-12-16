@@ -24,8 +24,8 @@ use zeroize::Zeroize as _;
 
 use super::{Brain, Effect, Full, Input, Link, Origin};
 use crate::coordinator::{CaptureKey, HoldKey, HoldSnapshot};
-use crate::platform::ShellProcess;
 use crate::screen::HoldClient;
+use crate::shell_process::ShellProcess;
 use crate::voice::stt::{Decode, SttHandle, SttResult};
 use screen::{Outcome, ScreenAcceptance, ScreenEvent, ScreenPart, capturing};
 
@@ -673,6 +673,7 @@ impl Brain {
                 return Ok(false);
             }
             ControlToBrain::AccountOp(op) if !op.changes_hold_route() => return Ok(false),
+            ControlToBrain::Connection(op) if !op.changes_hold_route() => return Ok(false),
             ControlToBrain::Settings(SettingsOp::SetDefaultModel(_))
             | ControlToBrain::AccountOp(_)
             | ControlToBrain::Connection(_) => {

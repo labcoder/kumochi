@@ -160,7 +160,7 @@ impl Popout {
             if fresh && let Some(state) = window.state() {
                 window.set_placement(state.placement);
             }
-            // The tab shows at once, though a refused focus (the tray's foreground lock) delays
+            // The tab shows at once, though a refused focus (Windows' foreground lock) delays
             // its field until the first real focus.
             if let Some(mounted) = self.mounted.borrow().as_ref() {
                 if fresh {
@@ -371,7 +371,7 @@ impl Popout {
             }));
             self.report(life.generation, WindowReport::Minimized);
         } else if state.visible {
-            // A refused focus (the foreground lock after a tray menu) never hides the contents.
+            // A refused focus (Windows' foreground lock) never hides the contents.
             if matches!(life.stage, Stage::Minimized | Stage::Opening) {
                 self.admit(life, &mounted);
             }

@@ -2,8 +2,10 @@
 //! lock and log come after the brain's READY, in the link's first touch, and this backend holds
 //! them in its slot until the one quit's last step. It binds, places and presents the dock's window,
 //! takes the dock's hover and clicks, shows the menu bar item and serves the typing panel, and
-//! hears the dock's keys through an event tap once Input Monitoring is granted; every other role
-//! answers dormant until its own step.
+//! hears the dock's keys through an event tap once Input Monitoring is granted. It reads the pointer,
+//! the primary display, the input counter and Reduce Transparency, and announces the peek's status;
+//! its sign-in entry stays off until a signed check, and the screen and fullscreen watches and the
+//! microphone list answer dormant until their own steps.
 
 use std::io::Write as _;
 use std::process::ExitCode;
@@ -30,18 +32,20 @@ use nsh_platform_macos::objc2_app_kit::{NSApplication, NSApplicationActivationPo
 use nsh_platform_macos::objc2_foundation::{NSUserDefaults, ns_string};
 use nsh_platform_macos::{ActivationPolicy, AppOptions, AppSource, CacheOptions, run_app};
 
-use super::dormant::Dormant;
 use super::shell::{NativeEvent, Pick};
 use super::{EscapeSource, Host, Keys, NormalWindows, Scheme, Timers};
 use crate::launch::{Launch, LaunchError};
 
+mod aids;
 mod binding;
 mod dock;
 mod keys;
+mod login;
 mod pointer;
 mod shortcut;
 mod tray;
 mod typing;
+mod watch;
 
 /// The lock and log first touch admitted.
 static ADMITTED: Mutex<Slot<Admitted>> = Mutex::new(Slot::Empty);
@@ -49,8 +53,6 @@ static ADMITTED: Mutex<Slot<Admitted>> = Mutex::new(Slot::Empty);
 static LINK: OnceLock<LinkHandle> = OnceLock::new();
 
 pub(crate) struct Mac;
-
-impl Dormant for Mac {}
 
 /// The dock keys, behind an event tap; plain Esc is the pointer's one lease, shared with the bar's
 /// drag. The shortcut editor's focused listener is the same tap.
@@ -154,6 +156,10 @@ impl Host for Mac {
     /// Logout, restart and shutdown too, so each runs the one quit before `AppKit` ends the process.
     fn quit_requests() -> QuitRequestOptions {
         QuitRequestOptions::default().system(true)
+    }
+
+    fn quit_declined() {
+        nsh_platform_macos::decline_user_quit();
     }
 
     fn watch_normal_windows(windows: impl Fn() -> NormalWindows + Clone + 'static) {
