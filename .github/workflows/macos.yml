@@ -70,6 +70,17 @@ jobs:
         run: >-
           cargo test --locked --offline --no-fail-fast
           -p kumochi-brain --lib startup::parent_bound::
+      # The ignored parent-bound sets make real product folders under a private fixture parent;
+      # this disposable runner's temp folder is one, so they run here and don't rot (OSC-1771).
+      - name: Parent-bound native fixture tests
+        run: |
+          export STORAGE_ADMISSION_FIXTURE_PARENT="$RUNNER_TEMP/fixture-parent"
+          mkdir -m 700 "$STORAGE_ADMISSION_FIXTURE_PARENT"
+          unset SSL_CERT_FILE SSL_CERT_DIR
+          cargo test --locked --offline --no-fail-fast -p kumochi-brain --lib \
+            -- --ignored --test-threads=1 platform::macos::pair::custody_tests::
+          cargo test --locked --offline --no-fail-fast -p kumochi-brain --features first-light --lib \
+            -- --ignored --test-threads=1 startup::parent_bound::tests::first_light::
       - name: Brain entry tests
         run: cargo test --locked --offline --no-fail-fast -p kumochi-brain --test entry
       - name: macOS worker custody tests

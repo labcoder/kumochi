@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU8;
 
 use kumochi_protocol::constants::{
-    AUTHORITY_FILE, CONFIG_FILE, DATA_DIR, SESSION_LOCK, STORE_FILE,
+    AUTHORITY_FILE, CONFIG_FILE, DATA_DIR, LEGACY_STORE_FILE, SESSION_LOCK, STORE_FILE,
 };
 use kumochi_protocol::message::{
     ControlToBrain, ControlToShell, DataToBrain, Phase, RunId, ScreenChoice,
@@ -50,7 +50,8 @@ fn sorted(names: &[&str]) -> Vec<String> {
 
 /// The open takes no lock of its own: with custody's flock held, a second one would be Busy and
 /// the open would refuse. The store and the authority land in custody's product folder, and the
-/// authority is this open's: the parent is lost once the store opens, so no accounts start.
+/// authority is this open's: the parent is lost once the store opens, so no accounts start. The
+/// store's adoption leaves the old name empty, and with no store thread nothing sweeps it.
 #[tokio::test]
 #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
 async fn a_lent_open_takes_no_second_lock_and_makes_its_files_in_the_locked_folder() {
@@ -82,7 +83,7 @@ async fn a_lent_open_takes_no_second_lock_and_makes_its_files_in_the_locked_fold
     assert_eq!(before, sorted(&[SESSION_LOCK]), "custody made no authority");
     assert_eq!(
         entries(&product),
-        sorted(&[SESSION_LOCK, STORE_FILE, AUTHORITY_FILE])
+        sorted(&[SESSION_LOCK, STORE_FILE, AUTHORITY_FILE, LEGACY_STORE_FILE])
     );
     assert_eq!(
         entries(&support),
@@ -100,7 +101,10 @@ async fn a_lent_open_takes_no_second_lock_and_makes_its_files_in_the_locked_fold
         "a store opened and settled unconfirmed"
     );
     assert_eq!(stages, ["clear", "log", "open"], "no accounts started");
-    instance_fixture_clean(&support, &[SESSION_LOCK, STORE_FILE, AUTHORITY_FILE]);
+    instance_fixture_clean(
+        &support,
+        &[SESSION_LOCK, STORE_FILE, AUTHORITY_FILE, LEGACY_STORE_FILE],
+    );
 }
 
 /// Custody's lock outlives the stages' loans: while settlement's item delete is held, after both
