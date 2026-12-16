@@ -4709,6 +4709,15 @@ pub(crate) fn clear_sensitive(view: &NshView) {
     for_sensitive(view, |_, field| field.clear());
 }
 
+pub(crate) fn retire_hidden(view: &NshView) {
+    for_sensitive(view, |input, field| {
+        if field.retire_on_hide() {
+            retire_pad(input, field);
+            input.cx.unfocus();
+        }
+    });
+}
+
 fn for_sensitive(view: &NshView, visit: fn(&InputState, &sensitive::Field)) {
     if view.state().input_count == 0 {
         return;

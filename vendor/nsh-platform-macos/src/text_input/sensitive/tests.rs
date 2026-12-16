@@ -291,7 +291,7 @@ fn sensitive_eye_departure_masks_and_invalidates_even_without_a_blur_listener() 
         .bind_controls(
             (&button, Default::default()),
             (submit_button(&surface), || true, |_| false),
-            |_| false,
+            (|_| false, false),
             || true,
             |_, _| None,
             |_| false,
@@ -370,6 +370,76 @@ fn sensitive_only_plain_return_and_keypad_enter_submit() {
 }
 
 #[test]
+fn sensitive_hidden_window_retires_only_the_editor_awaiting_remount() {
+    use nsh_core::{
+        ROOT_ID,
+        desktop::{WindowEvent, WindowState},
+    };
+
+    let _guard = crate::text::detached_views_lock();
+    for (remount, minimized) in [(false, true), (false, false), (true, true), (true, false)] {
+        let (surface, _, field) = mounted_field();
+        let input = field.editable().unwrap();
+        let eye = mounted_button(&surface, 21);
+        let calls = Rc::new(Cell::new(0));
+        let count = calls.clone();
+        field
+            .bind_controls(
+                (&eye, Default::default()),
+                (submit_button(&surface), || true, |_| false),
+                (|_| false, remount),
+                || true,
+                move |_, _| {
+                    count.set(count.get() + 1);
+                    None
+                },
+                |_| false,
+            )
+            .unwrap();
+        field.update(|d| d.fill("abc", None)).0.unwrap();
+        field.update(|d| d.show(true));
+        let mut shown = WindowState::default();
+        shown.visible = true;
+        let report = |state| crate::window::report_state(&surface, ROOT_ID, state);
+        field.end_admission();
+        report(shown);
+        let masked = field.ivars().draft.borrow().state();
+        assert!(masked.filled && !masked.shown && field.editable().is_some());
+        assert!(!field.capture_paste(masked.epoch));
+        assert_eq!(calls.get(), 1);
+        surface.detached_events.take();
+        let mut hidden = WindowState::default();
+        hidden.minimized = minimized;
+        if minimized || !remount {
+            crate::input::window_hidden(&surface, ROOT_ID);
+        }
+        report(hidden);
+        assert_eq!(field.binding_live(), !remount);
+        shown.focused = true;
+        report(shown);
+        let empty = field.ivars().draft.borrow().state();
+        assert_ne!(empty.epoch, masked.epoch);
+        assert!(!empty.filled && !empty.shown);
+        assert!(!field.capture_paste(empty.epoch));
+        assert_eq!(field.editable().is_some(), !remount);
+        assert_eq!(calls.get(), if remount { 1 } else { 2 });
+        if remount {
+            super::super::set_hidden(&input, false);
+            assert!(input.pad.isHidden());
+            assert!(!field.acceptsFirstResponder());
+        }
+        assert_eq!(
+            surface.detached_events.take(),
+            [hidden, shown].map(|s| (
+                ROOT_ID,
+                EventKind::Window,
+                EventPayload::Window(Box::new(WindowEvent::State(Box::new(s))))
+            ))
+        );
+    }
+}
+
+#[test]
 fn sensitive_revoked_mount_wipes_before_transition_and_cannot_reappear() {
     let _guard = crate::text::detached_views_lock();
     let (surface, _, field) = mounted_field();
@@ -381,7 +451,7 @@ fn sensitive_revoked_mount_wipes_before_transition_and_cannot_reappear() {
         .bind_controls(
             (&eye, Default::default()),
             (submit_button(&surface), || true, |_| false),
-            |_| false,
+            (|_| false, false),
             move || permit.get(),
             |_, _| None,
             |_| false,
@@ -421,7 +491,7 @@ fn sensitive_submit_never_rearms_a_blocked_down_or_resamples_a_successor() {
                 move || held.strong_count() == 0,
                 |_| panic!("no live window"),
             ),
-            |_| false,
+            (|_| false, false),
             || true,
             move |_, _| Some(receipt.clone()),
             |_| false,
@@ -480,7 +550,7 @@ fn sensitive_submit_publishes_the_mask_ticket_before_a_late_hide_or_edit() {
                     true
                 },
             ),
-            |_| false,
+            (|_| false, false),
             || true,
             |_, _| None,
             |_| panic!("a masked draft cannot send another eye intent"),
@@ -560,7 +630,7 @@ fn sensitive_hide_survives_selection_without_an_ack_or_an_accepted_callback() {
         .bind_controls(
             (&eye, Arc::new(AtomicU64::new(shown.epoch))),
             (submit_button(&surface), || true, |_| false),
-            |_| false,
+            (|_| false, false),
             || true,
             move |_, _| Some(permit.clone()),
             move |state| {
@@ -651,7 +721,7 @@ fn sensitive_scripted_or_connected_paste_never_calls_the_bound_stamp() {
         .bind_controls(
             (&eye, Default::default()),
             (submit_button(&surface), || true, |_| false),
-            |_| false,
+            (|_| false, false),
             || true,
             move |_, _| {
                 count.set(count.get() + 1);
@@ -690,7 +760,7 @@ fn sensitive_presented_hide_never_becomes_show_after_focus_loss() {
         .bind_controls(
             (&button, presented.clone()),
             (submit_button(&surface), || true, |_| false),
-            |_| false,
+            (|_| false, false),
             || true,
             |_, _| None,
             |_| false,
@@ -722,7 +792,7 @@ fn sensitive_selection_and_admission_loss_revoke_paste_before_engine_delivery() 
         .bind_controls(
             (&eye, Default::default()),
             (submit_button(&surface), || true, |_| false),
-            |_| false,
+            (|_| false, false),
             || true,
             move |epoch, lease| {
                 send.set(Some((epoch, lease)));

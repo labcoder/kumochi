@@ -104,12 +104,15 @@ impl crate::platform::Panels for super::Mac {
             mtm,
             ticket,
             (eye, submit),
-            move |window| match host {
-                Host::Panel(opening) => key_panel(opening, window, mtm),
-                Host::Welcome(_) | Host::Window(_) => {
-                    NSApplication::sharedApplication(mtm).isActive()
-                }
-            },
+            (
+                move |window| match host {
+                    Host::Panel(opening) => key_panel(opening, window, mtm),
+                    Host::Welcome(_) | Host::Window(_) => {
+                        NSApplication::sharedApplication(mtm).isActive()
+                    }
+                },
+                matches!(host, Host::Welcome(_)),
+            ),
             move || binding.live(),
             paste,
             intent,

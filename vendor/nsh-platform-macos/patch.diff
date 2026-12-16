@@ -1864,7 +1864,7 @@ index c6ec59a..49fdfbf 100644
  }
 
 diff --git a/src/text_input.rs b/src/text_input.rs
-index c6bf889..441685c 100644
+index c6bf889..9837b45 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
 @@ -1,3 +1,4 @@
@@ -2296,7 +2296,7 @@ index c6bf889..441685c 100644
          false
      });
  }
-@@ -4489,7 +4635,94 @@ fn surroundings(view: &NshView, bounds: Bounds<Points>, content: Bounds<Points>)
+@@ -4489,7 +4635,103 @@ fn surroundings(view: &NshView, bounds: Bounds<Points>, content: Bounds<Points>)
 
  fn set_hidden(input: &InputState, hidden: bool) {
      if input.pad.isHidden() != hidden {
@@ -2374,6 +2374,15 @@ index c6bf889..441685c 100644
 +    for_sensitive(view, |_, field| field.clear());
 +}
 +
++pub(crate) fn retire_hidden(view: &NshView) {
++    for_sensitive(view, |input, field| {
++        if field.retire_on_hide() {
++            retire_pad(input, field);
++            input.cx.unfocus();
++        }
++    });
++}
++
 +fn for_sensitive(view: &NshView, visit: fn(&InputState, &sensitive::Field)) {
 +    if view.state().input_count == 0 {
 +        return;
@@ -2391,7 +2400,7 @@ index c6bf889..441685c 100644
      }
  }
 
-@@ -4550,6 +4783,7 @@ fn place(view: &NshView, input: &InputState) {
+@@ -4550,6 +4792,7 @@ fn place(view: &NshView, input: &InputState) {
      }
      let editor = input.editor.borrow();
      match &*editor {
@@ -2399,7 +2408,7 @@ index c6bf889..441685c 100644
          Editor::Line { field, .. } => {
              // One line, centered in the box as UIKit centers it; a box
              // shorter than the line grows around its center. The cell
-@@ -5061,6 +5295,9 @@ pub(crate) fn value(view: &NshView, text: &str, count: u32) -> bool {
+@@ -5061,6 +5304,9 @@ pub(crate) fn value(view: &NshView, text: &str, count: u32) -> bool {
          return false;
      };
      let editor = input.editor.borrow().clone();
@@ -2409,7 +2418,7 @@ index c6bf889..441685c 100644
      if input.composition.borrow().is_some() || editor.marked_text().is_some() {
          *input.pending_value.borrow_mut() = Some((text.to_owned(), count));
          return false;
-@@ -5084,6 +5321,7 @@ pub(crate) fn animated(view: &NshView) {
+@@ -5084,6 +5330,7 @@ pub(crate) fn animated(view: &NshView) {
      }
      let color = input.text_color();
      match &*input.editor.borrow() {
@@ -2417,7 +2426,7 @@ index c6bf889..441685c 100644
          Editor::Line { field, .. } => {
              field.setTextColor(Some(&color));
              match field.currentEditor() {
-@@ -5125,18 +5363,39 @@ pub(crate) fn accessibility_element(view: &NshView) -> Retained<NSView> {
+@@ -5125,18 +5372,39 @@ pub(crate) fn accessibility_element(view: &NshView) -> Retained<NSView> {
          .input
          .as_ref()
          .map(|i| i.editor.borrow().clone());
@@ -2462,7 +2471,7 @@ index c6bf889..441685c 100644
      }
  }
 
-@@ -5144,6 +5403,7 @@ pub(crate) fn focus(view: &NshView) {
+@@ -5144,6 +5412,7 @@ pub(crate) fn focus(view: &NshView) {
  pub(crate) fn blur(view: &NshView) {
      let input = view.state().input.clone();
      if let Some(input) = input {
@@ -2470,7 +2479,7 @@ index c6bf889..441685c 100644
          input.cx.unfocus();
      }
  }
-@@ -5151,6 +5411,11 @@ pub(crate) fn blur(view: &NshView) {
+@@ -5151,6 +5420,11 @@ pub(crate) fn blur(view: &NshView) {
  /// Unfocuses whatever input of the surface has focus, in any of its
  /// windows (the main one and the app's own).
  pub(crate) fn blur_all(surface: &Rc<Surface>) {
@@ -2482,7 +2491,7 @@ index c6bf889..441685c 100644
      let roots = std::iter::once(surface.root.clone()).chain(crate::window::roots(surface));
      for root in roots {
          if let Some(window) = root.ns().window()
-@@ -5245,9 +5510,11 @@ pub(crate) fn editing_in(root: &NshView) -> bool {
+@@ -5245,9 +5519,11 @@ pub(crate) fn editing_in(root: &NshView) -> bool {
      else {
          return false;
      };
@@ -2497,7 +2506,7 @@ index c6bf889..441685c 100644
  }
 
  /// Clips a replacement to the characters left by the selected range.
-@@ -5308,6 +5575,10 @@ pub(crate) fn paste(view: &NshView) {
+@@ -5308,6 +5584,10 @@ pub(crate) fn paste(view: &NshView) {
      let Some(input) = view.state().input.clone() else {
          return;
      };
@@ -3399,10 +3408,10 @@ index 0000000..e05d137
 +mod tests;
 diff --git a/src/text_input/sensitive/tests.rs b/src/text_input/sensitive/tests.rs
 new file mode 100644
-index 0000000..4dd7082
+index 0000000..4f65824
 --- /dev/null
 +++ b/src/text_input/sensitive/tests.rs
-@@ -0,0 +1,1341 @@
+@@ -0,0 +1,1411 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +use super::*;
 +
@@ -3696,7 +3705,7 @@ index 0000000..4dd7082
 +        .bind_controls(
 +            (&button, Default::default()),
 +            (submit_button(&surface), || true, |_| false),
-+            |_| false,
++            (|_| false, false),
 +            || true,
 +            |_, _| None,
 +            |_| false,
@@ -3775,6 +3784,76 @@ index 0000000..4dd7082
 +}
 +
 +#[test]
++fn sensitive_hidden_window_retires_only_the_editor_awaiting_remount() {
++    use nsh_core::{
++        ROOT_ID,
++        desktop::{WindowEvent, WindowState},
++    };
++
++    let _guard = crate::text::detached_views_lock();
++    for (remount, minimized) in [(false, true), (false, false), (true, true), (true, false)] {
++        let (surface, _, field) = mounted_field();
++        let input = field.editable().unwrap();
++        let eye = mounted_button(&surface, 21);
++        let calls = Rc::new(Cell::new(0));
++        let count = calls.clone();
++        field
++            .bind_controls(
++                (&eye, Default::default()),
++                (submit_button(&surface), || true, |_| false),
++                (|_| false, remount),
++                || true,
++                move |_, _| {
++                    count.set(count.get() + 1);
++                    None
++                },
++                |_| false,
++            )
++            .unwrap();
++        field.update(|d| d.fill("abc", None)).0.unwrap();
++        field.update(|d| d.show(true));
++        let mut shown = WindowState::default();
++        shown.visible = true;
++        let report = |state| crate::window::report_state(&surface, ROOT_ID, state);
++        field.end_admission();
++        report(shown);
++        let masked = field.ivars().draft.borrow().state();
++        assert!(masked.filled && !masked.shown && field.editable().is_some());
++        assert!(!field.capture_paste(masked.epoch));
++        assert_eq!(calls.get(), 1);
++        surface.detached_events.take();
++        let mut hidden = WindowState::default();
++        hidden.minimized = minimized;
++        if minimized || !remount {
++            crate::input::window_hidden(&surface, ROOT_ID);
++        }
++        report(hidden);
++        assert_eq!(field.binding_live(), !remount);
++        shown.focused = true;
++        report(shown);
++        let empty = field.ivars().draft.borrow().state();
++        assert_ne!(empty.epoch, masked.epoch);
++        assert!(!empty.filled && !empty.shown);
++        assert!(!field.capture_paste(empty.epoch));
++        assert_eq!(field.editable().is_some(), !remount);
++        assert_eq!(calls.get(), if remount { 1 } else { 2 });
++        if remount {
++            super::super::set_hidden(&input, false);
++            assert!(input.pad.isHidden());
++            assert!(!field.acceptsFirstResponder());
++        }
++        assert_eq!(
++            surface.detached_events.take(),
++            [hidden, shown].map(|s| (
++                ROOT_ID,
++                EventKind::Window,
++                EventPayload::Window(Box::new(WindowEvent::State(Box::new(s))))
++            ))
++        );
++    }
++}
++
++#[test]
 +fn sensitive_revoked_mount_wipes_before_transition_and_cannot_reappear() {
 +    let _guard = crate::text::detached_views_lock();
 +    let (surface, _, field) = mounted_field();
@@ -3786,7 +3865,7 @@ index 0000000..4dd7082
 +        .bind_controls(
 +            (&eye, Default::default()),
 +            (submit_button(&surface), || true, |_| false),
-+            |_| false,
++            (|_| false, false),
 +            move || permit.get(),
 +            |_, _| None,
 +            |_| false,
@@ -3826,7 +3905,7 @@ index 0000000..4dd7082
 +                move || held.strong_count() == 0,
 +                |_| panic!("no live window"),
 +            ),
-+            |_| false,
++            (|_| false, false),
 +            || true,
 +            move |_, _| Some(receipt.clone()),
 +            |_| false,
@@ -3885,7 +3964,7 @@ index 0000000..4dd7082
 +                    true
 +                },
 +            ),
-+            |_| false,
++            (|_| false, false),
 +            || true,
 +            |_, _| None,
 +            |_| panic!("a masked draft cannot send another eye intent"),
@@ -3965,7 +4044,7 @@ index 0000000..4dd7082
 +        .bind_controls(
 +            (&eye, Arc::new(AtomicU64::new(shown.epoch))),
 +            (submit_button(&surface), || true, |_| false),
-+            |_| false,
++            (|_| false, false),
 +            || true,
 +            move |_, _| Some(permit.clone()),
 +            move |state| {
@@ -4056,7 +4135,7 @@ index 0000000..4dd7082
 +        .bind_controls(
 +            (&eye, Default::default()),
 +            (submit_button(&surface), || true, |_| false),
-+            |_| false,
++            (|_| false, false),
 +            || true,
 +            move |_, _| {
 +                count.set(count.get() + 1);
@@ -4095,7 +4174,7 @@ index 0000000..4dd7082
 +        .bind_controls(
 +            (&button, presented.clone()),
 +            (submit_button(&surface), || true, |_| false),
-+            |_| false,
++            (|_| false, false),
 +            || true,
 +            |_, _| None,
 +            |_| false,
@@ -4127,7 +4206,7 @@ index 0000000..4dd7082
 +        .bind_controls(
 +            (&eye, Default::default()),
 +            (submit_button(&surface), || true, |_| false),
-+            |_| false,
++            (|_| false, false),
 +            || true,
 +            move |epoch, lease| {
 +                send.set(Some((epoch, lease)));
@@ -5407,7 +5486,7 @@ index 3287f81..cb02760 100644
      /// activates it.
      #[test]
 diff --git a/src/window.rs b/src/window.rs
-index bcb0a2c..554f9b2 100644
+index bcb0a2c..7e3bc3f 100644
 --- a/src/window.rs
 +++ b/src/window.rs
 @@ -629,6 +629,10 @@ impl Sight {
@@ -5510,7 +5589,26 @@ index bcb0a2c..554f9b2 100644
          became_key(surface, window);
      } else {
          window.orderFront(None);
-@@ -2999,6 +3032,36 @@ mod tests {
+@@ -1942,8 +1975,17 @@ pub(crate) fn state_changed(surface: &Surface, id: NodeId) {
+         send(surface, id, WindowEvent::TitleBar(area));
+     }
+     if let Some(state) = state {
+-        send(surface, id, WindowEvent::State(Box::new(state)));
++        report_state(surface, id, state);
++    }
++}
++
++pub(crate) fn report_state(surface: &Surface, id: NodeId, state: WindowState) {
++    if (!state.visible || state.minimized)
++        && let Some(root) = root_view(surface, id)
++    {
++        crate::text_input::retire_hidden(&root);
+     }
++    send(surface, id, WindowEvent::State(Box::new(state)));
+ }
+
+ /// The main window's state was read: its controls go back where the app
+@@ -2999,6 +3041,36 @@ mod tests {
          assert!(!direct_restore(true, true, false));
      }
 
@@ -5930,10 +6028,10 @@ index d31ebba..b6ebdf8 100644
  };
 diff --git a/src/text_input/sensitive/group.rs b/src/text_input/sensitive/group.rs
 new file mode 100644
-index 0000000..68ab01b
+index 0000000..11d7e86
 --- /dev/null
 +++ b/src/text_input/sensitive/group.rs
-@@ -0,0 +1,475 @@
+@@ -0,0 +1,486 @@
 +// Added for Kumochi: sensitive input focus groups (docs/development/shell-nsh.md).
 +use super::*;
 +use objc2_app_kit::NSWindow;
@@ -5965,6 +6063,7 @@ index 0000000..68ab01b
 +    publish: Box<dyn Fn(Ticket) -> bool>,
 +    presented: Arc<AtomicU64>,
 +    host: Box<dyn Fn(&NSWindow) -> bool>,
++    remount_on_hide: bool,
 +    live: Box<dyn Fn() -> bool>,
 +    retired: Cell<bool>,
 +    paste: Box<PasteCommand>,
@@ -5975,7 +6074,8 @@ index 0000000..68ab01b
 +}
 +
 +/// Bind before enabling the field. `host` must check the live opening and app's authority
-+/// over this window, not just whether the window is visible.
++/// over this window, not just whether the window is visible. Opt into retirement on hide
++/// only if the window's state listener mounts a new editor when it becomes visible again.
 +pub fn bind_sensitive(
 +    _: MainThreadMarker,
 +    ticket: Ticket,
@@ -5987,7 +6087,7 @@ index 0000000..68ab01b
 +            impl Fn(Ticket) -> bool + 'static,
 +        ),
 +    ),
-+    host: impl Fn(&NSWindow) -> bool + 'static,
++    host: (impl Fn(&NSWindow) -> bool + 'static, bool),
 +    live: impl Fn() -> bool + 'static,
 +    paste: impl Fn(u64, Lease<()>) -> Option<Lease<()>> + 'static,
 +    intent: impl Fn(SensitiveState) -> bool + 'static,
@@ -6027,7 +6127,7 @@ index 0000000..68ab01b
 +            impl Fn() -> bool + 'static,
 +            impl Fn(Ticket) -> bool + 'static,
 +        ),
-+        host: impl Fn(&NSWindow) -> bool + 'static,
++        (host, remount_on_hide): (impl Fn(&NSWindow) -> bool + 'static, bool),
 +        live: impl Fn() -> bool + 'static,
 +        paste: impl Fn(u64, Lease<()>) -> Option<Lease<()>> + 'static,
 +        intent: impl Fn(SensitiveState) -> bool + 'static,
@@ -6054,6 +6154,7 @@ index 0000000..68ab01b
 +                publish: Box::new(publish),
 +                presented,
 +                host: Box::new(host),
++                remount_on_hide,
 +                live: Box::new(live),
 +                retired: Cell::new(false),
 +                paste: Box::new(paste),
@@ -6074,6 +6175,13 @@ index 0000000..68ab01b
 +            .group
 +            .get()
 +            .is_none_or(|g| !g.retired.get() && (g.live)())
++    }
++
++    pub(in crate::text_input) fn retire_on_hide(&self) -> bool {
++        self.ivars()
++            .group
++            .get()
++            .is_some_and(|g| g.remount_on_hide && !g.retired.replace(true))
 +    }
 +
 +    pub(super) fn cancel_read(&self) {
@@ -6097,7 +6205,8 @@ index 0000000..68ab01b
 +        let Some(surface) = self.ivars().cx.surface.upgrade() else {
 +            return false;
 +        };
-+        if self.paste_pending()
++        if !self.binding_live()
++            || self.paste_pending()
 +            || surface.has_test_agent()
 +            || crate::view::scripted_type().is_some()
 +        {

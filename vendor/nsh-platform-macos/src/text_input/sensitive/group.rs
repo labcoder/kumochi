@@ -29,6 +29,7 @@ pub(super) struct Group {
     publish: Box<dyn Fn(Ticket) -> bool>,
     presented: Arc<AtomicU64>,
     host: Box<dyn Fn(&NSWindow) -> bool>,
+    remount_on_hide: bool,
     live: Box<dyn Fn() -> bool>,
     retired: Cell<bool>,
     paste: Box<PasteCommand>,
@@ -39,7 +40,8 @@ pub(super) struct Group {
 }
 
 /// Bind before enabling the field. `host` must check the live opening and app's authority
-/// over this window, not just whether the window is visible.
+/// over this window, not just whether the window is visible. Opt into retirement on hide
+/// only if the window's state listener mounts a new editor when it becomes visible again.
 pub fn bind_sensitive(
     _: MainThreadMarker,
     ticket: Ticket,
@@ -51,7 +53,7 @@ pub fn bind_sensitive(
             impl Fn(Ticket) -> bool + 'static,
         ),
     ),
-    host: impl Fn(&NSWindow) -> bool + 'static,
+    host: (impl Fn(&NSWindow) -> bool + 'static, bool),
     live: impl Fn() -> bool + 'static,
     paste: impl Fn(u64, Lease<()>) -> Option<Lease<()>> + 'static,
     intent: impl Fn(SensitiveState) -> bool + 'static,
@@ -91,7 +93,7 @@ impl Field {
             impl Fn() -> bool + 'static,
             impl Fn(Ticket) -> bool + 'static,
         ),
-        host: impl Fn(&NSWindow) -> bool + 'static,
+        (host, remount_on_hide): (impl Fn(&NSWindow) -> bool + 'static, bool),
         live: impl Fn() -> bool + 'static,
         paste: impl Fn(u64, Lease<()>) -> Option<Lease<()>> + 'static,
         intent: impl Fn(SensitiveState) -> bool + 'static,
@@ -118,6 +120,7 @@ impl Field {
                 publish: Box::new(publish),
                 presented,
                 host: Box::new(host),
+                remount_on_hide,
                 live: Box::new(live),
                 retired: Cell::new(false),
                 paste: Box::new(paste),
@@ -138,6 +141,13 @@ impl Field {
             .group
             .get()
             .is_none_or(|g| !g.retired.get() && (g.live)())
+    }
+
+    pub(in crate::text_input) fn retire_on_hide(&self) -> bool {
+        self.ivars()
+            .group
+            .get()
+            .is_some_and(|g| g.remount_on_hide && !g.retired.replace(true))
     }
 
     pub(super) fn cancel_read(&self) {
@@ -161,7 +171,8 @@ impl Field {
         let Some(surface) = self.ivars().cx.surface.upgrade() else {
             return false;
         };
-        if self.paste_pending()
+        if !self.binding_live()
+            || self.paste_pending()
             || surface.has_test_agent()
             || crate::view::scripted_type().is_some()
         {

@@ -2464,7 +2464,11 @@ The field starts read-only. The pump must admit the exact host, visit and projec
 grant. A refused native bind can retry only on a newer empty observation of that still-live
 mount, with one bind in flight. A successful bind is final; edits never retry.
 Welcome keeps its Connections visit when minimized, but its editor follows the visibility
-of that window. Restore mounts an empty read-only field that needs its own admission.
+of that window. Before reporting a hidden or minimized Welcome window, the Mac adapter
+retires its bound editor. Restoring focus before the engine processes the report cannot
+reopen that editor for typing or Paste. Restore mounts an empty read-only field that needs
+its own admission. Focus loss alone masks the draft without retiring the editor. Settings
+hosts do not opt into permanent retirement on hide because they may keep the same editor.
 Losing the link revokes that grant; reconnecting creates a new, empty native node even
 if the user stayed on the same page. A late binding cannot use the new grant. The Mac adapter also
 requires the app to be active, except for the nonactivating panel: the actual key window must
