@@ -8,16 +8,16 @@ use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::Pending;
 use nsh_base::theme;
 use nsh_core::element::{
-    Accessible, Element, IntoElement, ParentElement, Styled, effect, element_ref, px,
-    request_animation_frame, signal, view, when,
+    Accessible, Element, FluentBuilder, IntoElement, ParentElement, Styled, effect, element_ref,
+    px, request_animation_frame, signal, view, when,
 };
 use nsh_core::{LiveRegion, SubmitBehavior};
 
-use super::{TasksState, caption};
+use super::{Face, TasksState, caption};
 use crate::platform::shell::chat::TasksInput;
 use crate::ui::button::{Kind, compact};
 use crate::ui::question::question;
-use crate::ui::text::{body, heading};
+use crate::ui::text::{body, heading, muted_on_card};
 use crate::ui::theme::{Size, length, text_input};
 
 /// The open task's name with Rename and Delete… beside it, or its editor while Rename is open,
@@ -198,6 +198,7 @@ pub(super) fn pending_line(
     state: TasksState,
     id: ThreadId,
     pending: impl Fn() -> Pending + Copy + 'static,
+    face: Face,
 ) -> impl IntoElement {
     let strings = Rc::new(Strings::english());
     let asking = state.asking;
@@ -215,6 +216,7 @@ pub(super) fn pending_line(
                     .pl(px(24.0))
                     .child(
                         caption(move || pending_text(pending()).map_or_default(|t| said.get(t)))
+                            .when(face == Face::List, |line| line.text_color(muted_on_card))
                             .flex_1(),
                     )
                     .child(when(

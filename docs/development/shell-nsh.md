@@ -644,9 +644,9 @@ Text views can't take that trait, so their classes carry the same states. A link
 read in `info`, apart from the controls' `primary`. It tints under the pointer, deepens while pressed
 and fills with `info` when Tab reaches it. A code block's
 Copy code always shows, as two sheets and the word Copy while its button keeps the name Copy code:
-at 60% at rest, and in full under the pointer or with the focus. A press
-says Copied or Copy failed in the answer's note. On the pinned text view the button itself can't
-say it, and it has no focus ring of its own (OSC-1477).
+both use `foreground` at 75% opacity at rest and in full under the pointer or with the focus.
+A press says Copied or Couldn't copy in the answer's note. On the pinned text view the button
+itself can't say it, and it has no focus ring of its own (OSC-1477).
 
 A token is named for its role, never its look or the component that first used it
 (`attention`, not `peach`). Dusk and Day define the same names. A new need adds its token to the
@@ -683,8 +683,13 @@ it asks for is `ui::theme::Backdrop`: Blurred, the default, or Solid.
 - **Solid:** the opaque `background`.
 
 Both get a one-point `border` hairline. The pill stays `background`. The composer's placeholder
-is three quarters of `foreground`: composited from the tokens, `muted-foreground` comes to about
-4.1:1 on Dusk glass over a white desktop.
+is three quarters of `foreground`: on the composer's `card` over Dusk glass over a white desktop,
+the tokens give about 5.2:1 for the placeholder and 4.1:1 for `muted-foreground`.
+The main tab track (`muted`) and the narrow Tasks list's cards have that same tint. Their
+secondary text (`ui::text::muted_on_card`) uses `foreground` at 75% in Day and 85% in Dusk
+so it stays readable as the hover and press fills deepen. A list card's unsent-reply notice
+keeps its red cue by mixing 30% `foreground` into `destructive`. The wide board is on an
+opaque window and keeps its usual text colours.
 
 At rest (Ready or Quiet) the peek's first line is the shortcut hint, its words and keycaps laid
 out as one wrapping row so a line never breaks inside a word: "Hold Ctrl + Alt to speak, double
@@ -2612,9 +2617,8 @@ confirmed Chat handoff or a separate temporary menu window takes foreground for 
 
 The header is first in the panel's focus tree; only the active body follows it. Chat has
 the draft field, Tasks adds no stop, and Settings has the section sidebar and its controls.
-The selected tab keeps its `accent` pill and `foreground` label (the others are muted) when focus
-moves into the body; an outer ring
-marks keyboard focus on the tab itself.
+The selected tab keeps its `accent` pill and `foreground` label when focus moves into the body;
+the others use `muted_on_card`. An outer ring marks keyboard focus on the tab itself.
 The editor's focused outline uses the theme's primary color, two logical pixels wide with a
 two-pixel gap. Escape outside composition may restore the previous window only if the panel
 still has the foreground and the previous HWND still belongs to its original process. A confirmed

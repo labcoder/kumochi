@@ -2,8 +2,8 @@
 
 use nsh_base::theme;
 use nsh_core::element::{
-    AccessibilityRole, Accessible, FontWeight, IntoElement, IntoReactive, SharedString, Styled, px,
-    text,
+    AccessibilityRole, Accessible, AdaptiveColor, FontWeight, IntoElement, IntoReactive,
+    SharedString, Styled, px, text,
 };
 
 use super::theme::{Size, length};
@@ -20,6 +20,14 @@ pub(crate) fn muted(content: impl IntoReactive<SharedString>) -> nsh_core::eleme
         .text_size(|| px(length(Size::TextBody, 14.0)))
         .line_height(|| px(length(Size::LeadingBody, 20.0)))
         .text_color(|| theme().muted_foreground)
+}
+
+pub(crate) fn muted_on_card() -> AdaptiveColor {
+    let t = theme();
+    AdaptiveColor::new(
+        t.foreground.light.opacity(0.75),
+        t.foreground.dark.opacity(0.85),
+    )
 }
 
 pub(crate) fn heading(

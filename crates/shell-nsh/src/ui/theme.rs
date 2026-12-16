@@ -199,12 +199,12 @@ pub(crate) fn length(size: Size, fallback: f32) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeSet;
 
-    use nsh_core::color::Rgba;
+    use nsh_core::color::{Rgba, black, white};
     use nsh_core::element::{AdaptiveColor, FONT_MONO, FONT_SANS};
-    use nsh_core::{Color, JsonValue};
+    use nsh_core::{Color, JsonValue, MountItem};
 
     use super::*;
 
@@ -326,6 +326,73 @@ mod tests {
         };
         let (x, y) = (lum(a), lum(b));
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    pub(crate) fn assert_card_text(
+        core: &nsh_core::Core<crate::platform::TextEngine>,
+        items: &[MountItem],
+        look: Look,
+        label: &str,
+        selected_pill: Option<Color>,
+    ) -> (nsh_core::NodeId, nsh_core::ResolvedTextStyle) {
+        let (node, text_style) = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == label => {
+                    Some((*id, text.spans[0].style))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {label}"));
+        let mut ink = Rgba::from(text_style.color);
+        let mut path = Vec::new();
+        core.key_path(node, &mut path);
+        let mut fills = Vec::new();
+        for node in path.into_iter().rev() {
+            if let Some(style) = items.iter().rev().find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == node => Some(style),
+                _ => None,
+            }) {
+                ink = ink.opacity(style.opacity);
+                if style.background_color.0 & 0xff != 0 {
+                    fills.push(Rgba::from(style.background_color));
+                }
+            }
+        }
+        assert!(!fills.is_empty(), "{label} has a card or tab track");
+        fills.extend(selected_pill.map(Rgba::from));
+        let color = |name: &str| {
+            let token = core.tokens().color(name).expect(name);
+            Rgba::from(if look == Look::Day {
+                token.light
+            } else {
+                token.dark
+            })
+        };
+        let desktop = if look == Look::Day { black() } else { white() };
+        let blurred = Rgba::from(desktop).blend(color("glass"));
+        for ground in [color("background"), blurred] {
+            let surface = fills.iter().fold(ground, |base, fill| base.blend(*fill));
+            let ratio = contrast(surface.blend(ink), surface);
+            assert!(
+                ratio >= 4.5,
+                "{look:?}: {label} on {surface:?} is {ratio}:1"
+            );
+            if selected_pill.is_some() {
+                assert_eq!(
+                    ink.to_packed(),
+                    color("foreground").to_packed(),
+                    "selected {label}"
+                );
+            } else {
+                assert!(
+                    ratio < contrast(color("foreground"), surface),
+                    "{label} stays secondary"
+                );
+            }
+        }
+        (node, text_style)
     }
 
     #[test]
