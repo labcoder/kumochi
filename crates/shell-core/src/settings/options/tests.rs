@@ -202,6 +202,8 @@ fn along_positions_check_the_nearest_named_cell_without_changing_the_choice() {
         (DockEdge::Bottom, 750, 7),
         (DockEdge::Bottom, 1000, 8),
         (DockEdge::Left, 0, 3),
+        (DockEdge::Left, 1000, 3),
+        (DockEdge::Right, 0, 5),
         (DockEdge::Right, 1000, 5),
     ] {
         let position = DockPosition::Along { edge, permille };
