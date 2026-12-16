@@ -12,7 +12,7 @@ use tokio::time::Instant;
 
 mod delivery;
 
-const NEW: &[u8] = b"sk-ant-api-synthetic-replacement";
+pub(in crate::runtime) const NEW: &[u8] = b"sk-ant-api-synthetic-replacement";
 const CATALOG: &str = r#"{"data":[{"type":"model","id":"claude-sonnet-5-5","display_name":"Checked model","capabilities":{"image_input":{"supported":true}}}],"has_more":false}"#;
 const ID: Attempt = Attempt {
     epoch: 1,
@@ -38,6 +38,31 @@ fn body(wire: IssueSession, request: u64, revision: Option<u64>) -> SecretBytes 
 }
 
 async fn seeded(scratch: &Scratch) -> (Accounts, FakeStore, FakeStore) {
+    let (mut account, private, stage) = custody(scratch).await;
+    account.connections.replacement.mode = KeyEntryMode::Verified;
+    account.connections.replacement.by_hand = true;
+    account.connections.stage_session(Some(1));
+    account.connections.replacement.bind(1, WIRE).unwrap();
+    assert_eq!(account.connections.anthropic(), KeyView::Ready);
+    (account, private, stage)
+}
+
+/// Accounts for a whole brain: `Verified` on the inline-custody fake vault, holding a checked key
+/// at revision 1 with nothing bound, and the next catalog check answering [`CATALOG`].
+pub(in crate::runtime) async fn verified_accounts(
+    scratch: &Scratch,
+) -> (Accounts, FakeStore, Scripted) {
+    let (mut account, private, _) = custody(scratch).await;
+    account.connections.replacement.mode = KeyEntryMode::Verified;
+    let script = peer(CATALOG);
+    account
+        .connections
+        .use_test_transport(Transport::offline(script.clone(), 1, 0));
+    (account, private, script)
+}
+
+/// Accounts on the inline-custody fake vault, settled on a saved key at revision 1.
+async fn custody(scratch: &Scratch) -> (Accounts, FakeStore, FakeStore) {
     let private = FakeStore::default();
     let stage = FakeStore::default();
     let lock =
@@ -63,11 +88,6 @@ async fn seeded(scratch: &Scratch) -> (Accounts, FakeStore, FakeStore) {
         1,
     );
     settle(&mut account).await;
-    account.connections.replacement.mode = KeyEntryMode::Verified;
-    account.connections.replacement.by_hand = true;
-    account.connections.stage_session(Some(1));
-    account.connections.replacement.bind(1, WIRE).unwrap();
-    assert_eq!(account.connections.anthropic(), KeyView::Ready);
     (account, private, stage)
 }
 
@@ -1166,6 +1186,116 @@ async fn admission_survives_link_loss_but_no_receipt_crosses_it() {
         .unwrap();
     assert!(account.fence_issuing());
     checked_get(&script);
+    account.close(Instant::now(), Instant::now()).await;
+}
+
+/// A save that settles after its pair left still wakes the account loop, so the next pair hears
+/// the saved key and its models, but the event carries no receipt for the pair that began it.
+#[tokio::test]
+async fn a_save_settled_after_its_pair_left_wakes_the_loop_without_a_receipt() {
+    let scratch = Scratch::new("verify-first-late-save");
+    let (mut account, private, _) = seeded(&scratch).await;
+    checked(&mut account, CATALOG).await;
+    let (started, held) = tokio::sync::oneshot::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    private.0.lock().unwrap().before_mutation = Some(Box::new(move || {
+        started.send(()).unwrap();
+        resume.recv_timeout(Duration::from_secs(10)).unwrap();
+    }));
+    account.commit_key(ID).unwrap();
+    timeout(Duration::from_secs(5), held)
+        .await
+        .unwrap()
+        .unwrap();
+    account.connections.stage_session(None);
+    account.connections.stage_session(Some(2));
+    account.connections.replacement.bind(2, RENEWED).unwrap();
+    let cleared = DataToShell::Models {
+        connection: ConnectionKind::AnthropicKey,
+        models: Vec::new(),
+    };
+    assert_eq!(account.connections.models_unsent(), Some(cleared));
+    account.connections.replacement.by_hand = false;
+    release.send(()).unwrap();
+    let event = timeout(Duration::from_secs(5), account.next())
+        .await
+        .expect("the settled save wakes the loop");
+    assert!(matches!(event, Event::Replacement(None)));
+    assert_eq!(
+        (
+            account.connections.anthropic(),
+            account.connections.anthropic_revision()
+        ),
+        (KeyView::Ready, Some(2))
+    );
+    let Some(DataToShell::Models { connection, models }) = account.connections.models_unsent()
+    else {
+        panic!("the saved key's models are owed");
+    };
+    assert_eq!(connection, ConnectionKind::AnthropicKey);
+    assert_eq!(
+        models
+            .iter()
+            .map(|model| model.slug.as_str())
+            .collect::<Vec<_>>(),
+        ["claude-sonnet-5-5"]
+    );
+    account.close(Instant::now(), Instant::now()).await;
+}
+
+/// Each request hears one terminal outcome through dispatch: a second Commit, or one after the
+/// attempt ended, is refused silently, and a Commit that ends its attempt answers it once.
+#[tokio::test]
+async fn a_duplicate_or_late_commit_adds_no_second_outcome() {
+    let scratch = Scratch::new("verify-first-commit-once");
+    let (mut account, _, _) = seeded(&scratch).await;
+    let script = peer(CATALOG);
+    account
+        .connections
+        .use_test_transport(Transport::offline(script, 4, 0));
+    let commit = |request| ConnectionOp::CommitAnthropicKey { request };
+    submit(&mut account).await;
+    assert_eq!(
+        account.next_replacement().await,
+        Some((ID, Outcome::Checked))
+    );
+    let accepted = account.key_check(1, commit(1));
+    assert_eq!(accepted, [account.connections.frame()]);
+    assert_eq!(account.key_check(1, commit(1)), []);
+    assert_eq!(
+        account.next_replacement().await,
+        Some((ID, Outcome::Committed(2)))
+    );
+    assert_eq!(account.key_check(1, commit(1)), []);
+
+    account
+        .begin_key(request(3), Instant::now(), Target::Revision(2))
+        .unwrap();
+    deliver(&mut account, request(3), Some(2)).await;
+    assert_eq!(
+        account.next_replacement().await,
+        Some((request(3), Outcome::Checked))
+    );
+    let cancel = ConnectionOp::CancelAnthropicKeyCheck { request: 3 };
+    assert_eq!(account.key_check(1, cancel), []);
+    assert_eq!(account.key_check(1, commit(3)), []);
+    assert_eq!(progress_now(&mut account).await, None);
+    account
+        .begin_key(request(4), Instant::now(), Target::Revision(2))
+        .unwrap();
+    deliver(&mut account, request(4), Some(2)).await;
+    assert_eq!(
+        account.next_replacement().await,
+        Some((request(4), Outcome::Checked))
+    );
+    // An erase's fence ends the checked attempt: that is its one outcome, and Commit adds none.
+    assert!(account.fence_issuing());
+    assert_eq!(account.key_check(1, commit(4)), []);
+    assert_eq!(
+        progress_now(&mut account).await,
+        Some((request(4), Outcome::Unverified))
+    );
+    assert_eq!(progress_now(&mut account).await, None);
     account.close(Instant::now(), Instant::now()).await;
 }
 

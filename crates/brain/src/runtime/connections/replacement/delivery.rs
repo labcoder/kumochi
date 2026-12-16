@@ -169,7 +169,7 @@ impl Accounts {
             };
             body
         };
-        self.deliver_key(id, body).map_err(|outcome| {
+        self.deliver(id, body).map_err(|outcome| {
             self.connections.replacement.interrupt();
             match outcome {
                 Outcome::Failed(Failure::Changed) => Outcome::Unverified,

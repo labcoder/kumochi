@@ -123,20 +123,22 @@ pub(super) async fn read_control_from<const WATCH_FATAL: bool>(
                 return Ended::Quit { deadline };
             }
             Ok(Some(sized)) => {
-                if kumochi_protocol::constants::SCOPED_GATE && !gate_control(&sized.0) {
-                    return Ended::Broken("unexpected scoped Gate request");
-                }
                 // The private frame follows its marker directly and can't be skipped: it is read
-                // here, before anything else, or the pair ends.
+                // here, before anything else, or the pair ends. A scoped Gate never takes one.
                 if let ControlToBrain::Connection(ConnectionOp::SubmitAnthropicKey { request }) =
                     sized.0
                 {
-                    let Some(intercept) = intercept else {
+                    let Some(intercept) =
+                        intercept.filter(|_| !kumochi_protocol::constants::SCOPED_GATE)
+                    else {
                         return Ended::Broken("unexpected key submission");
                     };
                     if let Err(ended) = intercept.receive(request, pipe).await {
                         return ended;
                     }
+                }
+                if kumochi_protocol::constants::SCOPED_GATE && !gate_control(&sized.0) {
+                    return Ended::Broken("unexpected scoped Gate request");
                 }
                 #[cfg(draw_replay)]
                 mark_shown(&sized.0);

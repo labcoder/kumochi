@@ -383,7 +383,13 @@ impl Accounts {
         Ok(())
     }
 
+    /// A body handed in directly, without a receiver's inbox; only fixtures reach this.
+    #[cfg(test)]
     pub(super) fn deliver_key(&mut self, id: Attempt, body: SecretBytes) -> Result<(), Outcome> {
+        self.deliver(id, body)
+    }
+
+    fn deliver(&mut self, id: Attempt, body: SecretBytes) -> Result<(), Outcome> {
         let c = &mut self.connections;
         let slot = c
             .replacement
@@ -437,6 +443,8 @@ impl Accounts {
         Ok(())
     }
 
+    /// Saves the checked attempt `id`. `Failed(Changed)` means `id` isn't the checked attempt and
+    /// nothing was taken; any other refusal ends the attempt.
     pub(in crate::runtime) fn commit_key(&mut self, id: Attempt) -> Result<(), Outcome> {
         let replacement = &mut self.connections.replacement;
         let slot = replacement
@@ -601,7 +609,8 @@ impl Connections {
 }
 
 impl Accounts {
-    /// A key check's control from the shell on pair `epoch`, answered by these frames.
+    /// A key check's control from the shell on pair `epoch`, answered by these frames. Each
+    /// request hears one terminal outcome: a step that can't apply to it is refused silently.
     pub(in crate::runtime) fn key_check(
         &mut self,
         epoch: u64,
@@ -612,11 +621,13 @@ impl Accounts {
             self.connections.replacement.opener,
         );
         let (request, result) = match op {
+            // A legacy brain refuses a check and hears no other step, as before key entry.
             ConnectionOp::BeginAnthropicKeyCheck { request, .. }
                 if mode == KeyEntryMode::Legacy =>
             {
                 (request, Err(Outcome::Failed(Failure::Unavailable)))
             }
+            _ if mode == KeyEntryMode::Legacy => return Vec::new(),
             ConnectionOp::BeginAnthropicKeyCheck { request, .. } if !opener => {
                 return vec![ControlToShell::AnthropicKeyCheck {
                     request,
@@ -643,11 +654,12 @@ impl Accounts {
                 (request, self.consume_key(Attempt { epoch, request }))
             }
             ConnectionOp::CommitAnthropicKey { request } => {
-                let committed = self.commit_key(Attempt { epoch, request });
-                if committed.is_ok() {
-                    return vec![self.connections.frame()];
+                match self.commit_key(Attempt { epoch, request }) {
+                    Ok(()) => return vec![self.connections.frame()],
+                    // Not the checked attempt: its one outcome came, or comes, from its progress.
+                    Err(Outcome::Failed(Failure::Changed)) => return Vec::new(),
+                    refused => (request, refused),
                 }
-                (request, committed)
             }
             ConnectionOp::CancelAnthropicKeyCheck { request } => {
                 self.connections

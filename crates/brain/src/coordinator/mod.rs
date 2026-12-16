@@ -1221,6 +1221,11 @@ impl Coordinator {
         core
     }
 
+    #[cfg(test)]
+    pub(crate) fn availability(&self, kind: ConnectionKind) -> &Availability {
+        &self.availability[kind]
+    }
+
     /// The run in flight, if any.
     pub fn current_run(&self) -> Option<RunId> {
         self.current.as_ref().map(|run| run.id)

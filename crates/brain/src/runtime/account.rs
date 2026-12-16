@@ -108,10 +108,13 @@ pub(crate) enum Event {
         reply: crate::connections::github::lane::Reply,
     },
     Connection(ConnectionEvent),
-    /// The key slot's attempt or save moved on.
+    /// The key slot's attempt or save moved on, with the beginning pair's receipt: none when
+    /// a save it began settled after that pair was gone.
     Replacement(
-        super::connections::replacement::Attempt,
-        super::connections::replacement::Outcome,
+        Option<(
+            super::connections::replacement::Attempt,
+            super::connections::replacement::Outcome,
+        )>,
     ),
     Machine(Input),
     AudioRepaired,
@@ -410,7 +413,7 @@ impl Accounts {
             }
             Some(read) = self.reads.recv() => read,
             verified = self.github.next_verification() => Event::Verification(verified),
-            Some((id, outcome)) = replacement => Event::Replacement(id, outcome),
+            receipt = replacement => Event::Replacement(receipt),
         }
     }
 
@@ -1045,8 +1048,8 @@ impl Brain {
         mut link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
         let event = input.into();
-        if let Event::Replacement(id, outcome) = event {
-            return self.key_progress(id, outcome, link);
+        if let Event::Replacement(receipt) = event {
+            return self.key_progress(receipt, link);
         }
         if let Event::LocalChecked { generation, result } = event {
             return self.local_checked(generation, result, link);
@@ -1090,16 +1093,7 @@ impl Brain {
         }
         self.availability_changed(link.as_deref_mut())
             .map_err(|_| Full)?;
-        // The run sending on a refused key hears why before its route change ends it as unavailable.
-        if let Some(effects) = self
-            .account
-            .connections
-            .take_refused()
-            .and_then(|refused| self.handle(CoreInput::KeyRefused(refused)))
-        {
-            self.apply(effects, link.as_deref_mut()).map_err(|_| Full)?;
-        }
-        self.key_route_changed(link.as_deref_mut())?;
+        self.key_changed(link.as_deref_mut())?;
         if read {
             self.repair_default(link.as_deref_mut())?;
         }
@@ -1109,9 +1103,7 @@ impl Brain {
         frames
             .iter()
             .try_for_each(|frame| link.control(&self.composed(frame)))?;
-        if let Some(models) = self.account.connections.models_unsent() {
-            link.data(&models)?;
-        }
+        self.key_models(link)?;
         match self.account.models_unsent() {
             Some(models) => link.data(&DataToShell::Models {
                 connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
