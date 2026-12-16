@@ -210,7 +210,8 @@ fn claude_host(_: Arc<AtomicBool>, _: &Arc<Job>, _: &Path) -> Option<Host> {
 #[test]
 fn only_job_containment_admits_native_workers() {
     for mode in [Mode::Detached, Mode::ParentBound] {
-        let admitted = cfg!(windows) && mode == Mode::Detached;
+        let admitted =
+            super::containment(mode) == Containment::RuntimeEnabled(ContainmentTier::Kernel);
         let result = kernel_contained(mode);
         assert_eq!(result.is_ok(), admitted, "{mode:?}");
         if !admitted {

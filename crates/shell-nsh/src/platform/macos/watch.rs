@@ -10,6 +10,7 @@ use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use kumochi_shell_core::platform::macos::desktop::{self, TransparencyWatch};
 use kumochi_shell_core::platform::macos::keys::input_stamp;
 use nsh_platform_macos::objc2::MainThreadMarker;
+use nsh_platform_macos::objc2::runtime::AnyClass;
 
 use super::Mac;
 use crate::platform::Watch;
@@ -45,16 +46,18 @@ impl Watch for Mac {
         None
     }
 
-    /// Blurred unless Reduce Transparency is on, now and at each change.
+    /// Solid while Reduce Transparency is on, now and at each change; otherwise Glass where `AppKit`
+    /// has `NSGlassEffectView` (macOS 26 and later), Blurred before it.
     fn backdrop_start(route: Sender<NativeEvent>) -> Result<(), Unwatched> {
         let mtm = MainThreadMarker::new().ok_or(Unwatched)?;
+        let richest = if AnyClass::get(c"NSGlassEffectView").is_some() {
+            Backdrop::Glass
+        } else {
+            Backdrop::Blurred
+        };
         let watch = TransparencyWatch::new(
             move |reduced| {
-                let drawable = if reduced {
-                    Backdrop::Solid
-                } else {
-                    Backdrop::Blurred
-                };
+                let drawable = if reduced { Backdrop::Solid } else { richest };
                 // The channel is unbounded; it is closed only once the shell has gone.
                 drop(route.try_send(NativeEvent::Drawable(drawable)));
             },

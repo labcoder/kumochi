@@ -774,12 +774,7 @@ fn pictured() -> (MessagesBody, String) {
     ]
     .concat();
     let data = STANDARD.encode(&bytes);
-    let jpeg = Jpeg::sealed(
-        Zeroizing::new(bytes),
-        [8, 8],
-        #[cfg(windows)]
-        None,
-    );
+    let jpeg = Jpeg::sealed(Zeroizing::new(bytes), [8, 8], None);
     let request = ModelRequest {
         choice: Some(ModelChoice {
             model: ModelSlug::new("claude-sonnet-5-5").expect("slug"),

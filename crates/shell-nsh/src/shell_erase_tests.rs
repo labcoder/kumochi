@@ -1683,6 +1683,57 @@ fn appearance_saves_require_the_current_settings_generation_and_drawable_blur() 
     );
 }
 
+/// A panel over settings that saved Solid.
+fn with_solid_saved(now: Instant) -> (Shell, Receiver<ControlToBrain>, u64) {
+    let (mut shell, heard) = super::capture_tests::connected(now);
+    let LinkEvent::Settings {
+        mut view,
+        generation,
+        answer,
+    } = settings_at(1, DockPosition::Center)
+    else {
+        panic!("settings fixture");
+    };
+    view.appearance.backdrop = Backdrop::Solid;
+    shell.apply(LinkEvent::Settings {
+        view,
+        generation,
+        answer,
+    });
+    let panel = activated_panel(&mut shell, now);
+    (shell, heard, panel)
+}
+
+#[test]
+fn a_backdrop_save_is_sent_only_while_the_system_draws_it() {
+    let (mut shell, heard, panel) = with_solid_saved(Instant::now());
+    sent(&heard);
+    let backdrop = |choice| SettingsPress::Appearance {
+        generation: 1,
+        change: AppearanceChange::Backdrop(choice),
+    };
+    shell.native(NativeEvent::Drawable(Backdrop::Glass), Instant::now());
+    in_panel(&mut shell, panel, backdrop(Backdrop::Blurred));
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetBackdrop(
+            Backdrop::Blurred
+        ))],
+        "Blurred is below the Glass a system draws"
+    );
+
+    let (mut late, heard, panel) = with_solid_saved(Instant::now());
+    sent(&heard);
+    late.native(NativeEvent::Drawable(Backdrop::Glass), Instant::now());
+    late.native(NativeEvent::Drawable(Backdrop::Solid), Instant::now());
+    in_panel(&mut late, panel, backdrop(Backdrop::Glass));
+    assert_eq!(
+        sent(&heard),
+        [],
+        "a Glass press after the system fell to Solid"
+    );
+}
+
 #[cfg(target_os = "macos")]
 impl Shell {
     fn first_light_voice() -> (Self, Receiver<ControlToBrain>) {

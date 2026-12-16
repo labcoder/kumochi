@@ -86,6 +86,7 @@ token_names! {
         Info = "info",
         Success = "success",
         Glass = "glass",
+        GlassThin = "glass-thin",
         Mark = "mark",
         MarkEdge = "mark-edge",
         MarkForeground = "mark-foreground",
@@ -179,11 +180,27 @@ pub(crate) const fn appearance(look: Look) -> Appearance {
     }
 }
 
-/// What the ground requests; `NativeShell` can still fail to make the blur.
-const fn effective(requested: Backdrop, drawable: Backdrop) -> Backdrop {
-    match (requested, drawable) {
-        (Backdrop::Blurred, Backdrop::Blurred) => Backdrop::Blurred,
-        _ => Backdrop::Solid,
+/// How much of the system a backdrop needs: Solid none, Blurred a blur, Glass the system's glass.
+const fn needs(backdrop: Backdrop) -> u8 {
+    match backdrop {
+        Backdrop::Solid => 0,
+        Backdrop::Blurred => 1,
+        Backdrop::Glass => 2,
+    }
+}
+
+/// Whether a system that draws up to `drawable` can draw `backdrop`.
+pub(crate) const fn draws(drawable: Backdrop, backdrop: Backdrop) -> bool {
+    needs(backdrop) <= needs(drawable)
+}
+
+/// What the ground requests: `requested`, lowered to the richest `drawable` allows.
+/// `NativeShell` can still fail to make the material.
+pub(crate) const fn effective(requested: Backdrop, drawable: Backdrop) -> Backdrop {
+    if draws(drawable, requested) {
+        requested
+    } else {
+        drawable
     }
 }
 
@@ -377,8 +394,11 @@ pub(crate) mod tests {
             })
         };
         let desktop = if look == Look::Day { black() } else { white() };
+        // Glass's material picks its own light or dark base, so its worst case is near the bare
+        // desktop's, as Blurred's is.
         let blurred = Rgba::from(desktop).blend(color("glass"));
-        for ground in [color("background"), blurred] {
+        let glass = Rgba::from(desktop).blend(color(Tone::GlassThin.token()));
+        for ground in [color("background"), blurred, glass] {
             let surface = fills.iter().fold(ground, |base, fill| base.blend(*fill));
             let ratio = contrast(surface.blend(ink), surface);
             assert!(
@@ -405,9 +425,10 @@ pub(crate) mod tests {
     fn inline_code_reads_as_a_chip_with_readable_text_in_both_looks() {
         let tokens = tokens().expect("the theme file is JSON");
         let color = |name: &str| tokens.color(name).expect(name);
-        let (solid, glass, code, text) = (
+        let (solid, glass, thin, code, text) = (
             color("background"),
             color("glass"),
+            color(Tone::GlassThin.token()),
             color(Tone::Code.token()),
             color("foreground"),
         );
@@ -425,13 +446,28 @@ pub(crate) mod tests {
                 a: 1.0,
             },
         );
-        for (look, solid, glass, code, text) in [
-            ("Day", solid.light, glass.light, code.light, text.light),
-            ("Dusk", solid.dark, glass.dark, code.dark, text.dark),
+        for (look, solid, glass, thin, code, text) in [
+            (
+                "Day",
+                solid.light,
+                glass.light,
+                thin.light,
+                code.light,
+                text.light,
+            ),
+            (
+                "Dusk", solid.dark, glass.dark, thin.dark, code.dark, text.dark,
+            ),
         ] {
-            // The solid ground, and the blurred one over the darkest and the lightest desktop.
-            let glass = Rgba::from(glass);
-            for ground in [Rgba::from(solid), black.blend(glass), white.blend(glass)] {
+            // The solid ground, and Blurred's and Glass's over the darkest and the lightest desktop.
+            let (glass, thin) = (Rgba::from(glass), Rgba::from(thin));
+            for ground in [
+                Rgba::from(solid),
+                black.blend(glass),
+                white.blend(glass),
+                black.blend(thin),
+                white.blend(thin),
+            ] {
                 let chip = ground.blend(Rgba::from(code));
                 // The pin's own faint tint, which the owner couldn't see, reached 1.29.
                 assert!(
@@ -493,11 +529,13 @@ pub(crate) mod tests {
                     token.dark
                 })
             };
-            let glass = color("glass");
+            let (glass, thin) = (color("glass"), color(Tone::GlassThin.token()));
             let grounds = [
                 ("solid", color("background")),
                 ("glass over black", Rgba::from(black()).blend(glass)),
                 ("glass over white", Rgba::from(white()).blend(glass)),
+                ("glass-thin over black", Rgba::from(black()).blend(thin)),
+                ("glass-thin over white", Rgba::from(white()).blend(thin)),
             ];
             for (ground, base) in grounds {
                 // The Tasks search fills `secondary` over the panel; the model search sits on `popover`.
@@ -533,13 +571,19 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_a_system_that_can_blur_is_asked_to() {
-        assert_eq!(Backdrop::default(), Backdrop::Blurred);
+    fn a_choice_is_lowered_to_what_the_system_draws() {
+        assert_eq!(Backdrop::default(), Backdrop::Glass);
+        let (glass, blurred, solid) = (Backdrop::Glass, Backdrop::Blurred, Backdrop::Solid);
         for (choice, drawable, asked) in [
-            (Backdrop::Blurred, Backdrop::Blurred, Backdrop::Blurred),
-            (Backdrop::Blurred, Backdrop::Solid, Backdrop::Solid),
-            (Backdrop::Solid, Backdrop::Blurred, Backdrop::Solid),
-            (Backdrop::Solid, Backdrop::Solid, Backdrop::Solid),
+            (glass, glass, glass),
+            (glass, blurred, blurred),
+            (glass, solid, solid),
+            (blurred, glass, blurred),
+            (blurred, blurred, blurred),
+            (blurred, solid, solid),
+            (solid, glass, solid),
+            (solid, blurred, solid),
+            (solid, solid, solid),
         ] {
             assert_eq!(
                 effective(choice, drawable),

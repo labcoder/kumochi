@@ -566,12 +566,8 @@ impl Lease for Pictured {
 
 #[tokio::test]
 async fn a_pictured_body_under_a_lease_without_a_picture_connects_to_nothing() {
-    let picture = crate::context::Jpeg::sealed(
-        Zeroizing::new(vec![0xFF, 0xD8, 0xFF]),
-        [1, 1],
-        #[cfg(windows)]
-        None,
-    );
+    let picture =
+        crate::context::Jpeg::sealed(Zeroizing::new(vec![0xFF, 0xD8, 0xFF]), [1, 1], None);
     let body = ChatBody::new(
         &ModelSlug::new("local-model").expect("slug"),
         &[Message::User {

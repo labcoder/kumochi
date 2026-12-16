@@ -586,7 +586,7 @@ fn an_unversioned_profile_keeps_its_settings_and_accepts_an_appearance_save() {
         view.appearance,
         AppearanceSettings {
             look: Look::Day,
-            backdrop: Backdrop::Blurred,
+            backdrop: Backdrop::Glass,
             kumo_rate: KumoRate::Balanced,
         }
     );

@@ -1144,7 +1144,7 @@ fn an_unconfirmed_replacement_does_not_publish_its_appearance() {
         config.view().appearance,
         AppearanceSettings {
             look: Look::Day,
-            backdrop: Backdrop::Blurred,
+            backdrop: Backdrop::Glass,
             kumo_rate: kumochi_protocol::message::KumoRate::Balanced,
         }
     );
