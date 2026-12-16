@@ -739,8 +739,7 @@ panel in place.
 On the Mac, `platform::macos::watch` feeds it through shell-core's `TransparencyWatch`: Blurred
 unless Reduce Transparency is on (System Settings → Accessibility → Display), read on the main
 thread right after subscribing to `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification`
-and again at each, which asks for no permission. Until the blur has been seen on a desk build,
-`BLUR_SEEN` is false and it sends Solid, so the Backdrop row stays hidden. Its `cursor` and
+and again at each, which asks for no permission. Its `cursor` and
 `primary_display` are read on shell-core's `desktop`, and its input counter is shell-core's
 `keys::input_stamp` (`CLOCK_MONOTONIC_RAW`, the brain's Mac clock); the screen and fullscreen
 watches stay dormant. The diagram below is the Windows path.
