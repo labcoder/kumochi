@@ -527,12 +527,18 @@ fn first_light_is_ready_only_where_parent_bound_is_supported() {
     } else {
         Err(NotReady)
     };
-    assert_eq!(FirstLight::new().ready(), expected);
+    assert_eq!(FirstLight::production(StartMode::Normal).ready(), expected);
+}
+
+/// Counts every model request and refuses none, so a fixture that asserts none were sent shows it
+/// whatever budget production passes.
+fn counted() -> Budget {
+    Budget::limited(Some(u32::MAX))
 }
 
 #[test]
 fn first_light_allows_one_model_request_and_refuses_the_second() {
-    let first_light = FirstLight::new();
+    let first_light = FirstLight::production(StartMode::Normal);
     let shared = first_light.budget.clone();
     assert!(first_light.budget.reserve());
     assert!(!first_light.budget.reserve(), "a second round is spent");
@@ -1203,7 +1209,7 @@ mod first_light {
             Self {
                 inner: FirstLight {
                     legacy,
-                    ..FirstLight::new()
+                    ..FirstLight::new(counted())
                 },
                 logs: false,
                 authority: None,
@@ -1471,7 +1477,11 @@ mod first_light {
             .create(&stale)
             .unwrap();
         let lock = crate::profile_lock(&stale.join(SESSION_LOCK)).unwrap();
-        drop(FirstLight::new().open_lent(lock, &mut false).unwrap());
+        drop(
+            FirstLight::new(counted())
+                .open_lent(lock, &mut false)
+                .unwrap(),
+        );
         std::fs::remove_file(stale.join(SESSION_LOCK)).unwrap();
         rusqlite::Connection::open(stale.join(STORE_FILE))
             .unwrap()
@@ -1656,7 +1666,7 @@ mod first_light {
             }
             let custody = custody_at(&support).expect("custody reopens the root");
             let mut acquired = false;
-            let opened = FirstLight::new().open(&custody, &mut acquired);
+            let opened = FirstLight::new(counted()).open(&custody, &mut acquired);
             assert_eq!(opened.is_ok(), opens, "{row}");
             if let Ok(state) = &opened {
                 use kumochi_protocol::message::{Look, SettingsOp};
@@ -1713,7 +1723,7 @@ mod first_light {
             .expect("a stand-in root");
         let mut acquired = false;
         assert!(refused_root(
-            &FirstLight::new().open(&custody, &mut acquired)
+            &FirstLight::new(counted()).open(&custody, &mut acquired)
         ));
         assert!(
             entries(&product).is_empty(),
@@ -1728,7 +1738,7 @@ mod first_light {
     #[test]
     fn a_token_custody_opens_nothing() {
         let mut acquired = false;
-        let mut pre = FirstLight::new();
+        let mut pre = FirstLight::new(counted());
         let custody = SessionCustody::fixture(Arc::new(()));
         let opened = pre.open(&custody, &mut acquired);
         assert!(matches!(
@@ -1748,7 +1758,7 @@ mod first_light {
         let mut acquired = false;
         let opened = FirstLight {
             mode: StartMode::Draw,
-            ..FirstLight::new()
+            ..FirstLight::new(counted())
         }
         .open(&SessionCustody::fixture(Arc::new(())), &mut acquired);
         assert!(matches!(
@@ -1797,7 +1807,7 @@ mod first_light {
             let mut acquired = false;
             let opened = FirstLight {
                 mode: StartMode::Draw,
-                ..FirstLight::new()
+                ..FirstLight::new(counted())
             }
             .open_lent(Arc::clone(&profile), &mut acquired);
             assert!(!acquired, "{name}: no store may open");
@@ -1835,7 +1845,7 @@ mod first_light {
             let mut acquired = false;
             let opened = FirstLight {
                 mode,
-                ..FirstLight::new()
+                ..FirstLight::new(counted())
             }
             .open_lent(profile, &mut acquired)
             .expect("a lent profile opens");
@@ -1846,6 +1856,84 @@ mod first_light {
                 draws,
                 "{mode:?}"
             );
+        }
+    }
+
+    /// The budget a lent profile's opened state sends within is the one injected, so a cap set
+    /// there refuses the request after its limit. Mutation: `open_lent` opens with its own budget.
+    #[test]
+    fn a_lent_profile_sends_within_the_injected_budget() {
+        let scratch = Scratch::new("fl-budget");
+        let profile = crate::profile_lock(&private_root(&scratch).join(SESSION_LOCK)).unwrap();
+        let injected = Budget::limited(Some(2));
+        let opened = FirstLight::new(injected.clone())
+            .open_lent(profile, &mut false)
+            .expect("a lent profile opens");
+        assert!(opened.budget.reserve());
+        assert!(opened.budget.reserve());
+        assert!(
+            !opened.budget.reserve(),
+            "the third request is past the cap"
+        );
+        assert_eq!(injected.spent(), 2);
+    }
+
+    /// The draw replay's own receipt allows one run, whether the injected budget is unlimited or
+    /// spent: the first run's round reaches the send gate, and another run's fails before it. Run
+    /// alone in a child, since the draw receipt is process-wide. Mutation: the replay serves every
+    /// run.
+    #[cfg(draw_replay)]
+    #[tokio::test]
+    async fn the_draw_replay_serves_one_run_whatever_the_budget() {
+        use crate::connections::model::error::Failure;
+        use crate::engines::responses::replay::MODEL;
+        use crate::engines::{EngineFailure, Finish, RunRequest, SendGate, TurnEvent};
+        use crate::runtime::Selected;
+        use kumochi_protocol::message::{
+            ConnectionKind, Effort, ModelChoice, ModelSlug, RunId, ThreadId,
+        };
+
+        if crate::test_support::ran_in_child(
+            "startup::parent_bound::tests::first_light::the_draw_replay_serves_one_run_whatever_the_budget",
+        ) {
+            return;
+        }
+        for budget in [Budget::default(), Budget::limited(Some(0))] {
+            let scratch = Scratch::new("fl-draw-once");
+            let profile = crate::profile_lock(&private_root(&scratch).join(SESSION_LOCK)).unwrap();
+            let opened = FirstLight {
+                mode: StartMode::Draw,
+                ..FirstLight::new(budget)
+            }
+            .open_lent(profile, &mut false)
+            .expect("a lent profile opens");
+            let Some(Selected::DrawReplay(replay)) = opened.replay else {
+                panic!("draw mode serves the replay");
+            };
+            for (run, finish) in [
+                // The gate answers nobody, so the run it serves asks and is told to rebuild.
+                (1, Finish::Failed(EngineFailure::Stream(Failure::Rebuild))),
+                (2, Finish::Failed(EngineFailure::Provider)),
+            ] {
+                let mut request = RunRequest::for_tests(RunId(run), ThreadId(1), "draw");
+                request.request.choice = Some(ModelChoice {
+                    model: ModelSlug::new(MODEL).unwrap(),
+                    effort: Effort::Low,
+                    connection: ConnectionKind::ChatGpt,
+                });
+                let (events, mut finished) = tokio::sync::mpsc::channel(64);
+                replay
+                    .start(request.clone(), events, SendGate::closed(request.key))
+                    .await;
+                let mut last = None;
+                while let Ok(event) = finished.try_recv() {
+                    last = Some(event);
+                }
+                assert!(
+                    matches!(&last, Some(TurnEvent::Finished(end)) if *end == finish),
+                    "run {run}: {last:?}"
+                );
+            }
         }
     }
 
@@ -1873,7 +1961,7 @@ mod first_light {
                 std::fs::write(path, b"not sqlite").unwrap();
             }
             let before = std::fs::read(path).unwrap();
-            let opened = FirstLight::new().open_lent(Arc::clone(&profile), &mut false);
+            let opened = FirstLight::new(counted()).open_lent(Arc::clone(&profile), &mut false);
             assert!(
                 matches!(opened, Err(BrainError::Authority)),
                 "{:?}",
@@ -1894,7 +1982,7 @@ mod first_light {
         std::fs::write(&db, b"").unwrap();
         let mut acquired = false;
         assert!(matches!(
-            FirstLight::new().open_lent(profile, &mut acquired),
+            FirstLight::new(counted()).open_lent(profile, &mut acquired),
             Err(BrainError::Store(StoreError::Retired))
         ));
         assert!(!acquired);
@@ -1927,7 +2015,7 @@ mod first_light {
                     std::os::unix::fs::symlink(&target, path).unwrap();
                 }
                 assert!(matches!(
-                    FirstLight::new().open_lent(Arc::clone(&profile), &mut false),
+                    FirstLight::new(counted()).open_lent(Arc::clone(&profile), &mut false),
                     Err(BrainError::Authority)
                 ));
                 assert_eq!(std::fs::read(&target).unwrap(), before);
@@ -1974,7 +2062,7 @@ mod first_light {
             .pragma_update(None, "user_version", 999)
             .unwrap();
         assert!(matches!(
-            FirstLight::new().open_lent(profile, &mut false),
+            FirstLight::new(counted()).open_lent(profile, &mut false),
             Err(BrainError::Store(StoreError::NewerSchema {
                 found: 999,
                 ..
@@ -1988,7 +2076,7 @@ mod first_light {
         let scratch = Scratch::new("fl-history");
         let lock = private_root(&scratch).join(SESSION_LOCK);
         let open = || {
-            FirstLight::new()
+            FirstLight::new(counted())
                 .open_lent(crate::profile_lock(&lock).unwrap(), &mut false)
                 .unwrap()
         };
@@ -2120,7 +2208,7 @@ mod first_light {
         }
         let support = std::env::current_dir().unwrap();
         let custody = custody_at(&support).unwrap();
-        let mut pre = FirstLight::new();
+        let mut pre = FirstLight::new(counted());
         let cleared = pre.clear(&custody).is_ok();
         let Ok(LogStart::Run(start)) = pre.log(&custody) else {
             std::process::exit(1);
@@ -2300,7 +2388,7 @@ mod first_light {
         let custody = custody_at(&support).expect("custody");
         move_root();
         assert!(matches!(
-            FirstLight::new().clear(&custody),
+            FirstLight::new(counted()).clear(&custody),
             Err(BrainError::Store(StoreError::Folder(error)))
                 if error.kind() == io::ErrorKind::AlreadyExists
         ));

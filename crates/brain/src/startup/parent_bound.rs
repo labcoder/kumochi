@@ -132,9 +132,18 @@ impl FirstLight {
         super::open_state_held(profile, replay, self.budget.clone(), acquired)
     }
 
-    pub(in crate::startup) fn new() -> Self {
+    /// A first-light start in `mode` as production runs it: one model request.
+    pub(in crate::startup) fn production(mode: StartMode) -> Self {
         Self {
-            budget: Budget::limited(Some(1)),
+            mode,
+            ..Self::new(Budget::limited(Some(1)))
+        }
+    }
+
+    /// A normal start whose model requests draw on `budget`.
+    pub(in crate::startup) fn new(budget: Budget) -> Self {
+        Self {
+            budget,
             mode: StartMode::Normal,
             opened: false,
             legacy: platform::credential::legacy_preflight,
@@ -327,10 +336,7 @@ pub(crate) async fn run_production(
         pair,
         shell,
         by,
-        &mut FirstLight {
-            mode,
-            ..FirstLight::new()
-        },
+        &mut FirstLight::production(mode),
         || SessionCustody::bootstrap(mode),
         platform::InstanceItem::admit,
     ))
