@@ -13,13 +13,14 @@ use zeroize::Zeroizing;
 
 use super::{Mapper, Reply};
 use crate::connections::anthropic::messages::MessagesBody;
-use crate::connections::anthropic::request::{MAX_TOKENS, literal, members, object_within_depth};
+use crate::connections::anthropic::request::MAX_TOKENS;
 use crate::connections::anthropic::sse_map::Capture;
 use crate::connections::model::MAX_REQUEST_BYTES;
 use crate::context::{BOUND, ConnectionTag, InputItem, Jpeg, ModelRequest, Role};
 use crate::coordinator::PictureRoutes;
 use crate::engines::responses::effort;
 use crate::engines::{CallId, DRAW, Opaque};
+use crate::json::{literal, members, object_within_depth};
 use crate::screen::JPEG_CAP;
 
 /// What a developer line starts with, since Messages has no developer role. A label for the

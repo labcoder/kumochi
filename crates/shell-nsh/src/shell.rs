@@ -1556,6 +1556,7 @@ impl Shell {
             self.keys,
             self.offer,
             self.hold.failed(now).map(|(_, text)| text),
+            self.attention.working(),
         )
         .marks(self.marks_line())
         .escape(self.escape_control(now), self.escape_held(now))

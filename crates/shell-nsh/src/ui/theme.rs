@@ -47,6 +47,8 @@ pub(crate) fn text_input() -> Input {
     input()
         .text_color(|| theme().foreground)
         .caret_color(|| color(theme().foreground))
+        // Unset, Windows paints a placeholder at half the ink, under 4.5:1 on glass and on `secondary`; three quarters holds it.
+        .placeholder_color(|| color(theme().foreground.opacity(0.75)))
 }
 
 /// Declares `$name`, one variant per token, with `ALL` and each one's name in the theme file.
@@ -199,12 +201,16 @@ pub(crate) fn length(size: Size, fallback: f32) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeSet;
 
-    use nsh_core::color::Rgba;
-    use nsh_core::element::{AdaptiveColor, FONT_MONO, FONT_SANS};
-    use nsh_core::{Color, JsonValue};
+    use nsh_core::color::{Rgba, black, white};
+    use nsh_core::element::{
+        AdaptiveColor, Component, Environment, FONT_MONO, FONT_SANS, IntoElement, NoEvent,
+        ParentElement, Root, Scope, view,
+    };
+    use nsh_core::platform::Idiom;
+    use nsh_core::{ApproxTextEngine, Color, Core, JsonValue, MountItem, Points};
 
     use super::*;
 
@@ -328,6 +334,73 @@ mod tests {
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
     }
 
+    pub(crate) fn assert_card_text(
+        core: &nsh_core::Core<crate::platform::TextEngine>,
+        items: &[MountItem],
+        look: Look,
+        label: &str,
+        selected_pill: Option<Color>,
+    ) -> (nsh_core::NodeId, nsh_core::ResolvedTextStyle) {
+        let (node, text_style) = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == label => {
+                    Some((*id, text.spans[0].style))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {label}"));
+        let mut ink = Rgba::from(text_style.color);
+        let mut path = Vec::new();
+        core.key_path(node, &mut path);
+        let mut fills = Vec::new();
+        for node in path.into_iter().rev() {
+            if let Some(style) = items.iter().rev().find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == node => Some(style),
+                _ => None,
+            }) {
+                ink = ink.opacity(style.opacity);
+                if style.background_color.0 & 0xff != 0 {
+                    fills.push(Rgba::from(style.background_color));
+                }
+            }
+        }
+        assert!(!fills.is_empty(), "{label} has a card or tab track");
+        fills.extend(selected_pill.map(Rgba::from));
+        let color = |name: &str| {
+            let token = core.tokens().color(name).expect(name);
+            Rgba::from(if look == Look::Day {
+                token.light
+            } else {
+                token.dark
+            })
+        };
+        let desktop = if look == Look::Day { black() } else { white() };
+        let blurred = Rgba::from(desktop).blend(color("glass"));
+        for ground in [color("background"), blurred] {
+            let surface = fills.iter().fold(ground, |base, fill| base.blend(*fill));
+            let ratio = contrast(surface.blend(ink), surface);
+            assert!(
+                ratio >= 4.5,
+                "{look:?}: {label} on {surface:?} is {ratio}:1"
+            );
+            if selected_pill.is_some() {
+                assert_eq!(
+                    ink.to_packed(),
+                    color("foreground").to_packed(),
+                    "selected {label}"
+                );
+            } else {
+                assert!(
+                    ratio < contrast(color("foreground"), surface),
+                    "{label} stays secondary"
+                );
+            }
+        }
+        (node, text_style)
+    }
+
     #[test]
     fn inline_code_reads_as_a_chip_with_readable_text_in_both_looks() {
         let tokens = tokens().expect("the theme file is JSON");
@@ -369,6 +442,79 @@ mod tests {
                     contrast(Rgba::from(text), chip) >= 4.5,
                     "{look}: its words read on {ground:?}"
                 );
+            }
+        }
+    }
+
+    struct EmptyField;
+
+    impl Component for EmptyField {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            view().child(text_input().placeholder("Search"))
+        }
+    }
+
+    #[test]
+    fn an_empty_text_input_reads_on_the_grounds_of_the_tasks_and_model_searches() {
+        for look in [Look::Day, Look::Dusk] {
+            let mut core = Core::new(
+                ApproxTextEngine,
+                nsh_core::Size::new(Points(240.0), Points(40.0)),
+            );
+            core.set_environment(Environment {
+                idiom: Idiom::Desktop,
+                ..Environment::default()
+            });
+            core.set_tokens(tokens().expect("the theme file is JSON"));
+            core.set_appearance(appearance(look));
+            core.mount_root(&Root::new::<EmptyField>(|| ()));
+            let items = core.commit().expect("the field mounted").items;
+            let config = items
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::Input { config, .. } => Some(config),
+                    _ => None,
+                })
+                .expect("the field");
+            // Windows and macOS paint an unset placeholder at half the ink.
+            let ink = Rgba::from(
+                config
+                    .placeholder_color
+                    .unwrap_or(config.style.color.with_alpha(0.5)),
+            );
+            let color = |name: &str| {
+                let token = core.tokens().color(name).expect(name);
+                Rgba::from(if look == Look::Day {
+                    token.light
+                } else {
+                    token.dark
+                })
+            };
+            let glass = color("glass");
+            let grounds = [
+                ("solid", color("background")),
+                ("glass over black", Rgba::from(black()).blend(glass)),
+                ("glass over white", Rgba::from(white()).blend(glass)),
+            ];
+            for (ground, base) in grounds {
+                // The Tasks search fills `secondary` over the panel; the model search sits on `popover`.
+                for (search, surface) in [
+                    ("Tasks", base.blend(color("secondary"))),
+                    ("Models", base.blend(color("popover"))),
+                ] {
+                    let ratio = contrast(surface.blend(ink), surface);
+                    assert!(
+                        ratio >= 4.5,
+                        "{look:?}: the {search} placeholder on {ground} is {ratio}:1"
+                    );
+                    assert!(
+                        ratio < contrast(color("foreground"), surface),
+                        "{look:?}: the {search} placeholder on {ground} stays secondary"
+                    );
+                }
             }
         }
     }

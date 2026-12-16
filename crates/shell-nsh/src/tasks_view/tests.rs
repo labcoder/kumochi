@@ -128,15 +128,21 @@ fn a_narrowed_search_keeps_search_and_never_says_it_matched_nothing() {
     );
 }
 
-struct Overview;
+struct Overview<const REFUSED: bool = false>;
 
-impl Component for Overview {
+impl<const REFUSED: bool> Component for Overview<REFUSED> {
     type Props = ();
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let state = TasksState::fixture();
         state.cards.set(shown());
+        if REFUSED {
+            state.told(BoxTold::Unsent {
+                thread: ThreadId(2),
+                text: Text::TurnUnsentKept,
+            });
+        }
         content(state, || false, |_| {})
     }
 }
@@ -179,6 +185,8 @@ pub(super) fn shown() -> Cards {
 
 #[test]
 fn the_overview_shows_each_group_with_its_count_then_show_sleeping_at_the_foot() {
+    use nsh_core::tailwind::state::{HOVERED, PRESSED};
+
     let mut core = Core::new(
         TextEngine::default(),
         Extent::new(Points(520.0), Points(1200.0)),
@@ -233,6 +241,62 @@ fn the_overview_shows_each_group_with_its_count_then_show_sleeping_at_the_foot()
             "Show sleeping · 2",
         ]
     );
+
+    let mut cards = shown();
+    let blog = &mut cards.groups[2].1[1];
+    blog.pending = Pending::DeleteFailed;
+    blog.moved_ms -= 60_000;
+    for look in [palette::Look::Day, palette::Look::Dusk] {
+        let (mut core, mut items) = mounted_in(cards.clone(), look);
+        palette::tests::assert_card_text(
+            &core,
+            &items,
+            look,
+            "Couldn't delete the task. It's still here; try again.",
+            None,
+        );
+        for label in [
+            "1 min",
+            "Answering",
+            "Which dates work?",
+            "Here are your slides",
+        ] {
+            let button = pressable(&core, &items, label);
+            for state in [0, HOVERED, HOVERED | PRESSED] {
+                core.set_states(button, state);
+                items.extend(core.commit().map_or_default(|b| b.items));
+                palette::tests::assert_card_text(&core, &items, look, label, None);
+            }
+            core.set_states(button, 0);
+            items.extend(core.commit().map_or_default(|b| b.items));
+        }
+    }
+}
+
+#[test]
+fn an_unsent_reply_stays_readable_and_distinct_on_its_card() {
+    for look in [palette::Look::Day, palette::Look::Dusk] {
+        let mut core = Core::new(
+            TextEngine::default(),
+            Extent::new(Points(520.0), Points(1200.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.set_appearance(palette::appearance(look));
+        core.mount_root(&Root::new::<Overview<true>>(|| ()));
+        let items = core.commit().expect("the overview mounted").items;
+        let message = "Not sent. Your message is kept.";
+        let (node, style) = palette::tests::assert_card_text(&core, &items, look, message, None);
+        assert_eq!(style.font_size, Points(12.0));
+        let ink = nsh_core::color::Rgba::from(style.color);
+        assert!(
+            ink.r > ink.g && ink.r > ink.b,
+            "the notice keeps its error red"
+        );
+        assert!(items.iter().any(|item| {
+            matches!(item, MountItem::ViewProps { id, props }
+                if *id == node && props.accessibility.live_region == LiveRegion::Polite)
+        }));
+    }
 }
 
 thread_local! {

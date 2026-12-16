@@ -215,8 +215,8 @@ pub(super) fn column_card<S: Fn(TasksInput) + Clone + 'static>(
             }
         })
         .child(head)
-        .child(edits::pending_line(state, id, pending))
-        .child(super::notice_line(state, id, strings))
+        .child(edits::pending_line(state, id, pending, Face::Column))
+        .child(super::notice_line(state, id, strings, Face::Column))
 }
 
 /// The sidebar a task open brings into a wide window: Overview on top, then the overview's groups

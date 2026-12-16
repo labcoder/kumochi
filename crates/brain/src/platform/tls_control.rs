@@ -20,9 +20,28 @@ impl ConnectCut {
     pub(crate) fn close_with<T>(&self, seal: impl FnOnce() -> T) -> T {
         let _gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
         let result = seal();
+        self.seal();
+        result
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no live replacement ingress yet")
+    )]
+    pub(crate) fn close_if(&self, admit: impl FnOnce() -> bool) -> bool {
+        let Ok(_gate) = self.lock() else {
+            return false;
+        };
+        if !admit() {
+            return false;
+        }
+        self.seal();
+        true
+    }
+
+    fn seal(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.changed.notify_waiters();
-        result
     }
 
     pub(crate) fn with<T>(&self, poll: impl FnOnce() -> T) -> io::Result<T> {

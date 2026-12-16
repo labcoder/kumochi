@@ -14,10 +14,10 @@ use serde_json::{Map, Value};
 use zeroize::Zeroizing;
 
 use super::reader::MAX_NAME_BYTES;
-use crate::connections::anthropic::request::{literal, object_within_depth};
 use crate::connections::model::{MAX_REQUEST_BYTES, serialized_len};
 use crate::context::{BOUND, Jpeg, ToolSchema};
 use crate::engines::CallId;
+use crate::json::{literal, object_within_depth};
 use crate::screen::JPEG_CAP;
 
 /// The deepest a call's arguments may nest, the root object included, as on the key's route.

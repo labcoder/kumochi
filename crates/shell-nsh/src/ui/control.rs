@@ -103,7 +103,7 @@ pub(crate) fn focus_ring(style: StyleRefinement) -> StyleRefinement {
 }
 
 /// `fill` with `ink` laid over it at `amount`, in each look.
-fn inked(fill: AdaptiveColor, ink: AdaptiveColor, amount: f32) -> AdaptiveColor {
+pub(crate) fn inked(fill: AdaptiveColor, ink: AdaptiveColor, amount: f32) -> AdaptiveColor {
     AdaptiveColor {
         light: over(ink.light, fill.light, amount),
         dark: over(ink.dark, fill.dark, amount),

@@ -11,12 +11,14 @@ use kumochi_protocol::message::{
     ModelName, ModelSlug, UserError,
 };
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::Value;
 use zeroize::Zeroizing;
 
 use super::error::Recovery;
 use super::http_client::{Endpoint, Http, HttpError, Request};
 use super::oauth::exchange::OAuthCode;
+use crate::json::rows;
 
 /// The default model's slug when the catalog lists it (owner, plan §9.1).
 pub(crate) const DEFAULT_SLUG: &str = "gpt-6-luna";
@@ -110,9 +112,11 @@ impl CatalogError {
     }
 }
 
+/// The envelope; its rows are read by [`rows`].
 #[derive(Deserialize)]
 struct Body {
-    models: Vec<Value>,
+    #[expect(dead_code, reason = "only its shape is checked")]
+    models: Vec<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -224,14 +228,15 @@ pub async fn read(
     if bytes.trim_ascii_start().first() != Some(&b'{') {
         return Err(CatalogError::Response);
     }
-    let body: Body = serde_json::from_slice(bytes).map_err(|_| CatalogError::Response)?;
+    serde_json::from_slice::<Body>(bytes).map_err(|_| CatalogError::Response)?;
+    let rows = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|body| rows(body, "models"))
+        .ok_or(CatalogError::Response)?;
     let mut listing = Listing::default();
     let mut skipped = 0_usize;
     let mut unknown = 0_usize;
-    for value in &body.models {
-        if !value.is_object() {
-            return Err(CatalogError::Response);
-        }
+    for value in &rows {
         let efforts = supported(value);
         let images = value
             .get("input_modalities")
@@ -273,7 +278,7 @@ pub async fn read(
             return Err(CatalogError::Response);
         }
     }
-    for value in &body.models {
+    for value in &rows {
         if let Ok(Some((slug, _))) = listable(value) {
             listing.withhold(slug);
             if listing.withheld_incomplete {

@@ -2,6 +2,7 @@
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
+use tokio::time::Instant;
 
 use kumochi_protocol::Secret;
 use kumochi_protocol::constants::{LIVE_KEY_CATALOG_BUDGET_ENV, LIVE_KEY_MESSAGES_BUDGET_ENV};
@@ -72,21 +73,45 @@ impl Transport {
         fence: &Fence,
         key: &Secret<AnthropicKey>,
     ) -> Result<Vec<CatalogModel>, CheckError> {
-        let by = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
-        tokio::time::timeout_at(
+        self.catalog_until(fence, key, None).await
+    }
+
+    pub(in crate::connections) async fn catalog_until(
+        &self,
+        fence: &Fence,
+        key: &Secret<AnthropicKey>,
+        deadline: Option<Instant>,
+    ) -> Result<Vec<CatalogModel>, CheckError> {
+        let provider = Instant::now() + std::time::Duration::from_secs(15);
+        let by = deadline.map_or(provider, |attempt| provider.min(attempt));
+        let result = tokio::time::timeout_at(
             by,
             fence.while_open(async {
-                if !self.catalog.reserve() {
+                let reserved = if deadline.is_some() {
+                    fence
+                        .with(|| Instant::now() < by && self.catalog.reserve())
+                        .unwrap_or(false)
+                } else {
+                    self.catalog.reserve()
+                };
+                if !reserved {
                     return Err(CheckError::Unconfirmed);
                 }
                 let connect = Fenced(self.connector.clone(), fence.clone());
-                models::read_fenced(&connect, key, by).await
+                models::read_fenced(&connect, key, by, || {
+                    (deadline.is_none() || Instant::now() < by).then_some(())
+                })
+                .await
             }),
         )
         .await
         .ok()
         .flatten()
-        .unwrap_or(Err(CheckError::Unconfirmed))
+        .unwrap_or(Err(CheckError::Unconfirmed));
+        if deadline.is_some() && (!fence.open() || Instant::now() >= by) {
+            return Err(CheckError::Unconfirmed);
+        }
+        result
     }
 
     pub(crate) async fn messages<L: crate::connections::model::Lease + Send>(
@@ -168,13 +193,16 @@ impl Verified {
         key: Secret<AnthropicKey>,
         entropy: Option<u64>,
     ) -> Option<Self> {
-        let tag = ConnectionTag(NonZeroU64::new(entropy?)?.get());
-        Some(Self {
+        Some(Self::tagged(revision, key, NonZeroU64::new(entropy?)?))
+    }
+
+    pub(crate) fn tagged(revision: u64, key: Secret<AnthropicKey>, tag: NonZeroU64) -> Self {
+        Self {
             revision,
             key,
-            tag,
+            tag: ConnectionTag(tag.get()),
             fence: Fence::default(),
-        })
+        }
     }
 }
 

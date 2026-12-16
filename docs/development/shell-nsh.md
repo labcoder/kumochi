@@ -644,9 +644,9 @@ Text views can't take that trait, so their classes carry the same states. A link
 read in `info`, apart from the controls' `primary`. It tints under the pointer, deepens while pressed
 and fills with `info` when Tab reaches it. A code block's
 Copy code always shows, as two sheets and the word Copy while its button keeps the name Copy code:
-at 60% at rest, and in full under the pointer or with the focus. A press
-says Copied or Copy failed in the answer's note. On the pinned text view the button itself can't
-say it, and it has no focus ring of its own (OSC-1477).
+both use `foreground` at 75% opacity at rest and in full under the pointer or with the focus.
+A press says Copied or Couldn't copy in the answer's note. On the pinned text view the button
+itself can't say it, and it has no focus ring of its own (OSC-1477).
 
 A token is named for its role, never its look or the component that first used it
 (`attention`, not `peach`). Dusk and Day define the same names. A new need adds its token to the
@@ -660,8 +660,11 @@ Tray **Settings… → Appearance** saves Look in the brain. The initial ordinar
 snapshot, accepted answers and reconnect snapshots use the same generation-checked path.
 The application root passes the saved Look to NativeShell's live color-scheme action, which
 updates the window surface, including any open Settings window and typing panel. Returning to
-Match system restores live system theme tracking. Gate capture presets can override display,
-but never write the choices to disk.
+Match system restores live system theme tracking, and the first commit after it is already in the
+system's scheme: NativeShell's core resolves the look over the system's scheme it last heard, which
+the Windows backend keeps reporting while a look is forced (below, OSC-924). The Mac backend still
+reports the forced look, so there a commit can show the old look until its next report. Gate
+capture presets can override display, but never write the choices to disk.
 Drawings follow the look: `Theme::light()` for Day and the dark default for Dusk. The pump hands
 a saved Day or Dusk to the drawing owner as soon as settings arrive, before the window has
 applied it, so a drawing recovered at connect never takes the system's palette by mistake. For
@@ -682,9 +685,16 @@ it asks for is `ui::theme::Backdrop`: Blurred, the default, or Solid.
   (`windows_backdrop`), a host backdrop brush placed under the view's box and corners.
 - **Solid:** the opaque `background`.
 
-Both get a one-point `border` hairline. The pill stays `background`. The composer's placeholder
-is three quarters of `foreground`: composited from the tokens, `muted-foreground` comes to about
-4.1:1 on Dusk glass over a white desktop.
+Both get a one-point `border` hairline. The pill stays `background`. Every text field's
+placeholder (`ui::theme::text_input`, which the composer and the Tasks and model searches share)
+is three quarters of `foreground`; left unset, Windows paints half, which is under 4.5:1 on the
+Tasks search's `secondary` fill on glass. On the composer's `card` over Dusk glass over a white
+desktop, the tokens give about 5.2:1 for the placeholder and 4.1:1 for `muted-foreground`.
+The main tab track (`muted`) and the narrow Tasks list's cards have that same tint. Their
+secondary text (`ui::text::muted_on_card`) uses `foreground` at 75% in Day and 85% in Dusk
+so it stays readable as the hover and press fills deepen. A list card's unsent-reply notice
+keeps its red cue by mixing 30% `foreground` into `destructive`. The wide board is on an
+opaque window and keeps its usual text colours.
 
 At rest (Ready or Quiet) the peek's first line is the shortcut hint, its words and keycaps laid
 out as one wrapping row so a line never breaks inside a word: "Hold Ctrl + Alt to speak, double
@@ -693,7 +703,9 @@ names (Control + Command on a Mac; see the composer below). It shows the default
 chord, the only one heard outside Settings yet, and only while the keys are `Armed`: a build whose
 `Report` wires no `Keys` shows no hint, and a lost one shows the shortcut failure. The second line
 is the glance row: the voice word, with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
-model name truncates.
+model name truncates. While the talk keys are down and a task runs, whether it shows Thinking or
+Working, it reads "Task still running" instead. `Attention::working` says a task runs, not the
+mood, since Kumo's own chat thinks with the same face.
 
 The root owns three values:
 
@@ -2642,9 +2654,8 @@ confirmed Chat handoff or a separate temporary menu window takes foreground for 
 
 The header is first in the panel's focus tree; only the active body follows it. Chat has
 the draft field, Tasks adds no stop, and Settings has the section sidebar and its controls.
-The selected tab keeps its `accent` pill and `foreground` label (the others are muted) when focus
-moves into the body; an outer ring
-marks keyboard focus on the tab itself.
+The selected tab keeps its `accent` pill and `foreground` label when focus moves into the body;
+the others use `muted_on_card`. An outer ring marks keyboard focus on the tab itself.
 The editor's focused outline uses the theme's primary color, two logical pixels wide with a
 two-pixel gap. Escape outside composition may restore the previous window only if the panel
 still has the foreground and the previous HWND still belongs to its original process. A confirmed
@@ -3404,6 +3415,19 @@ engine's patch moves `vulkan` to a non-Windows dependency table, and `vendor/nsh
 published 0.9.0 with its `patch.diff`) asks wgpu for no back ends itself, which would otherwise
 turn Vulkan back on. Other systems keep it.
 
+The Windows backend's patch reports the system's color scheme in the environment while the app
+forces Day or Dusk, as the field's contract says, and resolves the app's appearance only for what it
+draws itself (`system::dark`: the title bar, menus, the root's background, web views). Upstream
+reported the forced scheme, so the core and `colorScheme()`, which resolve the app's over it,
+took it for the system's. Returning to Match system then committed in the old look until the
+backend's next report, a round trip through the engine thread that a `WM_PAINT` can beat (OSC-924).
+An appearance change alone now leaves the environment as it is and re-themes the backend's own
+parts (`environment_applied`). The Mac, Linux, GPUI and terminal backends upstream still report
+the forced scheme. Upstreaming caveat: an embedder that forces a look only through
+`AppOptions::appearance`, with a root that never sets one, now gets the backend's chrome in that
+look and its components in the system's; Kumochi sets the look through the engine, so it never
+takes that path.
+
 The Windows backend's patch also releases an idle shader device. Upstream keeps a surface's
 device from its first shader mount until the window closes, with a hot driver thread at rest.
 Once a device is open, a UI-thread timer checks it every 60 s (`SHADER_IDLE_MS`). When no view,
@@ -3576,7 +3600,8 @@ memos its owner made wherever the disposal started: a window the OS closed, a re
 value's `Drop` run as they are freed finds no hold. The same
 abort makes the component-failure display test-only in release: any other panic in a component
 still ends the shell, and so would one inside `svg::guarded`, which Kumochi doesn't use for
-untrusted SVG today.
+untrusted SVG today. In an abort build, `guarded` now fails closed with `Error::Panicked`,
+and the `svg` ban in `deny.toml` stays.
 
 The core's patch also adds `ListLayout::follow_end_while`, `follow_end` as a bound setting that
 `None` turns off. Upstream sets following only as a list is made, so Chat made its list again each

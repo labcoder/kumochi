@@ -23,9 +23,9 @@ use crate::platform::shell::chat::compose;
 use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, Opened};
 use crate::platform::typing_view::replace_question;
 use crate::ui::button::{Kind, action, action_button, compact};
-use crate::ui::control::{Pressable, clear};
+use crate::ui::control::{Pressable, clear, inked};
 use crate::ui::focus::{self, keep_focus};
-use crate::ui::text::{body, heading, muted};
+use crate::ui::text::{body, heading, muted, muted_on_card};
 use crate::ui::theme::{Size, Tone, length, text_input};
 
 /// The one open reply field's part, which the overview watches for the focus.
@@ -654,7 +654,7 @@ fn card_view(
     // The overview hands the focus a closing reply held to the tab.
     let part = use_context::<Reply>().map_or_else(element_ref, |Reply(part)| part);
     let (replied, named) = (Rc::clone(&strings), Rc::clone(&strings));
-    let notice = notice_line(state, id, &strings);
+    let notice = notice_line(state, id, &strings, Face::List);
     let opens = send.clone();
     let aside = move || {
         let shown_ms = state.cards.with(|c| c.shown_ms);
@@ -690,12 +690,12 @@ fn card_view(
                         .flex_1()
                         .font_weight(FontWeight::SEMIBOLD),
                 )
-                .child(caption(move || aside())),
+                .child(caption(move || aside()).text_color(muted_on_card)),
         )
         .child(when(
             move || under && !last_line().is_empty(),
             move || {
-                let line = muted(last_line).pl(px(24.0));
+                let line = body(last_line).text_color(muted_on_card).pl(px(24.0));
                 if group == Group::Done {
                     line.truncate()
                 } else {
@@ -741,7 +741,7 @@ fn card_view(
             }
         })
         .child(head)
-        .child(edits::pending_line(state, id, pending))
+        .child(edits::pending_line(state, id, pending, Face::List))
         .child(when(open, move || {
             reply(state, card, &replied, send.clone(), part)
         }))
@@ -749,10 +749,11 @@ fn card_view(
 }
 
 /// Why `thread`'s last reply wasn't sent, under its card whether or not its field is open.
-pub(super) fn notice_line(
+fn notice_line(
     state: TasksState,
     thread: ThreadId,
     strings: &Rc<Strings>,
+    face: Face,
 ) -> impl IntoElement + use<> {
     let strings = Rc::clone(strings);
     let said = move || {
@@ -765,7 +766,13 @@ pub(super) fn notice_line(
             caption(move || said().map_or_default(|text| strings.get(text)))
                 .pl(px(24.0))
                 .accessibility_live_region(|| LiveRegion::Polite)
-                .text_color(|| theme().destructive)
+                .text_color(move || {
+                    let t = theme();
+                    match face {
+                        Face::List => inked(t.destructive, t.foreground, 0.3),
+                        Face::Column => t.destructive,
+                    }
+                })
         },
     )
 }

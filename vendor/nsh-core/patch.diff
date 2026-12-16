@@ -2936,10 +2936,20 @@ index c1d8952..27a5ab8 100644
          );
      }
 diff --git a/src/platform.rs b/src/platform.rs
-index b82ecd1..6654bc3 100644
+index b82ecd1..0533148 100644
 --- a/src/platform.rs
 +++ b/src/platform.rs
-@@ -459,6 +459,11 @@ pub struct Environment {
+@@ -446,7 +446,8 @@ pub struct Environment {
+     pub keyboard_height: Points,
+     /// Duration of the keyboard's show / hide animation in milliseconds.
+     pub keyboard_duration: f32,
+-    /// Light or dark appearance.
++    /// The system's light or dark appearance, whatever the app forces: the
++    /// core and `colorScheme()` resolve the app's [`Appearance`] over it.
+     pub color_scheme: ColorScheme,
+     /// Preferred text size relative to the default (1.0).
+     pub font_scale: f32,
+@@ -459,6 +460,11 @@ pub struct Environment {
      pub pixel_ratio: f32,
      /// A screen reader runs (VoiceOver, TalkBack).
      pub screen_reader: bool,
@@ -2951,7 +2961,7 @@ index b82ecd1..6654bc3 100644
      /// The platform's screen readers follow the active descendant a
      /// focused view names (`accessibilityActiveDescendant`): they read the
      /// element named as it changes while the focus stays. `nsh-base`'s
-@@ -664,6 +669,7 @@ impl Default for Environment {
+@@ -664,6 +670,7 @@ impl Default for Environment {
              reduce_motion: false,
              pixel_ratio: 1.0,
              screen_reader: false,
@@ -5053,3 +5063,79 @@ index 91abf29..b47d472 100644
      /// Closes it, whatever `closeOnPress` says (the main window: as the
      /// user closing it, the app ends with its last window).
      Close,
+diff --git a/src/svg/mod.rs b/src/svg/mod.rs
+index 35417b6..0e18b2e 100644
+--- a/src/svg/mod.rs
++++ b/src/svg/mod.rs
+@@ -28,8 +28,10 @@
+ //! drawing (`layers.rs`). The text limit applies before usvg lays the text
+ //! out, which it does while parsing; the system font database is scanned only
+ //! when a document lays out text. A panic in the parser or the renderer is an
+-//! [`Error`] too: the backends call these functions where an unwinding panic
+-//! would abort the process (GCD blocks, JNI functions).
++//! [`Error`] when this crate unwinds: the backends call these functions where
++//! an unwinding panic would abort the process (GCD blocks, JNI functions). A
++//! build that aborts on panic never calls them, and returns that error
++//! instead: nothing there can catch a panic.
+ //!
+ //! Sizes are in points: a CSS pixel of the SVG (its root `width` / `height`,
+ //! else its `viewBox`) is one point. Icons and logos carry a `viewBox`; one
+@@ -40,7 +42,6 @@ use std::{
+     collections::{HashMap, HashSet},
+     fmt,
+     io::Read,
+-    panic,
+ };
+ 
+ use resvg::{
+@@ -206,10 +207,21 @@ pub fn sniff(bytes: &[u8]) -> bool {
+ }
+ 
+ /// Runs `f`, turning a panic into [`Error::Panicked`].
++///
++/// A build that aborts on panic cannot catch one, so it does not call `f`.
+ fn guarded<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+-    // Nothing `f` touches outlives it, so a half-done parse or drawing is
+-    // never seen again.
+-    panic::catch_unwind(panic::AssertUnwindSafe(f)).unwrap_or(Err(Error::Panicked))
++    #[cfg(panic = "unwind")]
++    {
++        // Nothing `f` touches outlives it, so a half-done parse or drawing is
++        // never seen again.
++        std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(Err(Error::Panicked))
++    }
++    #[cfg(panic = "abort")]
++    {
++        // shortcut: an abort build cannot catch a renderer panic, so it never calls one; upgrade when rasterizing runs in another process.
++        drop(f);
++        Err(Error::Panicked)
++    }
+ }
+ 
+ /// The USVGs font database, loaded once: text in an SVG drawn by a canvas
+diff --git a/src/svg/tests.rs b/src/svg/tests.rs
+index 6c8dc15..37fdca3 100644
+--- a/src/svg/tests.rs
++++ b/src/svg/tests.rs
+@@ -316,6 +316,21 @@ fn svg_raster_invalid_data_is_an_error() {
+     );
+ }
+ 
++/// An abort build cannot catch a renderer panic, so it must not call the
++/// renderer. Stable `cargo test` cannot abort, so it passes on the old code
++/// too. The command that fails before the fix is
++/// `RUSTFLAGS="-C panic=abort -Zpanic_abort_tests" cargo +nightly test -p nsh-core --features svg --lib svg::tests::an_abort_build_does_not_call_the_renderer -- --exact`.
++#[test]
++fn an_abort_build_does_not_call_the_renderer() {
++    let entered = std::cell::Cell::new(false);
++    let result = guarded(|| -> Result<(), Error> {
++        entered.set(true);
++        panic!("renderer");
++    });
++    assert_eq!(result, Err(Error::Panicked));
++    assert_eq!(entered.get(), cfg!(panic = "unwind"));
++}
++
+ /// `cargo test --release -p nsh-core --features svg bench_svg_icon -- --ignored --nocapture`
+ #[test]
+ #[ignore]

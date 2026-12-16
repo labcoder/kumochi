@@ -216,6 +216,105 @@ fn secret(byte: u8, len: usize) -> SecretBytes {
     Secret::new(Zeroizing::new(vec![byte; len]))
 }
 
+#[test]
+fn replacement_preflight_refuses_unowned_v5() {
+    let setup = Setup::new("key-unowned-v5");
+    drop(
+        Authority::open_with_host(&setup.lock, Missing::Create, host::Policy::Legacy, || None)
+            .unwrap(),
+    );
+    let v5 = Authority::open_with_host(
+        &setup.lock,
+        Missing::Refuse,
+        host::Policy::CreateInline,
+        || None,
+    )
+    .unwrap();
+    assert!(!v5.uses_inline_host() && !v5.is_legacy_fixture());
+    assert!(matches!(
+        v5.replacement_head(),
+        Err(AuthorityError::HostMachine)
+    ));
+    assert_eq!(setup.store.activity(), (0, 0));
+}
+
+#[test]
+fn replacement_pending_needs_v5_custody_even_after_a_good_preflight() {
+    let setup = Setup::new("key-v5-lost");
+    drop(
+        Authority::open_with_host(&setup.lock, Missing::Create, host::Policy::Legacy, || None)
+            .unwrap(),
+    );
+    let mut authority =
+        Authority::open_with_inline_custody(&setup.lock, Missing::Refuse, 1, 7).unwrap();
+    assert!(!authority.uses_inline_host() && !authority.is_legacy_fixture());
+    let base = authority.replacement_head().unwrap();
+    for unavailable in [None, Some(Machine::test(1, 8))] {
+        authority.machine = unavailable;
+        assert!(matches!(
+            authority.begin_replacement(&base, 32),
+            Err(AuthorityError::HostMachine)
+        ));
+    }
+    let rows: i64 = setup
+        .raw()
+        .query_row("SELECT count(*) FROM generations", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[test]
+fn replacement_on_owned_v5_binds_only_the_new_row() {
+    let setup = Setup::new("key-owned-v5");
+    let mut original =
+        Authority::open_with_host(&setup.lock, Missing::Create, host::Policy::Legacy, || None)
+            .unwrap();
+    let old = setup.save(&mut original, Kind::AnthropicKey, &secret(1, 32));
+    drop(original);
+    let mut authority =
+        Authority::open_with_inline_custody(&setup.lock, Missing::Refuse, 1, 7).unwrap();
+    let base = authority.replacement_head().unwrap();
+    let plan = authority.begin_replacement(&base, 32).unwrap();
+    let written = io::write(&setup.store, SERVICE, plan, &secret(2, 32), None).unwrap();
+    let (new, revision) = authority.activate(written, None).unwrap();
+    assert_eq!(revision, 2);
+    assert!(!authority.uses_inline_host() && !authority.is_legacy_fixture());
+    let exact = io::read(&setup.store, SERVICE, &new).unwrap() == secret(2, 32);
+    assert!(exact);
+    let bound: bool = setup.raw().query_row(
+        "SELECT EXISTS(SELECT 1 FROM generations WHERE generation = ?1 AND state = 'removed' AND custody IS NULL)
+         AND EXISTS(SELECT 1 FROM generations WHERE generation = ?2 AND state = 'active' AND custody = ?3)",
+        params![old.generation.0.as_slice(), new.generation.0.as_slice(), [7_u8; 32]],
+        |row| row.get(0),
+    ).unwrap();
+    assert!(bound);
+}
+
+#[test]
+fn replacement_custody_lost_after_readback_prevents_activation() {
+    let setup = Setup::new("key-lost-after-readback");
+    let mut authority =
+        Authority::open_with_inline_custody(&setup.lock, Missing::Create, 1, 7).unwrap();
+    let old = setup.save(&mut authority, Kind::AnthropicKey, &secret(1, 32));
+    let base = authority.replacement_head().unwrap();
+    let plan = authority.begin_replacement(&base, 32).unwrap();
+    let pending = plan.generation();
+    let written = io::write(&setup.store, SERVICE, plan, &secret(2, 32), None).unwrap();
+    let before = setup.store.activity();
+    authority.machine = None;
+    assert!(matches!(
+        authority.activate(written, None),
+        Err(AuthorityError::HostMachine)
+    ));
+    assert!(!authority.owns_pending_key(&base, pending));
+    assert_eq!(setup.store.activity(), before);
+    let head = authority.current(Kind::AnthropicKey).unwrap();
+    assert_eq!(head.revision, 1);
+    assert_eq!(head.active, Some(old));
+    let preserved = io::read(&setup.store, SERVICE, &old).unwrap() == secret(1, 32);
+    assert!(preserved);
+}
+
 fn names(active: &ActiveRef) -> Vec<String> {
     (0..active.layout.chunks())
         .map(|index| {

@@ -28,6 +28,7 @@ use crate::platform::credential::{
 
 pub(crate) mod erase;
 mod github;
+pub(crate) mod replacement;
 pub(crate) mod staging;
 
 /// What a sign-in's history may be read as: the whole of it, or none of it.
@@ -83,7 +84,7 @@ pub struct Vault<S: CredentialStore> {
     paste: Option<authority::WritePlan>,
     /// The stamp on every generation this vault writes, when the authority's path fits one.
     owner: Option<Owner>,
-    _session: Arc<SessionLock>,
+    session: Arc<SessionLock>,
 }
 
 impl<S: CredentialStore> fmt::Debug for Vault<S> {
@@ -294,7 +295,7 @@ impl<S: CredentialStore> Vault<S> {
             service: service.to_owned(),
             paste: None,
             owner,
-            _session: session,
+            session,
         };
         vault.sweep();
         vault

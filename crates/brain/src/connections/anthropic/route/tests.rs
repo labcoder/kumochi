@@ -49,6 +49,47 @@ fn mint_failure_cannot_produce_a_verified_authority() {
     assert_eq!(tag.revision, 7);
 }
 
+#[tokio::test(start_paused = true)]
+async fn replacement_deadline_bounds_reservation_and_the_last_connect_poll() {
+    use std::time::Duration;
+    for (attempt, cutoff) in [(7, 7), (30, 15)] {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let peer = Scripted(Arc::new(std::sync::Mutex::new(Script {
+            responses: [response(
+                "application/json",
+                r#"{"data":[],"has_more":false}"#,
+            )]
+            .into(),
+            connect_gate: Some(Arc::clone(&gate)),
+            ..Script::default()
+        })));
+        let route = Transport::offline(peer.clone(), 1, 0);
+        let key = key();
+        let fence = Fence::default();
+        let now = Instant::now();
+        assert_eq!(
+            route.catalog_until(&fence, &key, Some(now)).await,
+            Err(CheckError::Unconfirmed)
+        );
+        assert_eq!(route.catalog.spent(), 0);
+        let by = now + Duration::from_secs(attempt);
+        let mut waiting = pin!(route.catalog_until(&fence, &key, Some(by)));
+        assert!(
+            poll_fn(|cx| Poll::Ready(waiting.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        assert_eq!(route.catalog.spent(), 1);
+        tokio::time::advance(Duration::from_secs(cutoff)).await;
+        gate.notify_one();
+        assert_eq!(waiting.await, Err(CheckError::Unconfirmed));
+        let script = peer.0.lock().unwrap();
+        assert_eq!((script.starts, script.drops), (1, 1));
+        assert_eq!(script.connected, 0);
+        assert!(matches!(script.requests.as_slice(), [request] if request.is_empty()));
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn native_route_is_served_with_os_roots() {
