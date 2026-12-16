@@ -13,7 +13,7 @@ use nsh_core::element::{
     SharedString, Signal, Styled, View, cleanup, color, computed, dynamic, effect, px,
     run_on_main_thread, text, view, when,
 };
-use nsh_core::{AccessibilityRole, WindowsBackdrop};
+use nsh_core::{AccessibilityRole, MacOsBackdrop, MacOsBackdropBlending, WindowsBackdrop};
 
 use crate::platform::shell::{DockGeometry, Hint, PeekCopy};
 use crate::ui::keycap::keycap;
@@ -49,6 +49,7 @@ pub(crate) fn ground(reveal: Reveal, backdrop: Memo<Backdrop>) -> View {
             }
         })
         .windows_backdrop(move || blurred().then(WindowsBackdrop::default))
+        .macos_backdrop(move || blurred().then(behind_window))
         .border_1()
         .border_color(|| theme().border);
     surface(ground, reveal).opacity(move || {
@@ -58,6 +59,14 @@ pub(crate) fn ground(reveal: Reveal, backdrop: Memo<Backdrop>) -> View {
             1.0
         }
     })
+}
+
+/// The Mac's blur of what is behind the dock's transparent window, always active, since the dock
+/// never becomes key.
+fn behind_window() -> MacOsBackdrop {
+    let mut backdrop = MacOsBackdrop::default();
+    backdrop.blending = MacOsBackdropBlending::BehindWindow;
+    backdrop
 }
 
 pub(crate) fn contact(geometry: Signal<Option<DockGeometry>>, reveal: Reveal) -> View {

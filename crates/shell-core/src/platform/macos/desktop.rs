@@ -1,22 +1,24 @@
-//! The Mac desktop as the presence reads it: Quartz's active displays and the primary display's
-//! visible frame, mapped by [`Desktop`] onto physical pixels with one integer scale, and the watches
-//! on its changes and on which of this app's windows is key.
+//! The Mac desktop as the presence reads it: Quartz's active displays, the primary display's
+//! visible frame and the pointer, mapped by [`Desktop`] onto physical pixels with one integer scale,
+//! and the watches on its changes, on which of this app's windows is key and on Reduce
+//! Transparency.
 
 use std::ptr::NonNull;
 use std::rc::Rc;
 
 use block2::RcBlock;
-use kumochi_protocol::geometry::PhysicalRect;
+use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::{MainThreadMarker, Message};
 use objc2_app_kit::{
     NSApplicationDidChangeScreenParametersNotification, NSScreen, NSWindow,
-    NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification,
+    NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWorkspace,
+    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_core_graphics::{
     CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsInMirrorSet, CGDisplayMode, CGError,
-    CGGetActiveDisplayList,
+    CGEvent, CGGetActiveDisplayList,
 };
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSNotificationName, NSOperationQueue,
@@ -133,6 +135,54 @@ impl DisplayWatch {
             _observer: Observer::new(&NSNotificationCenter::defaultCenter(), name, move |_| {
                 changed();
             }),
+        }
+    }
+}
+
+/// Where the pointer is on the desktop's physical pixels, read now from Quartz, which asks for no
+/// permission; none on a desktop that doesn't map onto them exactly. Any thread.
+#[must_use]
+pub fn cursor() -> Option<PhysicalPoint> {
+    // shortcut: each read lists and maps the displays again, about 70 µs and a few allocations in
+    // a debug build; keep the mapping behind `DisplayWatch` once the Mac's drawing host samples
+    // the pointer every stage tick.
+    let event = CGEvent::new(None)?;
+    let at = CGEvent::location(Some(&event));
+    let desktop = Desktop::map(&screens().ok()?).ok()?;
+    desktop.physical([at.x, at.y]).map(|(_, point)| point)
+}
+
+/// The primary display's whole rectangle on physical pixels, at the origin, and the desktop's one
+/// scale, read now; none on a desktop that doesn't map onto them exactly. Any thread.
+#[must_use]
+pub fn primary_display() -> Option<(PhysicalRect, u32)> {
+    let desktop = Desktop::map(&screens().ok()?).ok()?;
+    let primary = desktop.primary();
+    Some((primary.bounds, primary.scale))
+}
+
+/// Runs `reduced` on the main thread with whether Reduce Transparency is on: once now, and again
+/// each time the system's display options change, until the watch drops. Asks for no permission.
+pub struct TransparencyWatch {
+    _observer: Observer,
+}
+
+impl TransparencyWatch {
+    #[must_use]
+    pub fn new(reduced: impl Fn(bool) + 'static, _mtm: MainThreadMarker) -> Self {
+        let workspace = NSWorkspace::sharedWorkspace();
+        // SAFETY: a constant AppKit exports.
+        let name = unsafe { NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification };
+        let reduced = Rc::new(reduced);
+        let heard = Rc::clone(&reduced);
+        // Subscribed before the first read, so no change falls between the two; both run on the
+        // main thread, so the change's read comes after this one.
+        let observer = Observer::new(&workspace.notificationCenter(), name, move |_| {
+            heard(NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency());
+        });
+        reduced(workspace.accessibilityDisplayShouldReduceTransparency());
+        Self {
+            _observer: observer,
         }
     }
 }
@@ -346,6 +396,39 @@ mod tests {
                 Err(Unreadable::Lagging)
             );
         }
+    }
+
+    #[test]
+    fn the_live_pointer_and_primary_display_read_on_the_desktops_one_scale() {
+        let screens = screens().expect("Quartz lists the displays");
+        let Ok(desktop) = Desktop::map(&screens) else {
+            assert_eq!((primary_display(), cursor()), (None, None));
+            return;
+        };
+        let primary = desktop.primary();
+        let (bounds, scale) = primary_display().expect("the primary display");
+        assert_eq!((bounds, scale), (primary.bounds, primary.scale));
+        let primary_points = screens
+            .iter()
+            .find(|screen| screen.origin == [0.0, 0.0])
+            .expect("a display at the origin")
+            .points;
+        let points_scale = f64::from(scale);
+        assert_eq!(bounds.origin, [0, 0]);
+        assert_eq!(
+            [f64::from(bounds.size[0]), f64::from(bounds.size[1])],
+            primary_points.map(|side| side * points_scale)
+        );
+        let point = cursor().expect("the pointer is on a display");
+        let [x, y] = point.0.map(f64::from);
+        assert!(
+            screens.iter().any(|screen| {
+                let [left, top] = screen.origin.map(|side| side * points_scale);
+                let [width, height] = screen.points.map(|side| side * points_scale);
+                (left..left + width).contains(&x) && (top..top + height).contains(&y)
+            }),
+            "{screens:?}"
+        );
     }
 
     #[test]
