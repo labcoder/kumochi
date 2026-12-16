@@ -658,9 +658,9 @@ its bytes unchanged.
 ### One partial owner
 
 Both adapters hand out a partial as `kumochi_storage::PartialFile`, one type in
-`crates/storage/src/partial.rs`. It takes the lock once and releases it before its close. It
+`crates/storage/src/platform/partial.rs`. It takes the lock once and releases it before its close. It
 exposes `Read`, `Seek`, `Write`, `len`, `set_len` and `sync_all`, never the raw descriptor, so
-nothing can copy it. `crates/storage/src/partial/conformance.rs` checks each row below, and for
+nothing can copy it. `crates/storage/src/platform/partial/conformance.rs` checks each row below, and for
 discards that the held partial is deleted. Windows runs it in CI. On the Mac, the operations case
 runs on a temporary file and the rest are native. That a Mac discard refuses a replaced name is
 `native_discard_deletes_only_the_object_it_holds`; Windows can't replace a held partial's name.

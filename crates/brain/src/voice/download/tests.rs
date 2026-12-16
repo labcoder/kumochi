@@ -2206,3 +2206,17 @@ async fn a_whole_published_set_skips_the_archive_and_space_counts_the_libraries(
     assert_eq!(listed(&dir), ["a.dll", "b.dll"]);
     assert_eq!(fs::read(dir.join("a.dll")).expect("valid voice fixture"), A);
 }
+
+#[test]
+fn a_path_refusal_maps_to_its_download_error() {
+    for (refusal, error) in [
+        (Untrusted::Reparse, DownloadError::ModelPath),
+        (Untrusted::Unsafe, DownloadError::ModelPath),
+        (Untrusted::Missing, DownloadError::Io),
+        (Untrusted::Io, DownloadError::Io),
+        #[cfg(not(windows))]
+        (Untrusted::Unsupported, DownloadError::UnsupportedPlatform),
+    ] {
+        assert_eq!(path_error(refusal), error, "{refusal:?}");
+    }
+}

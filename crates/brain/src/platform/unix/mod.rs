@@ -52,6 +52,7 @@ fn check_folder(folder: &File) -> io::Result<()> {
             Untrusted::Unsafe | Untrusted::Reparse => ErrorKind::PermissionDenied,
             Untrusted::Missing => ErrorKind::NotFound,
             Untrusted::Io => ErrorKind::Other,
+            Untrusted::Unsupported => ErrorKind::Unsupported,
         }
         .into()
     })

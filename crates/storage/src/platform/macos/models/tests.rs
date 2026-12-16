@@ -246,7 +246,7 @@ fn a_partial_owner_writes_reads_seeks_and_truncates_through_one_descriptor() {
         .create_new(true)
         .open(scratch.join("model.bin.part"))
         .expect("a fixture file");
-    crate::partial::conformance::operations_go_through_the_owner(
+    crate::platform::partial::conformance::operations_go_through_the_owner(
         PartialFile::acquire(file).expect("the lock"),
     );
 }

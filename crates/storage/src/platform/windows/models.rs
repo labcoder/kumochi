@@ -264,7 +264,7 @@ fn into_final(partial: PartialFile) -> File {
         .0
         .take()
         .expect("a lock holds its file until a publish hands it on");
-    crate::unlock::unlock(&file);
+    crate::platform::unlock::unlock(&file);
     file
 }
 
@@ -356,7 +356,7 @@ mod tests {
     fn conformance_operations_go_through_the_owner() {
         let (_scratch, case) = trusted("model-partial-operations");
         create_model_dir(&case).unwrap();
-        crate::partial::conformance::operations_go_through_the_owner(
+        crate::platform::partial::conformance::operations_go_through_the_owner(
             create_model_write(&case.join("model.bin.part")).unwrap(),
         );
     }
@@ -364,25 +364,25 @@ mod tests {
     #[test]
     fn conformance_one_owner_at_a_time() {
         let (_scratch, case) = trusted("model-partial-owner");
-        crate::partial::conformance::one_owner_at_a_time(&case.join("part"));
+        crate::platform::partial::conformance::one_owner_at_a_time(&case.join("part"));
     }
 
     #[test]
     fn conformance_resume_keeps_the_one_owner() {
         let (_scratch, case) = trusted("model-partial-resume");
-        crate::partial::conformance::resume_keeps_the_one_owner(&case.join("part"));
+        crate::platform::partial::conformance::resume_keeps_the_one_owner(&case.join("part"));
     }
 
     #[test]
     fn conformance_publish_returns_the_final() {
         let (_scratch, case) = trusted("model-partial-published");
-        crate::partial::conformance::publish_returns_the_final(&case.join("part"));
+        crate::platform::partial::conformance::publish_returns_the_final(&case.join("part"));
     }
 
     #[test]
     fn conformance_publish_keeps_an_arrival() {
         let (_scratch, case) = trusted("model-partial-arrival");
-        crate::partial::conformance::publish_keeps_an_arrival(&case.join("part"));
+        crate::platform::partial::conformance::publish_keeps_an_arrival(&case.join("part"));
     }
 
     #[test]

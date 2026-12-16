@@ -584,7 +584,7 @@ mod tests {
     /// Whether this build's folder check refuses every path, as it does where model storage is
     /// unsupported (Linux), so a Load never reaches the worker.
     fn refuses_every_load(part: &Path) -> bool {
-        ModelFiles::open(part, &[]).is_err_and(platform::is_unsupported)
+        ModelFiles::open(part, &[]).is_err_and(platform::Untrusted::is_unsupported)
     }
 
     /// Renames `folder` to `name` beside it and back: `Ok` or the rename's OS error.
