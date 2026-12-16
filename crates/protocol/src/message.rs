@@ -2045,12 +2045,20 @@ mod tests {
                     done: u32::MAX,
                     earlier: u32::MAX,
                     sleeping: u32::MAX,
-                    working: None,
+                    working: Some(super::TaskWorking {
+                        task: super::WorkingTask {
+                            thread: ThreadId(u64::MAX),
+                            run: RunId(u64::MAX),
+                        },
+                        saved: super::TaskState::Sleeping,
+                    }),
                     as_of_ms: i64::MIN,
                 },
             },
         };
         let task_bytes = frame::encode(&tasks, Pipe::Data).unwrap();
+        // The working option, two maximal ids and the state, then the timestamp.
+        let working = 1 + 10 + 10 + 1;
         assert_eq!(
             task_bytes.len(),
             HEADER_LEN
@@ -2061,7 +2069,7 @@ mod tests {
                 + MAX_PAGE_ROWS * row_len
                 + 2 * (1 + 30 + 10)
                 + 4 * 5
-                + 1
+                + working
                 + 10
         );
         assert!(task_bytes.len() <= MAX_PAGE_BYTES);

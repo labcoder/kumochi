@@ -323,8 +323,9 @@ pub enum StoreOp {
         key: super::PageKey,
         /// The page to read.
         page: PageOf,
-        /// The task the core admits as working when it asks. The reader counts it as Working
-        /// only if this run is still the task's latest active one in the page's snapshot.
+        /// The task the core admits as working when it asks, for a task page. The reader
+        /// reports it only while the store names this exact pair as that task's latest run and
+        /// that run is active.
         working: Option<WorkingTask>,
     },
     /// Read authoritative cards on the page reader, in one snapshot.

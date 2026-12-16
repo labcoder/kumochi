@@ -110,8 +110,10 @@ pub struct TaskTotals {
     /// Tasks with no real activity for over [`TaskFact::QUIET_MS`].
     pub sleeping: u32,
     /// The one admitted working task, when this list holds it. It stays in its saved bucket
-    /// above; a reader that shows it as Working moves it there. A reader compares it with its
-    /// newest run announcement and reads the page again when they differ.
+    /// above; a reader that shows it as Working moves it there. A reader reads the page again
+    /// only when this names a different run than its newest announcement, or when a committed
+    /// change invalidates the list; `None` is not evidence that the task stopped, since a list
+    /// that excludes it reports none too.
     pub working: Option<TaskWorking>,
     /// Unix milliseconds the states were read at, which a page's task facts share.
     pub as_of_ms: i64,

@@ -15,7 +15,7 @@ use crate::store::StoreError;
 
 /// Every live task, never Kumo's chat, with its list key and saved state.
 const EVERY_TASK: &str = "SELECT thread AS id, title, updated_ms, kind, model, effort, connection,
-        0.0 AS score, activity_ms, priority FROM task_facts";
+        0.0 AS score, activity_ms, priority, run, outcome FROM task_facts";
 
 /// The largest raw match count eligible for a page. One more materialized hit yields
 /// [`TaskResult::Narrow`](kumochi_protocol::message::TaskResult::Narrow); this does not bound
@@ -30,7 +30,7 @@ const HITS: &str = "SELECT rowid, rank FROM events_fts WHERE events_fts MATCH ?5
 /// The live tasks with a matching shown event, each at its best rank, as the threads search
 /// scores them.
 const MATCHING_TASKS: &str = "SELECT f.thread AS id, f.title, f.updated_ms, f.kind, f.model,
-        f.effort, f.connection, m.score, f.activity_ms, f.priority
+        f.effort, f.connection, m.score, f.activity_ms, f.priority, f.run, f.outcome
     FROM (SELECT e.thread, min(x.rank) AS score FROM hits x JOIN events e ON e.id = x.rowid
           WHERE e.kind NOT IN ('note', 'tool_call') GROUP BY e.thread) m
     JOIN task_facts f ON f.thread = m.thread";
@@ -138,7 +138,7 @@ pub(super) fn statement(search: Option<&str>, seek: TaskSeek) -> String {
         (after, order.map(String::from))
     };
     let [first, second] = order;
-    let probe = if ranked { "?7" } else { "?5" };
+    let (probe_thread, probe_run) = if ranked { ("?7", "?8") } else { ("?5", "?6") };
     format!(
         "WITH {hits} tasks AS MATERIALIZED ({tasks}),
          pivot AS (SELECT ?2 AS k, ?3 AS id),
@@ -147,9 +147,8 @@ pub(super) fn statement(search: Option<&str>, seek: TaskSeek) -> String {
                   ORDER BY t.{first}, t.{second} LIMIT ?4),
          probe AS MATERIALIZED (
              SELECT CASE WHEN t.activity_ms < ?1 THEN 3 ELSE t.priority END AS saved
-             FROM tasks t JOIN runs r ON r.thread = t.id
-             WHERE r.id = {probe} AND r.state = 'active'
-               AND r.id = (SELECT max(id) FROM runs WHERE thread = t.id)),
+             FROM tasks t
+             WHERE t.id = {probe_thread} AND t.run = {probe_run} AND t.outcome = 'active'),
          totals AS (SELECT count(*) FILTER (WHERE activity_ms >= ?1 AND priority = 2) AS needs_you,
                     count(*) FILTER (WHERE activity_ms >= ?1 AND priority = 1) AS done,
                     count(*) FILTER (WHERE activity_ms >= ?1 AND priority = 0) AS earlier,
@@ -163,6 +162,49 @@ pub(super) fn statement(search: Option<&str>, seek: TaskSeek) -> String {
                 totals.sleeping, totals.working, near.near, totals.revision, totals.over
          FROM totals, near LEFT JOIN page ON 1 ORDER BY page.{first}, page.{second}"
     )
+}
+
+/// Reads one row of a task page into `page`, and says whether a task lies beyond each edge and
+/// whether the search passed its budget.
+fn read_task_row(
+    row: &rusqlite::Row<'_>,
+    working: Option<WorkingTask>,
+    page: &mut TaskRows,
+) -> Result<(bool, bool), StoreError> {
+    let count = |at| {
+        row.get::<_, i64>(at)
+            .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+            .map_err(|_| StoreError::Read)
+    };
+    page.totals.needs_you = count(8)?;
+    page.totals.done = count(9)?;
+    page.totals.earlier = count(10)?;
+    page.totals.sleeping = count(11)?;
+    page.totals.working = working_fact(working, row.get(12).map_err(|_| StoreError::Read)?)?;
+    let near = row.get(13).map_err(|_| StoreError::Read)?;
+    let over = row.get(15).map_err(|_| StoreError::Read)?;
+    page.revision = row
+        .get::<_, i64>(14)
+        .map_err(|_| StoreError::Read)?
+        .cast_unsigned();
+    if row
+        .get::<_, Option<i64>>(0)
+        .map_err(|_| StoreError::Read)?
+        .is_some()
+    {
+        let task = thread_row(row).map_err(|_| StoreError::Read)?;
+        let rank: f64 = row.get(7).map_err(|_| StoreError::Read)?;
+        if !rank.is_finite() {
+            return Err(StoreError::Read);
+        }
+        let cursor = ThreadCursor {
+            updated_ms: task.updated_ms,
+            id: task.id,
+            rank_bits: rank.to_bits(),
+        };
+        page.rows.push((task, cursor));
+    }
+    Ok((near, over))
 }
 
 /// The working task with its saved bucket, when the read's probe named it.
@@ -253,49 +295,38 @@ impl Pages<'_> {
             .0
             .prepare(&statement(search, seek))
             .map_err(|_| StoreError::Read)?;
-        let probe = working.map(|task| bounded_id(task.run.0));
+        let probe = working.and_then(|task| {
+            Some((
+                i64::try_from(task.thread.0).ok()?,
+                i64::try_from(task.run.0).ok()?,
+            ))
+        });
         let mut rows = match search {
-            Some(words) => query.query(params![awake, key, id, limit, phrase(words), hits, probe]),
-            None => query.query(params![awake, key, id, limit, probe]),
+            Some(words) => query.query(params![
+                awake,
+                key,
+                id,
+                limit,
+                phrase(words),
+                hits,
+                probe.map(|probe| probe.0),
+                probe.map(|probe| probe.1)
+            ]),
+            None => query.query(params![
+                awake,
+                key,
+                id,
+                limit,
+                probe.map(|probe| probe.0),
+                probe.map(|probe| probe.1)
+            ]),
         }
         .map_err(|_| StoreError::Read)?;
         let (mut near, mut over) = (false, false);
         while let Some(row) = rows.next().map_err(|_| StoreError::Read)? {
-            let count = |at| {
-                row.get::<_, i64>(at)
-                    .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
-                    .map_err(|_| StoreError::Read)
-            };
-            page.totals.needs_you = count(8)?;
-            page.totals.done = count(9)?;
-            page.totals.earlier = count(10)?;
-            page.totals.sleeping = count(11)?;
-            page.totals.working =
-                working_fact(working, row.get(12).map_err(|_| StoreError::Read)?)?;
-            near = row.get(13).map_err(|_| StoreError::Read)?;
-            over = row.get(15).map_err(|_| StoreError::Read)?;
-            page.revision = row
-                .get::<_, i64>(14)
-                .map_err(|_| StoreError::Read)?
-                .cast_unsigned();
-            if row
-                .get::<_, Option<i64>>(0)
-                .map_err(|_| StoreError::Read)?
-                .is_none()
-            {
-                continue;
-            }
-            let task = thread_row(row).map_err(|_| StoreError::Read)?;
-            let rank: f64 = row.get(7).map_err(|_| StoreError::Read)?;
-            if !rank.is_finite() {
-                return Err(StoreError::Read);
-            }
-            let cursor = ThreadCursor {
-                updated_ms: task.updated_ms,
-                id: task.id,
-                rank_bits: if ranked { rank.to_bits() } else { 0 },
-            };
-            page.rows.push((task, cursor));
+            let (row_near, row_over) = read_task_row(row, working, &mut page)?;
+            near |= row_near;
+            over |= row_over;
         }
         if over {
             return Ok(TaskRead::Narrow);

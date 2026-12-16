@@ -379,88 +379,130 @@ fn a_working_task_is_named_with_its_saved_bucket_in_the_same_read() {
         .iter()
         .find(|id| **id % 4 == 0)
         .expect("an Earlier task");
+    assert_eq!(id, 4);
     let working = start_working(&store, id, NOW);
-    let plain = page(&store, None, TaskSeek::First);
-    let read = working_page(&store, None, TaskSeek::First, working);
     assert_eq!(
-        read.totals.working,
-        Some(TaskWorking {
-            task: working,
-            saved: TaskState::Earlier,
-        })
-    );
-    assert_eq!(
+        working_page(&store, None, TaskSeek::First, working).totals,
         TaskTotals {
-            working: None,
-            ..read.totals
-        },
-        plain.totals,
-        "the saved buckets still count it"
+            needs_you: 2,
+            done: 2,
+            earlier: 2,
+            sleeping: 2,
+            working: Some(TaskWorking {
+                task: working,
+                saved: TaskState::Earlier,
+            }),
+            as_of_ms: NOW,
+        }
     );
-    assert_eq!(row_ids(&read.tasks), row_ids(&plain.tasks));
-    assert_eq!((read.previous, read.next), (plain.previous, plain.next));
 }
 
-/// Mutation: answer the working task only when its card is on this page.
+/// Mutation: report the working task only when its card is on this page.
 #[test]
 fn a_working_task_beyond_the_page_still_reports_its_bucket() {
     let (_scratch, store, ids) = seeded("task-page-working-far", 101);
     let awake = *ids.iter().filter(|id| **id % 4 != 3).min().expect("a task");
+    assert_eq!(awake, 2);
     let working = start_working(&store, awake, NOW);
-    let plain = page(&store, None, TaskSeek::First);
     let read = working_page(&store, None, TaskSeek::First, working);
     assert!(!read.tasks.iter().any(|row| row.id.0 == awake));
     assert_eq!(
-        read.totals.working,
-        Some(TaskWorking {
-            task: working,
-            saved: TaskState::Earlier,
-        })
-    );
-    assert_eq!(
+        read.totals,
         TaskTotals {
-            working: None,
-            ..read.totals
-        },
-        plain.totals
+            needs_you: 25,
+            done: 25,
+            earlier: 26,
+            sleeping: 25,
+            working: Some(TaskWorking {
+                task: working,
+                saved: TaskState::Earlier,
+            }),
+            as_of_ms: NOW,
+        }
     );
 
     let asleep = *ids
         .iter()
         .find(|id| **id % 4 == 3)
         .expect("a sleeping task");
+    assert_eq!(asleep, 3);
     // Started long ago, so its saved activity still puts it to sleep.
     let working = start_working(&store, asleep, 1);
-    let plain = page(&store, None, TaskSeek::First);
-    let read = working_page(&store, None, TaskSeek::First, working);
     assert_eq!(
-        read.totals.working,
-        Some(TaskWorking {
-            task: working,
-            saved: TaskState::Sleeping,
-        })
-    );
-    assert_eq!(
+        working_page(&store, None, TaskSeek::First, working).totals,
         TaskTotals {
-            working: None,
-            ..read.totals
-        },
-        plain.totals
+            needs_you: 25,
+            done: 25,
+            earlier: 26,
+            sleeping: 25,
+            working: Some(TaskWorking {
+                task: working,
+                saved: TaskState::Sleeping,
+            }),
+            as_of_ms: NOW,
+        }
     );
 }
 
-/// Mutation: name a working task outside the searched list.
+/// Mutation: swap the ranked probe's two placeholders.
 #[test]
-fn a_working_task_outside_a_search_is_not_reported() {
-    let (_scratch, store, ids) = seeded("task-page-working-search", 8);
-    let id = *ids.iter().find(|id| **id % 4 == 0).expect("a task");
-    let working = start_working(&store, id, NOW);
-    let read = working_page(&store, Some("nowhere"), TaskSeek::First, working);
+fn a_search_reports_a_matching_working_task_and_ignores_an_unmatched_one() {
+    let scratch = Scratch::new("task-page-working-search");
+    let mut store = opened(&scratch);
+    store.main_thread().expect("main");
+    let mut matching = Vec::new();
+    for _ in 0..3 {
+        matching.push(said(&mut store, "needle", RunEnd::Done).0);
+    }
+    let other = said(&mut store, "other words", RunEnd::Done).0;
+    let working = start_working(&store, matching[1], NOW);
     assert_eq!(
-        read.totals,
+        working_page(&store, Some("needle"), TaskSeek::First, working).totals,
         TaskTotals {
+            needs_you: 0,
+            done: 2,
+            earlier: 1,
+            sleeping: 0,
+            working: Some(TaskWorking {
+                task: working,
+                saved: TaskState::Earlier,
+            }),
             as_of_ms: NOW,
-            ..TaskTotals::default()
+        }
+    );
+    let outside = start_working(&store, other, NOW);
+    assert_eq!(
+        working_page(&store, Some("needle"), TaskSeek::First, outside).totals,
+        TaskTotals {
+            needs_you: 0,
+            done: 2,
+            earlier: 1,
+            sleeping: 0,
+            working: None,
+            as_of_ms: NOW,
+        }
+    );
+}
+
+/// Mutation: bind the claimed run without its claimed thread.
+#[test]
+fn a_working_claim_crossed_with_another_tasks_run_reports_nothing() {
+    let (_scratch, store, ids) = seeded("task-page-working-crossed", 8);
+    let id = *ids.iter().find(|id| **id % 4 == 0).expect("a task");
+    let real = start_working(&store, id, NOW);
+    let crossed = WorkingTask {
+        thread: ThreadId(8),
+        run: real.run,
+    };
+    assert_eq!(
+        working_page(&store, None, TaskSeek::First, crossed).totals,
+        TaskTotals {
+            needs_you: 2,
+            done: 2,
+            earlier: 2,
+            sleeping: 2,
+            working: None,
+            as_of_ms: NOW,
         }
     );
 }
@@ -472,15 +514,27 @@ fn a_working_claim_that_is_not_the_latest_active_run_reports_nothing() {
     let id = *ids.iter().find(|id| **id % 4 == 0).expect("a task");
     let first = start_working(&store, id, NOW);
     let second = start_working(&store, id, NOW);
-    let read = working_page(&store, None, TaskSeek::First, first);
-    assert_eq!(read.totals.working, None, "a newer run owns the task");
-    let read = working_page(&store, None, TaskSeek::First, second);
+    let saved = TaskTotals {
+        needs_you: 2,
+        done: 2,
+        earlier: 2,
+        sleeping: 2,
+        working: None,
+        as_of_ms: NOW,
+    };
     assert_eq!(
-        read.totals.working,
-        Some(TaskWorking {
-            task: second,
-            saved: TaskState::Earlier,
-        })
+        working_page(&store, None, TaskSeek::First, first).totals,
+        saved
+    );
+    assert_eq!(
+        working_page(&store, None, TaskSeek::First, second).totals,
+        TaskTotals {
+            working: Some(TaskWorking {
+                task: second,
+                saved: TaskState::Earlier,
+            }),
+            ..saved
+        }
     );
 }
 
@@ -493,20 +547,66 @@ fn an_ended_working_run_reports_nothing() {
     store
         .end_run(ThreadId(id), working.run, &[], RunEnd::Done)
         .expect("end");
-    let plain = page(&store, None, TaskSeek::First);
-    let read = working_page(&store, None, TaskSeek::First, working);
-    assert_eq!(read.totals.working, None);
-    assert_eq!(read.totals, plain.totals);
+    assert_eq!(
+        working_page(&store, None, TaskSeek::First, working).totals,
+        TaskTotals {
+            needs_you: 2,
+            done: 3,
+            earlier: 1,
+            sleeping: 2,
+            working: None,
+            as_of_ms: NOW,
+        }
+    );
+}
+
+/// Mutation: swap the Needs you and Done saved codes.
+#[test]
+fn a_working_task_with_a_filing_review_reports_needs_you() {
+    let (_scratch, store, ids) = seeded("task-page-working-review", 8);
+    let id = *ids.iter().find(|id| **id % 4 == 0).expect("a task");
+    let working = start_working(&store, id, NOW);
+    store
+        .conn
+        .execute(
+            "INSERT INTO actions (thread, version, stage, title, body, approval, created_ms)
+             VALUES (?1, 1, '{\"kind\":\"draft\"}', 'draft', 'body', 1, ?2)",
+            params![i64::try_from(id).expect("id"), NOW],
+        )
+        .expect("a filing review");
+    assert_eq!(
+        working_page(&store, None, TaskSeek::First, working).totals,
+        TaskTotals {
+            needs_you: 3,
+            done: 2,
+            earlier: 1,
+            sleeping: 2,
+            working: Some(TaskWorking {
+                task: working,
+                saved: TaskState::NeedsYou,
+            }),
+            as_of_ms: NOW,
+        }
+    );
 }
 
 /// Mutation: count Kumo's chat as a task.
 #[test]
 fn kumos_chat_is_never_working() {
-    let (_scratch, store, ids) = seeded("task-page-working-main", 8);
+    let (_scratch, store, _) = seeded("task-page-working-main", 8);
     let main = store.main_thread().expect("main");
     let working = start_working(&store, main.0, NOW);
-    let read = working_page(&store, None, TaskSeek::First, working);
-    assert_eq!(read.totals, totals_of(&ids));
+    assert_eq!(
+        working_page(&store, None, TaskSeek::First, working).totals,
+        TaskTotals {
+            needs_you: 2,
+            done: 2,
+            earlier: 2,
+            sleeping: 2,
+            working: None,
+            as_of_ms: NOW,
+        }
+    );
 }
 
 /// 51 tasks changed at the same time, so the list is by descending id: 52 down to 2.
@@ -822,7 +922,14 @@ fn measure_plain_pages() {
             );
             let mut query = store.conn.prepare(&plan).expect("plan");
             let mut rows = query
-                .query(params![0, NOW, 1, 51, Option::<i64>::None])
+                .query(params![
+                    0,
+                    NOW,
+                    1,
+                    51,
+                    Option::<i64>::None,
+                    Option::<i64>::None
+                ])
                 .expect("plan rows");
             while let Some(row) = rows.next().expect("plan row") {
                 println!("{}", row.get::<_, String>(3).expect("detail"));

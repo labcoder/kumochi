@@ -757,8 +757,10 @@ the totals and rows come from one snapshot at `as_of_ms`; a search counts only i
 tasks. `working` names the one admitted working task and the saved state it's counted in, but
 only while its run is the task's latest active one in that same snapshot, so a stale
 announcement reports nothing. Its saved bucket keeps counting it; a reader that shows it as
-Working moves it there, and compares `working` with its newest run announcement first, reading
-the page again when they differ. A search ranks as the threads search does, and its words never
+Working moves it there. It reads the page again only when `working` names a different run than
+its newest announcement, or when a committed change invalidates the list: `None` also means
+the list doesn't hold the task, as a search excluding it does, so it never starts a reread.
+A search ranks as the threads search does, and its words never
 print in `Debug`. When the frame is too big, the rows farthest from the seek go first and that
 edge moves in. Both tags are appended, so frames older than them are unchanged; `Window` gained
 `working`, which only a matched build reads, since pairs refuse each other otherwise. A search
