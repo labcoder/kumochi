@@ -656,7 +656,7 @@ fn task_attention_follows_the_pair_and_main_thread_without_any_submitted_turn() 
     );
     assert_eq!(
         shell.attention.project(Facts::READY, now, at).facts.run,
-        Run::Working
+        Run::Thinking
     );
     assert!(shell.apply(phase(1, task, run, Phase::Done)).is_none());
     assert_eq!(shell.attention.project(Facts::READY, now, at).notice, None);
@@ -991,7 +991,7 @@ fn an_open_peek_announces_completion_and_distinct_failures_without_the_task() {
     };
     for id in [7, 8] {
         shell.apply(run(2, id, Phase::Thinking, None));
-        assert_eq!(said(&mut shell), (vec![], Some("Working".to_owned())));
+        assert_eq!(said(&mut shell), (vec![], Some("Thinking".to_owned())));
         shell.apply(run(2, id, Phase::Done, None));
         shell.apply(finished(id, "private-task-title"));
         let order: Vec<_> = shell
@@ -3075,16 +3075,21 @@ fn told(shell: &mut Shell) -> (Vec<Told>, Vec<Instant>) {
     (facts, wakes)
 }
 
-/// A task's run on the current pair, beside Kumo's chat on thread 1.
-fn task_phase(phase: Phase) -> LinkEvent {
+/// A run on the current pair: Kumo's chat is thread 1, a task thread 2.
+fn run_phase(thread: u64, run: u64, phase: Phase) -> LinkEvent {
     LinkEvent::RunState {
         generation: 1,
-        run: RunId(7),
-        thread: ThreadId(2),
+        run: RunId(run),
+        thread: ThreadId(thread),
         phase,
         error: None,
         origin: None,
     }
+}
+
+/// A task's run on the current pair, beside Kumo's chat on thread 1.
+fn task_phase(phase: Phase) -> LinkEvent {
+    run_phase(2, 7, phase)
 }
 
 #[test]
@@ -3096,13 +3101,35 @@ fn kumo_hears_each_change_of_the_link_and_of_a_task_once() {
     assert_eq!(told(&mut shell).0, [Told::only(Facts::READY)]);
     shell.apply(settings_at(1, DockPosition::Center));
     assert_eq!(told(&mut shell).0, [], "nothing Kumo shows changed");
+    let thinking = Told::only(Facts {
+        run: Run::Thinking,
+        ..Facts::READY
+    });
     let working = Told::only(Facts {
         run: Run::Working,
         ..Facts::READY
     });
+    shell.apply(run_phase(1, 5, Phase::Thinking));
+    shell.apply(run_phase(1, 5, Phase::Thinking));
+    assert_eq!(
+        told(&mut shell).0,
+        [thinking],
+        "Kumo's chat thinks, told once"
+    );
+    shell.apply(run_phase(1, 5, Phase::Answering));
+    assert_eq!(
+        told(&mut shell).0,
+        [Told::only(Facts::READY)],
+        "its reply streams"
+    );
+    shell.apply(run_phase(1, 5, Phase::Done));
+    assert_eq!(told(&mut shell).0, [], "nothing Kumo shows changed");
     shell.apply(task_phase(Phase::Thinking));
+    shell.apply(task_phase(Phase::Thinking));
+    assert_eq!(told(&mut shell).0, [thinking], "a task thinks, told once");
     shell.apply(task_phase(Phase::Answering));
-    assert_eq!(told(&mut shell).0, [working], "one task, told once");
+    shell.apply(task_phase(Phase::Answering));
+    assert_eq!(told(&mut shell).0, [working], "then works, told once");
     shell.apply(task_phase(Phase::Interrupted));
     assert_eq!(told(&mut shell).0, [Told::only(Facts::READY)]);
     let down = Told::only(Facts {

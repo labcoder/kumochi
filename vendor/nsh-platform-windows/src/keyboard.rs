@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 //! Keyboard focus for custom views, and the hardware key events they hear.
 //!
 //! Windows gives the keyboard to a text field NSH hosts or to a web view's
@@ -65,7 +66,7 @@ use crate::{app_window::window_of, input::KeyEvent, surface::Surface, view::NshV
 /// `ToUnicodeEx`'s "keyboard state is not changed" flag (Windows 10
 /// 1607+): translating a key for an event must not store the dead key,
 /// ligature or Alt+numpad state it reads.
-const NO_STATE_CHANGE: u32 = 0x4;
+pub(crate) const NO_STATE_CHANGE: u32 = 0x4;
 
 /// A surface's keyboard focus: the view with it in each of its windows.
 #[derive(Default)]
@@ -398,6 +399,7 @@ pub(crate) fn focus_pointer(surface: &std::rc::Rc<Surface>, view: &NshView) {
 /// Moves the keyboard focus to `view` in its window, reporting the blur of
 /// the view that had it and the focus of the new one.
 fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool) {
+    crate::text_input::clear_pending(surface);
     let window = window_of(surface, view);
     if surface
         .keyboard
@@ -450,6 +452,7 @@ pub(crate) fn focus_link(surface: &std::rc::Rc<Surface>, view: &NshView, node: N
     let Some(link) = link_stop(view, node) else {
         return false;
     };
+    crate::text_input::clear_pending(surface);
     let window = window_of(surface, view);
     if focused_link(surface, window).is_some_and(|(held, l)| held == *view && l.node == node) {
         return true;
@@ -578,6 +581,7 @@ fn within(view: &NshView, ancestor: &NshView) -> bool {
 /// Reports the blur of `view`: its `focus:` state goes off and a `Blur`
 /// event follows.
 fn blur_view(surface: &Surface, view: &NshView) {
+    crate::text_input::sensitive::eye_left(view);
     crate::input::set_state(surface, view, nsh_core::tailwind::state::FOCUSED, false);
     surface.event(view.id(), EventKind::Blur, EventPayload::None);
     view.changed();
@@ -614,7 +618,28 @@ fn key_name(event: &KeyEvent) -> SharedString {
     {
         return SharedString::new_static(name);
     }
-    let named = match event.vk {
+    if let Some(named) = named(event.vk) {
+        return SharedString::new_static(named);
+    }
+    if (0x70..=0x87).contains(&event.vk) {
+        let n = event.vk - 0x6F;
+        return SharedString::from(format!("F{n}"));
+    }
+    match logical_char(event) {
+        Some(c) => SharedString::from(c.to_string()),
+        None => SharedString::new_static("Unidentified"),
+    }
+}
+
+/// Whether `vk` is a key that never types on any layout: a named key other than Space, or a
+/// function key (a sensitive field's command keys, [`nsh_core::sensitive::FieldKey::Named`]).
+pub(crate) fn named_key(vk: u16) -> bool {
+    vk != 0x20 && (named(vk).is_some() || (0x70..=0x87).contains(&vk))
+}
+
+/// The DOM name of a key that has one of its own, whatever the layout.
+fn named(vk: u16) -> Option<&'static str> {
+    match vk {
         0x03 => Some("Cancel"),
         0x08 => Some("Backspace"),
         0x09 => Some("Tab"),
@@ -673,17 +698,6 @@ fn key_name(event: &KeyEvent) -> SharedString {
         0xB7 => Some("LaunchApplication2"),
         0xFA => Some("MediaPlay"),
         _ => None,
-    };
-    if let Some(named) = named {
-        return SharedString::new_static(named);
-    }
-    if (0x70..=0x87).contains(&event.vk) {
-        let n = event.vk - 0x6F;
-        return SharedString::from(format!("F{n}"));
-    }
-    match logical_char(event) {
-        Some(c) => SharedString::from(c.to_string()),
-        None => SharedString::new_static("Unidentified"),
     }
 }
 
@@ -736,24 +750,43 @@ fn alt_graph(event: &KeyEvent) -> bool {
 /// read without being stored: the layout's pending dead key, ligatures and
 /// Alt+numpad entry are left as `TranslateMessage` left them.
 fn translated(event: &KeyEvent, state: &[u8; 256]) -> Option<char> {
-    let mut buffer = [0u16; 4];
-    // SAFETY: plain calls; `buffer` is a local out value and `state` a
-    // full keyboard-state array.
-    let written = unsafe {
-        ToUnicodeEx(
-            event.vk as u32,
-            event.scan as u32,
-            state,
-            &mut buffer,
-            NO_STATE_CHANGE,
-            Some(layout()),
-        )
-    };
+    let mut buffer = [0u16; 16];
+    let written = to_unicode(
+        event.vk,
+        event.scan,
+        state,
+        NO_STATE_CHANGE,
+        layout(),
+        &mut buffer,
+    );
     if written <= 0 {
         return None;
     }
-    let text = String::from_utf16_lossy(&buffer[..written as usize]);
+    let text = String::from_utf16_lossy(&buffer[..(written as usize).min(buffer.len())]);
     text.chars().next().filter(|c| !c.is_control())
+}
+
+/// `ToUnicodeEx` of `vk` with `state`, `flags` and `layout` into `out`: what it returns. The one
+/// place this backend translates a key.
+pub(crate) fn to_unicode(
+    vk: u16,
+    scan: u16,
+    state: &[u8; 256],
+    flags: u32,
+    layout: HKL,
+    out: &mut [u16; 16],
+) -> i32 {
+    // SAFETY: a plain call; `out` is the caller's buffer and `state` a full keyboard-state array.
+    unsafe {
+        ToUnicodeEx(
+            u32::from(vk),
+            u32::from(scan),
+            state,
+            out,
+            flags,
+            Some(layout),
+        )
+    }
 }
 
 /// The keyboard state as the message found it: what the character is with
@@ -1085,6 +1118,8 @@ pub(crate) enum Pressed {
 /// passed on them. True when handled.
 pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool {
     use nsh_core::keymap::{Key, Modifiers};
+
+    use crate::text_input::sensitive::{Activation, activate_button};
     let key = match event.vk {
         0x0D => Key::Enter,
         0x20 => Key::Char(' '),
@@ -1108,7 +1143,11 @@ pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool
     };
     // A held key presses once: its auto-repeats stay the control's without
     // pressing it again, as on macOS and Linux.
-    if !event.repeat {
+    if !event.repeat
+        && surface
+            .view(node)
+            .is_none_or(|view| activate_button(surface, &view, None) == Activation::Press)
+    {
         surface.event(node, EventKind::Press, EventPayload::None);
     }
     true
@@ -1128,7 +1167,7 @@ pub(crate) fn context_menu(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> 
     if let Some(view) = focused_in(surface, surface.input_root().id()) {
         return crate::input::show_context_menu(surface, &view);
     }
-    let Some(field) = crate::text_input::focused(surface) else {
+    let Some(field) = crate::text_input::receiving(surface) else {
         return false;
     };
     if !crate::input::show_context_menu(surface, &field) {
@@ -1215,19 +1254,24 @@ pub(crate) fn release(surface: &std::rc::Rc<Surface>, event: &KeyEvent) {
     surface.event(view.id(), EventKind::KeyUp, EventPayload::Key(key));
 }
 
-/// A key down that a mounted capture consumes must not be translated into
-/// characters: this changes such a message to
-/// [`crate::window::WM_NSH_KEYDOWN`] / [`crate::window::WM_NSH_SYSKEYDOWN`],
-/// which `TranslateMessage` ignores, and the window procedure handles as
-/// the key down it was.
+/// A key message no one may translate: a key a focused sensitive field
+/// owns becomes [`crate::window::WM_NSH_FIELDKEY`]
+/// ([`crate::text_input::sensitive::turn::claim`]), and a key down that a
+/// mounted capture consumes becomes [`crate::window::WM_NSH_KEYDOWN`] /
+/// [`crate::window::WM_NSH_SYSKEYDOWN`], which `TranslateMessage` ignores,
+/// and the window procedure handles as the key down it was. `removed`: the
+/// message leaves the queue (not a peek).
 ///
 /// The thread's `WH_GETMESSAGE` hook runs this before the caller's
-/// `TranslateMessage` (the standalone loop calls it too), so a captured key
+/// `TranslateMessage` (the standalone loop calls it too), so such a key
 /// never queues a `WM_CHAR` / `WM_SYSCHAR`: nothing of the queue is
 /// inspected, moved or restamped, and a character queued around the key
-/// keeps its place. A key no mounted capture takes is left alone and
-/// translates as usual.
-pub(crate) fn suppress_translation(msg: &mut MSG) -> bool {
+/// keeps its place. A key neither takes is left alone and translates as
+/// usual.
+pub(crate) fn suppress_translation(msg: &mut MSG, removed: bool) -> bool {
+    if crate::text_input::sensitive::turn::claim(msg, removed) {
+        return true;
+    }
     let sys = msg.message == WM_SYSKEYDOWN;
     if !sys && msg.message != WM_KEYDOWN {
         return false;

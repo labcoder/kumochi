@@ -283,7 +283,7 @@ index 33d8e4a..8535f78 100644
      /// the default labels (#3770).
      #[test]
 diff --git a/src/input.rs b/src/input.rs
-index 192784d..34d87a2 100644
+index 192784d..2dab233 100644
 --- a/src/input.rs
 +++ b/src/input.rs
 @@ -1,3 +1,4 @@
@@ -291,7 +291,32 @@ index 192784d..34d87a2 100644
  //! Pointer and keyboard input of a surface: hit testing, touches for the
  //! JS responder system, presses, hover / pressed states, cursors, native
  //! pan / pinch / rotation values, and routing mouse wheel, trackpad and
-@@ -389,6 +390,11 @@ fn update_hover_tracking(surface: &Surface, view: &NshView) {
+@@ -83,6 +84,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
+
+ use crate::{
+     surface::Surface,
++    text_input::Activation,
+     view::{NshView, ViewObj},
+ };
+
+@@ -130,6 +132,8 @@ pub(crate) struct WindowPress {
+ /// Pointer state of one surface.
+ #[derive(Default)]
+ pub(crate) struct Input {
++    pub(crate) sensitive_controls:
++        RefCell<FxHashMap<NodeId, std::rc::Weak<crate::text_input::InputState>>>,
+     /// A press on a draggable background, waiting to be a click or a drag.
+     window_press: RefCell<Option<WindowPress>>,
+     /// The root view of the window the event being handled happened in: a
+@@ -343,6 +347,7 @@ pub(crate) fn reset(surface: &Surface) {
+     input.last.set(None);
+     input.cursor.set(None);
+     input.gestures.borrow_mut().clear();
++    input.sensitive_controls.borrow_mut().clear();
+     input.js_block.set(false);
+ }
+
+@@ -389,6 +394,11 @@ fn update_hover_tracking(surface: &Surface, view: &NshView) {
  /// view can outlive its component (a JS cycle through its ref), whose
  /// handlers must not run.
  pub(crate) fn removed(surface: &Surface, view: &NshView) {
@@ -303,7 +328,25 @@ index 192784d..34d87a2 100644
      let input = &surface.input;
      if view.state().style().cursor == Cursor::Grabbing {
          input.cursor_dirty.set(true);
-@@ -940,6 +946,7 @@ fn clear_root_pointer(surface: &Surface, root: &NshView) {
+@@ -455,6 +465,7 @@ pub(crate) fn removed(surface: &Surface, view: &NshView) {
+ /// list adds one per row it ever made). A view that only leaves its window
+ /// ([`removed`]) is kept: it can come back.
+ pub(crate) fn deleted(surface: &Surface, id: NodeId) {
++    surface.input.sensitive_controls.borrow_mut().remove(&id);
+     surface.input.hover_tracked.borrow_mut().remove(&id);
+     surface.input.gestures.borrow_mut().remove(&id);
+ }
+@@ -473,6 +484,9 @@ pub(crate) fn tracked_counts(surface: &Surface) -> (usize, usize) {
+ /// Sets or clears interaction state `bit` of `view` and reports the
+ /// states when they changed and the view tracks the bit.
+ pub(crate) fn set_state(surface: &Surface, view: &NshView, bit: u16, on: bool) {
++    if bit == FOCUSED && !on {
++        crate::text_input::eye_resigned(surface, view.id());
++    }
+     let (id, next) = {
+         let mut s = view.state_mut();
+         let Some(next) = input::next_states(s.tracked, s.states, bit, on) else {
+@@ -940,6 +954,7 @@ fn clear_root_pointer(surface: &Surface, root: &NshView) {
  /// A hidden or minimized window no longer owns the pointer or retained hover.
  pub(crate) fn window_hidden(surface: &Surface, root: NodeId) {
      if let Some(view) = crate::window::root_view(surface, root) {
@@ -311,7 +354,7 @@ index 192784d..34d87a2 100644
          clear_root_pointer(surface, &view);
      }
  }
-@@ -1143,6 +1150,7 @@ pub(crate) fn enter(surface: &Surface, window: Option<NshView>) -> Option<NshVie
+@@ -1143,6 +1158,7 @@ pub(crate) fn enter(surface: &Surface, window: Option<NshView>) -> Option<NshVie
  /// input's, the input goes back to the surface's root, so a repick never
  /// picks in a detached root.
  pub(crate) fn window_closed(surface: &Surface, root: &NshView) {
@@ -319,7 +362,19 @@ index 192784d..34d87a2 100644
      clear_root_pointer(surface, root);
      let mut window_root = surface.input.window_root.borrow_mut();
      if window_root.as_ref() == Some(root) {
-@@ -1560,7 +1568,11 @@ pub(crate) fn is_key_control(view: &NshView) -> bool {
+@@ -1449,7 +1465,10 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &NSEvent, down: bool) -> bool {
+         surface.control(|c| c.set_input_modality(InputModality::Keyboard));
+     }
+     if let Some(view) = control_activation_target(surface, event) {
+-        if down && !event.isARepeat() {
++        if down
++            && !event.isARepeat()
++            && crate::text_input::activate_control(surface, &view, None) == Activation::Press
++        {
+             activate(surface, view.id(), view.state().events, "keyboard");
+         }
+         return true;
+@@ -1560,7 +1579,11 @@ pub(crate) fn is_key_control(view: &NshView) -> bool {
  /// it as Tab moves it there (its `becomeFirstResponder` sets `focus:` and
  /// reports `onFocus`), if it is a stop of Tab ([`is_key_stop`]).
  pub(crate) fn focus_control(surface: &Surface, view: &NshView) {
@@ -332,6 +387,101 @@ index 192784d..34d87a2 100644
          return;
      }
      let Some(window) = view.key_window() else {
+@@ -1698,7 +1721,11 @@ pub(crate) fn accessibility_press(surface: &Surface, view: &NshView) -> bool {
+         crate::window::control_window(&surface, &window, control, false);
+         return true;
+     }
+-    activate(surface, view.id(), view.state().events, "accessibility");
++    match crate::text_input::activate_control(surface, view, None) {
++        Activation::Refused => return false,
++        Activation::Handled => return true,
++        Activation::Press => activate(surface, view.id(), view.state().events, "accessibility"),
++    }
+     true
+ }
+
+@@ -2313,7 +2340,7 @@ fn put(surface: &Surface, p: Pointer) {
+     *surface.input.pointer.borrow_mut() = Some(p);
+ }
+
+-fn down(
++pub(crate) fn down(
+     surface: &Rc<Surface>,
+     x: f32,
+     y: f32,
+@@ -2350,10 +2377,15 @@ fn down(
+     // selection keeps the field (Cmd+C copies the selection around a
+     // chat's composer), and so does a press in a `focusable={false}` view
+     // (a completion list, a format toolbar).
+-    if hit.native.is_none()
++    let views = chain(&hit.view);
++    let generation = surface.input.next_gen.get();
++    surface.input.next_gen.set(generation + 1);
++    let blocked =
++        hit.native.is_none() && !crate::text_input::control_down(surface, &views, generation);
++    if !blocked
++        && hit.native.is_none()
+         && let Some(window) = event_root(surface).ns().window()
+     {
+-        let views = chain(&hit.view);
+         let target = views
+             .iter()
+             .take_while(|view| !view.state().events.contains(EventKind::Press))
+@@ -2464,7 +2496,7 @@ fn down(
+     // the focus AppKit gives it (a combobox opens its list), but no view
+     // around it does. The input's pad holds the field, its padding too.
+     let input_view = native && hit.view.kind() == ViewKind::Input;
+-    let press = if (native && !input_view) || caught {
++    let press = if blocked || (native && !input_view) || caught {
+         None
+     } else {
+         let pressable = if input_view {
+@@ -2472,7 +2504,7 @@ fn down(
+         } else {
+             &views[..]
+         };
+-        find_press(surface, &hit.view, pressable, x, y)
++        find_press(surface, generation, &hit.view, pressable, x, y)
+             .map(|p| p.clicked(modifiers(flags), clicks as u32))
+     };
+     match &selecting {
+@@ -2836,7 +2868,7 @@ fn resize_cursor(edge: ResizeEdge) -> Cursor {
+     }
+ }
+
+-fn up(surface: &Rc<Surface>, x: f32, y: f32, time: f64) {
++pub(crate) fn up(surface: &Rc<Surface>, x: f32, y: f32, time: f64) {
+     let Some(mut p) = take(surface) else {
+         return;
+     };
+@@ -3120,13 +3152,12 @@ fn release_pressed(surface: &Surface, p: &mut Pointer) {
+ /// presses.
+ fn find_press(
+     surface: &Surface,
++    generation: u64,
+     target: &NshView,
+     views: &[NshView],
+     x: f32,
+     y: f32,
+ ) -> Option<Press> {
+-    let generation = surface.input.next_gen.get();
+-    surface.input.next_gen.set(generation + 1);
+     {
+         let (lx, ly) = local(surface, target, x, y);
+         let s = target.state();
+@@ -3175,6 +3206,12 @@ fn press_out(surface: &Rc<Surface>, press: &mut Press, fire: bool, at: (f32, f32
+
+ /// Sends `kind` of `press` with the pointer at `(x, y)` (root coordinates).
+ fn press_event(surface: &Surface, press: &Press, kind: EventKind, (x, y): (f32, f32)) {
++    if kind == EventKind::Press
++        && crate::text_input::activate_control(surface, &press.view, Some(press.generation))
++            != Activation::Press
++    {
++        return;
++    }
+     log::debug!(target: "nsh::input", "{} on {}", kind.prop_name(), press.node);
+     let (location_x, location_y) = local(surface, &press.view, x, y);
+     let event = nsh_core::PressEvent {
 diff --git a/src/keyboard.rs b/src/keyboard.rs
 index d7e763c..d1e31b0 100644
 --- a/src/keyboard.rs
@@ -1384,7 +1534,7 @@ index 166fdb2..28af1d2 100644
 +    }
  }
 diff --git a/src/surface.rs b/src/surface.rs
-index b5a35b3..11a1cc7 100644
+index b5a35b3..070c88c 100644
 --- a/src/surface.rs
 +++ b/src/surface.rs
 @@ -1,3 +1,4 @@
@@ -1449,7 +1599,19 @@ index b5a35b3..11a1cc7 100644
      /// A surface without the process-wide event monitors, for unit tests
      /// that mount views without starting AppKit.
      #[cfg(test)]
-@@ -663,6 +683,7 @@ impl Surface {
+@@ -558,6 +578,11 @@ impl Surface {
+         Self::detached(mtm, environment)
+     }
+
++    #[cfg(test)]
++    pub(crate) fn detached_batch(self: &Rc<Self>) {
++        self.apply(&MountBatch::default());
++    }
++
+     /// The surface's key ([`Surface::with_key`]).
+     pub(crate) fn key(&self) -> u64 {
+         self.key
+@@ -663,6 +688,7 @@ impl Surface {
          self.queued.borrow_mut().clear();
          self.resize_late.set(false);
          self.frame_callbacks.borrow_mut().clear();
@@ -1457,7 +1619,7 @@ index b5a35b3..11a1cc7 100644
          self.background_frames.set(0);
          self.cosmetic_frames.set(0);
          crate::shader::clear(self);
-@@ -685,9 +706,24 @@ impl Surface {
+@@ -685,9 +711,24 @@ impl Surface {
 
      /// Sends an event to JS.
      pub(crate) fn event(&self, id: NodeId, kind: EventKind, payload: EventPayload) {
@@ -1482,7 +1644,27 @@ index b5a35b3..11a1cc7 100644
      /// Shows fatal app errors with `f` (development hosts).
      #[cfg(feature = "dev")]
      pub(crate) fn set_error_handler(&self, f: ErrorHandler) {
-@@ -1205,6 +1241,10 @@ impl Surface {
+@@ -957,7 +998,10 @@ impl Surface {
+             }
+             // A module's main-thread function: this surface is current
+             // while it runs (`crate::native_view`, `crate::presenting_view`).
+-            Message::Run(task) => crate::presenting::run_for(Rc::downgrade(self), || task.run()),
++            Message::Run(task) => {
++                crate::text_input::retire_revoked(self);
++                crate::presenting::run_for(Rc::downgrade(self), || task.run());
++            }
+             Message::LoadChunk(id) => {
+                 // The chunk's file name is its id: `is_chunk_name`
+                 // (nsh-js) restricted it to a plain `<stem>.js`, so this
+@@ -1012,6 +1056,7 @@ impl Surface {
+     }
+
+     fn apply_batch(self: &Rc<Self>, batch: &MountBatch) {
++        crate::text_input::retire_revoked(self);
+         // A batch may change what a running frame callback has left (a
+         // transition retargeted, a scroll view told to scroll) without
+         // adding one: their deadlines are of before it, so each runs again
+@@ -1205,6 +1250,10 @@ impl Surface {
      }
 
      pub(crate) fn ensure_ticking(self: &Rc<Self>) {
@@ -1493,7 +1675,21 @@ index b5a35b3..11a1cc7 100644
          if !self.wants_frames() {
              if self.perf.borrow().is_none() {
                  return;
-@@ -1763,6 +1803,66 @@ mod tests {
+@@ -1452,6 +1501,13 @@ impl Surface {
+         });
+     }
+
++    pub(crate) fn has_test_agent(&self) -> bool {
++        #[cfg(feature = "dev")]
++        return self.test_model.borrow().is_some();
++        #[cfg(not(feature = "dev"))]
++        false
++    }
++
+     /// Whether `nsh test --target` drives the app ([`Surface::set_test_model`]).
+     pub(crate) fn testing(&self) -> bool {
+         #[cfg(feature = "dev")]
+@@ -1763,6 +1819,66 @@ mod tests {
 
      use super::{frame_rate_range, keeper_runs_frame, keeper_wait, vsync_at};
 
@@ -1614,8 +1810,61 @@ index 53d0616..3b40927 100644
          // SAFETY: the marker is used only for a detached hierarchy: the test
          // opens no window, starts no application or event monitor, and keeps
          // every view on this thread.
+diff --git a/src/synth.rs b/src/synth.rs
+index c6ec59a..49fdfbf 100644
+--- a/src/synth.rs
++++ b/src/synth.rs
+@@ -333,26 +333,28 @@ pub(crate) fn key_event(
+         // Key equivalents (menus) and key monitors (`nsh/keymap` and the
+         // raw keys of focused views, `nsh/keyboard`) are the
+         // application's, which hands the key to its key window.
+-        if window.isKeyWindow() {
+-            app.sendEvent(&event);
+-        } else if kind == NSEventType::KeyDown && crate::keymap::fires(surface, &event) {
+-            // The app's key monitor never sees a window's own events: it
+-            // gets the key first, as it would in the key window (the test
+-            // window often is not one, its app left in the background).
+-        } else if kind == NSEventType::KeyDown && crate::keyboard::key_down(surface, &event) {
+-            // The focused view captured the key: no menu, no default.
+-        } else if kind == NSEventType::KeyUp && crate::keyboard::key_up(surface, &event) {
+-            // The release of a captured key.
+-        } else if kind == NSEventType::KeyDown && key_equivalent(window, &app, &event) {
+-            // A key equivalent of the window's views (Command keys) or of
+-            // the main menu, sent where the application would send it to
+-            // its key window: this one is not (an app run in the
+-            // background has none).
+-        } else if flags.contains(NSEventModifierFlags::Command) {
+-            app.sendEvent(&event);
+-        } else {
+-            window.sendEvent(&event);
+-        }
++        crate::view::scripted(&event, || {
++            if window.isKeyWindow() {
++                app.sendEvent(&event);
++            } else if kind == NSEventType::KeyDown && crate::keymap::fires(surface, &event) {
++                // The app's key monitor never sees a window's own events: it
++                // gets the key first, as it would in the key window (the test
++                // window often is not one, its app left in the background).
++            } else if kind == NSEventType::KeyDown && crate::keyboard::key_down(surface, &event) {
++                // The focused view captured the key: no menu, no default.
++            } else if kind == NSEventType::KeyUp && crate::keyboard::key_up(surface, &event) {
++                // The release of a captured key.
++            } else if kind == NSEventType::KeyDown && key_equivalent(window, &app, &event) {
++                // A key equivalent of the window's views (Command keys) or of
++                // the main menu, sent where the application would send it to
++                // its key window: this one is not (an app run in the
++                // background has none).
++            } else if flags.contains(NSEventModifierFlags::Command) {
++                app.sendEvent(&event);
++            } else {
++                window.sendEvent(&event);
++            }
++        });
+     }
+ }
+
 diff --git a/src/text_input.rs b/src/text_input.rs
-index c6bf889..2abc783 100644
+index c6bf889..9837b45 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
 @@ -1,3 +1,4 @@
@@ -1623,17 +1872,21 @@ index c6bf889..2abc783 100644
  //! Text inputs: an `NSTextField` (single line; `NSSecureTextField` for
  //! `secureTextEntry`) or an `NSTextView` in an `NSScrollView`
  //! (`multiline`) at the content box the core laid out (inside padding and
-@@ -56,6 +57,9 @@
+@@ -56,6 +57,13 @@
  //! Input accessory views (`inputAccessoryViewID`) belong over a software
  //! keyboard and have no meaning on the desktop: they are never shown.
 
 +mod sensitive;
++pub use sensitive::bind_sensitive;
++pub(crate) use sensitive::group::{
++    Activation, activate_control, control_down, eye_resigned, retire_revoked,
++};
 +pub(crate) use sensitive::{focused as sensitive_focused, install as install_sensitive};
 +
  use std::{
      cell::{Cell, OnceCell, RefCell},
      ptr::NonNull,
-@@ -106,6 +110,7 @@ use crate::{
+@@ -106,6 +114,7 @@ use crate::{
  /// The view that edits.
  #[derive(Clone)]
  enum Editor {
@@ -1641,7 +1894,7 @@ index c6bf889..2abc783 100644
      /// Single line (`secure`: an `NSSecureTextField`).
      Line {
          field: Retained<NSTextField>,
-@@ -127,6 +132,7 @@ impl Editor {
+@@ -127,6 +136,7 @@ impl Editor {
          fallback: Option<&Retained<NSUndoManager>>,
      ) -> Option<Retained<NSUndoManager>> {
          match self {
@@ -1649,7 +1902,7 @@ index c6bf889..2abc783 100644
              Editor::Area { view, storage, .. } => {
                  let manager = view.undoManager().or_else(|| fallback.cloned())?;
                  // SAFETY: AppKit registers text undo operations with the text storage as target.
-@@ -153,6 +159,7 @@ impl Editor {
+@@ -153,6 +163,7 @@ impl Editor {
      /// The view hosted in the input's view.
      fn host(&self) -> Retained<NSView> {
          match self {
@@ -1657,7 +1910,7 @@ index c6bf889..2abc783 100644
              Editor::Line { field, .. } => Retained::from(&***field as &NSView),
              Editor::Area { scroller, .. } => Retained::from(&**scroller as &NSView),
          }
-@@ -161,6 +168,7 @@ impl Editor {
+@@ -161,6 +172,7 @@ impl Editor {
      /// The view that takes the focus.
      fn responder(&self) -> Retained<NSView> {
          match self {
@@ -1665,7 +1918,7 @@ index c6bf889..2abc783 100644
              Editor::Line { field, .. } => Retained::from(&***field as &NSView),
              Editor::Area { view, .. } => Retained::from(&***view as &NSView),
          }
-@@ -170,6 +178,7 @@ impl Editor {
+@@ -170,6 +182,7 @@ impl Editor {
      /// edited, the text view of an area.
      fn editing(&self) -> Option<Retained<NSText>> {
          match self {
@@ -1673,7 +1926,7 @@ index c6bf889..2abc783 100644
              Editor::Line { field, .. } => field.currentEditor(),
              Editor::Area { view, .. } => Some(Retained::from(&***view as &NSText)),
          }
-@@ -177,6 +186,7 @@ impl Editor {
+@@ -177,6 +190,7 @@ impl Editor {
 
      fn ns_text(&self) -> Retained<NSString> {
          match self {
@@ -1681,7 +1934,7 @@ index c6bf889..2abc783 100644
              // While a field is edited, its text is the field editor's.
              Editor::Line { field, .. } => match field.currentEditor() {
                  Some(editor) => editor.string(),
-@@ -221,6 +231,9 @@ impl Editor {
+@@ -221,6 +235,9 @@ impl Editor {
      /// The selection (UTF-16), if the editor has one: a field only has one
      /// while it is edited.
      fn selection(&self) -> Option<(u32, u32)> {
@@ -1691,7 +1944,7 @@ index c6bf889..2abc783 100644
          let r = self.editing()?.selectedRange();
          Some((r.location as u32, (r.location + r.length) as u32))
      }
-@@ -273,6 +286,10 @@ impl Editor {
+@@ -273,6 +290,10 @@ impl Editor {
 
      /// Selects `start..end` (UTF-16, clamped to the text).
      fn select(&self, start: u32, end: u32) -> bool {
@@ -1702,7 +1955,7 @@ index c6bf889..2abc783 100644
          let Some(editor) = self.editing() else {
              return false;
          };
-@@ -286,6 +303,7 @@ impl Editor {
+@@ -286,6 +307,7 @@ impl Editor {
      fn set_text(&self, text: &str) {
          let text = NSString::from_str(text);
          match self {
@@ -1710,7 +1963,7 @@ index c6bf889..2abc783 100644
              Editor::Line { field, .. } => match field.currentEditor() {
                  // The field takes the editor's text when editing ends. A
                  // new string loses the editor's font and color.
-@@ -309,6 +327,7 @@ impl Editor {
+@@ -309,6 +331,7 @@ impl Editor {
          locale: Option<nsh_core::platform::Locale>,
      ) {
          match self {
@@ -1718,7 +1971,7 @@ index c6bf889..2abc783 100644
              Editor::Line { field, .. } => match field.currentEditor() {
                  Some(editor) => {
                      if let Some(view) = editor.downcast_ref::<NSTextView>() {
-@@ -331,6 +350,11 @@ impl Editor {
+@@ -331,6 +354,11 @@ impl Editor {
      /// Whether it has the window's focus.
      fn focused(&self) -> bool {
          match self {
@@ -1730,7 +1983,7 @@ index c6bf889..2abc783 100644
              Editor::Line { field, .. } => field.currentEditor().is_some(),
              Editor::Area { view, .. } => view.window().is_some_and(|w| {
                  crate::popup::focus_window(&w)
-@@ -340,10 +364,17 @@ impl Editor {
+@@ -340,10 +368,17 @@ impl Editor {
          }
      }
 
@@ -1748,7 +2001,7 @@ index c6bf889..2abc783 100644
          let responder = self.responder();
          let Some(window) = responder.window() else {
              return;
-@@ -372,6 +403,12 @@ struct Lift {
+@@ -372,6 +407,12 @@ struct Lift {
      alpha: f32,
  }
 
@@ -1761,7 +2014,7 @@ index c6bf889..2abc783 100644
  /// The native side of an input view ([`crate::view::ViewState::input`]).
  pub(crate) struct InputState {
      editor: RefCell<Editor>,
-@@ -386,6 +423,7 @@ pub(crate) struct InputState {
+@@ -386,6 +427,7 @@ pub(crate) struct InputState {
      config: RefCell<InputConfig>,
      /// A configuration was applied (auto focus happens on the first).
      configured: Cell<bool>,
@@ -1769,7 +2022,7 @@ index c6bf889..2abc783 100644
      /// Content box; the whole view until the core sends one.
      content: Cell<Option<Bounds<Points>>>,
      /// Where the pad is hosted while the transforms above the input cannot
-@@ -514,6 +552,11 @@ impl Ctx {
+@@ -514,6 +556,11 @@ impl Ctx {
      }
 
      fn key_press(&self, key: &str) {
@@ -1781,7 +2034,7 @@ index c6bf889..2abc783 100644
          self.send(EventKind::KeyPress, || {
              EventPayload::Map(vec![("key", PayloadValue::Str(key.to_owned()))])
          });
-@@ -524,6 +567,9 @@ impl Ctx {
+@@ -524,6 +571,9 @@ impl Ctx {
          let Some((surface, view, input)) = self.get() else {
              return;
          };
@@ -1791,7 +2044,7 @@ index c6bf889..2abc783 100644
          input.update_placeholder();
          input.editing.set(false);
          if input.applying.get() {
-@@ -564,6 +610,9 @@ impl Ctx {
+@@ -564,6 +614,9 @@ impl Ctx {
          let Some(input) = self.input.upgrade() else {
              return;
          };
@@ -1801,7 +2054,7 @@ index c6bf889..2abc783 100644
          // Marked text is in the editor's text, though no change is told.
          input.update_placeholder();
          if input.applying.get() {
-@@ -769,6 +818,9 @@ impl Ctx {
+@@ -769,6 +822,9 @@ impl Ctx {
          let Some((surface, view, input)) = self.get() else {
              return true;
          };
@@ -1811,7 +2064,7 @@ index c6bf889..2abc783 100644
          let (id, listens) = {
              let s = view.state();
              (s.id, s.events.contains(EventKind::Paste))
-@@ -796,6 +848,7 @@ impl Ctx {
+@@ -796,6 +852,7 @@ impl Ctx {
          };
          let mut pending = None;
          if focused {
@@ -1819,11 +2072,18 @@ index c6bf889..2abc783 100644
              let editor = input.style_editor();
              pending = input.pending_selection.take();
              if let Some((start, end)) = pending {
-@@ -873,6 +926,17 @@ impl Ctx {
+@@ -872,7 +929,23 @@ impl Ctx {
+     }
 
      /// Submits the input's live draft value (`blur`: and unfocuses it).
-     fn submit_editing(&self, input: &InputState, blur: bool) {
+-    fn submit_editing(&self, input: &InputState, blur: bool) {
++    fn submit_editing(&self, input: &InputState, blur: bool) -> bool {
 +        if input.sensitive() {
++            if let Editor::Sensitive(field) = &*input.editor.borrow()
++                && !field.accept_submit()
++            {
++                return false;
++            }
 +            // Blur advances the ticket. Submit against that epoch, not the one it retires.
 +            if blur {
 +                self.unfocus();
@@ -1832,12 +2092,20 @@ index c6bf889..2abc783 100644
 +                text: String::new(),
 +                count: 0,
 +            });
-+            return;
++            return true;
 +        }
          let text = input.editor.borrow().text();
          let count = input.count.get();
          self.send(EventKind::SubmitEditing, || EventPayload::Text {
-@@ -937,6 +1001,7 @@ impl Ctx {
+@@ -882,6 +955,7 @@ impl Ctx {
+         if blur {
+             self.unfocus();
+         }
++        true
+     }
+
+     /// Return submitted the input (`blur`: and unfocuses it).
+@@ -937,6 +1011,7 @@ impl Ctx {
              return false;
          }
          match &*editor {
@@ -1845,7 +2113,24 @@ index c6bf889..2abc783 100644
              Editor::Line { field, .. } => field.isEnabled() && field.isEditable(),
              Editor::Area { view, .. } => view.isEditable(),
          }
-@@ -1040,6 +1105,9 @@ impl Ctx {
+@@ -965,14 +1040,8 @@ impl Ctx {
+         }
+         match behavior {
+             SubmitBehavior::Newline => false,
+-            SubmitBehavior::Submit => {
+-                self.submit_editing(&input, false);
+-                true
+-            }
+-            SubmitBehavior::BlurAndSubmit => {
+-                self.submit_editing(&input, true);
+-                true
+-            }
++            SubmitBehavior::Submit => self.submit_editing(&input, false),
++            SubmitBehavior::BlurAndSubmit => self.submit_editing(&input, true),
+         }
+     }
+
+@@ -1040,6 +1109,9 @@ impl Ctx {
          let Some(input) = self.user_edit() else {
              return true;
          };
@@ -1855,7 +2140,7 @@ index c6bf889..2abc783 100644
          let Some(replacement) = replacement else {
              // Attribute changes only.
              return true;
-@@ -1174,10 +1242,7 @@ impl Ctx {
+@@ -1174,10 +1246,7 @@ impl Ctx {
          if backward || command == sel!(insertTab:) || command == sel!(selectNextKeyView:) {
              // Tab and Control+Tab move the focus (in a text view too, as
              // in a single-line field), within the newest modal.
@@ -1867,7 +2152,7 @@ index c6bf889..2abc783 100644
              if let Some(surface) = self.surface.upgrade() {
                  tab(&surface, &from, backward);
              }
-@@ -3051,6 +3116,10 @@ define_class!(
+@@ -3051,6 +3120,10 @@ define_class!(
  );
 
  impl InputState {
@@ -1878,7 +2163,7 @@ index c6bf889..2abc783 100644
      fn clear_undo(&self, editor: &Editor) {
          let fallback = self.undo_manager.borrow().clone();
          if let Some(manager) = editor.clear_undo(fallback.as_ref()) {
-@@ -3310,6 +3379,7 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
+@@ -3310,6 +3383,7 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
              placeholder,
              config: RefCell::new(InputConfig::default()),
              configured: Cell::new(false),
@@ -1886,7 +2171,7 @@ index c6bf889..2abc783 100644
              content: Cell::new(None),
              lift: RefCell::new(None),
              clips: RefCell::new(Vec::new()),
-@@ -3606,6 +3676,9 @@ fn new_editor(
+@@ -3606,6 +3680,9 @@ fn new_editor(
 
  impl Drop for InputState {
      fn drop(&mut self) {
@@ -1896,7 +2181,7 @@ index c6bf889..2abc783 100644
          let fallback = self.undo_manager.get_mut().clone();
          self.editor.get_mut().clear_undo(fallback.as_ref());
          // A pad hosted above the transforms around its input would outlive
-@@ -3683,7 +3756,12 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
+@@ -3683,7 +3760,12 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
      let Some(input) = view.state().input.clone() else {
          return;
      };
@@ -1909,7 +2194,7 @@ index c6bf889..2abc783 100644
          Editor::Line { secure, .. } => config.multiline || *secure != config.secure,
          Editor::Area { .. } => !config.multiline,
      };
-@@ -3725,6 +3803,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
+@@ -3725,6 +3807,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
          NSWritingDirection::Natural
      };
      match &editor {
@@ -1917,7 +2202,7 @@ index c6bf889..2abc783 100644
          Editor::Line { field, .. } => {
              let editing = field.currentEditor().is_some();
              let composing = editor.marked_text().is_some();
-@@ -3859,6 +3938,9 @@ pub(crate) fn deleted(view: &NshView) {
+@@ -3859,6 +3942,9 @@ pub(crate) fn deleted(view: &NshView) {
          return;
      };
      let editor = input.editor.borrow().clone();
@@ -1927,7 +2212,7 @@ index c6bf889..2abc783 100644
      input.clear_undo(&editor);
  }
 
-@@ -4357,9 +4439,59 @@ fn placeholder(
+@@ -4357,9 +4443,59 @@ fn placeholder(
      }
  }
 
@@ -1987,7 +2272,7 @@ index c6bf889..2abc783 100644
      let weak = Rc::downgrade(input);
      let mut frames = 0;
      surface.add_draw_callback(move |_, _| {
-@@ -4368,11 +4500,21 @@ fn auto_focus(surface: &Rc<Surface>, input: &Rc<InputState>) {
+@@ -4368,11 +4504,21 @@ fn auto_focus(surface: &Rc<Surface>, input: &Rc<InputState>) {
              return false;
          };
          let editor = input.editor.borrow().clone();
@@ -2011,14 +2296,16 @@ index c6bf889..2abc783 100644
          false
      });
  }
-@@ -4489,7 +4631,92 @@ fn surroundings(view: &NshView, bounds: Bounds<Points>, content: Bounds<Points>)
+@@ -4489,7 +4635,103 @@ fn surroundings(view: &NshView, bounds: Bounds<Points>, content: Bounds<Points>)
 
  fn set_hidden(input: &InputState, hidden: bool) {
      if input.pad.isHidden() != hidden {
 +        if let Editor::Sensitive(field) = &*input.editor.borrow() {
 +            if hidden {
 +                field.clear();
-+            } else if !input.cx.get().is_some_and(|(_, view, _)| admitted(&view)) {
++            } else if !field.binding_live()
++                || !input.cx.get().is_some_and(|(_, view, _)| admitted(&view))
++            {
 +                return;
 +            }
 +        }
@@ -2087,6 +2374,15 @@ index c6bf889..2abc783 100644
 +    for_sensitive(view, |_, field| field.clear());
 +}
 +
++pub(crate) fn retire_hidden(view: &NshView) {
++    for_sensitive(view, |input, field| {
++        if field.retire_on_hide() {
++            retire_pad(input, field);
++            input.cx.unfocus();
++        }
++    });
++}
++
 +fn for_sensitive(view: &NshView, visit: fn(&InputState, &sensitive::Field)) {
 +    if view.state().input_count == 0 {
 +        return;
@@ -2104,7 +2400,7 @@ index c6bf889..2abc783 100644
      }
  }
 
-@@ -4550,6 +4777,7 @@ fn place(view: &NshView, input: &InputState) {
+@@ -4550,6 +4792,7 @@ fn place(view: &NshView, input: &InputState) {
      }
      let editor = input.editor.borrow();
      match &*editor {
@@ -2112,7 +2408,7 @@ index c6bf889..2abc783 100644
          Editor::Line { field, .. } => {
              // One line, centered in the box as UIKit centers it; a box
              // shorter than the line grows around its center. The cell
-@@ -5061,6 +5289,9 @@ pub(crate) fn value(view: &NshView, text: &str, count: u32) -> bool {
+@@ -5061,6 +5304,9 @@ pub(crate) fn value(view: &NshView, text: &str, count: u32) -> bool {
          return false;
      };
      let editor = input.editor.borrow().clone();
@@ -2122,7 +2418,7 @@ index c6bf889..2abc783 100644
      if input.composition.borrow().is_some() || editor.marked_text().is_some() {
          *input.pending_value.borrow_mut() = Some((text.to_owned(), count));
          return false;
-@@ -5084,6 +5315,7 @@ pub(crate) fn animated(view: &NshView) {
+@@ -5084,6 +5330,7 @@ pub(crate) fn animated(view: &NshView) {
      }
      let color = input.text_color();
      match &*input.editor.borrow() {
@@ -2130,7 +2426,7 @@ index c6bf889..2abc783 100644
          Editor::Line { field, .. } => {
              field.setTextColor(Some(&color));
              match field.currentEditor() {
-@@ -5125,18 +5357,39 @@ pub(crate) fn accessibility_element(view: &NshView) -> Retained<NSView> {
+@@ -5125,18 +5372,39 @@ pub(crate) fn accessibility_element(view: &NshView) -> Retained<NSView> {
          .input
          .as_ref()
          .map(|i| i.editor.borrow().clone());
@@ -2175,7 +2471,7 @@ index c6bf889..2abc783 100644
      }
  }
 
-@@ -5144,6 +5397,7 @@ pub(crate) fn focus(view: &NshView) {
+@@ -5144,6 +5412,7 @@ pub(crate) fn focus(view: &NshView) {
  pub(crate) fn blur(view: &NshView) {
      let input = view.state().input.clone();
      if let Some(input) = input {
@@ -2183,7 +2479,7 @@ index c6bf889..2abc783 100644
          input.cx.unfocus();
      }
  }
-@@ -5151,6 +5405,11 @@ pub(crate) fn blur(view: &NshView) {
+@@ -5151,6 +5420,11 @@ pub(crate) fn blur(view: &NshView) {
  /// Unfocuses whatever input of the surface has focus, in any of its
  /// windows (the main one and the app's own).
  pub(crate) fn blur_all(surface: &Rc<Surface>) {
@@ -2195,7 +2491,7 @@ index c6bf889..2abc783 100644
      let roots = std::iter::once(surface.root.clone()).chain(crate::window::roots(surface));
      for root in roots {
          if let Some(window) = root.ns().window()
-@@ -5245,9 +5504,11 @@ pub(crate) fn editing_in(root: &NshView) -> bool {
+@@ -5245,9 +5519,11 @@ pub(crate) fn editing_in(root: &NshView) -> bool {
      else {
          return false;
      };
@@ -2210,7 +2506,7 @@ index c6bf889..2abc783 100644
  }
 
  /// Clips a replacement to the characters left by the selected range.
-@@ -5308,6 +5569,10 @@ pub(crate) fn paste(view: &NshView) {
+@@ -5308,6 +5584,10 @@ pub(crate) fn paste(view: &NshView) {
      let Some(input) = view.state().input.clone() else {
          return;
      };
@@ -2223,10 +2519,10 @@ index c6bf889..2abc783 100644
      };
 diff --git a/src/text_input/sensitive.rs b/src/text_input/sensitive.rs
 new file mode 100644
-index 0000000..249280a
+index 0000000..e05d137
 --- /dev/null
 +++ b/src/text_input/sensitive.rs
-@@ -0,0 +1,710 @@
+@@ -0,0 +1,883 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +//! A single-line responder without a field editor, undo storage or a text input client.
 +
@@ -2238,6 +2534,10 @@ index 0000000..249280a
 +use objc2_core_graphics::CGContext;
 +use objc2_core_text::CTLine;
 +use std::ops::Range;
++
++pub(crate) mod group;
++use group::Access;
++pub use group::bind_sensitive;
 +
 +struct Draft {
 +    text: SensitiveText,
@@ -2434,6 +2734,17 @@ index 0000000..249280a
 +        return KeyAction::Paste;
 +    }
 +    if let Some(name) = crate::keyboard::named_name(code) {
++        if name == "Enter"
++            && mods.intersects(
++                NSEventModifierFlags::Shift
++                    | NSEventModifierFlags::Command
++                    | NSEventModifierFlags::Option
++                    | NSEventModifierFlags::Control
++                    | NSEventModifierFlags::Function,
++            )
++        {
++            return KeyAction::Ignore;
++        }
 +        return KeyAction::Named(name);
 +    }
 +    if mods.contains(NSEventModifierFlags::Command) {
@@ -2478,21 +2789,75 @@ index 0000000..249280a
 +        .ok_or(Refused::Stale)
 +}
 +
++type Permit<'a> = Option<&'a dyn Fn() -> bool>;
++
++fn checked(ticket: Ticket, access: Access, live: Permit<'_>) -> Result<Retained<Field>, Refused> {
++    let field = resolve(ticket)?;
++    field.check(ticket.epoch, access, live)?;
++    Ok(field)
++}
++
++fn fill(ticket: Ticket, text: &SensitiveText, live: Permit<'_>) -> Result<SensitiveState, Refused> {
++    let field = checked(ticket, Access::Field, live)?;
++    let input = field.ivars().cx.input.upgrade().ok_or(Refused::Stale)?;
++    let max = input.config.borrow().max_length;
++    let (result, state) = field.update(|draft| draft.fill(text.as_str(), max));
++    result.map(|()| state)
++}
++
++fn show(ticket: Ticket, shown: bool, live: Permit<'_>) -> Result<SensitiveState, Refused> {
++    let field = checked(
++        ticket,
++        if shown { Access::Pair } else { Access::Host },
++        live,
++    )?;
++    if shown && (field.paste_pending() || !field.ivars().draft.borrow().state().filled) {
++        return Err(Refused::Stale);
++    }
++    Ok(field.update(|draft| draft.show(shown)).1)
++}
++
 +impl Editors for MacEditors {
 +    fn take(&self, ticket: Ticket) -> Result<(SensitiveText, SensitiveState), Refused> {
-+        Ok(resolve(ticket)?.update(Draft::take))
++        Ok(checked(ticket, Access::Host, None)?.update(Draft::take))
++    }
++
++    fn take_if(
++        &self,
++        ticket: Ticket,
++        live: &dyn Fn() -> bool,
++    ) -> Result<(SensitiveText, SensitiveState), Refused> {
++        let field = checked(ticket, Access::Host, Some(live))?;
++        if field.paste_pending() {
++            return Err(Refused::Stale);
++        }
++        Ok(field.update(Draft::take))
 +    }
 +
 +    fn fill(&self, ticket: Ticket, text: &SensitiveText) -> Result<SensitiveState, Refused> {
-+        let field = resolve(ticket)?;
-+        let input = field.editable().ok_or(Refused::Stale)?;
-+        let max = input.config.borrow().max_length;
-+        let (result, state) = field.update(|draft| draft.fill(text.as_str(), max));
-+        result.map(|()| state)
++        fill(ticket, text, None)
++    }
++
++    fn fill_if(
++        &self,
++        ticket: Ticket,
++        text: &SensitiveText,
++        live: &dyn Fn() -> bool,
++    ) -> Result<SensitiveState, Refused> {
++        fill(ticket, text, Some(live))
 +    }
 +
 +    fn show(&self, ticket: Ticket, shown: bool) -> Result<SensitiveState, Refused> {
-+        Ok(resolve(ticket)?.update(|draft| draft.show(shown)).1)
++        show(ticket, shown, None)
++    }
++
++    fn show_if(
++        &self,
++        ticket: Ticket,
++        shown: bool,
++        live: &dyn Fn() -> bool,
++    ) -> Result<SensitiveState, Refused> {
++        show(ticket, shown, Some(live))
 +    }
 +
 +    fn clear(&self, ticket: Ticket) -> Result<SensitiveState, Refused> {
@@ -2507,6 +2872,7 @@ index 0000000..249280a
 +    config: &InputConfig,
 +) {
 +    let old = input.editor.borrow().clone();
++    let disabling = matches!(&old, Editor::Sensitive(_)) && input.config.borrow().editable;
 +    let field = if let Editor::Sensitive(field) = old {
 +        if !config.sensitive {
 +            return;
@@ -2544,7 +2910,9 @@ index 0000000..249280a
 +    };
 +    if !config.editable {
 +        input.cx.unfocus();
-+        field.clear();
++        if disabling {
++            field.clear();
++        }
 +    }
 +    if !input.configured.replace(true) && config.auto_focus {
 +        auto_focus(surface, input);
@@ -2554,9 +2922,51 @@ index 0000000..249280a
 +
 +pub(super) struct FieldState {
 +    cx: Ctx,
++    group: OnceCell<group::Group>,
 +    draft: RefCell<Draft>,
 +    admission: Cell<u64>,
 +    offset: Cell<f64>,
++}
++
++struct PasteOrigin {
++    field: objc2::rc::Weak<Field>,
++    admission: u64,
++    epoch: Cell<Option<u64>>,
++}
++
++define_class!(
++    #[unsafe(super(NSObject))]
++    #[thread_kind = MainThreadOnly]
++    #[ivars = PasteOrigin]
++    #[name = "NshSensitivePasteTarget"]
++    struct PasteTarget;
++
++    // SAFETY: inherits NSObject's protocol implementation.
++    unsafe impl NSObjectProtocol for PasteTarget {}
++
++    impl PasteTarget {
++        #[unsafe(method(nshPasteSelection:))]
++        fn chosen(&self, _: Option<&AnyObject>) {
++            let origin = self.ivars();
++            if let Some(epoch) = origin.epoch.take()
++                && let Some(field) = origin.field.load()
++            {
++                field.paste_at(origin.admission, epoch);
++            }
++        }
++    }
++);
++
++impl PasteTarget {
++    fn for_field(field: &Field, mtm: MainThreadMarker) -> Retained<Self> {
++        let target = Self::alloc(mtm).set_ivars(PasteOrigin {
++            field: objc2::rc::Weak::new(field),
++            admission: field.ivars().admission.get(),
++            epoch: Cell::new(Some(field.ivars().draft.borrow().epoch)),
++        });
++        // SAFETY: NSObject's initializer.
++        unsafe { msg_send![super(target), init] }
++    }
 +}
 +
 +define_class!(
@@ -2602,6 +3012,11 @@ index 0000000..249280a
 +            }
 +        }
 +
++        #[unsafe(method(nshApplicationResigned:))]
++        fn application_resigned(&self, _: Option<&NSNotification>) {
++            self.end_admission();
++        }
++
 +        #[unsafe(method(isAccessibilityElement))]
 +        fn accessibility_element(&self) -> bool { true }
 +
@@ -2625,11 +3040,17 @@ index 0000000..249280a
 +        fn accessibility_enabled(&self) -> bool { self.editable().is_some() }
 +
 +        #[unsafe(method(accessibilityPerformConfirm))]
-+        fn confirm(&self) -> bool { self.ivars().cx.confirm() }
++        fn confirm(&self) -> bool {
++            !self.paste_pending() && (self.ivars().group.get().is_none() || self.allows(Access::Field))
++                && self.ivars().cx.confirm()
++        }
 +
 +        #[unsafe(method(keyDown:))]
 +        fn key_down(&self, event: &NSEvent) {
 +            let Some(input) = self.editable() else { return };
++            if self.ivars().group.get().is_some() && !self.allows(Access::Field) {
++                return;
++            }
 +            let cx = &self.ivars().cx;
 +            if let Some(surface) = cx.surface.upgrade() {
 +                surface.control(|c| c.set_input_modality(nsh_core::platform::InputModality::Keyboard));
@@ -2648,8 +3069,10 @@ index 0000000..249280a
 +                    }
 +                }
 +                KeyAction::Named("Enter") => {
-+                    let blur = input.config.borrow().submit() != SubmitBehavior::Submit;
-+                    cx.submitted(blur);
++                    if !event.isARepeat() && !self.paste_pending() {
++                        let blur = input.config.borrow().submit() != SubmitBehavior::Submit;
++                        cx.submitted(blur);
++                    }
 +                }
 +                KeyAction::Named("Escape") => {
 +                    self.clear();
@@ -2727,8 +3150,13 @@ index 0000000..249280a
 +                let menu = objc2_app_kit::NSMenu::new(self.mtm());
 +                let paste = nsh_core::desktop::MenuRole::Paste.label();
 +                let title = NSString::from_str(&crate::text::appkit_title(paste, paste));
-+                // SAFETY: the responder implements paste: and the item has no retained target.
-+                unsafe { menu.addItemWithTitle_action_keyEquivalent(&title, Some(sel!(paste:)), &NSString::new()) };
++                let target = PasteTarget::for_field(self, self.mtm());
++                // SAFETY: the new item sends this action to PasteTarget.
++                let item = unsafe { menu.addItemWithTitle_action_keyEquivalent(&title, Some(sel!(nshPasteSelection:)), &NSString::new()) };
++                // SAFETY: the item retains its target, which holds the original field weakly.
++                unsafe { item.setRepresentedObject(Some(&target)) };
++                // SAFETY: the target answers the action and lives as long as the item.
++                unsafe { item.setTarget(Some(&target)) };
 +                menu
 +            })
 +        }
@@ -2742,6 +3170,7 @@ index 0000000..249280a
 +    fn create(mtm: MainThreadMarker, cx: Ctx) -> Retained<Self> {
 +        let this = Self::alloc(mtm).set_ivars(FieldState {
 +            cx,
++            group: OnceCell::new(),
 +            draft: RefCell::new(Draft::new()),
 +            admission: Cell::new(next_epoch()),
 +            offset: Cell::new(0.0),
@@ -2758,10 +3187,27 @@ index 0000000..249280a
 +                None,
 +            )
 +        };
++        for name in [
++            // SAFETY: AppKit's immutable notification name.
++            unsafe { objc2_app_kit::NSApplicationDidResignActiveNotification },
++            // SAFETY: AppKit's immutable notification name.
++            unsafe { objc2_app_kit::NSApplicationDidHideNotification },
++        ] {
++            // SAFETY: the center holds its selector observer weakly.
++            unsafe {
++                NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
++                    &field,
++                    sel!(nshApplicationResigned:),
++                    Some(name),
++                    None,
++                )
++            };
++        }
 +        field
 +    }
 +
 +    fn end_admission(&self) {
++        self.cancel_read();
 +        self.ivars().admission.set(next_epoch());
 +        if self.ivars().draft.borrow().shown
 +            || self
@@ -2776,7 +3222,8 @@ index 0000000..249280a
 +
 +    pub(super) fn editable(&self) -> Option<Rc<InputState>> {
 +        let (_, view, input) = self.ivars().cx.get()?;
-+        if !admitted(&view)
++        if !self.binding_live()
++            || !admitted(&view)
 +            || !input.config.try_borrow().ok()?.editable
 +            || view.try_state()?.props().accessibility.state.disabled
 +        {
@@ -2786,6 +3233,7 @@ index 0000000..249280a
 +    }
 +
 +    fn report(&self, state: SensitiveState) {
++        self.cancel_read();
 +        self.setNeedsDisplay(true);
 +        if !self
 +            .ivars()
@@ -2827,22 +3275,36 @@ index 0000000..249280a
 +    }
 +
 +    pub(super) fn erase(&self) {
++        self.cancel_read();
 +        self.ivars().admission.set(next_epoch());
 +        self.ivars().draft.borrow_mut().clear();
 +        self.setNeedsDisplay(true);
 +    }
 +
 +    pub(super) fn request_paste(&self) {
-+        if self.editable().is_some_and(|input| input.focused.get()) {
++        let epoch = self.ivars().draft.borrow().epoch;
++        self.paste_at(self.ivars().admission.get(), epoch);
++    }
++
++    fn paste_at(&self, admission: u64, epoch: u64) {
++        if (self.ivars().group.get().is_none() || self.allows(Access::Field))
++            && self.editable().is_some_and(|input| input.focused.get())
++            && self.ivars().admission.get() == admission
++            && self.ivars().draft.borrow().matches(epoch)
++            && self.capture_paste(epoch)
++        {
 +            self.ivars()
 +                .cx
 +                .send(EventKind::PasteRequest, || EventPayload::None);
 +        }
 +    }
 +
-+    fn line(&self, input: &InputState) -> objc2_core_foundation::CFRetained<CTLine> {
++    fn line(&self, input: &InputState) -> Option<objc2_core_foundation::CFRetained<CTLine>> {
 +        let config = input.config.borrow();
 +        let font = crate::text::ns_font(&config.style);
++        if !self.binding_live() {
++            return None;
++        }
 +        let text = self.ivars().draft.borrow().display();
 +        let attr = if text.length() == 0 {
 +            placeholder(&config, &font, alignment(config.align))
@@ -2856,12 +3318,14 @@ index 0000000..249280a
 +            )
 +        };
 +        // SAFETY: valid attributed string made with AppKit font and color attributes.
-+        unsafe { CTLine::with_attributed_string(attr.as_ref()) }
++        Some(unsafe { CTLine::with_attributed_string(attr.as_ref()) })
 +    }
 +
 +    fn point(&self, event: &NSEvent, extend: bool) {
 +        let Some(input) = self.editable() else { return };
-+        let line = self.line(&input);
++        let Some(line) = self.line(&input) else {
++            return;
++        };
 +        let x = self.convertPoint_fromView(event.locationInWindow(), None).x
 +            + self.ivars().offset.get();
 +        // SAFETY: the line remains live for this point query.
@@ -2877,7 +3341,10 @@ index 0000000..249280a
 +            return;
 +        };
 +        let ctx = context.CGContext();
-+        let line = self.line(&input);
++        let epoch = self.ivars().draft.borrow().epoch;
++        let Some(line) = self.line(&input) else {
++            return;
++        };
 +        let bounds = self.bounds();
 +        let mut ascent = 0.0;
 +        let mut descent = 0.0;
@@ -2929,8 +3396,10 @@ index 0000000..249280a
 +            -x,
 +            (bounds.size.height - ascent + descent) / 2.0,
 +        );
-+        // SAFETY: the view's current drawing context and a live Core Text line.
-+        unsafe { line.draw(&ctx) };
++        if self.binding_live() && self.ivars().draft.borrow().matches(epoch) {
++            // SAFETY: the view's current drawing context and a live Core Text line.
++            unsafe { line.draw(&ctx) };
++        }
 +        CGContext::restore_g_state(Some(&ctx));
 +    }
 +}
@@ -2939,10 +3408,10 @@ index 0000000..249280a
 +mod tests;
 diff --git a/src/text_input/sensitive/tests.rs b/src/text_input/sensitive/tests.rs
 new file mode 100644
-index 0000000..da80128
+index 0000000..4f65824
 --- /dev/null
 +++ b/src/text_input/sensitive/tests.rs
-@@ -0,0 +1,725 @@
+@@ -0,0 +1,1411 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +use super::*;
 +
@@ -3091,6 +3560,36 @@ index 0000000..da80128
 +const PARENT: u32 = 10;
 +const NODE: u32 = 11;
 +
++fn submit_button(surface: &Rc<Surface>) -> NshView {
++    mounted_button(surface, 31)
++}
++
++fn mounted_button(surface: &Rc<Surface>, button: u32) -> NshView {
++    use nsh_core::MountItem;
++    let mut m = surface.mounter.borrow_mut();
++    for (id, parent) in [(button - 1, PARENT), (button, button - 1)] {
++        m.apply(
++            surface,
++            &MountItem::Create {
++                id,
++                kind: ViewKind::View,
++            },
++        );
++        m.apply(
++            surface,
++            &MountItem::Insert {
++                parent,
++                child: id,
++                before: None,
++            },
++        );
++    }
++    m.views[&(button - 1)].state_mut().props_mut().focusable = Some(false);
++    let button = m.views[&button].clone();
++    button.state_mut().events.set(EventKind::Press, true);
++    button
++}
++
 +fn mounted_field() -> (Rc<Surface>, NshView, Retained<Field>) {
 +    use nsh_core::{MountItem, ROOT_ID};
 +    let surface = crate::text::mounted_surface();
@@ -3155,6 +3654,662 @@ index 0000000..da80128
 +        NSEventModifierFlags::empty(),
 +    ));
 +    assert_eq!(field.update(Draft::take).0.as_str(), "abcde");
++}
++
++#[test]
++fn sensitive_disabled_field_keeps_one_empty_epoch_until_binding() {
++    let _guard = crate::text::detached_views_lock();
++    let (surface, owner, field) = mounted_field();
++    let mut config = field.editable().unwrap().config.borrow().clone();
++    owner
++        .state_mut()
++        .events
++        .set(EventKind::SensitiveChange, true);
++    config.editable = false;
++    super::super::config(&surface, &owner, &config);
++    let initial = field.ivars().draft.borrow().state();
++    assert!(!initial.filled && !initial.shown);
++    config.placeholder = "••••••••".to_owned();
++    super::super::config(&surface, &owner, &config);
++    assert_eq!(
++        surface.detached_events.take(),
++        [(NODE, EventKind::SensitiveChange, initial.to_payload())]
++    );
++    assert_eq!(field.ivars().draft.borrow().state(), initial);
++}
++
++#[test]
++fn sensitive_eye_departure_masks_and_invalidates_even_without_a_blur_listener() {
++    use nsh_core::{MountItem, tailwind::state::FOCUSED};
++    let _guard = crate::text::detached_views_lock();
++    let (surface, _, field) = mounted_field();
++    let eye = NODE + 1;
++    for item in [
++        MountItem::Create {
++            id: eye,
++            kind: ViewKind::View,
++        },
++        MountItem::Insert {
++            parent: PARENT,
++            child: eye,
++            before: None,
++        },
++    ] {
++        surface.mounter.borrow_mut().apply(&surface, &item);
++    }
++    let button = surface.mounter.borrow().views[&eye].clone();
++    let other = surface.mounter.borrow().views[&PARENT].clone();
++    let initial = field.ivars().draft.borrow().epoch;
++    assert_eq!(field.check(initial, Access::Host, None), Ok(()));
++    field
++        .bind_controls(
++            (&button, Default::default()),
++            (submit_button(&surface), || true, |_| false),
++            (|_| false, false),
++            || true,
++            |_, _| None,
++            |_| false,
++        )
++        .unwrap();
++    assert_eq!(
++        field.check(initial, Access::Host, None),
++        Err(Refused::Stale)
++    );
++    assert_eq!(
++        field.check(initial, Access::Host, Some(&|| true)),
++        Err(Refused::Stale)
++    );
++    assert_eq!(
++        crate::text_input::activate_control(&surface, &button, None),
++        group::Activation::Refused
++    );
++    field.update(|draft| draft.fill("abc", None)).0.unwrap();
++    let (_, shown) = field.update(|draft| draft.show(true));
++    crate::input::set_state(&surface, &other, FOCUSED, false);
++    assert_eq!(field.ivars().draft.borrow().state(), shown);
++    crate::input::set_state(&surface, &button, FOCUSED, false);
++    let hidden = field.ivars().draft.borrow().state();
++    assert!(hidden.filled && !hidden.shown);
++    assert_ne!(hidden.epoch, shown.epoch);
++    assert!(surface.detached_events.take().is_empty());
++    field.update(|draft| draft.show(true));
++    // SAFETY: the field's notification selector accepts a nullable notification.
++    let _: () = unsafe { msg_send![&field, nshApplicationResigned: None::<&NSNotification>] };
++    assert!(!field.ivars().draft.borrow().shown);
++    assert_eq!(field.update(Draft::take).0.as_str(), "abc");
++}
++
++#[test]
++fn sensitive_only_plain_return_and_keypad_enter_submit() {
++    use NSEventModifierFlags as Flags;
++    let _guard = crate::text::detached_views_lock();
++    let (surface, owner, field) = mounted_field();
++    let input = field.editable().unwrap();
++    input.focused.set(true);
++    input.config.borrow_mut().submit_behavior = Some(SubmitBehavior::Submit);
++    for kind in [EventKind::SubmitEditing, EventKind::KeyPress] {
++        owner.state_mut().events.set(kind, true);
++    }
++    for (code, base) in [(36, Flags::empty()), (76, Flags::NumericPad)] {
++        for extra in [
++            Flags::Command,
++            Flags::Shift,
++            Flags::Control,
++            Flags::Option,
++            Flags::Function,
++        ] {
++            field.keyDown(&crate::keyboard::test_key(code, "\r", "\r", base | extra));
++        }
++        assert!(surface.detached_events.take().is_empty());
++        field.keyDown(&crate::keyboard::test_key(code, "\r", "\r", base));
++        assert_eq!(
++            surface.detached_events.take(),
++            [
++                (
++                    NODE,
++                    EventKind::KeyPress,
++                    EventPayload::Map(vec![("key", PayloadValue::Str("Enter".into()))])
++                ),
++                (
++                    NODE,
++                    EventKind::SubmitEditing,
++                    EventPayload::Text {
++                        text: String::new(),
++                        count: 0
++                    }
++                ),
++            ]
++        );
++    }
++}
++
++#[test]
++fn sensitive_hidden_window_retires_only_the_editor_awaiting_remount() {
++    use nsh_core::{
++        ROOT_ID,
++        desktop::{WindowEvent, WindowState},
++    };
++
++    let _guard = crate::text::detached_views_lock();
++    for (remount, minimized) in [(false, true), (false, false), (true, true), (true, false)] {
++        let (surface, _, field) = mounted_field();
++        let input = field.editable().unwrap();
++        let eye = mounted_button(&surface, 21);
++        let calls = Rc::new(Cell::new(0));
++        let count = calls.clone();
++        field
++            .bind_controls(
++                (&eye, Default::default()),
++                (submit_button(&surface), || true, |_| false),
++                (|_| false, remount),
++                || true,
++                move |_, _| {
++                    count.set(count.get() + 1);
++                    None
++                },
++                |_| false,
++            )
++            .unwrap();
++        field.update(|d| d.fill("abc", None)).0.unwrap();
++        field.update(|d| d.show(true));
++        let mut shown = WindowState::default();
++        shown.visible = true;
++        let report = |state| crate::window::report_state(&surface, ROOT_ID, state);
++        field.end_admission();
++        report(shown);
++        let masked = field.ivars().draft.borrow().state();
++        assert!(masked.filled && !masked.shown && field.editable().is_some());
++        assert!(!field.capture_paste(masked.epoch));
++        assert_eq!(calls.get(), 1);
++        surface.detached_events.take();
++        let mut hidden = WindowState::default();
++        hidden.minimized = minimized;
++        if minimized || !remount {
++            crate::input::window_hidden(&surface, ROOT_ID);
++        }
++        report(hidden);
++        assert_eq!(field.binding_live(), !remount);
++        shown.focused = true;
++        report(shown);
++        let empty = field.ivars().draft.borrow().state();
++        assert_ne!(empty.epoch, masked.epoch);
++        assert!(!empty.filled && !empty.shown);
++        assert!(!field.capture_paste(empty.epoch));
++        assert_eq!(field.editable().is_some(), !remount);
++        assert_eq!(calls.get(), if remount { 1 } else { 2 });
++        if remount {
++            super::super::set_hidden(&input, false);
++            assert!(input.pad.isHidden());
++            assert!(!field.acceptsFirstResponder());
++        }
++        assert_eq!(
++            surface.detached_events.take(),
++            [hidden, shown].map(|s| (
++                ROOT_ID,
++                EventKind::Window,
++                EventPayload::Window(Box::new(WindowEvent::State(Box::new(s))))
++            ))
++        );
++    }
++}
++
++#[test]
++fn sensitive_revoked_mount_wipes_before_transition_and_cannot_reappear() {
++    let _guard = crate::text::detached_views_lock();
++    let (surface, _, field) = mounted_field();
++    let input = field.editable().unwrap();
++    let eye = surface.mounter.borrow().views[&PARENT].clone();
++    let live = Rc::new(Cell::new(true));
++    let permit = live.clone();
++    field
++        .bind_controls(
++            (&eye, Default::default()),
++            (submit_button(&surface), || true, |_| false),
++            (|_| false, false),
++            move || permit.get(),
++            |_, _| None,
++            |_| false,
++        )
++        .unwrap();
++    field.update(|d| d.fill("abc", None)).0.unwrap();
++    field.update(|d| d.show(true));
++    surface.detached_batch();
++    assert!(field.ivars().draft.borrow().shown);
++    live.set(false);
++    assert!(field.editable().is_none());
++    assert!(field.line(&input).is_none());
++    surface.detached_batch();
++    assert!(input.pad.isHidden());
++    super::super::sync(&surface);
++    let state = field.ivars().draft.borrow().state();
++    assert!(!state.shown && !state.filled);
++    super::super::set_hidden(&input, false);
++    assert!(input.pad.isHidden());
++}
++
++#[test]
++fn sensitive_submit_never_rearms_a_blocked_down_or_resamples_a_successor() {
++    use std::sync::Arc;
++    let _guard = crate::text::detached_views_lock();
++    let (surface, _, field) = mounted_field();
++    let eye = mounted_button(&surface, 41);
++    let button = submit_button(&surface);
++    let pending = Arc::new(());
++    let held = Arc::downgrade(&pending);
++    let receipt = held.clone();
++    field
++        .bind_controls(
++            (&eye, Default::default()),
++            (
++                button.clone(),
++                move || held.strong_count() == 0,
++                |_| panic!("no live window"),
++            ),
++            (|_| false, false),
++            || true,
++            move |_, _| Some(receipt.clone()),
++            |_| false,
++        )
++        .unwrap();
++    let group = field.ivars().group.get().unwrap();
++    let (_, a) = field.update(|d| d.fill("a", None));
++    assert!(field.capture_paste(a.epoch));
++    for id in [PARENT, 30, 31] {
++        surface.mounter.borrow().views[&id].state_mut().frame.size =
++            nsh_core::Size::new(Points(44.), Points(44.));
++    }
++    button.state_mut().events.set(EventKind::PressDown, true);
++    surface.detached_events.take();
++    crate::input::down(&surface, 10., 10., 1., 1, NSEventModifierFlags::empty());
++    field.end_admission();
++    assert!(!group.start_press(&field, &button, 2));
++    drop(pending);
++    crate::input::up(&surface, 10., 10., 2.);
++    assert!(surface.detached_events.take().is_empty());
++    assert_eq!(group.activation(&field, &button, Some(2)), None);
++    assert!(group.start_press(&field, &button, 3));
++    let (_, b) = field.update(|d| d.fill("b", None));
++    assert_eq!(group.activation(&field, &button, Some(3)), None);
++    let expected = Some(group::Intent::Submit(Ticket {
++        node: NODE,
++        epoch: b.epoch,
++    }));
++    assert!(group.start_press(&field, &button, 4));
++    assert_eq!(group.activation(&field, &button, Some(4)), expected);
++    assert_eq!(group.activation(&field, &button, Some(4)), None);
++    assert_eq!(group.activation(&field, &button, None), expected);
++    assert!(!crate::input::accessibility_press(&surface, &button));
++    crate::text_input::eye_resigned(&surface, button.id());
++    assert_eq!(field.ivars().draft.borrow().state(), b);
++}
++
++#[test]
++fn sensitive_submit_publishes_the_mask_ticket_before_a_late_hide_or_edit() {
++    let _guard = crate::text::detached_views_lock();
++    let (surface, owner, field) = mounted_field();
++    let eye = mounted_button(&surface, 41);
++    let submit = submit_button(&surface);
++    let published = Rc::new(Cell::new(None));
++    let record = published.clone();
++    let weak = Rc::downgrade(&surface);
++    field
++        .bind_controls(
++            (&eye, Default::default()),
++            (
++                submit.clone(),
++                || true,
++                move |ticket| {
++                    let surface = weak.upgrade().unwrap();
++                    record.set(Some((ticket, surface.detached_events.borrow().len())));
++                    true
++                },
++            ),
++            (|_| false, false),
++            || true,
++            |_, _| None,
++            |_| panic!("a masked draft cannot send another eye intent"),
++        )
++        .unwrap();
++    let group = field.ivars().group.get().unwrap();
++    field.update(|d| d.fill("a", None)).0.unwrap();
++    let (_, shown) = field.update(|d| d.show(true));
++    eye.state_mut().props_mut().accessibility.state.pressed = Some(nsh_core::Checked::True);
++    owner
++        .state_mut()
++        .events
++        .set(EventKind::SensitiveChange, true);
++    surface.detached_events.take();
++    assert!(group.start_press(&field, &submit, 5));
++    let Some(group::Intent::Submit(original)) = group.activation(&field, &submit, Some(5)) else {
++        panic!("expected a completed Submit");
++    };
++    assert_eq!(
++        original,
++        Ticket {
++            node: NODE,
++            epoch: shown.epoch
++        }
++    );
++    assert!(group.publish_submit(&field, original));
++    let (ticket, before_wake) = published.take().unwrap();
++    let masked = field.ivars().draft.borrow().state();
++    assert!(masked.filled && !masked.shown && masked.epoch > shown.epoch);
++    assert_eq!(
++        ticket,
++        Ticket {
++            node: NODE,
++            epoch: masked.epoch
++        }
++    );
++    assert_eq!(before_wake, 1);
++    assert!(crate::input::accessibility_press(&surface, &eye));
++    assert_eq!(field.ivars().draft.borrow().state(), masked);
++    assert_eq!(
++        surface.detached_events.take(),
++        [(NODE, EventKind::SensitiveChange, masked.to_payload())]
++    );
++    assert!(mounted(&owner, ticket.epoch).is_some());
++    assert!(!group.publish_submit(&field, original));
++    field.select(0, 1);
++    assert!(!group.publish_submit(&field, ticket));
++    field.update(|d| d.fill("b", None)).0.unwrap();
++    let (_, b) = field.update(|d| d.show(true));
++    assert!(!group.publish_submit(&field, ticket));
++    assert!(mounted(&owner, ticket.epoch).is_none());
++    assert_eq!(field.ivars().draft.borrow().state(), b);
++    field.clear();
++    assert!(!group.publish_submit(
++        &field,
++        Ticket {
++            node: NODE,
++            epoch: b.epoch
++        }
++    ));
++    assert!(published.take().is_none());
++}
++
++#[test]
++fn sensitive_hide_survives_selection_without_an_ack_or_an_accepted_callback() {
++    use std::sync::{Arc, atomic::AtomicU64};
++    let _guard = crate::text::detached_views_lock();
++    let (surface, owner, field) = mounted_field();
++    let eye = mounted_button(&surface, 41);
++    field.update(|d| d.fill("abc", None)).0.unwrap();
++    let (_, shown) = field.update(|d| d.show(true));
++    let pending = Arc::new(());
++    let permit = Arc::downgrade(&pending);
++    let accept = Rc::new(Cell::new(false));
++    let callback = accept.clone();
++    field
++        .bind_controls(
++            (&eye, Arc::new(AtomicU64::new(shown.epoch))),
++            (submit_button(&surface), || true, |_| false),
++            (|_| false, false),
++            || true,
++            move |_, _| Some(permit.clone()),
++            move |state| {
++                assert!(state.shown);
++                callback.get()
++            },
++        )
++        .unwrap();
++    eye.state_mut().props_mut().accessibility.state.pressed = Some(nsh_core::Checked::True);
++    for id in [PARENT, 40, 41] {
++        surface.mounter.borrow().views[&id].state_mut().frame.size =
++            nsh_core::Size::new(Points(44.), Points(44.));
++    }
++    let down = || crate::input::down(&surface, 10., 10., 1., 1, NSEventModifierFlags::empty());
++    down();
++    crate::input::up(&surface, 90., 90., 2.);
++    assert!(field.ivars().draft.borrow().shown);
++    down();
++    field.select(0, 0);
++    let changed = field.ivars().draft.borrow().state();
++    assert!(changed.shown && changed.epoch > shown.epoch);
++    assert!(field.capture_paste(changed.epoch));
++    crate::input::up(&surface, 10., 10., 2.);
++    let hidden = field.ivars().draft.borrow().state();
++    assert!(!hidden.shown && hidden.epoch > changed.epoch);
++    assert!(!field.paste_pending());
++    assert_eq!(
++        crate::text_input::activate_control(&surface, &eye, None),
++        group::Activation::Handled
++    );
++    assert_eq!(field.ivars().draft.borrow().state(), hidden);
++    eye.state_mut().events.set(EventKind::Press, true);
++    field.update(|d| d.show(true));
++    field.select(1, 1);
++    assert!(crate::text_input::control_down(
++        &surface,
++        std::slice::from_ref(&eye),
++        8
++    ));
++    assert_eq!(
++        crate::text_input::activate_control(&surface, &eye, Some(9)),
++        group::Activation::Refused
++    );
++    assert!(field.ivars().draft.borrow().shown);
++    owner
++        .state_mut()
++        .events
++        .set(EventKind::SensitiveChange, true);
++    surface.detached_events.take();
++    assert!(crate::input::accessibility_press(&surface, &eye));
++    let masked = field.ivars().draft.borrow().state();
++    assert!(!masked.shown);
++    assert_eq!(
++        surface.detached_events.take(),
++        [(NODE, EventKind::SensitiveChange, masked.to_payload())]
++    );
++    accept.set(true);
++    field.update(|d| d.show(true));
++    surface.detached_events.take();
++    assert!(crate::input::accessibility_press(&surface, &eye));
++    let masked = field.ivars().draft.borrow().state();
++    assert!(!masked.shown);
++    assert_eq!(
++        surface.detached_events.take(),
++        [
++            (NODE, EventKind::SensitiveChange, masked.to_payload()),
++            (eye.id(), EventKind::Press, EventPayload::None),
++        ]
++    );
++    assert!(crate::input::accessibility_press(&surface, &eye));
++    assert!(surface.detached_events.take().is_empty());
++    eye.state_mut().props_mut().accessibility.state.pressed = Some(nsh_core::Checked::False);
++    assert!(!crate::text_input::control_down(
++        &surface,
++        std::slice::from_ref(&eye),
++        10
++    ));
++}
++
++#[test]
++fn sensitive_scripted_or_connected_paste_never_calls_the_bound_stamp() {
++    let _guard = crate::text::detached_views_lock();
++    let (surface, _, field) = mounted_field();
++    let eye = surface.mounter.borrow().views[&PARENT].clone();
++    let calls = Rc::new(Cell::new(0));
++    let count = calls.clone();
++    field
++        .bind_controls(
++            (&eye, Default::default()),
++            (submit_button(&surface), || true, |_| false),
++            (|_| false, false),
++            || true,
++            move |_, _| {
++                count.set(count.get() + 1);
++                None
++            },
++            |_| false,
++        )
++        .unwrap();
++    let epoch = field.ivars().draft.borrow().epoch;
++    let key = crate::keyboard::test_key(9, "v", "v", NSEventModifierFlags::Command);
++    assert!(!crate::view::scripted(&key, || field.capture_paste(epoch)));
++    #[cfg(feature = "dev")]
++    for testing in [false, true] {
++        surface.set_test_model(Some(Default::default()), testing);
++        assert!(!field.capture_paste(epoch));
++        surface.set_test_model(None, false);
++    }
++    assert_eq!(calls.get(), 0);
++    assert!(!field.capture_paste(epoch));
++    assert_eq!(calls.get(), 1);
++}
++
++#[test]
++fn sensitive_presented_hide_never_becomes_show_after_focus_loss() {
++    use std::sync::{
++        Arc,
++        atomic::{AtomicU64, Ordering},
++    };
++    let _guard = crate::text::detached_views_lock();
++    let (surface, _, field) = mounted_field();
++    let button = surface.mounter.borrow().views[&PARENT].clone();
++    field.update(|d| d.fill("abc", None)).0.unwrap();
++    let (_, shown) = field.update(|d| d.show(true));
++    let presented = Arc::new(AtomicU64::new(shown.epoch));
++    field
++        .bind_controls(
++            (&button, presented.clone()),
++            (submit_button(&surface), || true, |_| false),
++            (|_| false, false),
++            || true,
++            |_, _| None,
++            |_| false,
++        )
++        .unwrap();
++    button.state_mut().props_mut().accessibility.state.pressed = Some(nsh_core::Checked::True);
++    assert_eq!(group::presented(&field, &button), Some(shown));
++    field.end_admission();
++    presented.store(field.ivars().draft.borrow().epoch, Ordering::Release);
++    assert_eq!(group::presented(&field, &button), None);
++    button.state_mut().props_mut().accessibility.state.pressed = Some(nsh_core::Checked::False);
++    let masked = group::presented(&field, &button).unwrap();
++    assert!(!masked.shown);
++    field.select(0, 0);
++    field.select(3, 3);
++    assert_eq!(group::presented(&field, &button), None);
++}
++
++#[test]
++fn sensitive_selection_and_admission_loss_revoke_paste_before_engine_delivery() {
++    let _guard = crate::text::detached_views_lock();
++    let (surface, _, field) = mounted_field();
++    let eye = surface.mounter.borrow().views[&PARENT].clone();
++    let received = Rc::new(Cell::new(None));
++    let send = received.clone();
++    let pending = std::sync::Arc::new(());
++    let permit = std::sync::Arc::downgrade(&pending);
++    field
++        .bind_controls(
++            (&eye, Default::default()),
++            (submit_button(&surface), || true, |_| false),
++            (|_| false, false),
++            || true,
++            move |epoch, lease| {
++                send.set(Some((epoch, lease)));
++                Some(permit.clone())
++            },
++            |_| false,
++        )
++        .unwrap();
++    field.update(|d| d.fill("abc", None)).0.unwrap();
++    let capture = || {
++        let epoch = field.ivars().draft.borrow().epoch;
++        assert!(field.capture_paste(epoch));
++        assert!(field.paste_pending());
++        assert!(!field.capture_paste(epoch));
++        let (sent, lease) = received.take().unwrap();
++        assert_eq!(sent, epoch);
++        assert_eq!(lease.strong_count(), 1);
++        lease
++    };
++    let old = capture();
++    field.select(0, 0);
++    assert!(!field.paste_pending());
++    field.select(3, 3);
++    assert_eq!(old.strong_count(), 0);
++    let old = capture();
++    field.end_admission();
++    assert_eq!(old.strong_count(), 0);
++    let old = capture();
++    field.erase();
++    assert_eq!(old.strong_count(), 0);
++    let _read = capture();
++    drop(pending);
++    assert!(!field.paste_pending());
++}
++
++#[test]
++fn sensitive_held_return_submits_only_the_initial_press() {
++    let _guard = crate::text::detached_views_lock();
++    let (surface, owner, field) = mounted_field();
++    let input = field.editable().unwrap();
++    input.focused.set(true);
++    input.config.borrow_mut().submit_behavior = Some(SubmitBehavior::Submit);
++    owner.state_mut().events.set(EventKind::SubmitEditing, true);
++    for repeat in [false, true, true] {
++        let key = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
++            NSEventType::KeyDown,
++            NSPoint::default(),
++            NSEventModifierFlags::empty(),
++            0.0,
++            0,
++            None,
++            &NSString::from_str("\r"),
++            &NSString::from_str("\r"),
++            repeat,
++            36,
++        )
++        .unwrap();
++        field.keyDown(&key);
++    }
++    assert_eq!(
++        surface.detached_events.take(),
++        [(
++            NODE,
++            EventKind::SubmitEditing,
++            EventPayload::Text {
++                text: String::new(),
++                count: 0
++            }
++        )]
++    );
++    assert!(input.focused.get());
++}
++
++#[test]
++fn sensitive_context_paste_is_spent_once_on_its_original_selection_and_admission() {
++    let _guard = crate::text::detached_views_lock();
++    let (surface, owner, field) = mounted_field();
++    let input = field.editable().unwrap();
++    input.focused.set(true);
++    owner.state_mut().events.set(EventKind::PasteRequest, true);
++    field.update(|draft| draft.fill("abc", None)).0.unwrap();
++    let open = || PasteTarget::for_field(&field, surface.mtm);
++    let invoke = |target: &PasteTarget| {
++        // SAFETY: the detached target takes a nullable sender, not a pasteboard.
++        let _: () = unsafe { msg_send![target, nshPasteSelection: None::<&AnyObject>] };
++    };
++    let selection = open();
++    field.select(0, 0);
++    field.select(3, 3);
++    let admission = open();
++    field.end_admission();
++    let current = open();
++    assert!(surface.detached_events.take().is_empty());
++    invoke(&selection);
++    invoke(&admission);
++    assert!(surface.detached_events.take().is_empty());
++    invoke(&current);
++    invoke(&current);
++    assert_eq!(
++        surface.detached_events.take(),
++        [(NODE, EventKind::PasteRequest, EventPayload::None)]
++    );
++    assert_eq!(field.update(Draft::take).0.as_str(), "abc");
 +}
 +
 +#[test]
@@ -4331,7 +5486,7 @@ index 3287f81..cb02760 100644
      /// activates it.
      #[test]
 diff --git a/src/window.rs b/src/window.rs
-index bcb0a2c..554f9b2 100644
+index bcb0a2c..7e3bc3f 100644
 --- a/src/window.rs
 +++ b/src/window.rs
 @@ -629,6 +629,10 @@ impl Sight {
@@ -4434,7 +5589,26 @@ index bcb0a2c..554f9b2 100644
          became_key(surface, window);
      } else {
          window.orderFront(None);
-@@ -2999,6 +3032,36 @@ mod tests {
+@@ -1942,8 +1975,17 @@ pub(crate) fn state_changed(surface: &Surface, id: NodeId) {
+         send(surface, id, WindowEvent::TitleBar(area));
+     }
+     if let Some(state) = state {
+-        send(surface, id, WindowEvent::State(Box::new(state)));
++        report_state(surface, id, state);
++    }
++}
++
++pub(crate) fn report_state(surface: &Surface, id: NodeId, state: WindowState) {
++    if (!state.visible || state.minimized)
++        && let Some(root) = root_view(surface, id)
++    {
++        crate::text_input::retire_hidden(&root);
+     }
++    send(surface, id, WindowEvent::State(Box::new(state)));
+ }
+
+ /// The main window's state was read: its controls go back where the app
+@@ -2999,6 +3041,36 @@ mod tests {
          assert!(!direct_restore(true, true, false));
      }
 
@@ -4837,3 +6011,510 @@ index 653cf5b..1a58ab8 100644
      for id in std::mem::take(&mut nav.presenting) {
          nav.size_modal(surface, id);
          nav.show_modal(surface, id);
+diff --git a/src/lib.rs b/src/lib.rs
+index d31ebba..b6ebdf8 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: sensitive editor admission (docs/development/shell-nsh.md).
+ //! macOS backend for nsh: AppKit views for nodes, CoreText for text.
+ //!
+ //! - Each node is an [`view::NshView`] (a flipped, layer-backed `NSView`
+@@ -93,4 +94,5 @@ pub use crate::{
+     native::{ComponentContext, ComponentFactory, Components, NativeComponent},
+     presenting::{native_view, presenting_view},
+     text::CoreTextEngine,
++    text_input::bind_sensitive,
+ };
+diff --git a/src/text_input/sensitive/group.rs b/src/text_input/sensitive/group.rs
+new file mode 100644
+index 0000000..11d7e86
+--- /dev/null
++++ b/src/text_input/sensitive/group.rs
+@@ -0,0 +1,486 @@
++// Added for Kumochi: sensitive input focus groups (docs/development/shell-nsh.md).
++use super::*;
++use objc2_app_kit::NSWindow;
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::{Arc, Weak as Lease};
++
++type PasteCommand = dyn Fn(u64, Lease<()>) -> Option<Lease<()>>;
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub(super) enum Intent {
++    Hide,
++    Show(SensitiveState),
++    Submit(Ticket),
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum Activation {
++    Press,
++    Handled,
++    Refused,
++}
++
++pub(super) struct Group {
++    window: Option<objc2::rc::Weak<NSWindow>>,
++    eye: objc2::rc::Weak<NSView>,
++    submit: objc2::rc::Weak<NSView>,
++    submit_id: nsh_core::NodeId,
++    available: Box<dyn Fn() -> bool>,
++    publish: Box<dyn Fn(Ticket) -> bool>,
++    presented: Arc<AtomicU64>,
++    host: Box<dyn Fn(&NSWindow) -> bool>,
++    remount_on_hide: bool,
++    live: Box<dyn Fn() -> bool>,
++    retired: Cell<bool>,
++    paste: Box<PasteCommand>,
++    pending: RefCell<Lease<()>>,
++    selection: RefCell<Option<Arc<()>>>,
++    press: Cell<Option<(u64, Intent)>>,
++    intent: Box<dyn Fn(SensitiveState) -> bool>,
++}
++
++/// Bind before enabling the field. `host` must check the live opening and app's authority
++/// over this window, not just whether the window is visible. Opt into retirement on hide
++/// only if the window's state listener mounts a new editor when it becomes visible again.
++pub fn bind_sensitive(
++    _: MainThreadMarker,
++    ticket: Ticket,
++    ((eye, presented), (submit, available, publish)): (
++        (nsh_core::NodeId, Arc<AtomicU64>),
++        (
++            nsh_core::NodeId,
++            impl Fn() -> bool + 'static,
++            impl Fn(Ticket) -> bool + 'static,
++        ),
++    ),
++    host: (impl Fn(&NSWindow) -> bool + 'static, bool),
++    live: impl Fn() -> bool + 'static,
++    paste: impl Fn(u64, Lease<()>) -> Option<Lease<()>> + 'static,
++    intent: impl Fn(SensitiveState) -> bool + 'static,
++) -> Result<(), Refused> {
++    let field = resolve(ticket)?;
++    let (surface, _, input) = field.ivars().cx.get().ok_or(Refused::Stale)?;
++    let (button, submit) = {
++        let m = surface.mounter.try_borrow().map_err(|_| Refused::Stale)?;
++        let control = |id| m.views.get(&id).cloned().ok_or(Refused::Stale);
++        (control(eye)?, control(submit)?)
++    };
++    if input.config.borrow().editable
++        || button == submit
++        || [&button, &submit]
++            .into_iter()
++            .any(|v| ticket.node == v.id() || !admitted(v) || v.ns().window() != field.window())
++        || !field.ivars().draft.borrow().matches(ticket.epoch)
++    {
++        return Err(Refused::Stale);
++    }
++    field.bind_controls(
++        (&button, presented),
++        (submit, available, publish),
++        host,
++        live,
++        paste,
++        intent,
++    )
++}
++
++impl Field {
++    pub(super) fn bind_controls(
++        &self,
++        (eye, presented): (&NshView, Arc<AtomicU64>),
++        (submit, available, publish): (
++            NshView,
++            impl Fn() -> bool + 'static,
++            impl Fn(Ticket) -> bool + 'static,
++        ),
++        (host, remount_on_hide): (impl Fn(&NSWindow) -> bool + 'static, bool),
++        live: impl Fn() -> bool + 'static,
++        paste: impl Fn(u64, Lease<()>) -> Option<Lease<()>> + 'static,
++        intent: impl Fn(SensitiveState) -> bool + 'static,
++    ) -> Result<(), Refused> {
++        let (surface, _, input) = self.ivars().cx.get().ok_or(Refused::Stale)?;
++        let ids = [eye.id(), submit.id()];
++        let window = self.window().as_deref().map(objc2::rc::Weak::new);
++        let mut controls = surface.input.sensitive_controls.borrow_mut();
++        if !live()
++            || ids
++                .iter()
++                .any(|id| controls.get(id).and_then(Weak::upgrade).is_some())
++        {
++            return Err(Refused::Stale);
++        }
++        self.ivars()
++            .group
++            .set(Group {
++                window,
++                eye: objc2::rc::Weak::new(eye.ns()),
++                submit: objc2::rc::Weak::new(submit.ns()),
++                submit_id: submit.id(),
++                available: Box::new(available),
++                publish: Box::new(publish),
++                presented,
++                host: Box::new(host),
++                remount_on_hide,
++                live: Box::new(live),
++                retired: Cell::new(false),
++                paste: Box::new(paste),
++                pending: RefCell::default(),
++                selection: RefCell::default(),
++                press: Cell::default(),
++                intent: Box::new(intent),
++            })
++            .map_err(|_| Refused::Stale)?;
++        for id in ids {
++            controls.insert(id, Rc::downgrade(&input));
++        }
++        Ok(())
++    }
++
++    pub(crate) fn binding_live(&self) -> bool {
++        self.ivars()
++            .group
++            .get()
++            .is_none_or(|g| !g.retired.get() && (g.live)())
++    }
++
++    pub(in crate::text_input) fn retire_on_hide(&self) -> bool {
++        self.ivars()
++            .group
++            .get()
++            .is_some_and(|g| g.remount_on_hide && !g.retired.replace(true))
++    }
++
++    pub(super) fn cancel_read(&self) {
++        if let Some(group) = self.ivars().group.get() {
++            group.selection.take();
++            group.pending.take();
++        }
++    }
++
++    pub(super) fn paste_pending(&self) -> bool {
++        self.ivars()
++            .group
++            .get()
++            .is_some_and(|g| g.pending.borrow().strong_count() != 0)
++    }
++
++    pub(super) fn capture_paste(&self, epoch: u64) -> bool {
++        let Some(group) = self.ivars().group.get() else {
++            return true;
++        };
++        let Some(surface) = self.ivars().cx.surface.upgrade() else {
++            return false;
++        };
++        if !self.binding_live()
++            || self.paste_pending()
++            || surface.has_test_agent()
++            || crate::view::scripted_type().is_some()
++        {
++            return false;
++        }
++        if !matches!(group.press.get(), Some((_, Intent::Hide))) {
++            group.press.take();
++        }
++        let capturing = Arc::new(());
++        group.pending.replace(Arc::downgrade(&capturing));
++        let selection = Arc::new(());
++        let lease = Arc::downgrade(&selection);
++        group.selection.replace(Some(selection));
++        let Some(pending) = (group.paste)(epoch, lease) else {
++            return false;
++        };
++        group.pending.replace(pending);
++        true
++    }
++
++    fn submit_ticket(&self) -> Option<Ticket> {
++        let group = self.ivars().group.get()?;
++        let (_, view, _) = self.ivars().cx.get()?;
++        if self.paste_pending() || !(group.available)() || self.editable().is_none() {
++            return None;
++        }
++        let state = self.ivars().draft.borrow().state();
++        state.filled.then_some(Ticket {
++            node: view.id(),
++            epoch: state.epoch,
++        })
++    }
++
++    pub(in crate::text_input) fn accept_submit(&self) -> bool {
++        let Some(group) = self.ivars().group.get() else {
++            return true;
++        };
++        let Some(ticket) = self.submit_ticket() else {
++            return false;
++        };
++        self.allows(Access::Field) && group.publish_submit(self, ticket)
++    }
++
++    pub(super) fn check(
++        &self,
++        epoch: u64,
++        access: Access,
++        live: Permit<'_>,
++    ) -> Result<(), Refused> {
++        let admitted = match live {
++            Some(_) => self.allows(access),
++            None => self.ivars().group.get().is_none(),
++        };
++        if !admitted
++            || self.editable().is_none()
++            || !self.ivars().draft.borrow().matches(epoch)
++            || live.is_some_and(|current| !current())
++        {
++            return Err(Refused::Stale);
++        }
++        Ok(())
++    }
++
++    pub(super) fn allows(&self, access: Access) -> bool {
++        let Some(group) = self.ivars().group.get() else {
++            return false;
++        };
++        let Some(window) = group.window.as_ref().and_then(|w| w.load()) else {
++            return false;
++        };
++        if !self.binding_live()
++            || !window.isVisible()
++            || !window.isKeyWindow()
++            || self.window().as_deref() != Some(&window)
++            || self.isHiddenOrHasHiddenAncestor()
++            || !(group.host)(&window)
++        {
++            return false;
++        }
++        if matches!(access, Access::Host) {
++            return true;
++        }
++        let Some(responder) = window.firstResponder() else {
++            return false;
++        };
++        if std::ptr::eq(&*responder, self as &NSResponder) {
++            return true;
++        }
++        matches!(access, Access::Pair)
++            && group.eye.load().is_some_and(|eye| {
++                std::ptr::eq(&*responder, &*eye as &NSResponder)
++                    && eye.window().as_deref() == Some(&window)
++                    && !eye.isHiddenOrHasHiddenAncestor()
++                    && NshView::from_ns(&eye).is_some_and(|v| admitted(&v) && v.can_target())
++            })
++    }
++}
++
++pub(crate) fn retire_revoked(surface: &Surface) {
++    loop {
++        let revoked = surface
++            .input
++            .sensitive_controls
++            .borrow()
++            .values()
++            .find_map(|weak| {
++                let input = weak.upgrade()?;
++                let Editor::Sensitive(field) = input.editor.borrow().clone() else {
++                    return None;
++                };
++                let group = field.ivars().group.get()?;
++                (!field.binding_live() && !group.retired.replace(true)).then_some((input, field))
++            });
++        let Some((input, field)) = revoked else {
++            return;
++        };
++        super::super::retire_pad(&input, &field);
++        input.cx.unfocus();
++    }
++}
++
++#[derive(Clone, Copy)]
++pub(super) enum Access {
++    Host,
++    Field,
++    Pair,
++}
++
++fn owner(surface: &Surface, id: nsh_core::NodeId) -> Option<Retained<Field>> {
++    let input = surface
++        .input
++        .sensitive_controls
++        .borrow()
++        .get(&id)?
++        .upgrade()?;
++    let Editor::Sensitive(field) = input.editor.borrow().clone() else {
++        return None;
++    };
++    Some(field)
++}
++
++pub(crate) fn eye_resigned(surface: &Surface, id: nsh_core::NodeId) {
++    if let Some(field) = owner(surface, id)
++        && field
++            .ivars()
++            .group
++            .get()
++            .is_some_and(|group| group.submit_id != id)
++    {
++        field.end_admission();
++    }
++}
++
++pub(super) fn presented(field: &Field, button: &NshView) -> Option<SensitiveState> {
++    let props = button.try_state()?;
++    let a = &props.props().accessibility.state;
++    let state = field.ivars().draft.borrow().state();
++    let pressed = if state.shown {
++        nsh_core::Checked::True
++    } else {
++        nsh_core::Checked::False
++    };
++    let group = field.ivars().group.get()?;
++    (state.filled
++        && !a.disabled
++        && a.pressed == Some(pressed)
++        && group.presented.load(Ordering::Acquire) == state.epoch)
++        .then_some(state)
++}
++
++impl Group {
++    pub(super) fn publish_submit(&self, field: &Field, ticket: Ticket) -> bool {
++        if field.submit_ticket() != Some(ticket) {
++            return false;
++        }
++        let (_, masked) = field.update(|draft| {
++            if draft.shown {
++                draft.show(false);
++            }
++        });
++        let ticket = Ticket {
++            epoch: masked.epoch,
++            ..ticket
++        };
++        field.submit_ticket() == Some(ticket) && (self.publish)(ticket)
++    }
++
++    fn intent_for(&self, field: &Field, button: &NshView) -> Option<Intent> {
++        let submit = button.id() == self.submit_id;
++        let bound = if submit { &self.submit } else { &self.eye };
++        let intent = if submit {
++            Intent::Submit(field.submit_ticket()?)
++        } else if button.state().props().accessibility.state.pressed
++            == Some(nsh_core::Checked::True)
++        {
++            Intent::Hide
++        } else {
++            Intent::Show(presented(field, button).filter(|s| !s.shown && !field.paste_pending())?)
++        };
++        if bound.load().as_deref() != Some(button.ns())
++            || !admitted(button)
++            || !button.can_target()
++            || button.ns().isHiddenOrHasHiddenAncestor()
++            || button.ns().window() != field.window()
++            || self.window.as_ref().is_some_and(|window| {
++                window
++                    .load()
++                    .is_none_or(|w| field.window().as_deref() != Some(&w))
++            })
++            || button.state().props().accessibility.state.disabled
++            || !field.binding_live()
++        {
++            return None;
++        }
++        Some(intent)
++    }
++
++    pub(super) fn start_press(&self, field: &Field, button: &NshView, generation: u64) -> bool {
++        let intent = self.intent_for(field, button);
++        self.press.set(intent.map(|i| (generation, i)));
++        intent.is_some()
++    }
++
++    pub(super) fn activation(
++        &self,
++        field: &Field,
++        button: &NshView,
++        pointer: Option<u64>,
++    ) -> Option<Intent> {
++        if let Some(generation) = pointer {
++            let (down, intent) = self.press.take()?;
++            return (down == generation && self.intent_for(field, button) == Some(intent))
++                .then_some(intent);
++        }
++        self.intent_for(field, button)
++    }
++}
++
++pub(crate) fn control_down(surface: &Surface, views: &[NshView], generation: u64) -> bool {
++    if surface.input.sensitive_controls.borrow().is_empty() {
++        return true;
++    }
++    for view in views {
++        if let Some(field) = owner(surface, view.id())
++            && let Some(group) = field.ivars().group.get()
++        {
++            if !group.start_press(&field, view, generation) {
++                return false;
++            }
++            if group.submit_id == view.id() && !field.allows(Access::Host) {
++                group.press.take();
++                return false;
++            }
++            return true;
++        }
++    }
++    true
++}
++
++pub(crate) fn activate_control(
++    surface: &Surface,
++    button: &NshView,
++    pointer: Option<u64>,
++) -> Activation {
++    use Activation::{Handled, Press, Refused};
++    let Some(field) = owner(surface, button.id()) else {
++        return Press;
++    };
++    let Some(group) = field.ivars().group.get() else {
++        return Refused;
++    };
++    let Some(intent) = group.activation(&field, button, pointer) else {
++        return Refused;
++    };
++    let dispatch = match intent {
++        Intent::Hide => {
++            let state = field.ivars().draft.borrow().state();
++            if !state.shown {
++                return Handled;
++            }
++            field.update(|draft| draft.show(false));
++            return if (group.intent)(state) {
++                Press
++            } else {
++                Handled
++            };
++        }
++        Intent::Submit(ticket) => {
++            field.allows(Access::Host)
++                && group.intent_for(&field, button) == Some(intent)
++                && group.publish_submit(&field, ticket)
++        }
++        Intent::Show(state) => {
++            if !field.allows(Access::Pair) {
++                if !field.allows(Access::Host) {
++                    return Refused;
++                }
++                crate::input::focus_control(surface, button);
++            }
++            if !field.allows(Access::Pair)
++                || field.editable().is_none()
++                || group.intent_for(&field, button) != Some(intent)
++                || !field.ivars().draft.borrow().matches(state.epoch)
++            {
++                return Refused;
++            }
++            (group.intent)(state)
++        }
++    };
++    if dispatch { Press } else { Refused }
++}

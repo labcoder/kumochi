@@ -142,6 +142,7 @@ pub(crate) struct Script {
     pub(crate) responses: std::collections::VecDeque<Vec<u8>>,
     pub(crate) requests: Vec<Vec<u8>>,
     pub(crate) starts: usize,
+    pub(crate) connected: usize,
     pub(crate) drops: usize,
     pub(crate) reader: Option<ScriptReader>,
     pub(crate) stream: Option<tokio::io::DuplexStream>,
@@ -215,6 +216,9 @@ impl Connect for Scripted {
         async move {
             if let Some(gate) = connect_gate {
                 gate.notified().await;
+            }
+            if io.is_some() {
+                self.0.lock().expect("script").connected += 1;
             }
             io.ok_or_else(|| io::ErrorKind::ConnectionRefused.into())
         }

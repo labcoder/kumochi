@@ -169,6 +169,7 @@ pub(super) struct Panel {
     window: RefCell<Option<WindowRef>>,
     /// The opening it serves, until it is asked to hide.
     opening: Cell<Option<u64>>,
+    connections: Cell<Option<crate::platform::shell::connections::Visit>>,
     arriving: RefCell<Option<Arrival>>,
     window_life: Cell<Option<u64>>,
     /// Its field, once its content rendered.
@@ -233,6 +234,7 @@ impl Panel {
             root,
             window,
             opening,
+            connections: Cell::default(),
             arriving: RefCell::default(),
             window_life: Cell::default(),
             field,
@@ -330,6 +332,7 @@ impl Panel {
         if self.opening.get() != Some(opening) {
             return None;
         }
+        self.retire_connections();
         self.opening.set(None);
         if let Some(header) = self.header.get() {
             header.admitted.set(false);
@@ -352,6 +355,7 @@ impl Panel {
         now: Instant,
         shortcut: Option<PairedLease>,
     ) -> (Arrival, async_channel::Receiver<()>) {
+        self.retire_connections();
         self.stop_arrival();
         self.back_tab.set(None);
         self.closing.set(None);
@@ -402,12 +406,19 @@ impl Panel {
     }
 
     fn discard(&self) {
+        self.retire_connections();
         self.window_life.set(None);
         self.field.set(None);
         if let Some(header) = self.header.take() {
             header.admitted.set(false);
         }
         self.window.take().iter().for_each(WindowRef::close);
+    }
+
+    fn retire_connections(&self) {
+        if let Some(visit) = self.connections.take() {
+            visit.retire();
+        }
     }
 
     fn hide_if_due(self: &Rc<Self>) {

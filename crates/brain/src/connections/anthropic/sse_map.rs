@@ -7,7 +7,7 @@ use crate::connections::model::framer::{Framer, Limit};
 use crate::connections::model::sse::{MAX_TEXT_BYTES, Progress, SseEvent};
 
 use super::error::Failure;
-use super::request::literal;
+use crate::json::literal;
 
 /// A successful round ending; tool execution belongs to the engine, not this reader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

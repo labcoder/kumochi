@@ -4,12 +4,12 @@ use std::fmt;
 use std::io::{self, Write};
 
 use kumochi_protocol::{Secret, message::ModelSlug};
-use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use zeroize::Zeroizing;
 
 use super::error::Failure;
 use crate::connections::model::MAX_REQUEST_BYTES;
+use crate::json::literal;
 
 /// Serialized, validated Messages input, without a content-bearing formatter.
 pub struct MessagesBody(Secret<Zeroizing<Vec<u8>>>, bool);
@@ -33,7 +33,7 @@ impl MessagesBody {
         if bytes.len() > MAX_REQUEST_BYTES {
             return Err(Failure::Request);
         }
-        check(&literal(&bytes)?)?;
+        check(&literal(&bytes).map_err(|_| Failure::Request)?)?;
         Ok(Self(Secret::new(bytes), false))
     }
 
@@ -71,171 +71,6 @@ impl MessagesBody {
 
     pub(super) fn bytes(&self) -> &[u8] {
         self.0.expose()
-    }
-}
-
-/// `bytes` as one JSON value read exactly as written: a member name repeated in any object is
-/// refused, since readers differ on which copy counts. Every Anthropic reply byte is read this
-/// way. Names are read as plain strings, so no object is taken for `serde_json`'s embedded raw
-/// value, even in a workspace build, where gpui turns `raw_value` on.
-pub(crate) fn literal(bytes: &[u8]) -> Result<Value, Failure> {
-    serde_json::from_slice::<Literal>(bytes)
-        .map(|Literal(value)| value)
-        .map_err(|_| Failure::Request)
-}
-
-/// The members of `object`, JSON that [`literal`] has read, in order: each name decoded and
-/// each value exactly as written. None for anything else.
-pub(crate) fn members(object: &str) -> Option<Vec<(String, &str)>> {
-    let bytes = object.as_bytes();
-    let mut at = space(bytes, 0);
-    if bytes.get(at) != Some(&b'{') {
-        return None;
-    }
-    at = space(bytes, at + 1);
-    let mut members = Vec::new();
-    if bytes.get(at) == Some(&b'}') {
-        return (space(bytes, at + 1) == bytes.len()).then_some(members);
-    }
-    loop {
-        let named = end::<{ usize::MAX }>(bytes, at)?;
-        let name = serde_json::from_str(object.get(at..named)?).ok()?;
-        at = space(bytes, named);
-        if bytes.get(at) != Some(&b':') {
-            return None;
-        }
-        let start = space(bytes, at + 1);
-        let stop = end::<{ usize::MAX }>(bytes, start)?;
-        members.push((name, object.get(start..stop)?));
-        at = space(bytes, stop);
-        match bytes.get(at) {
-            Some(b',') => at = space(bytes, at + 1),
-            Some(b'}') => return (space(bytes, at + 1) == bytes.len()).then_some(members),
-            _ => return None,
-        }
-    }
-}
-
-/// Whether already validated JSON is an object within `LIMIT` nested containers.
-pub(crate) fn object_within_depth<const LIMIT: usize>(object: &str) -> bool {
-    let bytes = object.as_bytes();
-    let start = space(bytes, 0);
-    bytes.get(start) == Some(&b'{')
-        && end::<LIMIT>(bytes, start).is_some_and(|stop| space(bytes, stop) == bytes.len())
-}
-
-fn space(bytes: &[u8], mut at: usize) -> usize {
-    while bytes
-        .get(at)
-        .is_some_and(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
-    {
-        at += 1;
-    }
-    at
-}
-
-/// Where the value starting at `at` ends, in JSON already read: only strings and brackets
-/// need tracking, since a scalar runs to the next delimiter.
-fn end<const LIMIT: usize>(bytes: &[u8], mut at: usize) -> Option<usize> {
-    let mut depth = 0_usize;
-    loop {
-        match *bytes.get(at)? {
-            b'"' => {
-                at += 1;
-                loop {
-                    match *bytes.get(at)? {
-                        b'\\' => at += 2,
-                        b'"' => break,
-                        _ => at += 1,
-                    }
-                }
-                at += 1;
-            }
-            b'{' | b'[' => {
-                depth += 1;
-                if depth > LIMIT {
-                    return None;
-                }
-                at += 1;
-            }
-            b'}' | b']' => {
-                depth = depth.checked_sub(1)?;
-                at += 1;
-            }
-            _ if depth == 0 => {
-                while bytes.get(at).is_some_and(|byte| {
-                    !matches!(byte, b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r')
-                }) {
-                    at += 1;
-                }
-                return Some(at);
-            }
-            _ => at += 1,
-        }
-        if depth == 0 {
-            return Some(at);
-        }
-    }
-}
-
-struct Literal(Value);
-
-impl<'de> Deserialize<'de> for Literal {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(Literally)
-    }
-}
-
-struct Literally;
-
-impl<'de> Visitor<'de> for Literally {
-    type Value = Literal;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("JSON")
-    }
-
-    fn visit_bool<E: de::Error>(self, value: bool) -> Result<Literal, E> {
-        Ok(Literal(value.into()))
-    }
-
-    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Literal, E> {
-        Ok(Literal(value.into()))
-    }
-
-    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Literal, E> {
-        Ok(Literal(value.into()))
-    }
-
-    fn visit_f64<E: de::Error>(self, value: f64) -> Result<Literal, E> {
-        Ok(Literal(value.into()))
-    }
-
-    fn visit_str<E: de::Error>(self, value: &str) -> Result<Literal, E> {
-        Ok(Literal(value.into()))
-    }
-
-    fn visit_unit<E: de::Error>(self) -> Result<Literal, E> {
-        Ok(Literal(Value::Null))
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Literal, A::Error> {
-        let mut items = Vec::new();
-        while let Some(Literal(item)) = seq.next_element()? {
-            items.push(item);
-        }
-        Ok(Literal(Value::Array(items)))
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Literal, A::Error> {
-        let mut object = Map::new();
-        while let Some(name) = map.next_key::<String>()? {
-            let Literal(value) = map.next_value()?;
-            if object.insert(name, value).is_some() {
-                return Err(de::Error::custom("a repeated member name"));
-            }
-        }
-        Ok(Literal(Value::Object(object)))
     }
 }
 

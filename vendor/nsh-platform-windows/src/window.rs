@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 //! The Win32 side of a surface: its window, the window procedure, wake-ups
 //! from other threads and the frame ticker.
 //!
@@ -108,6 +109,9 @@ pub(crate) const WM_NSH_SYSKEYDOWN: u32 = WM_APP + 13;
 const WM_NSH_ROOT_PRESS: u32 = WM_APP + 14;
 /// The worker published this surface's shader device. No payload crosses the window.
 pub(crate) const WM_NSH_SHADER_READY: u32 = WM_APP + 15;
+/// A key a focused sensitive field owns, as the thread's hook left it: `wParam` is its turn id
+/// ([`crate::text_input::sensitive::turn`]), `lParam` 0. `TranslateMessage` ignores it.
+pub(crate) const WM_NSH_FIELDKEY: u32 = WM_APP + 16;
 
 /// How often the ticker asks for the compositor again while nothing
 /// composes ([`Ticker`]): frames resume within this once it does.
@@ -182,6 +186,17 @@ pub(crate) fn instance() -> HINSTANCE {
         .unwrap_or_default()
 }
 
+thread_local! {
+    /// This thread's `WH_GETMESSAGE` hook is installed.
+    static HOOKED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether this thread's `WH_GETMESSAGE` hook is installed: without it, a key could be translated
+/// before the window sees it, so no sensitive field types here.
+pub(crate) fn hooked() -> bool {
+    HOOKED.get()
+}
+
 fn register_classes() {
     thread_local! {
         static DONE: Cell<bool> = const { Cell::new(false) };
@@ -216,13 +231,12 @@ fn register_classes() {
         // sees the key down before the caller's `TranslateMessage` (a
         // thread hook needs no DLL), and the private message it leaves
         // carries the key to the window procedure untranslated.
-        if let Err(error) =
-            SetWindowsHookExW(WH_GETMESSAGE, Some(get_message), None, GetCurrentThreadId())
-        {
-            log::warn!(
+        match SetWindowsHookExW(WH_GETMESSAGE, Some(get_message), None, GetCurrentThreadId()) {
+            Ok(_) => HOOKED.set(true),
+            Err(error) => log::warn!(
                 target: "nsh::window",
                 "the key pretranslation hook was not installed: {error}"
-            );
+            ),
         }
         if let Ok(hwnd) = CreateWindowExW(
             WINDOW_EX_STYLE(0),
@@ -792,13 +806,13 @@ pub(crate) fn set_foreground(hwnd: HWND) {
     if old == Some(hwnd) {
         return;
     }
-    if let Some(surface) = surface_of(hwnd) {
-        crate::text_input::window_focus(&surface, true);
-    }
     for h in old.into_iter().chain([hwnd]) {
         let Some(surface) = surface_of(h) else {
             continue;
         };
+        if let Some(_root) = crate::app_window::enter_hwnd(&surface, h) {
+            crate::text_input::window_focus(&surface, h == hwnd);
+        }
         match app_window_root(h) {
             Some(id) => crate::app_window::state_changed(&surface, id),
             None => crate::window_state::report_main(&surface),
@@ -1134,9 +1148,10 @@ pub(crate) fn run_loop() -> i32 {
     // SAFETY: the standard message loop.
     unsafe {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            crate::text_input::sensitive::turn::outer_loop();
             // The thread hook does this before `GetMessage` returns; this
             // also covers a hook that could not be installed.
-            crate::keyboard::suppress_translation(&mut msg);
+            crate::keyboard::suppress_translation(&mut msg, true);
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -1300,15 +1315,17 @@ unsafe extern "system" fn root_proc(
 }
 
 /// The thread's `WH_GETMESSAGE` hook: sees each message just before the
-/// caller's `TranslateMessage`, and takes a captured key down's text away
-/// ([`crate::keyboard::suppress_translation`]).
+/// caller's `TranslateMessage`, and takes the text of a sensitive field's
+/// key or a captured key down away
+/// ([`crate::keyboard::suppress_translation`]). `wParam` says whether the
+/// message is being removed (`PM_REMOVE`) or only looked at.
 unsafe extern "system" fn get_message(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // SAFETY: for a thread `WH_GETMESSAGE` hook with `nCode >= 0`, `lParam`
     // is the `MSG` about to be returned to the caller.
     if code >= 0
         && let Some(msg) = unsafe { (lparam.0 as *mut MSG).as_mut() }
     {
-        crate::keyboard::suppress_translation(msg);
+        crate::keyboard::suppress_translation(msg, wparam.0 & PM_REMOVE.0 as usize != 0);
     }
     // SAFETY: the next hook, with the values this one got.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
@@ -1361,6 +1378,7 @@ unsafe extern "system" fn window_proc(
         };
         if let Some(root) = root {
             crate::text::retire_selection_within(surface.key(), &root);
+            crate::text_input::sensitive::retire_within(surface, &root);
         }
     }
     // A window of the app's own hides or goes: in a background app the
@@ -1479,6 +1497,51 @@ fn handle(
     if surface.testing() && users_pointer(msg) {
         return None;
     }
+    // A key a sensitive field owns: only the turn removed just before runs, untranslated.
+    if msg == WM_NSH_FIELDKEY {
+        let Some(turn) = crate::text_input::sensitive::turn::take(wparam.0 as u64) else {
+            return Some(LRESULT(0));
+        };
+        let Some(_root) =
+            crate::app_window::enter(surface, data.window.unwrap_or(nsh_core::ROOT_ID))
+        else {
+            return Some(LRESULT(0));
+        };
+        let Some((original, wparam, lparam)) =
+            crate::text_input::sensitive::turn::run(surface, turn)
+        else {
+            return Some(LRESULT(0));
+        };
+        // Nothing in the app took the key: the window API first (Alt+F4's close policy), then
+        // the system's default handling, with no `TranslateMessage`.
+        if let Some(result) = window_api(surface, data, hwnd, original, wparam, lparam) {
+            // SAFETY: the system's default handling of the window's own message.
+            return Some(
+                result.unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, original, wparam, lparam) }),
+            );
+        }
+        // Alt+Space opens the window menu from its `WM_SYSCHAR`, which no translation made.
+        if original == WM_SYSKEYDOWN && wparam.0 == 0x20 {
+            // SAFETY: a plain send to this window.
+            return Some(unsafe {
+                SendMessageW(
+                    hwnd,
+                    WM_SYSCOMMAND,
+                    Some(WPARAM(SC_KEYMENU as usize)),
+                    Some(LPARAM(0x20)),
+                )
+            });
+        }
+        // SAFETY: the system's default handling of the key, untranslated.
+        return Some(unsafe { DefWindowProcW(hwnd, original, wparam, lparam) });
+    }
+    match msg {
+        WM_ENTERMENULOOP | WM_ENTERSIZEMOVE => {
+            crate::text_input::sensitive::turn::loop_entered(hwnd, msg == WM_ENTERMENULOOP);
+        }
+        WM_EXITMENULOOP | WM_EXITSIZEMOVE => crate::text_input::sensitive::turn::loop_left(),
+        _ => {}
+    }
     // A captured key down, as the thread's hook left it: its characters
     // were never made. Report it and run the key logic as for any other
     // key down; with no characters to swallow, nothing of the queue is
@@ -1489,7 +1552,7 @@ fn handle(
         let _root = crate::app_window::enter(surface, data.window.unwrap_or(nsh_core::ROOT_ID))?;
         let event = key_event(msg, wparam, lparam);
         let sys = event.sys;
-        if crate::input::key(surface, event) {
+        if crate::input::dispatch_key(surface, event, crate::input::KeyOrigin::Native) {
             return Some(LRESULT(0));
         }
         // The capture rule went away between the hook and this dispatch (a
@@ -1595,12 +1658,7 @@ fn handle(
     match msg {
         WM_NSH_WAKE => surface.drain(),
         WM_NSH_TICK => surface.tick(),
-        // An app-level popup (the host is not a user window) belongs to the
-        // focused window of the app's own, where the app is working.
-        WM_NSH_MENU => crate::chrome::show_popup(
-            surface,
-            crate::app_window::focused_hwnd(surface).unwrap_or(hwnd),
-        ),
+        WM_NSH_MENU => crate::chrome::show_popup(surface, hwnd, wparam.0),
         crate::tray::WM_NSH_TRAY => {
             crate::tray::message(surface, hwnd, wparam, lparam);
             return Some(LRESULT(0));
@@ -1836,7 +1894,8 @@ fn handle(
         }
         WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
             let event = key_event(msg, wparam, lparam);
-            let handled = crate::input::key(surface, event);
+            let handled =
+                crate::input::dispatch_key(surface, event, crate::input::KeyOrigin::Native);
             if msg == WM_SYSKEYDOWN {
                 data.sys_char.set(handled);
             }
@@ -1847,17 +1906,28 @@ fn handle(
         }
         WM_SYSCHAR if data.sys_char.replace(false) => return Some(LRESULT(0)),
         WM_CHAR => {
+            // A sensitive field takes no queued character: its text comes from its own keys.
+            if crate::text_input::receiving(surface)
+                .is_some_and(|f| crate::text_input::is_sensitive(&f))
+            {
+                data.surrogate.set(0);
+                return Some(LRESULT(0));
+            }
             let unit = wparam.0 as u16;
             if (0xD800..0xDC00).contains(&unit) {
                 data.surrogate.set(unit);
                 return Some(LRESULT(0));
             }
-            let text = if (0xDC00..0xE000).contains(&unit) {
-                String::from_utf16_lossy(&[data.surrogate.replace(0), unit])
-            } else {
-                String::from_utf16_lossy(&[unit])
-            };
-            crate::text_input::char_input(surface, &text);
+            let high = data.surrogate.replace(0);
+            let pair = [high, unit];
+            let first = usize::from(high == 0 || !(0xDC00..0xE000).contains(&unit));
+            for c in char::decode_utf16(pair[first..].iter().copied()) {
+                crate::text_input::char_input(
+                    surface,
+                    c.unwrap_or(char::REPLACEMENT_CHARACTER)
+                        .encode_utf8(&mut [0; 4]),
+                );
+            }
             return Some(LRESULT(0));
         }
         WM_IME_SETCONTEXT
@@ -3020,6 +3090,9 @@ pub(crate) fn keep<T: 'static>(value: T) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text_input::sensitive::tests::pump::{
+        char_queued, drain_messages, next_message, post_key, pump_for, translate_and_dispatch,
+    };
 
     fn apply(surface: &Rc<Surface>, items: &[nsh_core::MountItem]) {
         for item in items {
@@ -3160,166 +3233,6 @@ mod tests {
                 surface.invalidate();
             }
         }
-    }
-
-    fn pump_for(ms: u64) {
-        let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
-        let mut msg = MSG::default();
-        while std::time::Instant::now() < until {
-            // SAFETY: the test thread's own queue.
-            unsafe {
-                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-    }
-
-    /// Posts a key down for `hwnd` with `vk` and `scan`, as the system
-    /// would.
-    fn post_key(hwnd: HWND, vk: u16, scan: usize) {
-        // SAFETY: posting to a window of this thread; repeat count 1 and
-        // the scan code.
-        unsafe {
-            PostMessageW(
-                Some(hwnd),
-                WM_KEYDOWN,
-                WPARAM(vk as usize),
-                LPARAM((1 | (scan << 16)) as isize),
-            )
-            .unwrap();
-        }
-    }
-
-    /// The next message of `hwnd`, as the caller's loop gets it (the thread
-    /// hook runs on it).
-    fn next_message(hwnd: HWND) -> Option<MSG> {
-        let mut msg = MSG::default();
-        // SAFETY: a removal from this thread's queue.
-        unsafe { PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE) }
-            .as_bool()
-            .then_some(msg)
-    }
-
-    /// Whether a `WM_CHAR` waits in `hwnd`'s queue.
-    fn char_queued(hwnd: HWND) -> bool {
-        let mut msg = MSG::default();
-        // SAFETY: a look at this thread's queue (no removal).
-        unsafe { PeekMessageW(&mut msg, Some(hwnd), WM_CHAR, WM_CHAR, PM_NOREMOVE).as_bool() }
-    }
-
-    /// `TranslateMessage` and `DispatchMessage` for `msg`, as the message
-    /// loop does them; whether it made a character message.
-    fn translate_and_dispatch(msg: &MSG) -> bool {
-        // SAFETY: a message this test made for a window of this thread.
-        let translated = unsafe { TranslateMessage(msg).as_bool() };
-        // SAFETY: as above.
-        unsafe { DispatchMessageW(msg) };
-        translated
-    }
-
-    /// Dispatch what is already queued for `hwnd`, so a test's posted
-    /// messages are what it looks at.
-    fn drain_messages(hwnd: HWND) {
-        while let Some(msg) = next_message(hwnd) {
-            let _ = translate_and_dispatch(&msg);
-        }
-    }
-
-    /// Drain one `WM_CHAR`.
-    fn drain_char(hwnd: HWND) {
-        let mut msg = MSG::default();
-        // SAFETY: a removal from this thread's queue.
-        unsafe {
-            let _ = PeekMessageW(&mut msg, Some(hwnd), WM_CHAR, WM_CHAR, PM_REMOVE);
-        }
-    }
-
-    /// A capture takes its key out of translation: the thread hook gives
-    /// the window procedure a private key down, `TranslateMessage` makes no
-    /// `WM_CHAR`, and an uncaptured key still types.
-    #[test]
-    fn a_captured_key_is_never_translated() {
-        use nsh_core::{KeyCapture, MountItem, ROOT_ID, ViewKind};
-
-        let surface = Surface::new(Default::default());
-        surface.root.state_mut().frame = crate::geom::rect(0.0, 0.0, 200.0, 150.0);
-        let hwnd = create(&surface, "NSH key capture test", (200, 150), None, false).unwrap();
-        apply(
-            &surface,
-            &[
-                MountItem::Create {
-                    id: 2,
-                    kind: ViewKind::View,
-                },
-                MountItem::Insert {
-                    parent: ROOT_ID,
-                    child: 2,
-                    before: None,
-                },
-                MountItem::Frame {
-                    id: 2,
-                    frame: crate::geom::rect(0.0, 0.0, 100.0, 40.0),
-                },
-            ],
-        );
-        let view = surface.view(2).expect("the view");
-        let set_capture = |capture: KeyCapture| {
-            let mut props: nsh_core::ViewProps = (*view.state().props).clone();
-            props.focusable = Some(true);
-            props.key_capture = capture;
-            apply(
-                &surface,
-                &[MountItem::ViewProps {
-                    id: 2,
-                    props: Box::new(props),
-                }],
-            );
-        };
-        set_capture(KeyCapture::All);
-        assert!(crate::keyboard::focus_control(&surface, &view));
-        drain_messages(hwnd);
-        // The hook changed the key down before the caller translated it.
-        post_key(hwnd, 0x41, 0x1E);
-        let down = next_message(hwnd).expect("the key down");
-        assert_eq!(down.message, WM_NSH_KEYDOWN, "the capture took its text");
-        assert!(
-            !translate_and_dispatch(&down),
-            "a private key down is not translated"
-        );
-        assert!(!char_queued(hwnd), "a captured key types nothing");
-        // A key no capture takes translates and types as usual.
-        set_capture(KeyCapture::None);
-        post_key(hwnd, 0x42, 0x30);
-        let down = next_message(hwnd).expect("the key down");
-        assert_eq!(down.message, WM_KEYDOWN);
-        assert!(
-            translate_and_dispatch(&down),
-            "the key translates to a character"
-        );
-        assert!(char_queued(hwnd), "an uncaptured key still types");
-        drain_char(hwnd);
-        // A captured key that types nothing is taken out too, and leaves
-        // nothing behind for the next key.
-        set_capture(KeyCapture::All);
-        post_key(hwnd, 0x25, 0x4B);
-        let down = next_message(hwnd).expect("the key down");
-        assert_eq!(down.message, WM_NSH_KEYDOWN);
-        let _ = translate_and_dispatch(&down);
-        assert!(!char_queued(hwnd));
-        set_capture(KeyCapture::None);
-        post_key(hwnd, 0x43, 0x2E);
-        let down = next_message(hwnd).expect("the key down");
-        assert!(
-            translate_and_dispatch(&down),
-            "the key translates to a character"
-        );
-        assert!(char_queued(hwnd), "the next key's character is untouched");
-        drain_char(hwnd);
-        // SAFETY: the test's own window.
-        unsafe { DestroyWindow(hwnd).unwrap() };
     }
 
     /// A captured key down does not touch the queue: a character posted

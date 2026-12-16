@@ -18,6 +18,7 @@ mod fixture_support;
 pub mod ipc;
 pub mod issues;
 mod jobs;
+mod json;
 pub mod logging;
 pub mod platform;
 mod recall;

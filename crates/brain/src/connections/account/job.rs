@@ -16,6 +16,7 @@ use crate::connections::marker::{Disposition, MarkerUpdate, SignOutMarker};
 use crate::connections::records::{
     Account, MAX_EXCHANGES, Origin, Revocable, RevocationList, entry_fits,
 };
+use crate::connections::vault::replacement::{Base, CheckedKey, Failure, Saved, Target};
 use crate::connections::vault::{DeleteResult, SaveResult, SavedSignIn, Vault};
 use crate::platform::SessionLock;
 use crate::platform::credential::{
@@ -309,6 +310,20 @@ impl<S: CredentialStore> Worker<S> {
             Some(vault) => vault.github(job),
             None => job.unavailable(),
         }
+    }
+
+    pub(crate) fn preflight_key(&self, target: Target) -> Result<Base, Failure> {
+        self.vault
+            .as_ref()
+            .ok_or(Failure::Unavailable)?
+            .preflight_key(target)
+    }
+
+    pub(crate) fn commit_key(&mut self, key: CheckedKey) -> Saved {
+        self.vault
+            .as_mut()
+            .ok_or(Failure::Unavailable)?
+            .commit_key(key)
     }
 
     pub(crate) fn begin_key_paste(

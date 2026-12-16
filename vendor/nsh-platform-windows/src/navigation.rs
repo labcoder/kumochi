@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 //! Navigation stacks, screens, modals.
 //!
 //! A stack's screens are its child views; only the top one shows (and the
@@ -236,6 +237,12 @@ fn is_back_key(vk: u16, m: Modifiers) -> bool {
 /// list: the image a screen or modal leaves as once the app tore its views
 /// down.
 fn record(surface: &Surface, view: &NshView) -> Option<Picture> {
+    if crate::text_input::sensitive::within(surface, view)
+        .next()
+        .is_some()
+    {
+        return None;
+    }
     let gfx = crate::gfx::get().ok()?;
     let scale = surface.scale();
     let dark = crate::system::dark(surface);
@@ -895,6 +902,17 @@ impl Nav {
         self.shaders.get(&id).cloned()
     }
 
+    fn screen_top(surface: &Surface, view: &NshView, top: bool) {
+        // A transition can keep drawing a screen after it has left the logical stack top.
+        let inactive = !top;
+        if view.state().inactive_screen != inactive {
+            view.state_mut().inactive_screen = inactive;
+            if inactive {
+                crate::text_input::sensitive::leave_screen(surface, view);
+            }
+        }
+    }
+
     /// Shows only the top screen of `stack`, where it belongs.
     fn settle(&mut self, surface: &Surface, stack: NodeId) {
         let Some(st) = self.stacks.get(&stack) else {
@@ -905,7 +923,9 @@ impl Nav {
             if view.kind() != ViewKind::Screen {
                 continue;
             }
-            set_concealed(surface, &view, Some(view.id()) != top);
+            let active = Some(view.id()) == top;
+            Self::screen_top(surface, &view, active);
+            set_concealed(surface, &view, !active);
             set_shift(&view, (0.0, 0.0));
             set_fade(&view, 1.0);
         }
@@ -958,7 +978,10 @@ impl Nav {
     fn tick(&mut self, surface: &Surface, now: f64) {
         for tick in self.transitions.tick(now) {
             match tick {
-                Tick::Ended(motion) => self.end(surface, motion),
+                Tick::Ended(motion) => {
+                    self.end(surface, motion);
+                    crate::text_input::sensitive::sync(surface);
+                }
                 Tick::At(i, e) => Self::frame(surface, &self.transitions[i], e),
             }
         }
@@ -1119,10 +1142,15 @@ impl Nav {
             .map(|s| (s.config.animation, self.shader(surface, top)))
             .unwrap_or_default();
         let own = screen_motion(animation, reduce_motion(surface));
-        match (own.is_some() || shader.is_some(), find(top)) {
+        let leaving = find(top);
+        if let Some(view) = &leaving {
+            Self::screen_top(surface, view, false);
+        }
+        match (own.is_some() || shader.is_some(), leaving) {
             (true, Some(leaving)) => {
                 let fade = own.is_some_and(|(_, fade)| fade);
                 if let Some(b) = &below {
+                    Self::screen_top(surface, b, true);
                     set_concealed(surface, b, false);
                 }
                 let dim = below.as_ref().filter(|_| !fade).map(Dim::new);
@@ -1142,6 +1170,7 @@ impl Nav {
                 surface.event(top, EventKind::Dismiss, EventPayload::None);
             }
         }
+        crate::text_input::sensitive::sync(surface);
     }
 
     /// The stack going back acts on: the innermost shown one that can pop
@@ -1182,6 +1211,8 @@ impl Nav {
         let restore = m.restore.take();
         let restore_focus = m.restore_focus.take();
         let restore_link = m.restore_link.take();
+        // Before its image is recorded for the way out.
+        crate::text_input::sensitive::retire_within(surface, &view);
         let host = m.host.take().unwrap_or_else(|| surface.root.clone());
         let own = modal_motion(m.config.animation, reduce_motion(surface));
         let shader = self.shader(surface, id);
@@ -1461,7 +1492,7 @@ pub(crate) fn key_pressed(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
         return false;
     }
     if event.vk == VK_ESCAPE
-        && let Some(field) = crate::text_input::focused(surface)
+        && let Some(field) = crate::text_input::receiving(surface)
     {
         crate::text_input::blur(&field);
         return true;

@@ -997,8 +997,15 @@ fn action_or_press(surface: &Surface, view: &NshView, name: &str, press: bool) -
         );
         true
     } else if press && pressable {
-        surface.event(id, EventKind::Press, nsh_core::EventPayload::None);
-        true
+        use crate::text_input::sensitive::{Activation, activate_button};
+        match activate_button(surface, view, None) {
+            Activation::Press => {
+                surface.event(id, EventKind::Press, nsh_core::EventPayload::None);
+                true
+            }
+            Activation::Handled => true,
+            Activation::Refused => false,
+        }
     } else {
         false
     }

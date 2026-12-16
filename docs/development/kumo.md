@@ -281,8 +281,8 @@ pose has settled keeps bobbing; and a Kumo that starts in Listening blinks.
 
 `Presenter` runs on an absolute clock. What an instant shows is a function of the seconds since
 the last change of state and of each state's own clock. It isn't a sum of the frames that
-happened to be drawn, so Balanced's paces, which a 144 Hz display fits to 72 and 36 frames a
-second, show the same pose at the same instant as every refresh would, and land at the same
+happened to be drawn, so Balanced's calmer ambient pace, which a 144 Hz display fits to 36
+frames a second, shows the same pose at the same instant as every refresh would, and land at the same
 time. The presenter owns the pacing too: `admits` says which display frames the pace for Kumo's
 focus lets through ([frame-rate.md](frame-rate.md#kumos-rate)), and a presentation that asks
 for a frame arms it. The face's delta-stepped `Animator` sits inside, out of reach, so the two
@@ -316,8 +316,9 @@ clocks can't mix: one pose table and one `FrameState` serve both.
 Tests step the presenter by every third 144 Hz refresh, 48 a second (what a 60 cap draws there):
 - Each accent and the face start from the pose on screen, are exactly one frame's ease along
   after a frame, and land exactly; a still state then draws nothing new.
-- At 72, 36 and 144 a second, every refresh all three present shows the same pose, and each
-  pace rests on the same pose: Thinking turning Working between the slower paces' frames, a hop
+- At Balanced's ambient 36 a second and at every refresh (Balanced in focus and Uncapped), every
+  refresh all three runs present shows the same pose, and each run rests on the same pose:
+  Thinking turning Working between the ambient pace's frames, a hop
   running out into Ready, a hop told what follows it, and a failure's motion ending, with the
   deadlines falling between refreshes. Work told just after a hop ran out shows the same accent
   and clocks at every pace.
@@ -331,8 +332,11 @@ change dropped the gap from the motion clock, and the drift wrapped every two se
 to 0 on settling.
 
 `presence::kumo::task::Attention` follows the NativeShell reducer's link events. Settings
-identify Kumo's main thread; only the brain's latest live run on another thread contributes
-Working, whether or not this shell sent the turn. A matching thread row may supply its title.
+identify Kumo's main thread. The brain's latest live run shows Thinking while its phase is
+Thinking, on Kumo's chat or a task; after that only a run on another thread contributes Working,
+whether or not this shell sent the turn. Kumo's own streaming reply adds no run mood: foreground
+cues and notices still win, otherwise its reply expression can sit on Ready or, with voice off,
+Quiet. A matching thread row may supply its title.
 Terminal marks come only from the current pair's committed attention snapshot, not from the
 terminal run phase or a task list read. A live completion names its own task for the 1.5-second
 hop, then the standing notice returns. A standing Done still has its title and status but doesn't
@@ -444,8 +448,8 @@ flowchart LR
 - **Panel.** The same overlay carries Kumo from the peek's 64-point perch to the
   40-point header pose. Its three puffs stay between the bar and the panel.
   A direct open travels from the bar without displaying the peek copy.
-- **Rate.** Kumo steps at least 60 times a second in focus and 30 ambient (including the docked panel), or on every refresh
-  uncapped
+- **Rate.** Kumo steps on every refresh in focus; Balanced steps it every second refresh or
+  fewer, near 30 a second, ambient (including the docked panel), and Uncapped on every refresh
   ([frame-rate.md](frame-rate.md#kumos-rate)).
 - **A hop's end.** A completion's hop ends with no event. The pump tells the hop's facts together
   with the facts that follow it and when (`Told`), and the presenter reads the facts for the
@@ -483,7 +487,8 @@ flowchart LR
   across two of the surface's 60-second checks, it is released, so the next peek opens it again.
 - **Mounted tests.** `ui/kumo/mounted_tests.rs` mounts the peek on NativeShell's `Core` with
   no window and no GPU, on a clock that moves a display frame at a time. It shows one new layer
-  for the renderer a step while Kumo moves, nothing mounted beside the peek once it settles, the
+  for the renderer a step while Kumo moves (in focus, one on every 144 Hz refresh at either rate;
+  ambient, frame asks that follow a live rate change), nothing mounted beside the peek once it settles, the
   plain Kumo standing in only past the first frame's bound, a refused pipeline turning it plain, the
   chord's warm-up point for one second, a
   still Done turning Ready on its timer, no frame and no timer left once Kumo settles or the
@@ -503,8 +508,8 @@ flowchart LR
   sizes that nothing in this shell reaches yet. Kumo's rate always comes from the last
   confirmed Settings view, including while a Gate preset supplies the pose.
 
-Under **General → Kumo’s frame rate**, Balanced keeps Kumo at 60 or more in focus and 30 or more
-when ambient, on the fewest refreshes that do;
+Under **General → Kumo’s frame rate**, both choices step Kumo on every refresh in focus.
+Balanced keeps it calmer when ambient, every second refresh or fewer, near 30 a second;
 Uncapped steps on every display callback while an animation wants frames. Changing it
 updates the mounted stage's pacing policy without replacing or stepping its presenter. The
 Balanced interval starts at the last admitted callback, even if that callback ran uncapped.
@@ -532,8 +537,8 @@ below.
 
 Known limits:
 
-- Nothing in this shell sets Thinking yet, so it is seen only through a preset. Live, Kumo shows
-  every other state: the pending hold's status sets Listening, and the voice setting Quiet.
+- Live, the brain's run phase sets Thinking, the pending hold's status Listening and the voice
+  setting Quiet.
 - The 72 to 88 ms stall above was the pin's Windows backend opening the GPU device on the UI
   thread. It now opens it with `Renderer::open`, off that thread, so a peek that opens before
   the device waits for it without blocking.

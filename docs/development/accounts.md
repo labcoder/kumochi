@@ -159,7 +159,10 @@ as does a 400 `invalid_request_error` naming the exact `anthropic-workspace-id` 
 server, transport or catalog failures keep it Unconfirmed for a later Check.
 
 An entry takes pictures only when its own `capabilities.image_input.supported` is a literal
-`true`; absent, `null` or any other value means no, and never fails the Check. The other flags
+`true`; absent, `null` or any other value means no, and never fails the Check. The
+`capabilities` object is read by the brain's literal JSON reader (`json::literal`), so serde_json's
+embedded raw-value object is a plain object and a member name repeated anywhere in it refuses the
+whole object: that entry gets no picture or effort support. The other flags
 keep the documented-model list. That fact reaches the screen gate only while it is fresh: the
 current key's latest Check verified it. An inconclusive Check, a failed load, a refusal or a
 replaced key clears it, and only the next verifying Check of the current generation restores it,
@@ -200,6 +203,49 @@ automatic fallback to another connection. Fixtures are synthetic API-reference e
 no live provider call is part of the tests.
 
 ### Authority paste staging
+
+`vault::replacement` is a dormant, separate save boundary, not a change to the running paste
+flow below. Its preflight matches a clean absence (never a locally quarantined credential) or
+an exact active revision without reading or writing credential bytes. It binds the actual head
+to the held session and requires custody even on v5, without changing older rows or erase
+eligibility. Only a provider-checked key can enter the private write/read-back path. The
+authority rechecks that custody at Pending insertion and in the activation transaction.
+Loss of custody blocks activation and immediate deletion. Ambiguous activation is unknown,
+never permission to delete. A later owned open handles any cleanup still owed.
+
+The dormant runtime path has no shell entry or live progress driver. It binds the negotiated
+`IssueSession` once to the local connection epoch; their counters need not agree. Begin takes
+metadata only. A matching FIFO preflight installs the exact base and private body binding before
+`ReadyToSubmit` is reported. That notice is neither a verified route nor permission to save.
+The ready step owns a single private inbox. Its receiver borrows the ordered input for
+one fixed-size frame and requires an explicit in-place opener. There is no live opener.
+It rechecks the deadline and both fences before every underlying read.
+Framing, deadline, cancellation or opening failure ends the pair; never resume ordinary
+decoding in a partial frame. Only the attempt marker belongs on the control FIFO. The
+inbox drops with the ready step, even if the receiver or marker outlives it.
+
+Folding the marker, not filling the inbox, releases the guarded body to the attempt once;
+the inbox is spent even if delivery fails. A different binding inside the attempt's own frame
+is a broken peer, so it retires the attempt as `Unverified`. For a body handed in directly,
+a different binding leaves the slot available. Once the full binding matches, malformed
+contents end the attempt as `Unverified` and locally rejected keys as `Rejected`.
+Neither starts a GET or queues another notice. On acceptance the brain copies the validated
+borrow directly into the zeroizing `AnthropicKey` and drops the opened body before the check.
+The attempt owns the check future; preflight and delivery count against its original deadline.
+The existing catalog budget and endpoint apply, with the earlier of the 30-second submission
+and 15-second provider deadlines checked inside
+each fenced connect poll and at upload, as well as at reservation and completion. A valid catalog,
+even an empty one, binds the checked value and models. Until a matching Commit actually enters
+the credential FIFO, the old authority is untouched. Enqueue and retirement share the old
+send fence, so an earlier provider denial wins even before its notification arrives.
+
+An accepted job keeps erase busy until settlement, even across disconnect. Only its current
+generation can publish the new authority and checked models; a later Check or exact Remove wins
+publication, not the earlier receipt. A failed save never reopens a retired route. Unknown
+outcomes require a matching local read on the current link before another submission. That read
+never checks with the provider or grants a route. Same-link supersession leaves a single failure
+notice for the interrupted attempt or read, not a stale success. Link loss discards those notices
+and resets request numbering, not the local-only recovery policy of the replacement slot.
 
 The worker mints one pending write-once plan for a validated 16–2048-byte
 length without changing the saved key. One protocol helper owns its lowercase
@@ -918,6 +964,9 @@ up to 200 distinct slugs outside the final offer, including supported rows beyon
 They're for default repair only and authorize neither a request nor image capture. If a
 further distinct slug doesn't fit, the account can't prove a saved choice disappeared, so it
 doesn't repair that choice.
+Each row's members are read one by one by the literal JSON reader (`json::literal`): a member it
+refuses, or whose name the row repeats, counts as absent, so it confers no effort or image support,
+and serde_json's embedded raw-value object is never read as the value it wraps.
 An admitted row takes images only if its own `input_modalities` array names `"image"`. Those
 slugs go to the coordinator with the account's availability, the only fact a `ChatGPT` send's
 picture is granted on; no read, or a cleared list, lists none.

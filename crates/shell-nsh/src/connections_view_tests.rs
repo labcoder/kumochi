@@ -6,16 +6,21 @@ use kumochi_protocol::message::{
 };
 use kumochi_shell_core::connections::Connections;
 use kumochi_shell_core::link::LinkEvent;
-use nsh_core::element::{Component, NoEvent, Root, Scope};
+use nsh_core::element::{
+    Component, Interactive, IntoElement, NoEvent, ParentElement, Root, Scope, view,
+};
 use nsh_core::{Core, EventKind, MountItem, Points, Size};
 
 use super::{Mode, Mount, Projection, Settings};
 use crate::platform::TextEngine;
+use crate::platform::shell::connections::Admission;
 
 struct ProviderRows;
 
 thread_local! {
     static GIVEN: Cell<Option<(Mode, KeyView)>> = const { Cell::new(None) };
+    static INLINE: Cell<Option<crate::platform::shell::connections::Inline>> = const { Cell::new(None) };
+    static SESSION: Cell<Option<Admission>> = const { Cell::new(None) };
 }
 
 impl Component for ProviderRows {
@@ -58,10 +63,292 @@ impl Component for ProviderRows {
         let settings = Settings::new(crate::platform::shortcut_section);
         settings.connections.set(Projection {
             rows: model.rows(now),
+            inline: INLINE.take(),
             ..Projection::default()
         });
-        Mount::new(|| true, |_| {}).section(settings, || true, |_| {}, mode)
+        let rows = Mount::new(|| true, |_| {}).section(settings, || true, |_| {}, mode);
+        if SESSION.take().is_some() {
+            return view()
+                .on_press(move |(): &()| {
+                    settings
+                        .connections
+                        .update(|p| p.admission = SESSION.take());
+                })
+                .child(rows)
+                .into_element();
+        }
+        rows.into_element()
     }
+}
+
+#[test]
+fn reconnect_remounts_an_empty_editor_on_the_same_connections_visit() {
+    use crate::platform::shell::connections::Inline;
+    use std::sync::Arc;
+    let mut core = Core::new(TextEngine::default(), Size::new(Points(332.), Points(900.)));
+    core.set_tokens(crate::ui::theme::tokens().unwrap());
+    let first = Arc::new(());
+    let second = Arc::new(());
+    SESSION.set(Some(Admission(Arc::downgrade(&first))));
+    GIVEN.set(Some((Mode::Settings, KeyView::Ready)));
+    INLINE.set(Some(Inline {
+        verified: false,
+        busy: false,
+    }));
+    core.mount_root(&Root::new::<ProviderRows>(|| ()));
+    let initial = core.commit().unwrap().items;
+    let field = |items: &[MountItem]| {
+        items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Input { id, config } if config.sensitive => Some(*id),
+                _ => None,
+            })
+            .expect("fresh editor")
+    };
+    let trigger = initial
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Create { id, .. } if core.listens(*id, EventKind::Press) => Some(*id),
+            _ => None,
+        })
+        .unwrap();
+    let mut old = field(&initial);
+    for generation in [Some(&first), None, Some(&second)] {
+        SESSION.set(generation.map(|a| Admission(Arc::downgrade(a))));
+        assert!(core.component_event(
+            trigger,
+            EventKind::Press,
+            &nsh_core::EventPayload::Press(nsh_core::PressEvent::default())
+        ));
+        let items = core.commit().map_or_default(|batch| batch.items);
+        assert!(!core.listens(old, EventKind::SubmitEditing));
+        let new = field(&items);
+        assert_ne!(old, new);
+        assert!(items.iter().any(|item| matches!(item, MountItem::InputValue {id, text, count: 0} if *id == new && text.is_empty())));
+        old = new;
+    }
+}
+
+#[test]
+fn inline_entry_replaces_only_the_key_actions_and_never_prefills_a_saved_key() {
+    use crate::platform::shell::connections::Inline;
+    for (mode, width) in [(Mode::Settings, 332.0), (Mode::Welcome, 304.0)] {
+        for verified in [false, true] {
+            let mut core = Core::new(
+                TextEngine::default(),
+                Size::new(Points(width), Points(900.0)),
+            );
+            core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+            GIVEN.set(Some((mode, KeyView::Ready)));
+            INLINE.set(Some(Inline {
+                verified,
+                busy: false,
+            }));
+            core.mount_root(&Root::new::<ProviderRows>(|| ()));
+            let items = core.commit().expect("inline connections").items;
+            let fields = items
+                .iter()
+                .filter_map(|item| match item {
+                    MountItem::Input { id, config } if config.sensitive => Some((*id, config)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let [(node, config)] = fields.as_slice() else {
+                panic!("one sensitive field")
+            };
+            assert_eq!(config.submit(), nsh_core::SubmitBehavior::Submit);
+            assert_eq!(config.paste_behavior, nsh_core::PasteBehavior::Request);
+            assert_eq!(config.max_length, Some(2048));
+            assert!(config.secure);
+            assert_eq!(
+                config.placeholder,
+                if verified {
+                    "••••••••"
+                } else {
+                    "Type or paste a key"
+                }
+            );
+            let values = items
+                .iter()
+                .filter_map(|item| match item {
+                    MountItem::InputValue { id, text, count } if id == node => {
+                        Some((text.as_str(), *count))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(values, [("", 0)]);
+            for event in [
+                EventKind::SensitiveChange,
+                EventKind::PasteRequest,
+                EventKind::SubmitEditing,
+            ] {
+                assert!(core.listens(*node, event));
+            }
+            let labels = items
+                .iter()
+                .filter_map(|item| match item {
+                    MountItem::ViewProps { props, .. } => props.accessibility.label.as_deref(),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert!(labels.contains(&"ChatGPT plan, Continue with ChatGPT"));
+            assert!(!labels.contains(&"Anthropic API key, Paste and check key"));
+            assert_eq!(
+                labels.contains(&"Anthropic API key, Disconnect"),
+                mode == Mode::Settings
+            );
+            let words = items
+                .iter()
+                .filter_map(|item| match item {
+                    MountItem::Text { text, .. } => Some(text.text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert!(words.contains(&"Anthropic bills your account for model usage."));
+            assert!(words.contains(&"Only verified keys are saved."));
+            assert_eq!(words.contains(&"Verified"), verified);
+        }
+    }
+}
+
+#[test]
+fn native_observations_update_the_eye_without_replacing_the_field_or_rolling_back() {
+    use crate::platform::shell::connections::Inline;
+    use nsh_core::sensitive::SensitiveState;
+    let mut core = Core::new(TextEngine::default(), Size::new(Points(304.), Points(900.)));
+    core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+    GIVEN.set(Some((Mode::Welcome, KeyView::Ready)));
+    INLINE.set(Some(Inline {
+        verified: true,
+        busy: false,
+    }));
+    core.mount_root(&Root::new::<ProviderRows>(|| ()));
+    let items = core.commit().expect("mounted connections").items;
+    let node = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Input { id, config } if config.sensitive => Some(*id),
+            _ => None,
+        })
+        .expect("one editor");
+    let eye = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref() == Some("Show key") =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("named toggle");
+    let parent = |child| {
+        items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Insert {
+                    child: id, parent, ..
+                } if *id == child => Some(*parent),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let submit = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text == "Submit" => Some(parent(*id)),
+            _ => None,
+        })
+        .expect("Submit stays mounted while verified");
+    for button in [eye, submit] {
+        let wrapper = parent(button);
+        assert_eq!(parent(wrapper), parent(node));
+        assert!(!core.listens(button, EventKind::Press));
+        assert!(items.iter().any(|item| matches!(item,
+            MountItem::ViewProps { id, props } if *id == button && props.accessibility.state.disabled
+        )));
+        assert!(items.iter().any(|item| matches!(item,
+            MountItem::ViewProps { id, props } if *id == wrapper && props.focusable == Some(false)
+        )));
+        assert!(items.iter().any(|item| matches!(item,
+            MountItem::ViewStyle { id, style } if *id == wrapper && style.hidden
+        )));
+    }
+    for (epoch, shown) in [(2, true), (1, false), (3, false)] {
+        let state = SensitiveState {
+            epoch,
+            shown,
+            filled: true,
+        };
+        core.component_event(node, EventKind::SensitiveChange, &state.to_payload());
+        let items = core.commit().map_or_default(|batch| batch.items);
+        for button in [eye, submit] {
+            assert!(!items.iter().any(|i| matches!(i, MountItem::Delete { id } | MountItem::Remove { id } if *id == button)));
+            if epoch == 2 {
+                assert!(items.iter().any(|i| matches!(i, MountItem::ViewStyle { id, style } if *id == parent(button) && !style.hidden)));
+            }
+        }
+        assert!(
+            !items
+                .iter()
+                .any(|item| matches!(item, MountItem::Remove { id } if *id == node))
+        );
+        let pressed = items.iter().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == eye => props.accessibility.state.pressed,
+            _ => None,
+        });
+        assert_eq!(
+            pressed,
+            match epoch {
+                2 => Some(nsh_core::Checked::True),
+                1 => None,
+                _ => Some(nsh_core::Checked::False),
+            }
+        );
+    }
+}
+
+#[test]
+fn disconnect_consent_retires_the_field_but_keeps_the_originating_button() {
+    use crate::platform::shell::connections::Inline;
+    let mut core = Core::new(TextEngine::default(), Size::new(Points(332.), Points(900.)));
+    core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+    GIVEN.set(Some((Mode::Settings, KeyView::Ready)));
+    INLINE.set(Some(Inline {
+        verified: true,
+        busy: false,
+    }));
+    core.mount_root(&Root::new::<ProviderRows>(|| ()));
+    let items = core.commit().expect("mounted connections").items;
+    let field = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Input { id, config } if config.sensitive => Some(*id),
+            _ => None,
+        })
+        .expect("one editor");
+    let remove = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref()
+                    == Some("Anthropic API key, Disconnect") =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("removal button");
+    assert!(core.component_event(
+        remove,
+        EventKind::Press,
+        &nsh_core::EventPayload::Press(nsh_core::PressEvent::default())
+    ));
+    core.commit().expect("dialog coverage");
+    assert!(!core.listens(field, EventKind::PasteRequest));
+    assert!(core.listens(remove, EventKind::Press));
 }
 
 #[test]

@@ -367,19 +367,21 @@ fn accented(f: &FrameState) -> Vec<f32> {
 }
 
 #[test]
-fn balanced_keeps_its_floor_with_the_fewest_refreshes_at_every_display_rate() {
+fn balanced_draws_every_refresh_in_focus_and_keeps_ambient_calmer_at_every_display_rate() {
     let mut wrong = Vec::new();
-    // Refreshes between drawn frames, in focus (at least 60) and ambient (at least 30).
+    // Refreshes between drawn frames: every one in focus; ambient every second or fewer, the
+    // fewest that still reach 30 where the display allows, so always calmer than focus.
     for (hz, main, ambient) in [
-        (50_u32, 1, 1),
+        (50_u32, 1, 2),
+        (59, 1, 2),
         (60, 1, 2),
         (75, 1, 2),
         (90, 1, 3),
-        (120, 2, 4),
-        (144, 2, 4),
-        (165, 2, 5),
-        (180, 3, 6),
-        (240, 4, 8),
+        (120, 1, 4),
+        (144, 1, 4),
+        (165, 1, 5),
+        (180, 1, 6),
+        (240, 1, 8),
     ] {
         let refresh = Duration::from_secs_f64(1.0 / f64::from(hz));
         for (focus, stride) in [(Focus::Main, main), (Focus::Ambient, ambient)] {
@@ -412,11 +414,12 @@ fn returning_to_balanced_counts_from_the_last_uncapped_frame() {
             Some(REFRESH)
         ));
     }
-    for (n, wanted) in [(4, false), (5, true), (6, false)] {
+    // Ambient's 36 a second waits four refreshes from the last uncapped frame.
+    for (n, wanted) in [(4, false), (6, false), (7, true), (8, false)] {
         assert_eq!(
             p.admits(
                 KumoRate::Balanced,
-                Focus::Main,
+                Focus::Ambient,
                 start + REFRESH * n,
                 Some(REFRESH)
             ),
@@ -432,7 +435,7 @@ fn returning_to_balanced_remembers_the_display_seen_while_uncapped() {
     let mut p = Presenter::new(Mood::Working, 1);
     assert!(p.admits(
         KumoRate::Balanced,
-        Focus::Main,
+        Focus::Ambient,
         start,
         Some(Duration::from_nanos(4_166_667)),
     ));
@@ -444,9 +447,14 @@ fn returning_to_balanced_remembers_the_display_seen_while_uncapped() {
             refresh,
         ));
     }
-    for (n, wanted) in [(4, false), (5, true), (6, false)] {
+    for (n, wanted) in [(4, false), (6, false), (7, true), (8, false)] {
         assert_eq!(
-            p.admits(KumoRate::Balanced, Focus::Main, start + REFRESH * n, None),
+            p.admits(
+                KumoRate::Balanced,
+                Focus::Ambient,
+                start + REFRESH * n,
+                None
+            ),
             wanted,
             "callback {n}"
         );
@@ -463,7 +471,8 @@ fn apart(a: &Presentation, b: &Presentation, picked: Picked) -> f32 {
         .fold(0.0_f32, |far, (a, b)| far.max((a - b).abs()))
 }
 
-/// Presents `told` at 36, 72 and 144 a second and checks that every refresh all three present
+/// Presents `told` at Balanced's ambient 36 a second, Balanced in focus and Uncapped, both every
+/// refresh, and checks that every refresh all three present
 /// shows the same `picked` channels, and returns how many refreshes were compared, how many each
 /// pace presented and the last presentation of each.
 fn same_at_every_cap(
@@ -519,11 +528,12 @@ fn rest_alike(lasts: &[Presentation; 3]) {
 
 #[test]
 fn a_change_shows_the_same_pose_at_the_same_instant_at_every_cap() {
-    // Thinking turns Working on refresh 34, between the 72 and 36 a second paces' frames. The
-    // paces fit 144 Hz at every second and fourth refresh; the first after the start always draws.
+    // Thinking turns Working on refresh 34, between the 36 a second pace's frames. That pace fits
+    // 144 Hz at every fourth refresh, focus draws every one; the first after the start always
+    // draws.
     let task = |_, n| Told::only(run(if n < 34 { Run::Thinking } else { Run::Working }));
     let (compared, presented, _) = same_at_every_cap(Mood::Thinking, 288, channels, task);
-    assert_eq!((compared, presented), (74, [2 + 72, 2 + 144, 1 + 288]));
+    assert_eq!((compared, presented), (74, [2 + 72, 1 + 288, 1 + 288]));
     // Events 10 ms after the start, so their deadlines fall on refresh 217.44, between refreshes,
     // and each pace first presents after one on a different refresh.
     let off_grid = |start: Instant| start + Duration::from_millis(10);

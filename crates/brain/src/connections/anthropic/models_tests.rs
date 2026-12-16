@@ -496,3 +496,52 @@ async fn dropping_a_catalog_check_drops_its_held_transport() {
         "cancel drops transport immediately"
     );
 }
+
+#[tokio::test]
+async fn a_marker_or_repeated_member_grants_no_capability() {
+    let entry = |caps: &str| {
+        format!(
+            r#"{{"data":[{{"type":"model","id":"claude-opus-5-5","display_name":"Known","created_at":"2026-01-01T00:00:00Z","capabilities":{caps}}}],"has_more":false,"first_id":null,"last_id":null}}"#
+        )
+    };
+    let marker = r#"{"$serde_json::private::RawValue":"true"}"#;
+    let cases = [
+        (
+            "marker",
+            format!(
+                r#"{{"image_input":{{"supported":{marker}}},"effort":{{"supported":{marker},"high":{{"supported":{marker}}}}}}}"#
+            ),
+        ),
+        (
+            "repeated",
+            r#"{"image_input":{"supported":false,"supported":true},"effort":{"supported":false,"supported":true,"high":{"supported":false,"supported":true}}}"#.to_owned(),
+        ),
+        (
+            "literal false",
+            r#"{"image_input":{"supported":false},"effort":{"supported":false,"high":{"supported":false}}}"#.to_owned(),
+        ),
+    ];
+    let mut seen = Vec::new();
+    for (name, caps) in cases {
+        let flags = check(200, &entry(&caps)).await.map(|catalog| {
+            catalog
+                .iter()
+                .map(|model| {
+                    (
+                        model.capabilities.images,
+                        model.info.supported_efforts.is_some(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
+        seen.push((name, flags));
+    }
+    assert_eq!(
+        seen,
+        [
+            ("marker", Ok(vec![(false, false)])),
+            ("repeated", Ok(vec![(false, false)])),
+            ("literal false", Ok(vec![(false, false)])),
+        ]
+    );
+}
