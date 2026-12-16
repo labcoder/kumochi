@@ -175,6 +175,14 @@ fn one_attempt_takes_every_row() {
         grants.row(Grant::Keys).map(|r| r.open),
         Some(Some(Open::Launching))
     );
+    grants.asked(id, Ok(Route::Settings(Guide::List)));
+    for how in [How::Settings, How::Request] {
+        assert_eq!(
+            grants.press(Grant::Microphone, revision(&grants, Grant::Microphone), how),
+            [],
+            "{how:?} on the other row during a handoff"
+        );
+    }
 }
 
 /// Mutation: ask when the check says on.
@@ -394,6 +402,21 @@ fn after_not_now_the_attempts_callbacks_do_nothing() {
     assert_eq!(grants.dropped(id), []);
     assert_eq!(grants.end(id, End::Quit), []);
     assert_eq!(grants.row(Grant::Keys), row);
+}
+
+/// Mutation: match any open attempt to a callback.
+#[test]
+fn an_old_attempts_callbacks_leave_the_next_attempt_alone() {
+    let (mut grants, old) = following();
+    grants.end(old, End::NotNow);
+    let (new, _) = pressed(&mut grants, Grant::Keys, How::Settings, Some(OFF));
+    grants.asked(new, Ok(Route::Settings(Guide::List)));
+    let row = grants.row(Grant::Keys);
+    assert_eq!(grants.answered(old, Access::On), []);
+    assert_eq!(grants.dropped(old), []);
+    assert_eq!(grants.end(old, End::Gone), []);
+    assert_eq!(grants.row(Grant::Keys), row);
+    assert_eq!(grants.attempt.map(|a| a.id), Some(new));
 }
 
 /// Mutation: let the check read ask after the attempt was cancelled.
