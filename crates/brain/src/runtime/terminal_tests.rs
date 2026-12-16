@@ -283,6 +283,36 @@ async fn a_quit_latches_without_waiting_for_room_and_keeps_only_its_prefix() {
     assert_eq!(fence.check(), None);
 }
 
+#[tokio::test]
+async fn a_key_submission_marker_ends_the_pair_before_its_frame_is_read() {
+    use kumochi_protocol::message::ConnectionOp;
+
+    let (frames, mut accepted) = mpsc::channel(4);
+    let quit = Cell::new(None);
+    let marker = ControlToBrain::Connection(ConnectionOp::SubmitAnthropicKey { request: 1 });
+    let private = [0x41; 64];
+    let bytes = [
+        control(&delete(FIRST)),
+        control(&marker),
+        private.to_vec(),
+        control(&delete(LATER)),
+    ]
+    .concat();
+    let mut input = bytes.as_slice();
+    assert_eq!(
+        timeout(
+            LIMIT,
+            read_control::<false>(&mut input, &frames, &quit, None)
+        )
+        .await
+        .unwrap(),
+        Ended::Broken("unexpected key submission")
+    );
+    assert_eq!(accepted.try_recv().unwrap().0, delete(FIRST));
+    assert_eq!(accepted.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+    assert_eq!(input, [private.to_vec(), control(&delete(LATER))].concat());
+}
+
 fn exhausted_queue() -> std::cell::RefCell<DataQueue> {
     let mut queue = DataQueue::new(10);
     queue.push(Owner::Run(RunId(1)), vec![1; 10]);

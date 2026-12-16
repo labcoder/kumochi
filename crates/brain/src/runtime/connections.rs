@@ -6,7 +6,8 @@ use std::sync::Arc;
 use kumochi_protocol::Secret;
 use kumochi_protocol::message::{
     ClaudeCodeView, ConnectionKind, ConnectionOp, ConnectionsView, ControlToShell, DataToShell,
-    KeyRecoveryRead, KeyRemovalFailure, KeyStageFailure, KeyStageId, KeyStagePlan, KeyView, RunId,
+    KeyCheckFailure, KeyCheckOutcome, KeyRecoveryRead, KeyRemovalFailure, KeyStageFailure,
+    KeyStageId, KeyStagePlan, KeyView, RunId,
 };
 use tokio::task::JoinHandle;
 
@@ -998,6 +999,15 @@ impl Brain {
                     .iter()
                     .try_for_each(|frame| link.control(&self.composed(frame)))
             }
+            ConnectionOp::BeginAnthropicKeyCheck { request, .. } => link.map_or(Ok(()), |link| {
+                link.control(&ControlToShell::AnthropicKeyCheck {
+                    request,
+                    outcome: KeyCheckOutcome::Failed(KeyCheckFailure::Unavailable),
+                })
+            }),
+            ConnectionOp::CommitAnthropicKey { .. }
+            | ConnectionOp::CancelAnthropicKeyCheck { .. }
+            | ConnectionOp::SubmitAnthropicKey { .. } => Ok(()),
             ConnectionOp::ReconcileAnthropicKey { .. } if link.is_none() => Ok(()),
             ConnectionOp::CheckAnthropicKey
             | ConnectionOp::RemoveAnthropicKey { .. }

@@ -434,7 +434,7 @@ generation-tagged KeyStage events for the separate Accounts paste consumer.
 
 ### Dormant private submission layout
 
-`protocol::key_submission` defines only a fixed, 2,096-byte body, not a pipe message,
+`protocol::key_submission` defines a fixed, 2,096-byte body, which is not a pipe message,
 tap record or encryption scheme. No current sender or receiver uses it. The first 48
 bytes are `ANTHSUB` and version byte 1, the negotiated `IssueSession` incarnation
 and epoch, request number (three little-endian `u64`s), target byte and little-endian
@@ -446,6 +446,39 @@ first. A short or different prefix returns `WrongBinding`; after a match, even a
 body size is a malformed submission for that slot. The check lends the key without trimming
 or copying it. Endpoint owners must protect and wipe their buffers; a layout match proves
 neither peer identity nor provider acceptance.
+
+The same module defines the private frame on the wire, `FRAME_LEN` (2,100 bytes): the
+control pipe's 4-byte little-endian length (2,096) followed by the body, so a shell can
+keep the whole frame in one guarded buffer and write it once. `draft_region` is where a
+typed draft goes, and `Binding::pack_draft` turns it into a frame in place: it trims the
+draft as `validate_anthropic_key` does (the only trimming anywhere on this path), writes
+the length, binding and key length, and zeroes the rest. Any refusal leaves the whole
+frame zeroed. A body's first byte (`A`) is not a `ControlToBrain` tag, so a body read as
+a control frame fails to decode.
+
+### Dormant key check controls
+
+These tags let a typed key be checked before anything is saved (OSC-1755). No shell
+sends them yet. Each carries metadata only; the tap records just the op name, with no
+length or payload.
+
+- `BeginAnthropicKeyCheck { request, target }` starts an attempt against the saved
+  revision `target` (`None` when no key is saved).
+- `SubmitAnthropicKey { request }` is the marker for one private frame that follows it
+  directly on the control pipe. Until the brain can receive one, its reader ends the
+  pair on a marker, because the frame that follows can't be skipped. The erase-maintenance
+  reader never receives one, so it ends that connection on a marker the same way.
+- `CommitAnthropicKey { request }` saves the checked key. It is the only step that
+  changes the key's route, so it is the only one that ends a hold.
+- `CancelAnthropicKeyCheck { request }` gives the attempt up.
+- `AnthropicKeyCheck { request, outcome }` tells the shell where the attempt stands:
+  `ReadyToSubmit`, `Checked`, `Rejected`, `Unverified`, `Committed(revision)`,
+  `Failed(Changed | Unavailable | Unknown)`, or `PairUnsupported`. Only
+  `PairUnsupported` is standing: the connection can't carry a key, and retrying on it
+  can't help. Each `Failed` kind can pass.
+
+Today the brain answers every Begin with `Failed(Unavailable)` and ignores Commit and
+Cancel.
 
 ## Transport
 
