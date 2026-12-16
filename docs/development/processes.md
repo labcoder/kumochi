@@ -60,8 +60,8 @@ executable maps it to a code:
 | `Busy`: another session holds the instance, another connection holds the history at startup, or first light's legacy stop | 75, `BRAIN_EXIT_BUSY`, shared with the shell |
 | `Untrusted`: custody didn't admit this edition's data folder, a folder above it or its lock (not this user's, not private, a link) | 78, `BRAIN_EXIT_FOLDER_UNTRUSTED`, shared with the shell |
 | `Retired`: the store is missing or empty and an old copy may remain after a purge | 79, `BRAIN_EXIT_STORE_RETIRED` |
-| `EraseOwed`: a pending erase can't be ruled out, read through custody's held folder before the log starts, so no brain line is written | 80, `BRAIN_EXIT_ERASE_OWED` |
-| `Refused`: the descriptors, hardening, the parent, the pair, the greeting, the commit claim, a root moved from custody's chain, a log that can't start, or serving that ended other than by a Quit | 76 |
+| `EraseOwed`: the erase markers, read through custody's held folder, confirm a pending erase. Read at the gate before the log, it writes no brain line; the open's recheck reads them again after the log | 80, `BRAIN_EXIT_ERASE_OWED` |
+| `Refused`: the descriptors, hardening, the parent, the pair, the greeting, the commit claim, a root moved from custody's chain, erase markers that can't be read or admitted, a log that can't start, or serving that ended other than by a Quit | 76 |
 
 Detached keeps 75 for a busy profile, and exits 77, `BRAIN_EXIT_STORE_FULL`, when Credential
 Manager refuses to publish the instance capability with os error 8 (`ERROR_NOT_ENOUGH_MEMORY`,

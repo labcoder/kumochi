@@ -274,6 +274,35 @@ async fn a_possible_erase_refuses_after_admission_without_opening_the_store() {
     assert!(!scratch.db().exists());
 }
 
+/// Only an erase the markers confirm ends the start as owed (80). A read that failed confirms
+/// nothing, so it's custody's refusal (76), never owed and never nothing owed. Mutation: map a
+/// failed read to owed.
+#[test]
+fn only_a_confirmed_erase_refuses_as_owed() {
+    use crate::platform::Untrusted;
+
+    assert!(matches!(erase_gate(Ok::<Option<()>, _>(None)), Ok(())));
+    assert!(matches!(
+        erase_gate(Ok(Some(()))),
+        Err(BrainError::EraseOwed)
+    ));
+    for error in [
+        Untrusted::Missing,
+        Untrusted::Reparse,
+        Untrusted::Unsafe,
+        Untrusted::Io,
+    ] {
+        assert!(
+            matches!(
+                erase_gate::<()>(Err(error)),
+                Err(BrainError::Store(StoreError::Folder(refused)))
+                    if refused.kind() == io::ErrorKind::AlreadyExists
+            ),
+            "{error:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn an_owed_erase_refuses_at_the_gate_before_the_log_or_the_store() {
     let scratch = Scratch::new("root-erase-gate");
@@ -379,7 +408,7 @@ async fn a_loss_during_a_slow_log_start_opens_nothing_and_closes_the_logger() {
 }
 
 /// A start whose await is dropped before its logger is ready still closes that logger, on the
-/// blocking thread. Mutation: hand the logger back whether or not anyone waits.
+/// blocking thread. Mutation: run the start on the dispatcher.
 #[tokio::test]
 async fn an_abandoned_log_start_closes_its_logger_off_the_dispatcher() {
     let scratch = Scratch::new("root-abandoned-log");
@@ -410,6 +439,22 @@ async fn an_abandoned_log_start_closes_its_logger_off_the_dispatcher() {
         seen.recv_timeout(PATIENCE),
         Ok((false, false)),
         "closed on the blocking thread"
+    );
+}
+
+/// A logger already handed over when its wait is dropped closes on a blocking thread, not on the
+/// dispatcher that dropped the wait. Mutation: `Claim` drops nothing itself.
+#[tokio::test]
+async fn a_logger_sent_to_a_dropped_wait_closes_off_the_dispatcher() {
+    let (witness, seen) = Witness::new(Weak::new());
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let started: Box<dyn Send> = Box::new(witness);
+    assert!(sender.send(Ok(started)).is_ok(), "the wait is open");
+    drop(Claim(receiver));
+    assert_eq!(
+        seen.recv_timeout(PATIENCE),
+        Ok((false, false)),
+        "closed on a blocking thread"
     );
 }
 
@@ -2084,12 +2129,37 @@ mod first_light {
         let quiet = !tracing::dispatcher::has_been_set();
         let logger = start();
         let installed = logger.is_ok() && tracing::dispatcher::has_been_set();
+        // The writer drops what it hasn't written when the logger closes, so wait for the line.
+        let written = written_line(&support.join(DATA_DIR).join(LOGS_DIR));
         drop(logger);
-        std::process::exit(if cleared && scene && quiet && installed {
+        std::process::exit(if cleared && scene && quiet && installed && written {
             INITIALIZED
         } else {
             1
         });
+    }
+
+    /// Whether a whole `brain started` line reaches the one file in `logs` within 10 seconds.
+    fn written_line(logs: &Path) -> bool {
+        let by = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < by {
+            let line = std::fs::read_dir(logs)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+                .any(|text| {
+                    text.lines()
+                        .next()
+                        .is_some_and(|first| first.contains("brain started"))
+                        && text.contains('\n')
+                });
+            if line {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
     }
 
     fn fixture_exit(dir: &Path, test: &str) -> Option<i32> {
@@ -2175,11 +2245,14 @@ mod first_light {
     }
 
     /// An owed erase refuses after admission with nothing made: no brain log, no store, no
-    /// authority; the settlement is clean, so the start ends 80. Mutation: the gate reads nothing.
+    /// authority; the settlement is clean, so the start ends 80. The held read admits the marker
+    /// first, so a read that always failed couldn't pass. Mutation: the gate reads nothing.
     #[tokio::test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn an_owed_erase_refuses_before_the_log_and_the_store() {
         use std::os::unix::fs::OpenOptionsExt as _;
+
+        use crate::erase::{Models, owed_held};
 
         const MARKER: &str = "erase-keep-models.pending";
         let support = offline_fixture("fl-erase-owed");
@@ -2190,6 +2263,11 @@ mod first_light {
             .mode(0o600)
             .open(support.join(DATA_DIR).join(MARKER))
             .expect("an owed erase");
+        let custody = custody_at(&support).expect("custody");
+        let lock = custody.lock().expect("real custody");
+        assert_eq!(lock.marker_len(MARKER), Ok(Some(0)));
+        assert!(matches!(owed_held(lock), Ok(Some(owed)) if owed.models == Models::Keep));
+        drop(custody);
         let mut pre = Offline {
             logs: true,
             ..Offline::new()
@@ -2257,6 +2335,46 @@ mod first_light {
         assert!(!pre.opened);
         assert!(entries(&product).is_empty(), "nothing in the stand-in");
         restore();
+        clean(&support, &[SESSION_LOCK]);
+    }
+
+    /// A marker the held read can't admit, a folder at its name, confirms nothing: the start is
+    /// custody's refusal (76), never an owed erase (80), and nothing is logged or opened.
+    /// Mutation: map a failed read to owed.
+    #[tokio::test]
+    #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+    async fn an_unreadable_marker_refuses_as_custody_not_as_owed() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        const MARKER: &str = "erase-remove-models.pending";
+        let support = offline_fixture("fl-erase-unread");
+        drop(SessionCustody::bootstrap_at(&support).expect("an earlier run's root"));
+        let marker = support.join(DATA_DIR).join(MARKER);
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&marker)
+            .expect("a folder at the marker's name");
+        let custody = custody_at(&support).expect("custody");
+        assert_eq!(
+            custody.lock().expect("real custody").marker_len(MARKER),
+            Err(crate::platform::Untrusted::Unsafe)
+        );
+        drop(custody);
+        let mut pre = Offline {
+            logs: true,
+            ..Offline::new()
+        };
+        assert_eq!(
+            run_quit(&support, &mut pre, || Ok(Slot::default())).await,
+            Err(ParentBoundError::Refused)
+        );
+        assert!(!pre.opened, "no store opened");
+        assert_eq!(
+            entries(&support.join(DATA_DIR)),
+            sorted(&[MARKER, SESSION_LOCK]),
+            "no log"
+        );
+        std::fs::remove_dir(&marker).expect("remove the marker folder");
         clean(&support, &[SESSION_LOCK]);
     }
 

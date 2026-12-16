@@ -263,9 +263,10 @@ support table refuses before that anyway. On first light:
 - `clear` is the erase gate, for the product folder custody holds. A root moved from custody's
   chain refuses first (`Refused`, 76, and 70 at exit, since settlement then fails the instance),
   before anything is read or made in it. Then it reads the erase markers through custody's held
-  chain (`AdmittedLock::marker_len`), with no pathname and no descriptor lent: a marker, or one it
-  can't read or trust, is `EraseOwed` (80) with no brain log line and no store write. Under custody
-  the root can't be missing, so a refused chain never reads as nothing owed.
+  chain (`AdmittedLock::marker_len`), with no pathname and no descriptor lent. An erase the markers
+  confirm is `EraseOwed` (80), with no brain log line and no store write. A read that fails, a
+  marker it can't admit, or markers for both model choices confirm nothing either way, so they're
+  `Refused` (76), never owed and never nothing owed. Under custody the root can't be missing.
 - `log` installs the panic hook and starts deferred scene destruction on the calling thread, so
   the scene service runs before `open` and any intake. Then it makes or admits `logs` through the
   held chain (`AdmittedLock::open_logs`), which refuses a moved root, a link or anything unsafe
@@ -275,12 +276,16 @@ support table refuses before that anyway. On first light:
   refused `logs` or a logger that won't install is `Refused` (76), and nothing opens. The fence
   runs again after it, so a slow start opens no state for a shell that's gone. The root keeps the
   logger until settlement and closes it after custody, off the dispatcher, since its close joins
-  the writer thread; a start whose wait was dropped closes its logger off the dispatcher too.
+  the writer thread. A start whose wait was dropped closes its logger off the dispatcher too, but
+  with no ordering against custody: an abandoned run never settles. Production runs the root to
+  settlement.
   The shell's first touch has made its own `logs` by then, so an erase-owed start can leave that
   folder and the shell's line recording 80, its only record of why the start stopped.
 - `open` runs once per process. Custody's held chain must still pass; a root moved from it, or a
   second `open`, refuses before SQLite opens. It reads the erase markers again through custody's
-  loan, the same held read as `clear`. On a normal start the store, authority and settings open
+  loan, the same held read and the same answer as `clear`. This recheck comes after the log
+  started, so an erase confirmed only here (a marker made since `clear`) ends 80 with the start
+  line written. On a normal start the store, authority and settings open
   what an earlier run left. Authority admission precedes `Store::recover`. Recovery can mark a purge
   pending; first light has no native free-space or store-swap support to finish one.
   A same-user rename between the check and SQLite's pathname open stays possible; this isn't a

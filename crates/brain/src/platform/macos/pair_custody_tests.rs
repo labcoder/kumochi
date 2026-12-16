@@ -11,7 +11,9 @@ use std::sync::atomic::AtomicU8;
 use kumochi_protocol::constants::{
     AUTHORITY_FILE, CONFIG_FILE, DATA_DIR, SESSION_LOCK, STORE_FILE,
 };
-use kumochi_protocol::message::{ControlToBrain, ControlToShell, DataToBrain, RunId, ScreenChoice};
+use kumochi_protocol::message::{
+    ControlToBrain, ControlToShell, DataToBrain, Phase, RunId, ScreenChoice,
+};
 
 use super::admit_tests::{Item, inherited, parent};
 use super::tests::{SHORT, bounded, by};
@@ -202,7 +204,7 @@ async fn custody_holds_its_lock_through_the_item_delete_after_the_stages_drop() 
 async fn the_brain_log_names_no_prompt_path_or_token() {
     use kumochi_protocol::constants::{BRAIN_LOG, LOGS_DIR};
 
-    use crate::test_support::{SENTINEL, ran_in_child};
+    use crate::test_support::{SENTINEL, assert_no_preview, ran_in_child};
 
     if ran_in_child(
         "platform::macos::pair::custody_tests::the_brain_log_names_no_prompt_path_or_token",
@@ -236,9 +238,17 @@ async fn the_brain_log_names_no_prompt_path_or_token() {
                 greeter.hellos().await;
                 greeter.metrics().await;
                 greeter.send_data(&submit).await;
+                // The run is done only once the fixture's marked text went through reply handling.
                 let served = greeter
                     .control_until(|frame| {
-                        matches!(frame, ControlToShell::RunState { run: RunId(1), .. })
+                        matches!(
+                            frame,
+                            ControlToShell::RunState {
+                                run: RunId(1),
+                                phase: Phase::Done | Phase::Failed | Phase::Interrupted,
+                                ..
+                            }
+                        )
                     })
                     .await;
                 greeter.quit().await;
@@ -262,6 +272,16 @@ async fn the_brain_log_names_no_prompt_path_or_token() {
     assert_eq!(entries(&product), sorted(&leaves));
     instance_fixture_clean(&support, &leaves);
     assert_eq!(ran, Ok(()), "served {served:?}");
+    assert!(
+        matches!(
+            served.last(),
+            Some(ControlToShell::RunState {
+                phase: Phase::Done,
+                ..
+            })
+        ),
+        "{served:?}"
+    );
     assert_eq!(stages, ["clear", "log", "open", "accounts", "containment"]);
     assert!(
         matches!(files.as_slice(), [name] if name.starts_with(&format!("{BRAIN_LOG}."))),
@@ -269,11 +289,5 @@ async fn the_brain_log_names_no_prompt_path_or_token() {
     );
     let shown = String::from_utf8_lossy(&text);
     assert!(shown.contains(": brain started build="), "{shown}");
-    assert!(!shown.contains(SENTINEL), "{shown}");
-    assert!(
-        !text
-            .windows(SENTINEL.len())
-            .any(|bytes| bytes == SENTINEL.as_bytes()),
-        "as bytes too"
-    );
+    assert_no_preview(&shown, SENTINEL);
 }
