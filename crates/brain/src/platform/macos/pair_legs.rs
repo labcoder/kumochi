@@ -10,8 +10,8 @@ use tokio::time::Instant;
 use super::super::stream::RecordReader;
 use super::{AuthenticatedPair, Opening, PairError};
 use crate::ipc::{Legs, PeerAuth, SessionError};
-use crate::platform::ShellProcess;
 use crate::runtime::PairStart;
+use crate::shell_process::ShellProcess;
 use crate::tap::Tap;
 
 /// A greeting over an authenticated pair, by one deadline, from the shell that is this brain's

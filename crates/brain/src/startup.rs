@@ -157,7 +157,7 @@ struct Settlement {
     item: Stage,
 }
 
-fn check_initiator(peer: Option<&platform::ShellProcess>) -> Result<(), BrainError> {
+fn check_initiator(peer: Option<&crate::shell_process::ShellProcess>) -> Result<(), BrainError> {
     if peer.is_some_and(|shell| !matches!(shell.exited(), Ok(false))) {
         return Err(BrainError::GateIncomplete);
     }
@@ -269,7 +269,7 @@ impl Lifecycle {
 
     fn publish_to(
         &mut self,
-        peer: Option<&platform::ShellProcess>,
+        peer: Option<&crate::shell_process::ShellProcess>,
         store: impl FnOnce(u32, &Capability) -> Result<(), credential::CredentialError>,
     ) -> Result<Identity, BrainError> {
         let mut bytes = [0; CAPABILITY_LEN];
@@ -343,7 +343,7 @@ impl Lifecycle {
     async fn restarts(
         mut self,
         settlement: Settlement,
-        shell: Option<platform::ShellProcess>,
+        shell: Option<crate::shell_process::ShellProcess>,
     ) -> bool {
         let settled = settlement
             .stages()

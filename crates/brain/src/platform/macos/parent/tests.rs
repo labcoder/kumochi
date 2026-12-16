@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use super::{
     ParentWatch, Unconfirmed, Verdict, change, confirm_receipt, io, parent_id, thread, wait, watch,
 };
-use crate::platform::ShellProcess;
+use crate::shell_process::ShellProcess;
 
 const PID: u32 = 42;
 const STOP: usize = 3;
@@ -227,7 +227,7 @@ async fn native_idle_exit_wakes_with_transport_still_open() {
         |armed, send| thread::Builder::new().spawn(move || armed.run(&send, || pid)),
     )
     .unwrap_or_else(|reason| panic!("owned child watch refused: {reason}"));
-    let mut loss = owner.loss();
+    let mut loss = owner.receiver();
     let (_read, _write) = io::pipe().expect("keep the transport alive throughout the watch");
     assert!(matches!(loss.has_changed(), Ok(false)));
     drop(child.0.stdin.take());
@@ -250,7 +250,7 @@ async fn the_watch_latches_its_loss_before_waking_so_a_later_claim_fails() {
             |armed, send| thread::Builder::new().spawn(move || armed.run(&send, || pid)),
         )
         .unwrap_or_else(|reason| panic!("owned child watch refused: {reason}"));
-        let shell = ShellProcess::parent(pid, watch);
+        let shell = ShellProcess::native(pid, watch);
         let mut loss = shell.loss().expect("a parent watch has a receiver");
         let claimed = claim_first.then(|| shell.claim_commit().is_some());
         assert_eq!(shell.fence(), Ok(()));
@@ -279,7 +279,7 @@ fn the_loss_is_latched_while_its_publication_is_still_held() {
     )
     .unwrap_or_else(|reason| panic!("owned child watch refused: {reason}"));
     let gate = std::sync::Arc::clone(&watch.gate);
-    let shell = ShellProcess::parent(pid, watch);
+    let shell = ShellProcess::native(pid, watch);
     let loss = shell.loss().expect("a parent watch has a receiver");
     let held = loss.borrow();
     drop(child.0.stdin.take());
@@ -310,7 +310,7 @@ async fn a_watch_that_closed_while_watching_fails_the_fence_after_the_claim() {
         |armed, send| thread::Builder::new().spawn(move || drop((armed, send))),
     )
     .unwrap_or_else(|reason| panic!("own process watch refused: {reason}"));
-    let shell = ShellProcess::parent(pid, watch);
+    let shell = ShellProcess::native(pid, watch);
     let mut loss = shell.loss().expect("a parent watch has a receiver");
     assert_eq!(
         tokio::time::timeout(BOUND, Verdict::wait(&mut loss)).await,

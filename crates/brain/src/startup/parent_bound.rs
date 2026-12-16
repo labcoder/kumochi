@@ -20,9 +20,9 @@ use crate::config::tuning::{OAuthTuning, TokenTuning};
 use crate::connections::authority::BoundOpen;
 use crate::connections::model::budget::Budget;
 use crate::platform::credential::CredentialStoreError;
-use crate::platform::shell_process::Committed;
-use crate::platform::{self, Job, Mode, SessionLock, ShellProcess};
+use crate::platform::{self, Job, Mode, SessionLock};
 use crate::runtime::{Brain, Ended, Quit, Selected, Shutdown, Stage, Terminal, account::Accounts};
+use crate::shell_process::{Committed, ShellProcess};
 use crate::store::StoreError;
 use crate::{BrainError, ParentBoundError, StartMode};
 

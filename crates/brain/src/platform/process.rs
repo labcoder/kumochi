@@ -68,8 +68,7 @@ pub fn group_parent_fixture(
 ) -> std::io::Result<()> {
     use std::io;
 
-    use super::ShellProcess;
-    use super::shell_process::Verdict;
+    use crate::shell_process::{ShellProcess, Verdict};
 
     let shell = ShellProcess::arm_parent().map_err(io::Error::other)?;
     shell

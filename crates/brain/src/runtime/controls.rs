@@ -82,7 +82,7 @@ pub(super) async fn read_control_from<const WATCH_FATAL: bool>(
     frames: &mpsc::Sender<(ControlToBrain, usize)>,
     quit: &Cell<Option<Instant>>,
     fence: Option<&Fence>,
-    initiator: Option<&crate::platform::ShellProcess>,
+    initiator: Option<&crate::shell_process::ShellProcess>,
 ) -> Ended {
     loop {
         match ipc::read_sized::<ControlToBrain>(pipe, Pipe::Control).await {
