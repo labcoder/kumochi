@@ -26,6 +26,7 @@ use super::{Input, Place, Preset, Shown, Stage, Words};
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::platform::{Os, Timers};
 use crate::ui::card;
+use crate::ui::control::inked;
 use crate::ui::motion::Reveal;
 use crate::ui::theme::Tone;
 
@@ -69,7 +70,7 @@ fn shader_source() -> String {
 }
 
 /// The shader's palette from the theme, in the order `kumo.wgsl` indexes it after the placement:
-/// top, mid, low, ink and shadow.
+/// top, mid, low, ink and shadow. The ground follows them.
 const PALETTE: [Tone; 5] = [
     Tone::KumoTop,
     Tone::KumoMid,
@@ -330,7 +331,14 @@ fn cloud(
                     let pose = words.get();
                     let numbers = pose.packed().into_iter().chain(placed.packed());
                     let palette = PALETTE.map(|tone| color(tint(tone)).into());
-                    UniformValue::List(numbers.map(UniformValue::from).chain(palette).collect())
+                    let ground = color(theme().background).into();
+                    UniformValue::List(
+                        numbers
+                            .map(UniformValue::from)
+                            .chain(palette)
+                            .chain([ground])
+                            .collect(),
+                    )
                 });
             view()
                 .size_full()
@@ -507,26 +515,35 @@ fn tint(tone: Tone) -> AdaptiveColor {
     theme.color(tone.token()).unwrap_or(theme.primary)
 }
 
+/// `tint` as the shader draws it: greyed by the pose's grey word (the body only), then faded
+/// toward the ground by its opacity, staying opaque so the card's edge never shows through.
+// shortcut: the ground is the theme's background. Over Blurred glass (within a few levels of it)
+// and over the desktop above the card the real ground differs; pass the drawn ground if a desk
+// check shows the gap.
 fn plain_fill(tint: AdaptiveColor, tone: Tone, words: &Words) -> AdaptiveColor {
-    let brightness = words.pose[3];
-    // The shader puts the eyes over the greyed body, then dims both together.
+    let opacity = words.pose[3];
     let grey = if tone == Tone::KumoEye {
         0.0
     } else {
         words.fx[0]
     };
-    if grey <= 0.0 && brightness >= 1.0 {
-        return tint;
+    let greyed = if grey <= 0.0 {
+        tint
+    } else {
+        tint.map(|shade| {
+            let shade = shade.to_rgb();
+            let rgb = [shade.r, shade.g, shade.b];
+            let mean = (rgb[0] + rgb[1] + rgb[2]) * GREY_WEIGHT;
+            let [r, g, b] =
+                std::array::from_fn(|i| rgb[i] * (1.0 - grey) + mean * COOL_GREY[i] * grey);
+            Rgba { r, g, b, ..shade }.to_hsla()
+        })
+    };
+    if opacity >= 1.0 {
+        greyed
+    } else {
+        inked(theme().background, greyed, opacity)
     }
-    tint.map(|shade| {
-        let shade = shade.to_rgb();
-        let rgb = [shade.r, shade.g, shade.b];
-        let mean = (rgb[0] + rgb[1] + rgb[2]) * GREY_WEIGHT;
-        let [r, g, b] = std::array::from_fn(|i| {
-            (rgb[i] * (1.0 - grey) + mean * COOL_GREY[i] * grey) * brightness
-        });
-        Rgba { r, g, b, ..shade }.to_hsla()
-    })
 }
 
 /// The next display frame `stage` steps on, asked for only when its cap would draw one.
@@ -576,7 +593,7 @@ mod tests {
             .iter()
             .map(|field| (&*field.name, field.ty))
             .collect();
-        assert_eq!(declared, [("w", UniformType::Vec4Array(18))]);
+        assert_eq!(declared, [("w", UniformType::Vec4Array(19))]);
     }
 
     #[test]

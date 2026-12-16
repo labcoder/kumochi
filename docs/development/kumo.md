@@ -461,10 +461,13 @@ flowchart LR
   (`on_error`, for the rest of that mount), Kumo is plain views: the silhouette in
   one tone, the pose's eyes and the word, still, with the same one deadline. Availability is read
   after the mount too, since Windows learns it has no GPU when its first shader mounts.
-- **Dimmed states.** Offline and Quiet dim the body and eyes, not their coverage. The shader's
-  body stays opaque inside the antialiased edge. Both paths mix cool grey into the body using
-  the pose's grey word, then scale body and eye RGB by brightness instead of fading the group.
+- **Dimmed states.** Offline and Quiet fade the body and eyes toward the ground, not their
+  coverage, so the card's edge never shows through them. The shader's body stays opaque inside
+  the antialiased edge. Both paths mix cool grey into the body using the pose's grey word, then
+  mix body and eye RGB toward the theme's background by 1 − opacity (the shader's `GROUND` word)
+  instead of fading the group. On Day that reads lighter, as a fade does, rather than darker.
   The shader takes its grey coefficients from the same values as the plain view.
+  shortcut: Blurred glass and the desktop above the card are not exactly the theme's background.
 - **Warm-up on the chord.** A closed peek holds no shader view, so a shell at rest opens no
   shader device. The shortcut's key-down (`HoldKey::Warm`, told to the root as
   `Next::ChordDown`, never by an erasing shell or on the welcome, which refuse the chord's hold

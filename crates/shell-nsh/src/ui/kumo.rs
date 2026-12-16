@@ -47,7 +47,7 @@ const LIGHT: [f32; 3] = [0.08, 0.62, 0.59];
 /// The presenter's pose as `kumo.wgsl`'s words.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Words {
-    /// Stretch across and up, lift off the floor, and brightness.
+    /// Stretch across and up, lift off the floor, and opacity: how far it stands out of the ground.
     pub(crate) pose: [f32; 4],
     /// Each eye's centre, half width and half height, left then right.
     pub(crate) eyes: [[f32; 4]; 2],
