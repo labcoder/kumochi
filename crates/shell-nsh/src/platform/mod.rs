@@ -190,8 +190,8 @@ pub(crate) trait Host {
     /// Which requests beyond the app's own reach the root's one quit.
     fn quit_requests() -> QuitRequestOptions;
 
-    /// The quit question was cancelled or never showed: a quit another app asked for and still
-    /// waits on, as the Mac's Dock or System Settings do, is refused now.
+    /// The shell declined Quit: a quit another app asked for and still waits on, as the Mac's
+    /// Dock or System Settings do, is refused now.
     fn quit_declined() {}
 
     /// The app window and pop-out eligible for switching. Windows already lists each separately.

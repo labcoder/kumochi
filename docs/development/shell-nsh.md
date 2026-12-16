@@ -123,14 +123,18 @@ The app menu's Quit and Command-Q come with no Apple event, so AppKit's terminat
 cancelled while the shell decides. Any other quit Apple event, such as the Dock's Quit or
 System Settings' Quit & Reopen after a privacy grant, has a sender waiting for the outcome.
 So the runner answers it `TerminateLater` while the same pump decision runs, and owes AppKit
-one [reply](https://developer.apple.com/documentation/appkit/nsapplication/reply(toapplicationshouldterminate:))
-for it. The shell's quit approves it. The quit question's Cancel, or a question that never
-shows, refuses it at once (`Host::quit_declined`), and a later Quit is then the app's own.
-Answering Cancel and then quitting anyway closed Kumochi without Settings reopening it (OSC-1741).
-A logout, restart or shutdown during that decision still reaches the system listener, and the
-decision's Cancel or deadline no longer refuses it. A repeat request waits on the same decision.
-Each `TerminateLater` gets one reply, and any still unanswered is refused at NativeShell's
-110-second expiry.
+a [reply](https://developer.apple.com/documentation/appkit/nsapplication/reply(toapplicationshouldterminate:)).
+The shell's quit approves it. The pump's decline refuses it at once and makes a later Quit the
+app's own. That decline is `Ask::Declined`, sent through `Host::quit_declined`, and the pump
+sends it when it accepts a Cancel (the question's or General's), when a question closes before
+anyone answers it, and when a quit is asked for while a cancelled question closes. A Cancel the
+pump ignores, because Quit already won, declines nothing. Answering Cancel and then quitting
+anyway closed Kumochi without Settings reopening it (OSC-1741). A user decision has no
+deadline: it lasts as long as the question, so the question never outlives the request. A
+repeat request gets Cancel and adds no second promise. A logout, restart or shutdown during
+the decision still reaches the system listener, and the decision's Cancel no longer refuses
+it. Only a session end can add a second wait, since refusing it would stop the logout. Its
+110-second expiry refuses each wait, and an approval's one reply ends the process.
 The quit's last
 step, `Host::release`, empties the slot on the blocking pool: the log closes, then the lock is
 released. The quit writes nothing after it; a later line from NativeShell's teardown or the link's

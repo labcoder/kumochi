@@ -738,8 +738,9 @@ struct QuitRequests {
     pending: Option<Pending>,
     /// Changes with each decider, so a stale timeout or Cancel cannot answer a later one.
     serial: u64,
-    /// `TerminateLater` answers still waiting for their reply, each owed one
-    /// (`replyToApplicationShouldTerminate:`).
+    /// `TerminateLater` answers still waiting for a reply (`replyToApplicationShouldTerminate:`).
+    /// Only a session end can add a second, since refusing it would stop the logout. A refusal
+    /// answers each; an approval's one reply ends the process.
     owed: u32,
 }
 
@@ -757,12 +758,16 @@ impl QuitRequests {
                     listener: false,
                 });
             }
-            // A repeat waits for the decision already asked for.
-            let ask = matches!(self.pending, None | Some(Pending::Local));
-            if ask {
-                self.start(Pending::User);
+            // A repeat makes no second promise: the decision already asked for answers the first.
+            if matches!(self.pending, Some(Pending::User | Pending::System)) {
+                return Some(Answer {
+                    reply: NSApplicationTerminateReply::TerminateCancel,
+                    hook: false,
+                    listener: false,
+                });
             }
-            return Some(self.later(ask, false));
+            self.start(Pending::User);
+            return Some(self.later(true, false));
         }
         if !listener.mounted || (system && !listener.options.system) {
             return None;
@@ -812,7 +817,7 @@ impl QuitRequests {
         }
     }
 
-    /// The app quits: whether AppKit waits to be told to end the process.
+    /// The app quits: whether AppKit waits to be told to end the process, which one reply does.
     fn approve(&mut self) -> bool {
         self.pending = None;
         std::mem::take(&mut self.owed) > 0
@@ -833,9 +838,10 @@ impl QuitRequests {
         }
     }
 
-    /// `serial`'s deadline passed: refuses it if AppKit still waits on it.
+    /// `serial`'s session end passed its deadline: refuses it if AppKit still waits on it. A
+    /// user decision has none; it lasts as long as the app's question.
     fn expire(&mut self, serial: u64) -> u32 {
-        if self.serial == serial && self.owed > 0 {
+        if self.serial == serial && self.pending == Some(Pending::System) && self.owed > 0 {
             self.refuse()
         } else {
             0
@@ -1275,10 +1281,14 @@ fn request_quit(source: QuitSource, use_hook: bool) -> Option<NSApplicationTermi
         let answer = running
             .quit_requests
             .answer(source, hook.is_some(), listener)?;
-        Some((answer, hook, surface, running.quit_requests.serial))
+        let system = (running.quit_requests.pending == Some(Pending::System))
+            .then_some(running.quit_requests.serial);
+        Some((answer, hook, surface, system))
     });
-    let (answer, hook, surface, serial) = request?;
-    if answer.reply == NSApplicationTerminateReply::TerminateLater {
+    let (answer, hook, surface, system) = request?;
+    if answer.reply == NSApplicationTerminateReply::TerminateLater
+        && let Some(serial) = system
+    {
         expire_reply(surface.key(), serial);
     }
     if answer.listener {
@@ -1870,20 +1880,24 @@ mod tests {
             Some(answer(LATER, true, false)),
             "a new request asks again"
         );
-        assert_eq!(requests.expire(serial), 0);
-        assert_eq!(requests.expire(requests.serial), 1);
+        assert_eq!(
+            requests.expire(requests.serial),
+            0,
+            "a user decision lasts as long as the question"
+        );
+        assert_eq!(requests.decline(), 1);
     }
 
     #[test]
-    fn a_repeated_apple_event_quit_waits_on_the_decision_asked_for() {
+    fn a_repeated_apple_event_quit_makes_no_second_promise() {
         use super::{QuitRequests, QuitSource};
         let mut requests = QuitRequests::default();
         requests.answer(QuitSource::Requested, true, listener());
         assert_eq!(
             requests.answer(QuitSource::Requested, true, listener()),
-            Some(answer(LATER, false, false))
+            Some(answer(CANCEL, false, false))
         );
-        assert_eq!(requests.decline(), 2, "each wait is refused once");
+        assert_eq!(requests.decline(), 1, "one wait, refused once");
     }
 
     /// A logout during the user's decision reaches the system listener, and the decision's
@@ -1905,7 +1919,11 @@ mod tests {
             Some(answer(LATER, false, false)),
             "the listener already heard"
         );
-        assert_eq!(requests.refuse(), 3, "its Cancel refuses every wait");
+        assert_eq!(
+            requests.expire(requests.serial),
+            3,
+            "its deadline refuses every wait"
+        );
     }
 
     /// The app's policy, unless it runs in the background, which never

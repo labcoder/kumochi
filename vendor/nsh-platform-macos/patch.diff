@@ -5350,7 +5350,7 @@ index 381d335..a34951f 100644
      /// are.
      fn ico(sides: &[usize]) -> Vec<u8> {
 diff --git a/src/app.rs b/src/app.rs
-index 3287f81..db1c4fe 100644
+index 3287f81..6082c48 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -191,6 +191,10 @@ pub struct AppOptions {
@@ -5380,7 +5380,7 @@ index 3287f81..db1c4fe 100644
      /// It runs in the background ([`AppOptions::background`]).
      #[cfg(feature = "dev")]
      background: bool,
-@@ -697,30 +703,143 @@ struct Running {
+@@ -697,30 +703,149 @@ struct Running {
      held: Cell<bool>,
  }
 
@@ -5421,8 +5421,9 @@ index 3287f81..db1c4fe 100644
 +    pending: Option<Pending>,
 +    /// Changes with each decider, so a stale timeout or Cancel cannot answer a later one.
      serial: u64,
-+    /// `TerminateLater` answers still waiting for their reply, each owed one
-+    /// (`replyToApplicationShouldTerminate:`).
++    /// `TerminateLater` answers still waiting for a reply (`replyToApplicationShouldTerminate:`).
++    /// Only a session end can add a second, since refusing it would stop the logout. A refusal
++    /// answers each; an approval's one reply ends the process.
 +    owed: u32,
  }
 
@@ -5442,12 +5443,16 @@ index 3287f81..db1c4fe 100644
 +                    listener: false,
 +                });
 +            }
-+            // A repeat waits for the decision already asked for.
-+            let ask = matches!(self.pending, None | Some(Pending::Local));
-+            if ask {
-+                self.start(Pending::User);
++            // A repeat makes no second promise: the decision already asked for answers the first.
++            if matches!(self.pending, Some(Pending::User | Pending::System)) {
++                return Some(Answer {
++                    reply: NSApplicationTerminateReply::TerminateCancel,
++                    hook: false,
++                    listener: false,
++                });
 +            }
-+            return Some(self.later(ask, false));
++            self.start(Pending::User);
++            return Some(self.later(true, false));
 +        }
 +        if !listener.mounted || (system && !listener.options.system) {
 +            return None;
@@ -5504,7 +5509,7 @@ index 3287f81..db1c4fe 100644
 +        }
 +    }
 +
-+    /// The app quits: whether AppKit waits to be told to end the process.
++    /// The app quits: whether AppKit waits to be told to end the process, which one reply does.
 +    fn approve(&mut self) -> bool {
 +        self.pending = None;
 +        std::mem::take(&mut self.owed) > 0
@@ -5525,9 +5530,10 @@ index 3287f81..db1c4fe 100644
 +        }
 +    }
 +
-+    /// `serial`'s deadline passed: refuses it if AppKit still waits on it.
++    /// `serial`'s session end passed its deadline: refuses it if AppKit still waits on it. A
++    /// user decision has none; it lasts as long as the app's question.
 +    fn expire(&mut self, serial: u64) -> u32 {
-+        if self.serial == serial && self.owed > 0 {
++        if self.serial == serial && self.pending == Some(Pending::System) && self.owed > 0 {
 +            self.refuse()
 +        } else {
 +            0
@@ -5535,7 +5541,7 @@ index 3287f81..db1c4fe 100644
      }
  }
 
-@@ -945,7 +1064,7 @@ define_class!(
+@@ -945,7 +1070,7 @@ define_class!(
 
          #[unsafe(method(applicationShouldTerminate:))]
          fn should_terminate(&self, app: &NSApplication) -> NSApplicationTerminateReply {
@@ -5544,7 +5550,7 @@ index 3287f81..db1c4fe 100644
                  return reply;
              }
              finish_running(app);
-@@ -1095,19 +1214,27 @@ pub(crate) fn close_main_window(key: u64) -> bool {
+@@ -1095,19 +1220,27 @@ pub(crate) fn close_main_window(key: u64) -> bool {
  /// Stops its engine and returns from [`run_app`]. May be called from any thread;
  /// the request is dispatched to AppKit's main thread. With no standalone runner
  /// this has no effect; embedded hosts own their application lifecycle.
@@ -5578,7 +5584,7 @@ index 3287f81..db1c4fe 100644
              if system {
                  // Keep AppKit's event loop running to finish termination.
                  stop_running();
-@@ -1133,46 +1260,81 @@ pub(crate) fn restart_app() {
+@@ -1133,46 +1266,85 @@ pub(crate) fn restart_app() {
      });
  }
 
@@ -5607,12 +5613,16 @@ index 3287f81..db1c4fe 100644
 +        let answer = running
 +            .quit_requests
 +            .answer(source, hook.is_some(), listener)?;
-+        Some((answer, hook, surface, running.quit_requests.serial))
++        let system = (running.quit_requests.pending == Some(Pending::System))
++            .then_some(running.quit_requests.serial);
++        Some((answer, hook, surface, system))
      });
 -    let (surface, notify, serial) = request?;
 -    if notify {
-+    let (answer, hook, surface, serial) = request?;
-+    if answer.reply == NSApplicationTerminateReply::TerminateLater {
++    let (answer, hook, surface, system) = request?;
++    if answer.reply == NSApplicationTerminateReply::TerminateLater
++        && let Some(serial) = system
++    {
 +        expire_reply(surface.key(), serial);
 +    }
 +    if answer.listener {
@@ -5689,7 +5699,7 @@ index 3287f81..db1c4fe 100644
  /// The main close uses either the window's guard or the shared quit
  /// confirmation, never both. A retained window still hides on close.
  pub(crate) fn ask_main_window_quit(key: u64, close_on_press: bool) -> bool {
-@@ -1184,7 +1346,7 @@ pub(crate) fn ask_main_window_quit(key: u64, close_on_press: bool) -> bool {
+@@ -1184,7 +1356,7 @@ pub(crate) fn ask_main_window_quit(key: u64, close_on_press: bool) -> bool {
                  && running.quit_options.main_window_close
          })
      });
@@ -5698,7 +5708,7 @@ index 3287f81..db1c4fe 100644
  }
 
  /// Configures only the standalone runner owning this surface.
-@@ -1211,46 +1373,80 @@ pub(crate) fn pending_quit_request(key: u64) -> Option<u64> {
+@@ -1211,46 +1383,80 @@ pub(crate) fn pending_quit_request(key: u64) -> Option<u64> {
 
  /// Resolves AppKit's pending request outside a mount or delegate callback.
  pub(crate) fn cancel_quit_request(key: u64) {
@@ -5770,11 +5780,7 @@ index 3287f81..db1c4fe 100644
 +    // SAFETY: a current event stays alive while AppKit handles it, which outlasts this callback.
 +    let Some(event) = (unsafe { event.as_ref() }) else {
 +        return QuitSource::App;
-     };
--    // SAFETY: an `NSAppleEventDescriptor`'s attribute, nil when absent.
--    let reason: Option<Retained<AnyObject>> =
--        unsafe { msg_send![&event, attributeDescriptorForKeyword: QUIT_REASON] };
--    reason.is_some()
++    };
 +    // SAFETY: NSAppleEventDescriptor returns an AEEventClass (UInt32).
 +    let class: u32 = unsafe { msg_send![event, eventClass] };
 +    // SAFETY: NSAppleEventDescriptor returns an AEEventID (UInt32).
@@ -5795,7 +5801,11 @@ index 3287f81..db1c4fe 100644
 +            // SAFETY: Foundation coerces the descriptor to an OSType (UInt32).
 +            unsafe { msg_send![&reason, typeCodeValue] }
 +        }
-+    };
+     };
+-    // SAFETY: an `NSAppleEventDescriptor`'s attribute, nil when absent.
+-    let reason: Option<Retained<AnyObject>> =
+-        unsafe { msg_send![&event, attributeDescriptorForKeyword: QUIT_REASON] };
+-    reason.is_some()
 +    quit_event(class, id, parameter.map(code), attribute.map(code))
 +}
 +
@@ -5810,7 +5820,7 @@ index 3287f81..db1c4fe 100644
  }
 
  /// Ends the standalone event loop, returning process ownership to its caller.
-@@ -1298,10 +1494,10 @@ fn stop_event_loop(app: &NSApplication) {
+@@ -1298,10 +1504,10 @@ fn stop_event_loop(app: &NSApplication) {
 
  /// Stops the standalone app's engine (its window closes).
  fn stop_running() {
@@ -5825,7 +5835,7 @@ index 3287f81..db1c4fe 100644
          }
          running.view.stop();
          drop(running.window);
-@@ -1477,6 +1673,7 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
+@@ -1477,6 +1683,7 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
              keep_alive_on_close: options.keep_alive_on_close,
              quit_options: QuitRequestOptions::default(),
              quit_requests: QuitRequests::default(),
@@ -5833,7 +5843,7 @@ index 3287f81..db1c4fe 100644
              #[cfg(feature = "dev")]
              background: options.background,
              #[cfg(feature = "dev")]
-@@ -1558,6 +1755,159 @@ mod tests {
+@@ -1558,6 +1765,167 @@ mod tests {
 
      use super::{ActivationPolicy, AppOptions, AppSource, Bundle, activation_policy, secondary};
 
@@ -5952,20 +5962,24 @@ index 3287f81..db1c4fe 100644
 +            Some(answer(LATER, true, false)),
 +            "a new request asks again"
 +        );
-+        assert_eq!(requests.expire(serial), 0);
-+        assert_eq!(requests.expire(requests.serial), 1);
++        assert_eq!(
++            requests.expire(requests.serial),
++            0,
++            "a user decision lasts as long as the question"
++        );
++        assert_eq!(requests.decline(), 1);
 +    }
 +
 +    #[test]
-+    fn a_repeated_apple_event_quit_waits_on_the_decision_asked_for() {
++    fn a_repeated_apple_event_quit_makes_no_second_promise() {
 +        use super::{QuitRequests, QuitSource};
 +        let mut requests = QuitRequests::default();
 +        requests.answer(QuitSource::Requested, true, listener());
 +        assert_eq!(
 +            requests.answer(QuitSource::Requested, true, listener()),
-+            Some(answer(LATER, false, false))
++            Some(answer(CANCEL, false, false))
 +        );
-+        assert_eq!(requests.decline(), 2, "each wait is refused once");
++        assert_eq!(requests.decline(), 1, "one wait, refused once");
 +    }
 +
 +    /// A logout during the user's decision reaches the system listener, and the decision's
@@ -5987,7 +6001,11 @@ index 3287f81..db1c4fe 100644
 +            Some(answer(LATER, false, false)),
 +            "the listener already heard"
 +        );
-+        assert_eq!(requests.refuse(), 3, "its Cancel refuses every wait");
++        assert_eq!(
++            requests.expire(requests.serial),
++            3,
++            "its deadline refuses every wait"
++        );
 +    }
 +
      /// The app's policy, unless it runs in the background, which never

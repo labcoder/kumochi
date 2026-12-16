@@ -76,6 +76,7 @@ impl QuitQuestion {
                 }
             }
             Ask::Dismiss(ticket) => self.dismiss(ticket),
+            Ask::Declined => Os::quit_declined(),
         }
     }
 
@@ -103,7 +104,6 @@ impl QuitQuestion {
                 .on_close_press(move |_| close.answer(ticket, Decision::Cancel))
                 .content(move || this.content(ticket)),
         ) else {
-            Os::quit_declined();
             self.closed(ticket);
             return;
         };
@@ -113,7 +113,6 @@ impl QuitQuestion {
             spawn(async move {
                 timer(APP_SHOWN_BY).await;
                 if this.current(ticket) == Some(Status::Opening) {
-                    Os::quit_declined();
                     this.dismiss(ticket);
                 }
             })
@@ -137,9 +136,6 @@ impl QuitQuestion {
         match (self.current(ticket), decision) {
             (Some(Status::Ready | Status::SaveFailed), _)
             | (Some(Status::Opening | Status::Saving), Decision::Cancel) => {
-                if decision == Decision::Cancel {
-                    Os::quit_declined();
-                }
                 self.tell(Reply::Answer(ticket, decision));
             }
             _ => {}
