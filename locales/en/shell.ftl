@@ -602,7 +602,7 @@ hold-unavailable = Speech input unavailable. Restart the app if the microphone s
 hold-microphone-unavailable = Microphone unavailable. Check microphone access and your input device, then try again.
 hold-unconfirmed = Replies stay paused until the microphone is confirmed closed.
 hold-failed = Speech input failed. Try again.
-hold-no-connection = No account is ready to answer. Open Settings → Accounts to check or connect one.
+hold-no-connection = No account is ready to answer. Open Settings → Connections to check or connect one.
 hold-lost = Not sent. Hold to try again.
 hold-lost-restored = Not sent. Your words are in the box.
 hold-lost-picture = The picture wasn't kept.
@@ -1012,7 +1012,7 @@ error-anthropic-answer-limit = The answer reached the limit Kumochi sets for one
 
 error-claude-code-not-found = Claude Code isn't installed, or isn't where Kumochi looks for it.
 error-claude-code-unsupported = Kumochi can't use this Claude Code install yet.
-error-claude-code-signed-out = Claude Code isn't signed in. Connect it in Accounts.
+error-claude-code-signed-out = Claude Code isn't signed in. Connect it in Connections.
 error-claude-code-failed = Claude Code didn't start correctly. Update Claude Code or try again.
 error-claude-code-budget = The Claude Code test request limit for this session is used up. Relaunch to reset it.
 error-claude-code-cleanup-pending = Disconnecting Claude Code isn't finished yet. Kumochi keeps retrying.
