@@ -1,4 +1,4 @@
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, CString, OsStr};
 use std::fmt;
 use std::fs::{File, TryLockError};
 use std::io::{self, Write};
@@ -9,6 +9,7 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use super::files::held_marker_len;
 use super::protected::{self, ObjectKind};
 use crate::Untrusted;
 use crate::platform::unix::{
@@ -179,6 +180,39 @@ impl AdmittedLock {
     /// The first folder that no longer passes, or an inspection that fails.
     pub fn check(&self) -> Result<(), AcquisitionError> {
         self.directories.check()
+    }
+
+    /// Creates or admits `logs` beneath the product folder this lock was taken in, through the held
+    /// descriptors, on handles of its own. The lock's checked chain doesn't grow, so a later fault
+    /// at `logs` fails the storage, not [`AdmittedLock::check`].
+    ///
+    /// # Errors
+    /// As [`open_shell_storage`]'s `logs` step: a chain that no longer passes, a moved product
+    /// folder included, so nothing is made in it; a link or unsafe object at `logs`, never
+    /// repaired; and creation or open failure.
+    pub fn open_logs(&self) -> Result<ShellStorage, AcquisitionError> {
+        let mut directories = self.directories.through_product()?;
+        directories.create_private(c"logs".to_owned(), Existing::Admit)?;
+        directories.check()?;
+        Ok(ShellStorage(Arc::new(directories)))
+    }
+
+    /// The length of the regular file `name` directly in the held product folder, or `None` when
+    /// nothing has that name. It is admitted as [`crate::marker`] admits a marker, and an absent
+    /// name's folder is flushed first, as there. The chain is checked before and after; no link
+    /// is followed and no descriptor is lent.
+    ///
+    /// # Errors
+    /// A name that isn't one component, a chain that no longer passes, a link, folder, second
+    /// name or other unsafe object at the name, and a failed inspection or flush: never `None`.
+    pub fn marker_len(&self, name: &OsStr) -> Result<Option<u64>, AcquisitionError> {
+        let name = basename(name.to_str().ok_or(Untrusted::Unsafe)?)?;
+        let held = &self.directories;
+        held.check()?;
+        let product = &held.held.get(held.private_start).ok_or(Untrusted::Io)?.file;
+        let len = held_marker_len(product, &name, held.user)?;
+        held.check()?;
+        Ok(len)
     }
 }
 
@@ -531,6 +565,32 @@ fn checked_candidate<T>(
 }
 
 impl Directories {
+    /// The chain through the product folder, on descriptors of its own.
+    fn through_product(&self) -> Result<Self, AcquisitionError> {
+        let held = self
+            .held
+            .get(..=self.private_start)
+            .ok_or(Untrusted::Io)?
+            .iter()
+            .map(|node| {
+                Ok(Directory {
+                    file: node
+                        .file
+                        .try_clone()
+                        .map_err(|error| AcquisitionError::Open(error.kind()))?,
+                    name: node.name.clone(),
+                    identity: node.identity,
+                    volume: node.volume,
+                })
+            })
+            .collect::<Result<_, AcquisitionError>>()?;
+        Ok(Self {
+            held,
+            private_start: self.private_start,
+            user: self.user,
+        })
+    }
+
     /// Opens/creates one private `.lock` basename in the product folder, never truncating.
     fn open_lock(&self, name: &str) -> Result<File, AcquisitionError> {
         let name = basename(name)?;
