@@ -4239,6 +4239,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumochi-logging"
+version = "0.1.2"
+dependencies = [
+ "kumochi-storage",
+ "thiserror 2.0.21",
+ "time",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "kumochi-protocol"
 version = "0.1.2"
 dependencies = [
@@ -4342,6 +4353,7 @@ dependencies = [
  "keyring",
  "kumochi-audio",
  "kumochi-brain",
+ "kumochi-logging",
  "kumochi-protocol",
  "kumochi-scene",
  "kumochi-session",
@@ -4357,7 +4369,6 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "roxmltree 0.21.2",
  "thiserror 2.0.21",
- "time",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",

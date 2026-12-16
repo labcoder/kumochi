@@ -230,10 +230,9 @@ fn only_the_brain_is_a_background_app_and_both_plists_read_back() {
     let mut background = base(BRAIN, "kumochid");
     background["LSBackgroundOnly"] = json!(true);
     assert_eq!(info(&brain).expect("info"), background);
-    assert_eq!(
-        info(&shell).expect("info"),
-        base("ai.kumochi.dev.shell", "kumochi")
-    );
+    let mut regular = base("ai.kumochi.dev.shell", "kumochi");
+    regular["CFBundleIconFile"] = json!("AppIcon");
+    assert_eq!(info(&shell).expect("info"), regular);
     for value in [
         info(&brain).expect("info"),
         info(&shell).expect("info"),
@@ -767,6 +766,7 @@ fn the_nativeshell_shell_is_a_menu_bar_app_and_its_plist_reads_back() {
     );
     let info = info(&shell).expect("info");
     assert_eq!(info["LSUIElement"], json!(true));
+    assert_eq!(info["CFBundleIconFile"], json!("AppIcon"));
     assert!(info.get("LSBackgroundOnly").is_none());
     let text = plist(&info).expect("a plist");
     assert_eq!(to_json(text.as_bytes()).expect("plutil reads it"), info);
@@ -1383,4 +1383,63 @@ fn every_first_light_feature_is_one_its_package_declares() {
             "{feature} isn't declared"
         );
     }
+}
+
+#[test]
+fn only_a_notarized_beta_is_signed_with_a_secure_timestamp() {
+    // The Dev bundle's arguments are exactly those it was signed with before notarization
+    // existed, so its designated requirement, TCC grants and keychain items still match.
+    assert_eq!(
+        sign_args("e.plist", SHA1, Timestamp::Omitted),
+        [
+            "--force",
+            "--timestamp=none",
+            "--options",
+            "runtime",
+            "--entitlements",
+            "e.plist",
+            "--sign",
+            SHA1,
+        ]
+    );
+    assert_eq!(
+        sign_args("e.plist", SHA1, Timestamp::Secure),
+        [
+            "--force",
+            "--timestamp",
+            "--options",
+            "runtime",
+            "--entitlements",
+            "e.plist",
+            "--sign",
+            SHA1,
+        ]
+    );
+}
+
+#[test]
+fn only_the_shell_is_staged_with_the_app_icon() {
+    let root = crate::scratch::dir("mac-bundle-icon-stage");
+    let exe = root.join("built");
+    std::fs::write(&exe, b"exe").expect("a built binary");
+    let built = [
+        (SHELL_EXE.to_owned(), exe.clone()),
+        (BRAIN_EXE.to_owned(), exe),
+    ];
+    let [shell, brain] = roles(&AppleIds::DEV, Shell::Nsh, wildcard(), wildcard());
+    let shell_app = root.join("Shell.app");
+    let brain_app = shell_app.join("Contents/Helpers/Brain.app");
+    stage(&shell, &shell_app, &built).expect("the shell staged");
+    stage(&brain, &brain_app, &built).expect("the brain staged");
+    assert_eq!(
+        std::fs::read(shell_app.join("Contents/Resources/AppIcon.icns")).expect("the icon"),
+        icon::app_icon().expect("the app icon")
+    );
+    assert!(!brain_app.join("Contents/Resources").exists());
+    let shell_info = to_json(&std::fs::read(shell_app.join("Contents/Info.plist")).expect("plist"))
+        .expect("plutil reads it");
+    assert_eq!(shell_info["CFBundleIconFile"], json!("AppIcon"));
+    let brain_info = to_json(&std::fs::read(brain_app.join("Contents/Info.plist")).expect("plist"))
+        .expect("plutil reads it");
+    assert!(brain_info.get("CFBundleIconFile").is_none());
 }
