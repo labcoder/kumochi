@@ -68,7 +68,7 @@ pub struct Mine {
     pub screenshot_left: bool,
     /// What the page offers: only the thread's newest message, read at the newest end, failed
     /// in a way its delivery allows repeating.
-    pub repeat: Repeat,
+    pub repeat: Option<RepeatHow>,
     pub asking: Asking,
     /// A later message repeated this one.
     pub asked_below: bool,
@@ -79,25 +79,6 @@ pub enum Delivery {
     Sent,
     /// No proof was recorded when the value is `None`.
     Failed(Option<DeliveryProof>),
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Repeat {
-    #[default]
-    None,
-    TryAgain,
-    AskAgain,
-}
-
-impl Repeat {
-    /// How the brain is asked to repeat it.
-    pub fn how(self) -> Option<RepeatHow> {
-        match self {
-            Self::None => None,
-            Self::TryAgain => Some(RepeatHow::TryAgain),
-            Self::AskAgain => Some(RepeatHow::AskAgain),
-        }
-    }
 }
 
 /// Facts supplied by the repeat owner, independent of what the event says.
@@ -224,7 +205,7 @@ impl ChatRows {
     /// How these rows offer repeating `event`.
     pub fn offered(&self, event: EventId) -> Option<RepeatHow> {
         self.rows.iter().find_map(|(key, row)| match (key, row) {
-            (RowKey::Event(id), Row::Mine(mine)) if *id == event => mine.repeat.how(),
+            (RowKey::Event(id), Row::Mine(mine)) if *id == event => mine.repeat,
             _ => None,
         })
     }
@@ -659,7 +640,7 @@ fn is_mine(kind: &PageEventKind) -> bool {
 
 /// What the newest message's page offers: one that never left is tried again, and one that may
 /// have been read is asked again. A repeat carries no screenshot, whatever its hold held.
-fn repeat(kind: &PageEventKind) -> Repeat {
+fn repeat(kind: &PageEventKind) -> Option<RepeatHow> {
     match kind {
         PageEventKind::ConnectionFailed {
             failure:
@@ -668,7 +649,7 @@ fn repeat(kind: &PageEventKind) -> Repeat {
                     ..
                 },
             ..
-        } => Repeat::TryAgain,
+        } => Some(RepeatHow::TryAgain),
         PageEventKind::ConnectionFailed {
             failure:
                 HistoryFailure {
@@ -678,8 +659,8 @@ fn repeat(kind: &PageEventKind) -> Repeat {
             ..
         }
         | PageEventKind::FailedUser
-        | PageEventKind::FailedHeldTurn { .. } => Repeat::AskAgain,
-        _ => Repeat::None,
+        | PageEventKind::FailedHeldTurn { .. } => Some(RepeatHow::AskAgain),
+        _ => None,
     }
 }
 
@@ -751,7 +732,7 @@ fn project_event(
             repeat: if newest == Some(event.id) {
                 repeat(&event.kind)
             } else {
-                Repeat::None
+                None
             },
             asking,
             asked_below: matches!(event.kind, PageEventKind::Repeated { .. }),
