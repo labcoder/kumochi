@@ -232,12 +232,12 @@ fn a_failed_read_keeps_the_last_truth_and_a_failed_check_still_asks() {
     let (id, effects) = pressed(&mut grants, Grant::Keys, How::Main, None);
     assert_eq!(effects, [Effect::Ask(id, Grant::Keys, How::Main)]);
     let row = grants.row(Grant::Keys).expect("a row");
-    assert_eq!((row.seen, row.failed), (OFF_ASKABLE, Page::Current));
+    assert_eq!((row.seen, row.failed), (OFF_ASKABLE, true));
     grants.asked(id, Ok(Route::Handed));
     let read = read_of(&grants.refresh(), Grant::Keys);
     grants.read(Grant::Keys, read, Some(OFF), Page::Current);
     let row = grants.row(Grant::Keys).expect("a row");
-    assert_eq!((row.seen, row.failed), (OFF, Page::Stale));
+    assert_eq!((row.seen, row.failed), (OFF, false));
 }
 
 /// The keys' alert reports nothing back. Mutations: keep the attempt open after Handed, or let a
