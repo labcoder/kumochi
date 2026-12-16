@@ -39,7 +39,7 @@ pub use fault::quiet_failures;
 #[cfg(debug_assertions)]
 pub use fault::raise_access_violation;
 pub use folders::{config_dir, data_dir, product_folder, session_lock_path};
-pub(crate) use fs::{confirm_file, flush_file, publish_file};
+pub(crate) use fs::{confirm_file, entry_is_file, flush_file, len, publish_file, remove_file};
 pub use fs::{free_space, links_unsupported, model_free_space, replace_file};
 #[cfg(target_arch = "x86_64")]
 pub(crate) use job::own_process_limit;
