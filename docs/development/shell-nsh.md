@@ -453,9 +453,9 @@ Each backend answers `Scheme` itself: Windows reads the registry value its windo
 Match system (`AppsUseLightTheme`), the Mac reads `AppleInterfaceStyle`, which the app's own
 appearance leaves alone, and `Unsupported` says dark, the palette's default.
 
-`dormant.rs` answers every trait but `Host` and `Scheme` for a backend that marks itself `Dormant`: the
-Mac, until each of its roles lands, and `Unsupported`, though its `start` refuses before the root
-runs. `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
+`dormant.rs` answers `Watch`, `Login` and `Aids` for a backend marked `DormantWatch`, `DormantLogin` and
+`DormantAids`: the Mac, one file per role under `platform/macos/` until each lands, and `Unsupported`,
+though its `start` refuses before the root runs. `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
 `DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
 menu bar item and serves the typing panel. `Keys` answers for a backend marked `DormantKeys`:
 `Unsupported`, whose `escape` would be its own plain Esc lease if it had one. A dormant `REPORT` wires none of those roles, so the pump fails the
