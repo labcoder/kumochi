@@ -1,5 +1,3 @@
-crates/brain/src/config.rs	#[cfg_attr(not (target_os = "macos"))]
-crates/brain/src/config.rs	#[cfg_attr(target_os = "macos")]
 crates/brain/src/screen/actor.rs	#[cfg(any (windows , target_os = "macos"))]
 crates/brain/src/screen/actor.rs	#[cfg(not (any (windows , target_os = "macos")))]
 crates/brain/src/screen/actor.rs	#[cfg(not (windows))]
