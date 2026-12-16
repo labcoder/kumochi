@@ -197,15 +197,66 @@ fn a_fixture_anchor_must_share_no_folder_with_support() {
 }
 
 #[test]
+fn a_fixture_anchor_named_through_a_firmlink_into_support_is_refused() {
+    let (alias, data) = (Path::new("/Users"), Path::new("/System/Volumes/Data/Users"));
+    assert_eq!(
+        identity(&fs::metadata(alias).expect("/Users")),
+        identity(&fs::metadata(data).expect("the Data volume's Users")),
+        "one folder under two names"
+    );
+    assert_ne!(
+        alias.canonicalize().expect("resolves"),
+        data.canonicalize().expect("resolves"),
+        "resolving keeps the two names apart"
+    );
+    let root = data.join("kumochi-never-exists/fixture");
+    assert!(
+        !super::apart(&root, alias),
+        "a root below Support's firmlink twin"
+    );
+    assert!(
+        !super::apart(alias, &root),
+        "Support below the root's firmlink twin"
+    );
+    assert!(
+        !super::apart(data, &alias.join("kumochi-never-exists")),
+        "a missing Support below the root's twin"
+    );
+    assert!(
+        !super::apart(
+            Path::new("/System/Volumes/Data/private/var"),
+            Path::new("/private")
+        ),
+        "an existing root two folders below Support's twin"
+    );
+    assert!(super::apart(
+        &root,
+        Path::new("/System/Volumes/Data/private")
+    ));
+    assert!(
+        super::apart(
+            Path::new("/kumochi-never-exists/fixture"),
+            Path::new("/private/kumochi-never-exists/fixture")
+        ),
+        "the same missing names below different folders"
+    );
+}
+
+#[test]
 fn a_fixture_anchor_reached_through_a_link_into_support_is_refused() {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("a clock after 1970")
         .as_nanos();
-    let base = std::env::temp_dir()
+    let parent = std::env::var_os("STORAGE_ADMISSION_FIXTURE_PARENT")
+        .map_or_else(std::env::temp_dir, PathBuf::from)
         .canonicalize()
-        .expect("the temp folder")
-        .join(format!("kumochi-apart-{}-{nanos}", std::process::id()));
+        .expect("the scratch parent");
+    assert!(
+        super::apart_from_support(&parent),
+        "the scratch parent shares no folder with the user's Application Support"
+    );
+    let base = parent.join(format!("kumochi-apart-{}-{nanos}", std::process::id()));
     let support = base.join("Support");
     fs::create_dir_all(&support).expect("a fixture support folder");
     let alias = base.join("alias");
