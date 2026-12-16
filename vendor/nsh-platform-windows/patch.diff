@@ -12499,10 +12499,10 @@ index 0000000..64ecfb9
 +}
 diff --git a/src/text_input/sensitive/tests.rs b/src/text_input/sensitive/tests.rs
 new file mode 100644
-index 0000000..2daff1b
+index 0000000..0c5bb5f
 --- /dev/null
 +++ b/src/text_input/sensitive/tests.rs
-@@ -0,0 +1,2550 @@
+@@ -0,0 +1,2556 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +use nsh_core::{
 +    Command, EventMask, EventPayload, InputConfig, MountItem, NodeId, PasteBehavior, ROOT_ID,
@@ -12645,6 +12645,7 @@ index 0000000..2daff1b
 +    parent: NodeId,
 +    config: InputConfig,
 +) -> (NshView, Rc<InputState>) {
++    let sensitive = config.sensitive;
 +    let mut events = EventMask::default();
 +    for kind in [
 +        EventKind::SensitiveChange,
@@ -12681,6 +12682,11 @@ index 0000000..2daff1b
 +        ],
 +    );
 +    let view = surface.view(id).expect("view");
++    if sensitive {
++        // An area, as a laid-out field has: the keyboard acts only on a field it can see.
++        view.state_mut().frame =
++            Bounds::new(Point::default(), Size::new(Points(200.0), Points(40.0)));
++    }
 +    let input = input_of(&view).expect("input");
 +    (view, input)
 +}

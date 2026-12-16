@@ -140,6 +140,7 @@ fn mount_input(
     parent: NodeId,
     config: InputConfig,
 ) -> (NshView, Rc<InputState>) {
+    let sensitive = config.sensitive;
     let mut events = EventMask::default();
     for kind in [
         EventKind::SensitiveChange,
@@ -176,6 +177,11 @@ fn mount_input(
         ],
     );
     let view = surface.view(id).expect("view");
+    if sensitive {
+        // An area, as a laid-out field has: the keyboard acts only on a field it can see.
+        view.state_mut().frame =
+            Bounds::new(Point::default(), Size::new(Points(200.0), Points(40.0)));
+    }
     let input = input_of(&view).expect("input");
     (view, input)
 }
