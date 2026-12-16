@@ -71,22 +71,29 @@ the cap. They're short or occasional, so they're left until a profile shows them
 ## Kumo's rate
 
 The NativeShell shell's Kumo ([kumo.md](kumo.md#the-shader-kumo)) has a rate of its own,
-`KumoRate`. Where Kumo is what the person looks at (`Focus::Main`: the peek, onboarding,
-About) it steps on every refresh at either rate: 60 a second on a 60 Hz display, 144 on a
-144 Hz one, as many as a slower display shows. Where it's small beside other content
-(`Focus::Ambient`), Balanced keeps it calmer by design: `kumo_pace` gives the `Pacer` a
-`Pace::Calm(30)`, which divides the refresh by the largest whole number, at least two, that
-still reaches 30 where the display allows, so every frame waits the same whole number of
-refreshes and never fewer than two. Uncapped steps ambient Kumo on every refresh too. A display
-that reports no refresh draws ambient Kumo on every callback, since waiting a calm pace's whole
-interval between callbacks that can't be placed could fall far below it.
+`KumoRate`. Where Kumo is what the person looks at (`Focus::Main`: the peek and onboarding;
+About's Kumo holds still) it admits every display callback while it animates, at either rate.
+Where it's small beside other content (`Focus::Ambient`), Balanced keeps it slower by design:
+`kumo_pace` gives the `Pacer` a `Pace::Calm(30)`, which divides the reported refresh by the
+largest whole number, at least two, that still reaches 30 where the display allows, so every
+frame waits the same whole number of refreshes and never fewer than two. Uncapped admits every
+callback ambient too. With no known valid refresh rate, ambient Kumo admits every callback,
+since waiting a calm pace's whole interval between callbacks that can't be placed could fall
+far below it; a callback that reports none keeps the last valid one.
 
-| Refresh | 50 | 59 | 60 | 75 | 90 | 120 | 144 | 165 | 180 | 240 |
+The table is the nominal policy at a fixed reported refresh: the frames a second Kumo admits
+when callbacks come once per refresh. It isn't displayed FPS. What shows depends on callbacks
+actually delivered and on presentation, which only a measurement such as PresentMon's
+displayed frames shows (OSC-1762).
+
+| Reported refresh (Hz) | 50 | 59 | 60 | 75 | 90 | 120 | 144 | 165 | 180 | 240 |
 |---|---|---|---|---|---|---|---|---|---|---|
-| In focus | 50 | 59 | 60 | 75 | 90 | 120 | 144 | 165 | 180 | 240 |
+| In focus, either rate | 50 | 59 | 60 | 75 | 90 | 120 | 144 | 165 | 180 | 240 |
 | Ambient, Balanced | 25 | 29.5 | 30 | 37.5 | 30 | 30 | 36 | 33 | 30 | 30 |
 
-Windows reports a 59.94 Hz mode as 59: ambient draws every second refresh there, not every one.
+Windows reports a mode's refresh in whole hertz (`dmDisplayFrequency`), so a 59.94 Hz mode may
+report 59 or 60. Either gives ambient every second refresh. The stride changes at 90, 120 and
+150 Hz, so just under 90 ambient admits almost 45 a second.
 
 The brain's confirmed settings
 choose the rate; an uncapped callback still records when it drew and the last valid reported

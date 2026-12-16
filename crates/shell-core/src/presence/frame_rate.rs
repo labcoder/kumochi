@@ -1,4 +1,4 @@
-//! How fast Kumochi animates: a cap or a floor fitted to the display's refresh, so every frame
+//! How fast Kumochi animates: a cap or a calm pace fitted to the display's refresh, so every frame
 //! waits the same whole number of refreshes. How it's paced: docs/development/frame-rate.md.
 
 use std::time::{Duration, Instant};
@@ -55,7 +55,7 @@ fn rate(pace: Pace, refresh: Option<Duration>) -> f64 {
 
 /// How soon after a drawn frame the next may draw: the paced interval less half a refresh,
 /// so a late or early vsync never adds or drops a refresh. With no known refresh, the whole
-/// interval for a cap, so callbacks at any rate never beat it, and none for a floor.
+/// interval for a cap, so callbacks at any rate never beat it, and none for a calm pace.
 pub(crate) fn min_gap(pace: impl Into<Pace>, refresh: Option<Duration>) -> Duration {
     let pace = pace.into();
     let interval = 1.0 / rate(pace, refresh);

@@ -316,8 +316,9 @@ clocks can't mix: one pose table and one `FrameState` serve both.
 Tests step the presenter by every third 144 Hz refresh, 48 a second (what a 60 cap draws there):
 - Each accent and the face start from the pose on screen, are exactly one frame's ease along
   after a frame, and land exactly; a still state then draws nothing new.
-- At 72, 36 and 144 a second, every refresh all three present shows the same pose, and each
-  pace rests on the same pose: Thinking turning Working between the slower paces' frames, a hop
+- At Balanced's ambient 36 a second and at every refresh (Balanced in focus and Uncapped), every
+  refresh all three runs present shows the same pose, and each run rests on the same pose:
+  Thinking turning Working between the ambient pace's frames, a hop
   running out into Ready, a hop told what follows it, and a failure's motion ending, with the
   deadlines falling between refreshes. Work told just after a hop ran out shows the same accent
   and clocks at every pace.
@@ -486,7 +487,8 @@ flowchart LR
   across two of the surface's 60-second checks, it is released, so the next peek opens it again.
 - **Mounted tests.** `ui/kumo/mounted_tests.rs` mounts the peek on NativeShell's `Core` with
   no window and no GPU, on a clock that moves a display frame at a time. It shows one new layer
-  for the renderer a step while Kumo moves, nothing mounted beside the peek once it settles, the
+  for the renderer a step while Kumo moves (in focus, one on every 144 Hz refresh at either rate;
+  ambient, frame asks that follow a live rate change), nothing mounted beside the peek once it settles, the
   plain Kumo standing in only past the first frame's bound, a refused pipeline turning it plain, the
   chord's warm-up point for one second, a
   still Done turning Ready on its timer, no frame and no timer left once Kumo settles or the
