@@ -681,6 +681,8 @@ pub(crate) enum Next {
     /// Offer the tray's Retry, with the id its answer carries, or withdraw it (`None`).
     Offer(Option<u64>),
     Tray(tray::Ask),
+    /// Give back the foreground the tray menu kept for a window that won't open.
+    TrayGiveBack,
     /// A request for the typing panel.
     Typing(TypingAsk),
     Window(WindowAsk),
