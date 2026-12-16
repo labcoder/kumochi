@@ -87,7 +87,7 @@ mod tests {
     use std::ffi::c_void;
     use std::ptr;
 
-    use super::{Api, ApiBase, DisableTelemetryEvents, NativeError, disable, disable_through};
+    use super::{Api, ApiBase, DisableTelemetryEvents, NativeError, disable_through};
 
     thread_local! {
         /// The `OrtApi` the fake `GetApi` serves for version 28 on this test's thread.
@@ -192,6 +192,9 @@ mod tests {
     fn a_library_without_the_c_api_fails_the_load() {
         let system = crate::platform::library::tests::system_library();
         let library = crate::platform::library::Library::load(&system).expect("it loads");
-        assert_eq!(disable(&library).map(drop), Err(NativeError::Telemetry));
+        assert_eq!(
+            super::disable(&library).map(drop),
+            Err(NativeError::Telemetry)
+        );
     }
 }

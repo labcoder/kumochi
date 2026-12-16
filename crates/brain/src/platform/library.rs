@@ -62,7 +62,6 @@ pub(crate) fn check_pin(
 pub(crate) mod tests {
     use std::fs::{self, File};
     use std::io::{Read as _, Seek as _};
-    use std::path::PathBuf;
 
     use super::{Library, PinError, check_pin};
 
@@ -71,7 +70,7 @@ pub(crate) mod tests {
 
     /// A library every supported system has at a fixed path, exporting none of the natives' API.
     #[cfg(windows)]
-    pub(crate) fn system_library() -> PathBuf {
+    pub(crate) fn system_library() -> std::path::PathBuf {
         super::super::windows::system_dir()
             .expect("system folder")
             .join("version.dll")
@@ -79,8 +78,8 @@ pub(crate) mod tests {
 
     /// A library every supported system has at a fixed path, exporting none of the natives' API.
     #[cfg(target_os = "macos")]
-    pub(crate) fn system_library() -> PathBuf {
-        PathBuf::from("/usr/lib/libSystem.B.dylib")
+    pub(crate) fn system_library() -> std::path::PathBuf {
+        std::path::PathBuf::from("/usr/lib/libSystem.B.dylib")
     }
 
     #[test]

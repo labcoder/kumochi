@@ -61,6 +61,12 @@ from is each platform's load policy: Windows stages the pins and checks the impo
 (`platform/sherpa/staging.rs`); the Mac has none yet, so speech input stays off there until G4
 adds one.
 
+An absolute path to `dlopen` names only the library itself. In a process without the hardened
+runtime, dyld still resolves its dependencies through its install names, `@rpath` and the
+`DYLD_*` variables, and nothing about the load proves which image was mapped. So G4's Mac policy
+must add an identity check of the loaded image and a dependency check before speech activates
+there; `check_pin` alone isn't enough.
+
 That policy will differ, not just port. Apple documents that under the hardened runtime a
 library loads only if Apple or the app's own team signed it, so a downloaded third-party
 library won't load and the Mac natives will likely ship inside the signed bundle rather than be

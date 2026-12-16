@@ -152,8 +152,17 @@ impl Sherpa {
     /// Takes sherpa-onnx and the ONNX Runtime it imports, both loaded under the platform's policy,
     /// and resolves the exports Kumochi calls.
     fn new(sherpa: Library, ort: Library) -> Result<Self, NativeError> {
+        let fns = match Fns::resolve(&sherpa) {
+            Ok(fns) => fns,
+            Err(error) => {
+                // sherpa-onnx imports ONNX Runtime, so it's freed first.
+                drop(sherpa);
+                drop(ort);
+                return Err(error);
+            }
+        };
         Ok(Self {
-            fns: Fns::resolve(&sherpa)?,
+            fns,
             _sherpa_dll: Some(sherpa),
             _ort_dll: Some(ort),
             _not_send: PhantomData,
