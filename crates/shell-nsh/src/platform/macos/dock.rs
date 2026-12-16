@@ -16,7 +16,7 @@ use nsh_platform_macos::objc2::MainThreadMarker;
 use nsh_platform_macos::objc2::rc::Retained;
 #[cfg(not(test))]
 use nsh_platform_macos::objc2_app_kit::NSScreen;
-use nsh_platform_macos::objc2_app_kit::NSWindow;
+use nsh_platform_macos::objc2_app_kit::{NSWindow, NSWindowOrderingMode};
 use nsh_platform_macos::objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::{binding, pointer};
@@ -88,7 +88,7 @@ pub(super) fn place(
         redraw();
         return Outcome::Failed(Failure::Os);
     }
-    window.orderFrontRegardless();
+    order_front(window, mtm);
     if window.frame() != frame || !window.isVisible() {
         window.orderOut(None);
         hidden();
@@ -98,6 +98,18 @@ pub(super) fn place(
     draw(geometry);
     anchor(window.windowNumber());
     Outcome::Done
+}
+
+/// Shows `window`, the dock, in front without activating, but directly behind the typing panel
+/// while it shows: both sit at the status level, and the panel's content draws over the dock's
+/// ground. A Place on a display change, which a Reduce Transparency toggle also posts, keeps it so.
+fn order_front(window: &NSWindow, mtm: MainThreadMarker) {
+    match binding::panel(mtm).filter(|panel| panel.isVisible()) {
+        Some(panel) => {
+            window.orderWindow_relativeTo(NSWindowOrderingMode::Below, panel.windowNumber());
+        }
+        None => window.orderFrontRegardless(),
+    }
 }
 
 /// Tells the pump the placed dock's window `number`, which the drawing host sits behind; none
@@ -279,8 +291,11 @@ fn kept(g: DockGeometry) -> bool {
     let Some((window, frame)) = framing(g) else {
         return false;
     };
-    if g.preview.is_none() && show_saved((!window.isVisible()).then(|| window.frame()), frame) {
-        window.orderFrontRegardless();
+    if g.preview.is_none()
+        && show_saved((!window.isVisible()).then(|| window.frame()), frame)
+        && let Some(mtm) = MainThreadMarker::new()
+    {
+        order_front(&window, mtm);
     }
     window.frame() == frame && window.isVisible()
 }
