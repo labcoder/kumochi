@@ -1,6 +1,6 @@
 //! Protected filesystem operations: Windows' application data roots, folder chain check, marker
 //! files, private folders, deletion and model storage, and macOS shell and protected file operations.
-//! Other systems get only the shared types: the refusal and a partial's owner.
+//! Other systems get only the shared `Untrusted` refusal.
 
 #[cfg(any(test, feature = "test-support"))]
 mod pause;
