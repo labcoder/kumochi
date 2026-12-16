@@ -92,7 +92,11 @@ displays (top-left global points, each mode's pixel size and whether it mirrors)
 same arrangements the screen worker's `capture/layout.rs` refuses: none, mirrored, a fractional
 or mixed scale, a fractional or overflowing rectangle, or overlapping displays. It also refuses an
 arrangement with no display at the Quartz origin. So the shell never places onto a desktop whose
-picture the worker would refuse. A pointer is given to its display in points, before scaling.
+picture the worker would refuse. A pointer is given to its display in points, before scaling. The same mapping gives the
+NativeShell hold its pointer (`cursor`, a null-source `CGEvent`'s location) and the primary
+display with the desktop's scale (`primary_display`), each read from Quartz on any thread with no
+permission, and none on an arrangement it refuses. `TransparencyWatch` follows Reduce
+Transparency on the main thread for the dock's backdrop.
 The work area comes from AppKit's bottom-left `visibleFrame`, flipped against the primary display
 and rounded inwards to whole pixels; a frame that is empty or leaves the primary display has no work area.
 The Mac dock also gets the primary display's full width. On macOS 12 and later a positive
