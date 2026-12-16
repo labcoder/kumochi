@@ -388,22 +388,38 @@ impl Mounted {
 fn a_mounted_kumo_uses_live_rate_changes_without_animating_quiet() {
     let refresh = Duration::from_nanos(6_944_444);
     REFRESH_HZ.set(Some(144.0));
+    let windows = |frame| match frame {
+        300..=443 => Some(0),
+        490..=633 => Some(1),
+        691..=834 => Some(2),
+        _ => None,
+    };
+    // In focus, Balanced sends the renderer a new pose on every 144 Hz refresh, as Uncapped does.
     RATES.set(vec![(3200, KumoRate::Uncapped), (4500, KumoRate::Balanced)]);
-    // Ambient, where Balanced and Uncapped differ: in focus both draw every refresh. Asks, not
-    // shader writes, since a pose equal to the last writes nothing: Balanced asks for the refresh
-    // before each drawn one and that one (72 of 144), Uncapped for every refresh.
+    let (mut focused, _) = mount("working", &[]);
+    let mut writes = [0; 3];
+    for frame in 1..=834 {
+        let stepped = focused
+            .step_by(refresh)
+            .iter()
+            .any(|item| matches!(item, MountItem::Shader { layer: Some(_), .. }));
+        if let Some(window) = windows(frame) {
+            writes[window] += usize::from(stepped);
+        }
+    }
+    assert_eq!(writes, [144, 144, 144]);
+    drop(focused);
+
+    // Ambient, where the live rate changes what it asks for: Balanced the refresh before each
+    // drawn one and that one (72 of 144), Uncapped every refresh. Asks, not shader writes, since a
+    // pose equal to the last writes nothing.
+    RATES.set(vec![(3200, KumoRate::Uncapped), (4500, KumoRate::Balanced)]);
     let (mut working, _) = mount("working:ambient", &[]);
     let mut asks = [0; 3];
     for frame in 1..=834 {
         let (asked, _, _) = working.refresh(refresh);
-        let interval = match frame {
-            300..=443 => Some(0),
-            490..=633 => Some(1),
-            691..=834 => Some(2),
-            _ => None,
-        };
-        if let Some(interval) = interval {
-            asks[interval] += usize::from(asked);
+        if let Some(window) = windows(frame) {
+            asks[window] += usize::from(asked);
         }
     }
     assert_eq!(asks, [72, 144, 72]);
