@@ -110,6 +110,21 @@ pub fn marker(path: &Path) -> Result<Option<Marker>, Untrusted> {
     }))
 }
 
+/// The length of the marker `name` in the held folder `parent`, admitted as [`marker`] admits one,
+/// or `None` when nothing is there, after flushing `parent` as [`marker`] does.
+pub(super) fn held_marker_len(
+    parent: &File,
+    name: &CStr,
+    user: libc::uid_t,
+) -> Result<Option<u64>, Untrusted> {
+    let Some((file, _)) = present(existing(parent, name, FILE_FLAGS, user))? else {
+        return full_sync(parent).map(|()| None);
+    };
+    u64::try_from(stat(file.as_raw_fd())?.st_size)
+        .map(Some)
+        .map_err(|_| Untrusted::Io)
+}
+
 /// Deletes the marker [`marker`] held, once its name still gives what was checked, and flushes
 /// its folder to stable storage.
 ///
