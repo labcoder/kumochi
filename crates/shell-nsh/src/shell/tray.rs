@@ -6,7 +6,7 @@ use kumochi_protocol::message::DEFAULT_WARN_ON_WORKING_QUIT;
 use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::settings::{QuitWarningAnswer, Save};
 
-use super::{Next, Owed, Pick, Request, Shell};
+use super::{Next, Owed, Pick, Request, Shell, WindowAsk};
 use crate::platform::TrayAnchor;
 
 const SAVE_BY: Duration = Duration::from_secs(2);
@@ -153,7 +153,7 @@ impl Shell {
         match (reply, flow) {
             (Reply::MenuClosed(ticket, _), Flow::QuitAfterMenu) if current == ticket => {
                 self.tray.pending = None;
-                self.picked(Pick::Quit, now)
+                self.picked_from_menu(Some(Pick::Quit), now)
             }
             (Reply::MenuClosed(ticket, pick), Flow::Menu) if current == ticket => {
                 self.tray.pending = None;
@@ -164,10 +164,11 @@ impl Shell {
                     && let Some(session) = self.session.as_ref().filter(|s| s.open())
                 {
                     let act = self.end(super::Act::TrayQuit(session.generation()));
+                    self.owed.push(Owed::Next(Next::TrayGiveBack));
                     self.owed.extend(act.map(Owed::Act));
                     return None;
                 }
-                pick.and_then(|pick| self.picked(pick, now))
+                self.picked_from_menu(pick, now)
             }
             (Reply::QuestionClosed(ticket), Flow::Quit(_)) if current == ticket => {
                 self.tray.pending = None;
@@ -261,6 +262,21 @@ impl Shell {
                 self.quit_save_failed(ticket);
             }
         }
+    }
+
+    /// Applies a menu's pick. The Windows tray menu kept the foreground for a pick that may open
+    /// a window; unless this one asked for the window or started Quit's question, it goes back
+    /// first.
+    fn picked_from_menu(&mut self, pick: Option<Pick>, now: Instant) -> Option<Request> {
+        let from = self.owed.len();
+        let request = pick.and_then(|pick| self.picked(pick, now));
+        let window = |owed: &Owed| matches!(owed, Owed::Next(Next::Window(WindowAsk::Show { .. })));
+        if !self.owed[from..].iter().any(window)
+            && !matches!(self.tray.pending, Some((_, Flow::Quit(_))))
+        {
+            self.owed.insert(from, Owed::Next(Next::TrayGiveBack));
+        }
+        request
     }
 
     fn warn_on_working_quit(&self) -> bool {

@@ -1518,8 +1518,9 @@ custody's, so an older editor can't overwrite them after a handover.
 
 Open as window asks `presence::wanted::Surfaces` for a window generation. The native owner
 reports `Shown` and shows the contents once the new window is visible; the reducer then hides the
-old panel. A tray pick opens it in front: the menu's owner keeps the foreground the tray's click
-gave it until the window takes it (presence.md, the tray). Focus still never gates `Shown`:
+old panel. On Windows a tray pick opens it in front: the menu's owner keeps the foreground the
+tray's click gave it until the window takes it, and the pump's `Next::TrayGiveBack` returns it at
+once for a pick that opens nothing (presence.md, the tray). Focus still never gates `Shown`:
 Windows can refuse it, for example with an elevated app in front, and the requested tab's field
 focus then waits for the first real focus. A tray open that
 reuses a shown window selects its tab at once, with the same wait for the field. Back to the dock asks for a panel on the current tab and keeps the window until

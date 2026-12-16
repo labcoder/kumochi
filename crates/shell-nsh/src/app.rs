@@ -520,6 +520,7 @@ impl Component for EmptyApp {
                 Next::Tray(shell::tray::Ask::Menu(ticket, at, escape)) => {
                     Os::tray_menu(ticket, at, escape, root, &poster);
                 }
+                Next::TrayGiveBack => drop(run_on_main_thread(Os::tray_give_back)),
                 Next::Tray(ask) => quit_question.ask(ask),
                 Next::Exclusion(ask, held) => exclude(ask, held, &poster, root),
                 Next::Watch(ask) => {

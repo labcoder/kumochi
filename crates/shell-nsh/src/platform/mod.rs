@@ -315,6 +315,10 @@ pub(crate) trait Dock {
         false
     }
 
+    /// Gives back the foreground the tray menu kept for a pick's window, unless a window took
+    /// it. Only Windows lends the menu's foreground to the window a pick opens.
+    fn tray_give_back() {}
+
     /// Offers the tray's Retry under `id`, or withdraws it; whether an offer is shown.
     fn offer(id: Option<u64>) -> Option<bool>;
 

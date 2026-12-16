@@ -2,7 +2,7 @@
 //! `WM_NCDESTROY` or `forget`, comes back after Explorer restarts, and the menu returns a pick
 //! that the owner turns into its own event.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
@@ -74,6 +74,8 @@ pub struct TrayIcon {
     added: Cell<bool>,
     registration: Cell<u64>,
     menu_open: Cell<bool>,
+    /// The last standalone menu's owner, kept for the window its pick opens.
+    handed: RefCell<Option<MenuWindow>>,
     notify: Notify,
 }
 
@@ -126,6 +128,7 @@ impl TrayIcon {
             added: Cell::new(false),
             registration: Cell::new(0),
             menu_open: Cell::new(false),
+            handed: RefCell::default(),
             notify,
         };
         tray.register()?;
@@ -196,8 +199,11 @@ impl TrayIcon {
             let target = MenuTarget::Popup(owner.hwnd());
             let live = || registered() && owner.live();
             let answer = show(target, from, &live);
-            if live() && matches!(answer, Ok(MenuExit::Tracked(Some(pick))) if hands_over(pick)) {
-                owner.hand_over();
+            if live()
+                && matches!(answer, Ok(MenuExit::Tracked(Some(pick))) if hands_over(pick))
+                && owner.hand_over(previous)
+            {
+                self.handed.replace(Some(owner));
                 return answer.map(MenuExit::selection);
             }
             if owner.live() && target.borrowed(focus::foreground()) {
@@ -251,9 +257,19 @@ impl TrayIcon {
             return Ok(None);
         }
         let _turn = MenuTurn(&self.menu_open);
+        self.give_back();
         let registration = self.registration.get();
         let live = || self.registered(registration) && !destroyed.get();
         Ok(show(&live)?.filter(|_| live()))
+    }
+
+    /// Ends the last pick's handover: the foreground goes back to the app that had it unless a
+    /// window took it, and the menu's owner is destroyed. The owner calls it for a pick it
+    /// opens no window for; the next menu and `forget` end it too.
+    pub fn give_back(&self) {
+        if let Some(owner) = self.handed.take() {
+            owner.end_handover();
+        }
     }
 
     fn registered(&self, registration: u64) -> bool {
@@ -303,6 +319,7 @@ impl TrayIcon {
             // SAFETY: the icon is owned by this thread, whose modal loop is tracking its menu.
             let _ended = unsafe { EndMenu() };
         }
+        self.give_back();
         if !(self.notify)(NIM_DELETE, &self.data) {
             tracing::debug!("the tray icon was already gone");
         }
@@ -581,9 +598,9 @@ fn menu_foreground(
 }
 
 /// Whether `pick` may open a Kumochi window, which needs the foreground the tray's click gave
-/// the menu. Giving it back to the previous app first would lose it, and the window would open
-/// behind. Open keeps the give-back: the docked panel takes the front itself, and fullscreen can
-/// refuse it.
+/// the menu: given back to the previous app first, the window would open behind. The owner
+/// decides whether it does, and calls [`TrayIcon::give_back`] when not. Open keeps the
+/// immediate give-back: the docked panel takes the front itself, and fullscreen can refuse it.
 fn hands_over(pick: TrayPick) -> bool {
     matches!(
         pick,

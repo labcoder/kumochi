@@ -67,6 +67,12 @@ pub(super) fn tooltip(text: &str) {
     }
 }
 
+pub(super) fn give_back() {
+    if let Some(tray) = TIP.with_borrow(|(_, tray)| tray.upgrade()) {
+        tray.give_back();
+    }
+}
+
 pub(super) fn secondary_held() -> bool {
     TIP.with_borrow(|(_, tray)| tray.upgrade())
         .is_some_and(|tray| tray.secondary_held())

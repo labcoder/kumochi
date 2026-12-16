@@ -6,8 +6,9 @@ use windows::Win32::UI::Shell::{
     NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    HICON, IsWindow, MF_GRAYED, MF_STRING, SendMessageW, WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_NCDESTROY, WM_TIMER,
+    GWL_STYLE, GetWindowLongPtrW, HICON, IsWindow, MF_GRAYED, MF_STRING, SendMessageW, WA_INACTIVE,
+    WM_ACTIVATE, WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_TIMER,
+    WS_VISIBLE,
 };
 
 use super::{
@@ -150,13 +151,31 @@ fn exists(hwnd: HWND) -> bool {
     unsafe { IsWindow(Some(hwnd)) }.as_bool()
 }
 
+/// Whether the window's own style says shown, which a test desktop's visibility can't hide.
+fn styled_visible(hwnd: HWND) -> bool {
+    // SAFETY: a plain query of this thread's live window.
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
+    isize::try_from(WS_VISIBLE.0).is_ok_and(|visible| style & visible != 0)
+}
+
+/// Runs one standalone menu that answers `pick`, and returns the pick and its owner window.
+fn menu_picking(tray: &TrayIcon, pick: Option<TrayPick>) -> (Option<TrayPick>, HWND) {
+    let owner = Cell::new(HWND::default());
+    let answer = tray
+        .with_popup(&Cell::new(false), |target, _, _| {
+            owner.set(target.hwnd());
+            Ok(super::MenuExit::Tracked(pick))
+        })
+        .expect("a menu");
+    (answer, owner.get())
+}
+
 /// A pick that may open a Kumochi window leaves the menu's owner, and with it the foreground the
 /// tray's click gave the menu, to that window; any other pick or a dismissal ends the owner with
 /// the menu. Mutation: give every pick's foreground back, as before OSC-1761, and no owner is kept.
 #[test]
 fn a_pick_that_opens_a_window_keeps_the_menu_owner_until_its_handover_ends() {
     let tray = add(None).expect("an icon");
-    let destroyed = Cell::new(false);
     for (pick, kept) in [
         (Some(TrayPick::Settings), true),
         (Some(TrayPick::OpenWindow), true),
@@ -167,14 +186,7 @@ fn a_pick_that_opens_a_window_keeps_the_menu_owner_until_its_handover_ends() {
         (Some(TrayPick::Escape), false),
         (None, false),
     ] {
-        let owner = Cell::new(HWND::default());
-        let answer = tray
-            .with_popup(&destroyed, |target, _, _| {
-                owner.set(target.hwnd());
-                Ok(super::MenuExit::Tracked(pick))
-            })
-            .expect("a menu");
-        let owner = owner.get();
+        let (answer, owner) = menu_picking(&tray, pick);
         assert_eq!((answer, exists(owner)), (pick, kept), "{pick:?}");
         if kept {
             // SAFETY: the kept owner is this thread's live window; this is its own timer's tick.
@@ -189,6 +201,42 @@ fn a_pick_that_opens_a_window_keeps_the_menu_owner_until_its_handover_ends() {
             assert!(!exists(owner), "{pick:?}: the handover's end destroys it");
         }
     }
+}
+
+/// A kept owner never competes for the foreground: it hides once another window activates, and
+/// the owner's give-back or the next menu destroys it before that menu samples the front.
+/// Mutations: no hide on deactivation; no give-back; the next menu leaves the old owner alive.
+#[test]
+fn a_kept_owner_hides_on_deactivation_and_ends_at_give_back_or_the_next_menu() {
+    let tray = add(None).expect("an icon");
+    let (_, owner) = menu_picking(&tray, Some(TrayPick::Settings));
+    assert!(styled_visible(owner), "kept, shown and still in front");
+    // SAFETY: this thread's live window, told it lost activation, as a window taking it does.
+    unsafe {
+        SendMessageW(
+            owner,
+            WM_ACTIVATE,
+            Some(WPARAM(usize::try_from(WA_INACTIVE).expect("fits"))),
+            None,
+        )
+    };
+    assert_eq!(
+        (exists(owner), styled_visible(owner)),
+        (true, false),
+        "hidden, so Windows can't activate it again"
+    );
+    tray.give_back();
+    assert!(!exists(owner), "the owner's give-back ends it");
+    tray.give_back();
+
+    let (_, first) = menu_picking(&tray, Some(TrayPick::OpenWindow));
+    let alive_at_next_menu = Cell::new(true);
+    tray.with_popup(&Cell::new(false), |_, _, _| {
+        alive_at_next_menu.set(exists(first));
+        Ok(super::MenuExit::Tracked(None))
+    })
+    .expect("a menu");
+    assert!(!alive_at_next_menu.get(), "the next menu ends it first");
 }
 
 #[test]
