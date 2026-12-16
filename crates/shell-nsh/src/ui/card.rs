@@ -13,7 +13,9 @@ use nsh_core::element::{
     SharedString, Signal, Styled, View, cleanup, color, computed, dynamic, effect, px,
     run_on_main_thread, text, view, when,
 };
-use nsh_core::{AccessibilityRole, MacOsBackdrop, MacOsBackdropBlending, WindowsBackdrop};
+use nsh_core::{
+    AccessibilityRole, GlassEffect, MacOsBackdrop, MacOsBackdropBlending, WindowsBackdrop,
+};
 
 use crate::platform::shell::{DockGeometry, Hint, PeekCopy};
 use crate::ui::keycap::keycap;
@@ -34,22 +36,33 @@ fn surface(layer: View, reveal: Reveal) -> View {
 }
 
 /// The peek's and the panel's one ground: the `glass` tint over the system's blur when Blurred is
-/// asked for, the opaque `background` otherwise, both with a hairline. It must stay a plain
-/// sibling: a filter, an offscreen layer or a rounded clip around it would lose or spill the blur.
+/// asked for, the lighter `glass-thin` tint over the system's glass for Glass, the opaque
+/// `background` otherwise, each with a hairline. It must stay a plain sibling: a filter, an
+/// offscreen layer or a rounded clip around it would lose or spill the material.
 pub(crate) fn ground(reveal: Reveal, backdrop: Memo<Backdrop>) -> View {
     let blurred = move || backdrop.get() == Backdrop::Blurred;
-    // shortcut: Blurred is a request; a window whose blur NativeShell can't make shows the tint
-    // over unblurred content and the app isn't told. Report a gap seen on a real machine upstream.
+    let glass = move || backdrop.get() == Backdrop::Glass;
+    // shortcut: Blurred and Glass are requests; a window whose material NativeShell can't make
+    // shows the tint over unblurred content and the app isn't told. Report a gap seen upstream.
     let ground = view()
         .bg(move || {
             let t = theme();
-            match t.color(Tone::Glass.token()) {
-                Some(glass) if blurred() => glass,
-                _ => t.background,
-            }
+            let tint = match backdrop.get() {
+                Backdrop::Blurred => t.color(Tone::Glass.token()),
+                Backdrop::Glass => t.color(Tone::GlassThin.token()),
+                Backdrop::Solid => None,
+            };
+            tint.unwrap_or(t.background)
         })
         .windows_backdrop(move || blurred().then(WindowsBackdrop::default))
         .macos_backdrop(move || blurred().then(behind_window))
+        .style_with(move |s| {
+            if glass() {
+                s.glass_effect(GlassEffect::Regular)
+            } else {
+                s
+            }
+        })
         .border_1()
         .border_color(|| theme().border);
     surface(ground, reveal).opacity(move || {

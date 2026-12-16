@@ -525,7 +525,7 @@ Settings is drawn as Paper lays it out, from five more:
   the pointer's tint lies over the picture only, not behind the ring and label. The picture is
   hidden from screen readers, so the radio keeps its name, role, checked state and arrow keys.
   `settings_view::preview` draws the pictures: Dusk's and Day's skies stay the same in either
-  look, and the backdrops show this look's `glass` and `background`. The skies, the blur behind
+  look, and the backdrops show this look's `glass-thin`, `glass` and `background`. The skies, the blur behind
   and Solid's stripes are `preview-*` tokens. The picture dims while the choice can't be made.
   `ui::tab::section_tab` is the section list's row.
 
@@ -680,15 +680,20 @@ without remounting, restarting the animation, or waking a settled pose.
 ### The backdrop
 
 The peek and the Chat panel are one view, `ui::card::ground`, which grows along the reveal. What
-it asks for is `ui::theme::Backdrop`: Blurred, the default, or Solid.
+it asks for is `ui::theme::Backdrop`: Glass, the default, Blurred, or Solid. They are ordered by
+what they need from the system (Solid nothing, Blurred a blur, Glass the system's glass), and
+`ui::theme::effective` lowers the choice to the richest the system draws, so the Glass default
+is Blurred on Windows.
 
+- **Glass** (macOS 26 and later): the lighter `glass-thin` tint over NativeShell's
+  `glass_effect` (Regular), an `NSGlassEffectView` under the view's box and corners. It asks for
+  no `macos_backdrop`, which NativeShell would draw instead.
 - **Blurred:** the `glass` tint over NativeShell's per-view Windows backdrop
   (`windows_backdrop`), a host backdrop brush placed under the view's box and corners, or on
-  the Mac its behind-window, always active `NSVisualEffectView` (`macos_backdrop`), once the
-  Mac offers Blurred.
+  the Mac its behind-window, always active `NSVisualEffectView` (`macos_backdrop`).
 - **Solid:** the opaque `background`.
 
-Both get a one-point `border` hairline. The pill stays `background`. Every text field's
+Each gets a one-point `border` hairline. The pill stays `background`. Every text field's
 placeholder (`ui::theme::text_input`, which the composer and the Tasks and model searches share)
 is three quarters of `foreground`; left unset, Windows paints half, which is under 4.5:1 on the
 Tasks search's `secondary` fill on glass. On the composer's `card` over Dusk glass over a white
@@ -715,8 +720,10 @@ The root owns three values:
 - `requested`: the last confirmed choice from the brain, shared with the Settings window.
 - `drawable`: the richest backdrop the system can draw now. It starts at Solid.
 - `backdrop`: the requested material limited to what is drawable, which the ground reads.
-  If Blurred is unavailable, Settings hides its Backdrop row and the card is Solid without
-  changing the saved choice. The pill and the Settings page remain opaque.
+  Settings lists only the backdrops the system draws, richest first, and marks the effective
+  one, so a saved Glass reads as Blurred on Windows. With only Solid drawable it hides its
+  Backdrop row and the card is Solid without changing the saved choice. The pill and the
+  Settings page remain opaque.
 
 The ground's colour and its backdrop are reactive props, so a change repaints an open peek or
 panel in place.
@@ -736,10 +743,12 @@ panel in place.
 - An accepted quit queues the unsubscribe on the UI thread at once, before the binding's retire,
   whose barrier a timeout skips.
 
-On the Mac, `platform::macos::watch` feeds it through shell-core's `TransparencyWatch`: Blurred
-unless Reduce Transparency is on (System Settings → Accessibility → Display), read on the main
-thread right after subscribing to `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification`
-and again at each, which asks for no permission. Its `cursor` and
+On the Mac, `platform::macos::watch` feeds it through shell-core's `TransparencyWatch`: Solid
+while Reduce Transparency is on, otherwise Glass where AppKit has `NSGlassEffectView` (looked up
+once at start; macOS 26 and later) and Blurred before it. Reduce Transparency (System Settings →
+Accessibility → Display) is read on the main thread right after subscribing to
+`NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification` and again at each, which asks for no
+permission, so Glass falls back to Solid live. Its `cursor` and
 `primary_display` are read on shell-core's `desktop`, and its input counter is shell-core's
 `keys::input_stamp` (`CLOCK_MONOTONIC_RAW`, the brain's Mac clock); the screen and fullscreen
 watches stay dormant. The diagram below is the Windows path.

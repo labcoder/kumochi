@@ -19,8 +19,8 @@ use nsh_core::element::{
 };
 use nsh_core::time::{Clock, ClockGuard, FRAME, Instant};
 use nsh_core::{
-    AccessibilityRole, ApproxTextEngine, Command, Core, EventKind, LiveRegion, MountItem, Points,
-    Size,
+    AccessibilityRole, ApproxTextEngine, Command, Core, EventKind, GlassEffect, LiveRegion,
+    MountItem, Points, Size,
 };
 
 use super::Preset;
@@ -1482,6 +1482,17 @@ fn the_open_ground_follows_the_choice_and_the_system_in_place() {
         ),
         (300, Choice::Drawable(Backdrop::Solid)),
         (400, Choice::Drawable(Backdrop::Blurred)),
+        (500, Choice::Drawable(Backdrop::Glass)),
+        (
+            600,
+            Choice::Saved(AppearanceSettings {
+                look: theme::Look::Day,
+                backdrop: Backdrop::Glass,
+                kumo_rate: kumochi_protocol::message::KumoRate::Balanced,
+            }),
+        ),
+        (700, Choice::Drawable(Backdrop::Solid)),
+        (800, Choice::Drawable(Backdrop::Glass)),
     ]);
     let clock = Clock::manual(SystemTime::UNIX_EPOCH);
     clock.advance_to(clock.now() + Duration::from_secs(3600));
@@ -1493,7 +1504,7 @@ fn the_open_ground_follows_the_choice_and_the_system_in_place() {
     let (mut at, start) = (clock.now(), clock.now());
     let mut ground = None;
     let mut seen = Vec::new();
-    for checkpoint in [50, 150, 250, 350, 450] {
+    for checkpoint in [50, 150, 250, 350, 450, 550, 650, 750, 850] {
         while at < start + Duration::from_millis(checkpoint) {
             at += FRAME;
             clock.advance_to(at);
@@ -1517,7 +1528,11 @@ fn the_open_ground_follows_the_choice_and_the_system_in_place() {
         let (_, style) = styles
             .rfind(|(node, _)| *node == id)
             .expect("the ground's style");
-        seen.push((style.background_color.0, style.windows_backdrop.is_some()));
+        seen.push((
+            style.background_color.0,
+            style.windows_backdrop.is_some() && style.macos_backdrop.is_some(),
+            style.glass_effect,
+        ));
         assert!(
             !items
                 .iter()
@@ -1525,11 +1540,23 @@ fn the_open_ground_follows_the_choice_and_the_system_in_place() {
             "the open ground repaints in place"
         );
     }
-    let dusk_glass = (0x1212_18CC, true);
-    let day_glass = (0xFAF9_FFDB, true);
-    let day_solid = (0xFAF9_FFFF, false);
+    let dusk_blurred = (0x1212_18CC, true, GlassEffect::None);
+    let day_blurred = (0xFAF9_FFDB, true, GlassEffect::None);
+    let day_solid = (0xFAF9_FFFF, false, GlassEffect::None);
+    // 70% of 255 is 178.5, which the pin's byte rounds to 179 (0xB3).
+    let day_glass = (0xFAF9_FFB3, false, GlassEffect::Regular);
     assert_eq!(
         seen,
-        [dusk_glass, day_solid, day_glass, day_solid, day_glass]
+        [
+            dusk_blurred,
+            day_solid,
+            day_blurred,
+            day_solid,
+            day_blurred,
+            day_blurred,
+            day_glass,
+            day_solid,
+            day_glass,
+        ]
     );
 }

@@ -86,6 +86,7 @@ token_names! {
         Info = "info",
         Success = "success",
         Glass = "glass",
+        GlassThin = "glass-thin",
         Mark = "mark",
         MarkEdge = "mark-edge",
         MarkForeground = "mark-foreground",
@@ -179,11 +180,27 @@ pub(crate) const fn appearance(look: Look) -> Appearance {
     }
 }
 
-/// What the ground requests; `NativeShell` can still fail to make the blur.
-const fn effective(requested: Backdrop, drawable: Backdrop) -> Backdrop {
-    match (requested, drawable) {
-        (Backdrop::Blurred, Backdrop::Blurred) => Backdrop::Blurred,
-        _ => Backdrop::Solid,
+/// How much of the system a backdrop needs: Solid none, Blurred a blur, Glass the system's glass.
+const fn needs(backdrop: Backdrop) -> u8 {
+    match backdrop {
+        Backdrop::Solid => 0,
+        Backdrop::Blurred => 1,
+        Backdrop::Glass => 2,
+    }
+}
+
+/// Whether a system that draws up to `drawable` can draw `backdrop`.
+pub(crate) const fn draws(drawable: Backdrop, backdrop: Backdrop) -> bool {
+    needs(backdrop) <= needs(drawable)
+}
+
+/// What the ground requests: `requested`, lowered to the richest `drawable` allows.
+/// `NativeShell` can still fail to make the material.
+pub(crate) const fn effective(requested: Backdrop, drawable: Backdrop) -> Backdrop {
+    if draws(drawable, requested) {
+        requested
+    } else {
+        drawable
     }
 }
 
@@ -533,13 +550,19 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_a_system_that_can_blur_is_asked_to() {
-        assert_eq!(Backdrop::default(), Backdrop::Blurred);
+    fn a_choice_is_lowered_to_what_the_system_draws() {
+        assert_eq!(Backdrop::default(), Backdrop::Glass);
+        let (glass, blurred, solid) = (Backdrop::Glass, Backdrop::Blurred, Backdrop::Solid);
         for (choice, drawable, asked) in [
-            (Backdrop::Blurred, Backdrop::Blurred, Backdrop::Blurred),
-            (Backdrop::Blurred, Backdrop::Solid, Backdrop::Solid),
-            (Backdrop::Solid, Backdrop::Blurred, Backdrop::Solid),
-            (Backdrop::Solid, Backdrop::Solid, Backdrop::Solid),
+            (glass, glass, glass),
+            (glass, blurred, blurred),
+            (glass, solid, solid),
+            (blurred, glass, blurred),
+            (blurred, blurred, blurred),
+            (blurred, solid, solid),
+            (solid, glass, solid),
+            (solid, blurred, solid),
+            (solid, solid, solid),
         ] {
             assert_eq!(
                 effective(choice, drawable),
