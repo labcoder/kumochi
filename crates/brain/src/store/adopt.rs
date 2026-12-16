@@ -12,7 +12,6 @@
 //!
 //! Only the profile's store, a file named [`STORE_FILE`], has an old name.
 
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -128,7 +127,7 @@ fn failed(error: io::Error) -> StoreError {
 /// Removes the files named `main` with each of `suffixes`.
 fn discard(main: &Path, suffixes: &[&str]) -> Result<(), StoreError> {
     for suffix in suffixes {
-        match fs::remove_file(sidecar(main, suffix)) {
+        match platform::remove_file(&sidecar(main, suffix)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 return Err(StoreError::Adopt(error));
             }

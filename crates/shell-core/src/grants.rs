@@ -163,8 +163,8 @@ pub struct RowState {
     pub failed: bool,
     /// The system can still ask this launch: the read offers its prompt and none went out yet.
     pub prompt: bool,
-    /// This row's open attempt.
-    pub open: Option<Open>,
+    /// This row's open attempt, with the ticket its Not now ends.
+    pub open: Option<(AttemptId, Open)>,
     /// Rises whenever anything above changes.
     pub revision: u64,
 }
@@ -347,6 +347,15 @@ impl Grants {
             if attempt.phase != Phase::Out(None) {
                 return;
             }
+            if attempt.how != How::Settings
+                && matches!(
+                    route,
+                    Ok(Route::Settings(_))
+                        | Err(Refused::Unopened | Refused::Unprepared | Refused::Inactive)
+                )
+            {
+                grants.rows[index].spent = false;
+            }
             match route {
                 Ok(Route::Prompt) => grants.set_phase(Phase::Out(Some(Route::Prompt))),
                 Ok(Route::Handed) => grants.finish(End::Handed, effects),
@@ -430,15 +439,15 @@ impl Grants {
 
     fn state(&self, index: usize) -> RowState {
         let row = &self.rows[index];
-        let open = self
-            .attempt
-            .filter(|a| a.grant == row.grant)
-            .map(|a| match a.phase {
+        let open = self.attempt.filter(|a| a.grant == row.grant).map(|a| {
+            let open = match a.phase {
                 Phase::Checking(_) => Open::Checking,
                 Phase::Out(None | Some(Route::Handed)) => Open::Launching,
                 Phase::Out(Some(Route::Prompt)) => Open::Question,
                 Phase::Out(Some(Route::Settings(guide))) => Open::Settings(guide),
-            });
+            };
+            (a.id, open)
+        });
         RowState {
             seen: row.seen,
             failed: row.failed,
@@ -473,14 +482,27 @@ impl Grants {
     }
 
     /// The attempt's check found something to ask: the ask goes out.
+    /// A main press once the launch's prompt is used can only open System Settings. An ask that could
+    /// prompt takes the prompt as it goes out, so no order of reports can lose it; only a live
+    /// report that nothing prompted gives it back.
     fn dispatch(&mut self, attempt: Attempt, effects: &mut Vec<Effect>) {
-        self.set_phase(Phase::Out(None));
-        if attempt.how == How::Request
-            && let Some(index) = self.index(attempt.grant)
-        {
-            self.rows[index].spent = true;
+        let Some(index) = self.index(attempt.grant) else {
+            return;
+        };
+        let row = &mut self.rows[index];
+        let how = match attempt.how {
+            How::Main if !prompts(row) => How::Settings,
+            how => how,
+        };
+        if how != How::Settings {
+            row.spent = true;
         }
-        effects.push(Effect::Ask(attempt.id, attempt.grant, attempt.how));
+        self.attempt = Some(Attempt {
+            how,
+            phase: Phase::Out(None),
+            ..attempt
+        });
+        effects.push(Effect::Ask(attempt.id, attempt.grant, how));
     }
 
     /// Clears the open attempt, then lets go of what it holds.
@@ -488,6 +510,11 @@ impl Grants {
         let Some(attempt) = self.attempt.take() else {
             return;
         };
+        // The attempt's reads die with it: nothing it started may change the row or read again.
+        if let Some(index) = self.index(attempt.grant) {
+            self.rows[index].reading = None;
+            self.rows[index].again = false;
+        }
         if matches!(attempt.phase, Phase::Out(Some(Route::Settings(_)))) {
             effects.push(Effect::Helper(None));
         }

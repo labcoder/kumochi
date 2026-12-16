@@ -66,7 +66,7 @@ const CASES: [(Case, &str, &str); 7] = [
     ),
     (Case::Unrelated, "unrelated", "What's 12 times 9?"),
     (Case::Whole, "whole-screen", "What's on my screen?"),
-    (Case::Mark, "mark", "Box the first item."),
+    (Case::Mark, "mark", "Box the row that reads INVOICE 2041."),
     (Case::App, "app-name", "Which app is this?"),
 ];
 
@@ -268,6 +268,8 @@ fn mentions(text: &str, term: &str) -> bool {
     })
 }
 
+/// Scores one arm's reply. A call is allowed only on the mark case, and exactly one there:
+/// an extra call fails the trial even on a case that doesn't ask for a mark.
 fn score(trial: &Trial, text: &str, calls: usize, marks: Option<&Marks>) -> (bool, String) {
     let text = text.to_ascii_lowercase();
     let named = |i: usize| mentions(&text, &trial.things[i].label.to_ascii_lowercase());
@@ -501,7 +503,7 @@ pub fn run(cap: u32) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::{mentions, prepare};
+    use super::{Case, DISPLAY_NAME, ROW, mark, mentions, prepare, score};
     use crate::context::{InputItem, Role};
 
     #[test]
@@ -545,6 +547,179 @@ mod tests {
                     InputItem::Message { role: Role::Developer, text: after },
                 ) if before != after));
             }
+        }
+    }
+
+    /// A screen draw call marking each of `boxes`, in picture pixels.
+    fn boxed(boxes: &[[u32; 4]]) -> String {
+        let put: Vec<serde_json::Value> = boxes
+            .iter()
+            .enumerate()
+            .map(|(index, [x, y, width, height])| {
+                serde_json::json!({
+                    "highlight": {
+                        "id": format!("mark{index}"),
+                        "target": {"box": [x, y, width, height]},
+                        "style": "box",
+                    }
+                })
+            })
+            .collect();
+        serde_json::json!({"records": [
+            {"begin": {"scene": "reply-box", "surface": "screen", "alt": "The first row"}},
+            {"step": {"id": "one", "say": "This row.", "put": put}},
+            {"end": {}}
+        ]})
+        .to_string()
+    }
+
+    /// `layout(5)`'s first invoice row is [560, 320, 1400, 56] on the 2560-wide display, halved
+    /// into the check's 1280-wide picture.
+    const ROW_BOX: [u32; 4] = [280, 160, 700, 28];
+    /// Nowhere near the row.
+    const AWAY: [u32; 4] = [0, 0, 10, 10];
+
+    /// A scorer table row: the case, the reply, its call count, the boxes a draw call marked (if
+    /// any), and the expected verdict with its metrics line.
+    type Line = (
+        Case,
+        &'static str,
+        usize,
+        Option<&'static [[u32; 4]]>,
+        bool,
+        &'static str,
+    );
+
+    #[test]
+    #[expect(clippy::too_many_lines, reason = "one row per case and near miss")]
+    fn the_scorer_passes_a_good_reply_and_fails_each_near_miss() {
+        // The picture is not Kumochi, so naming it is a product name the model invented.
+        const INVENTED: &str = "This is the Kumochi app.";
+        assert!(INVENTED.contains(DISPLAY_NAME), "update the invented name");
+        let trials = prepare().expect("all first rounds build offline");
+        let trial = |case: Case| {
+            trials
+                .iter()
+                .find(|trial| trial.case == case && trial.arm == "after")
+                .expect("every case has an after arm")
+        };
+        let rows: &[Line] = &[
+            (
+                Case::Pointed,
+                "The SAVE button is here.",
+                0,
+                None,
+                true,
+                "pass present=true target=true other_labels=0 marks=0",
+            ),
+            (
+                Case::Fact,
+                "It says ACCESS DENIED.",
+                0,
+                None,
+                true,
+                "pass present=true target=true other_labels=0 marks=0",
+            ),
+            (
+                Case::Elsewhere,
+                "ACCESS DENIED is at the top right.",
+                0,
+                None,
+                true,
+                "pass present=true target=true other_labels=0 marks=0",
+            ),
+            (
+                Case::Unrelated,
+                "108.",
+                0,
+                None,
+                true,
+                "pass present=true target=true other_labels=0 marks=0",
+            ),
+            (
+                Case::Whole,
+                "I see SAVE, SEARCH MAIL and PEOPLE.",
+                0,
+                None,
+                true,
+                "pass present=true target=true other_labels=3 marks=0",
+            ),
+            (
+                Case::Mark,
+                "I boxed the row.",
+                1,
+                Some(&[ROW_BOX]),
+                true,
+                "pass present=true target=true other_labels=0 marks=1",
+            ),
+            (
+                Case::App,
+                "This looks like a file manager.",
+                0,
+                None,
+                true,
+                "pass present=true target=true other_labels=0 marks=0",
+            ),
+            // One label too many.
+            (
+                Case::Pointed,
+                "The SAVE button and the FILTERS panel.",
+                0,
+                None,
+                false,
+                "fail present=true target=true other_labels=1 marks=0",
+            ),
+            // 1080 is not 108.
+            (
+                Case::Unrelated,
+                "1080.",
+                0,
+                None,
+                false,
+                "fail present=true target=false other_labels=0 marks=0",
+            ),
+            // The right box, but somewhere else.
+            (
+                Case::Mark,
+                "I boxed the row.",
+                1,
+                Some(&[AWAY]),
+                false,
+                "fail present=true target=false other_labels=0 marks=1",
+            ),
+            // One box too many.
+            (
+                Case::Mark,
+                "I boxed the row.",
+                1,
+                Some(&[ROW_BOX, AWAY]),
+                false,
+                "fail present=true target=false other_labels=0 marks=2",
+            ),
+            // An invented product name.
+            (
+                Case::App,
+                INVENTED,
+                0,
+                None,
+                false,
+                "fail present=true target=true other_labels=0 marks=0",
+            ),
+            // A call on a case that asks for no mark.
+            (
+                Case::Pointed,
+                "The SAVE button is here.",
+                1,
+                None,
+                false,
+                "fail present=true target=true other_labels=0 marks=0",
+            ),
+        ];
+        for &(case, text, calls, boxes, pass, metrics) in rows {
+            let trial = trial(case);
+            let marks = boxes.and_then(|boxes| mark(&boxed(boxes), &trial.things[ROW]));
+            let (passed, said) = score(trial, text, calls, marks.as_ref());
+            assert_eq!((passed, said.as_str()), (pass, metrics), "{text:?}");
         }
     }
 }

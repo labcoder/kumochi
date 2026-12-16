@@ -358,13 +358,20 @@ pub(crate) const DATA_ROOT_ERROR: &str = "macOS Application Support folder is un
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use fs::{config_dir, data_dir};
 #[cfg(unix)]
-pub(crate) use fs::{confirm_file, flush_file, publish_file};
+pub(crate) use fs::{confirm_file, entry_is_file, flush_file, len, publish_file, remove_file};
 #[cfg(not(windows))]
 pub use fs::{free_space, links_unsupported, model_free_space, replace_file};
 #[cfg(unix)]
 pub use unix::product_folder;
 #[cfg(windows)]
-pub(crate) use windows::{confirm_file, flush_file, publish_file};
+pub(crate) use windows::{confirm_file, entry_is_file, flush_file, len, publish_file, remove_file};
+
+/// Whether nothing is named `path`, not following a link there; an entry that can't be checked
+/// may be there.
+#[cfg(any(unix, windows))]
+pub(crate) fn missing(path: &std::path::Path) -> bool {
+    entry_is_file(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
 #[cfg(target_os = "macos")]
 #[path = "macos/folders.rs"]
 mod folders;
