@@ -157,14 +157,14 @@ pub(in crate::startup) fn clear_held(lock: &platform::InstanceLock) -> Result<()
     if !lock.intact() {
         return Err(root_refusal());
     }
-    erase_gate(crate::erase::owed_held(lock))
+    erase_gate(&crate::erase::owed_held(lock))
 }
 
 /// What the erase markers' read means for a start: an erase they confirm is owed refuses as owed
 /// (80). A read that failed, or markers that contradict each other, confirm nothing either way,
 /// so they refuse as custody's root does (76), never as owed and never as nothing owed.
 pub(in crate::startup) fn erase_gate<T>(
-    read: Result<Option<T>, platform::Untrusted>,
+    read: &Result<Option<T>, platform::Untrusted>,
 ) -> Result<(), BrainError> {
     match read {
         Ok(None) => Ok(()),

@@ -281,9 +281,9 @@ async fn a_possible_erase_refuses_after_admission_without_opening_the_store() {
 fn only_a_confirmed_erase_refuses_as_owed() {
     use crate::platform::Untrusted;
 
-    assert!(matches!(erase_gate(Ok::<Option<()>, _>(None)), Ok(())));
+    assert!(matches!(erase_gate(&Ok::<Option<()>, _>(None)), Ok(())));
     assert!(matches!(
-        erase_gate(Ok(Some(()))),
+        erase_gate(&Ok(Some(()))),
         Err(BrainError::EraseOwed)
     ));
     for error in [
@@ -294,7 +294,7 @@ fn only_a_confirmed_erase_refuses_as_owed() {
     ] {
         assert!(
             matches!(
-                erase_gate::<()>(Err(error)),
+                erase_gate::<()>(&Err(error)),
                 Err(BrainError::Store(StoreError::Folder(refused)))
                     if refused.kind() == io::ErrorKind::AlreadyExists
             ),

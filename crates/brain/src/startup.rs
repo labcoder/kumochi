@@ -651,7 +651,7 @@ fn open_state_held(
     // when this platform's credential store can name every entry. Custody's loan reads through
     // its held chain, as the erase gate did; a test's own lock reads its folder by pathname.
     parent_bound::erase_gate(
-        profile
+        &profile
             .custody()
             .map_or_else(|| erase::owed(&folder), erase::owed_held),
     )?;
