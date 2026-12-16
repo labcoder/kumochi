@@ -333,8 +333,9 @@ to 0 on settling.
 `presence::kumo::task::Attention` follows the NativeShell reducer's link events. Settings
 identify Kumo's main thread. The brain's latest live run shows Thinking while its phase is
 Thinking, on Kumo's chat or a task; after that only a run on another thread contributes Working,
-whether or not this shell sent the turn, and Kumo's own streaming reply leaves Ready to its reply
-expression. A matching thread row may supply its title.
+whether or not this shell sent the turn. Kumo's own streaming reply adds no run mood: foreground
+cues and notices still win, otherwise its reply expression can sit on Ready or, with voice off,
+Quiet. A matching thread row may supply its title.
 Terminal marks come only from the current pair's committed attention snapshot, not from the
 terminal run phase or a task list read. A live completion names its own task for the 1.5-second
 hop, then the standing notice returns. A standing Done still has its title and status but doesn't
