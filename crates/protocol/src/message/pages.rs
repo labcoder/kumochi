@@ -109,6 +109,12 @@ pub struct TaskTotals {
     pub earlier: u32,
     /// Tasks with no real activity for over [`TaskFact::QUIET_MS`].
     pub sleeping: u32,
+    /// The one admitted working task, when this list holds it. It stays in its saved bucket
+    /// above; a reader that shows it as Working moves it there. A reader reads the page again
+    /// only when this names a different run than its newest announcement, or when a committed
+    /// change invalidates the list; `None` is not evidence that the task stopped, since a list
+    /// that excludes it reports none too.
+    pub working: Option<TaskWorking>,
     /// Unix milliseconds the states were read at, which a page's task facts share.
     pub as_of_ms: i64,
 }
@@ -161,6 +167,15 @@ pub struct ThreadRow {
 
 /// The most bytes of [`ThreadRow::last_line`].
 pub const MAX_LAST_LINE_BYTES: usize = 200;
+
+/// The working task as one task list holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskWorking {
+    /// The admitted task and run.
+    pub task: WorkingTask,
+    /// The state it's saved in, which the list's totals still count it in.
+    pub saved: TaskState,
+}
 
 /// How many awake tasks need you and how many sleep, over every live task.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -609,6 +624,13 @@ mod tests {
                     done: 2,
                     earlier: 3,
                     sleeping: 4,
+                    working: Some(TaskWorking {
+                        task: WorkingTask {
+                            thread: ThreadId(7),
+                            run: RunId(9),
+                        },
+                        saved: TaskState::Earlier,
+                    }),
                     as_of_ms: 5,
                 },
             },
@@ -624,7 +646,9 @@ mod tests {
         for (page, bytes) in [
             (
                 window,
-                &[29, 9, 0, 0, 0, 1, 10, 7, 0, 0xac, 2, 1, 2, 3, 4, 10][..],
+                &[
+                    29, 9, 0, 0, 0, 1, 10, 7, 0, 0xac, 2, 1, 2, 3, 4, 1, 7, 9, 0, 10,
+                ][..],
             ),
             (changed, &[29, 9, 1]),
             (narrow, &[29, 9, 2]),

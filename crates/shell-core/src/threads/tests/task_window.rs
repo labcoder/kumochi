@@ -31,6 +31,7 @@ const TOTALS: TaskTotals = TaskTotals {
     done: 2,
     earlier: 3,
     sleeping: 4,
+    working: None,
     as_of_ms: 9,
 };
 

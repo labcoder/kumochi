@@ -167,6 +167,7 @@ fn threads(request: u32) -> StoreOp {
             search: None,
             after: None,
         },
+        working: None,
     }
 }
 
@@ -197,6 +198,7 @@ fn admitted_pages_keep_their_end_while_queued_and_at_the_writer_barrier() {
                     search: None,
                     after: None
                 },
+                working: None,
             }));
             if !queued {
                 running.saw(|seen| *seen == Seen::ReadWaiting);
@@ -254,6 +256,7 @@ fn admitted_page_sql_uses_the_existing_scoped_handler() {
                 search: None,
                 after: None
             },
+            working: None,
         }));
         heard.recv_timeout(PATIENCE).unwrap();
         if deadline {
@@ -295,6 +298,7 @@ fn a_page_read_that_runs_out_answers_page_failed_while_its_lease_can_still_send_
             search: None,
             after: None
         },
+        working: None,
     }));
     heard.recv_timeout(PATIENCE).unwrap();
     *key.control.test.time.lock().unwrap() =
@@ -333,6 +337,7 @@ fn page_handler_install_and_cleanup_failures_never_return_partial_success() {
                 search: None,
                 after: None
             },
+            working: None,
         }));
         assert_eq!(
             running.ack(),
@@ -383,6 +388,7 @@ fn admitted_page_side_slot_and_swap_waits_observe_cancel_eof_and_end() {
                     search: None,
                     after: None
                 },
+                working: None,
             }));
             let until = std::time::Instant::now() + PATIENCE;
             while !key

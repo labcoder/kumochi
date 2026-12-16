@@ -212,7 +212,8 @@ fn route_choice_unknown_or_missing_kind_never_becomes_absent() {
                     PageOf::Threads {
                         search: None,
                         after: None
-                    }
+                    },
+                    None,
                 )
                 .is_err()
         );
@@ -241,6 +242,7 @@ fn route_choice_pages_keep_unknown_models_and_routes_without_a_catalog() {
                     search,
                     after: None,
                 },
+                None,
             )
             .expect("cold page");
         let DataToShell::ThreadList { threads, .. } = page else {
@@ -271,7 +273,7 @@ fn list(store: &Store, after: Option<ThreadCursor>) -> (Vec<ThreadRow>, Option<T
         search: None,
         after,
     };
-    let reply = store.pages().read_page(1, page).expect("page");
+    let reply = store.pages().read_page(1, page, None).expect("page");
     assert!(frame::encode(&reply, Pipe::Data).expect("frame").len() <= MAX_PAGE_BYTES);
     let DataToShell::ThreadList { threads, next, .. } = reply else {
         panic!("a list")
@@ -720,7 +722,7 @@ fn a_bad_slug_fails_the_page_even_with_an_unknown_effort() {
         after: None,
     };
     assert!(matches!(
-        store.pages().read_page(1, page),
+        store.pages().read_page(1, page, None),
         Err(StoreError::Read)
     ));
 }
