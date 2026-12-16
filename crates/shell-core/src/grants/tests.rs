@@ -630,6 +630,22 @@ fn a_handoffs_ask_macos_instead_refused_unasked_gives_the_prompt_back() {
     }
 }
 
+/// A report with no ask out in an open handoff is stray. Mutation: let it spend the prompt.
+#[test]
+fn a_stray_report_in_an_open_handoff_keeps_the_prompt() {
+    for route in [Ok(Route::Prompt), Ok(Route::Handed), Err(Refused::Spent)] {
+        let (mut grants, id) = following();
+        let row = grants.row(Grant::Keys);
+        assert_eq!(grants.asked(id, route), [], "{route:?}");
+        assert_eq!(grants.row(Grant::Keys), row, "{route:?}");
+        assert_eq!(
+            grants.press(Grant::Keys, revision(&grants, Grant::Keys), How::Request),
+            [Effect::Ask(id, Grant::Keys, How::Request)],
+            "{route:?}"
+        );
+    }
+}
+
 /// A drop's read is out and another is wanted as the person ends the handoff. Mutations: let the
 /// ended attempt's reads change the row or read again.
 #[test]
