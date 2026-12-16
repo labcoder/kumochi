@@ -15,7 +15,7 @@ use super::{Act, Next, Offer, Owed, Scenes, Shell, copy};
 use crate::platform::erase::{Page, Press, Screen};
 use crate::platform::settings_view::{GeneralDisplay, PrivacyDisplay, VoiceDisplay, VoicePress};
 use crate::platform::welcome_view::Detail;
-use crate::ui::theme::Backdrop;
+use crate::ui::theme::draws;
 
 impl Shell {
     /// Tells `Runs` what the link said of the erase, ahead of the event's own handling. A new
@@ -115,8 +115,10 @@ impl Shell {
     pub(super) fn appearance_pressed(&mut self, generation: u64, change: AppearanceChange) {
         if self.prefs.view_generation() == Some(generation)
             && !self.inert()
-            && (change != AppearanceChange::Backdrop(Backdrop::Blurred)
-                || self.drawable == Backdrop::Blurred)
+            && match change {
+                AppearanceChange::Backdrop(choice) => draws(self.drawable, choice),
+                AppearanceChange::Look(_) | AppearanceChange::KumoRate(_) => true,
+            }
             && let Some(session) = self
                 .session
                 .as_ref()

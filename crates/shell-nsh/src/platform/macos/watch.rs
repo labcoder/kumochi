@@ -10,18 +10,13 @@ use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use kumochi_shell_core::platform::macos::desktop::{self, TransparencyWatch};
 use kumochi_shell_core::platform::macos::keys::input_stamp;
 use nsh_platform_macos::objc2::MainThreadMarker;
+use nsh_platform_macos::objc2::runtime::AnyClass;
 
 use super::Mac;
 use crate::platform::Watch;
 use crate::platform::dormant::Unwatched;
 use crate::platform::shell::{NativeEvent, WatchAsk};
 use crate::ui::theme::Backdrop;
-
-// shortcut: the Mac's blur under the peek and panel hasn't been seen on a desk build, so the dock
-// stays Solid and Settings hides its Backdrop row; set true once a signed-bundle visual check shows
-// Blurred over a busy desktop and Reduce Transparency toggled live.
-/// Whether the Mac offers Blurred where Reduce Transparency is off.
-const BLUR_SEEN: bool = false;
 
 thread_local! {
     /// The UI thread's Reduce Transparency watch, from `backdrop_start` to `backdrop_stop`.
@@ -51,16 +46,18 @@ impl Watch for Mac {
         None
     }
 
-    /// Blurred unless Reduce Transparency is on, now and at each change, once [`BLUR_SEEN`].
+    /// Solid while Reduce Transparency is on, now and at each change; otherwise Glass where `AppKit`
+    /// has `NSGlassEffectView` (macOS 26 and later), Blurred before it.
     fn backdrop_start(route: Sender<NativeEvent>) -> Result<(), Unwatched> {
         let mtm = MainThreadMarker::new().ok_or(Unwatched)?;
+        let richest = if AnyClass::get(c"NSGlassEffectView").is_some() {
+            Backdrop::Glass
+        } else {
+            Backdrop::Blurred
+        };
         let watch = TransparencyWatch::new(
             move |reduced| {
-                let drawable = if BLUR_SEEN && !reduced {
-                    Backdrop::Blurred
-                } else {
-                    Backdrop::Solid
-                };
+                let drawable = if reduced { Backdrop::Solid } else { richest };
                 // The channel is unbounded; it is closed only once the shell has gone.
                 drop(route.try_send(NativeEvent::Drawable(drawable)));
             },

@@ -38,12 +38,7 @@ fn answered(id: &str, output: &str) -> InputItem {
 }
 
 fn picture() -> Jpeg {
-    Jpeg::sealed(
-        Zeroizing::new(vec![0xFF, 0xD8, 0xFF]),
-        [8, 8],
-        #[cfg(windows)]
-        None,
-    )
+    Jpeg::sealed(Zeroizing::new(vec![0xFF, 0xD8, 0xFF]), [8, 8], None)
 }
 
 fn request(input: Vec<InputItem>) -> ModelRequest {

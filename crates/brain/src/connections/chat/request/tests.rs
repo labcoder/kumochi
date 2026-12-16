@@ -23,12 +23,7 @@ fn sealed(len: usize, fill: &[u8]) -> Jpeg {
         .take(len)
         .copied()
         .collect();
-    Jpeg::sealed(
-        Zeroizing::new(bytes),
-        [8, 8],
-        #[cfg(windows)]
-        None,
-    )
+    Jpeg::sealed(Zeroizing::new(bytes), [8, 8], None)
 }
 
 fn json_of(messages: &[Message<'_>], tools: &[ToolSchema]) -> Result<String, Refused> {

@@ -110,12 +110,30 @@ pub(crate) fn owed(local: &Path) -> Result<Option<Owed>, Untrusted> {
         Err(Untrusted::Missing) => return Ok(None),
         held => held?,
     };
-    let mut found = [None; MARKERS.len()];
-    for (found, name) in found.iter_mut().zip(MARKERS) {
-        *found = platform::marker(&local.join(name))?
+    decide(|name| {
+        platform::marker(&local.join(name))?
             .map(|marker| marker.len())
             .transpose()
-            .map_err(|_| Untrusted::Io)?;
+            .map_err(|_| Untrusted::Io)
+    })
+}
+
+/// [`owed`] in the product folder custody holds, read through its held chain. Under custody that
+/// folder can't be missing, so a chain that no longer passes is an error, never nothing owed.
+///
+/// # Errors
+/// The markers' or the chain's refusal.
+pub(crate) fn owed_held(lock: &platform::InstanceLock) -> Result<Option<Owed>, Untrusted> {
+    decide(|name| lock.marker_len(name))
+}
+
+/// What the markers say is owed, given each one's length as `len` reads it.
+fn decide(
+    mut len: impl FnMut(&str) -> Result<Option<u64>, Untrusted>,
+) -> Result<Option<Owed>, Untrusted> {
+    let mut found = [None; MARKERS.len()];
+    for (found, name) in found.iter_mut().zip(MARKERS) {
+        *found = len(name)?;
     }
     let [keep, remove, keep_proved, remove_proved] = found;
     let models = match (

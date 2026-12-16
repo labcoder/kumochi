@@ -14,6 +14,7 @@ use crate::ui::text::caption;
 // shortcut: Chat is the only job; Drawing's row waits on its own setting (OSC-1539).
 pub(super) fn content(
     screen: Signal<Screen>,
+    visible: impl Fn() -> bool + Copy + 'static,
     generation: Option<u64>,
     preference: impl Fn(u64, PreferencePress) + Clone + 'static,
 ) -> impl IntoElement {
@@ -33,7 +34,7 @@ pub(super) fn content(
             move |_| {
                 model_chip(
                     chip,
-                    move || screen.with(|s| s.appearance_generation.is_some()),
+                    move || visible() && screen.with(|s| s.appearance_generation.is_some()),
                     Placement::Bottom,
                     pick,
                 )

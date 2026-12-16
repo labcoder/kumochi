@@ -66,10 +66,20 @@ jobs:
         run: >-
           cargo test --locked --offline --no-fail-fast -p kumochi-brain --features first-light
           --lib --bins -- draw_stream_tests:: text_observation:: parent_bound:: draw_replay
+      - name: Parent-bound tests (default features)
+        run: >-
+          cargo test --locked --offline --no-fail-fast
+          -p kumochi-brain --lib startup::parent_bound::
+      - name: Brain entry tests
+        run: cargo test --locked --offline --no-fail-fast -p kumochi-brain --test entry
       - name: macOS worker custody tests
         run: >-
           cargo test --locked --offline --no-fail-fast
           -p kumochi-brain --lib platform::process::
+      - name: Mac model facade, model download and GPU voice load tests
+        run: >-
+          cargo test --locked --offline --no-fail-fast
+          -p kumochi-brain --lib -- platform::protected:: voice::download:: voice_gpu::supervisor::
       - name: Shared microphone tests
         run: >-
           cargo test --locked --offline --no-fail-fast
@@ -78,9 +88,9 @@ jobs:
         run: >-
           cargo test --locked --offline --no-fail-fast
           -p kumochi-brain -p kumochi-shell-core --lib platform::trust_roots::mac_tls::
-      - name: Shell logging tests
+      - name: Logging tests
         run: >-
-          cargo test --locked --offline --no-fail-fast -p kumochi-shell-core --lib platform::logging::
+          cargo test --locked --offline --no-fail-fast -p kumochi-logging
       - name: Host anchor and custody tests
         run: >-
           cargo test --locked --offline --no-fail-fast

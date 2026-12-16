@@ -12,7 +12,6 @@ pub(crate) const MAX_SIDE: u32 = 8192;
 #[derive(Default)]
 pub(crate) struct RawFrame {
     /// Registered while the allocation holds pixels; dropped once it's scrubbed, before it's freed.
-    #[cfg(windows)]
     dump: Option<crate::platform::DumpExclusion>,
     bgra: Vec<u8>,
     filled: [u32; 2],
@@ -43,7 +42,6 @@ impl RawFrame {
             self.release();
         }
         self.bgra.resize(len, 0);
-        #[cfg(windows)]
         if self.dump.is_none() {
             self.dump =
                 crate::platform::DumpExclusion::new(self.bgra.as_ptr(), self.bgra.capacity());
@@ -83,8 +81,7 @@ impl RawFrame {
         let capacity = self.bgra.capacity();
         self.bgra.resize(capacity, 0);
         self.bgra.as_mut_slice().zeroize();
-        #[cfg(windows)]
-        drop(self.dump.take());
+        self.dump = None;
         #[cfg(test)]
         if let Some(audit) = &self.audit {
             let _sent = audit.send(self.bgra.clone());

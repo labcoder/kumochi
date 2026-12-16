@@ -205,9 +205,9 @@ the held descriptor is what's checked from then on.
 ```mermaid
 flowchart TD
   admit["admit: fence, custody, fence, item, READY,<br/>handshake, greeting, fence, claim"]
-  stage["stage: fence, ready, fence, preflight, live check,<br/>init, open, accounts, Brain, containment"]
+  stage["stage: fence, ready, fence, preflight, live check,<br/>erase gate, log, fence, open, accounts, Brain, containment"]
   serve["serve: ShellTuning, then both legs"]
-  settle["settle: quit or close, the helpers, the legs,<br/>the item, custody, then the process services"]
+  settle["settle: quit or close, the helpers, the legs,<br/>the item, custody, then the log off the dispatcher"]
   admit --> stage --> serve --> settle
   admit -- refused --> settle
   stage -- refused --> settle
@@ -260,11 +260,32 @@ support table refuses before that anyway. On first light:
   admitted answers `Refused`. Custody's root, its lock and the item exist by then, and
   settlement deletes the item; no store, authority, settings file or vault has opened. Every other
   build refuses at `ready` first.
-- `init` installs the panic hook and starts deferred scene destruction, with no file sink. The
-  brain has no log at first light; that's a first-light-only gap, not G-2 evidence, and the
-  admitted brain log (L1) lands before the feature leaves the support table.
+- `clear` is the erase gate, for the product folder custody holds. A root moved from custody's
+  chain refuses first (`Refused`, 76, and 70 at exit, since settlement then fails the instance),
+  before anything is read or made in it. Then it reads the erase markers through custody's held
+  chain (`AdmittedLock::marker_len`), with no pathname and no descriptor lent. An erase the markers
+  confirm is `EraseOwed` (80), with no brain log line and no store write. A read that fails, a
+  marker it can't admit, or markers for both model choices confirm nothing either way, so they're
+  `Refused` (76), never owed and never nothing owed. Under custody the root can't be missing.
+- `log` installs the panic hook and starts deferred scene destruction on the calling thread, so
+  the scene service runs before `open` and any intake. Then it makes or admits `logs` through the
+  held chain (`AdmittedLock::open_logs`), which refuses a moved root, a link or anything unsafe
+  there. It returns the logger's blocking start, which the root runs under `spawn_blocking`: it
+  installs the shared admitted logger ([logging](logging.md)) as the process's subscriber and
+  writes `brain started` with the build, identity and edition, as the Windows brain does. A
+  refused `logs` or a logger that won't install is `Refused` (76), and nothing opens. The fence
+  runs again after it, so a slow start opens no state for a shell that's gone. The root keeps the
+  logger until settlement and closes it after custody, off the dispatcher, since its close joins
+  the writer thread. A start whose wait was dropped closes its logger off the dispatcher too, but
+  with no ordering against custody: an abandoned run never settles. Production runs the root to
+  settlement.
+  The shell's first touch has made its own `logs` by then, so an erase-owed start can leave that
+  folder and the shell's line recording 80, its only record of why the start stopped.
 - `open` runs once per process. Custody's held chain must still pass; a root moved from it, or a
-  second `open`, refuses before SQLite opens. On a normal start the store, authority and settings open
+  second `open`, refuses before SQLite opens. It reads the erase markers again through custody's
+  loan, the same held read and the same answer as `clear`. This recheck comes after the log
+  started, so an erase confirmed only here (a marker made since `clear`) ends 80 with the start
+  line written. On a normal start the store, authority and settings open
   what an earlier run left. Authority admission precedes `Store::recover`. Recovery can mark a purge
   pending; first light has no native free-space or store-swap support to finish one.
   A same-user rename between the check and SQLite's pathname open stays possible; this isn't a
@@ -285,8 +306,11 @@ support table refuses before that anyway. On first light:
   preflight's latched answer. A valid legacy authority admits history only, not a vault.
 - `containment` is none: no Job and no helpers, so voice, Claude Code, the screen worker and
   speech stay unavailable. Worker assembly needs Kernel containment, so it can't run here.
-- The engine gets one model request. OAuth and catalog traffic don't draw on it, a second round
-  fails as spent, and the count is shared with the prerequisites so tests can read it.
+- The engine sends within the budget the prerequisites are given. Production passes one model
+  request (`FirstLight::production`): OAuth and catalog traffic don't draw on it, and a second round
+  fails as spent. Tests inject their own budget and read its shared count. The fixtures that
+  assert no request was sent hold one that counts every request, so the check doesn't depend on
+  production's cap. The draw replay's single run comes from its own receipt, not from this budget.
 
 ## Crates
 
@@ -378,9 +402,10 @@ The brain reaches every shared protected operation through one facade, `platform
 with one signature per operation on every target; Windows-only operations such as `hold_file` stay
 direct calls into `kumochi-storage`. On Windows the facade forwards to `kumochi-storage`. On macOS
 `hold_chain` and `owner_only_dir` forward, `private_dir` has nothing to add to a folder that is
-already private, and model holds use the generic chain; markers, plain holds, deletion and the
-other model operations return `Unsupported` until the native adapters are activated, except that
-an absent marker reads as none, so a profile that never owed anything opens. A marker is a
+already private, and the model operations forward to storage's anchored ones (OSC-1509);
+markers, plain holds and generic deletion return `Unsupported` until the erase's native adapters
+are activated, except that an absent marker reads as none, so a profile that never owed anything
+opens. A marker is a
 `Marker` on both systems, read with `len` and deleted with `unmark`. Deletion and marker
 durability still differ: macOS flushes the folder after an unmark or a deleted tree, checks the
 tree's own parent chain, and stops 32 folders deep, while Windows relies on the caller's held
@@ -415,7 +440,10 @@ That has to fail safe, so test support only ever takes something away: a device 
 stub that reports itself unavailable, never the other way round.
 
 Storage's test support can't fail safe that way: its pause hooks stall a protected walk or write,
-and the Mac's model anchor moves where models live. Neither can the vendored NativeShell crates':
+and the Mac's model anchor moves where models live. With test support on, the Mac's model anchor
+is only the one a test sets: before that, finding the anchor refuses `Io` rather than falling back
+to the user's real Application Support, and setting it refuses a root that shares a folder with
+that Support folder, resolved through links. Neither can the vendored NativeShell crates':
 nsh-engine's hooks remove a Direct3D 12 device or fail a shader visual's waits, and
 nsh-platform-windows's turns them on. So `kumochi-storage`, `nsh-engine` and `nsh-platform-windows` refuse
 to compile `test-support` without debug assertions, and no release build can carry them, whatever

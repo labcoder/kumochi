@@ -1185,12 +1185,7 @@ fn a_pictured_key_turns_compaction_rewrite_and_title_carry_no_picture() {
             encoded[4..encoded.len() - 4].to_owned()
         }))
         .collect();
-    let jpeg = Jpeg::sealed(
-        Zeroizing::new(bytes.clone()),
-        [8, 8],
-        #[cfg(windows)]
-        None,
-    );
+    let jpeg = Jpeg::sealed(Zeroizing::new(bytes.clone()), [8, 8], None);
     let mut world = world("key-pictured-jobs");
     let main = world.main;
     let (_, pictured) = world.run(Some(main), "look at this", None);

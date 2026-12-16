@@ -31,14 +31,14 @@ use windows_sys::Win32::System::Threading::{
 use kumochi_storage::user_sid;
 
 use crate::platform::{BridgeConnectError, ClientRefused, Instance, Job};
+use crate::shell_process::{CommitGate, ShellProcess, Unconfirmed, Verdict};
 
 /// The brain's end of a pipe.
 pub type PipeServer = NamedPipeServer;
 
 pub(crate) type PipeClient = NamedPipeClient;
 
-pub(crate) static GATE_SHELL: std::sync::OnceLock<super::super::ShellProcess> =
-    std::sync::OnceLock::new();
+pub(crate) static GATE_SHELL: std::sync::OnceLock<ShellProcess> = std::sync::OnceLock::new();
 
 pub(crate) fn admit_gate(pid: std::num::NonZeroU32) -> io::Result<()> {
     let handle = open_process(
@@ -53,7 +53,7 @@ pub(crate) fn admit_gate(pid: std::num::NonZeroU32) -> io::Result<()> {
     {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    let shell = super::super::ShellProcess::new(pid.get(), handle);
+    let shell = ShellProcess::native(pid.get(), ShellOwner(handle));
     kumochi_storage::GateRun::brain(pid, session_id()?, || matches!(shell.exited(), Ok(false)))
         .map_err(io::Error::other)?;
     GATE_SHELL
@@ -279,7 +279,7 @@ pub fn client_process(server: &NamedPipeServer) -> io::Result<OwnedHandle> {
     let process = open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE)?;
     if kumochi_protocol::constants::SCOPED_GATE {
         let expected = GATE_SHELL.get().ok_or(io::ErrorKind::PermissionDenied)?;
-        let actual = super::super::ShellProcess::new(pid, process.try_clone()?);
+        let actual = ShellProcess::native(pid, ShellOwner(process.try_clone()?));
         if !expected.same_live_process(&actual)? {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -291,7 +291,7 @@ pub(crate) fn shell_connection(
     server: &NamedPipeServer,
     data: &NamedPipeServer,
     expected: &std::path::Path,
-) -> io::Result<super::super::ShellProcess> {
+) -> io::Result<ShellProcess> {
     let process = client_process(server)?;
     if !process_image(process.as_handle())?
         .as_os_str()
@@ -313,7 +313,50 @@ pub(crate) fn shell_connection(
             "shell identity changed",
         ));
     }
-    Ok(super::super::ShellProcess::new(pid, process))
+    Ok(ShellProcess::native(pid, ShellOwner(process)))
+}
+
+/// A shell's process handle. Windows reads the shell's exit from it and has no parent watch, so
+/// nothing confirms a loss and nothing claims a commit.
+pub(crate) struct ShellOwner(OwnedHandle);
+
+impl ShellOwner {
+    #[expect(
+        clippy::unused_self,
+        reason = "the shell owner's contract: only a parent watch has a gate"
+    )]
+    pub(crate) fn gate(&self) -> Option<&CommitGate> {
+        None
+    }
+
+    #[expect(
+        clippy::unused_self,
+        reason = "the shell owner's contract: only a parent watch has a verdict"
+    )]
+    pub(crate) fn snapshot(&self) -> Verdict {
+        Verdict::Unconfirmed(Unconfirmed::Watch)
+    }
+
+    #[expect(
+        clippy::unused_self,
+        reason = "the shell owner's contract: only a parent watch has a receiver"
+    )]
+    pub(crate) fn loss(&self) -> Option<tokio::sync::watch::Receiver<Verdict>> {
+        None
+    }
+
+    pub(crate) fn exited(&self) -> io::Result<bool> {
+        has_exited(self.0.as_handle())
+    }
+
+    /// Read only once the process has ended: 0 when the shell ended on purpose,
+    /// [`SHELL_EXIT_RESTART`](kumochi_protocol::constants::SHELL_EXIT_RESTART) when it asked for a
+    /// fresh one.
+    pub(crate) fn exit_code(&self) -> Option<u32> {
+        matches!(self.exited(), Ok(true))
+            .then(|| exit_code(self.0.as_handle()).ok())
+            .flatten()
+    }
 }
 
 /// Whether `process` has exited. An exited process still opens while anyone holds it.
@@ -549,7 +592,8 @@ mod tests {
 
     #[test]
     fn retained_capture_owner_handle_reports_that_exact_childs_exit() {
-        use crate::platform::{Job, Launch, ShellProcess, Stdio, spawn};
+        use crate::platform::{Job, Launch, Stdio, spawn};
+        use crate::shell_process::ShellProcess;
         use crate::test_support::Scratch;
         use std::time::Duration;
 
@@ -571,8 +615,9 @@ mod tests {
             super::PROCESS_QUERY_LIMITED_INFORMATION | super::PROCESS_SYNCHRONIZE,
         )
         .expect("retain the live child's waitable handle");
-        let owner = ShellProcess::new(pid, handle);
+        let owner = ShellProcess::native(pid, super::ShellOwner(handle));
         assert!(!owner.exited().unwrap(), "the exact owner is still alive");
+        assert_eq!(owner.exit_code(), None, "a running owner has no code");
         drop(child.stdin.take().unwrap());
         assert!(child.process.exits_within(Duration::from_secs(5)).unwrap());
         assert_eq!(
@@ -580,6 +625,11 @@ mod tests {
             CAPTURE_OWNER_EXIT.cast_unsigned()
         );
         assert!(owner.exited().unwrap(), "the retained owner witnessed exit");
+        assert_eq!(
+            owner.exit_code(),
+            Some(CAPTURE_OWNER_EXIT.cast_unsigned()),
+            "the retained owner reads the exact child's code"
+        );
     }
 
     #[test]

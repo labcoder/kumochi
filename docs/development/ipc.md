@@ -1,12 +1,17 @@
 # The pipes and the handshake
 
 The shell link resolves the sibling brain executable at preparation. On its background thread,
-`platform::connect_brain` then tries the Windows control pipe before starting the detached brain.
+`platform::connect` picks the route; on Windows the detached route (`connect_brain`) tries the
+control pipe before starting the detached brain.
 A missing pipe can start the brain once, and a build mismatch lets it try starting again after
 that server exits. A busy pipe is retried and a foreign server is refused. The connector checks
 the server image before sending a greeting on either leg, opens the data leg only after Welcome,
 and writes the drawing-font startup frame before returning both pipes with their ordinary I/O
 timeouts restored. Those writes are not an acknowledgement that the brain accepted the data leg.
+`platform/connect.rs` holds what every route shares: the two-leg handshake, the greetings, the
+error taxonomy and the table that turns a brain's exit code into a refusal. Each launch route has
+its own module beside it: `connect/detached.rs` (the named pipes above), `connect/gate.rs` (the
+Windows scoped gate) and `connect/pair.rs` (the macOS child over its socket pairs).
 The link retains parked Quit, reconnect state, and the decision to publish Connected. On Linux,
 link preparation still reports Unsupported without opening a transport or starting a process.
 
@@ -493,14 +498,16 @@ Windows adapter, opening or creating a native pipe is unsupported. Shared frame 
 can use in-memory streams, but those streams don't authenticate clients or serve as a runtime
 transport.
 
-On macOS a parent-bound brain will use two connected Unix stream pairs instead of the pipes
-(dormant: nothing starts one yet). The shell makes both pairs, sets `SO_NOSIGPIPE` on all four
+On macOS a parent-bound brain uses two connected Unix stream pairs instead of the pipes. Only
+the debug Dev NativeShell build with the `first-light` feature starts one, through
+`prepare_first_light` ([shell-nsh.md](shell-nsh.md), "The Mac (first light)"); every other Mac
+build exits before it links. The shell makes both pairs, sets `SO_NOSIGPIPE` on all four
 ends, keeps one end of each and starts the brain with `--parent-bound` and the other ends on
 its descriptors 3 (control) and 4 (data); see [processes.md](processes.md), "The shell's brain
 child". The sockets prove only that the two ends are connected; the session handshake on top of
 them authenticates.
 
-The brain's side lives in `platform/macos/pair.rs`, still dormant. `adopt` takes the two
+The brain's side lives in `platform/macos/pair.rs`, reached only by first light. `adopt` takes the two
 inherited descriptors and needs no runtime. It refuses unless each is a connected `AF_UNIX`
 stream with `SO_NOSIGPIPE` set and a stable identity: two `fstat` samples that agree and have a
 nonzero inode, because Darwin numbers a socket's inode lazily from zero. The two identities must
@@ -521,7 +528,7 @@ these sets the pair cell, so the whole pair stays refused: a read out of order, 
 frame that isn't the greeting, a data greeting in the other mode, a missed deadline (checked
 again after ready I/O completes), or a greeting read that's dropped part way.
 
-`PairLegs` (`pair_legs.rs`, dormant) runs the shared `greet` over an authenticated pair, with the
+`PairLegs` (`pair_legs.rs`, reached only by first light) runs the shared `greet` over an authenticated pair, with the
 same checks in the same order as the pipes. The control greeting is authorized as `SessionBound`
 (the zero placeholder) before a build mismatch is disclosed, Welcome goes out through the
 control sealer, and the data greeting and text metrics come through the pair's own reader.
@@ -553,9 +560,9 @@ then `into_legs` hands the same advanced readers and writers to `serve_split`. T
 text metrics go on as a value; a frame the shell sent right after them stays in the data
 reader, and a replayed TextMetrics would end serving as Broken.
 
-The shell's side lives in `shell-core`'s `platform/macos/leg.rs` and `connect_pair`, also
-dormant: the link reaches them through `platform::connect`, but the Mac shell only opens the
-disconnected window. On macOS `session_id` is 0, since the instance item and lock are per user,
+The shell's side lives in `shell-core`'s `platform/macos/leg.rs` and `connect_pair`
+(`platform/connect/pair.rs`). The link reaches them through `platform::connect`, and only first
+light's link runs on the Mac. On macOS `session_id` is 0, since the instance item and lock are per user,
 and the named-pipe connector isn't built. On macOS the
 brain is the helper nested in the shell's bundle: from an absolute
 `<name>.app/Contents/MacOS/<shell>` up to `Contents`, then down `BRAIN_HELPER`

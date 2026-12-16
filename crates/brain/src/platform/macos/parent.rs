@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use tokio::sync::watch;
 
-use super::super::shell_process::{CommitGate, Unconfirmed, Verdict};
+use crate::shell_process::{CommitGate, Unconfirmed, Verdict};
 
 const TICK: libc::timespec = libc::timespec {
     tv_sec: 1,
@@ -16,7 +16,7 @@ const NOW: libc::timespec = libc::timespec {
     tv_nsec: 0,
 };
 
-pub(in crate::platform) struct ParentWatch {
+pub(crate) struct ParentWatch {
     verdict: watch::Receiver<Verdict>,
     gate: Arc<CommitGate>,
     stop: Option<(PipeWriter, JoinHandle<()>)>,
@@ -80,20 +80,42 @@ impl ParentWatch {
         ))
     }
 
-    pub(in crate::platform) fn loss(&self) -> watch::Receiver<Verdict> {
+    pub(in crate::platform) fn receiver(&self) -> watch::Receiver<Verdict> {
         self.verdict.clone()
     }
 
-    pub(in crate::platform) fn gate(&self) -> &CommitGate {
-        &self.gate
+    /// The gate the watch latches before it publishes a loss.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the shell owner's contract: a detached owner has no gate"
+    )]
+    pub(crate) fn gate(&self) -> Option<&CommitGate> {
+        Some(&self.gate)
     }
 
-    pub(in crate::platform) fn snapshot(&self) -> Verdict {
-        let closed = self.verdict.has_changed().is_err();
-        match *self.verdict.borrow() {
-            Verdict::Watching if closed => Verdict::Unconfirmed(Unconfirmed::Watch),
-            verdict => verdict,
-        }
+    pub(crate) fn snapshot(&self) -> Verdict {
+        Verdict::read(&self.verdict)
+    }
+
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the shell owner's contract: a detached owner has no watch"
+    )]
+    pub(crate) fn loss(&self) -> Option<watch::Receiver<Verdict>> {
+        Some(self.receiver())
+    }
+
+    pub(crate) fn exited(&self) -> io::Result<bool> {
+        self.snapshot().exited()
+    }
+
+    /// A parent's exit code isn't readable here.
+    #[expect(
+        clippy::unused_self,
+        reason = "the shell owner's contract: Windows reads its code from the handle"
+    )]
+    pub(crate) fn exit_code(&self) -> Option<u32> {
+        None
     }
 }
 

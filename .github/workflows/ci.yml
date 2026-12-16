@@ -238,7 +238,9 @@ jobs:
           cp -R "${fonts[0]}" examples/gallery/
           cargo test -p nsh-platform-windows --locked --lib -- scroll::tests::reader file_requests::tests \
             system::tests::the_environment_keeps_the_systems_scheme_under_the_apps_appearance \
-            text_input::sensitive text_input::tests::rich_text_ richedit::tests::try_selection_and_try_set_selection keymap::tests::
+            text_input::sensitive text_input::tests::rich_text_ \
+            text_input::tests::a_scale_change_reaches_explicitly_formatted_text \
+            richedit::tests::try_selection_and_try_set_selection keymap::tests::
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}

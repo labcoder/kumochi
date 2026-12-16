@@ -20,8 +20,8 @@ use super::legs::PairLegs;
 use super::tests::{SECRET, SHORT, bounded, brain, by, ends, hello, shell};
 use super::{AuthenticatedPair, respond};
 use crate::ipc::{self, Legs as _, SessionError, greet};
-use crate::platform::ShellProcess;
 use crate::runtime::IssueEpochs;
+use crate::shell_process::ShellProcess;
 use crate::tap::Tap;
 
 #[tokio::test]

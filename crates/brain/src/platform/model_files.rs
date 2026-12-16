@@ -11,8 +11,8 @@
 //! shared primitive, medium-integrity code running as this user can already change the brain,
 //! so it isn't defended against here.
 //!
-//! macOS can't deny sharing: a descriptor holds an object, not its name. Its adapter, dormant
-//! until activation, narrows the contract instead. Every model path is below the admitted
+//! macOS can't deny sharing: a descriptor holds an object, not its name. Its adapter narrows the
+//! contract instead. Every model path is below the admitted
 //! Application Support anchor, every folder below it is this user's at 0700 with no ACL on the
 //! anchor's volume, each entry is looked at before it's opened, and one cooperating writer performs
 //! every install. An entry that already exists is admitted on its present metadata, not proven to

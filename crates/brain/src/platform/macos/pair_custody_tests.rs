@@ -11,12 +11,15 @@ use std::sync::atomic::AtomicU8;
 use kumochi_protocol::constants::{
     AUTHORITY_FILE, CONFIG_FILE, DATA_DIR, SESSION_LOCK, STORE_FILE,
 };
-use kumochi_protocol::message::{ControlToBrain, ControlToShell};
+use kumochi_protocol::message::{
+    ControlToBrain, ControlToShell, DataToBrain, Phase, RunId, ScreenChoice,
+};
 
 use super::admit_tests::{Item, inherited, parent};
 use super::tests::{SHORT, bounded, by};
 use crate::ParentBoundError;
-use crate::platform::{ShellProcess, instance_fixture, instance_fixture_clean};
+use crate::platform::{instance_fixture, instance_fixture_clean};
+use crate::shell_process::ShellProcess;
 use crate::startup::custody::{CustodyError, SessionCustody};
 use crate::startup::parent_bound::fixture::{LoseAt, Script, run_on_fixtures};
 use crate::test_support::Scratch;
@@ -97,7 +100,7 @@ async fn a_lent_open_takes_no_second_lock_and_makes_its_files_in_the_locked_fold
         Err(ParentBoundError::Incomplete),
         "a store opened and settled unconfirmed"
     );
-    assert_eq!(stages, ["init", "open"], "no accounts started");
+    assert_eq!(stages, ["clear", "log", "open"], "no accounts started");
     instance_fixture_clean(&support, &[SESSION_LOCK, STORE_FILE, AUTHORITY_FILE]);
 }
 
@@ -172,7 +175,7 @@ async fn custody_holds_its_lock_through_the_item_delete_after_the_stages_drop() 
         "nothing beside the product folder"
     );
     assert_eq!(ran, Ok(()));
-    assert_eq!(stages, ["init", "open", "accounts", "containment"]);
+    assert_eq!(stages, ["clear", "log", "open", "accounts", "containment"]);
     assert_eq!(
         name.as_deref(),
         Some("Loanbot"),
@@ -191,4 +194,101 @@ async fn custody_holds_its_lock_through_the_item_delete_after_the_stages_drop() 
     assert_eq!(after, Ok(()), "custody lets go once the item settles");
     assert!(item.get().is_none(), "settlement deleted the item");
     instance_fixture_clean(&support, &leaves);
+}
+
+/// A served turn under real custody with the production log: the brain's file is in custody's
+/// `logs`, holds the fixed start line, and holds a marker planted in the prompt, the Support
+/// folder's path and the model's streamed text nowhere, as text or as bytes. Runs alone in a
+/// child, since it installs the process's logger.
+#[tokio::test]
+#[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+async fn the_brain_log_names_no_prompt_path_or_token() {
+    use kumochi_protocol::constants::{BRAIN_LOG, LOGS_DIR};
+
+    use crate::test_support::{SENTINEL, assert_no_preview, ran_in_child};
+
+    if ran_in_child(
+        "platform::macos::pair::custody_tests::the_brain_log_names_no_prompt_path_or_token",
+    ) {
+        return;
+    }
+    let support = instance_fixture(&format!("log-{SENTINEL}"));
+    let product = support.join(DATA_DIR);
+    let custody = SessionCustody::bootstrap_at(&support).expect("custody");
+    let scratch = Scratch::new("brain-log");
+    let item = Item::default();
+    let shell = fixture();
+    let (pair, ends) = inherited();
+    let script = Script {
+        // The model's streamed text carries the marker too.
+        fixture: "0 text zqxsentinellabel-token",
+        admitted_log: true,
+        ..Script::default()
+    };
+    let ((ran, stages), served) = bounded(async {
+        tokio::join!(
+            run_on_fixtures(&scratch, pair, &shell, by(), item.clone(), custody, script),
+            async {
+                let mut greeter = parent(ends, &item).await;
+                let submit = DataToBrain::TextSubmit {
+                    turn: 1,
+                    thread: None,
+                    screen: ScreenChoice::None,
+                    text: format!("{SENTINEL}-prompt").into(),
+                };
+                greeter.hellos().await;
+                greeter.metrics().await;
+                greeter.send_data(&submit).await;
+                // The run is done only once the fixture's marked text went through reply handling.
+                let served = greeter
+                    .control_until(|frame| {
+                        matches!(
+                            frame,
+                            ControlToShell::RunState {
+                                run: RunId(1),
+                                phase: Phase::Done | Phase::Failed | Phase::Interrupted,
+                                ..
+                            }
+                        )
+                    })
+                    .await;
+                greeter.quit().await;
+                served
+            },
+        )
+    })
+    .await;
+    let logs = product.join(LOGS_DIR);
+    let files = entries(&logs);
+    let text = files
+        .iter()
+        .map(|name| std::fs::read(logs.join(name)).expect("read the log"))
+        .collect::<Vec<_>>()
+        .concat();
+    for name in &files {
+        std::fs::remove_file(logs.join(name)).expect("remove the log");
+    }
+    std::fs::remove_dir(&logs).expect("remove the logs folder");
+    let leaves = [SESSION_LOCK, STORE_FILE, AUTHORITY_FILE, CONFIG_FILE];
+    assert_eq!(entries(&product), sorted(&leaves));
+    instance_fixture_clean(&support, &leaves);
+    assert_eq!(ran, Ok(()), "served {served:?}");
+    assert!(
+        matches!(
+            served.last(),
+            Some(ControlToShell::RunState {
+                phase: Phase::Done,
+                ..
+            })
+        ),
+        "{served:?}"
+    );
+    assert_eq!(stages, ["clear", "log", "open", "accounts", "containment"]);
+    assert!(
+        matches!(files.as_slice(), [name] if name.starts_with(&format!("{BRAIN_LOG}."))),
+        "{files:?}"
+    );
+    let shown = String::from_utf8_lossy(&text);
+    assert!(shown.contains(": brain started build="), "{shown}");
+    assert_no_preview(&shown, SENTINEL);
 }

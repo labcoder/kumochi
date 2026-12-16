@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use std::mem;
 use std::ptr;
 
-use super::super::windows::{Library, RawExport};
+use super::super::library::{Library, RawExport};
 use super::NativeError;
 
 /// The C API version the pinned `onnxruntime.dll` serves (`ORT_API_VERSION` at v1.28.2).
@@ -87,8 +87,7 @@ mod tests {
     use std::ffi::c_void;
     use std::ptr;
 
-    use super::{Api, ApiBase, DisableTelemetryEvents, NativeError, disable, disable_through};
-    use crate::platform::windows::{Library, system_dir};
+    use super::{Api, ApiBase, DisableTelemetryEvents, NativeError, disable_through};
 
     thread_local! {
         /// The `OrtApi` the fake `GetApi` serves for version 28 on this test's thread.
@@ -188,10 +187,14 @@ mod tests {
         }
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn a_library_without_the_c_api_fails_the_load() {
-        let system = system_dir().expect("system folder");
-        let library = Library::load(&system.join("version.dll")).expect("version.dll loads");
-        assert_eq!(disable(&library).map(drop), Err(NativeError::Telemetry));
+        let system = crate::platform::library::tests::system_library();
+        let library = crate::platform::library::Library::load(&system).expect("it loads");
+        assert_eq!(
+            super::disable(&library).map(drop),
+            Err(NativeError::Telemetry)
+        );
     }
 }

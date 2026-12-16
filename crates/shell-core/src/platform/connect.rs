@@ -1,15 +1,12 @@
-//! Finds or starts the brain and acquires both authenticated legs before link attendance.
+//! Finds or starts the brain and acquires both authenticated legs before link attendance. The
+//! handshake, greeting and error taxonomy are shared; each launch route has its own module.
 
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
-#[cfg(not(target_os = "macos"))]
-use std::thread;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::BUILD_ID;
-#[cfg(not(target_os = "macos"))]
-use kumochi_protocol::constants::BRAIN_EXIT_STORE_FULL;
 use kumochi_protocol::constants::StartMode;
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
@@ -18,14 +15,15 @@ use kumochi_protocol::message::{
 };
 
 use super::PipeClient;
-#[cfg(not(target_os = "macos"))]
-use super::launch_detached;
-#[cfg(not(target_os = "macos"))]
-use crate::credential;
 use crate::credential::CredentialError;
-#[cfg(target_os = "macos")]
-use crate::instance::FirstTouchError;
 use crate::link::{AtReady, DrawingText, LinkState, Refusal};
+
+#[cfg(not(target_os = "macos"))]
+pub(super) mod detached;
+#[cfg(windows)]
+pub(super) mod gate;
+#[cfg(target_os = "macos")]
+pub(super) mod pair;
 
 const LINK_LOG_TARGET: &str = concat!(env!("CARGO_CRATE_NAME"), "::link");
 
@@ -33,9 +31,6 @@ const LINK_LOG_TARGET: &str = concat!(env!("CARGO_CRATE_NAME"), "::link");
 pub(crate) const RETRY_DELAY: Duration = Duration::from_millis(50);
 /// How long each handshake read or write may take.
 pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-/// `ERROR_PIPE_BUSY`: the pipe exists but another client holds it.
-#[cfg(not(target_os = "macos"))]
-const PIPE_BUSY: i32 = 231;
 
 /// A failed attempt: why, and what it knows of a child it may have started.
 #[derive(Debug)]
@@ -68,7 +63,6 @@ pub(crate) enum LinkError {
     #[cfg(not(target_os = "macos"))]
     #[error("the pipe isn't served by the brain beside the shell")]
     NotOurBrain,
-    #[cfg(not(target_os = "macos"))]
     #[error("Credential Manager is full")]
     StoreFull,
     #[error("no capability yet")]
@@ -90,18 +84,15 @@ pub(crate) enum LinkError {
     #[cfg(target_os = "macos")]
     #[error("the brain child's custody ended")]
     Custody,
-    #[cfg(target_os = "macos")]
     #[error("the brain refused its data folder as not private")]
     FolderUntrusted,
-    #[cfg(target_os = "macos")]
     #[error("the store is missing or empty after a purge")]
     StoreRetired,
-    #[cfg(target_os = "macos")]
     #[error("a profile erase may be pending")]
     EraseOwed,
     #[cfg(target_os = "macos")]
     #[error("first touch refused")]
-    FirstTouch(#[source] FirstTouchError),
+    FirstTouch(#[source] crate::instance::FirstTouchError),
     #[error("quitting")]
     Quitting,
     #[error(transparent)]
@@ -126,7 +117,6 @@ impl LinkError {
             Self::Launch(error) => ("launch", error.raw_os_error()),
             #[cfg(not(target_os = "macos"))]
             Self::NotOurBrain => ("not_our_brain", None),
-            #[cfg(not(target_os = "macos"))]
             Self::StoreFull => ("store_full", None),
             Self::Capability(_) => ("capability", None),
             Self::Rejected => ("rejected", None),
@@ -141,11 +131,8 @@ impl LinkError {
             Self::Harden => ("harden", None),
             #[cfg(target_os = "macos")]
             Self::Custody => ("custody", None),
-            #[cfg(target_os = "macos")]
             Self::FolderUntrusted => ("folder_untrusted", None),
-            #[cfg(target_os = "macos")]
             Self::StoreRetired => ("store_retired", None),
-            #[cfg(target_os = "macos")]
             Self::EraseOwed => ("erase_owed", None),
             #[cfg(target_os = "macos")]
             Self::FirstTouch(_) => ("first_touch", None),
@@ -167,47 +154,28 @@ impl LinkError {
             Self::Busy => Refusal::BrainBusy,
             #[cfg(not(target_os = "macos"))]
             Self::PipeBusy => Refusal::BrainBusy,
-            #[cfg(target_os = "macos")]
             Self::FolderUntrusted => Refusal::FolderUntrusted,
-            #[cfg(target_os = "macos")]
             Self::StoreRetired => Refusal::StoreRetired,
-            #[cfg(target_os = "macos")]
             Self::EraseOwed => Refusal::EraseOwed,
             Self::ConnectExpired => Refusal::Expired,
             _ => Refusal::Connect,
         }
     }
 
-    #[cfg(target_os = "macos")]
-    fn after_settlement(self, settled: super::child::Settled) -> Self {
-        use super::child::{Exit, Settled};
-
-        let Settled::Reaped(Exit::Code(code)) = settled else {
-            return self;
-        };
-        if matches!(self, Self::FirstTouch(_)) {
-            return self;
-        }
-        Self::exited(code).unwrap_or(self)
-    }
-
-    /// The refusal a brain we started names by its exit code, on every launch route.
+    /// The refusal a brain we started names by its exit code, on every launch route. Each route's
+    /// brain exits with only its own codes: the detached one a busy profile or a full store, the
+    /// parent-bound one a busy profile, an untrusted folder, a retired store or an owed erase.
     fn exited(code: i32) -> Option<Self> {
-        use kumochi_protocol::constants::BRAIN_EXIT_BUSY;
-        #[cfg(target_os = "macos")]
         use kumochi_protocol::constants::{
-            BRAIN_EXIT_ERASE_OWED, BRAIN_EXIT_FOLDER_UNTRUSTED, BRAIN_EXIT_STORE_RETIRED,
+            BRAIN_EXIT_BUSY, BRAIN_EXIT_ERASE_OWED, BRAIN_EXIT_FOLDER_UNTRUSTED,
+            BRAIN_EXIT_STORE_FULL, BRAIN_EXIT_STORE_RETIRED,
         };
 
         match u8::try_from(code).ok()? {
             BRAIN_EXIT_BUSY => Some(Self::Busy),
-            #[cfg(not(target_os = "macos"))]
             BRAIN_EXIT_STORE_FULL => Some(Self::StoreFull),
-            #[cfg(target_os = "macos")]
             BRAIN_EXIT_FOLDER_UNTRUSTED => Some(Self::FolderUntrusted),
-            #[cfg(target_os = "macos")]
             BRAIN_EXIT_STORE_RETIRED => Some(Self::StoreRetired),
-            #[cfg(target_os = "macos")]
             BRAIN_EXIT_ERASE_OWED => Some(Self::EraseOwed),
             _ => None,
         }
@@ -216,7 +184,6 @@ impl LinkError {
     /// What a link that waits for Retry shows for this failure.
     pub(crate) fn state(&self) -> LinkState {
         match self {
-            #[cfg(not(target_os = "macos"))]
             Self::StoreFull => LinkState::StoreFull,
             Self::Busy => LinkState::Busy,
             _ => LinkState::Failed,
@@ -232,306 +199,6 @@ pub(crate) struct Connection {
     pub(crate) issue_origin: IssueSession,
     pub(crate) drawing_font_family: Option<Arc<str>>,
     pub(crate) tuning: ShellTuning,
-}
-
-/// Connects, starting the brain once if none answers. Legacy uses the deadline for retries;
-/// `QueuedRequired` uses it as a hard deadline for the whole attempt.
-#[cfg(not(target_os = "macos"))]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the link supplies the pair identity, deadline and existing callbacks"
-)]
-pub(crate) fn connect_brain(
-    brain: &Path,
-    session: u32,
-    audio: AudioSession,
-    repair_of: Option<IssueSession>,
-    deadline: Instant,
-    quitting: impl Fn() -> bool,
-    quit_parked: impl Fn(&PipeClient),
-    mut text_metrics: impl FnMut(Instant) -> DrawingText,
-) -> Result<Connection, LinkError> {
-    connect_with(
-        deadline,
-        quitting,
-        quit_parked,
-        |attempt| {
-            handshake(brain, session, audio, repair_of, attempt, || {
-                text_metrics(deadline)
-            })
-        },
-        || {
-            launch_detached(brain).map(|mut child| {
-                move || {
-                    child
-                        .try_wait()
-                        .ok()
-                        .flatten()
-                        .and_then(|status| status.code())
-                }
-            })
-        },
-    )
-}
-
-/// [`connect_brain`] with its handshake and launch supplied. `launch` returns a poll of the
-/// started brain's exit code, `None` while it runs; after any failed handshake an exit code the
-/// brain refuses with, such as a busy profile or [`BRAIN_EXIT_STORE_FULL`], ends the attempt with
-/// its refusal, and any other keeps retrying until the deadline.
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn connect_with<Exit: FnMut() -> Option<i32>>(
-    deadline: Instant,
-    quitting: impl Fn() -> bool,
-    quit_parked: impl Fn(&PipeClient),
-    mut handshake: impl FnMut(Option<Instant>) -> Result<Connection, LinkError>,
-    mut launch: impl FnMut() -> std::io::Result<Exit>,
-) -> Result<Connection, LinkError> {
-    let attempt = Some(deadline);
-    let mut launched: Option<Exit> = None;
-    loop {
-        check_attempt(attempt)?;
-        let error = match handshake(attempt) {
-            Ok(connection) if check_attempt(attempt).is_err() => {
-                if quitting() {
-                    quit_parked(&connection.control);
-                }
-                return Err(LinkError::ConnectExpired);
-            }
-            Ok(connection) => return Ok(connection),
-            Err(LinkError::NoBrain) if quitting() && launched.is_none() => {
-                return Err(LinkError::Quitting);
-            }
-            Err(LinkError::NoBrain) if launched.is_none() => {
-                check_attempt(attempt)?;
-                launched = Some(launch().map_err(LinkError::Launch)?);
-                continue;
-            }
-            // That brain exits by itself; start ours once its pipe is gone.
-            Err(LinkError::BuildMismatch) => {
-                launched = None;
-                LinkError::BuildMismatch
-            }
-            Err(error @ LinkError::NotOurBrain) => {
-                return Err(error);
-            }
-            Err(error) => error,
-        };
-        // Our brain refused by its exit code, such as a busy profile or a full store; no retry
-        // changes that.
-        if let Some(refused) = launched
-            .as_mut()
-            .and_then(|exit| exit())
-            .and_then(LinkError::exited)
-        {
-            return Err(refused);
-        }
-        // A brain we started is kept so it can be told to quit; otherwise nothing waits on us.
-        if quitting() && launched.is_none() {
-            return Err(LinkError::Quitting);
-        }
-        if Instant::now() >= deadline {
-            return Err(error);
-        }
-        let (kind, os_code) = error.diagnostic();
-        tracing::debug!(target: LINK_LOG_TARGET, kind, os_code, "retrying");
-        thread::sleep(attempt.map_or(RETRY_DELAY, |end| {
-            RETRY_DELAY.min(end.saturating_duration_since(Instant::now()))
-        }));
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn handshake(
-    brain: &Path,
-    session: u32,
-    audio: AudioSession,
-    repair_of: Option<IssueSession>,
-    attempt: Option<Instant>,
-    text_metrics: impl FnOnce() -> DrawingText,
-) -> Result<Connection, LinkError> {
-    let open_control = || {
-        let control = open(&Pipe::Control.name(session), brain, attempt)?;
-        // A brain that hangs mid-handshake must not hang the shell with it.
-        control.set_timeout(Some(HANDSHAKE_TIMEOUT));
-        Ok(control)
-    };
-    let control = open_control()?;
-    let hello = Hello {
-        build_id: BUILD_ID.to_owned(),
-        capability: credential::read(session)?,
-    };
-    handshake_or_probe(
-        control,
-        hello,
-        audio,
-        repair_of,
-        attempt,
-        text_metrics(),
-        || open(&Pipe::Data.name(session), brain, attempt),
-        open_control,
-    )
-}
-
-#[cfg(windows)]
-fn connect_gate(
-    brain: &Path,
-    session: u32,
-    word: &Arc<super::SpawnWord>,
-    audio: AudioSession,
-    deadline: Instant,
-    quitting: impl Fn() -> bool,
-    text_metrics: impl FnMut(Instant) -> DrawingText,
-) -> Result<(Connection, Option<super::ChildOwner>), Failed> {
-    check_attempt(Some(deadline)).map_err(not_spawned)?;
-    let (owner, pid) = super::windows::launch_gate(brain, word, deadline)?;
-    let result = gate_handshake(
-        brain,
-        session,
-        (&owner, pid),
-        audio,
-        deadline,
-        quitting,
-        text_metrics,
-    );
-    finish_gate_attempt(owner, result)
-}
-
-#[cfg(windows)]
-pub(super) fn finish_gate_attempt(
-    owner: super::ChildOwner,
-    result: Result<Connection, LinkError>,
-) -> Result<(Connection, Option<super::ChildOwner>), Failed> {
-    match result {
-        Ok(connection) => {
-            let legs = [&connection.control, &connection.data].map(Arc::downgrade);
-            owner.on_end(move |settled| {
-                if !settled.is_clean() {
-                    for leg in legs.iter().filter_map(std::sync::Weak::upgrade) {
-                        leg.abort();
-                    }
-                }
-            });
-            Ok((connection, Some(owner)))
-        }
-        Err(error) => Err(Failed {
-            error,
-            child: Some(super::Unconnected::Settled(owner.settle())),
-        }),
-    }
-}
-
-#[cfg(windows)]
-fn gate_handshake(
-    brain: &Path,
-    session: u32,
-    (owner, pid): (&super::ChildOwner, u32),
-    audio: AudioSession,
-    deadline: Instant,
-    quitting: impl Fn() -> bool,
-    mut text_metrics: impl FnMut(Instant) -> DrawingText,
-) -> Result<Connection, LinkError> {
-    let ready = || {
-        check_attempt(Some(deadline))?;
-        if quitting() {
-            return Err(LinkError::Quitting);
-        }
-        if owner.has_ended() {
-            return Err(LinkError::NotOurBrain);
-        }
-        Ok(())
-    };
-    let leg = |pipe: Pipe| {
-        ready()?;
-        let name = super::GateRun::name(pipe.name(session))
-            .map_err(|e| LinkError::Io(std::io::Error::other(e)))?;
-        let client = open_if(&name, brain, Some(deadline), |client| {
-            gate_server(client, pid)
-        })?;
-        ready()?;
-        Ok(client)
-    };
-    let pause =
-        || thread::sleep(RETRY_DELAY.min(deadline.saturating_duration_since(Instant::now())));
-    let control = loop {
-        match leg(Pipe::Control) {
-            Err(LinkError::NoBrain) => pause(),
-            result => break result?,
-        }
-    };
-    let capability = loop {
-        ready()?;
-        match credential::read(session) {
-            Err(CredentialError::Store(keyring::Error::NoEntry)) => pause(),
-            result => break result?,
-        }
-    };
-    ready()?;
-    let connection = handshake_pair(
-        control,
-        Hello {
-            build_id: BUILD_ID.to_owned(),
-            capability,
-        },
-        audio,
-        None,
-        Some(deadline),
-        text_metrics(deadline),
-        || leg(Pipe::Data),
-    )?;
-    ready()?;
-    Ok(connection)
-}
-
-#[cfg(windows)]
-fn gate_server(client: &PipeClient, pid: u32) -> Result<(), LinkError> {
-    if client.server_pid().map_err(LinkError::Io)? == pid {
-        Ok(())
-    } else {
-        Err(LinkError::NotOurBrain)
-    }
-}
-
-/// A brain built before the queued greeting can't decode it, so it closes without saying it is
-/// from another build. After a queued greeting goes unanswered, the Legacy Hello every build reads
-/// asks again on a fresh control leg, so such a brain answers `BuildMismatch` and exits. Any
-/// other answer stays a refusal: the probe never opens a data leg or starts a Legacy session.
-#[cfg(not(target_os = "macos"))]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the handshake's own arguments plus the leg the probe reopens"
-)]
-fn handshake_or_probe(
-    control: PipeClient,
-    hello: Hello,
-    audio: AudioSession,
-    repair_of: Option<IssueSession>,
-    attempt: Option<Instant>,
-    drawing: DrawingText,
-    open_data: impl FnOnce() -> Result<PipeClient, LinkError>,
-    reopen_control: impl FnOnce() -> Result<PipeClient, LinkError>,
-) -> Result<Connection, LinkError> {
-    match handshake_pair(
-        control,
-        hello.clone(),
-        audio,
-        repair_of,
-        attempt,
-        drawing,
-        open_data,
-    ) {
-        Err(LinkError::Rejected) if audio == AudioSession::QueuedRequired => {
-            let control = reopen_control()?;
-            let limit = Instant::now() + HANDSHAKE_TIMEOUT;
-            let mut probe =
-                HandshakeIo(&control, Some(attempt.map_or(limit, |end| end.min(limit))));
-            write_control_hello(&mut probe, hello, AudioSession::Legacy, None)?;
-            match welcome(&mut probe) {
-                Err(LinkError::BuildMismatch) => Err(LinkError::BuildMismatch),
-                _ => Err(LinkError::Rejected),
-            }
-        }
-        result => result,
-    }
 }
 
 pub(crate) fn handshake_pair(
@@ -635,7 +302,7 @@ pub(crate) fn connect(
 ) -> Result<(Connection, Option<super::ChildOwner>), Failed> {
     #[cfg(windows)]
     if kumochi_protocol::constants::SCOPED_GATE {
-        return connect_gate(
+        return gate::connect_gate(
             brain,
             session,
             word,
@@ -647,7 +314,7 @@ pub(crate) fn connect(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        connect_brain(
+        detached::connect_brain(
             brain,
             session,
             audio,
@@ -664,7 +331,7 @@ pub(crate) fn connect(
     {
         let channel =
             super::macos::channel().map_err(|error| not_spawned(LinkError::Launch(error)))?;
-        connect_pair(
+        pair::connect_pair(
             brain,
             Arc::clone(word),
             channel,
@@ -679,294 +346,12 @@ pub(crate) fn connect(
     }
 }
 
-/// Starts a parent-bound brain serving `mode` as the shell's child and connects over its pair,
-/// all by `deadline`: READY, then `at_ready` when there is one, then the instance item from the
-/// Keychain, then the initiator. Returns the connection and the child's owner, which retires the
-/// child when dropped.
-///
-/// # Errors
-/// `Quitting` when Quit came first, `Launch` when no child started, `Busy` when the child
-/// exited as another session's brain holds this user's instance, or why the pair failed.
-#[cfg(target_os = "macos")]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the pair attempt's brain, identity, deadline, metrics, first touch and replay"
-)]
-pub(crate) fn connect_pair(
-    brain: &Path,
-    word: Arc<super::SpawnWord>,
-    channel: kumochi_session::Channel,
-    audio: AudioSession,
-    repair_of: Option<IssueSession>,
-    deadline: Instant,
-    text_metrics: impl FnOnce(Instant) -> DrawingText,
-    at_ready: Option<&AtReady>,
-    mode: StartMode,
-) -> Result<(Connection, super::child::ChildOwner), Failed> {
-    check_attempt(Some(deadline)).map_err(not_spawned)?;
-    connect_pair_with(
-        |by| super::macos::start_brain(brain, word, mode, by),
-        super::macos::limit_core_dumps,
-        || at_ready.map_or(Ok(()), AtReady::run),
-        super::macos::read_instance,
-        channel,
-        audio,
-        repair_of,
-        deadline,
-        text_metrics,
-    )
-}
-
-/// [`connect_pair`] with its spawn, its core-dump limit, its first touch and its item read
-/// supplied. A failure after the spawn settles the child before it returns, so no later attempt
-/// starts beside it. A reaped startup exit names the refusal unless first touch refused first,
-/// and a transport timeout past the deadline is `ConnectExpired`. From the spawn on, custody
-/// ending shuts the ends down so every wait returns, and once connected it aborts both legs: a
-/// peer that keeps its ends open can't hold either. No connection is handed over once custody has
-/// ended, and a failed attempt shuts its ends down before it settles.
-#[cfg(target_os = "macos")]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the pair attempt's identity, deadline and its four injected platform calls"
-)]
-pub(super) fn connect_pair_with(
-    start: impl FnOnce(
-        Instant,
-    ) -> Result<
-        (super::child::ChildOwner, super::macos::ShellEnds),
-        super::macos::NotStarted,
-    >,
-    harden: impl FnOnce() -> std::io::Result<()>,
-    at_ready: impl FnOnce() -> Result<(), FirstTouchError>,
-    read_item: impl FnOnce(
-        &mut [u8; kumochi_session::SECRET_LEN],
-    ) -> Result<(), kumochi_storage::ItemError>,
-    channel: kumochi_session::Channel,
-    audio: AudioSession,
-    repair_of: Option<IssueSession>,
-    deadline: Instant,
-    text_metrics: impl FnOnce(Instant) -> DrawingText,
-) -> Result<(Connection, super::child::ChildOwner), Failed> {
-    use super::child::Unconnected;
-    let (owner, ends) = start(deadline).map_err(|error| {
-        let child = if matches!(error, super::macos::NotStarted::Pending) {
-            Unconnected::Pending
-        } else {
-            Unconnected::NotSpawned
-        };
-        Failed {
-            error: not_started(error, deadline),
-            child: Some(child),
-        }
-    })?;
-    let mut held = None;
-    let connected = ends
-        .control
-        .try_clone()
-        .and_then(|control| Ok([control, ends.data.try_clone()?]))
-        .map_err(LinkError::Io)
-        .and_then(|duplicates| {
-            // Weak, so a failed attempt's ends close with it, not when custody ends.
-            let shut = Arc::downgrade(held.insert(Arc::new(duplicates)));
-            owner.on_settled(move || {
-                if let Some(ends) = shut.upgrade() {
-                    shut_down(&ends);
-                }
-            });
-            check_attempt(Some(deadline))?;
-            after_ready(
-                ends,
-                channel,
-                audio,
-                repair_of,
-                deadline,
-                text_metrics,
-                harden,
-                at_ready,
-                read_item,
-                || owner.has_ended(),
-            )
-        })
-        .and_then(|connection| {
-            let legs = [&connection.control, &connection.data].map(Arc::downgrade);
-            // In place of the shutdown, which has run already if custody has ended.
-            owner.on_settled(move || {
-                for leg in legs.iter().filter_map(std::sync::Weak::upgrade) {
-                    leg.abort();
-                }
-            });
-            if owner.has_ended() {
-                return Err(LinkError::Custody);
-            }
-            Ok(connection)
-        });
-    match connected {
-        Ok(connection) => Ok((connection, owner)),
-        Err(error) => {
-            let error = match error {
-                LinkError::Io(error) | LinkError::Frame(FrameError::Io(error))
-                    if error.kind() == std::io::ErrorKind::TimedOut
-                        && Instant::now() >= deadline =>
-                {
-                    LinkError::ConnectExpired
-                }
-                error => error,
-            };
-            // The brain sees EOF now, so a child that exits on it is reaped, not killed.
-            if let Some(ends) = &held {
-                shut_down(ends);
-            }
-            let settled = owner.settle();
-            Err(Failed {
-                error: error.after_settlement(settled),
-                child: Some(Unconnected::Settled(settled)),
-            })
-        }
-    }
-}
-
-/// Shuts down both of the shell's ends, so every wait on them returns and the brain sees EOF.
-#[cfg(target_os = "macos")]
-fn shut_down(ends: &[std::os::unix::net::UnixStream; 2]) {
-    for end in ends {
-        // An end that's already shut down has nothing left to wake.
-        let _shut = end.shutdown(std::net::Shutdown::Both);
-    }
-}
-
 /// An attempt refused before any spawn.
 #[cfg(any(windows, target_os = "macos"))]
 fn not_spawned(error: LinkError) -> Failed {
     Failed {
         error,
         child: Some(super::Unconnected::NotSpawned),
-    }
-}
-
-/// Waits for the brain's READY byte, then turns off core dumps with `harden`, then runs first
-/// touch with `at_ready`, then reads the instance capability with `read_item`, then runs
-/// [`over_pair`]. Nothing is written and the item isn't read until READY arrives, and a wrong byte
-/// or the stream ending is `Rejected`. A failed `harden` is `Harden` and a refused `at_ready` is
-/// `FirstTouch`; neither reads the item. The deadline and custody are checked on each side of
-/// first touch and of the item read, so an answer from either past them doesn't count.
-#[cfg(target_os = "macos")]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the pair attempt's ends, identity, deadline, custody and its three platform calls"
-)]
-pub(super) fn after_ready(
-    ends: super::macos::ShellEnds,
-    channel: kumochi_session::Channel,
-    audio: AudioSession,
-    repair_of: Option<IssueSession>,
-    deadline: Instant,
-    text_metrics: impl FnOnce(Instant) -> DrawingText,
-    harden: impl FnOnce() -> std::io::Result<()>,
-    at_ready: impl FnOnce() -> Result<(), FirstTouchError>,
-    read_item: impl FnOnce(
-        &mut [u8; kumochi_session::SECRET_LEN],
-    ) -> Result<(), kumochi_storage::ItemError>,
-    ended: impl Fn() -> bool,
-) -> Result<Connection, LinkError> {
-    use kumochi_protocol::constants::SESSION_READY;
-    let in_custody = || {
-        if ended() {
-            return Err(LinkError::Custody);
-        }
-        Ok(())
-    };
-    match super::macos::read_ready(&ends, deadline) {
-        Ok(Some(SESSION_READY)) => {}
-        Ok(_) => return Err(LinkError::Rejected),
-        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
-            return Err(LinkError::ConnectExpired);
-        }
-        Err(error) => return Err(LinkError::Io(error)),
-    }
-    // Before the secret exists, so no core dump of this process can hold it.
-    harden().map_err(|_| LinkError::Harden)?;
-    check_attempt(Some(deadline))?;
-    in_custody()?;
-    // The shell's own lock and log come before the item, so a refused first touch reads nothing.
-    let touched = at_ready();
-    // Before the fences, so an allocation that stalls past either can't start the read.
-    let mut secret = super::macos::Secret::zeroed();
-    // First touch can outlast the attempt too, so its answer counts only within the fences.
-    check_attempt(Some(deadline))?;
-    in_custody()?;
-    touched.map_err(LinkError::FirstTouch)?;
-    let read = read_item(secret.bytes_mut());
-    // The Keychain call can outlast the attempt, so its answer counts only within the deadline.
-    check_attempt(Some(deadline))?;
-    in_custody()?;
-    read.map_err(LinkError::Item)?;
-    over_pair(
-        ends,
-        secret,
-        channel,
-        audio,
-        repair_of,
-        deadline,
-        text_metrics(deadline),
-    )
-}
-
-/// Why the attempt ends when no child started: a spawn report still pending at the attempt's
-/// deadline is that deadline, not a launch failure.
-#[cfg(target_os = "macos")]
-pub(super) fn not_started(error: super::macos::NotStarted, deadline: Instant) -> LinkError {
-    use super::child::Refusal;
-    use super::macos::NotStarted;
-    match error {
-        NotStarted::Refused(Refusal::Quitting) => LinkError::Quitting,
-        NotStarted::Refused(Refusal::Spawn(error)) => LinkError::Launch(error),
-        NotStarted::Refused(Refusal::Claimed | Refusal::AutoReap) => {
-            LinkError::Launch(std::io::ErrorKind::ResourceBusy.into())
-        }
-        NotStarted::Pending if Instant::now() >= deadline => LinkError::ConnectExpired,
-        NotStarted::Pending => LinkError::Launch(std::io::ErrorKind::TimedOut.into()),
-    }
-}
-
-/// The session path's attempt: the initiator, both greetings with the zero placeholder and the
-/// brain's `ShellTuning`, and then the next control frame, which must be Settings, or a
-/// maintenance start's `ProfileErase`. The runtime sends Settings first once it has committed, so
-/// it's the attempt's completion point. It stays in the control leg, so the link reads it first
-/// and in order.
-#[cfg(target_os = "macos")]
-pub(super) fn over_pair(
-    ends: super::macos::ShellEnds,
-    secret: super::macos::Secret,
-    channel: kumochi_session::Channel,
-    audio: AudioSession,
-    repair_of: Option<IssueSession>,
-    deadline: Instant,
-    drawing: DrawingText,
-) -> Result<Connection, LinkError> {
-    let (control, data) =
-        super::macos::initiate(ends, secret, channel, deadline).map_err(LinkError::Io)?;
-    let hello = Hello::session(BUILD_ID.to_owned());
-    let connection = handshake_pair(
-        control,
-        hello,
-        audio,
-        repair_of,
-        Some(deadline),
-        drawing,
-        || Ok(data),
-    )?;
-    let phase = deadline.min(Instant::now() + HANDSHAKE_TIMEOUT);
-    let settings = connection.control.peek_control(phase);
-    connection.control.set_timeout(None);
-    check_attempt(Some(deadline))?;
-    if Instant::now() >= phase {
-        return Err(LinkError::Io(std::io::ErrorKind::TimedOut.into()));
-    }
-    match settings? {
-        Some(
-            ControlToShell::Settings { .. } | ControlToShell::ProfileErase { request: None, .. },
-        ) => Ok(connection),
-        _ => Err(LinkError::Rejected),
     }
 }
 
@@ -1101,39 +486,6 @@ pub(crate) fn welcome(control: &mut impl Read) -> Result<IssueSession, LinkError
             epoch: issue_epoch,
         }),
     }
-}
-
-/// Opens a pipe and checks that the brain beside the shell serves it.
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn open(
-    name: &str,
-    brain: &Path,
-    attempt: Option<Instant>,
-) -> Result<PipeClient, LinkError> {
-    open_if(name, brain, attempt, |_| Ok(()))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn open_if(
-    name: &str,
-    brain: &Path,
-    attempt: Option<Instant>,
-    check: impl FnOnce(&PipeClient) -> Result<(), LinkError>,
-) -> Result<PipeClient, LinkError> {
-    check_attempt(attempt)?;
-    let pipe = PipeClient::open(name).map_err(|error| match error.raw_os_error() {
-        _ if error.kind() == std::io::ErrorKind::NotFound => LinkError::NoBrain,
-        Some(PIPE_BUSY) => LinkError::PipeBusy,
-        _ => LinkError::Io(error),
-    })?;
-    check_attempt(attempt)?;
-    check(&pipe)?;
-    let server = pipe.server_image().map_err(LinkError::Io)?;
-    if !server.as_os_str().eq_ignore_ascii_case(brain.as_os_str()) {
-        return Err(LinkError::NotOurBrain);
-    }
-    check_attempt(attempt)?;
-    Ok(pipe)
 }
 
 #[cfg(test)]

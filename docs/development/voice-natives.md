@@ -50,6 +50,29 @@ pins came from `System32`: `combase`, `msvcp_win`, `win32u`, `gdi32`, `gdi32full
 `MSVCP140_1`, `dbghelp`, `OLEAUT32`, `VCRUNTIME140_1`, `dxgi`, `powrprof`, `UMPDC` and
 `directxdatabasehelper`.
 
+## Loading on each platform
+
+`platform::library` is the part every target shares: a `Library` that loads by absolute path
+(`LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_SYSTEM32` on Windows, `dlopen` with `RTLD_NOW |
+RTLD_LOCAL` on unix, which refuses a relative path so nothing is searched for), and `check_pin`,
+the size and SHA-256 check a pin passes through a held handle before it loads. sherpa-onnx's ABI,
+its recognizer and the telemetry call above sit on that and build everywhere. Where a pin may load
+from is each platform's load policy: Windows stages the pins and checks the import closure
+(`platform/sherpa/staging.rs`); the Mac has none yet, so speech input stays off there until G4
+adds one.
+
+An absolute path to `dlopen` names only the library itself. In a process without the hardened
+runtime, dyld still resolves its dependencies through its install names, `@rpath` and the
+`DYLD_*` variables, and nothing about the load proves which image was mapped. So G4's Mac policy
+must add an identity check of the loaded image and a dependency check before speech activates
+there; `check_pin` alone isn't enough.
+
+That policy will differ, not just port. Apple documents that under the hardened runtime a
+library loads only if Apple or the app's own team signed it, so a downloaded third-party
+library won't load and the Mac natives will likely ship inside the signed bundle rather than be
+fetched and staged (not yet checked on a signed build). The shared hash check still applies to
+whatever path that policy hands it.
+
 ## Telemetry
 
 ORT's Windows build always compiles a TraceLogging provider, `Microsoft.ML.ONNXRuntime`

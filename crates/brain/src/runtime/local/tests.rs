@@ -542,12 +542,7 @@ async fn a_planted_picture_reaches_only_the_server_its_run_was_admitted_under() 
         .expect("replaced");
     let bytes = [&[0xFF, 0xD8][..], b"zqxplantedpicture", &[0xFF, 0xD9]].concat();
     let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    let picture = crate::context::Jpeg::sealed(
-        zeroize::Zeroizing::new(bytes),
-        [8, 8],
-        #[cfg(windows)]
-        None,
-    );
+    let picture = crate::context::Jpeg::sealed(zeroize::Zeroizing::new(bytes), [8, 8], None);
     for (stale, engine) in [
         ("built before", built_before),
         ("its tag", brain.local_engine_on(Some(ConnectionTag(5)))),

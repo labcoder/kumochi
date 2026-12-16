@@ -3,8 +3,9 @@
 //! them in its slot until the one quit's last step. It binds, places and presents the dock's window,
 //! takes the dock's hover and clicks, shows the menu bar item and serves the typing panel, and
 //! hears the dock's keys through an event tap once Input Monitoring is granted. It reads the pointer,
-//! the primary display, the input counter and Reduce Transparency; the screen and fullscreen
-//! watches, the sign-in entry, announcements and microphones answer dormant until their own steps.
+//! the primary display, the input counter and Reduce Transparency, and announces the peek's status;
+//! its sign-in entry stays off until a signed check, and the screen and fullscreen watches and the
+//! microphone list answer dormant until their own steps.
 
 use std::io::Write as _;
 use std::process::ExitCode;
@@ -155,6 +156,10 @@ impl Host for Mac {
     /// Logout, restart and shutdown too, so each runs the one quit before `AppKit` ends the process.
     fn quit_requests() -> QuitRequestOptions {
         QuitRequestOptions::default().system(true)
+    }
+
+    fn quit_declined() {
+        nsh_platform_macos::decline_user_quit();
     }
 
     fn watch_normal_windows(windows: impl Fn() -> NormalWindows + Clone + 'static) {

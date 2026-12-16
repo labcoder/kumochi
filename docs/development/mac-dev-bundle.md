@@ -4,7 +4,8 @@ A signed, provisioned bundle is the only way the brain gets its data protection 
 on macOS: an unsigned or ad-hoc Cargo build can't hold them, so it stays refused. `cargo xtask
 mac-bundle` builds that bundle for the Dev edition. It's for development on a Mac you've
 provisioned. With `--beta` it signs the same Dev edition with a Developer ID identity and
-Developer ID profiles instead, for beta artifacts; notarization is separate and not done yet.
+Developer ID profiles instead, for beta artifacts, and notarizes it once this Mac has the notary
+credentials ([Notarization](#notarization)).
 It carries the GPUI shell unless `--shell nsh` asks for the NativeShell shell
 ([shell-nsh.md](shell-nsh.md)). With `--first-light` it builds the Dev bundle with the brain's and
 the NativeShell shell's default-off `first-light` features; that flag is for first light only,
@@ -53,6 +54,9 @@ flowchart LR
   SS --> V[verify signatures]
   V --> K[K-8 checks on each signed app]
   K --> L[launch the brain once: exit 69]
+  L --> N{--beta with the kumochi-notary profile?}
+  N -- yes --> NS[notarize, staple, validate]
+  N -- no --> D[done; a beta says notarization is dormant]
 ```
 
 - **Inputs.** `--identity` is the 40-digit SHA-1 of a certificate whose private key is on this
@@ -77,11 +81,16 @@ flowchart LR
   `--shell nsh` the shell's executable is `kumochi-shell-nsh`'s `kumochi-nsh`, carried under the
   same name `kumochi`, and its `Info.plist` sets `LSUIElement`: it launches as a menu bar app,
   then [joins the Dock](shell-nsh.md#the-mac-first-light) only while a normal window is open. Each app embeds
-  its own profile at `Contents/embedded.provisionprofile`. The shell's `Info.plist` carries
+  its own profile at `Contents/embedded.provisionprofile`. The shell carries the app icon at
+  `Contents/Resources/AppIcon.icns`, named by `CFBundleIconFile`; the background-only brain has
+  none. The task writes the `.icns` itself from `assets/icon/app-{16,32,64,128,256}.png`, as PNG
+  entries in the slots `iconutil` names 16, 32, 128 and 256 pt at 1x and 16, 32 and 128 pt at 2x,
+  and refuses a source that isn't exactly its slot's size. Shortcut: the sources stop at 256 px,
+  so 256 pt at 2x and 512 pt are left for macOS to scale up. The shell's `Info.plist` carries
   `NSMicrophoneUsageDescription`, the text macOS shows when Kumochi first asks for microphone
   access: `mac-microphone-usage` from `locales/en/shell.ftl`, which must stay one plain line.
 - **Signing.** The brain helper is signed first, then the shell, each with hardened runtime, no
-  timestamp, and exactly three entitlements: its App ID, its team, and two keychain groups (its
+  timestamp (a beta being notarized gets Apple's secure timestamp), and exactly three entitlements: its App ID, its team, and two keychain groups (its
   App ID and the instance group). The App ID and both groups start with the profile's prefix; the
   team entitlement is the bare team. The shell, which will capture the microphone, also gets the
   hardened runtime's `com.apple.security.device.audio-input`; it needs no profile grant.
@@ -113,10 +122,8 @@ flowchart LR
   Paste was enabled by the selected build features; it doesn't check Paste.
 - **Beta mode.** `--beta` changes only the identity and profile kind: `--identity` is a
   Developer ID Application certificate's hash, and each profile a macOS Developer ID profile
-  for the same Dev App IDs. The bundle, entitlements and K-8 checks are the same. Shortcut:
-  there's no secure timestamp (`--timestamp=none`, so signing makes no network call) and no
-  notarization, so Gatekeeper refuses the app once it's downloaded to another Mac. Add both before
-  the beta goes to anyone else.
+  for the same Dev App IDs. The bundle, entitlements and K-8 checks are the same, and the bundle
+  is then notarized when it can be ([Notarization](#notarization)).
 - **Nothing identifying is printed or committed.** The team, identity and profile values stay in
   the output folder. Messages name only the option or the role, never a path or an argument's
   value. The stderr of codesign and the other tools, and Cargo's build output, which can name them
@@ -127,3 +134,47 @@ flowchart LR
   whole group is stopped once and the task fails, so a prompt nobody answers doesn't hang it, and
   a pipe a helper outside the group keeps open fails it 2 s later. The Cargo build gets 30
   minutes the same way, so a hung build fails the task; only `date` isn't bounded.
+
+## Notarization
+
+Only `--beta` notarizes, and only on a Mac whose login keychain holds notarytool's keychain
+profile `kumochi-notary` (the product's `constants::ProductIdentity::RELEASE` prefix and
+`-notary`: the credentials are the team's, not an edition's). The task never reads the notary
+credentials: nothing comes from a file, the environment or the command line, and the only thing
+it passes notarytool is the profile's name. The Mac's owner adds the profile once, typing the
+app-specific password into notarytool's own prompt:
+
+```sh
+xcrun notarytool store-credentials kumochi-notary --apple-id <apple-id> --team-id <team>
+```
+
+```mermaid
+flowchart LR
+  H[notarytool history with the profile] -->|exit 69, no keychain item| D[dormant: sign with no timestamp, say so at the end]
+  H -->|succeeds| T[sign with a secure timestamp]
+  H -->|anything else| F[fail before the build]
+  T --> Z[ditto zip] --> S[notarytool submit --wait] --> A{Accepted?}
+  A -- yes --> ST[stapler staple, stapler validate]
+  A -- no --> R[fail, naming the submission id]
+```
+
+- **Before the build** the task runs `xcrun notarytool history --keychain-profile kumochi-notary
+  --output-format json`. Without the profile, notarytool exits 69 and reports no keychain item
+  before it contacts Apple; the step is then dormant, the beta is signed offline exactly as
+  before, and the task succeeds with a closing line that says the bundle isn't notarized and names
+  the command that sets it up. Gatekeeper refuses that beta once it's downloaded to another Mac.
+  Any other failure, such as credentials Apple refuses or a locked keychain, fails the task before
+  the build, so a broken profile is never taken for a missing one. With the profile, this call
+  contacts Apple.
+- **Signing** a beta that will be notarized uses `--timestamp`, a call to Apple's timestamp
+  service, because notarization requires a secure timestamp. Dev bundles, `--first-light`
+  included, keep `--timestamp=none` and every other codesign argument, so their designated
+  requirement (the bundle identifier and the signing certificate chain) and the TCC grants and
+  keychain items that match it are unchanged; the icon only adds a sealed resource.
+- **After the launch check** the shell app, with the brain nested in it, is zipped with `ditto`
+  into the output folder and submitted with `xcrun notarytool submit --keychain-profile
+  kumochi-notary --wait --output-format json`, bounded at one hour. The zip is removed whatever
+  the verdict. It must be `Accepted` from a notarytool that exited 0; otherwise the task fails
+  with the submission id and the `notarytool log` command that shows why. The log can quote
+  paths, so the task doesn't fetch it. Then `xcrun stapler staple` attaches the ticket and
+  `xcrun stapler validate` checks it, so the app opens on another Mac without a network check.

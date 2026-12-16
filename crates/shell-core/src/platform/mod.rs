@@ -15,8 +15,6 @@ pub mod input;
 #[cfg(test)]
 #[path = "keys_conformance_tests.rs"]
 mod keys_conformance_tests;
-#[cfg(target_os = "macos")]
-pub(crate) mod logging;
 #[cfg_attr(
     not(any(test, target_os = "macos")),
     expect(
@@ -51,9 +49,8 @@ mod windows;
 
 #[cfg(all(test, windows))]
 pub(crate) mod connect_test {
-    pub(crate) use super::connect::{
-        LinkError, connect_with, handshake_pair, read_shell_tuning, welcome,
-    };
+    pub(crate) use super::connect::detached::connect_with;
+    pub(crate) use super::connect::{LinkError, handshake_pair, read_shell_tuning, welcome};
 }
 
 pub(crate) use child::{ChildOwner, Exit, Settled, SpawnWord, Unconnected};
@@ -62,7 +59,7 @@ pub(crate) use connect::{Connection, Failed, HANDSHAKE_TIMEOUT, RETRY_DELAY, con
 #[cfg(windows)]
 #[cfg(debug_assertions)]
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use connect::{handshake_pair, open};
+pub(crate) use connect::{detached::open, handshake_pair};
 #[cfg(windows)]
 pub use kumochi_storage::GateRun;
 #[cfg(target_os = "macos")]
