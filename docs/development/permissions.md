@@ -66,7 +66,8 @@ The rules, each held by a test in `grants/tests.rs`:
 - **The prompt budget isn't status.** An ask that could prompt uses this launch's prompt as it
   goes out, so no order of reports, endings and reads can lose it. Only a live report that nothing
   prompted gives it back: System Settings opened, or the ask was refused as unopened, unprepared or
-  inactive. A `Spent` refusal keeps it used, and no read or refresh gives it back. Once it's used,
+  inactive, Ask macOS instead during a handoff included. A report with no ask out, before the ask
+  or after its report, does nothing. A `Spent` refusal keeps it used, and no read or refresh gives it back. Once it's used,
   a main press goes out as `How::Settings` and Ask macOS instead is refused.
 - **Cancel is state first.** `RowState::open` carries the attempt's `AttemptId` from the press
   on, so Not now can end it while its check is still out. `end` clears the attempt and retires
