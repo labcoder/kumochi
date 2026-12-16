@@ -21,6 +21,13 @@ impl Area {
         self.y + self.height
     }
 
+    /// Every edge is a number: a sampler's NaN or infinity is never placed against or followed.
+    pub(super) fn is_finite(self) -> bool {
+        [self.x, self.y, self.width, self.height]
+            .into_iter()
+            .all(f32::is_finite)
+    }
+
     /// How much of `self` lies in `other`; zero when they don't meet.
     fn overlap(self, other: Self) -> f32 {
         let width = (self.right().min(other.right()) - self.x.max(other.x)).max(0.0);
@@ -38,8 +45,12 @@ pub const INSET: f32 = 8.0;
 /// of `displays` that holds most of the window, inset first and then clamped on both axes. None
 /// when the window is on no display, or the helper fits neither under nor over it.
 pub fn place(window: Area, [width, height]: [f32; 2], displays: &[Area]) -> Option<[f32; 2]> {
+    if !(window.is_finite() && width.is_finite() && height.is_finite()) {
+        return None;
+    }
     let display = displays
         .iter()
+        .filter(|display| display.is_finite())
         .map(|&display| (window.overlap(display), display))
         .filter(|(shared, _)| *shared > 0.0)
         .max_by(|(a, _), (b, _)| a.total_cmp(b))?
@@ -50,7 +61,6 @@ pub fn place(window: Area, [width, height]: [f32; 2], displays: &[Area]) -> Opti
         width: display.width - 2.0 * INSET,
         height: display.height - 2.0 * INSET,
     };
-    // Also false for a size that isn't a number, which `clamp` would refuse.
     let fits = width <= room.width && height <= room.height;
     if !fits {
         return None;
@@ -176,5 +186,27 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// A NaN origin used to panic in `clamp`. Mutations: take a display or a window that isn't all
+    /// numbers.
+    #[test]
+    fn bounds_that_arent_numbers_are_never_placed_against() {
+        let window = area(500.0, 200.0, 715.0, 600.0);
+        let broken = area(f32::NAN, 33.0, 1728.0, 1084.0);
+        assert_eq!(place(window, HELPER, &[broken]), None);
+        assert_eq!(
+            place(window, HELPER, &[broken, BUILT_IN]),
+            Some([895.0, 808.0])
+        );
+        assert_eq!(
+            place(area(0.0, 33.0, f32::INFINITY, 1084.0), HELPER, &[BUILT_IN]),
+            None
+        );
+        assert_eq!(
+            place(area(f32::NAN, 200.0, 715.0, 600.0), HELPER, &[BUILT_IN]),
+            None
+        );
+        assert_eq!(place(window, [f32::NEG_INFINITY, 96.0], &[BUILT_IN]), None);
     }
 }

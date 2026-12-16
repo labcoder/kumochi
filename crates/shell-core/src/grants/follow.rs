@@ -144,7 +144,8 @@ impl Follow {
         else {
             return None;
         };
-        let Some(window) = window.filter(|w| w.id == id && w.layer == 0) else {
+        let Some(window) = window.filter(|w| w.id == id && w.layer == 0 && w.bounds.is_finite())
+        else {
             self.stage = Stage::Replacing { scans: 0 };
             self.at = Some(now);
             return self.tell(None);
@@ -237,7 +238,7 @@ impl Follow {
 fn pick(windows: &[Window]) -> Option<Window> {
     windows
         .iter()
-        .filter(|w| w.layer == 0 && w.on_screen)
+        .filter(|w| w.layer == 0 && w.on_screen && w.bounds.is_finite())
         .max_by(|a, b| {
             (a.bounds.width * a.bounds.height).total_cmp(&(b.bounds.width * b.bounds.height))
         })

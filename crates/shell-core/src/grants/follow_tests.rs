@@ -207,3 +207,34 @@ fn ordered_out_or_behind_hides_stops_looking_and_settles_again_on_return() {
     assert_eq!(follow.next(), None);
     assert_eq!(follow.behind(ms(start, 1300)), None, "told once");
 }
+
+/// NaN bounds used to keep a follow looking 30 times a second forever. Mutations: pick a window
+/// whose bounds aren't numbers, or keep tracking one.
+#[test]
+fn a_window_whose_bounds_arent_numbers_is_never_followed() {
+    let start = Instant::now();
+    let broken = window(
+        7,
+        Area {
+            x: f32::NAN,
+            ..SETTINGS
+        },
+    );
+    let mut finding = Follow::new(start);
+    assert_eq!(finding.scanned(start, Some(&[broken])), None);
+    assert_eq!(finding.next(), Some((ms(start, 100), Look::Scan)));
+    let mut follow = shown(start);
+    assert_eq!(
+        follow.looked(ms(start, 200), Some(broken)),
+        Some(Told::Anchor(None))
+    );
+    assert_eq!(follow.next(), Some((ms(start, 200), Look::Scan)));
+    for after in [200, 700] {
+        assert_eq!(follow.scanned(ms(start, after), Some(&[broken])), None);
+    }
+    assert_eq!(
+        follow.scanned(ms(start, 1200), Some(&[broken])),
+        Some(Told::Gone)
+    );
+    assert_eq!(follow.next(), None);
+}

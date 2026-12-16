@@ -92,8 +92,8 @@ NativeShell's `displays()` and the system's window list give them:
   edges aligned, else 8 points **over** it, else nowhere, so it never covers the pane;
 - the position is clamped on both axes after the inset.
 
-A window on no display, an area smaller than the helper, or a size that isn't a number gives no
-helper. The row has every control, so no helper loses nothing.
+A window on no display, an area smaller than the helper, or bounds or a size that aren't numbers
+give no helper, and a display whose bounds aren't numbers is never chosen. The row has every control, so no helper loses nothing.
 
 ## Following the window
 
@@ -111,5 +111,6 @@ never a title, an owner name or pixels. Times come in as `Instant`s, so the test
 The helper first shows once the frame has been still for 120 ms, and again after every return to
 the front. After that, each change of frame is told as it happens. Only changes are told, because
 the pump's channel is unbounded. A red-button close leaves System Settings running, so the follow
-ends on the window, not the process. A window never found stays quiet; Show System Settings starts a
+ends on the window, not the process. A window whose bounds aren't numbers is never picked and
+counts as lost. A window never found stays quiet; Show System Settings starts a
 new follow.
