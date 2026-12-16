@@ -1920,8 +1920,9 @@ sequenceDiagram
   keeps coverage for a stoppable run, a retiring adoption and cuts ahead of the control stream.
   Those early cuts belong to outstanding inputs, not a history: fewer than `MAX_PENDING_TURNS`
   typed turns can await names, and a new hold needs its admission back through that same control
-  stream. Samples name their speech with `VoicePreviewState::Started`, not a chat `RunState`.
-  A new pair inherits no coverage.
+  stream. `VoicePreviewState::Started` names a sample without a chat `RunState`. That name
+  retires older cuts but keeps the active request's own stop covered until `Finished`,
+  `Unavailable` or pair loss. A new request or pair inherits no coverage.
   `Runs::cancel_through` cancels those turns. A cancelled turn named late owns its stop, so
   its late commits are cancelled too. Later turns keep their words, and new holds, waiting
   sends and covers stay. Esc keeps its own order and stops whatever moves.

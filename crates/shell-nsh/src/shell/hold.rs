@@ -64,7 +64,7 @@ pub(super) struct HoldOwner {
     stops: SpeakerStops<Session>,
     /// When a busy speaker is offered its stop again.
     stop_retry: Option<Instant>,
-    /// Covered speaker stops for the live run, retiring hold and speech ahead of its input's name.
+    /// Covered stops for the live run, sample, retiring hold and speech ahead of its input's name.
     quieted: Vec<(u64, RunId)>,
     /// The drain of speech a hold cut, and the wake it last owed the pump.
     barge: Barge<DrainSend>,
@@ -860,11 +860,15 @@ impl Shell {
             let pair = self.session.as_ref().map(Session::generation);
             let adopted = self.hold.adoption();
             let runs = self.chat.runs();
-            let named = runs.newest_run().max(self.sample.last_run);
+            let named = runs.newest_run().max(self.sample.last_run());
+            let sample = self.sample.active_run();
             let live = runs.stoppable();
             self.hold.quieted.retain(|&(generation, run)| {
                 Some(generation) == pair
-                    && (run > named || live == Some(run) || adopted == Some((generation, run)))
+                    && (run > named
+                        || live == Some(run)
+                        || sample == Some(run)
+                        || adopted == Some((generation, run)))
             });
         }
     }

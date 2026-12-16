@@ -1358,6 +1358,74 @@ fn early_speaker_stops_follow_the_pending_turn_limit_and_retire_at_naming() {
 #[test]
 fn a_voice_sample_names_its_own_early_cut_without_a_chat_run_state() {
     use kumochi_protocol::message::VoicePreviewState;
+    use kumochi_shell_core::escape::SpeechEscapeOwner;
+
+    for branch in BRANCHES {
+        for started_first in [true, false] {
+            let now = Instant::now() + Duration::from_secs(60);
+            let mut voice = VoiceBox::open(branch, now);
+            let pair = voice.shell.open_session().expect("pair 1");
+            voice.shell.sample_plays();
+            let receipt = |voice: &mut VoiceBox, generation, request, state| {
+                voice.shell.apply(LinkEvent::VoicePreview {
+                    generation,
+                    request,
+                    state,
+                });
+                voice.shell.chat_settle(now);
+            };
+            let started = VoicePreviewState::Started(RUN);
+            if started_first {
+                receipt(&mut voice, 1, 0, started);
+            }
+            let until = now + Duration::from_secs(1);
+            escape::speak(&voice.shell, Some((RUN.0, until)));
+            voice.deliver(NativeEvent::Tick, now);
+            let press = |voice: &mut VoiceBox| {
+                assert_eq!(voice.shell.speaking(now), Some((RUN, until)));
+                let effect = crate::platform::shell::KeyEffect::Escape(SpeechEscapeOwner::Outside);
+                voice.deliver(NativeEvent::Keys { stamp: 1, effect }, now);
+            };
+            voice.shell.link.output().refuse(1);
+            press(&mut voice);
+            if !started_first {
+                receipt(&mut voice, 1, 0, started);
+            }
+            receipt(&mut voice, 2, 0, VoicePreviewState::Finished);
+            receipt(&mut voice, 1, 1, VoicePreviewState::Unavailable);
+            press(&mut voice);
+            let front = |shell: &Shell| {
+                shell
+                    .hold
+                    .stops
+                    .front()
+                    .map(|(s, r, t)| (s.generation(), r, t))
+            };
+            for tick in 1..u32::from(STOP_TRIES) {
+                assert_eq!(front(&voice.shell), Some((1, RUN, Told::SpeakerOnly)));
+                voice.shell.link.output().refuse(2);
+                voice.shell.drain_stops(now + STOP_RETRY * tick);
+            }
+            assert_eq!(
+                front(&voice.shell),
+                None,
+                "{branch:?}, started first {started_first}"
+            );
+            assert!(pair.open());
+            assert_eq!(voice.shell.hold.quieted, [(1, RUN)]);
+            assert_eq!(quieted(&voice.shell), []);
+            assert_eq!(stops(&voice.controls()), Vec::<&ControlToBrain>::new());
+            assert_eq!(voice.shell.chat.runs().newest_run(), RunId(0));
+            let terminal = if started_first {
+                VoicePreviewState::Finished
+            } else {
+                VoicePreviewState::Unavailable
+            };
+            receipt(&mut voice, 1, 0, terminal);
+            assert_eq!(voice.shell.hold.quieted, []);
+            assert_eq!(voice.shell.sample.last_run(), RUN);
+        }
+    }
 
     let now = Instant::now();
     let mut voice = VoiceBox::open(Branch::Typed, now);
@@ -1369,8 +1437,12 @@ fn a_voice_sample_names_its_own_early_cut_without_a_chat_run_state() {
         state: VoicePreviewState::Started(RUN),
     });
     voice.shell.chat_settle(now);
-    assert_eq!(voice.shell.hold.quieted, []);
+    assert_eq!(voice.shell.hold.quieted, [(1, RUN)]);
     assert_eq!(voice.shell.chat.runs().newest_run(), RunId(0));
+    voice.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    voice.shell.chat_settle(now);
+    assert_eq!(voice.shell.hold.quieted, []);
+    assert_eq!(voice.shell.sample.last_run(), RunId(0));
 }
 
 fn early_successors(branch: Branch, cuts: &[RunId]) {
