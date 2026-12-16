@@ -14,7 +14,7 @@ use kumochi_protocol::constants::{
 use kumochi_protocol::message::{ControlToBrain, ControlToShell, DataToBrain, RunId, ScreenChoice};
 
 use super::admit_tests::{Item, inherited, parent};
-use super::tests::{SHORT, bounded, by, hello};
+use super::tests::{SHORT, bounded, by};
 use crate::ParentBoundError;
 use crate::platform::{ShellProcess, instance_fixture, instance_fixture_clean};
 use crate::startup::custody::{CustodyError, SessionCustody};
@@ -233,10 +233,9 @@ async fn the_brain_log_names_no_prompt_path_or_token() {
                     screen: ScreenChoice::None,
                     text: format!("{SENTINEL}-prompt").into(),
                 };
-                for message in [DataToBrain::Hello(hello()), submit] {
-                    greeter.send_data(&message).await;
-                }
-                greeter.send_control(&ControlToBrain::Hello(hello())).await;
+                greeter.hellos().await;
+                greeter.metrics().await;
+                greeter.send_data(&submit).await;
                 let served = greeter
                     .control_until(|frame| {
                         matches!(frame, ControlToShell::RunState { run: RunId(1), .. })
