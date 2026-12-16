@@ -2,7 +2,10 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use kumochi_protocol::message::{MAX_PAGE_ROWS, TaskSeek, TaskTotals, ThreadCursor, ThreadRow};
+use kumochi_protocol::message::{
+    MAX_PAGE_ROWS, TaskSeek, TaskState, TaskTotals, TaskWorking, ThreadCursor, ThreadRow,
+    WorkingTask,
+};
 use rusqlite::functions::{Aggregate, Context, FunctionFlags};
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, params};
@@ -135,24 +138,56 @@ pub(super) fn statement(search: Option<&str>, seek: TaskSeek) -> String {
         (after, order.map(String::from))
     };
     let [first, second] = order;
+    let probe = if ranked { "?7" } else { "?5" };
     format!(
         "WITH {hits} tasks AS MATERIALIZED ({tasks}),
          pivot AS (SELECT ?2 AS k, ?3 AS id),
          page AS (SELECT t.id, t.title, t.updated_ms, t.kind, t.model, t.effort, t.connection,
                   t.score FROM tasks t, pivot p WHERE p.id IS NULL OR {beyond}
                   ORDER BY t.{first}, t.{second} LIMIT ?4),
+         probe AS MATERIALIZED (
+             SELECT CASE WHEN t.activity_ms < ?1 THEN 3 ELSE t.priority END AS saved
+             FROM tasks t JOIN runs r ON r.thread = t.id
+             WHERE r.id = {probe} AND r.state = 'active'
+               AND r.id = (SELECT max(id) FROM runs WHERE thread = t.id)),
          totals AS (SELECT count(*) FILTER (WHERE activity_ms >= ?1 AND priority = 2) AS needs_you,
                     count(*) FILTER (WHERE activity_ms >= ?1 AND priority = 1) AS done,
                     count(*) FILTER (WHERE activity_ms >= ?1 AND priority = 0) AS earlier,
                     count(*) FILTER (WHERE activity_ms < ?1) AS sleeping,
+                    (SELECT saved FROM probe) AS working,
                     task_digest(id, {key}) AS revision, {over} AS over FROM tasks),
          near AS (SELECT p.id IS NOT NULL AND EXISTS (
                       SELECT 1 FROM tasks t WHERE NOT ({beyond})) AS near FROM pivot p)
          SELECT page.id, page.title, page.updated_ms, page.kind, page.model, page.effort,
                 page.connection, page.score, totals.needs_you, totals.done, totals.earlier,
-                totals.sleeping, near.near, totals.revision, totals.over
+                totals.sleeping, totals.working, near.near, totals.revision, totals.over
          FROM totals, near LEFT JOIN page ON 1 ORDER BY page.{first}, page.{second}"
     )
+}
+
+/// The working task with its saved bucket, when the read's probe named it.
+fn working_fact(
+    working: Option<WorkingTask>,
+    saved: Option<i64>,
+) -> Result<Option<TaskWorking>, StoreError> {
+    match (working, saved) {
+        (Some(task), Some(saved)) => Ok(Some(TaskWorking {
+            task,
+            saved: saved_state(saved)?,
+        })),
+        _ => Ok(None),
+    }
+}
+
+/// The saved bucket a probe's code names: its priority, or 3 for a sleeping task.
+fn saved_state(saved: i64) -> Result<TaskState, StoreError> {
+    Ok(match saved {
+        0 => TaskState::Earlier,
+        1 => TaskState::Done,
+        2 => TaskState::NeedsYou,
+        3 => TaskState::Sleeping,
+        _ => return Err(StoreError::Read),
+    })
 }
 
 /// The opposite direction of one `ORDER BY` term.
@@ -177,6 +212,7 @@ impl Pages<'_> {
         seek: TaskSeek,
         now: i64,
         hits: usize,
+        working: Option<WorkingTask>,
     ) -> Result<TaskRead, StoreError> {
         let (edge, backward) = match seek {
             TaskSeek::First => (None, false),
@@ -217,9 +253,10 @@ impl Pages<'_> {
             .0
             .prepare(&statement(search, seek))
             .map_err(|_| StoreError::Read)?;
+        let probe = working.map(|task| bounded_id(task.run.0));
         let mut rows = match search {
-            Some(words) => query.query(params![awake, key, id, limit, phrase(words), hits]),
-            None => query.query(params![awake, key, id, limit]),
+            Some(words) => query.query(params![awake, key, id, limit, phrase(words), hits, probe]),
+            None => query.query(params![awake, key, id, limit, probe]),
         }
         .map_err(|_| StoreError::Read)?;
         let (mut near, mut over) = (false, false);
@@ -233,10 +270,12 @@ impl Pages<'_> {
             page.totals.done = count(9)?;
             page.totals.earlier = count(10)?;
             page.totals.sleeping = count(11)?;
-            near = row.get(12).map_err(|_| StoreError::Read)?;
-            over = row.get(14).map_err(|_| StoreError::Read)?;
+            page.totals.working =
+                working_fact(working, row.get(12).map_err(|_| StoreError::Read)?)?;
+            near = row.get(13).map_err(|_| StoreError::Read)?;
+            over = row.get(15).map_err(|_| StoreError::Read)?;
             page.revision = row
-                .get::<_, i64>(13)
+                .get::<_, i64>(14)
                 .map_err(|_| StoreError::Read)?
                 .cast_unsigned();
             if row

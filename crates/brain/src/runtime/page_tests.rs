@@ -1,4 +1,4 @@
-use kumochi_protocol::message::{DATA_WINDOW, MAX_PENDING_PAGES, PageOf, ThreadKind};
+use kumochi_protocol::message::{DATA_WINDOW, MAX_PENDING_PAGES, PageOf, ThreadKind, WorkingTask};
 
 use super::*;
 use crate::context::Origin;
@@ -184,6 +184,7 @@ fn outer_page_carriers_never_print_search_or_page_content() {
             search: Some(marker.into()),
             after: None,
         },
+        working: None,
     };
     let reply = DataToShell::Page {
         request: 7,
@@ -407,7 +408,11 @@ fn page_forwarding_leaves_the_current_run_and_its_pending_writes_alone() {
         }),
         Ok(vec![Effect::Store(StoreOp::ReadPage {
             key: crate::coordinator::PageKey::for_tests(1, 3),
-            page
+            page,
+            working: Some(WorkingTask {
+                thread: ThreadId(2),
+                run: RunId(1),
+            }),
         })])
     );
     let reply = DataToShell::ThreadList {

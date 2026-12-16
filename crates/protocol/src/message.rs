@@ -55,7 +55,8 @@ pub use issues::{
 pub use pages::{
     DeliveryProof, EventId, HistoryFailure, HistoryFailureCause, MAX_LAST_LINE_BYTES, PageEvent,
     PageEventKind, PageOf, RepeatHow, TaskCounts, TaskEdge, TaskFact, TaskResult, TaskRun,
-    TaskRunOutcome, TaskSeek, TaskState, TaskTotals, ThreadCursor, ThreadRow, WorkingTask,
+    TaskRunOutcome, TaskSeek, TaskState, TaskTotals, TaskWorking, ThreadCursor, ThreadRow,
+    WorkingTask,
 };
 pub use scenes::{
     MAX_SCENE_LOG_ENTRIES, MAX_SCENE_SNAPSHOT_BYTES, MAX_SCENE_STAGING_BYTES, SceneCut, SceneCuts,
@@ -2044,6 +2045,7 @@ mod tests {
                     done: u32::MAX,
                     earlier: u32::MAX,
                     sleeping: u32::MAX,
+                    working: None,
                     as_of_ms: i64::MIN,
                 },
             },
@@ -2051,7 +2053,16 @@ mod tests {
         let task_bytes = frame::encode(&tasks, Pipe::Data).unwrap();
         assert_eq!(
             task_bytes.len(),
-            HEADER_LEN + 1 + 5 + 1 + 1 + MAX_PAGE_ROWS * row_len + 2 * (1 + 30 + 10) + 4 * 5 + 10
+            HEADER_LEN
+                + 1
+                + 5
+                + 1
+                + 1
+                + MAX_PAGE_ROWS * row_len
+                + 2 * (1 + 30 + 10)
+                + 4 * 5
+                + 1
+                + 10
         );
         assert!(task_bytes.len() <= MAX_PAGE_BYTES);
         assert_eq!(
