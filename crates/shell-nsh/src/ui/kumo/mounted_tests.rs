@@ -799,12 +799,13 @@ fn the_dimmed_plain_kumo_fades_toward_the_ground_and_stays_opaque() {
             "Offline's eyes {offline:?}"
         );
     }
-    for [r, g, b, _] in &offline[..4] {
+    // theme.json's light `kumo-mid`, #C9C3FA, fully greyed by the shader's cool grey, then half
+    // over the ground.
+    for body in &offline[..4] {
         assert!(
-            r.abs_diff(*g) <= 1,
-            "Offline's body uses the shader's cool grey"
+            near(body, [215.35, 214.85, 229.68]),
+            "Offline's body {body:?}"
         );
-        assert!(b > r && b - r <= 15, "Offline's body is not saturated");
     }
 }
 

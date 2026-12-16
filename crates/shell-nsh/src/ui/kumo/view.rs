@@ -12,7 +12,7 @@ use kumochi_shell_core::presence::geometry::peek::Action;
 use kumochi_shell_core::presence::kumo::{Facts, Mood, Wake};
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::theme;
-use nsh_core::color::Rgba;
+use nsh_core::color::{Hsla, Rgba};
 use nsh_core::element::desktop::{displays, window_state};
 use nsh_core::element::{
     Accessible, AdaptiveColor, AnyElement, IntoElement, Memo, ParentElement, ShaderErrorEvent,
@@ -517,9 +517,11 @@ fn tint(tone: Tone) -> AdaptiveColor {
 
 /// `tint` as the shader draws it: greyed by the pose's grey word (the body only), then faded
 /// toward the ground by its opacity, staying opaque so the card's edge never shows through.
-// shortcut: the ground is the theme's background. Over Blurred glass (within a few levels of it)
-// and over the desktop above the card the real ground differs; pass the drawn ground if a desk
-// check shows the gap.
+// shortcut: the ground is a proxy, the theme's background. Most of Kumo (about 37 of its 43 body
+// points at the peek) sits above the card, over the desktop, which can be any colour; over Blurred
+// glass only the tint is near the background, not the tint over blurred content. #997's opaque
+// contract decides it: a fade that knew the real ground would show the card's edge through Kumo.
+// Revisit if a desk look over a busy desktop reads wrong.
 fn plain_fill(tint: AdaptiveColor, tone: Tone, words: &Words) -> AdaptiveColor {
     let opacity = words.pose[3];
     let grey = if tone == Tone::KumoEye {
@@ -542,7 +544,9 @@ fn plain_fill(tint: AdaptiveColor, tone: Tone, words: &Words) -> AdaptiveColor {
     if opacity >= 1.0 {
         greyed
     } else {
-        inked(theme().background, greyed, opacity)
+        // Opaque even if a theme's background isn't, so the body never lets the card's edge through.
+        let ground = theme().background.map(|c| Hsla { a: 1.0, ..c });
+        inked(ground, greyed, opacity)
     }
 }
 

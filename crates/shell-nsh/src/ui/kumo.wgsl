@@ -28,7 +28,7 @@ const LOW: i32 = 15;
 const INK: i32 = 16;
 const SHADOW: i32 = 17;
 // What a dimmed body fades toward, opaque so the card's edge never shows through: the theme's
-// background (view.rs's `plain_fill` names where that is only near the real ground).
+// background, a proxy for the real ground (view.rs's `plain_fill` says where it differs).
 const GROUND: i32 = 18;
 
 const KEY: vec3f = vec3f(-0.4511, 0.7018, 0.5514);
