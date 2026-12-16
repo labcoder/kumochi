@@ -689,7 +689,7 @@ appearance-backdrop-note = Blurred softens whatever is behind Kumo. Solid lets n
 appearance-blurred = Blurred
 appearance-solid = Solid
 appearance-kumo-rate = Kumo’s frame rate
-appearance-kumo-rate-help = Balanced is at least 60 when Kumo has your attention, at least 30 otherwise
+appearance-kumo-rate-help = Balanced draws every refresh when Kumo has your attention, about 30 otherwise
 appearance-kumo-balanced = Balanced
 appearance-kumo-uncapped = Uncapped
 appearance-not-saved = The appearance change wasn't saved.
@@ -966,6 +966,13 @@ error-not-repeatable = That message can't be sent again.
 # Anthropic
 
 anthropic-title = Anthropic API key
+anthropic-inline-intro = Use a workspace-scoped key from the Anthropic Console.
+anthropic-verify-first = Only verified keys are saved.
+anthropic-placeholder = Type or paste a key
+anthropic-submit = Submit
+anthropic-verified = Verified
+anthropic-show-key = Show key
+anthropic-try-again = Couldn’t verify this key. Try again.
 anthropic-intro = Copy a workspace-scoped API key from the Anthropic Console.
 anthropic-check-disclosure = Kumochi checks the key with Anthropic when you paste it and each time Kumochi starts.
 anthropic-saved-key-check-disclosure = Kumochi checks saved keys with Anthropic at startup.

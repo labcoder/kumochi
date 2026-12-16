@@ -1542,8 +1542,8 @@ under `popout`, keeps a reachable title strip in place and otherwise centers it 
 work area. The normal frame retains native minimize, maximize and close; the empty header
 space drags it too. The window is opaque whatever the Backdrop setting, which is the dock's.
 Its header draws its own Kumo (`kumo::view::header_face`, through `surface_view::Mount::kumo`):
-the peek's facts, shaded at a header's pace (`Focus::Ambient`: Balanced's floor of at least 30
-frames a second, every refresh under Uncapped, as frame-rate.md says, and no blink at rest, so a
+the peek's facts, shaded at a header's pace (`Focus::Ambient`: Balanced's calm pace of every second
+refresh or fewer, near 30 frames a second, every refresh under Uncapped, as frame-rate.md says, and no blink at rest, so a
 settled header wakes nothing), and plain where shaders don't draw.
 
 ### Chat
@@ -2477,6 +2477,49 @@ while a host shows Connections. A saved but unlisted GitHub account gets one rep
 listing request on that visit; loading a different Settings section doesn't list repositories.
 Claude Code's Check is **Look again** (`FindClaudeCode`), offered wherever its owner allows it
 except on `CleanupPending`, where `FindClaudeCode` belongs to the Disconnect control.
+
+A Connections visit is also a revocable identity. Leaving the section, replacing its visit or
+retiring its host invalidates native work for that visit, even while another host keeps the model
+open. The panel revokes at the end of its opening, before the physical window fades or hides.
+
+**Dormant inline API key.** `Projection::read` leaves `inline` absent. The current shipped
+Paste flow and its disclosures are unchanged. The replacement row is shared by Welcome Connect
+and both Settings hosts. Only the editor and eye retire when removal consent opens; an ordinary
+status update does not rebuild the editor. A verified indication is eight placeholder dots and a
+label, never the stored key or its length. A new draft hides that indication. The eye is a named
+toggle only for a draft, with no animation of the text. Its wrapper preserves pointer focus; a
+completed press spends the original intent only if its observation is still current.
+
+The field starts read-only. The pump must admit the exact host, visit and projected session
+grant. A refused native bind can retry only on a newer empty observation of that still-live
+mount, with one bind in flight. A successful bind is final; edits never retry.
+Welcome keeps its Connections visit when minimized, but its editor follows the visibility
+of that window. Before reporting a hidden or minimized Welcome window, the Mac adapter
+retires its bound editor. Restoring focus before the engine processes the report cannot
+reopen that editor for typing or Paste. Restore mounts an empty read-only field that needs
+its own admission. Focus loss alone masks the draft without retiring the editor. Settings
+hosts do not opt into permanent retirement on hide because they may keep the same editor.
+Losing the link revokes that grant; reconnecting creates a new, empty native node even
+if the user stayed on the same page. A late binding cannot use the new grant. The Mac adapter also
+requires the app to be active, except for the nonactivating panel: the actual key window must
+be both the window captured when the panel took the keyboard and the one its marker identifies
+now, on the same still-confirmed opening. Other backends refuse binding by default.
+
+At the accepted native Paste command, a private single-use receipt pins the clipboard owner,
+selection epoch and 30-second deadline. Only the bounded worker reads text. Moving the
+selection or losing admission revokes its permit immediately, even before event delivery.
+A complete single line can replace the selection; it cannot submit. While waiting, Submit
+and Show are disabled, Return is ignored and Hide cancels the read. The gesture callback
+blocks Show even before the queued Paste reaches the view. Submit and a focused plain Return
+share one guarded take without a forced blur. Accepting Submit revokes the binding's earlier
+Show permits before either queue runs again. Only a revoked Show can yield its pending slot;
+its late reply cannot release the replacement. Hide does not depend on a Show permit.
+A refusal or timeout can clear and report only
+on the original epoch. A returned take can also report on its own empty epoch, never on an
+unrelated empty observation such as Escape. Until the verify-before-save path
+is integrated, even a taken draft is discarded with temporary failure, never sent to the current
+save-first path. Enabling the row needs both native adapters and the verified-commit owner;
+the latter must supply the submit origin, attempt, expiry, saved-key state and reconciliation.
 
 **Sign-in controls.** The ChatGPT row offers **Continue with ChatGPT**, **Cancel** and **Open again**
 while signing in, **Sign in again** and **Enable**; the Claude row offers **Connect…** (the local
@@ -3517,11 +3560,46 @@ ordinary input pad. AppKit's shared field editor can keep undo, handle Services 
 pasteboard before notifying a delegate; swapping a secure field for an ordinary field on reveal
 would also expose the text to accessibility. This responder has no field editor, text input
 client, drag source or undo history. It accepts keyboard characters directly and uses the core's
-text boundaries for selection. Paste asks once without inspecting the pasteboard. A fill replaces
+text boundaries for selection. Only an initial, unmodified Return or keypad Enter submits.
+Opening and validating the menu never inspects the pasteboard. A bound editor emits the bare
+Paste request only after the caller accepts the receipt. The context menu retains a one-use target, not the field:
+changing the selection or leaving and returning to the editor invalidates its request. A fill replaces
 the selected range only if the result fits `maxLength` in Unicode scalar values, then shows
 bullets. UTF-16 offsets address the native selection, never the limit. Selection, word deletion
 and the caret after a splice keep whole clusters. Lowering the limit does not truncate a draft
 or prevent deleting from it.
+
+The optional `bind_sensitive` associates a disabled field's observed ticket with its eye and
+Submit buttons on the same surface and window, before editing is enabled. Both stay mounted
+behind nonfocusable wrappers even when hidden. A click keeps the field's focus; the enabled
+buttons themselves remain keyboard and accessibility stops. Disabling clears the draft; a field
+already disabled keeps its empty ticket across presentation updates, so the first public
+observation can be used for binding. The window, button and reverse
+association are weak. The caller supplies the live window policy. Once bound, an unguarded
+take, fill or reveal is refused. The adapter checks the actual visible key window, current
+authority, epoch and operation permit. Insertion needs the field as first responder; Show needs
+the field or its eye, never Submit. Show requires the pressed direction and exact acknowledged
+epoch at the gesture and at completion, then the guarded reply path. A completed Hide on the
+same bound eye masks and cancels a read locally even when selection advanced the epoch or the
+caller refuses the intent. A stale Hide cannot become Show.
+
+Submit checks availability before any pointer focus change and again on release. A rejected
+down creates no press. A successful one keeps the field ticket from down; keyboard and
+accessibility activation take it at acceptance. The button and the field's own Return or
+Confirm publish that exact ticket to one private slot per binding before sending their usual
+event. The event alone authorizes nothing. The slot's lease excludes another submission or
+paste until the request finishes; a paste excludes submission from stamp capture through
+queued delivery and the read. A later draft cannot be substituted. Taking checks the host,
+not field focus, so the button can be reached by Tab. A scripted event or a connected test
+agent (including attach) cannot invoke the bound clipboard stamp.
+Leaving the eye also masks and retires the ticket, even without a blur listener. App resignation
+and hiding mask independently of the key-window notification.
+
+The binding's lifetime is distinct from key-window and responder checks. Before applying a
+mount batch or running a main-thread request, the surface wipes and hides each revoked pad
+and retires overlays that sampled it. Thus panel fade and consent coverage do not depend on
+a later blur, successful guarded edit or node removal. Placement cannot unhide a revoked pad;
+the drawing path checks lifetime and epoch again before drawing the line.
 
 The draft lives in `SensitiveText`. Reveal draws the line with Core Text; it does **not** enable
 dictation or give accessibility a value in this stage. The element stays a secure text field.
@@ -3566,7 +3644,11 @@ passes only if it holds no string. On every node `SensitiveChange` carries exact
 `shown` and a whole `epoch`, and `PasteRequest` carries nothing. The text moves only through
 `take`, `fill`, `show` and `clear`. Each runs in order on the main thread after the turn that asked
 (`run_on_main_thread`). A fill that runs at or past its deadline, on that thread's clock, is refused as `Stale` before the
-input changes, and a backend refuses any operation as `Stale` when the input's epoch moved on
+input changes. For a revocable operation, `sensitive::guarded(ticket, live)` checks the caller's
+permit on that thread and passes it to the backend to check again at mutation, including the
+deadline for a fill. A backend without the guarded method refuses the request; it never falls
+back to an ordinary edit. Losing the permit must not prevent native masking or clearing.
+A backend refuses any operation as `Stale` when the input's epoch moved on
 since the app's `Ticket`. Epochs come from one process-wide counter, so a ticket can't match
 another input or incarnation. With no editors installed, every operation answers `Unsupported`.
 `SensitiveText` wipes its whole buffer on drop and prints `***`. The wipe (`sensitive::wipe`) is
@@ -3580,6 +3662,130 @@ with the patches applied: `cargo test -p nsh-core --lib sensitive`, and
 `cargo test -p nsh-engine --test engine sensitive`, set up as above. Android's `Native.java` stops at
 `READY`, so `androids_event_codes_follow_the_kinds` leaves out the two appended kinds; upstreaming
 them needs two lines there.
+
+On Windows, creating a surface installs the sensitive editors on its UI thread. The field starts
+empty and masked. A promotion discards any old composition and pending ordinary values. It also
+replaces a GDI editor with DirectWrite, using a fallback face for GDI-only fonts. RichEdit
+has undo, text services and spelling disabled. The adapter blocks IME input, value writes and
+ordinary text reads. UI Automation reports a password even when revealed. Its Value pattern
+returns `UIA_E_NOTSUPPORTED` for password reads, not a successful empty string. Sensitive fields
+refuse replacement before conversion. Dictation and accessibility disclosure on reveal are not active.
+
+The draft belongs to one visible native window root, not to the listener. Routed editing uses
+the receiving root even when another window retains logical focus. First focus and autofocus
+wait for admission; later focus, blur and removal supersede a pending request. Waiting inputs
+do not reserve focus against an eligible sibling. Immediate and deferred autofocus both require
+a shown root. The first live mount, a new listener and each
+reattachment report fresh state
+through `SensitiveChange`. Reordering within a root preserves the draft; moving to another clears it.
+Edits, selection changes and blur invalidate tickets. `Submit` keeps focus; `BlurAndSubmit`
+blurs first. Both publish a fresh masked ticket before the empty submit event. Neither sends an extra
+Enter key press. Deactivating a window masks and invalidates all its fields, even unfocused
+and already masked ones.
+The first Escape leaves the field even if clearing fails; it does not dismiss the dialog.
+Removal of the field or any ancestor, modal dismissal, a change of stack top, and window hide,
+minimize or close retire the field synchronously, before any exit animation. A focused field
+retained for a stack transition reports one blur after retirement; node removal stays quiet.
+Navigation skips transition images of sensitive subtrees. A ticket requires a live editor and
+no outstanding change or selection notification.
+If clearing fails the editor and its cached drawing are discarded; no draft is handed out twice.
+
+Typing belongs to the backend alone. The contract is C1–C6 in `nsh_core::sensitive`, and
+`sensitive::key_action` says what a key can be on each OS. On Windows, a key's removal decides
+whose it is and its dispatch decides what it means:
+
+```mermaid
+sequenceDiagram
+    participant Q as Thread queue
+    participant H as WH_GETMESSAGE hook
+    participant L as Message loop
+    participant W as Window procedure
+    Q->>H: WM_KEYDOWN removed
+    H->>H: turn::claim stores one turn, id n
+    H->>L: WM_NSH_FIELDKEY(n)
+    L->>L: TranslateMessage ignores it
+    L->>W: DispatchMessage
+    W->>W: turn::take(n), translate, type or command
+```
+
+`turn::claim` runs before `TranslateMessage`. A held field key comes first, on any window of
+the thread. Then a new key is the loop's while a menu or move/size loop runs. Otherwise only a
+sensitive field focused in the receiving root, with no dialog over it, owns keys, and modifiers
+and lock keys stay the system's. An owned key becomes `WM_NSH_FIELDKEY` with a fresh turn id, so
+no character of it is ever queued. With no sensitive input on the thread, it leaves every key as
+it was. One turn is stored at a time. The next key-down removal, a protected release's removal,
+each focus change, a take or clear of the draft, a dialog and a loop's entry empty it, so a key
+acts only in the dispatch right after its own removal. A press ends at its release's removal,
+so a late release can't end a newer press of the same key; until then its repeats are the field's
+and do nothing once its focus interval ends.
+
+At dispatch the key's text comes from one `ToUnicodeEx` that changes no state, checked clean by
+translating the layout's own Space with no keys held. Only when a dead key from elsewhere is
+pending does a stateful Space with an empty key state spend it, twice at most, before the key is
+translated again; if it won't clear, the key types nothing. Those Spaces are the only stateful
+translation the backend makes. A dead key pressed in the field types nothing (D12, the owner's
+call, reversible in `turn::dead_key_in_field`). Paste carries any character, including those a
+layout reaches only through a dead key, such as `'` on US-International or `_` on Greek
+Polytonic. Printable text with Ctrl held goes first, by virtual key, to the window's shortcuts,
+the app's bindings, the menu's shortcuts and the field's own commands, never to a raw key
+listener; AltGr text always types. A `VK_PACKET` unit is read at its removal, and a surrogate
+pair across two packets types one character. Text goes in through the splice `fill` uses, whole
+or not at all, while the field still owns the focus interval the key went down in, its input
+method is detached and no paste is pending. Queued `WM_CHAR`s never reach a sensitive field.
+
+A menu or move/size loop entered while another field key is held ends at once (`EndMenu`,
+`WM_CANCELMODE`), so a repeat can't reach the loop's own translation. The loop count resets in
+the outer message loop, so a missed exit notification can't keep it open. Binding a field
+refuses on a thread without the hook. Copy and cut stay off even when shown. The field stays
+dormant: the shell's key row isn't editable until the native checks pass.
+An alert or action sheet owns its window's keys and blocks covered sensitive menu actions.
+Otherwise the focused sensitive field takes fresh Ctrl+V, Shift+Insert and plain Return
+(main or keypad) before application shortcuts. Modified Return never submits a sensitive field.
+Once the field or its covering alert or sheet consumes Paste or Return, even via a fallback
+like Ctrl+Shift+V, the held key cannot repeat as a second command or a shortcut after dismissal
+or modifier release. Paste on a sensitive or `pasteBehavior: request` field emits an empty
+request, never a native text insertion or a submit. Building its menu never probes the clipboard.
+Sensitive edit menus, including host commands for auxiliary windows, bind the field's root,
+focus generation and selection ticket before posting, then recheck before tracking and on choice.
+Only the posting window's matching wake can take the pending popup. An ordinary menu cannot
+follow a field promoted to sensitive.
+
+The dormant Windows binding associates one empty read-only editor with distinct mounted eye
+and Submit buttons in the same root. Either wrapper can initially be hidden; activation still
+requires a visible, enabled control. Submit is not a member of the reveal focus pair.
+The shell supplies the host check and a separate mount, visit and session lifetime. The panel
+also needs its confirmed opening. A bound draft refuses unguarded take, fill and show.
+Guarded take allows a submit button to own focus, fill requires the original focused selection,
+and reveal requires focus in the pair. Each rechecks the caller's permit just before mutation.
+Revocation retires the editor before the next batch or main-thread request; redraw also checks
+the lifetime. The motion cache excludes subtrees containing a drawable sensitive editor so an
+ancestor bitmap cannot replay a revoked reveal. Mask and erase don't depend on a request.
+
+Only a native key or menu choice can ask the caller to capture a paste stamp and deadline.
+Application menu commands and simulated keys carry no such authority. The editor
+owns the selection lease; the caller owns the pending operation. A second paste and Return wait
+for neither: they are ignored while it is pending. Edits, selection changes, cover, blur, Hide
+and retirement invalidate the selection. Pointer down records the actual press target and
+keeps the caret. Show requires the matching pressed state and acknowledged epoch before and
+after focus handoff. A visible Hide masks immediately even if a selection change is still
+awaiting acknowledgment. Accessibility reports a local Hide as handled without sending a
+duplicate press. A stale gesture never sends a new intent or reverses direction.
+
+Submit checks the host and pending work before the press can change focus. A refused down
+cannot become a press on release. An admitted down keeps focus and records the exact draft
+ticket and press generation. Only a completed press on that button at that ticket can submit.
+Keyboard and accessibility activation check the ticket at acceptance. Return and Submit on a
+shown draft mask synchronously, then publish the exact ticket from the mask notification.
+A late Hide cannot invalidate that ticket. Each path publishes to the same one-use slot
+before sending its usual event. A paste blocks submission from capture through the read;
+a queued submission blocks a fresh paste and Show.
+
+`Editor::with_text_wiped` reads UTF-16 into wiped scratch, never an ordinary text value.
+`fill` checks editability, representability, and the Unicode scalar limit after replacing the
+selection. Multiline fills accept LF, not CR, so the text round-trips. The adapter verifies
+the whole native write and restores the prior draft and selection on failure. Lowering the
+limit doesn't truncate a draft or block deletions. CI runs
+`text_input::sensitive` and focused ordinary RichEdit checks with the pinned gallery fonts.
 
 The `nsh-core` patch finishes a computation that a read earlier in its own run disposed, such as a
 list letting a row go while one of the row's memos catches up (OSC-1727). Upstream stops that run

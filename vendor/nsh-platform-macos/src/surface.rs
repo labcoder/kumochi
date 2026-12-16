@@ -578,6 +578,11 @@ impl Surface {
         Self::detached(mtm, environment)
     }
 
+    #[cfg(test)]
+    pub(crate) fn detached_batch(self: &Rc<Self>) {
+        self.apply(&MountBatch::default());
+    }
+
     /// The surface's key ([`Surface::with_key`]).
     pub(crate) fn key(&self) -> u64 {
         self.key
@@ -993,7 +998,10 @@ impl Surface {
             }
             // A module's main-thread function: this surface is current
             // while it runs (`crate::native_view`, `crate::presenting_view`).
-            Message::Run(task) => crate::presenting::run_for(Rc::downgrade(self), || task.run()),
+            Message::Run(task) => {
+                crate::text_input::retire_revoked(self);
+                crate::presenting::run_for(Rc::downgrade(self), || task.run());
+            }
             Message::LoadChunk(id) => {
                 // The chunk's file name is its id: `is_chunk_name`
                 // (nsh-js) restricted it to a plain `<stem>.js`, so this
@@ -1048,6 +1056,7 @@ impl Surface {
     }
 
     fn apply_batch(self: &Rc<Self>, batch: &MountBatch) {
+        crate::text_input::retire_revoked(self);
         // A batch may change what a running frame callback has left (a
         // transition retargeted, a scroll view told to scroll) without
         // adding one: their deadlines are of before it, so each runs again
@@ -1490,6 +1499,13 @@ impl Surface {
             }
             surface.keep_deadline();
         });
+    }
+
+    pub(crate) fn has_test_agent(&self) -> bool {
+        #[cfg(feature = "dev")]
+        return self.test_model.borrow().is_some();
+        #[cfg(not(feature = "dev"))]
+        false
     }
 
     /// Whether `nsh test --target` drives the app ([`Surface::set_test_model`]).

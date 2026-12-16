@@ -1,4 +1,4 @@
-// Modified for Kumochi: Windows shader recovery, idle device release, reader scroll samples and partial frames of composing windows (docs/development/shell-nsh.md).
+// Modified for Kumochi: Windows shader recovery, idle device release, reader scroll samples and partial frames of composing windows; sensitive inputs (docs/development/shell-nsh.md).
 //! One surface: an engine thread and the views it mounts on the window's
 //! (main) thread.
 //!
@@ -370,12 +370,15 @@ pub(crate) struct Surface {
 impl Surface {
     /// A surface with no app and no window yet.
     pub(crate) fn new(environment: Environment) -> Rc<Surface> {
+        // The thread's key hook exists before any sensitive editor (`UiThread::current`).
+        let ui_thread = crate::window::UiThread::current();
+        crate::text_input::sensitive::install();
         let key = NEXT_KEY.fetch_add(1, Ordering::Relaxed);
         let root = NshView::new(ROOT_ID, nsh_core::ViewKind::View);
         let mounter = Mounter::new(root.clone());
         let surface = Rc::new(Surface {
             key,
-            ui_thread: crate::window::UiThread::current(),
+            ui_thread,
             root: root.clone(),
             views: mounter.views.clone(),
             mounter: RefCell::new(mounter),
@@ -999,6 +1002,7 @@ impl Surface {
         self.control.borrow_mut().take();
         self.engine.borrow_mut().take();
         self.rx.borrow_mut().take();
+        crate::text_input::sensitive::retire_within(self, &self.root);
         self.mounter.borrow_mut().clear();
         self.native.clear();
         crate::system::clear(self);
@@ -1117,7 +1121,11 @@ impl Surface {
     pub(crate) fn set_environment(&self, mut environment: Environment) {
         // The embedding app's settings over the system's.
         self.host_environment.get().apply(&mut environment);
-        if self.environment.replace(environment) != environment {
+        let old = self.environment.replace(environment);
+        if old != environment {
+            if old.window_state != environment.window_state {
+                crate::text_input::sensitive::sync(self);
+            }
             self.publish_environment();
             crate::system::environment_applied(self);
         }
@@ -1373,6 +1381,7 @@ impl Surface {
             self.request_paint();
         }
         crate::app_window::sync_visibility(self);
+        crate::text_input::sensitive::sync(self);
         crate::text_input::update_blink();
         // Re-evaluate hidden shaders whenever visibility, uncloak, session, or
         // display state changes — a shell-uncloaked window still holds its
@@ -1645,12 +1654,16 @@ impl Surface {
             Message::Resized(..) => self.resize_late.set(false),
             // A module's main-thread function: this surface is current
             // while it runs (`crate::element_bounds`, `crate::presenting_window`).
-            Message::Run(task) => crate::presenting::run_for(Rc::downgrade(self), || task.run()),
+            Message::Run(task) => {
+                crate::text_input::sensitive::retire_revoked(self);
+                crate::presenting::run_for(Rc::downgrade(self), || task.run());
+            }
         }
         false
     }
 
     fn apply(self: &Rc<Self>, batch: &MountBatch) {
+        crate::text_input::sensitive::retire_revoked(self);
         crate::access::prepare(batch);
         // The toasts' and the badge's COM calls to the shell may pump the
         // thread's messages (a tick, a deadline's timer, which write the

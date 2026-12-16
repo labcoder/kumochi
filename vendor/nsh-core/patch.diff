@@ -632,7 +632,7 @@ index 3f98e58..4a7aea3 100644
 +    }
 +}
 diff --git a/src/core/list.rs b/src/core/list.rs
-index ae5519b5..12c67e79 100644
+index ae5519b..12c67e7 100644
 --- a/src/core/list.rs
 +++ b/src/core/list.rs
 @@ -1,3 +1,4 @@
@@ -702,7 +702,10 @@ index ae5519b5..12c67e79 100644
                  return 0.0;
              }
              let delta = end - self.offset;
-@@ -3432,3 +3447,79 @@ mod tests {
+@@ -3429,6 +3444,82 @@ mod tests {
+         assert_eq!(l.anchor_end(0.0), 5000.0);
+     }
+ 
 +    #[test]
 +    fn a_followed_row_shrinking_below_its_estimate_keeps_the_list_at_the_end() {
 +        let mut l = list(20, 80.0, 400.0);
@@ -1990,7 +1993,7 @@ index 081dde1..08b6c72 100644
  /// [`super::ImageAsset`] (`asset!("logo@2x.png")`), which lays out at its
  /// natural size before it loads.
 diff --git a/src/element/component.rs b/src/element/component.rs
-index 29ee6ec8..fafde541 100644
+index 29ee6ec..fafde54 100644
 --- a/src/element/component.rs
 +++ b/src/element/component.rs
 @@ -88,9 +88,14 @@ impl fmt::Display for ComponentError {
@@ -2142,7 +2145,7 @@ index 0023932..8383136 100644
      flow::{Each, If, IntoElements, Reset, catch_error, dynamic, each, when},
      host::{
 diff --git a/src/element/reactive.rs b/src/element/reactive.rs
-index 465d4f80..e05754d6 100644
+index 465d4f8..e05754d 100644
 --- a/src/element/reactive.rs
 +++ b/src/element/reactive.rs
 @@ -148,10 +148,6 @@ thread_local! {
@@ -2317,7 +2320,7 @@ index 465d4f80..e05754d6 100644
          if let Some(h) = self.0
              && h.live()
 diff --git a/src/element/reactive/tests.rs b/src/element/reactive/tests.rs
-index 0591f592..19f97132 100644
+index 0591f59..19f9713 100644
 --- a/src/element/reactive/tests.rs
 +++ b/src/element/reactive/tests.rs
 @@ -143,24 +143,26 @@ fn a_stored_value_of_a_disposed_owner_is_skipped_by_try_with() {
@@ -2970,7 +2973,7 @@ index b82ecd1..0533148 100644
              os: Os::default(),
              platform: None,
 diff --git a/src/reactive.rs b/src/reactive.rs
-index b2b68639..e43e9fdc 100644
+index b2b6863..e43e9fd 100644
 --- a/src/reactive.rs
 +++ b/src/reactive.rs
 @@ -259,8 +259,14 @@ pub struct Graph<H: Host> {
@@ -3247,7 +3250,7 @@ index b2b68639..e43e9fdc 100644
  /// (inside a round too: what is made while rendering reads it right away,
  /// as in Solid without transitions). With `handle`, something outside the
 diff --git a/src/reactive/tests.rs b/src/reactive/tests.rs
-index 3548b43f..60901dc1 100644
+index 3548b43..60901dc 100644
 --- a/src/reactive/tests.rs
 +++ b/src/reactive/tests.rs
 @@ -1073,3 +1073,56 @@ fn bench_reactive_updates() {
@@ -4152,16 +4155,37 @@ index 2452ff3..2df91ec 100644
  pub mod single_instance;
 diff --git a/src/sensitive.rs b/src/sensitive.rs
 new file mode 100644
-index 0000000..3c7813f
+index 0000000..ebd9a04
 --- /dev/null
 +++ b/src/sensitive.rs
-@@ -0,0 +1,651 @@
+@@ -0,0 +1,1031 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +//! Sensitive inputs (`Input::sensitive`: a password, an API key): their text never leaves the
 +//! native editor through events, values, commands, the core or its layout. The app reads it once,
 +//! fills it, shows or hides it and clears it only through the operations here. Each runs in order
 +//! on the main thread after the batch of the turn that asked, and is refused there when the input
 +//! moved on since the app last heard from it ([`Ticket`]).
++//!
++//! # Typing
++//!
++//! Every backend that lets a sensitive input be typed into meets one contract; nothing above the
++//! backends sees any of it.
++//!
++//! - **C1** Typed text is produced and committed inside the backend during the key event that
++//!   typed it. It is never an app event, a queued message or a value. Any input the field does
++//!   not type is consumed, never handed to the system to translate.
++//! - **C2** Its owner is the focus interval in which the key went down. An edit for an ended
++//!   interval is dropped, never redirected.
++//! - **C3** A typing edit goes in whole or not at all.
++//! - **C4** [`key_action`] says what a key can be, on every backend.
++//! - **C5** The field never puts an unfinished dead key anywhere outside the backend. On Windows a
++//!   dead key pressed in the field types nothing. One pending from elsewhere is not composed into
++//!   the field, except where it appears and disappears between two adjacent system calls: then
++//!   one typing edit (up to two units per character, possibly more than one character) can
++//!   differ from what the keys type elsewhere. No field text leaves through that case. On the Mac
++//!   this is unmeasured.
++//! - **C6** Capability is checked where the field is bound, on that thread: a backend that cannot
++//!   keep a typed key away from the system's own translation refuses the binding.
 +
 +use std::{
 +    cell::RefCell,
@@ -4403,6 +4427,90 @@ index 0000000..3c7813f
 +    }
 +}
 +
++/// A key as a sensitive input's backend names it for [`key_action`]: only what the table needs.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum FieldKey {
++    /// Shift, Control, Alt, the Windows or Command key (left and right), and the lock keys.
++    Modifier,
++    /// A key that never types on any layout: Enter, Tab, Escape, Backspace, Delete, the arrows,
++    /// Home, End, Page Up and Down (the keypad's with Num Lock off too), the function keys, the
++    /// Menu key, Insert, Pause, Print Screen, and the browser and media keys.
++    Named(Named),
++    /// Any other key, by the letter its shortcut names when it has one (`V` for paste).
++    Other(Option<char>),
++}
++
++/// The named keys [`key_action`] treats apart from the rest of [`FieldKey::Named`].
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Named {
++    /// Insert: Shift+Insert pastes on Windows and Linux.
++    Insert,
++    /// F10: Shift+F10 opens the context menu, as the Menu key does.
++    F10,
++    /// Any other named key.
++    Other,
++}
++
++/// What a key pressed in a sensitive input is ([`key_action`]).
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum KeyAction {
++    /// A modifier or lock key: the system's own, it types nothing.
++    Modifier,
++    /// The platform's paste chord: a paste request, never typed text.
++    Paste,
++    /// The platform's select-all chord.
++    SelectAll,
++    /// A command key or chord that never types.
++    Named,
++    /// It types the text the layout gives it.
++    Type,
++    /// It types only if no binding of the app and no command of the field takes it: printable
++    /// text with the platform's command modifier held (Ctrl on Windows and Linux, Command on
++    /// Apple systems), offered to them first by its key, never by its text.
++    BindingOrType,
++    /// Any other key: a command, which types nothing.
++    Command,
++}
++
++/// What `key`, pressed with `modifiers` in a sensitive input on `os`, is. `has_text` says whether
++/// the layout gives it printable text with those modifiers. In order: modifier and lock keys; the
++/// paste and select-all chords; the named keys, and on Windows any Alt chord without Ctrl or any
++/// Windows-key chord; then text, which a held command modifier offers to the bindings first, except
++/// on Windows' AltGr level (Ctrl and Alt both held), whose text always types; else a command.
++pub fn key_action(
++    key: FieldKey,
++    has_text: bool,
++    modifiers: crate::keymap::Modifiers,
++    os: crate::platform::Os,
++) -> KeyAction {
++    use crate::platform::Os;
++    let m = modifiers;
++    let apple = matches!(os, Os::MacOs | Os::Ios);
++    let command = if apple { m.cmd } else { m.ctrl };
++    match key {
++        FieldKey::Modifier => return KeyAction::Modifier,
++        FieldKey::Other(Some('v')) if command && !m.alt => return KeyAction::Paste,
++        FieldKey::Named(Named::Insert) if !apple && m.shift && !m.ctrl && !m.alt => {
++            return KeyAction::Paste;
++        }
++        FieldKey::Other(Some('a')) if command && !m.alt && !m.shift => return KeyAction::SelectAll,
++        FieldKey::Named(_) => return KeyAction::Named,
++        FieldKey::Other(_) => {}
++    }
++    if os == Os::Windows && ((m.alt && !m.ctrl) || m.cmd) {
++        return KeyAction::Named;
++    }
++    if !has_text {
++        return KeyAction::Command;
++    }
++    let alt_graph = os == Os::Windows && m.ctrl && m.alt;
++    if command && !alt_graph {
++        KeyAction::BindingOrType
++    } else {
++        KeyAction::Type
++    }
++}
++
 +/// Why a sensitive operation did nothing.
 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 +pub enum Refused {
@@ -4424,6 +4532,33 @@ index 0000000..3c7813f
 +    fn show(&self, ticket: Ticket, shown: bool) -> Result<SensitiveState, Refused>;
 +    /// Empties and hides the input.
 +    fn clear(&self, ticket: Ticket) -> Result<SensitiveState, Refused>;
++
++    /// Like `take`, checking the host and `live` again after native calls, just before mutation.
++    fn take_if(
++        &self,
++        _ticket: Ticket,
++        _live: &dyn Fn() -> bool,
++    ) -> Result<(SensitiveText, SensitiveState), Refused> {
++        Err(Refused::Unsupported)
++    }
++    /// Like `fill`, checking the host and `live` (including the deadline) just before mutation.
++    fn fill_if(
++        &self,
++        _ticket: Ticket,
++        _text: &SensitiveText,
++        _live: &dyn Fn() -> bool,
++    ) -> Result<SensitiveState, Refused> {
++        Err(Refused::Unsupported)
++    }
++    /// Like `show`, checking group focus, the host and `live` just before revealing.
++    fn show_if(
++        &self,
++        _ticket: Ticket,
++        _shown: bool,
++        _live: &dyn Fn() -> bool,
++    ) -> Result<SensitiveState, Refused> {
++        Err(Refused::Unsupported)
++    }
 +}
 +
 +thread_local! {
@@ -4480,6 +4615,54 @@ index 0000000..3c7813f
 +    on_main(move |editors| editors.clear(ticket))
 +}
 +
++/// One operation on an editor while its caller still has authority.
++pub struct Guarded<F> {
++    ticket: Ticket,
++    live: F,
++}
++
++/// `live` must be cheap, nonblocking and non-reentrant; once false it must stay false.
++/// Backends without guarded operations refuse rather than falling back to an unguarded edit.
++pub fn guarded<F: Fn() -> bool + Send + 'static>(ticket: Ticket, live: F) -> Guarded<F> {
++    Guarded { ticket, live }
++}
++
++impl<F: Fn() -> bool + Send + 'static> Guarded<F> {
++    /// Consumes and hides the current draft.
++    pub fn take(self) -> OnMainThread<Result<(SensitiveText, SensitiveState), Refused>> {
++        self.dispatch(|editors, ticket, live| editors.take_if(ticket, live))
++    }
++
++    /// Replaces the selection and masks the draft, strictly before `deadline`.
++    pub fn fill(
++        self,
++        text: SensitiveText,
++        deadline: Instant,
++    ) -> OnMainThread<Result<SensitiveState, Refused>> {
++        guarded(self.ticket, move || {
++            (self.live)() && crate::time::now() < deadline
++        })
++        .dispatch(move |editors, ticket, live| editors.fill_if(ticket, &text, live))
++    }
++
++    /// Applies an explicit reveal intent. Loss of authority must mask independently.
++    pub fn show(self, shown: bool) -> OnMainThread<Result<SensitiveState, Refused>> {
++        self.dispatch(move |editors, ticket, live| editors.show_if(ticket, shown, live))
++    }
++
++    fn dispatch<R: Send + 'static>(
++        self,
++        op: impl FnOnce(&dyn Editors, Ticket, &dyn Fn() -> bool) -> Result<R, Refused> + Send + 'static,
++    ) -> OnMainThread<Result<R, Refused>> {
++        crate::element::run_on_main_thread(move || {
++            if !(self.live)() {
++                return Err(Refused::Stale);
++            }
++            with_editors(|editors| op(editors, self.ticket, &self.live))
++        })
++    }
++}
++
 +fn on_main<R: Send + 'static>(
 +    op: impl FnOnce(&dyn Editors) -> Result<R, Refused> + Send + 'static,
 +) -> OnMainThread<Result<R, Refused>> {
@@ -4497,6 +4680,139 @@ index 0000000..3c7813f
 +    use super::*;
 +
 +    const MARKER: &str = "sk-ant-MARKER-7f3a";
++
++    #[test]
++    fn the_key_table_names_what_each_key_can_be_on_windows_and_the_mac() {
++        use crate::{keymap::Modifiers, platform::Os};
++        let held = |ctrl, alt, shift, cmd| Modifiers {
++            ctrl,
++            alt,
++            shift,
++            cmd,
++            alt_graph: false,
++        };
++        let none = held(false, false, false, false);
++        let ctrl = held(true, false, false, false);
++        let alt = held(false, true, false, false);
++        let ctrl_alt = held(true, true, false, false);
++        let shift = held(false, false, true, false);
++        let cmd = held(false, false, false, true);
++        let letter = |c| FieldKey::Other(Some(c));
++        let named = FieldKey::Named(Named::Other);
++        let cases = [
++            // (key, has text, modifiers, Windows, Mac)
++            (
++                FieldKey::Modifier,
++                false,
++                ctrl,
++                KeyAction::Modifier,
++                KeyAction::Modifier,
++            ),
++            (
++                letter('v'),
++                false,
++                ctrl,
++                KeyAction::Paste,
++                KeyAction::Command,
++            ),
++            (letter('v'), false, cmd, KeyAction::Named, KeyAction::Paste),
++            (
++                FieldKey::Named(Named::Insert),
++                false,
++                shift,
++                KeyAction::Paste,
++                KeyAction::Named,
++            ),
++            (
++                letter('a'),
++                false,
++                ctrl,
++                KeyAction::SelectAll,
++                KeyAction::Command,
++            ),
++            (
++                letter('a'),
++                false,
++                cmd,
++                KeyAction::Named,
++                KeyAction::SelectAll,
++            ),
++            (named, false, none, KeyAction::Named, KeyAction::Named),
++            (
++                FieldKey::Named(Named::F10),
++                false,
++                shift,
++                KeyAction::Named,
++                KeyAction::Named,
++            ),
++            // Alt without Ctrl never types on Windows; Option types on the Mac.
++            (letter('k'), true, alt, KeyAction::Named, KeyAction::Type),
++            // Space types.
++            (
++                FieldKey::Other(Some(' ')),
++                true,
++                none,
++                KeyAction::Type,
++                KeyAction::Type,
++            ),
++            (
++                FieldKey::Other(None),
++                true,
++                shift,
++                KeyAction::Type,
++                KeyAction::Type,
++            ),
++            // Khmer's printing Ctrl level asks the bindings first; Windows' AltGr level types.
++            (
++                letter(','),
++                true,
++                ctrl,
++                KeyAction::BindingOrType,
++                KeyAction::Type,
++            ),
++            (
++                letter('q'),
++                true,
++                ctrl_alt,
++                KeyAction::Type,
++                KeyAction::Type,
++            ),
++            (
++                letter('k'),
++                true,
++                cmd,
++                KeyAction::Named,
++                KeyAction::BindingOrType,
++            ),
++            // Ctrl+Alt with no text on a layout without AltGr reaches the bindings.
++            (
++                letter('k'),
++                false,
++                ctrl_alt,
++                KeyAction::Command,
++                KeyAction::Command,
++            ),
++            (
++                letter('k'),
++                false,
++                ctrl,
++                KeyAction::Command,
++                KeyAction::Command,
++            ),
++        ];
++        for (key, text, modifiers, windows, mac) in cases {
++            assert_eq!(
++                key_action(key, text, modifiers, Os::Windows),
++                windows,
++                "{key:?} {modifiers:?} on Windows"
++            );
++            assert_eq!(
++                key_action(key, text, modifiers, Os::MacOs),
++                mac,
++                "{key:?} {modifiers:?} on the Mac"
++            );
++        }
++    }
 +
 +    #[test]
 +    fn a_wipe_zeroes_the_whole_capacity() {
@@ -4801,6 +5117,73 @@ index 0000000..3c7813f
 +    }
 +
 +    #[test]
++    fn guarded_requests_observe_revocation_and_the_fill_deadline_inside_dispatch() {
++        use crate::element::{RustCall, RustOp, ToJs, spawn};
++        use crate::{ApproxTextEngine, Core, Op, Points, Size};
++        use std::sync::{Arc, mpsc};
++        use std::time::{Duration, SystemTime};
++
++        let clock = crate::time::Clock::manual(SystemTime::UNIX_EPOCH);
++        let _clock = clock.enter();
++        let deadline = clock.now() + Duration::from_secs(1);
++        let mut core = Core::new(ApproxTextEngine, Size::new(Points(10.), Points(10.)));
++        let (sent, heard) = mpsc::channel();
++        let permit = Arc::new(());
++        let weak = Arc::downgrade(&permit);
++        core.apply(Op::Rust(RustOp {
++            call: 0,
++            run: RustCall::Op(Box::new(move |_| {
++                let sent = sent.clone();
++                let weak = weak.clone();
++                spawn(async move {
++                    let ticket = Ticket { node: 1, epoch: 1 };
++                    let request = || {
++                        let weak = weak.clone();
++                        guarded(ticket, move || weak.strong_count() != 0)
++                    };
++                    let take = request().take();
++                    let show = request().show(true);
++                    let fill =
++                        guarded(ticket, || true).fill(SensitiveText::new("test".into()), deadline);
++                    let current = guarded(ticket, || true).take();
++                    sent.send([
++                        take.await.unwrap().map(drop),
++                        show.await.unwrap().map(drop),
++                        fill.await.unwrap().map(drop),
++                        current.await.unwrap().map(drop),
++                    ])
++                    .unwrap();
++                });
++                Ok(Box::new(()) as Box<dyn ToJs>)
++            })),
++        }))
++        .unwrap();
++        core.run_component_tasks();
++        drop(permit);
++        clock.advance_to(deadline);
++        std::thread::scope(|scope| {
++            let tasks = core.take_main_thread_tasks();
++            scope.spawn(|| {
++                let _clock = clock.enter();
++                install(Rc::new(Fake));
++                for task in tasks {
++                    task.run();
++                }
++            });
++        });
++        core.run_component_tasks();
++        assert_eq!(
++            heard.try_recv().unwrap(),
++            [
++                Err(Refused::Stale),
++                Err(Refused::Stale),
++                Err(Refused::Stale),
++                Err(Refused::Unsupported)
++            ]
++        );
++    }
++
++    #[test]
 +    fn epochs_never_repeat() {
 +        let first = next_epoch();
 +        let second = next_epoch();
@@ -4814,7 +5197,7 @@ index b42a664..9c2ac53 100644
 @@ -1407,6 +1407,16 @@ impl MenuRole {
      }
  }
-
+ 
 +/// The status item binding and screen point of a deferred tray click.
 +#[cfg(target_os = "macos")]
 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4868,7 +5251,7 @@ index 9ec4f2b..9ba0e1f 100644
 @@ -342,6 +342,12 @@ impl WindowRef {
          self.command(DesktopCommand::Request(WindowRequest::Focus));
      }
-
+ 
 +    /// Answers a Dock or Finder reopen while the app still has activation.
 +    #[cfg(target_os = "macos")]
 +    pub fn reopen(&self) {
@@ -4885,7 +5268,7 @@ index 9ec4f2b..9ba0e1f 100644
 -    popup(items, None)
 +    popup(items, |items| DesktopCommand::PopupMenu { items, at: None })
  }
-
+ 
  /// As [`popup_menu`], with the menu's top left corner at `at` (the
 @@ -1738,10 +1744,31 @@ pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
  /// [`on_context_menu`](super::Interactive::on_context_menu)'s
@@ -4912,7 +5295,7 @@ index 9ec4f2b..9ba0e1f 100644
 +        anchor,
 +    })
  }
-
+ 
 -fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
 +fn popup(
 +    items: Vec<MenuItem>,
@@ -4932,7 +5315,7 @@ index 9ec4f2b..9ba0e1f 100644
 +    super::desktop_command(command(items.into()));
      answer
  }
-
+ 
 @@ -1805,6 +1829,9 @@ pub struct TrayClickEvent {
      /// beside it. `None` when the system does not say where the icon is
      /// (always on Linux).
@@ -4941,7 +5324,7 @@ index 9ec4f2b..9ba0e1f 100644
 +    #[cfg(target_os = "macos")]
 +    pub anchor: Option<desktop::TrayAnchor>,
  }
-
+ 
  /// The app's icon in the system tray, for [`set_tray`] (TS:
 @@ -1813,7 +1840,7 @@ pub struct TrayClickEvent {
  #[derive(Default)]
@@ -4955,7 +5338,7 @@ index 9ec4f2b..9ba0e1f 100644
 @@ -1821,7 +1848,12 @@ pub struct Tray {
      on_click: Option<TrayClick>,
  }
-
+ 
 -type TrayClick = Rc<dyn Fn(&TrayClickEvent)>;
 +enum TrayIcon {
 +    Image(ImageSrc),
@@ -4963,7 +5346,7 @@ index 9ec4f2b..9ba0e1f 100644
 +}
 +
 +pub(crate) type TrayClick = Rc<dyn Fn(&TrayClickEvent)>;
-
+ 
  /// A tray icon to give to [`set_tray`]: the app's icon, its name as the
  /// tooltip, no menu.
 @@ -1835,7 +1867,14 @@ impl Tray {
@@ -4981,7 +5364,7 @@ index 9ec4f2b..9ba0e1f 100644
 +        self.icon = Some(TrayIcon::Template(src));
          self
      }
-
+ 
 @@ -1933,12 +1972,17 @@ pub fn set_tray(tray: impl Into<Option<Tray>>) {
      let items = decode(tray.menu, super::os() == Os::MacOs, &owner, &mut handlers);
      let click = tray.on_click.map(|f| {
@@ -5008,9 +5391,9 @@ index ebc42bf..b18b424 100644
 --- a/src/element/menus.rs
 +++ b/src/element/menus.rs
 @@ -16,11 +16,8 @@
-
+ 
  use std::rc::Rc;
-
+ 
 -use super::task::AnswerSlot;
 -use crate::{
 -    desktop::Shortcut,
@@ -5018,7 +5401,7 @@ index ebc42bf..b18b424 100644
 -};
 +use super::{desktop::TrayClick, task::AnswerSlot};
 +use crate::desktop::Shortcut;
-
+ 
  /// A menu item's handler.
  pub(crate) type MenuHandler = Rc<dyn Fn()>;
 @@ -52,7 +49,7 @@ pub(crate) struct ViewMenus {
@@ -5033,7 +5416,7 @@ index ebc42bf..b18b424 100644
 @@ -69,9 +66,6 @@ pub(crate) struct AppMenu {
      pub(crate) labels: crate::desktop::MenuLabels,
  }
-
+ 
 -/// The tray click's handler, given the icon's frame on the screen.
 -pub(crate) type TrayClickHandler = Rc<dyn Fn(Option<Bounds<Points>>)>;
 -
@@ -5042,7 +5425,7 @@ index ebc42bf..b18b424 100644
      pub(crate) id: u32,
 @@ -107,7 +101,7 @@ impl ViewMenus {
      }
-
+ 
      /// The tray click's handler, when `id` is its.
 -    pub(crate) fn tray_click(&self, id: u32) -> Option<TrayClickHandler> {
 +    pub(crate) fn tray_click(&self, id: u32) -> Option<TrayClick> {

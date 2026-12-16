@@ -8,7 +8,7 @@ use nsh_core::element::{ElementRef, IntoElement};
 use nsh_core::keymap::Modifiers;
 
 use super::Panel;
-use crate::platform::shell::connections::Host;
+use crate::platform::shell::connections::{Host, Input};
 use crate::platform::shell::{NativeEvent, TypingEvent, WindowEvent, chat};
 use crate::platform::surface_view::{Mount, ViewPress};
 
@@ -65,11 +65,20 @@ impl Panel {
                         ViewPress::Settings(press) => {
                             pressed.tell(TypingEvent::Settings(opening, press));
                         }
-                        ViewPress::Connections(input) => drop(
-                            pressed
-                                .natives
-                                .try_send(NativeEvent::Connections(Host::Panel(opening), input)),
-                        ),
+                        ViewPress::Connections(input) => {
+                            if let Input::Enter(visit) = &input
+                                && let Some(old) = pressed.connections.replace(Some(visit.clone()))
+                                && old != *visit
+                            {
+                                old.retire();
+                            }
+                            drop(
+                                pressed.natives.try_send(NativeEvent::Connections(
+                                    Host::Panel(opening),
+                                    input,
+                                )),
+                            );
+                        }
                     }
                 }
             },

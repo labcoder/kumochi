@@ -1127,8 +1127,13 @@ pub(crate) fn window_resized(surface: &Surface, id: NodeId, width: f32, height: 
 
 /// Hosts a new overlay over `surface`'s views and fades it in.
 fn add_overlay(surface: &Rc<Surface>, serial: u64, kind: OverlayKind) {
+    if let Some(root) = overlay_root(surface, &kind) {
+        crate::text_input::sensitive::covered(surface, &root);
+    }
     if matches!(kind, OverlayKind::Dialog(_)) {
-        // Its keys (Return, Escape) are the window's, not a page's.
+        // Its keys (Return, Escape) are the window's, not a page's; a field key removed before
+        // it covered the window, or held under it, does nothing.
+        crate::text_input::sensitive::turn::cancel();
         crate::native::take_keyboard(surface);
     }
     let env = surface.environment.get();
@@ -2258,13 +2263,18 @@ pub(crate) fn dialog_point(
 pub(crate) fn dialog_shown(surface: &Surface) -> bool {
     // The dialog is modal over the window that showed it, not the app:
     // another window's keyboard is its own.
-    let window = surface.input_root().id();
+    dialog_over(surface, surface.input_root().id()).unwrap_or(true)
+}
+
+/// Whether a dialog is shown over `surface`'s window `window`; `None` while the overlays are
+/// being changed (the thread's key hook reads this).
+pub(crate) fn dialog_over(surface: &Surface, window: NodeId) -> Option<bool> {
     OVERLAYS.with(|overlays| {
-        overlays.borrow().iter().any(|overlay| {
+        Some(overlays.try_borrow().ok()?.iter().any(|overlay| {
             overlay.key == surface.key()
                 && matches!(&overlay.kind, OverlayKind::Dialog(d)
                     if d.window == window && !d.closing.get())
-        })
+        }))
     })
 }
 
@@ -2288,6 +2298,9 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
     });
     match top {
         Some(dialog) => {
+            if event.vk == VK_RETURN || crate::text_input::paste_key(event) {
+                crate::input::hold_edit_key(surface, event);
+            }
             dialog.key(event);
             true
         }

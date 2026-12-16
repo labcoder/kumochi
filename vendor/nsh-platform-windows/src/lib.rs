@@ -111,4 +111,5 @@ pub use crate::{
     },
     presenting::{ElementBounds, element_bounds, presenting_window},
     text::DWriteTextEngine,
+    text_input::sensitive::bind_sensitive,
 };
