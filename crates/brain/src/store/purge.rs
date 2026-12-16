@@ -434,6 +434,20 @@ pub(crate) fn files(db: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     purged(db).chain(adopted)
 }
 
+/// The leaf names a held store binds for the store at `db` and the authority at `authority`: each
+/// file, and every file a purge may leave beside it, each with the `DATABASE` suffixes.
+pub(crate) fn held_names(db: &Path, authority: &Path) -> Vec<OsString> {
+    let mut names: Vec<OsString> = [db, authority]
+        .into_iter()
+        .flat_map(|main| std::iter::once(main.to_path_buf()).chain(files(main)))
+        .flat_map(|file| DATABASE.map(|suffix| sidecar(&file, suffix)))
+        .filter_map(|file| file.file_name().map(OsString::from))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
 /// The files a purge of `db` may leave, the old store first.
 fn purged(db: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     [sidecar(db, OLD)]

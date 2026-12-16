@@ -558,6 +558,7 @@ fn native_a_held_lock_opens_logs_on_a_chain_the_lock_does_not_check() {
 #[ignore = "requires a fixture parent: STORAGE_ADMISSION_FIXTURE_PARENT=<dir> cargo test -p kumochi-storage --lib native_a_link_or_a_moved_product -- --ignored"]
 fn native_a_link_or_a_moved_product_gets_no_logs() {
     use crate::platform::macos::protected::tests::Scratch;
+    use std::os::unix::fs::MetadataExt as _;
 
     let mut scratch = Scratch::new();
     let (support, linked, linked_lock) = held_product(&mut scratch, c"linked");
@@ -567,9 +568,12 @@ fn native_a_link_or_a_moved_product_gets_no_logs() {
     let followed = std::fs::read_dir(support.join("elsewhere")).map(Iterator::count);
 
     let (_, moving, moving_lock) = held_product(&mut scratch, c"moving");
+    let lent = moving_lock.lend_product().map(std::fs::File::from);
+    let named = std::fs::symlink_metadata(support.join("moving"));
     fixture_rename(&scratch.root, c"moving", c"moved");
     let moved_logs = moving_lock.open_logs().map(drop);
     let moved_marker = moving_lock.marker_len(OsStr::new("marker"));
+    let moved_loan = moving_lock.lend_product().map(drop).map_err(|e| e.kind());
     let made_in_moved = std::fs::symlink_metadata(support.join("moved").join("logs"))
         .map(drop)
         .map_err(|e| e.kind());
@@ -593,6 +597,21 @@ fn native_a_link_or_a_moved_product_gets_no_logs() {
         moved_marker,
         Err(moved),
         "a moved product refuses its markers"
+    );
+    let (lent, named) = (
+        lent.and_then(|lent| lent.metadata())
+            .expect("the lent product"),
+        named.expect("the product by name"),
+    );
+    assert_eq!(
+        (lent.dev(), lent.ino()),
+        (named.dev(), named.ino()),
+        "the loan is the held product folder"
+    );
+    assert_eq!(
+        moved_loan,
+        Err(io::ErrorKind::PermissionDenied),
+        "a moved product lends nothing"
     );
     assert_eq!(
         made_in_moved,

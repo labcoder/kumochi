@@ -1411,6 +1411,11 @@ mod first_light {
     #[tokio::test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn a_root_serves_a_quit_cleanly_and_a_second_run_reopens_it() {
+        if crate::test_support::ran_in_child(
+            "startup::parent_bound::tests::first_light::a_root_serves_a_quit_cleanly_and_a_second_run_reopens_it",
+        ) {
+            return;
+        }
         let support = offline_fixture("fl-reopen");
         let product = support.join(DATA_DIR);
         let mut first = Offline::new();
@@ -1447,6 +1452,11 @@ mod first_light {
     #[tokio::test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn an_existing_empty_root_opens() {
+        if crate::test_support::ran_in_child(
+            "startup::parent_bound::tests::first_light::an_existing_empty_root_opens",
+        ) {
+            return;
+        }
         let support = offline_fixture("fl-existing");
         drop(SessionCustody::bootstrap_at(&support).expect("an earlier custody made the root"));
         std::fs::remove_file(support.join(DATA_DIR).join(SESSION_LOCK)).unwrap();
@@ -1464,6 +1474,11 @@ mod first_light {
     async fn a_moved_in_root_keeps_its_thread_but_quarantines_the_foreign_key() {
         use std::os::unix::fs::DirBuilderExt as _;
 
+        if crate::test_support::ran_in_child(
+            "startup::parent_bound::tests::first_light::a_moved_in_root_keeps_its_thread_but_quarantines_the_foreign_key",
+        ) {
+            return;
+        }
         let support = offline_fixture("fl-stale");
         let stale = support.join("stale");
         std::fs::DirBuilder::new()
@@ -1518,7 +1533,13 @@ mod first_light {
     #[tokio::test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn a_root_replaced_during_the_run_does_not_settle_clean() {
-        for reopened in [false, true] {
+        for (case, reopened) in [false, true].into_iter().enumerate() {
+            if crate::test_support::ran_case_in_child(
+                "startup::parent_bound::tests::first_light::a_root_replaced_during_the_run_does_not_settle_clean",
+                case,
+            ) {
+                continue;
+            }
             let support = offline_fixture("fl-swapped");
             let (product, moved) = (support.join(DATA_DIR), support.join("moved"));
             if reopened {
@@ -1606,6 +1627,11 @@ mod first_light {
     #[tokio::test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn a_legacy_refusal_leaves_only_custodys_lock_and_the_next_run_opens_it() {
+        if crate::test_support::ran_in_child(
+            "startup::parent_bound::tests::first_light::a_legacy_refusal_leaves_only_custodys_lock_and_the_next_run_opens_it",
+        ) {
+            return;
+        }
         let support = offline_fixture("fl-legacy");
         let mut pre = Offline::with(present);
         assert_eq!(
@@ -1640,9 +1666,15 @@ mod first_light {
             ("settings empty", &[(CONFIG_FILE, "")], true),
             ("store garbage", &[(STORE_FILE, SENTINEL)], false),
         ];
-        for (row, planted, opens) in rows {
+        for (case, (row, planted, opens)) in rows.into_iter().enumerate() {
             use std::os::unix::fs::PermissionsExt as _;
 
+            if crate::test_support::ran_case_in_child(
+                "startup::parent_bound::tests::first_light::a_leftover_root_opens_or_refuses_by_what_its_files_say",
+                case,
+            ) {
+                continue;
+            }
             let support = instance_fixture("fl-leftover");
             drop(SessionCustody::bootstrap_at(&support).expect("an earlier run's root"));
             let product = support.join(DATA_DIR);
@@ -1727,6 +1759,35 @@ mod first_light {
         std::fs::remove_dir(&product).expect("remove the stand-in");
         std::fs::rename(&moved, &product).expect("restore the root");
         clean(&support, &[SESSION_LOCK]);
+    }
+
+    /// A store whose first open went around the held folder's hook refuses the start, after the
+    /// open. Mutation: `open` skips the first-open observation.
+    #[test]
+    #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+    fn a_store_opened_around_the_hook_refuses_the_start() {
+        if crate::test_support::ran_in_child(
+            "startup::parent_bound::tests::first_light::a_store_opened_around_the_hook_refuses_the_start",
+        ) {
+            return;
+        }
+        let support = instance_fixture("fl-around");
+        let custody = custody_at(&support).expect("custody");
+        let product = support.join(DATA_DIR);
+        let names =
+            crate::store::held_names(&product.join(STORE_FILE), &product.join(AUTHORITY_FILE));
+        assert!(custody.lock().expect("real custody").hold_store(&names));
+        platform::unhook_store_open();
+        let mut acquired = false;
+        let opened = FirstLight::new(counted()).open(&custody, &mut acquired);
+        assert!(refused_root(&opened), "{:?}", opened.err());
+        assert!(acquired, "the store had opened");
+        drop(custody);
+        let left = entries(&product);
+        instance_fixture_clean(
+            &support,
+            &left.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
     }
 
     #[test]
@@ -2154,6 +2215,11 @@ mod first_light {
     async fn an_interrupted_root_recovers_both_commits() {
         use rusqlite::{Connection, OpenFlags};
 
+        if crate::test_support::ran_in_child(
+            "startup::parent_bound::tests::first_light::an_interrupted_root_recovers_both_commits",
+        ) {
+            return;
+        }
         let support = offline_fixture("fl-interrupted");
         assert_eq!(
             fixture_exit(&support, "interrupted_child"),

@@ -3,7 +3,7 @@ use std::fmt;
 use std::fs::{File, TryLockError};
 use std::io::{self, Write};
 use std::mem::{MaybeUninit, offset_of};
-use std::os::fd::{AsRawFd as _, IntoRawFd as _};
+use std::os::fd::{AsRawFd as _, IntoRawFd as _, OwnedFd};
 use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -216,6 +216,23 @@ impl AdmittedLock {
         let len = held_marker_len(product, &name, held.user)?;
         held.check()?;
         Ok(len)
+    }
+
+    /// A close-on-exec duplicate of the held product folder's descriptor, once the chain passes
+    /// its check: the narrow loan a held store binds its files to.
+    ///
+    /// # Errors
+    /// A chain that no longer passes, as `PermissionDenied`, or a failed duplicate.
+    pub fn lend_product(&self) -> io::Result<OwnedFd> {
+        let held = &self.directories;
+        held.check()
+            .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
+        let product = &held
+            .held
+            .get(held.private_start)
+            .ok_or(io::ErrorKind::NotFound)?
+            .file;
+        product.try_clone().map(OwnedFd::from)
     }
 }
 

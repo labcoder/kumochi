@@ -173,9 +173,10 @@ the loan and takes no lock of its own, which would be Busy against custody's. Th
 settings and the authority all come from that path, with Detached's existing-or-create store
 handling, a missing authority created, and the same conservative `acquired` marking. The stages
 and their workers hold loans, and the instance attempt holds custody itself, so the lock releases
-only after the stages have dropped and the item has settled. This binds the pathname, not the
-folder's identity if it's replaced. A fixture's token custody lends nothing, so its fixture opens
-a scratch profile instead.
+only after the stages have dropped and the item has settled. On macOS `open` first holds the
+store in that folder ("The held store", below), so the store follows the folder custody holds,
+not its pathname, if the folder is moved or replaced. A fixture's token custody lends nothing, so
+its fixture opens a scratch profile instead.
 
 Normal custody reopens any product folder of this edition that storage admits, an earlier run's or
 one it creates, as Windows does (OSC-1639, reversing r3's fresh-only rule). Admission is the
@@ -199,8 +200,41 @@ A same-user writer between runs isn't detected, as on Windows. Custody's held ch
 of the root for the run: `open` and settlement inspect each held folder again by its descriptor,
 the way the acquisition's walk did (the same object, named by its name in its parent with no link,
 the private ones still private), whichever run made it. A same-user window stays between `mkdirat`
-and the `openat` that holds the new folder, as it does for a rename before SQLite's pathname open:
-the held descriptor is what's checked from then on.
+and the `openat` that holds the new folder: the held descriptor is what's checked from then on,
+and what the store opens through.
+
+### The held store
+
+On macOS a parent-bound brain's store lives in the folder whose lock custody holds, for the life of
+the process, even if that folder is moved or another is made at its name
+(`brain/src/platform/macos/held_store.rs`). Storage lends the brain a duplicate of the product
+folder's descriptor (`AdmittedLock::lend_product`), and `open` binds it before SQLite's first call.
+One resolver serves two funnels:
+
+- **SQLite's call table.** The bundled SQLite (3.54.1) reaches files through a process-wide table
+  of replaceable calls. The binding replaces `open`, `access`, `stat`, `lstat`, `unlink`,
+  `openDirectory`, `readlink`, `mkdir` and `rmdir`, and makes `unix-posix` the default VFS, which
+  picks its locks without a pathname `statfs`. So every connection that names no VFS is held,
+  side connections and the authority's included, and so are `-journal`, `-wal` and `-shm`. A folder
+  sync after a create or delete gets a duplicate of the held folder.
+- **The store's own file operations**, the `platform` functions the store calls for presence,
+  length, removal (the background leftover sweep included) and adoption's publish, flush and
+  confirm.
+
+Both resolve a path only if its folder is exactly the product path custody walked and its last
+name is one the store or the authority uses (`store::held_names`, built from the purge's own
+list): then they act on that name in the held folder and follow no link. Any other path refuses
+and makes nothing; `/dev/urandom` and `/dev/null` pass through. There's no pathname fallback.
+SQLite `lstat`s the folders above the product folder as it canonicalizes a path; those pass
+through read-only, and a link among them makes the path refuse. The store makes no folder under
+a hold, and the authority's custody requires its folder to be the held one.
+
+The install is all or nothing: a different SQLite version or call table, a call that doesn't set
+or read back, or a default that isn't `unix-posix` puts back the prior calls and default VFS, and
+the start refuses. After the store's first open, `open` checks that the `open` hook served the
+store's file and that it is still the held folder's: that shows the hold is live for that open,
+not for every operation, which each have their own test. Each bound test runs in its own process.
+Windows is unchanged.
 
 ```mermaid
 flowchart TD
@@ -288,8 +322,8 @@ support table refuses before that anyway. On first light:
   line written. On a normal start the store, authority and settings open
   what an earlier run left. Authority admission precedes `Store::recover`. Recovery can mark a purge
   pending; first light has no native free-space or store-swap support to finish one.
-  A same-user rename between the check and SQLite's pathname open stays possible; this isn't a
-  held store. A possible pending erase (`EraseOwed`) or a missing or zero-byte store whose old copy may remain
+  Before SQLite's first call it holds the store in custody's folder (below); a store that can't be
+  held, or whose first open didn't go through the hold, refuses as 76. A possible pending erase (`EraseOwed`) or a missing or zero-byte store whose old copy may remain
   (`Retired`) stops the start before SQLite, so neither leaves a store to confirm at settlement.
 - `--draw-replay` refuses an existing product folder, even one raced in before exclusive creation.
   Before opening the replay or the store it also checks for both databases, their sidecars, purge
