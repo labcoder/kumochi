@@ -109,15 +109,19 @@ fn scope<T, F: Future<Output = T>>(
 ///
 /// # Errors
 /// `Interrupted` when the control already holds this cut or all three.
-pub(crate) async fn connect_with_cut<T>(
+pub(crate) fn connect_with_cut<T>(
     cut: Arc<ConnectCut>,
     work: impl Future<Output = io::Result<T>>,
-) -> io::Result<T> {
-    if let Ok(mut control) = CURRENT.try_with(Clone::clone) {
-        control.add_cut(cut)?;
-        return CURRENT.scope(control, work).await;
+) -> impl Future<Output = io::Result<T>> {
+    // Boxed: a connect is many kilobytes, too large for every caller's future to hold inline.
+    let work = Box::pin(work);
+    async move {
+        if let Ok(mut control) = CURRENT.try_with(Clone::clone) {
+            control.add_cut(cut)?;
+            return CURRENT.scope(control, work).await;
+        }
+        work.await
     }
-    work.await
 }
 
 #[derive(Clone, Default)]
