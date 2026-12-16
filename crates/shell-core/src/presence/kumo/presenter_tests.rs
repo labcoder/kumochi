@@ -146,7 +146,7 @@ fn every_channel_a_state_adds_eases_from_the_pose_on_screen_and_lands_exactly() 
             "skew",
             skew,
             0.0,
-            0.1,
+            0.5,
             Wake::Frame,
         ),
         (

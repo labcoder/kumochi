@@ -28,6 +28,7 @@ kumochi-audio.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { version = "=0.6.2", default-features = false, features = ["std"] }
+kumochi-logging = { path = "../logging" }
 kumochi-session = { path = "../session" }
 kumochi-storage = { path = "../storage" }
 libc = "=0.2.191"
@@ -85,7 +86,6 @@ objc2-core-graphics = { version = "=0.3.2", default-features = false, features =
     "CGRemoteOperation",
     "libc",
 ] }
-time = "0.3.55"
 
 [target.'cfg(windows)'.dependencies]
 keyring.workspace = true

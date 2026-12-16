@@ -734,7 +734,7 @@ index eb65bca..4be9a26 100644
                  _ => {}
              },
 diff --git a/src/scroll.rs b/src/scroll.rs
-index 166fdb2..28af1d2 100644
+index 166fdb2..c33e42f 100644
 --- a/src/scroll.rs
 +++ b/src/scroll.rs
 @@ -1,3 +1,4 @@
@@ -825,7 +825,12 @@ index 166fdb2..28af1d2 100644
          let Some(s) = state.scroll.as_mut() else {
              return;
          };
-@@ -1467,7 +1479,7 @@ fn shown_at(surface: &Rc<Surface>, view: &NshView, to: Offset) {
+@@ -1463,11 +1475,11 @@ fn shown_at(surface: &Rc<Surface>, view: &NshView, to: Offset) {
+         if s.indicator {
+             s.live.shown = now();
+             s.live.alpha = 1.0;
+-            s.live.dark = surface.environment.get().color_scheme == nsh_engine::ColorScheme::Dark;
++            s.live.dark = crate::system::dark(surface);
          }
          s.live.report = true;
          let (x, y) = reported(&state);
@@ -1286,6 +1291,24 @@ index 166fdb2..28af1d2 100644
  }
  
  /// `zoomTo`: `scale` (within the limits) with content point `center`
+@@ -3065,7 +3283,7 @@ pub(crate) fn hovered(surface: &Rc<Surface>, view: &NshView) {
+             return;
+         }
+         s.live.alpha = 1.0;
+-        s.live.dark = surface.environment.get().color_scheme == nsh_engine::ColorScheme::Dark;
++        s.live.dark = crate::system::dark(surface);
+     }
+     update_overlays(view);
+     ensure_ticking(surface, view);
+@@ -3089,7 +3307,7 @@ pub(crate) fn thumb_begin(surface: &Rc<Surface>, view: &NshView) {
+         s.live.phase = Phase::Thumb { start };
+         s.live.shown = now();
+         s.live.alpha = 1.0;
+-        s.live.dark = surface.environment.get().color_scheme == nsh_engine::ColorScheme::Dark;
++        s.live.dark = crate::system::dark(surface);
+     }
+     update_overlays(view);
+     emit(surface, view, EventKind::ScrollDragStart);
 @@ -3122,7 +3340,7 @@ pub(crate) fn thumb_move(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32
          let to = thumb_scroll(Points(start + d), Points(max), Points(travel)).0;
          clamp(pos(s).with(s.horizontal, to), lims)
@@ -1534,7 +1557,7 @@ index 166fdb2..28af1d2 100644
 +    }
  }
 diff --git a/src/surface.rs b/src/surface.rs
-index b5a35b3..070c88c 100644
+index b5a35b3..82fe6af 100644
 --- a/src/surface.rs
 +++ b/src/surface.rs
 @@ -1,3 +1,4 @@
@@ -1542,7 +1565,7 @@ index b5a35b3..070c88c 100644
  //! One surface: an engine thread and the views it mounts on the main
  //! thread.
  //!
-@@ -283,6 +284,8 @@ pub(crate) struct Surface {
+@@ -283,12 +284,14 @@ pub(crate) struct Surface {
      pub(crate) selection: crate::text::Selected,
      engine: RefCell<Option<Engine>>,
      control: RefCell<Option<EngineControl>>,
@@ -1551,6 +1574,14 @@ index b5a35b3..070c88c 100644
      rx: RefCell<Option<Receiver<Message>>>,
      pending: RefCell<Arc<AtomicBool>>,
      /// The environment the engine was last told about.
+     pub(crate) environment: Cell<Environment>,
+-    /// The app's appearance (`nsh.json`, `setColorScheme`): the color
+-    /// scheme is the system's resolved with it ([`crate::system`]).
++    /// The app's appearance (`nsh.json`, `setColorScheme`): the surface
++    /// draws in it over the system's color scheme ([`crate::system::dark`]).
+     pub(crate) appearance: Cell<nsh_core::platform::Appearance>,
+     /// The directory `import()` chunks load from ([`crate::AppOptions::chunks`]).
+     pub(crate) chunks: RefCell<Option<PathBuf>>,
 @@ -421,6 +424,7 @@ pub(crate) struct Surface {
      pub(crate) keymap: crate::keymap::KeymapState,
      /// Raw keys of focused custom views ([`crate::keyboard`]).
@@ -5319,7 +5350,7 @@ index 381d335..a34951f 100644
      /// are.
      fn ico(sides: &[usize]) -> Vec<u8> {
 diff --git a/src/app.rs b/src/app.rs
-index 3287f81..cb02760 100644
+index 3287f81..6082c48 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -191,6 +191,10 @@ pub struct AppOptions {
@@ -5349,34 +5380,384 @@ index 3287f81..cb02760 100644
      /// It runs in the background ([`AppOptions::background`]).
      #[cfg(feature = "dev")]
      background: bool,
-@@ -945,7 +951,8 @@ define_class!(
+@@ -697,30 +703,149 @@ struct Running {
+     held: Cell<bool>,
+ }
+
++/// Who decides the pending quit.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Pending {
++    /// The root's listener, for the app's own Quit or its main window's close.
++    Local,
++    /// The app's quit hook ([`AppOptions::on_user_quit`]), for another process's quit Apple event.
++    User,
++    /// The root's listener, for logging out, restarting or shutting down.
++    System,
++}
++
++/// AppKit's answer to one termination request, and whom it goes to.
++#[derive(Debug, PartialEq, Eq)]
++struct Answer {
++    reply: NSApplicationTerminateReply,
++    /// Ask the app's quit hook.
++    hook: bool,
++    /// Tell the root's quit request listener.
++    listener: bool,
++}
++
++/// The root's quit request listener, as the runner has it.
++#[derive(Clone, Copy)]
++struct Listener {
++    mounted: bool,
++    options: QuitRequestOptions,
++}
++
+ /// A confirmation is shared by all exit sources. A system request can
+ /// join a confirmation already shown for Quit or the main window.
+ #[derive(Default)]
+ struct QuitRequests {
+-    /// `Some(true)` also owes AppKit a termination reply.
+-    pending: Option<bool>,
++    pending: Option<Pending>,
++    /// Changes with each decider, so a stale timeout or Cancel cannot answer a later one.
+     serial: u64,
++    /// `TerminateLater` answers still waiting for a reply (`replyToApplicationShouldTerminate:`).
++    /// Only a session end can add a second, since refusing it would stop the logout. A refusal
++    /// answers each; an approval's one reply ends the process.
++    owed: u32,
+ }
+
+ impl QuitRequests {
+-    /// Whether a new confirmation is needed. Starting a system request
+-    /// changes the serial so an old timeout cannot cancel a later one.
++    /// Answers `applicationShouldTerminate:` when `hook` or the listener decides; `None` leaves
++    /// the quit to the runner. A quit Apple event's sender gets AppKit's answer as its reply, so
++    /// it waits for the decision. The app's own Quit is cancelled while the app decides.
++    fn answer(&mut self, source: QuitSource, hook: bool, listener: Listener) -> Option<Answer> {
++        let system = source == QuitSource::SessionEnding;
++        if hook && !system {
++            if source == QuitSource::App {
++                return Some(Answer {
++                    reply: NSApplicationTerminateReply::TerminateCancel,
++                    hook: true,
++                    listener: false,
++                });
++            }
++            // A repeat makes no second promise: the decision already asked for answers the first.
++            if matches!(self.pending, Some(Pending::User | Pending::System)) {
++                return Some(Answer {
++                    reply: NSApplicationTerminateReply::TerminateCancel,
++                    hook: false,
++                    listener: false,
++                });
++            }
++            self.start(Pending::User);
++            return Some(self.later(true, false));
++        }
++        if !listener.mounted || (system && !listener.options.system) {
++            return None;
++        }
++        let extended = listener.options.system || listener.options.main_window_close;
++        let notify = !extended || self.request(system);
++        Some(if system {
++            self.later(false, notify)
++        } else {
++            Answer {
++                reply: NSApplicationTerminateReply::TerminateCancel,
++                hook: false,
++                listener: notify,
++            }
++        })
++    }
++
++    /// Whether the listener needs telling. A system request joins its confirmation, and takes
++    /// over a user decision, whose Cancel then no longer refuses it.
+     fn request(&mut self, system: bool) -> bool {
+-        let notify = self.pending.is_none();
+-        if notify || (system && self.pending != Some(true)) {
+-            self.serial += 1;
+-            self.pending = Some(system);
++        let notify = match self.pending {
++            None => true,
++            Some(Pending::User) => system,
++            Some(Pending::Local | Pending::System) => false,
++        };
++        if notify || (system && self.pending == Some(Pending::Local)) {
++            self.start(if system {
++                Pending::System
++            } else {
++                Pending::Local
++            });
+         }
+         notify
+     }
+
+-    /// Clears the confirmation; whether AppKit needs an answer.
+-    fn take(&mut self) -> bool {
+-        self.pending.take() == Some(true)
++    fn start(&mut self, pending: Pending) {
++        self.serial += 1;
++        self.pending = Some(pending);
++    }
++
++    fn later(&mut self, hook: bool, listener: bool) -> Answer {
++        self.owed += 1;
++        Answer {
++            reply: NSApplicationTerminateReply::TerminateLater,
++            hook,
++            listener,
++        }
++    }
++
++    /// The app quits: whether AppKit waits to be told to end the process, which one reply does.
++    fn approve(&mut self) -> bool {
++        self.pending = None;
++        std::mem::take(&mut self.owed) > 0
++    }
++
++    /// Clears the request; how many of AppKit's waits to refuse.
++    fn refuse(&mut self) -> u32 {
++        self.pending = None;
++        std::mem::take(&mut self.owed)
++    }
++
++    /// The hook declined: refuses only the user decision it was asked for.
++    fn decline(&mut self) -> u32 {
++        if self.pending == Some(Pending::User) {
++            self.refuse()
++        } else {
++            0
++        }
++    }
++
++    /// `serial`'s session end passed its deadline: refuses it if AppKit still waits on it. A
++    /// user decision has none; it lasts as long as the app's question.
++    fn expire(&mut self, serial: u64) -> u32 {
++        if self.serial == serial && self.pending == Some(Pending::System) && self.owed > 0 {
++            self.refuse()
++        } else {
++            0
++        }
+     }
+ }
+
+@@ -945,7 +1070,7 @@ define_class!(
 
          #[unsafe(method(applicationShouldTerminate:))]
          fn should_terminate(&self, app: &NSApplication) -> NSApplicationTerminateReply {
 -            if let Some(reply) = ask_quit(system_quit()) {
-+            let handler = RUNNING.with_borrow(|running| running.as_ref()?.on_user_quit);
-+            if let Some(reply) = termination_request(system_quit(), handler) {
++            if let Some(reply) = request_quit(quit_source(), true) {
                  return reply;
              }
              finish_running(app);
-@@ -1133,6 +1140,14 @@ pub(crate) fn restart_app() {
+@@ -1095,19 +1220,27 @@ pub(crate) fn close_main_window(key: u64) -> bool {
+ /// Stops its engine and returns from [`run_app`]. May be called from any thread;
+ /// the request is dispatched to AppKit's main thread. With no standalone runner
+ /// this has no effect; embedded hosts own their application lifecycle.
+-/// With an intercepted system quit pending, runs the engine's cleanup
+-/// first, then approves AppKit's process termination instead of returning.
++/// With a quit Apple event or a system quit pending, runs the engine's
++/// cleanup first, then approves AppKit's process termination instead of
++/// returning.
+ pub fn quit_app() {
+     dispatch2::DispatchQueue::main().exec_async(|| {
+         if RUNNING.with(|running| running.borrow().is_some())
+             && let Some(mtm) = MainThreadMarker::new()
+         {
+             let app = NSApplication::sharedApplication(mtm);
+-            let system =
+-                RUNNING.with(|running| running.borrow_mut().as_mut().unwrap().quit_requests.take());
++            let system = RUNNING.with(|running| {
++                running
++                    .borrow_mut()
++                    .as_mut()
++                    .unwrap()
++                    .quit_requests
++                    .approve()
++            });
+             // Stop the engine and flush storage before AppKit can exit
+-            // the process. Only a system request uses AppKit termination;
+-            // ordinary Quit still returns ownership to run_app's caller.
++            // the process. Only a request with a pending reply uses AppKit
++            // termination; the app's own Quit still returns ownership to
++            // run_app's caller.
+             if system {
+                 // Keep AppKit's event loop running to finish termination.
+                 stop_running();
+@@ -1133,46 +1266,85 @@ pub(crate) fn restart_app() {
      });
  }
 
-+fn termination_request(system: bool, handler: Option<fn()>) -> Option<NSApplicationTerminateReply> {
-+    if !system && let Some(ask) = handler {
-+        ask();
-+        return Some(NSApplicationTerminateReply::TerminateCancel);
+-/// Reports a standalone quit request without waiting for the engine.
+-/// System requests keep AppKit's termination pending until answered.
+-fn ask_quit(system: bool) -> Option<NSApplicationTerminateReply> {
++/// Answers AppKit's termination request ([`QuitRequests::answer`]) and tells whom it goes to;
++/// `None` without a runner or anyone to decide.
++fn request_quit(source: QuitSource, use_hook: bool) -> Option<NSApplicationTerminateReply> {
+     let request = RUNNING.with(|running| {
+         let mut running = running.borrow_mut();
+         let running = running.as_mut()?;
+-        let surface = running.view.surface();
+-        if !surface.chrome.asks_quit.get() || (system && !running.quit_options.system) {
+-            return None;
+-        }
+-        let extended = running.quit_options.system || running.quit_options.main_window_close;
+-        let notify = !extended || running.quit_requests.request(system);
+-        Some((surface.clone(), notify, running.quit_requests.serial))
++        let surface = running.view.surface().clone();
++        let listener = Listener {
++            mounted: surface.chrome.asks_quit.get(),
++            options: running.quit_options,
++        };
++        let hook = running.on_user_quit.filter(|_| use_hook);
++        let answer = running
++            .quit_requests
++            .answer(source, hook.is_some(), listener)?;
++        let system = (running.quit_requests.pending == Some(Pending::System))
++            .then_some(running.quit_requests.serial);
++        Some((answer, hook, surface, system))
+     });
+-    let (surface, notify, serial) = request?;
+-    if notify {
++    let (answer, hook, surface, system) = request?;
++    if answer.reply == NSApplicationTerminateReply::TerminateLater
++        && let Some(serial) = system
++    {
++        expire_reply(surface.key(), serial);
 +    }
-+    ask_quit(system)
++    if answer.listener {
+         crate::chrome::ask_quit(&surface);
+     }
+-    if system {
+-        // AppKit gives logout two minutes. Explicitly cancel before that
+-        // deadline rather than leaving our pending state behind.
+-        let key = surface.key();
+-        crate::surface::after(110_000, move || {
+-            let expired = RUNNING.with(|running| {
+-                running.borrow().as_ref().is_some_and(|running| {
+-                    running.view.surface().key() == key
+-                        && running.quit_requests.serial == serial
+-                        && running.quit_requests.pending == Some(true)
+-                })
+-            });
+-            if expired {
+-                cancel_quit_request(key);
++    if answer.hook
++        && let Some(ask) = hook
++    {
++        ask();
++    }
++    Some(answer.reply)
 +}
 +
- /// Reports a standalone quit request without waiting for the engine.
- /// System requests keep AppKit's termination pending until answered.
- fn ask_quit(system: bool) -> Option<NSApplicationTerminateReply> {
-@@ -1235,22 +1250,46 @@ fn system_quit() -> bool {
++/// AppKit gives logout two minutes. Explicitly cancel before that deadline rather than
++/// leaving our pending state behind.
++fn expire_reply(key: u64, serial: u64) {
++    crate::surface::after(110_000, move || {
++        let refused = RUNNING.with(|running| {
++            running
++                .borrow_mut()
++                .as_mut()
++                .filter(|running| running.view.surface().key() == key)
++                .map_or(0, |running| running.quit_requests.expire(serial))
++        });
++        refuse_termination(refused);
++    });
++}
++
++/// Refuses that many of AppKit's pending terminations, outside a mount or delegate callback.
++fn refuse_termination(count: u32) {
++    if count > 0 {
++        dispatch2::DispatchQueue::main().exec_async(move || {
++            let mtm = MainThreadMarker::new().unwrap();
++            let app = NSApplication::sharedApplication(mtm);
++            for _ in 0..count {
++                app.replyToApplicationShouldTerminate(false);
+             }
+         });
+-        Some(NSApplicationTerminateReply::TerminateLater)
+-    } else {
+-        Some(NSApplicationTerminateReply::TerminateCancel)
+     }
+ }
+
++/// The app's quit hook ([`AppOptions::on_user_quit`]) declined a quit another process asked
++/// for: AppKit tells that process now, and a later quit is the app's own. A logout, restart or
++/// shutdown that arrived meanwhile is not refused. May be called from any thread.
++pub fn decline_user_quit() {
++    dispatch2::DispatchQueue::main().exec_async(|| {
++        let refused = RUNNING.with(|running| {
++            running
++                .borrow_mut()
++                .as_mut()
++                .map_or(0, |running| running.quit_requests.decline())
++        });
++        refuse_termination(refused);
++    });
++}
++
+ /// The main close uses either the window's guard or the shared quit
+ /// confirmation, never both. A retained window still hides on close.
+ pub(crate) fn ask_main_window_quit(key: u64, close_on_press: bool) -> bool {
+@@ -1184,7 +1356,7 @@ pub(crate) fn ask_main_window_quit(key: u64, close_on_press: bool) -> bool {
+                 && running.quit_options.main_window_close
+         })
+     });
+-    ask && ask_quit(false).is_some()
++    ask && request_quit(QuitSource::App, false).is_some()
+ }
+
+ /// Configures only the standalone runner owning this surface.
+@@ -1211,46 +1383,80 @@ pub(crate) fn pending_quit_request(key: u64) -> Option<u64> {
+
+ /// Resolves AppKit's pending request outside a mount or delegate callback.
+ pub(crate) fn cancel_quit_request(key: u64) {
+-    let system = RUNNING.with(|running| {
+-        let mut running = running.borrow_mut();
+-        running.as_mut().is_some_and(|running| {
+-            running.view.surface().key() == key && running.quit_requests.take()
+-        })
++    let refused = RUNNING.with(|running| {
++        running
++            .borrow_mut()
++            .as_mut()
++            .filter(|running| running.view.surface().key() == key)
++            .map_or(0, |running| running.quit_requests.refuse())
+     });
+-    if system {
+-        dispatch2::DispatchQueue::main().exec_async(move || {
+-            let mtm = MainThreadMarker::new().unwrap();
+-            NSApplication::sharedApplication(mtm).replyToApplicationShouldTerminate(false);
+-        });
+-    }
++    refuse_termination(refused);
++}
++
++/// Where the quit AppKit asks about came from.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum QuitSource {
++    /// The app's own Quit item, Command-Q or `terminate:`: nobody waits for an answer.
++    App,
++    /// Another process's quit Apple event, such as the Dock's Quit or System Settings' Quit &
++    /// Reopen, whose sender waits for the termination's outcome.
++    Requested,
++    /// Logging out, restarting or shutting down: a quit Apple event with that reason
++    /// (`keyAEQuitReason`).
++    SessionEnding,
+ }
+
+-/// Whether the quit AppKit asks about is the system's: logging out,
+-/// restarting or shutting down send the app a quit Apple event with a
+-/// reason (`keyAEQuitReason`); the Quit item, Command-Q and the Dock's
+-/// Quit carry none.
+-fn system_quit() -> bool {
++/// The source of the quit AppKit asks about, from the Apple event it is handling, if any.
++fn quit_source() -> QuitSource {
+     /// `keyAEQuitReason`, `'why?'`.
+     const QUIT_REASON: u32 = u32::from_be_bytes(*b"why?");
      let Some(class) = AnyClass::get(c"NSAppleEventManager") else {
-         return false;
+-        return false;
++        return QuitSource::App;
      };
 -    // SAFETY: Foundation's shared Apple event manager and the event it
 -    // handles now (nil outside one), on the main thread.
@@ -5389,26 +5770,27 @@ index 3287f81..cb02760 100644
 +    // SAFETY: Foundation's shared Apple event manager on the main thread.
 +    let manager: Option<Retained<AnyObject>> = unsafe { msg_send![class, sharedAppleEventManager] };
 +    let Some(manager) = manager else {
-+        return false;
++        return QuitSource::App;
      };
-+    // SAFETY: the manager's current NSAppleEventDescriptor, nil outside an event.
-+    let event: Option<Retained<AnyObject>> = unsafe { msg_send![&manager, currentAppleEvent] };
-     let Some(event) = event else {
-         return false;
-     };
--    // SAFETY: an `NSAppleEventDescriptor`'s attribute, nil when absent.
--    let reason: Option<Retained<AnyObject>> =
+-    let Some(event) = event else {
+-        return false;
++    // SAFETY: the manager's current NSAppleEventDescriptor, nil outside an event. Foundation
++    // forbids retaining it, so it is taken unretained and only read during this callback.
++    let event: *mut AnyObject = unsafe { msg_send![&manager, currentAppleEvent] };
++    // SAFETY: a current event stays alive while AppKit handles it, which outlasts this callback.
++    let Some(event) = (unsafe { event.as_ref() }) else {
++        return QuitSource::App;
++    };
 +    // SAFETY: NSAppleEventDescriptor returns an AEEventClass (UInt32).
-+    let class: u32 = unsafe { msg_send![&event, eventClass] };
++    let class: u32 = unsafe { msg_send![event, eventClass] };
 +    // SAFETY: NSAppleEventDescriptor returns an AEEventID (UInt32).
-+    let id: u32 = unsafe { msg_send![&event, eventID] };
++    let id: u32 = unsafe { msg_send![event, eventID] };
 +    // SAFETY: the event's optional NSAppleEventDescriptor parameter.
 +    let parameter: Option<Retained<AnyObject>> =
-+        unsafe { msg_send![&event, paramDescriptorForKeyword: QUIT_REASON] };
++        unsafe { msg_send![event, paramDescriptorForKeyword: QUIT_REASON] };
 +    // SAFETY: the event's optional NSAppleEventDescriptor attribute.
 +    let attribute: Option<Retained<AnyObject>> =
-         unsafe { msg_send![&event, attributeDescriptorForKeyword: QUIT_REASON] };
--    reason.is_some()
++        unsafe { msg_send![event, attributeDescriptorForKeyword: QUIT_REASON] };
 +    let code = |reason: Retained<AnyObject>| {
 +        // SAFETY: NSAppleEventDescriptor returns a DescType (UInt32).
 +        let kind: u32 = unsafe { msg_send![&reason, descriptorType] };
@@ -5419,20 +5801,41 @@ index 3287f81..cb02760 100644
 +            // SAFETY: Foundation coerces the descriptor to an OSType (UInt32).
 +            unsafe { msg_send![&reason, typeCodeValue] }
 +        }
-+    };
-+    session_ending(class, id, parameter.map(code), attribute.map(code))
+     };
+-    // SAFETY: an `NSAppleEventDescriptor`'s attribute, nil when absent.
+-    let reason: Option<Retained<AnyObject>> =
+-        unsafe { msg_send![&event, attributeDescriptorForKeyword: QUIT_REASON] };
+-    reason.is_some()
++    quit_event(class, id, parameter.map(code), attribute.map(code))
 +}
 +
-+fn session_ending(class: u32, id: u32, parameter: Option<u32>, attribute: Option<u32>) -> bool {
-+    class == u32::from_be_bytes(*b"aevt")
-+        && id == u32::from_be_bytes(*b"quit")
-+        && parameter
-+            .or(attribute)
-+            .is_some_and(|reason| matches!(&reason.to_be_bytes(), b"shut" | b"rest" | b"rlgo"))
++fn quit_event(class: u32, id: u32, parameter: Option<u32>, attribute: Option<u32>) -> QuitSource {
++    if class != u32::from_be_bytes(*b"aevt") || id != u32::from_be_bytes(*b"quit") {
++        return QuitSource::App;
++    }
++    match parameter.or(attribute).map(u32::to_be_bytes) {
++        Some(reason) if matches!(&reason, b"shut" | b"rest" | b"rlgo") => QuitSource::SessionEnding,
++        _ => QuitSource::Requested,
++    }
  }
 
  /// Ends the standalone event loop, returning process ownership to its caller.
-@@ -1477,6 +1516,7 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
+@@ -1298,10 +1504,10 @@ fn stop_event_loop(app: &NSApplication) {
+
+ /// Stops the standalone app's engine (its window closes).
+ fn stop_running() {
+-    if let Some(running) = RUNNING.with(|r| r.borrow_mut().take()) {
+-        if running.quit_requests.pending == Some(true) {
+-            NSApplication::sharedApplication(running.view.surface().mtm)
+-                .replyToApplicationShouldTerminate(false);
++    if let Some(mut running) = RUNNING.with(|r| r.borrow_mut().take()) {
++        let app = NSApplication::sharedApplication(running.view.surface().mtm);
++        for _ in 0..running.quit_requests.refuse() {
++            app.replyToApplicationShouldTerminate(false);
+         }
+         running.view.stop();
+         drop(running.window);
+@@ -1477,6 +1683,7 @@ pub fn run_app(source: AppSource, mut options: AppOptions) -> std::process::Exit
              keep_alive_on_close: options.keep_alive_on_close,
              quit_options: QuitRequestOptions::default(),
              quit_requests: QuitRequests::default(),
@@ -5440,46 +5843,169 @@ index 3287f81..cb02760 100644
              #[cfg(feature = "dev")]
              background: options.background,
              #[cfg(feature = "dev")]
-@@ -1558,6 +1598,44 @@ mod tests {
+@@ -1558,6 +1765,167 @@ mod tests {
 
      use super::{ActivationPolicy, AppOptions, AppSource, Bundle, activation_policy, secondary};
 
++    /// Only logout, restart and shutdown bypass the user's confirmation, and every other quit
++    /// Apple event (the Dock's Quit, System Settings' Quit & Reopen, Quit All) still has a sender
++    /// waiting for the reply, unlike the app's own Quit.
 +    #[test]
-+    fn only_session_ending_quit_reasons_bypass_user_confirmation() {
-+        use super::session_ending;
++    fn quit_apple_events_are_told_apart_from_the_apps_own_quit() {
++        use super::{QuitSource, quit_event};
 +        let class = u32::from_be_bytes(*b"aevt");
 +        let quit = u32::from_be_bytes(*b"quit");
 +        let all = Some(u32::from_be_bytes(*b"quia"));
-+        assert!(!session_ending(class, quit, None, None));
++        assert_eq!(quit_event(class, quit, None, None), QuitSource::Requested);
 +        for reason in [*b"shut", *b"rest", *b"rlgo"] {
 +            let code = Some(u32::from_be_bytes(reason));
-+            assert!(session_ending(class, quit, code, None));
-+            assert!(session_ending(class, quit, None, code));
-+            assert!(!session_ending(class, quit, all, code));
-+            assert!(!session_ending(class, 0, code, None));
-+            assert!(!session_ending(0, quit, None, code));
++            assert_eq!(
++                quit_event(class, quit, code, None),
++                QuitSource::SessionEnding
++            );
++            assert_eq!(
++                quit_event(class, quit, None, code),
++                QuitSource::SessionEnding
++            );
++            assert_eq!(quit_event(class, quit, all, code), QuitSource::Requested);
++            assert_eq!(quit_event(class, 0, code, None), QuitSource::App);
++            assert_eq!(quit_event(0, quit, None, code), QuitSource::App);
 +        }
 +        for ordinary in [*b"quia", *b"logo", *b"????"] {
 +            let code = Some(u32::from_be_bytes(ordinary));
-+            assert!(!session_ending(class, quit, code, None));
-+            assert!(!session_ending(class, quit, None, code));
++            assert_eq!(quit_event(class, quit, code, None), QuitSource::Requested);
++            assert_eq!(quit_event(class, quit, None, code), QuitSource::Requested);
 +        }
 +    }
 +
 +    #[test]
 +    fn only_ordinary_termination_is_redirected_to_the_host() {
-+        use objc2_app_kit::NSApplicationTerminateReply;
-+        use std::cell::Cell;
-+        thread_local!(static ASKED: Cell<u8> = const { Cell::new(0) });
-+        let ask = || ASKED.set(ASKED.get() + 1);
-+        assert_eq!(super::termination_request(true, Some(ask)), None);
-+        assert_eq!(ASKED.get(), 0);
-+        assert_eq!(super::termination_request(false, None), None);
++        use super::{QuitRequests, QuitSource};
++        let mut requests = QuitRequests::default();
 +        assert_eq!(
-+            super::termination_request(false, Some(ask)),
-+            Some(NSApplicationTerminateReply::TerminateCancel)
++            requests.answer(QuitSource::SessionEnding, true, listener()),
++            Some(answer(LATER, false, true))
 +        );
-+        assert_eq!(ASKED.get(), 1);
++        assert!(requests.approve());
++        assert_eq!(
++            requests.answer(QuitSource::App, true, listener()),
++            Some(answer(CANCEL, true, false))
++        );
++        assert!(!requests.approve());
++        let unmounted = super::Listener {
++            mounted: false,
++            ..listener()
++        };
++        for source in [
++            QuitSource::App,
++            QuitSource::Requested,
++            QuitSource::SessionEnding,
++        ] {
++            assert_eq!(requests.answer(source, false, unmounted), None);
++        }
++        assert_eq!(requests.refuse(), 0);
++    }
++
++    const LATER: objc2_app_kit::NSApplicationTerminateReply =
++        objc2_app_kit::NSApplicationTerminateReply::TerminateLater;
++    const CANCEL: objc2_app_kit::NSApplicationTerminateReply =
++        objc2_app_kit::NSApplicationTerminateReply::TerminateCancel;
++
++    fn answer(
++        reply: objc2_app_kit::NSApplicationTerminateReply,
++        hook: bool,
++        listener: bool,
++    ) -> super::Answer {
++        super::Answer {
++            reply,
++            hook,
++            listener,
++        }
++    }
++
++    /// The root's listener as Kumochi mounts it, with system requests.
++    fn listener() -> super::Listener {
++        super::Listener {
++            mounted: true,
++            options: nsh_core::desktop::QuitRequestOptions::default().system(true),
++        }
++    }
++
++    /// The sender of a quit Apple event (System Settings' Quit & Reopen) learns the app quit
++    /// only from AppKit's reply, so the answer waits for the hook's decision (OSC-1741).
++    #[test]
++    fn an_apple_event_quit_waits_for_the_app_and_is_approved_when_it_quits() {
++        use super::{QuitRequests, QuitSource};
++        let mut requests = QuitRequests::default();
++        assert_eq!(
++            requests.answer(QuitSource::Requested, true, listener()),
++            Some(answer(LATER, true, false))
++        );
++        assert!(requests.approve(), "AppKit is told to end the process");
++        assert!(!requests.approve(), "one approval per wait");
++    }
++
++    #[test]
++    fn a_declined_apple_event_quit_is_refused_at_once_and_a_later_quit_is_the_apps_own() {
++        use super::{QuitRequests, QuitSource};
++        let mut requests = QuitRequests::default();
++        requests.answer(QuitSource::Requested, true, listener());
++        let serial = requests.serial;
++        assert_eq!(requests.decline(), 1);
++        assert_eq!(requests.expire(serial), 0);
++        assert!(
++            !requests.approve(),
++            "the tray's later Quit approves nothing"
++        );
++        assert_eq!(
++            requests.answer(QuitSource::Requested, true, listener()),
++            Some(answer(LATER, true, false)),
++            "a new request asks again"
++        );
++        assert_eq!(
++            requests.expire(requests.serial),
++            0,
++            "a user decision lasts as long as the question"
++        );
++        assert_eq!(requests.decline(), 1);
++    }
++
++    #[test]
++    fn a_repeated_apple_event_quit_makes_no_second_promise() {
++        use super::{QuitRequests, QuitSource};
++        let mut requests = QuitRequests::default();
++        requests.answer(QuitSource::Requested, true, listener());
++        assert_eq!(
++            requests.answer(QuitSource::Requested, true, listener()),
++            Some(answer(CANCEL, false, false))
++        );
++        assert_eq!(requests.decline(), 1, "one wait, refused once");
++    }
++
++    /// A logout during the user's decision reaches the system listener, and the decision's
++    /// Cancel or deadline no longer refuses it.
++    #[test]
++    fn a_session_end_during_a_users_decision_reaches_the_system_listener() {
++        use super::{QuitRequests, QuitSource};
++        let mut requests = QuitRequests::default();
++        requests.answer(QuitSource::Requested, true, listener());
++        let user = requests.serial;
++        assert_eq!(
++            requests.answer(QuitSource::SessionEnding, true, listener()),
++            Some(answer(LATER, false, true))
++        );
++        assert_eq!(requests.decline(), 0);
++        assert_eq!(requests.expire(user), 0);
++        assert_eq!(
++            requests.answer(QuitSource::SessionEnding, true, listener()),
++            Some(answer(LATER, false, false)),
++            "the listener already heard"
++        );
++        assert_eq!(
++            requests.expire(requests.serial),
++            3,
++            "its deadline refuses every wait"
++        );
 +    }
 +
      /// The app's policy, unless it runs in the background, which never
@@ -5858,7 +6384,7 @@ index 64e28e1..150e346 100644
  }
 
 diff --git a/src/navigation.rs b/src/navigation.rs
-index 653cf5b..1a58ab8 100644
+index 653cf5b..11d448f 100644
 --- a/src/navigation.rs
 +++ b/src/navigation.rs
 @@ -1,3 +1,4 @@
@@ -5866,7 +6392,15 @@ index 653cf5b..1a58ab8 100644
  //! Navigation stacks, screens, modals.
  //!
  //! A stack's screens are its child views; only the top one shows (and the
-@@ -155,8 +156,8 @@ impl Fill {
+@@ -56,7 +57,6 @@ use nsh_core::{
+         modal_in_offset, modal_out_offset, pop_offsets, push_offsets,
+     },
+ };
+-use nsh_engine::ColorScheme;
+ use objc2::{
+     MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::AnyObject,
+ };
+@@ -155,8 +155,8 @@ impl Fill {
  /// app's views keep going above it, below the hosted AppKit views; made by
  /// [`Container::new`], as a container's tracking mark must be set before
  /// AppKit sees it.
@@ -5877,7 +6411,18 @@ index 653cf5b..1a58ab8 100644
      c.setWantsLayer(true);
      view.with_body(|body| {
          body.addSubview_positioned_relativeTo(&c, NSWindowOrderingMode::Below, None)
-@@ -683,9 +684,9 @@ fn keep_last(parent: &NSView, tail: &[Retained<NSView>]) {
+@@ -393,10 +393,6 @@ pub(crate) struct Nav {
+     shaders: FxHashMap<NodeId, nsh_core::NavShader>,
+ }
+
+-fn dark(surface: &Surface) -> bool {
+-    surface.environment.get().color_scheme == ColorScheme::Dark
+-}
+-
+ fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Points> {
+     Bounds {
+         origin: Point {
+@@ -683,9 +679,9 @@ fn keep_last(parent: &NSView, tail: &[Retained<NSView>]) {
  }
 
  impl ScreenNav {
@@ -5886,11 +6431,11 @@ index 653cf5b..1a58ab8 100644
 -        set_layer_color(&backdrop, Some(window_color(dark)));
 +    fn new(surface: &Surface, view: &NshView) -> Self {
 +        let backdrop = new_backdrop(surface, view);
-+        set_layer_color(&backdrop, Some(window_color(dark(surface))));
++        set_layer_color(&backdrop, Some(window_color(crate::system::dark(surface))));
          ScreenNav {
              view: view.clone(),
              config: ScreenConfig::default(),
-@@ -779,7 +780,7 @@ impl Nav {
+@@ -779,7 +775,7 @@ impl Nav {
      fn screen(&mut self, surface: &Surface, view: &NshView) -> &mut ScreenNav {
          self.screens
              .entry(view.id())
@@ -5899,7 +6444,7 @@ index 653cf5b..1a58ab8 100644
      }
 
      /// Ends the transitions `which` selects at once.
-@@ -789,6 +790,13 @@ impl Nav {
+@@ -789,6 +785,13 @@ impl Nav {
          }
      }
 
@@ -5913,7 +6458,7 @@ index 653cf5b..1a58ab8 100644
      /// Puts the views of `motion` where they are at eased progress `e`.
      fn apply(&self, surface: &Surface, motion: &Motion, e: f32) {
          match motion {
-@@ -1067,6 +1075,11 @@ impl Nav {
+@@ -1067,6 +1070,11 @@ impl Nav {
          let prev = st.screens.reconcile(&ids);
          let desired = st.screens.shown().to_vec();
          let (old, new) = (prev.last().copied(), desired.last().copied());
@@ -5925,7 +6470,7 @@ index 653cf5b..1a58ab8 100644
          let frame = stack.state().frame;
          // The image the top screen showed when the app removed it.
          let image = st
-@@ -1074,6 +1087,7 @@ impl Nav {
+@@ -1074,6 +1082,7 @@ impl Nav {
              .take()
              .filter(|(id, _)| Some(*id) == old && Some(*id) != new && find(*id).is_none())
              .map(|(_, image)| image);
@@ -5933,7 +6478,7 @@ index 653cf5b..1a58ab8 100644
          let leaving_animation = old
              .and_then(|id| self.screens.get(&id))
              .map(|s| s.config.animation);
-@@ -1179,7 +1193,14 @@ impl Nav {
+@@ -1179,7 +1188,14 @@ impl Nav {
          let children = stack.child_views();
          let find = |id: NodeId| children.iter().find(|c| c.id() == id).cloned();
          let below = st.screens.top().and_then(find);
@@ -5948,7 +6493,16 @@ index 653cf5b..1a58ab8 100644
          let animation = self.screens.get(&top).map(|s| s.config.animation);
          let shader = self.shader(surface, top);
          let own = Self::screen_motion(surface, animation.unwrap_or_default());
-@@ -1516,6 +1537,45 @@ pub(crate) fn go_back(surface: &Rc<Surface>) -> bool {
+@@ -1486,7 +1502,7 @@ impl Nav {
+     /// Colors the screens' backgrounds for the appearance, when it changed
+     /// since they were colored.
+     fn follow_appearance(&mut self, surface: &Surface) {
+-        let dark = dark(surface);
++        let dark = crate::system::dark(surface);
+         if self.dark.replace(dark).is_none_or(|d| d == dark) {
+             return;
+         }
+@@ -1516,6 +1532,45 @@ pub(crate) fn go_back(surface: &Rc<Surface>) -> bool {
      go_back_in(surface, &root)
  }
 
@@ -5994,7 +6548,7 @@ index 653cf5b..1a58ab8 100644
  fn go_back_in(surface: &Rc<Surface>, root: &NshView) -> bool {
      match surface.nav.try_borrow_mut() {
          Ok(mut nav) => crate::surface::quiet(|| nav.go_back(surface, root)),
-@@ -1926,9 +1986,15 @@ pub(crate) fn surface_resized(surface: &Surface, _width: f32, _height: f32) {
+@@ -1926,9 +1981,15 @@ pub(crate) fn surface_resized(surface: &Surface, _width: f32, _height: f32) {
  pub(crate) fn end_batch(surface: &Rc<Surface>) {
      let mut nav = surface.nav.borrow_mut();
      nav.follow_appearance(surface);
@@ -6012,15 +6566,26 @@ index 653cf5b..1a58ab8 100644
          nav.size_modal(surface, id);
          nav.show_modal(surface, id);
 diff --git a/src/lib.rs b/src/lib.rs
-index d31ebba..b6ebdf8 100644
+index d31ebba..0e3029f 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -1,3 +1,4 @@
-+// Modified for Kumochi: sensitive editor admission (docs/development/shell-nsh.md).
+@@ -1,3 +1,5 @@
++// Modified for Kumochi: sensitive editor admission and the login item's export
++// (docs/development/shell-nsh.md).
  //! macOS backend for nsh: AppKit views for nodes, CoreText for text.
  //!
  //! - Each node is an [`view::NshView`] (a flipped, layer-backed `NSView`
-@@ -93,4 +94,5 @@ pub use crate::{
+@@ -86,11 +88,13 @@ pub use objc2_foundation;
+ pub use crate::app::set_root;
+ pub use crate::{
+     app::{
+-        ActivationPolicy, AppOptions, AppSource, AppView, WindowDisplay, quit_app, run_app,
+-        set_components, set_ui_sets,
++        ActivationPolicy, AppOptions, AppSource, AppView, WindowDisplay, decline_user_quit,
++        quit_app, run_app, set_components, set_ui_sets,
+     },
+     image::AssetBase,
++    login_item::LoginItem,
      native::{ComponentContext, ComponentFactory, Components, NativeComponent},
      presenting::{native_view, presenting_view},
      text::CoreTextEngine,
@@ -6518,3 +7083,204 @@ index 0000000..11d7e86
 +    };
 +    if dispatch { Press } else { Refused }
 +}
+diff --git a/src/system.rs b/src/system.rs
+index c570b0b..4b0c3c5 100644
+--- a/src/system.rs
++++ b/src/system.rs
+@@ -18,9 +18,10 @@
+ //! app's other windows waits for the answer.
+ //!
+ //! The environment follows:
+-//! - the color scheme: the app's appearance (`nsh.json` `"appearance"`,
+-//!   `setColorScheme`; [`set_appearance`]) when it forces one, else the
+-//!   root view's effective appearance (the window's, the system's), live;
++//! - the color scheme: the system's, the application's effective
++//!   appearance, live, whatever the app forces; the surface draws in the
++//!   app's appearance (`nsh.json` `"appearance"`, `setColorScheme`;
++//!   [`set_appearance`]) over it ([`dark`]);
+ //! - the locale (`Intl`'s default): `NSLocale.currentLocale` (the region
+ //!   format of System Settings), live;
+ //! - the locale settings (`localeSettings()`), read together with the other
+@@ -202,8 +203,9 @@ struct System {
+     surfaces: Vec<Weak<Surface>>,
+     /// Notification observers, kept for as long as the thread runs.
+     observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
+-    /// Observes `NSWorkspace.voiceOverEnabled`.
+-    voice_over: Option<Retained<Observer>>,
++    /// Observes `NSWorkspace.voiceOverEnabled` and
++    /// `NSApplication.effectiveAppearance`.
++    settings_observer: Option<Retained<Observer>>,
+     /// Monitors OS memory pressure (`DISPATCH_SOURCE_TYPE_MEMORYPRESSURE`).
+     memory_pressure: Option<MemoryPressureWatcher>,
+     /// The dialogs shown or waiting to show, oldest first.
+@@ -252,21 +254,25 @@ pub(crate) fn appearance_changed(surface: &Rc<Surface>) {
+     update(surface);
+ }
+ 
+-/// The color scheme: the app's appearance, else the root view's.
+-pub(crate) fn color_scheme(surface: &Surface) -> ColorScheme {
+-    let system = if surface
+-        .root
+-        .ns()
+-        .effectiveAppearance()
+-        .name()
+-        .to_string()
+-        .contains("Dark")
+-    {
++/// The system's color scheme, whatever the app forces: the core and
++/// `colorScheme()` resolve the app's appearance over it. `appearance` is
++/// the application's effective one: the root view's is the forced look.
++fn system_scheme(appearance: &NSAppearance) -> ColorScheme {
++    if appearance.name().to_string().contains("Dark") {
+         ColorScheme::Dark
+     } else {
+         ColorScheme::Light
+-    };
+-    surface.appearance.get().resolve(system)
++    }
++}
++
++/// True when the surface draws in its dark appearance: the app's, else the
++/// system's.
++pub(crate) fn dark(surface: &Surface) -> bool {
++    surface
++        .appearance
++        .get()
++        .resolve(surface.environment.get().color_scheme)
++        == ColorScheme::Dark
+ }
+ 
+ /// Starts following the system's settings.
+@@ -399,7 +405,8 @@ fn install(mtm: MainThreadMarker) {
+             },
+         ])
+         .collect();
+-    // VoiceOver posts no notification: its setting is observed.
++    // VoiceOver and the system's appearance post no notification the app
++    // hears while it forces its own: their settings are observed.
+     // SAFETY: NSObject's initializer.
+     let observer: Retained<Observer> = unsafe { msg_send![Observer::alloc(mtm), init] };
+     // SAFETY: the observer is kept (and never removed) while the thread
+@@ -413,11 +420,25 @@ fn install(mtm: MainThreadMarker) {
+             std::ptr::null_mut(),
+         );
+     }
++    // shortcut: no unit test sees this observation fire, since that needs the
++    // shared application on the main thread; a system change under a forced
++    // look is a desk check until the backend has a main-thread test harness.
++    // SAFETY: the observer is kept (and never removed) while the thread
++    // runs; `effectiveAppearance` is a KVO-compliant property of the
++    // application.
++    unsafe {
++        NSApplication::sharedApplication(mtm).addObserver_forKeyPath_options_context(
++            &observer,
++            ns_string!("effectiveAppearance"),
++            NSKeyValueObservingOptions::New,
++            std::ptr::null_mut(),
++        );
++    }
+     let memory_pressure = MemoryPressureWatcher::start(on_memory_pressure);
+     SYSTEM.with(|s| {
+         let mut s = s.borrow_mut();
+         s.observers = observers;
+-        s.voice_over = Some(observer);
++        s.settings_observer = Some(observer);
+         s.memory_pressure = Some(memory_pressure);
+     });
+ }
+@@ -548,7 +569,8 @@ pub(crate) fn testing_started(surface: &Surface) {
+ fn update(surface: &Surface) -> Lifecycle {
+     let workspace = NSWorkspace::sharedWorkspace();
+     let mut env: Environment = surface.environment.get();
+-    env.color_scheme = color_scheme(surface);
++    env.color_scheme =
++        system_scheme(&NSApplication::sharedApplication(surface.mtm).effectiveAppearance());
+     env.locale = current_locale();
+     env.locale_settings = locale_settings(env.locale);
+     env.font_scale = 1.0;
+@@ -667,7 +689,7 @@ fn follow_background(surface: &Surface) {
+         });
+     let color = app.unwrap_or(if !surface.standalone.get() {
+         nsh_core::Color::rgba(0, 0, 0, 0)
+-    } else if surface.environment.get().color_scheme == ColorScheme::Dark {
++    } else if dark(surface) {
+         nsh_core::Color::rgba(10, 10, 10, 255)
+     } else {
+         nsh_core::Color::rgba(255, 255, 255, 255)
+@@ -978,8 +1000,9 @@ fn end_dialogs(surface: &Surface, only: Option<u32>) {
+     }
+ }
+ 
+-/// The app's appearance (`setColorScheme`, `nsh.json`): the environment,
+-/// the hosted AppKit views and the dialogs follow.
++/// The app's appearance (`setColorScheme`, `nsh.json`): the hosted AppKit
++/// views, the dialogs and what this backend draws follow. The environment
++/// keeps the system's scheme, which the core resolves the app's over.
+ pub(crate) fn set_appearance(surface: &Rc<Surface>, appearance: nsh_core::platform::Appearance) {
+     if surface.appearance.replace(appearance) == appearance {
+         return;
+@@ -989,7 +1012,7 @@ pub(crate) fn set_appearance(surface: &Rc<Surface>, appearance: nsh_core::platfo
+         .ns()
+         .setAppearance(ns_appearance(appearance).as_deref());
+     crate::window::set_appearance(surface, ns_appearance(appearance).as_deref());
+-    update(surface);
++    environment_applied(surface);
+ }
+ 
+ /// The AppKit appearance of `appearance` (`None`: the system's).
+@@ -1864,6 +1887,42 @@ mod tests {
+         on_memory_pressure, paste_item, pasted_html, sync_background_trim, trim_background_caches,
+     };
+ 
++    #[test]
++    fn the_environment_keeps_the_systems_scheme_under_the_apps_appearance() {
++        use nsh_core::platform::Appearance;
++        use nsh_engine::ColorScheme;
++        use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua};
++
++        use super::{dark, set_appearance, system_scheme};
++
++        // The core and `colorScheme()` resolve the app's appearance over the
++        // reported scheme: one resolved already would leave them Light when
++        // the app follows a dark system again. The application's appearance
++        // is passed in: the test never touches the shared application.
++        let _guard = crate::text::detached_views_lock();
++        let named = |name| NSAppearance::appearanceNamed(name).expect("a system appearance");
++        // SAFETY: an immutable AppKit constant.
++        let aqua = named(unsafe { NSAppearanceNameAqua });
++        // SAFETY: an immutable AppKit constant.
++        let dark_aqua = named(unsafe { NSAppearanceNameDarkAqua });
++        assert_eq!(system_scheme(&aqua), ColorScheme::Light);
++        assert_eq!(system_scheme(&dark_aqua), ColorScheme::Dark);
++
++        let surface = crate::text::mounted_surface();
++        let report = |appearance: &NSAppearance| {
++            let mut env = surface.environment.get();
++            env.color_scheme = system_scheme(appearance);
++            surface.set_environment(env);
++        };
++        report(&dark_aqua);
++        set_appearance(&surface, Appearance::Light);
++        let forced = (surface.environment.get().color_scheme, dark(&surface));
++        set_appearance(&surface, Appearance::System);
++        let following = (surface.environment.get().color_scheme, dark(&surface));
++        assert_eq!(forced, (ColorScheme::Dark, false));
++        assert_eq!(following, (ColorScheme::Dark, true));
++    }
++
+     #[test]
+     fn alerts_on_their_own_show_one_at_a_time_oldest_first() {
+         use Shows::{Alone, Sheet, Waiting};
+diff --git a/src/login_item.rs b/src/login_item.rs
+index 72fbf13..9b4ce96 100644
+--- a/src/login_item.rs
++++ b/src/login_item.rs
+@@ -66,7 +66,7 @@ const JOB_NOT_FOUND: isize = 6;
+ const LAUNCH_DENIED_BY_USER: isize = 11;
+ 
+ /// The app bundle's login item.
+-pub(crate) struct LoginItem;
++pub struct LoginItem;
+ 
+ // Each call drains what it autoreleased (the errors, their descriptions):
+ // the core's login item thread lives as long as the app and has no run

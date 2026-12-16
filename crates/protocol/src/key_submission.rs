@@ -17,6 +17,16 @@ const _: () = assert!(
     "a new key limit requires a layout review"
 );
 
+/// The private frame on the wire: a control frame's length header, then the body. The shell
+/// keeps the whole frame in one guarded buffer, so it goes out in one write with no copy.
+pub const FRAME_LEN: usize = crate::frame::HEADER_LEN + BODY_LEN;
+const DRAFT_START: usize = crate::frame::HEADER_LEN + KEY_START;
+
+/// Where a typed draft goes before [`Binding::pack_draft`]: the frame's key bytes.
+pub fn draft_region(frame: &mut [u8; FRAME_LEN]) -> &mut [u8] {
+    &mut frame[DRAFT_START..]
+}
+
 /// Expected metadata from the admitted slot, never learned from the incoming body.
 pub struct Binding([u8; PREFIX]);
 
@@ -78,6 +88,39 @@ impl Binding {
         body[..PREFIX].copy_from_slice(&self.0);
         body[PREFIX..PREFIX + 2].copy_from_slice(&len.to_le_bytes());
         body[KEY_START..KEY_START + key.len()].copy_from_slice(key.as_bytes());
+        Ok(())
+    }
+
+    /// Turn the `written` draft bytes in [`draft_region`] into a complete frame in place: trim
+    /// them as [`validate_anthropic_key`] does, then write the length header, binding and key
+    /// length, and zero everything else.
+    ///
+    /// # Errors
+    /// Refuses a draft that is too long, not UTF-8 or not a valid key, leaving the frame zeroed.
+    pub fn pack_draft(&self, frame: &mut [u8; FRAME_LEN], written: usize) -> Result<(), Error> {
+        let packed = self.pack_in_place(frame, written);
+        if packed.is_err() {
+            frame.fill(0);
+        }
+        packed
+    }
+
+    fn pack_in_place(&self, frame: &mut [u8; FRAME_LEN], written: usize) -> Result<(), Error> {
+        let draft = draft_region(frame).get(..written).ok_or(Error::Invalid)?;
+        let text = std::str::from_utf8(draft).map_err(|_| Error::Rejected(KeyRejection::Format))?;
+        let key = validate_anthropic_key(text).map_err(Error::Rejected)?;
+        canonical(key)?;
+        let start = DRAFT_START + text.len() - text.trim_start().len();
+        let len = key.len();
+        let wire_len = u16::try_from(len).map_err(|_| Error::Invalid)?;
+        frame.copy_within(start..start + len, DRAFT_START);
+        frame[DRAFT_START + len..].fill(0);
+        let header = u32::try_from(BODY_LEN).map_err(|_| Error::Invalid)?;
+        frame[..crate::frame::HEADER_LEN].copy_from_slice(&header.to_le_bytes());
+        let body = &mut frame[crate::frame::HEADER_LEN..DRAFT_START];
+        body[..PREFIX].copy_from_slice(&self.0);
+        body[PREFIX..PREFIX + 2].copy_from_slice(&wire_len.to_le_bytes());
+        body[PREFIX + 2..].fill(0);
         Ok(())
     }
 
@@ -283,6 +326,80 @@ mod tests {
             slot.check(&body).unwrap_err(),
             Error::Rejected(KeyRejection::Format)
         );
+    }
+
+    fn drafted(text: &[u8]) -> [u8; FRAME_LEN] {
+        let mut frame = [0xff; FRAME_LEN];
+        draft_region(&mut frame)[..text.len()].copy_from_slice(text);
+        frame
+    }
+
+    #[test]
+    fn a_draft_packs_trimmed_into_one_contiguous_frame() {
+        assert_eq!(FRAME_LEN, 2100);
+        let typed = b" \t sk-ant-api123456\r\n";
+        let mut frame = drafted(typed);
+        binding().pack_draft(&mut frame, typed.len()).unwrap();
+        assert_eq!(&frame[..4], &[0x30, 0x08, 0, 0]);
+        let mut expected = [0; BODY_LEN];
+        binding().pack(MIN, &mut expected).unwrap();
+        assert_eq!(&frame[4..], &expected[..]);
+        let key = binding().check(&frame[4..]).unwrap();
+        let exact = key.expose() == MIN;
+        assert!(exact);
+
+        let max = format!("sk-ant-svc-{}", "x".repeat(2037));
+        let mut frame = drafted(max.as_bytes());
+        binding().pack_draft(&mut frame, 2048).unwrap();
+        binding().pack(&max, &mut expected).unwrap();
+        assert_eq!(&frame[4..], &expected[..]);
+    }
+
+    #[test]
+    fn a_refused_draft_leaves_the_whole_frame_zero() {
+        let long = format!("sk-ant-api{}", "x".repeat(2039));
+        for (text, written, error) in [
+            (&b""[..], 0, Error::Rejected(KeyRejection::Format)),
+            (b"   \n", 4, Error::Rejected(KeyRejection::Format)),
+            (
+                b"sk-ant-api12345",
+                15,
+                Error::Rejected(KeyRejection::Format),
+            ),
+            (
+                b"sk-ant-api123456\xff",
+                17,
+                Error::Rejected(KeyRejection::Format),
+            ),
+            (
+                b"sk-ant-oat-fake-token",
+                21,
+                Error::Rejected(KeyRejection::SubscriptionToken),
+            ),
+            (
+                b"sk-ant-admin-fake-key",
+                21,
+                Error::Rejected(KeyRejection::AdminKey),
+            ),
+            (&long.as_bytes()[..2048], 2049, Error::Invalid),
+            (&long.as_bytes()[..2048], usize::MAX, Error::Invalid),
+        ] {
+            let mut frame = drafted(text);
+            assert_eq!(binding().pack_draft(&mut frame, written), Err(error));
+            assert!(frame.iter().all(|&b| b == 0), "{written}");
+        }
+    }
+
+    #[test]
+    fn a_packed_frame_never_reads_as_a_control_message() {
+        use crate::frame::{self, Pipe};
+        use crate::message::ControlToBrain;
+
+        let mut frame = drafted(MIN.as_bytes());
+        binding().pack_draft(&mut frame, MIN.len()).unwrap();
+        assert_eq!(frame[4], b'A');
+        assert!(postcard::from_bytes::<ControlToBrain>(&frame[4..]).is_err());
+        assert!(frame::read::<ControlToBrain>(&mut &frame[..], Pipe::Control).is_err());
     }
 
     #[test]

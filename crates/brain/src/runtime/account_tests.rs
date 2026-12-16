@@ -248,6 +248,44 @@ async fn the_view_follows_settings_and_a_sign_in_the_browser_refuses_ends_signed
 }
 
 #[tokio::test]
+async fn a_brain_without_key_entry_refuses_a_check_and_ends_the_pair_on_its_marker() {
+    use kumochi_protocol::message::{ConnectionOp, KeyCheckFailure, KeyCheckOutcome};
+
+    let scratch = Scratch::new("key-check-refused");
+    let mut brain = test_support::brain(&scratch, "");
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        shell
+            .send(&ControlToBrain::Connection(
+                ConnectionOp::BeginAnthropicKeyCheck {
+                    request: 3,
+                    target: None,
+                },
+            ))
+            .await;
+        loop {
+            if let ControlToShell::AnthropicKeyCheck { request, outcome } = shell.frame().await {
+                assert_eq!(
+                    (request, outcome),
+                    (3, KeyCheckOutcome::Failed(KeyCheckFailure::Unavailable))
+                );
+                break;
+            }
+        }
+        shell
+            .send(&ControlToBrain::Connection(
+                ConnectionOp::SubmitAnthropicKey { request: 3 },
+            ))
+            .await;
+        while shell.control().await.is_some() {}
+    };
+    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    assert_eq!(ended, Ended::Broken("unexpected key submission"));
+    brain.close().await;
+}
+
+#[tokio::test]
 async fn a_lock_busy_at_startup_is_retried_when_a_shell_connects() {
     let scratch = Scratch::new("account-busy-runtime");
     let held = SessionLock::try_acquire(&scratch.db().with_file_name(SESSION_LOCK)).expect("lock");

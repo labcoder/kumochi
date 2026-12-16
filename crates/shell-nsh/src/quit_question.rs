@@ -19,7 +19,7 @@ use crate::platform::app::{APP_SHOWN_BY, ask};
 use crate::platform::shell::ANSWER;
 use crate::platform::shell::NativeEvent;
 use crate::platform::shell::tray::{Ask, Decision, Reply, Ticket};
-use crate::platform::{ADOPTED, Os, Panels as _, QUIT_MARKER};
+use crate::platform::{ADOPTED, Host as _, Os, Panels as _, QUIT_MARKER};
 use crate::ui::button::{Kind, action_button};
 use crate::ui::control::focus_ring;
 use crate::ui::text::{body, heading, muted};
@@ -76,6 +76,7 @@ impl QuitQuestion {
                 }
             }
             Ask::Dismiss(ticket) => self.dismiss(ticket),
+            Ask::Declined => Os::quit_declined(),
         }
     }
 
