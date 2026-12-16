@@ -34,8 +34,8 @@ a task** in **General** to bring the warning back. On Windows, **Open when Windo
 adds Kumochi to the apps Windows opens when you sign in, or takes it off. The switch shows what
 Windows has: if you turned Kumochi off in Task Manager's **Startup apps**, it says so, and you turn
 it back on there. **Kumo’s frame rate** offers **Balanced**
-(at least 60 FPS when Kumo has your attention and 30 otherwise, or every refresh on a slower display) or **Uncapped** (the display's
-refresh rate while Kumo is animating). Each setting shows **Saving…** and keeps its previous choice
+(every refresh when Kumo has your attention, and a calmer pace of about 30 FPS when it's small beside
+other things) or **Uncapped** (the display's refresh rate everywhere while Kumo is animating). Each setting shows **Saving…** and keeps its previous choice
 until the save settles. Confirmed changes take effect without restarting.
 
 In the GPUI shell's Settings, Ctrl+Tab goes to the next tab and Ctrl+Shift+Tab to the previous

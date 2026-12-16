@@ -281,8 +281,8 @@ pose has settled keeps bobbing; and a Kumo that starts in Listening blinks.
 
 `Presenter` runs on an absolute clock. What an instant shows is a function of the seconds since
 the last change of state and of each state's own clock. It isn't a sum of the frames that
-happened to be drawn, so Balanced's paces, which a 144 Hz display fits to 72 and 36 frames a
-second, show the same pose at the same instant as every refresh would, and land at the same
+happened to be drawn, so Balanced's calmer ambient pace, which a 144 Hz display fits to 36
+frames a second, shows the same pose at the same instant as every refresh would, and land at the same
 time. The presenter owns the pacing too: `admits` says which display frames the pace for Kumo's
 focus lets through ([frame-rate.md](frame-rate.md#kumos-rate)), and a presentation that asks
 for a frame arms it. The face's delta-stepped `Animator` sits inside, out of reach, so the two
@@ -447,8 +447,8 @@ flowchart LR
 - **Panel.** The same overlay carries Kumo from the peek's 64-point perch to the
   40-point header pose. Its three puffs stay between the bar and the panel.
   A direct open travels from the bar without displaying the peek copy.
-- **Rate.** Kumo steps at least 60 times a second in focus and 30 ambient (including the docked panel), or on every refresh
-  uncapped
+- **Rate.** Kumo steps on every refresh in focus; Balanced steps it every second refresh or
+  fewer, near 30 a second, ambient (including the docked panel), and Uncapped on every refresh
   ([frame-rate.md](frame-rate.md#kumos-rate)).
 - **A hop's end.** A completion's hop ends with no event. The pump tells the hop's facts together
   with the facts that follow it and when (`Told`), and the presenter reads the facts for the
@@ -506,8 +506,8 @@ flowchart LR
   sizes that nothing in this shell reaches yet. Kumo's rate always comes from the last
   confirmed Settings view, including while a Gate preset supplies the pose.
 
-Under **General → Kumo’s frame rate**, Balanced keeps Kumo at 60 or more in focus and 30 or more
-when ambient, on the fewest refreshes that do;
+Under **General → Kumo’s frame rate**, both choices step Kumo on every refresh in focus.
+Balanced keeps it calmer when ambient, every second refresh or fewer, near 30 a second;
 Uncapped steps on every display callback while an animation wants frames. Changing it
 updates the mounted stage's pacing policy without replacing or stepping its presenter. The
 Balanced interval starts at the last admitted callback, even if that callback ran uncapped.

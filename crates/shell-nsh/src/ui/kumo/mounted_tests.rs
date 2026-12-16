@@ -389,7 +389,8 @@ fn a_mounted_kumo_uses_live_rate_changes_without_animating_quiet() {
     let refresh = Duration::from_nanos(6_944_444);
     REFRESH_HZ.set(Some(144.0));
     RATES.set(vec![(3200, KumoRate::Uncapped), (4500, KumoRate::Balanced)]);
-    let (mut working, _) = mount("working", &[]);
+    // Ambient, where Balanced and Uncapped differ: in focus both draw every refresh.
+    let (mut working, _) = mount("working:ambient", &[]);
     let mut writes = [0; 3];
     for frame in 1..=834 {
         let stepped = working
@@ -406,7 +407,7 @@ fn a_mounted_kumo_uses_live_rate_changes_without_animating_quiet() {
             writes[interval] += usize::from(stepped);
         }
     }
-    assert_eq!(writes, [72, 144, 72]);
+    assert_eq!(writes, [36, 144, 36]);
     drop(working);
 
     RATES.set(vec![(2500, KumoRate::Uncapped)]);
@@ -437,7 +438,7 @@ fn a_capped_kumo_asks_for_two_refreshes_a_frame_and_holds_fine_timers_only_betwe
     // Balanced ambient draws every fourth refresh at 144 Hz (36 a second), asks for the refresh
     // before each drawn one and no other, and holds fine timers on exactly the refreshes it waits
     // through. Shader writes would undercount the frames: a pose equal to the last writes nothing.
-    // In focus it draws every second refresh, where waiting would skip none.
+    // In focus it draws every refresh, so it asks for each.
     let first = asked[0];
     let pairs: Vec<u32> = (0..36)
         .flat_map(|n| [first + 4 * n, first + 4 * n + 1])

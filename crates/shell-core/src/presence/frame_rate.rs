@@ -25,15 +25,15 @@ pub fn effective(cap: MaxFrameRate, refresh: Option<Duration>) -> f64 {
     }
 }
 
-/// What a paced loop keeps to: a user's cap, or the floor of Kumo's Balanced rate.
+/// What a paced loop keeps to: a user's cap, or Kumo's calmer pace beside other content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pace {
     /// At most this rate ([`effective`]).
     Cap(MaxFrameRate),
-    /// At least this rate: the refresh divided by the largest whole number that keeps it there,
-    /// so 60 is 72 at 144 Hz, not 48. A display slower than it, or one that reports no refresh,
-    /// draws on every callback.
-    AtLeast(u16),
+    /// Every second refresh or fewer: the refresh divided by the largest whole number, at least
+    /// two, that keeps this rate where the display allows, so 30 is 36 at 144 Hz and 29.5 at
+    /// 59 Hz. A display that reports no refresh draws on every callback.
+    Calm(u16),
 }
 
 impl From<MaxFrameRate> for Pace {
@@ -46,9 +46,9 @@ impl From<MaxFrameRate> for Pace {
 fn rate(pace: Pace, refresh: Option<Duration>) -> f64 {
     match pace {
         Pace::Cap(cap) => effective(cap, refresh),
-        Pace::AtLeast(fps) => {
+        Pace::Calm(fps) => {
             let fps = f64::from(fps);
-            hertz(refresh).map_or(fps, |hz| hz / (hz / fps).floor().max(1.0))
+            hertz(refresh).map_or(fps, |hz| hz / (hz / fps).floor().max(2.0))
         }
     }
 }
@@ -61,9 +61,9 @@ pub(crate) fn min_gap(pace: impl Into<Pace>, refresh: Option<Duration>) -> Durat
     let interval = 1.0 / rate(pace, refresh);
     match (hertz(refresh), pace) {
         (Some(hz), _) => Duration::from_secs_f64(interval - 0.5 / hz),
-        // Callbacks that can't be placed could come at any rate, and waiting a floor's whole
-        // interval between them would fall below it.
-        (None, Pace::AtLeast(_)) => Duration::ZERO,
+        // Callbacks that can't be placed could come at any rate, and waiting a calm pace's whole
+        // interval between them could fall far below it.
+        (None, Pace::Calm(_)) => Duration::ZERO,
         (None, Pace::Cap(_)) => Duration::from_secs_f64(interval),
     }
 }
@@ -85,13 +85,12 @@ pub enum Focus {
     Ambient,
 }
 
-/// The pace Kumo keeps, or `None` to draw every callback. Balanced's rates are floors: on a
-/// 144 Hz screen 60 and 30 fit as 72 and 36.
+/// The pace Kumo keeps, or `None` to draw every callback. Kumo in focus draws every refresh
+/// whatever the rate; Balanced keeps it calmer beside other content, near 30 (36 at 144 Hz).
 pub(crate) fn kumo_pace(rate: KumoRate, focus: Focus) -> Option<Pace> {
     match (rate, focus) {
-        (KumoRate::Uncapped, _) => None,
-        (KumoRate::Balanced, Focus::Main) => Some(Pace::AtLeast(60)),
-        (KumoRate::Balanced, Focus::Ambient) => Some(Pace::AtLeast(30)),
+        (KumoRate::Uncapped, _) | (KumoRate::Balanced, Focus::Main) => None,
+        (KumoRate::Balanced, Focus::Ambient) => Some(Pace::Calm(30)),
     }
 }
 
@@ -383,57 +382,50 @@ mod tests {
     }
 
     #[test]
-    fn kumo_keeps_at_least_sixty_in_focus_thirty_ambient_and_every_refresh_uncapped() {
+    fn kumo_draws_every_refresh_in_focus_and_a_calm_thirty_ambient_unless_uncapped() {
         let refresh = Some(hz(144.0));
         let drawn = |rate: KumoRate, focus| {
             kumo_pace(rate, focus).map_or(288, |pace| drawn_in_two_seconds(pace, refresh))
         };
         assert_eq!(KumoRate::default(), KumoRate::Balanced);
-        assert_eq!(
-            kumo_pace(KumoRate::Balanced, Focus::Main),
-            Some(Pace::AtLeast(60))
-        );
+        assert_eq!(kumo_pace(KumoRate::Balanced, Focus::Main), None);
         assert_eq!(
             kumo_pace(KumoRate::Balanced, Focus::Ambient),
-            Some(Pace::AtLeast(30))
+            Some(Pace::Calm(30))
         );
-        // The floors land on 72 and 36 a second at 144 Hz.
-        assert_eq!(drawn(KumoRate::Balanced, Focus::Main), 144);
+        // Every refresh in focus, 36 a second ambient at 144 Hz.
+        assert_eq!(drawn(KumoRate::Balanced, Focus::Main), 288);
         assert_eq!(drawn(KumoRate::Balanced, Focus::Ambient), 72);
         assert_eq!(kumo_pace(KumoRate::Uncapped, Focus::Main), None);
         assert_eq!(kumo_pace(KumoRate::Uncapped, Focus::Ambient), None);
     }
 
     #[test]
-    fn a_floor_takes_the_fewest_refreshes_that_still_reach_it() {
-        let at_least = |fps, refresh| rate(Pace::AtLeast(fps), Some(hz(refresh)));
-        for (refresh, main, ambient) in [
-            (50.0, 50.0, 50.0),
-            (60.0, 60.0, 30.0),
-            (75.0, 75.0, 37.5),
-            (120.0, 60.0, 30.0),
-            (144.0, 72.0, 36.0),
-            (165.0, 82.5, 33.0),
-            (240.0, 60.0, 30.0),
+    fn a_calm_pace_waits_at_least_two_refreshes_and_the_fewest_that_still_reach_it() {
+        let calm = |refresh| rate(Pace::Calm(30), Some(hz(refresh)));
+        for (refresh, ambient) in [
+            (30.0, 15.0),
+            (50.0, 25.0),
+            (59.0, 29.5),
+            (60.0, 30.0),
+            (75.0, 37.5),
+            (90.0, 30.0),
+            (120.0, 30.0),
+            (144.0, 36.0),
+            (165.0, 33.0),
+            (240.0, 30.0),
         ] {
-            assert_eq!(at_least(60, refresh), main, "60 at {refresh} Hz");
-            assert_eq!(at_least(30, refresh), ambient, "30 at {refresh} Hz");
+            assert_eq!(calm(refresh), ambient, "30 at {refresh} Hz");
         }
-        assert_eq!(rate(Pace::AtLeast(60), None), 60.0);
-        assert_eq!(rate(Pace::AtLeast(60), Some(Duration::ZERO)), 60.0);
-        assert_eq!(min_gap(Pace::AtLeast(60), None), Duration::ZERO);
+        assert_eq!(rate(Pace::Calm(30), None), 30.0);
+        assert_eq!(rate(Pace::Calm(30), Some(Duration::ZERO)), 30.0);
+        assert_eq!(min_gap(Pace::Calm(30), None), Duration::ZERO);
         assert_eq!(
-            min_gap(Pace::AtLeast(30), Some(Duration::ZERO)),
+            min_gap(Pace::Calm(30), Some(Duration::ZERO)),
             Duration::ZERO
         );
-        assert_eq!(
-            min_gap(Pace::AtLeast(60), Some(hz(144.0))).as_micros(),
-            10_416
-        );
-        assert_eq!(
-            min_gap(Pace::AtLeast(30), Some(hz(144.0))).as_micros(),
-            24_305
-        );
+        assert_eq!(min_gap(Pace::Calm(30), Some(hz(59.0))).as_micros(), 25_423);
+        assert_eq!(min_gap(Pace::Calm(30), Some(hz(144.0))).as_micros(), 24_305);
     }
 
     #[test]

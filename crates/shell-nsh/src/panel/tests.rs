@@ -1169,7 +1169,7 @@ fn the_rate_dropdown_shows_saving_and_keeps_the_confirmed_choice_until_the_reply
         .collect();
     assert_eq!(
         described,
-        ["Balanced is at least 60 when Kumo has your attention, at least 30 otherwise"]
+        ["Balanced draws every refresh when Kumo has your attention, about 30 otherwise"]
     );
     assert!(core.component_event(trigger, EventKind::Focus, &EventPayload::None));
     items.extend(core.commit().expect("the trigger takes the focus").items);
