@@ -115,8 +115,9 @@ redirect chain that started there may reach `release-assets.githubusercontent.co
 Signed CDN queries never enter diagnostics.
 
 Off Windows a trust refusal fails the download as `Transport`. Once roots load the downloader
-builds, and creating the protected model folder refuses with `Unsupported` before any request;
-the installer reports that platform limitation and does not requeue the download.
+builds. On Linux, which has no protected-path adapter, creating the protected model folder then
+refuses with `Unsupported` before any request; the installer reports that platform limitation and
+does not requeue the download.
 
 Existing final files are size- and SHA-256-checked; a bad final is removed before any request.
 Inspection retains delete access on that same handle, so only the file actually hashed can be
@@ -592,13 +593,12 @@ disabled `GPU_VOICE_ENABLED` switch. The view leaves it out and Settings has no 
 
 `kumochi-storage` exports the shared model operations on macOS. Its
 `platform/macos/anchored_models.rs` resolves Application Support and passes that anchor to the
-primitives in `models.rs`. The brain still uses its generic chain check and refuses model storage
-on macOS, except in its own tests, which forward to these operations on a fixture anchor until
-part B removes that test gate after the native check (OSC-1509). In shipped Mac builds,
-`hold_model_chain` stays the generic chain and the other model operations answer `Unsupported`.
+primitives in `models.rs`. The brain's macOS facade forwards all sixteen model operations to them
+(OSC-1509), so model downloads, loads and removals on the Mac go through this anchor.
 A build with storage's test support never falls back to Application Support for the model anchor:
-until a test sets one, finding the anchor refuses `Io`, and a fixture anchor that shares a folder
-with the real Support folder is refused. Windows guards held names by refusing to share them. A POSIX descriptor holds an object,
+until a test sets one, finding the anchor refuses `Io`. A fixture anchor that shares a folder with
+the real Support folder is refused, comparing each folder by device and inode, since an APFS
+firmlink gives one folder two resolved names. Windows guards held names by refusing to share them. A POSIX descriptor holds an object,
 not its name, so the Mac guarantee comes from somewhere else:
 
 - **One private anchor.** Every path must be below the Support anchor that `admit_support`

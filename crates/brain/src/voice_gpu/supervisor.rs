@@ -582,7 +582,7 @@ mod tests {
     }
 
     /// Whether this build's folder check refuses every path, as it does where model storage is
-    /// unsupported (Linux, and the Mac outside tests), so a Load never reaches the worker.
+    /// unsupported (Linux), so a Load never reaches the worker.
     fn refuses_every_load(part: &Path) -> bool {
         ModelFiles::open(part, &[]).is_err_and(platform::is_unsupported)
     }
