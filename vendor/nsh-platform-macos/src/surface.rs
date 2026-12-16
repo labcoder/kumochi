@@ -290,8 +290,8 @@ pub(crate) struct Surface {
     pending: RefCell<Arc<AtomicBool>>,
     /// The environment the engine was last told about.
     pub(crate) environment: Cell<Environment>,
-    /// The app's appearance (`nsh.json`, `setColorScheme`): the color
-    /// scheme is the system's resolved with it ([`crate::system`]).
+    /// The app's appearance (`nsh.json`, `setColorScheme`): the surface
+    /// draws in it over the system's color scheme ([`crate::system::dark`]).
     pub(crate) appearance: Cell<nsh_core::platform::Appearance>,
     /// The directory `import()` chunks load from ([`crate::AppOptions::chunks`]).
     pub(crate) chunks: RefCell<Option<PathBuf>>,
