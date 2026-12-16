@@ -57,7 +57,6 @@ use nsh_core::{
         modal_in_offset, modal_out_offset, pop_offsets, push_offsets,
     },
 };
-use nsh_engine::ColorScheme;
 use objc2::{
     MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::AnyObject,
 };
@@ -394,10 +393,6 @@ pub(crate) struct Nav {
     shaders: FxHashMap<NodeId, nsh_core::NavShader>,
 }
 
-fn dark(surface: &Surface) -> bool {
-    surface.environment.get().color_scheme == ColorScheme::Dark
-}
-
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Points> {
     Bounds {
         origin: Point {
@@ -686,7 +681,7 @@ fn keep_last(parent: &NSView, tail: &[Retained<NSView>]) {
 impl ScreenNav {
     fn new(surface: &Surface, view: &NshView) -> Self {
         let backdrop = new_backdrop(surface, view);
-        set_layer_color(&backdrop, Some(window_color(dark(surface))));
+        set_layer_color(&backdrop, Some(window_color(crate::system::dark(surface))));
         ScreenNav {
             view: view.clone(),
             config: ScreenConfig::default(),
@@ -1507,7 +1502,7 @@ impl Nav {
     /// Colors the screens' backgrounds for the appearance, when it changed
     /// since they were colored.
     fn follow_appearance(&mut self, surface: &Surface) {
-        let dark = dark(surface);
+        let dark = crate::system::dark(surface);
         if self.dark.replace(dark).is_none_or(|d| d == dark) {
             return;
         }

@@ -662,8 +662,7 @@ The application root passes the saved Look to NativeShell's live color-scheme ac
 updates the window surface, including any open Settings window and typing panel. Returning to
 Match system restores live system theme tracking, and the first commit after it is already in the
 system's scheme: NativeShell's core resolves the look over the system's scheme it last heard, which
-the Windows backend keeps reporting while a look is forced (below, OSC-924). The Mac backend still
-reports the forced look, so there a commit can show the old look until its next report. Gate
+both backends keep reporting while a look is forced (below, OSC-924 and OSC-1758). Gate
 capture presets can override display, but never write the choices to disk.
 Drawings follow the look: `Theme::light()` for Day and the dark default for Dusk. The pump hands
 a saved Day or Dusk to the drawing owner as soon as settings arrive, before the window has
@@ -3438,11 +3437,16 @@ reported the forced scheme, so the core and `colorScheme()`, which resolve the a
 took it for the system's. Returning to Match system then committed in the old look until the
 backend's next report, a round trip through the engine thread that a `WM_PAINT` can beat (OSC-924).
 An appearance change alone now leaves the environment as it is and re-themes the backend's own
-parts (`environment_applied`). The Mac, Linux, GPUI and terminal backends upstream still report
-the forced scheme. Upstreaming caveat: an embedder that forces a look only through
-`AppOptions::appearance`, with a root that never sets one, now gets the backend's chrome in that
-look and its components in the system's; Kumochi sets the look through the engine, so it never
-takes that path.
+parts (`environment_applied`). The macOS backend's patch keeps the same contract (OSC-1758): its
+environment reads the application's effective appearance, not the root view's, which the app's
+look forces, and observes it by key-value observing, since a forced root hears no system change.
+Its `system::dark` colors the surface's background and the navigation backdrops, which a look
+change re-colors, and the scroll indicators, which take the look when they next show. The Linux, GPUI and terminal backends upstream still report the forced scheme.
+Upstreaming caveats: an embedder that forces a look only through `AppOptions::appearance`, with a
+root that never sets one, now gets the backend's chrome in that look and its components in the
+system's; on the Mac, an embedded `AppView` takes its host application's appearance as the
+system's, not its host window's. Kumochi sets the look through the engine in its own windows, so it
+never takes either path.
 
 The Windows backend's patch also releases an idle shader device. Upstream keeps a surface's
 device from its first shader mount until the window closes, with a hot driver thread at rest.
