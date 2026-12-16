@@ -214,8 +214,17 @@ The dormant runtime path has no shell entry or live progress driver. It binds th
 `IssueSession` once to the local connection epoch; their counters need not agree. Begin takes
 metadata only. A matching FIFO preflight installs the exact base and private body binding before
 `ReadyToSubmit` is reported. That notice is neither a verified route nor permission to save.
-Only the matching ready slot can take one already-opened submission. An incomplete or
-different binding leaves the slot available. Once the full binding matches, malformed
+The ready step owns a single private inbox. Its receiver borrows the ordered input for
+one fixed-size frame and requires an explicit in-place opener. There is no live opener.
+It rechecks the deadline and both fences before every underlying read.
+Framing, deadline, cancellation or opening failure ends the pair; never resume ordinary
+decoding in a partial frame. Only the attempt marker belongs on the control FIFO. The
+inbox drops with the ready step, even if the receiver or marker outlives it.
+
+Folding the marker, not filling the inbox, releases the guarded body to the attempt once;
+the inbox is spent even if delivery fails. A different binding inside the attempt's own frame
+is a broken peer, so it retires the attempt as `Unverified`. For a body handed in directly,
+a different binding leaves the slot available. Once the full binding matches, malformed
 contents end the attempt as `Unverified` and locally rejected keys as `Rejected`.
 Neither starts a GET or queues another notice. On acceptance the brain copies the validated
 borrow directly into the zeroizing `AnthropicKey` and drops the opened body before the check.

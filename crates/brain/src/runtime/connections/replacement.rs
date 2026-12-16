@@ -14,6 +14,9 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
+pub(in crate::runtime) mod delivery;
+use delivery::Inbox;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::runtime) struct Attempt {
     pub(in crate::runtime) epoch: u64,
@@ -70,7 +73,7 @@ type Verification = Pin<Box<dyn Future<Output = Result<Proof, Outcome>> + Send>>
 
 enum Step {
     Preflight(oneshot::Receiver<Result<Base, Failure>>),
-    Ready(Base),
+    Ready(Base, Inbox),
     Checking(Verification),
     Checked(Proof),
 }
@@ -83,10 +86,10 @@ impl Step {
                     .await
                     .map_err(|_| Outcome::Unverified)?
                     .map_err(Outcome::Failed)?;
-                Ok((Self::Ready(base), Outcome::ReadyToSubmit))
+                Ok((Self::Ready(base, Inbox::default()), Outcome::ReadyToSubmit))
             }
             Self::Checking(check) => Ok((Self::Checked(check.await?), Outcome::Checked)),
-            Self::Ready(_) | Self::Checked(_) => std::future::pending().await,
+            Self::Ready(..) | Self::Checked(_) => std::future::pending().await,
         }
     }
 }
@@ -312,11 +315,7 @@ impl Accounts {
         Ok(())
     }
 
-    pub(in crate::runtime) fn deliver_key(
-        &mut self,
-        id: Attempt,
-        body: SecretBytes,
-    ) -> Result<(), Outcome> {
+    pub(super) fn deliver_key(&mut self, id: Attempt, body: SecretBytes) -> Result<(), Outcome> {
         let c = &mut self.connections;
         let slot = c
             .replacement
@@ -326,7 +325,7 @@ impl Accounts {
         let State::Pending(p) = &slot.state else {
             return Err(Outcome::Failed(Failure::Changed));
         };
-        if c.replacement.epoch != Some(id.epoch) || p.id != id || !matches!(p.step, Step::Ready(_))
+        if c.replacement.epoch != Some(id.epoch) || p.id != id || !matches!(p.step, Step::Ready(..))
         {
             return Err(Outcome::Failed(Failure::Changed));
         }
@@ -349,7 +348,7 @@ impl Accounts {
         let State::Pending(mut p) = std::mem::take(&mut slot.state) else {
             unreachable!()
         };
-        let Step::Ready(base) = p.step else {
+        let Step::Ready(base, _) = p.step else {
             unreachable!()
         };
         let transport = c.transport.clone().ok_or(Outcome::Unverified)?;

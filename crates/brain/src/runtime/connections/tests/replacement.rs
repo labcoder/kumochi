@@ -10,6 +10,8 @@ use kumochi_protocol::message::{Incarnation, IssueSession, KeyRejection};
 use tokio::io::AsyncWriteExt;
 use tokio::time::Instant;
 
+mod delivery;
+
 const NEW: &[u8] = b"sk-ant-api-synthetic-replacement";
 const CATALOG: &str = r#"{"data":[{"type":"model","id":"claude-sonnet-5-5","display_name":"Checked model","capabilities":{"image_input":{"supported":true}}}],"has_more":false}"#;
 const ID: Attempt = Attempt {
