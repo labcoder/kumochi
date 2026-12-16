@@ -89,6 +89,12 @@ flowchart LR
   so 256 pt at 2x and 512 pt are left for macOS to scale up. The shell's `Info.plist` carries
   `NSMicrophoneUsageDescription`, the text macOS shows when Kumochi first asks for microphone
   access: `mac-microphone-usage` from `locales/en/shell.ftl`, which must stay one plain line.
+- **Version.** Both `Info.plist`s carry the crate version as `CFBundleShortVersionString` and the
+  build's Unix time in seconds as `CFBundleVersion`. Every bundle shares the Dev identifier, and
+  LaunchServices opens the highest `CFBundleVersion` it has registered for it, so the newest
+  build wins over older copies left in other folders. Before this, every copy carried the same
+  version and LaunchServices could open a stale one (OSC-1741). A build time is used rather than
+  a git count, because two builds of one commit must still differ.
 - **Signing.** The brain helper is signed first, then the shell, each with hardened runtime, no
   timestamp (a beta being notarized gets Apple's secure timestamp), and exactly three entitlements: its App ID, its team, and two keychain groups (its
   App ID and the instance group). The App ID and both groups start with the profile's prefix; the
