@@ -2031,7 +2031,10 @@ sequenceDiagram
   (`on_key_with`, `When::Always`), since a focused text field never hands those to a view's key
   listener on Windows; so Tab doesn't leave the search, and Esc closes only the picker, never the
   panel. Enter is the search's submit. The highlighted row scrolls into view. Leaving the chat
-  closes it, and a pick that couldn't be sent puts it back on the chip's model.
+  closes it, and a pick that couldn't be sent puts it back on the chip's model. The panel and the
+  pop-out both mount the box and Settings › Models over one projection, so `model_chip` opens its
+  popover only while its host is admitted (Settings' also while it's on Settings). Otherwise a
+  hidden host's popover opened too; macOS shows it in a child panel of its hidden window (OSC-1766).
 - **The model line.** A committed choice comes back as a stored `ModelChanged` event and is shown
   as a centred caption, "Now on Terra · High", named by shell-core's `picker::changed_line` from
   the catalogs the pump copies into the chat on each `Models`. A model no catalog lists is named
