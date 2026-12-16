@@ -233,8 +233,13 @@ nothing. The icon is
 removed on the window's `WM_NCDESTROY`, while the handle still names it, and from then on
 neither Explorer's `TaskbarCreated` re-add nor the drop touches the handle. A re-add is a plain
 add, so one sent while the icon still exists is refused and leaves one icon. After the menu,
-nothing is posted to the window once its destruction witness is set. The notification area
-returns no error code, so a refusal is `WindowError::Tray`.
+nothing is posted to the window once its destruction witness is set.
+The standalone menu borrows the foreground for a hidden owner window, which the tray's click lets
+it take. A dismissal, Open, a position, Retry or Stop gives it back to the app that had it.
+Open as window, Settings and Quit may open a Kumochi window (Quit's question), so the owner keeps
+the foreground for that window's own activation to take, and destroys itself five seconds
+later; given back first, Windows would refuse the window the front and it would open behind.
+The notification area returns no error code, so a refusal is `WindowError::Tray`.
 
 `kumochi --smoke` shows the panel programmatically after one second and requests the same
 graceful Quit after ten seconds, without moving the pointer or sending input. Initial surfaces are

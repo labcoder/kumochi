@@ -6,7 +6,8 @@ use windows::Win32::UI::Shell::{
     NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    HICON, MF_GRAYED, MF_STRING, WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY,
+    HICON, IsWindow, MF_GRAYED, MF_STRING, SendMessageW, WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_NCDESTROY, WM_TIMER,
 };
 
 use super::{
@@ -142,6 +143,52 @@ fn the_tray_receiver_is_not_the_menu_owner_and_unconfirmed_foreground_refuses() 
         }));
         Ok(super::MenuExit::Refused)
     }).unwrap();
+}
+
+fn exists(hwnd: HWND) -> bool {
+    // SAFETY: a plain query; a handle that names no window answers false.
+    unsafe { IsWindow(Some(hwnd)) }.as_bool()
+}
+
+/// A pick that may open a Kumochi window leaves the menu's owner, and with it the foreground the
+/// tray's click gave the menu, to that window; any other pick or a dismissal ends the owner with
+/// the menu. Mutation: give every pick's foreground back, as before OSC-1761, and no owner is kept.
+#[test]
+fn a_pick_that_opens_a_window_keeps_the_menu_owner_until_its_handover_ends() {
+    let tray = add(None).expect("an icon");
+    let destroyed = Cell::new(false);
+    for (pick, kept) in [
+        (Some(TrayPick::Settings), true),
+        (Some(TrayPick::OpenWindow), true),
+        (Some(TrayPick::Quit), true),
+        (Some(TrayPick::Open), false),
+        (Some(TrayPick::Position(0)), false),
+        (Some(TrayPick::Retry), false),
+        (Some(TrayPick::Escape), false),
+        (None, false),
+    ] {
+        let owner = Cell::new(HWND::default());
+        let answer = tray
+            .with_popup(&destroyed, |target, _, _| {
+                owner.set(target.hwnd());
+                Ok(super::MenuExit::Tracked(pick))
+            })
+            .expect("a menu");
+        let owner = owner.get();
+        assert_eq!((answer, exists(owner)), (pick, kept), "{pick:?}");
+        if kept {
+            // SAFETY: the kept owner is this thread's live window; this is its own timer's tick.
+            unsafe {
+                SendMessageW(
+                    owner,
+                    WM_TIMER,
+                    Some(WPARAM(super::tray_window::HANDOVER_TIMER)),
+                    None,
+                )
+            };
+            assert!(!exists(owner), "{pick:?}: the handover's end destroys it");
+        }
+    }
 }
 
 #[test]

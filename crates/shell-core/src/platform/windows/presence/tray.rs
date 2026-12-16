@@ -196,6 +196,10 @@ impl TrayIcon {
             let target = MenuTarget::Popup(owner.hwnd());
             let live = || registered() && owner.live();
             let answer = show(target, from, &live);
+            if live() && matches!(answer, Ok(MenuExit::Tracked(Some(pick))) if hands_over(pick)) {
+                owner.hand_over();
+                return answer.map(MenuExit::selection);
+            }
             if owner.live() && target.borrowed(focus::foreground()) {
                 if live() && matches!(answer, Ok(MenuExit::Tracked(None))) {
                     (self.notify)(NIM_SETFOCUS, &self.data);
@@ -574,6 +578,17 @@ fn menu_foreground(
         && (from == owner || activate(owner))
         && live()
         && foreground() == owner
+}
+
+/// Whether `pick` may open a Kumochi window, which needs the foreground the tray's click gave
+/// the menu. Giving it back to the previous app first would lose it, and the window would open
+/// behind. Open keeps the give-back: the docked panel takes the front itself, and fullscreen can
+/// refuse it.
+fn hands_over(pick: TrayPick) -> bool {
+    matches!(
+        pick,
+        TrayPick::OpenWindow | TrayPick::Settings | TrayPick::Quit
+    )
 }
 
 /// The command a menu returned, as a pick; a Retry while it's disabled picks nothing.
