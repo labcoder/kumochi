@@ -146,8 +146,9 @@ a name no such build knows, and the old names are never read again:
   refusal as when another session holds the profile lock; one that arrives later finds the file
   busy until the copy is published. That covers a missing old file too: an old build that creates
   it first is copied, and one that comes later can't commit there before `history.db` exists.
-  An old file the start made itself is removed as soon as the copy is confirmed, so a fresh
-  profile is left with no old name even when the start exits before the store thread sweeps. The
+  An old file the start made itself, with an exclusive create, is removed as soon as the copy is
+  confirmed, so a fresh profile is left with no old name even when the start exits before the
+  store thread sweeps; one another process made first is found, and kept for the sweep. The
   copy reads the old file's WAL, so commits a crash left only there are carried. The copy is
   synced, then renamed to `history.db` without replacing a file already there (`MoveFileExW`
   without `MOVEFILE_REPLACE_EXISTING` on Windows, `renameat` with `RENAME_NOREPLACE`, or

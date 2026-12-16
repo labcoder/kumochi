@@ -394,7 +394,13 @@ fn adopt_confirming(
     copy: impl FnOnce(&Connection, &str) -> rusqlite::Result<()>,
     confirm: impl Fn(&Path) -> std::io::Result<()>,
 ) -> Result<(), StoreError> {
-    super::adopt::adopt_with(db, rusqlite::OpenFlags::SQLITE_OPEN_CREATE, copy, confirm)
+    super::adopt::adopt_with(
+        db,
+        rusqlite::OpenFlags::SQLITE_OPEN_CREATE,
+        crate::platform::create_new_file,
+        copy,
+        confirm,
+    )
 }
 
 fn adopt_copying(
@@ -579,6 +585,30 @@ fn an_old_build_cant_commit_under_the_old_name_before_the_publication() {
     let store = Store::open(&db).expect("the store");
     assert_eq!(titles(&store), Vec::<String>::new());
     assert!(!store.leftovers().exist(), "nothing is left to sweep");
+}
+
+/// An old file another process makes after this start found the name free, but before its own
+/// create, was found, not made: the copy keeps it. Mutation: `made` is the probe before the create.
+#[test]
+fn an_old_file_made_by_another_after_the_check_is_kept() {
+    let scratch = Scratch::new("adopt-raced");
+    std::fs::create_dir_all(scratch.dir()).expect("folder");
+    let db = scratch.dir().join(STORE_FILE);
+    let old = old_name(&db);
+    assert!(!old.exists(), "the name is free before the adoption");
+    super::adopt::adopt_with(
+        &db,
+        rusqlite::OpenFlags::SQLITE_OPEN_CREATE,
+        |path| {
+            drop(Connection::open(path).expect("an old build makes the old name first"));
+            crate::platform::create_new_file(path)
+        },
+        super::adopt::vacuum,
+        crate::platform::confirm_file,
+    )
+    .expect("a fresh store");
+    assert!(old.exists(), "a file another made is kept for the sweep");
+    assert!(db.exists(), "the copy was published");
 }
 
 /// The copy takes the old file's exclusive lock, so it's refused while a build from before the
