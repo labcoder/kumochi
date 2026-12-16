@@ -2021,31 +2021,8 @@ mod first_light {
                 assert_eq!(std::fs::read(&target).unwrap(), before);
                 assert_eq!(
                     entries(&dir),
-                    sorted(&[
-                        SESSION_LOCK,
-                        STORE_FILE,
-                        LEGACY_STORE_FILE,
-                        AUTHORITY_FILE,
-                        "target"
-                    ])
-                );
-                let legacy = dir.join(LEGACY_STORE_FILE);
-                assert!(std::fs::symlink_metadata(&legacy).unwrap().is_file());
-                let (version, entries): (i64, i64) = rusqlite::Connection::open_with_flags(
-                    legacy,
-                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-                )
-                .unwrap()
-                .query_row(
-                    "SELECT (SELECT user_version FROM pragma_user_version), count(*) FROM sqlite_schema",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .unwrap();
-                assert_eq!(
-                    (version, entries),
-                    (0, 0),
-                    "adoption locked an empty database; refusal preceded the store thread's sweep"
+                    sorted(&[SESSION_LOCK, STORE_FILE, AUTHORITY_FILE, "target"]),
+                    "adoption removed the empty old file it made"
                 );
                 std::fs::remove_file(path).unwrap();
             }

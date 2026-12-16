@@ -46,6 +46,18 @@ pub(crate) fn len(path: &Path) -> io::Result<u64> {
     std::fs::metadata(path).map(|metadata| metadata.len())
 }
 
+/// Creates an empty file at `path`, never over anything already there.
+///
+/// # Errors
+/// Fails with `AlreadyExists` when something is named `path`, or as the create fails.
+pub(crate) fn create_new_file(path: &Path) -> io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map(drop)
+}
+
 /// Removes the file at `path`, or the link there.
 ///
 /// # Errors
