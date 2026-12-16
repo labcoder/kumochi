@@ -210,9 +210,17 @@ authority rechecks that custody at Pending insertion and in the activation trans
 Loss of custody blocks activation and immediate deletion. Ambiguous activation is unknown,
 never permission to delete. A later owned open handles any cleanup still owed.
 
-The dormant runtime path has no shell entry or live progress driver. One link-bound attempt
-owns its key and check future. After FIFO preflight, the same catalog budget and endpoint apply,
-with the earlier of the 30-second submission and 15-second provider deadlines checked inside
+The dormant runtime path has no shell entry or live progress driver. It binds the negotiated
+`IssueSession` once to the local connection epoch; their counters need not agree. Begin takes
+metadata only. A matching FIFO preflight installs the exact base and private body binding before
+`ReadyToSubmit` is reported. That notice is neither a verified route nor permission to save.
+Only the matching ready slot can take one already-opened submission. An incomplete or
+different binding leaves the slot available. Once the full binding matches, malformed
+contents end the attempt as `Unverified` and locally rejected keys as `Rejected`.
+Neither starts a GET or queues another notice.
+The attempt owns the check future; preflight and delivery count against its original deadline.
+The existing catalog budget and endpoint apply, with the earlier of the 30-second submission
+and 15-second provider deadlines checked inside
 each fenced connect poll and at upload, as well as at reservation and completion. A valid catalog,
 even an empty one, binds the checked value and models. Until a matching Commit actually enters
 the credential FIFO, the old authority is untouched. Enqueue and retirement share the old

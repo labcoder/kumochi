@@ -33,10 +33,13 @@ pub struct Binding([u8; PREFIX]);
 /// ```
 pub struct Key<'a>(Secret<&'a str>);
 
-/// A content-free refusal. Neither variant contains bytes from the submission.
+/// A content-free refusal.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
-    /// An invalid binding, mismatched slot, or malformed layout.
+    /// The body does not carry the complete expected binding.
+    #[error("wrong key submission binding")]
+    WrongBinding,
+    /// Invalid local metadata, or a malformed layout under the expected binding.
     #[error("invalid key submission")]
     Invalid,
     /// The candidate failed local key validation.
@@ -81,10 +84,14 @@ impl Binding {
     /// Check a complete, already opened body against this slot before lending its key.
     ///
     /// # Errors
-    /// Refuses any other binding, size, reserved bytes, padding or noncanonical key.
+    /// Only [`Error::WrongBinding`] leaves the slot unaddressed. Once the binding
+    /// matches, even a malformed layout or rejected key consumes that delivery.
     pub fn check<'a>(&self, body: &'a [u8]) -> Result<Key<'a>, Error> {
+        if !body.starts_with(&self.0) {
+            return Err(Error::WrongBinding);
+        }
         let body: &[u8; BODY_LEN] = body.try_into().map_err(|_| Error::Invalid)?;
-        if body[..PREFIX] != self.0 || body[PREFIX + 2..KEY_START] != [0; 5] {
+        if body[PREFIX + 2..KEY_START] != [0; 5] {
             return Err(Error::Invalid);
         }
         let len = usize::from(u16::from_le_bytes([body[PREFIX], body[PREFIX + 1]]));
@@ -189,7 +196,10 @@ mod tests {
             Binding::new(SESSION, REQUEST, Some(REVISION - 1)),
             Binding::new(SESSION, REQUEST, None),
         ] {
-            assert_eq!(other.unwrap().check(&body).unwrap_err(), Error::Invalid);
+            assert_eq!(
+                other.unwrap().check(&body).unwrap_err(),
+                Error::WrongBinding
+            );
         }
         for invalid in [
             Binding::new(
@@ -212,13 +222,23 @@ mod tests {
         let slot = binding();
         let mut body = [0; BODY_LEN];
         slot.pack(MIN, &mut body).unwrap();
-        for len in [0, 7, 40, 42, 47, 48, 64, 2095] {
+        for len in [0, 7, 40] {
+            assert_eq!(slot.check(&body[..len]).unwrap_err(), Error::WrongBinding);
+        }
+        for len in [41, 42, 47, 48, 64, 2095] {
             assert_eq!(slot.check(&body[..len]).unwrap_err(), Error::Invalid);
         }
         let mut extra = [0; BODY_LEN + 1];
         extra[..BODY_LEN].copy_from_slice(&body);
         assert_eq!(slot.check(&extra).unwrap_err(), Error::Invalid);
-        for index in (0..41).chain(43..48).chain([64, 2095]) {
+        extra[40] ^= 0xff;
+        assert_eq!(slot.check(&extra).unwrap_err(), Error::WrongBinding);
+        for index in 0..41 {
+            body[index] ^= 0xff;
+            assert_eq!(slot.check(&body).unwrap_err(), Error::WrongBinding);
+            body[index] ^= 0xff;
+        }
+        for index in (43..48).chain([64, 2095]) {
             body[index] ^= 0xff;
             assert_eq!(slot.check(&body).unwrap_err(), Error::Invalid);
             body[index] ^= 0xff;

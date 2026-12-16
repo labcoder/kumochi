@@ -5,7 +5,8 @@ use crate::connections::vault::fake::Fault;
 use crate::connections::vault::replacement::{Failure, Target};
 use crate::platform::SessionLock;
 use crate::platform::credential::PasteStage;
-use kumochi_protocol::message::KeyRejection;
+use kumochi_protocol::key_submission::{BODY_LEN, Binding};
+use kumochi_protocol::message::{Incarnation, IssueSession, KeyRejection};
 use tokio::io::AsyncWriteExt;
 use tokio::time::Instant;
 
@@ -16,8 +17,22 @@ const ID: Attempt = Attempt {
     request: 1,
 };
 
-fn bytes() -> SecretBytes {
-    Secret::new(Zeroizing::new(NEW.to_vec()))
+const WIRE: IssueSession = IssueSession {
+    incarnation: Incarnation(73),
+    epoch: 41,
+};
+const RENEWED: IssueSession = IssueSession { epoch: 45, ..WIRE };
+
+fn body(wire: IssueSession, request: u64, revision: Option<u64>) -> SecretBytes {
+    let mut bytes = Zeroizing::new(vec![0; BODY_LEN]);
+    Binding::new(wire, request, revision)
+        .unwrap()
+        .pack(
+            std::str::from_utf8(NEW).unwrap(),
+            bytes.as_mut_slice().try_into().unwrap(),
+        )
+        .unwrap();
+    Secret::new(bytes)
 }
 
 async fn seeded(scratch: &Scratch) -> (Accounts, FakeStore, FakeStore) {
@@ -47,18 +62,307 @@ async fn seeded(scratch: &Scratch) -> (Accounts, FakeStore, FakeStore) {
     );
     settle(&mut account).await;
     account.connections.stage_session(Some(1));
+    account.connections.replacement.bind(1, WIRE).unwrap();
     assert_eq!(account.connections.anthropic(), KeyView::Ready);
     (account, private, stage)
 }
 
-fn submit(account: &mut Accounts) {
+fn begin(account: &mut Accounts) {
     account
-        .submit_key(ID, Instant::now(), Target::Revision(1), bytes())
+        .begin_key(ID, Instant::now(), Target::Revision(1))
         .unwrap();
+}
+
+async fn deliver(account: &mut Accounts, id: Attempt, revision: Option<u64>) {
+    assert_eq!(
+        account.next_replacement().await,
+        Some((id, Outcome::ReadyToSubmit))
+    );
+    account
+        .deliver_key(id, body(WIRE, id.request, revision))
+        .unwrap();
+}
+
+async fn submit(account: &mut Accounts) {
+    begin(account);
+    deliver(account, ID, Some(1)).await;
 }
 
 fn request(n: u64) -> Attempt {
     Attempt { request: n, ..ID }
+}
+
+#[tokio::test]
+async fn successful_preflight_alone_cannot_spend_a_catalog_request() {
+    let scratch = Scratch::new("verify-before-delivery");
+    let (mut account, private, shared) = seeded(&scratch).await;
+    let before = private.activity();
+    let script = peer(CATALOG);
+    account
+        .connections
+        .use_test_transport(Transport::offline(script.clone(), 1, 0));
+    let payload = || body(WIRE, ID.request, Some(1));
+    let stale = || Err(Outcome::Failed(Failure::Changed));
+    assert_eq!(account.deliver_key(ID, payload()), stale());
+    begin(&mut account);
+    assert_eq!(account.deliver_key(ID, payload()), stale());
+    let progress = account.next_replacement().await;
+    assert_eq!(starts(&script), 0);
+    assert_eq!(progress, Some((ID, Outcome::ReadyToSubmit)));
+    assert_eq!(progress_now(&mut account).await, None);
+    assert_eq!(account.commit_key(ID), stale());
+    assert_eq!(account.deliver_key(request(2), payload()), stale());
+    for wrong in [
+        body(
+            IssueSession {
+                epoch: ID.epoch,
+                ..WIRE
+            },
+            1,
+            Some(1),
+        ),
+        body(
+            IssueSession {
+                incarnation: Incarnation(74),
+                ..WIRE
+            },
+            1,
+            Some(1),
+        ),
+        body(WIRE, 2, Some(1)),
+        body(WIRE, 1, Some(2)),
+        body(WIRE, 1, None),
+    ] {
+        assert_eq!(account.deliver_key(ID, wrong), stale());
+    }
+    assert_eq!(progress_now(&mut account).await, None);
+    assert_eq!(starts(&script), 0);
+    account.deliver_key(ID, payload()).unwrap();
+    assert_eq!(account.deliver_key(ID, payload()), stale());
+    assert_eq!(
+        account.next_replacement().await,
+        Some((ID, Outcome::Checked))
+    );
+    assert_eq!(account.deliver_key(ID, payload()), stale());
+    assert_eq!(progress_now(&mut account).await, None);
+    checked_get(&script);
+    assert!(account.connections.granted());
+    assert_eq!(private.activity(), before);
+    assert_eq!(shared.activity(), (0, 0));
+    account.close(Instant::now(), Instant::now()).await;
+}
+
+#[tokio::test]
+async fn cancellation_and_renewal_require_fresh_preflight_and_wire_binding() {
+    let scratch = Scratch::new("verify-delivery-renewal");
+    let (mut account, private, _) = seeded(&scratch).await;
+    let before = private.activity();
+    let script = peer(EMPTY_CATALOG);
+    account
+        .connections
+        .use_test_transport(Transport::offline(script.clone(), 1, 0));
+    let stale = || Err(Outcome::Failed(Failure::Changed));
+    assert_eq!(account.connections.replacement.bind(1, RENEWED), stale());
+    begin(&mut account);
+    assert_eq!(
+        account.next_replacement().await,
+        Some((ID, Outcome::ReadyToSubmit))
+    );
+    account.connections.replacement.cancel(ID);
+    assert_eq!(account.deliver_key(ID, body(WIRE, 1, Some(1))), stale());
+    account
+        .begin_key(request(2), Instant::now(), Target::Revision(1))
+        .unwrap();
+    assert_eq!(
+        account.next_replacement().await,
+        Some((request(2), Outcome::ReadyToSubmit))
+    );
+    account.connections.stage_session(None);
+    assert_eq!(
+        account.deliver_key(request(2), body(WIRE, 2, Some(1))),
+        stale()
+    );
+    account.connections.stage_session(Some(1));
+    assert_eq!(
+        account.begin_key(ID, Instant::now(), Target::Revision(1)),
+        stale()
+    );
+    account.connections.stage_session(Some(2));
+    let id = Attempt {
+        epoch: 2,
+        request: 2,
+    };
+    assert_eq!(
+        account.begin_key(id, Instant::now(), Target::Revision(1)),
+        stale()
+    );
+    assert_eq!(account.connections.replacement.bind(1, RENEWED), stale());
+    assert_eq!(account.connections.replacement.bind(2, WIRE), stale());
+    account.connections.replacement.bind(2, RENEWED).unwrap();
+    account
+        .begin_key(id, Instant::now(), Target::Revision(1))
+        .unwrap();
+    assert_eq!(
+        account.next_replacement().await,
+        Some((id, Outcome::ReadyToSubmit))
+    );
+    assert_eq!(account.deliver_key(id, body(WIRE, 2, Some(1))), stale());
+    assert_eq!(
+        account.deliver_key(request(2), body(RENEWED, 2, Some(1))),
+        stale()
+    );
+    assert_eq!(starts(&script), 0);
+    account.deliver_key(id, body(RENEWED, 2, Some(1))).unwrap();
+    assert_eq!(
+        account.next_replacement().await,
+        Some((id, Outcome::Checked))
+    );
+    checked_get(&script);
+    assert_eq!(private.activity(), before);
+    account.close(Instant::now(), Instant::now()).await;
+}
+
+#[tokio::test]
+async fn ready_preflight_reply_and_late_delivery_lose_at_the_same_absolute_deadline() {
+    let scratch = Scratch::new("verify-delivery-expiry");
+    let (mut account, private, _) = seeded(&scratch).await;
+    let script = peer(CATALOG);
+    let before = private.activity();
+    account
+        .connections
+        .use_test_transport(Transport::offline(script.clone(), 1, 0));
+    for n in 1..=3 {
+        let id = request(n);
+        let start = Instant::now();
+        account.begin_key(id, start, Target::Revision(1)).unwrap();
+        let (reply, barrier) = tokio::sync::oneshot::channel();
+        assert!(account.send_key_work(Work::Proof { reply }));
+        barrier.await.unwrap();
+        if n != 1 {
+            assert_eq!(
+                account.next_replacement().await,
+                Some((id, Outcome::ReadyToSubmit))
+            );
+        }
+        tokio::time::pause();
+        let by = start + Duration::from_secs(30);
+        tokio::time::advance(by - Instant::now()).await;
+        assert_eq!(Instant::now(), by);
+        if n == 2 {
+            assert_eq!(
+                account.deliver_key(id, body(WIRE, n, Some(1))),
+                Err(Outcome::Unverified)
+            );
+        } else {
+            assert_eq!(
+                account.next_replacement().await,
+                Some((id, Outcome::Unverified))
+            );
+        }
+        tokio::time::resume();
+        assert_eq!(progress_now(&mut account).await, None);
+        assert!(account.deliver_key(id, body(WIRE, n, Some(1))).is_err());
+        assert_eq!(starts(&script), 0);
+    }
+    assert_eq!(private.activity(), before);
+    assert!(account.connections.granted());
+    account.close(Instant::now(), Instant::now()).await;
+}
+
+#[tokio::test]
+async fn time_waiting_for_delivery_is_not_added_back_to_the_catalog_deadline() {
+    let scratch = Scratch::new("verify-delivery-remaining");
+    let (mut account, private, _) = seeded(&scratch).await;
+    let before = private.activity();
+    let (script, entered, mut reply) = held_peer();
+    account
+        .connections
+        .use_test_transport(Transport::offline(script.clone(), 1, 0));
+    let start = Instant::now();
+    account.begin_key(ID, start, Target::Revision(1)).unwrap();
+    assert_eq!(
+        account.next_replacement().await,
+        Some((ID, Outcome::ReadyToSubmit))
+    );
+    tokio::time::pause();
+    tokio::time::advance(start + Duration::from_secs(25) - Instant::now()).await;
+    account.deliver_key(ID, body(WIRE, 1, Some(1))).unwrap();
+    hold(&mut account, &entered).await;
+    tokio::time::advance(Duration::from_secs(5)).await;
+    assert_eq!(Instant::now(), start + Duration::from_secs(30));
+    reply.write_all(&wire(200, CATALOG)).await.unwrap();
+    assert_eq!(
+        account.next_replacement().await,
+        Some((ID, Outcome::Unverified))
+    );
+    tokio::time::resume();
+    assert!(account.commit_key(ID).is_err());
+    assert!(account.connections.granted());
+    assert_eq!(private.activity(), before);
+    checked_get(&script);
+    account.close(Instant::now(), Instant::now()).await;
+}
+
+#[tokio::test]
+async fn malformed_matching_delivery_consumes_ready_once_without_a_catalog_check() {
+    let scratch = Scratch::new("verify-delivery-malformed");
+    let (mut account, private, stage) = seeded(&scratch).await;
+    let before = private.activity();
+    let script = peer(CATALOG);
+    account
+        .connections
+        .use_test_transport(Transport::offline(script.clone(), 1, 0));
+    begin(&mut account);
+    assert_eq!(
+        account.next_replacement().await,
+        Some((ID, Outcome::ReadyToSubmit))
+    );
+    let mut malformed = body(WIRE, 1, Some(1)).expose().clone();
+    malformed[BODY_LEN - 1] = 1;
+    let refusal = account.deliver_key(ID, Secret::new(malformed));
+    let replay = account.deliver_key(ID, body(WIRE, 1, Some(1)));
+    let progress = progress_now(&mut account).await;
+    assert_eq!(starts(&script), 0);
+    assert_eq!(refusal, Err(Outcome::Unverified));
+    assert_eq!(replay, Err(Outcome::Failed(Failure::Changed)));
+    assert_eq!(progress, None);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    assert_eq!(progress_now(&mut account).await, None);
+    tokio::time::resume();
+    assert_eq!(private.activity(), before);
+    assert_eq!(stage.activity(), (0, 0));
+    assert!(account.connections.granted());
+    account.close(Instant::now(), Instant::now()).await;
+}
+
+#[tokio::test]
+async fn local_rejection_consumes_the_bound_delivery_without_checking_or_mutating() {
+    let scratch = Scratch::new("verify-delivery-refusal");
+    let (mut account, private, stage) = seeded(&scratch).await;
+    let script = peer(CATALOG);
+    let before = private.activity();
+    account
+        .connections
+        .use_test_transport(Transport::offline(script.clone(), 1, 0));
+    begin(&mut account);
+    assert_eq!(
+        account.next_replacement().await,
+        Some((ID, Outcome::ReadyToSubmit))
+    );
+    let mut invalid = body(WIRE, 1, Some(1)).expose().clone();
+    invalid[48] = 0xff;
+    assert_eq!(
+        account.deliver_key(ID, Secret::new(invalid)),
+        Err(Outcome::Rejected(KeyRejection::Format))
+    );
+    assert!(account.deliver_key(ID, body(WIRE, 1, Some(1))).is_err());
+    assert_eq!(progress_now(&mut account).await, None);
+    assert_eq!(starts(&script), 0);
+    assert_eq!(private.activity(), before);
+    assert_eq!(stage.activity(), (0, 0));
+    assert!(account.connections.granted());
+    account.close(Instant::now(), Instant::now()).await;
 }
 
 async fn checked(account: &mut Accounts, body: &str) -> Scripted {
@@ -66,7 +370,7 @@ async fn checked(account: &mut Accounts, body: &str) -> Scripted {
     account
         .connections
         .use_test_transport(Transport::offline(script.clone(), 2, 0));
-    submit(account);
+    submit(account).await;
     assert_eq!(
         account.next_replacement().await,
         Some((ID, Outcome::Checked))
@@ -119,7 +423,7 @@ async fn held_then_rejected_replacement_keeps_the_active_authority() {
     account
         .connections
         .use_test_transport(Transport::offline(refused.clone(), 2, 0));
-    submit(&mut account);
+    submit(&mut account).await;
     hold(&mut account, &entered).await;
     checked_get(&refused);
     let preserved = |account: &Accounts| {
@@ -167,7 +471,7 @@ async fn refusal_folded_before_held_progress_terminates_only_the_live_request() 
     account
         .connections
         .use_test_transport(Transport::offline(script.clone(), 1, 0));
-    submit(&mut account);
+    submit(&mut account).await;
     hold(&mut account, &entered).await;
     old.fence.revoke();
     account.connection_event(ConnectionEvent::Refused {
@@ -205,7 +509,7 @@ async fn superseded_reconcile_stays_unknown_even_after_an_explicit_check_succeed
     );
     assert_eq!(progress_now(&mut account).await, None);
     assert_eq!(
-        account.submit_key(request(2), Instant::now(), Target::Revision(1), bytes()),
+        account.begin_key(request(2), Instant::now(), Target::Revision(1)),
         Err(Outcome::Unverified)
     );
     account.reconcile_key(request(3)).unwrap();
@@ -220,7 +524,7 @@ async fn superseded_reconcile_stays_unknown_even_after_an_explicit_check_succeed
         ))
     );
     account
-        .submit_key(request(4), Instant::now(), Target::Revision(1), bytes())
+        .begin_key(request(4), Instant::now(), Target::Revision(1))
         .unwrap();
     account.connections.replacement.cancel(request(4));
     assert_eq!(starts(&script), 1);
@@ -248,7 +552,7 @@ async fn a_remove_cannot_overwrite_the_notice_owed_before_a_local_read() {
     );
     assert_eq!(progress_now(&mut account).await, None);
     assert_eq!(
-        account.submit_key(request(3), Instant::now(), Target::Missing, bytes()),
+        account.begin_key(request(3), Instant::now(), Target::Missing),
         Err(Outcome::Unverified)
     );
     account.reconcile_key(request(4)).unwrap();
@@ -354,7 +658,7 @@ async fn only_the_checked_key_and_its_catalog_publish_after_activation() {
     assert!(account.commit_key(Attempt { epoch: 2, ..ID }).is_err());
     assert!(
         account
-            .submit_key(request(2), Instant::now(), Target::Revision(1), bytes())
+            .begin_key(request(2), Instant::now(), Target::Revision(1))
             .is_err()
     );
     assert!(old.fence.open());
@@ -469,9 +773,8 @@ async fn deadline_loss_cancel_and_winning_erase_retire_only_the_pending_slot() {
         .connections
         .use_test_transport(Transport::offline(script.clone(), 4, 0));
     let start = Instant::now();
-    account
-        .submit_key(ID, start, Target::Revision(1), bytes())
-        .unwrap();
+    account.begin_key(ID, start, Target::Revision(1)).unwrap();
+    deliver(&mut account, ID, Some(1)).await;
     assert_eq!(
         account.next_replacement().await,
         Some((ID, Outcome::Checked))
@@ -483,14 +786,15 @@ async fn deadline_loss_cancel_and_winning_erase_retire_only_the_pending_slot() {
     tokio::time::resume();
     assert!(
         account
-            .submit_key(ID, Instant::now(), Target::Revision(1), bytes())
+            .begin_key(ID, Instant::now(), Target::Revision(1))
             .is_err()
     );
     for n in 2..=4 {
         let id = request(n);
         account
-            .submit_key(id, Instant::now(), Target::Revision(1), bytes())
+            .begin_key(id, Instant::now(), Target::Revision(1))
             .unwrap();
+        deliver(&mut account, id, Some(1)).await;
         account.connections.replacement.cancel(ID);
         assert_eq!(
             account.next_replacement().await,
@@ -513,7 +817,7 @@ async fn deadline_loss_cancel_and_winning_erase_retire_only_the_pending_slot() {
     }
     assert!(
         account
-            .submit_key(request(5), Instant::now(), Target::Revision(1), bytes())
+            .begin_key(request(5), Instant::now(), Target::Revision(1))
             .is_err()
     );
     assert!(old.fence.open() && account.connections.granted());
@@ -541,7 +845,7 @@ async fn refused_erase_terminates_the_local_read_without_settling_unknown() {
     );
     assert_eq!(progress_now(&mut account).await, None);
     assert_eq!(
-        account.submit_key(request(2), Instant::now(), Target::Revision(1), bytes()),
+        account.begin_key(request(2), Instant::now(), Target::Revision(1)),
         Err(Outcome::Unverified)
     );
     account.reconcile_key(request(3)).unwrap();
@@ -556,7 +860,7 @@ async fn refused_erase_terminates_the_local_read_without_settling_unknown() {
         ))
     );
     account
-        .submit_key(request(4), Instant::now(), Target::Revision(1), bytes())
+        .begin_key(request(4), Instant::now(), Target::Revision(1))
         .unwrap();
     assert!(account.fence_issuing());
     account.connections.stage_session(None);
@@ -580,7 +884,7 @@ async fn preflight_precedes_the_shared_budget_and_no_failure_retries() {
         &scratch.db(),
         "UPDATE heads SET revision=2 WHERE kind='anthropic'",
     );
-    submit(&mut account);
+    begin(&mut account);
     assert_eq!(
         account.next_replacement().await,
         Some((ID, Outcome::Failed(Failure::Changed)))
@@ -592,8 +896,9 @@ async fn preflight_precedes_the_shared_budget_and_no_failure_retries() {
     assert_eq!(starts(&script), 0);
     for n in 2..=3 {
         account
-            .submit_key(request(n), Instant::now(), Target::Revision(1), bytes())
+            .begin_key(request(n), Instant::now(), Target::Revision(1))
             .unwrap();
+        deliver(&mut account, request(n), Some(1)).await;
         if n == 2 {
             hold(&mut account, &entered).await;
             release.write_all(&wire(429, "")).await.unwrap();
@@ -674,11 +979,12 @@ async fn unknown_activation_requires_a_successful_local_read_on_the_same_link() 
     account.reconcile_key(request(3)).unwrap();
     account.connections.stage_session(None);
     account.connections.stage_session(Some(2));
+    account.connections.replacement.bind(2, RENEWED).unwrap();
     let new = |request| Attempt { epoch: 2, request };
     assert!(account.reconcile_key(request(4)).is_err());
     assert!(
         account
-            .submit_key(new(1), Instant::now(), Target::Revision(1), bytes())
+            .begin_key(new(1), Instant::now(), Target::Revision(1))
             .is_err()
     );
     account.reconcile_key(new(2)).unwrap();
@@ -696,7 +1002,7 @@ async fn unknown_activation_requires_a_successful_local_read_on_the_same_link() 
     assert_eq!(account.connections.anthropic_revision(), Some(1));
     assert!(!account.connections.granted() && account.connections.read.is_none());
     account
-        .submit_key(new(3), Instant::now(), Target::Revision(1), bytes())
+        .begin_key(new(3), Instant::now(), Target::Revision(1))
         .unwrap();
     account.connections.replacement.cancel(new(3));
     checked_get(&script);
@@ -800,7 +1106,7 @@ async fn losing_the_link_drops_a_held_get_before_the_legacy_session_drains() {
     account
         .connections
         .use_test_transport(Transport::offline(script.clone(), 1, 0));
-    submit(&mut account);
+    submit(&mut account).await;
     hold(&mut account, &entered).await;
     account.connections.replacement.session(None);
     assert_eq!(account.connections.stage_link, Some(1));
@@ -830,6 +1136,7 @@ async fn admission_survives_link_loss_but_no_receipt_crosses_it() {
         .unwrap();
     account.connections.stage_session(None);
     account.connections.stage_session(Some(2));
+    account.connections.replacement.bind(2, RENEWED).unwrap();
     let next = |request| Attempt { epoch: 2, request };
     assert!(!account.fence_issuing());
     assert_eq!(account.reconcile_key(next(1)), Err(Outcome::Unverified));
@@ -842,7 +1149,7 @@ async fn admission_survives_link_loss_but_no_receipt_crosses_it() {
     let tag = account.connections.verified.as_ref().unwrap().tag;
     assert!(
         account
-            .submit_key(next(2), Instant::now(), Target::Revision(2), bytes())
+            .begin_key(next(2), Instant::now(), Target::Revision(2))
             .is_err()
     );
     account.reconcile_key(next(3)).unwrap();
@@ -858,7 +1165,7 @@ async fn admission_survives_link_loss_but_no_receipt_crosses_it() {
     );
     assert_eq!(account.connections.verified.as_ref().unwrap().tag, tag);
     account
-        .submit_key(next(4), Instant::now(), Target::Revision(2), bytes())
+        .begin_key(next(4), Instant::now(), Target::Revision(2))
         .unwrap();
     assert!(account.fence_issuing());
     checked_get(&script);
@@ -879,11 +1186,11 @@ async fn a_first_key_needs_the_clean_missing_base_and_an_explicit_check_cancels_
         .connections
         .use_test_transport(Transport::offline(script.clone(), 1, 0));
     assert_eq!(
-        account.submit_key(ID, Instant::now(), Target::Revision(1), bytes()),
+        account.begin_key(ID, Instant::now(), Target::Revision(1)),
         Err(Outcome::Failed(Failure::Changed))
     );
     account
-        .submit_key(request(2), Instant::now(), Target::Missing, bytes())
+        .begin_key(request(2), Instant::now(), Target::Missing)
         .unwrap();
     account.connection_event(ConnectionEvent::Op(ConnectionOp::CheckAnthropicKey));
     settle(&mut account).await;
@@ -894,8 +1201,9 @@ async fn a_first_key_needs_the_clean_missing_base_and_an_explicit_check_cancels_
     assert!(account.commit_key(request(2)).is_err());
     assert_eq!(starts(&script), 0);
     account
-        .submit_key(request(3), Instant::now(), Target::Missing, bytes())
+        .begin_key(request(3), Instant::now(), Target::Missing)
         .unwrap();
+    deliver(&mut account, request(3), None).await;
     assert_eq!(
         account.next_replacement().await,
         Some((request(3), Outcome::Checked))

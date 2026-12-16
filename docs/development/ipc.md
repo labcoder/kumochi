@@ -441,8 +441,10 @@ and epoch, request number (three little-endian `u64`s), target byte and little-e
 `u64` revision (0/zero for missing, 1/nonzero for present), little-endian `u16` key
 length and five zero bytes. The remaining 2,048 bytes hold the canonical 16–2,048
 key bytes followed by zero padding. A receiver must supply the independently expected
-binding, not its local session counter. The check lends the key without trimming or
-copying it. Endpoint owners must protect and wipe their buffers; a layout match proves
+binding, not its local session counter. The check compares the entire 41-byte binding
+first. A short or different prefix returns `WrongBinding`; after a match, even a wrong
+body size is a malformed submission for that slot. The check lends the key without trimming
+or copying it. Endpoint owners must protect and wipe their buffers; a layout match proves
 neither peer identity nor provider acceptance.
 
 ## Transport
