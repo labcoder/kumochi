@@ -30,18 +30,20 @@ use nsh_platform_macos::objc2_app_kit::{NSApplication, NSApplicationActivationPo
 use nsh_platform_macos::objc2_foundation::{NSUserDefaults, ns_string};
 use nsh_platform_macos::{ActivationPolicy, AppOptions, AppSource, CacheOptions, run_app};
 
-use super::dormant::Dormant;
 use super::shell::{NativeEvent, Pick};
 use super::{EscapeSource, Host, Keys, NormalWindows, Scheme, Timers};
 use crate::launch::{Launch, LaunchError};
 
+mod aids;
 mod binding;
 mod dock;
 mod keys;
+mod login;
 mod pointer;
 mod shortcut;
 mod tray;
 mod typing;
+mod watch;
 
 /// The lock and log first touch admitted.
 static ADMITTED: Mutex<Slot<Admitted>> = Mutex::new(Slot::Empty);
@@ -49,8 +51,6 @@ static ADMITTED: Mutex<Slot<Admitted>> = Mutex::new(Slot::Empty);
 static LINK: OnceLock<LinkHandle> = OnceLock::new();
 
 pub(crate) struct Mac;
-
-impl Dormant for Mac {}
 
 /// The dock keys, behind an event tap; plain Esc is the pointer's one lease, shared with the bar's
 /// drag. The shortcut editor's focused listener is the same tap.
