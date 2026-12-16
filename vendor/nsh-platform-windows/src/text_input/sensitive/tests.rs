@@ -140,7 +140,6 @@ fn mount_input(
     parent: NodeId,
     config: InputConfig,
 ) -> (NshView, Rc<InputState>) {
-    host(surface);
     let mut events = EventMask::default();
     for kind in [
         EventKind::SensitiveChange,
@@ -179,15 +178,6 @@ fn mount_input(
     let view = surface.view(id).expect("view");
     let input = input_of(&view).expect("input");
     (view, input)
-}
-
-/// The surface's window, as the app has one: the input method is detached from it, the thread's
-/// hook gets its keys, and a field focused in it owns them.
-fn host(surface: &Rc<Surface>) {
-    if surface.hwnd().is_invalid() {
-        crate::window::create(surface, "NSH sensitive test", (300, 150), None, false)
-            .expect("the test window");
-    }
 }
 
 fn sensitive_input(
@@ -248,8 +238,10 @@ fn key(vk: u16, down: bool) -> KeyEvent {
 }
 
 /// A draft typed into the focused field through the splice a typing key commits with, under the
-/// same owner check, for the focus interval a key removed now would find: setup, not a typing test
-/// (those go through the pump). `Stale` when the field would not own the key.
+/// field's side of the owner check (`owns_edit`), for the focus interval a key removed now would
+/// find: setup, not a typing test. The window's side (the hook, the input method) is the pump
+/// tests' (`tests::typing`), whose fixture has a shown window. `Stale` when the field would not
+/// own the key.
 fn try_draft(s: &Rc<Surface>, text: &str) -> Result<(), Refused> {
     let view = super::super::receiving(s).ok_or(Refused::Stale)?;
     let input = input_of(&view).ok_or(Refused::Stale)?;
@@ -258,11 +250,11 @@ fn try_draft(s: &Rc<Surface>, text: &str) -> Result<(), Refused> {
         .flatten()
         .flatten()
         .ok_or(Refused::Stale)?;
-    let owns = || input.owns_turn(s, &view, generation);
+    let owns = || input.owns_edit(s, &view, generation);
     if !owns() {
         return Err(Refused::Stale);
     }
-    let mut units: Vec<u16> = text.encode_utf16().collect();
+    let mut units = super::draft_units(text);
     let max = input.config.borrow().max_length;
     let result = input.splice(
         &view,
@@ -2474,4 +2466,85 @@ fn hidden_root_cannot_take_immediate_autofocus_from_a_visible_sibling() {
 #[test]
 fn hidden_root_cannot_take_deferred_autofocus_from_a_visible_sibling() {
     ordinary_autofocus_across_roots(false);
+}
+
+#[test]
+fn a_drafts_units_are_written_into_one_allocation_made_first() {
+    let key = "k".repeat(100);
+    let units = super::draft_units(&key);
+    assert_eq!(units.len(), 100);
+    assert_eq!(
+        units.capacity(),
+        100,
+        "no grown-out copy of the key was freed"
+    );
+    assert_eq!(
+        super::draft_units("a\nb"),
+        [u16::from(b'a'), 13, u16::from(b'b')]
+    );
+}
+
+#[test]
+fn an_ordinary_dialogs_return_and_paste_hold_no_key() {
+    let s = Surface::new(Default::default());
+    let alert = nsh_core::AlertDialogRequest {
+        id: 1,
+        title: None,
+        message: None,
+        cancelable: true,
+        sheet: false,
+        input: None,
+        buttons: vec![nsh_core::DialogButton {
+            text: "OK".into(),
+            style: nsh_core::DialogButtonStyle::Default,
+        }],
+    };
+    let mut paste = key(0x56, true);
+    paste.modifiers.ctrl = true;
+    for down in [paste, key(VK_RETURN.0, true)] {
+        crate::system::show_dialog(&s, ROOT_ID, &alert);
+        assert!(crate::system::dialog_shown(&s));
+        crate::input::key(&s, down);
+        assert!(
+            crate::input::held(crate::input::press_slot(&down)).is_none(),
+            "no sensitive field: no hold"
+        );
+        crate::input::key(
+            &s,
+            KeyEvent {
+                down: false,
+                ..down
+            },
+        );
+    }
+}
+
+#[test]
+fn with_no_sensitive_input_the_hook_leaves_every_key_alone() {
+    use windows::Win32::{
+        Foundation::{LPARAM, WPARAM},
+        UI::WindowsAndMessaging::{MSG, WM_KEYDOWN},
+    };
+
+    let s = Surface::new(Default::default());
+    let hwnd = crate::window::create(&s, "NSH sensitive hook test", (100, 100), None, false)
+        .expect("the test window");
+    let original = MSG {
+        hwnd,
+        message: WM_KEYDOWN,
+        wParam: WPARAM(0x41),
+        lParam: LPARAM(1 | (0x1E << 16)),
+        ..Default::default()
+    };
+    let mut msg = original;
+    // Even while the focus state is being changed, which consumes a key when a field lives.
+    super::super::FOCUS.with(|focus| {
+        let _changing = focus.borrow_mut();
+        assert!(!turn::claim(&mut msg, true));
+    });
+    assert_eq!(
+        (msg.message, msg.wParam, msg.lParam),
+        (original.message, original.wParam, original.lParam)
+    );
+    assert_eq!(turn::stored(), None);
 }

@@ -9,7 +9,8 @@ use windows::Win32::{
     UI::{
         Input::KeyboardAndMouse::{GetKeyboardState, SetKeyboardState},
         WindowsAndMessaging::{
-            MSG, PM_NOREMOVE, PeekMessageW, SendMessageW, WM_CANCELMODE, WM_CHAR, WM_ENTERMENULOOP,
+            MSG, PM_REMOVE, PeekMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+            SWP_SHOWWINDOW, SendMessageW, SetWindowPos, WM_CANCELMODE, WM_CHAR, WM_ENTERMENULOOP,
             WM_EXITMENULOOP, WM_KEYDOWN, WM_KEYUP,
         },
     },
@@ -149,9 +150,29 @@ impl Typing {
     fn new(id: NodeId, max_length: Option<u32>, layout: Layout) -> Self {
         let s = Surface::new(Default::default());
         s.record_events();
+        // The surface's own window, shown as the app's is: the hook gets its keys, the input
+        // method is detached from it, and a field in its root is admitted.
+        let hwnd = crate::window::create(&s, "NSH sensitive typing test", (300, 150), None, false)
+            .expect("the test window");
+        // SAFETY: a plain call on the test's own window; it shows without activating.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+        }
+        .expect("the test window shown");
+        assert!(
+            crate::window::is_paintable(hwnd),
+            "the test window is shown"
+        );
         let (field, input) = sensitive_input(&s, id, max_length);
         focus(&field);
-        let hwnd = s.hwnd();
         drain_messages(hwnd);
         s.take_events();
         let layout = Rc::new(layout);
@@ -285,8 +306,7 @@ fn a_key_removed_for_a_field_dies_when_the_focus_moves_before_its_dispatch() {
         let down = t.down(0x5A);
         assert_eq!(down.message, WM_NSH_FIELDKEY);
         focus(target);
-        focus(&t.field);
-        assert_eq!(turn::stored(), None, "the refocus ended the turn");
+        assert_eq!(turn::stored(), None, "the focus change ended the turn");
         assert!(!translate_and_dispatch(&down));
         let up = t.up(0x5A);
         let _ = translate_and_dispatch(&up);
@@ -294,6 +314,7 @@ fn a_key_removed_for_a_field_dies_when_the_focus_moves_before_its_dispatch() {
         assert_eq!(t.draft(), "");
         assert_eq!(draft_of(&other), "");
         assert_eq!(plain.text(), "");
+        focus(&t.field);
     }
 }
 
@@ -410,14 +431,14 @@ fn a_loop_entered_with_a_field_key_held_ends_and_consumes_its_repeats() {
     unsafe { SendMessageW(t.hwnd, WM_ENTERMENULOOP, Some(WPARAM(0)), Some(LPARAM(0))) };
     assert_eq!(turn::loops(), 1);
     let mut cancel = MSG::default();
-    // SAFETY: a look at this thread's queue.
+    // SAFETY: a removal from this thread's queue.
     let ended = unsafe {
         PeekMessageW(
             &mut cancel,
             Some(t.hwnd),
             WM_CANCELMODE,
             WM_CANCELMODE,
-            PM_NOREMOVE,
+            PM_REMOVE,
         )
     };
     assert!(ended.as_bool(), "the loop ends at its entry");
@@ -562,4 +583,41 @@ fn a_field_whose_input_method_stayed_attached_types_nothing() {
     t.input.ime_off.set(false);
     t.tap(0x5A);
     assert_eq!(t.draft(), "");
+}
+
+#[test]
+fn a_take_or_clear_ends_every_key_turn_of_the_field() {
+    let t = Typing::new(220, None, Layout::new(&LETTERS));
+    let mut log = Log::new();
+    // A key removed before the clear, dispatched after it.
+    t.tap(0x5A);
+    let removed = t.down(0x5A);
+    let state = heard(&t.s, &mut log, 220);
+    assert!(WindowsEditors.clear(ticket(220, state)).is_ok());
+    t.dispatch(&removed);
+    assert_eq!(
+        t.draft(),
+        "",
+        "the key removed before the clear types nothing"
+    );
+    let up = t.up(0x5A);
+    t.dispatch(&up);
+    // A key held through a take.
+    let down = t.down(0x51);
+    t.dispatch(&down);
+    assert_eq!(t.draft(), "q");
+    let state = heard(&t.s, &mut log, 220);
+    assert_eq!(
+        text(WindowsEditors.take(ticket(220, state))),
+        Ok("q".into())
+    );
+    let repeat = t.remove(WM_KEYDOWN, 0x51, key_bits(scan(0x51), true));
+    t.dispatch(&repeat);
+    assert_eq!(
+        t.draft(),
+        "",
+        "its repeats type nothing into the next draft"
+    );
+    let up = t.up(0x51);
+    t.dispatch(&up);
 }

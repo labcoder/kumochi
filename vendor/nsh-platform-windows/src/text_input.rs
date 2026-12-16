@@ -3387,7 +3387,7 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent, origin: KeyOrigin) ->
     input.follow(&view);
     let paste_key = paste_key(event);
     if input.is_sensitive() && (vk == VK_RETURN.0 || paste_key) {
-        crate::input::hold_edit_key(event);
+        crate::input::hold_edit_key(surface, event);
         if (paste_key && input.group.get().is_some() && origin != KeyOrigin::Native)
             || event.repeat
             || input.paste_pending()

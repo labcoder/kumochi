@@ -190,9 +190,13 @@ impl InputState {
     /// paste is pending, the thread's hook is installed and the input method is detached; a bound
     /// field also needs its host, lifetime and window. Run at dispatch and again around the write.
     pub(super) fn owns_turn(&self, surface: &Surface, view: &NshView, generation: u64) -> bool {
-        if !crate::window::hooked()
-            || !self.ime_off.get()
-            || self.paste_pending()
+        crate::window::hooked() && self.ime_off.get() && self.owns_edit(surface, view, generation)
+    }
+
+    /// [`Self::owns_turn`] without the thread's key machinery (the hook and the input method):
+    /// the field's own side of the check.
+    pub(super) fn owns_edit(&self, surface: &Surface, view: &NshView, generation: u64) -> bool {
+        if self.paste_pending()
             || super::key_owner(surface, surface.input_root().id()) != Some(generation)
         {
             return false;

@@ -1921,11 +1921,19 @@ pub(crate) fn press_slot(event: &KeyEvent) -> usize {
 }
 
 /// A sensitive field's press that acted as a command or did not act: it holds its key, ended,
-/// until its release, so it never repeats into another action.
-pub(crate) fn hold_edit_key(event: &KeyEvent) {
+/// until its release, so it never repeats into another action. Only a press made while a
+/// sensitive field has the focus of `surface`'s receiving root, covered or not, starts a hold;
+/// otherwise only one already held ends.
+pub(crate) fn hold_edit_key(surface: &Surface, event: &KeyEvent) {
     if event.time.is_some() && !event.repeat {
+        let field = matches!(
+            crate::text_input::sensitive::focus_at_removal(surface, surface.input_root().id()),
+            Ok(Some(_))
+        );
         SENSITIVE_KEYS.with(|keys| {
-            if let Some(slot) = keys.get(press_slot(event)) {
+            if let Some(slot) = keys.get(press_slot(event))
+                && (field || slot.get().is_some())
+            {
                 slot.set(Some(SensitivePress {
                     generation: slot.get().map_or(0, |press| press.generation),
                     local: true,

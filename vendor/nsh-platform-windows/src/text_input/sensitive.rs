@@ -47,6 +47,16 @@ pub(crate) fn install() {
     }
 }
 
+/// Whether a sensitive input may live on this thread, as the thread's hook may read it: true
+/// while the list is being changed.
+pub(crate) fn any_input() -> bool {
+    INPUTS.with(|fields| {
+        fields
+            .try_borrow()
+            .map_or(true, |fields| fields.iter().any(|f| f.strong_count() > 0))
+    })
+}
+
 fn inputs() -> impl Iterator<Item = Rc<InputState>> {
     let fields = INPUTS.with_borrow(Rc::clone);
     (0..fields.len()).filter_map(move |i| fields[i].upgrade())
@@ -322,7 +332,7 @@ pub(super) fn type_turn(
         input.type_units(surface, &view, generation, units, count)
     });
     if !typed {
-        crate::input::hold_edit_key(event);
+        crate::input::hold_edit_key(surface, event);
     }
 }
 
@@ -678,11 +688,7 @@ impl WindowsEditors {
         {
             return Err(Refused::Stale);
         }
-        let mut insert: Vec<u16> = text
-            .as_str()
-            .encode_utf16()
-            .map(|u| if u == 10 { 13 } else { u })
-            .collect();
+        let mut insert = draft_units(text.as_str());
         let result = input.splice(
             &view,
             &insert,
@@ -757,7 +763,19 @@ impl Editors for WindowsEditors {
     }
 }
 
+/// `text` as the field's UTF-16, a line feed as RichEdit's carriage return, in one allocation
+/// made before any unit is written, so no grown-out copy of a key is left unwiped.
+fn draft_units(text: &str) -> Vec<u16> {
+    // UTF-16 never takes more units than UTF-8 takes bytes.
+    let mut units = Vec::with_capacity(text.len());
+    units.extend(text.encode_utf16().map(|u| if u == 10 { 13 } else { u }));
+    units
+}
+
+/// Takes or clears the draft: every key turn of the field's interval ends with it, so a key
+/// removed or held before cannot type into the next draft.
 fn consume(view: &NshView, input: &InputState) -> Result<SensitiveState, Refused> {
+    turn::cancel();
     let emptied = input.empty();
     let state = input.moved(Some(false));
     view.changed();

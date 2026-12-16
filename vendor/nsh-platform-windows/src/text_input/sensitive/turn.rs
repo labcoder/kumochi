@@ -156,6 +156,10 @@ pub(crate) fn claim(msg: &mut MSG, removed: bool) -> bool {
             crate::input::retire_press(slot);
         }
     }
+    // No sensitive input lives on this thread: every other key is left as it was.
+    if !super::any_input() {
+        return false;
+    }
     let Some(surface) = crate::window::surface_of(msg.hwnd) else {
         return false;
     };
@@ -399,7 +403,7 @@ fn field(surface: &Rc<Surface>, turn: &Turn, event: &KeyEvent) -> Option<(u32, W
             None
         }
         Translation::Refused => {
-            crate::input::hold_edit_key(event);
+            crate::input::hold_edit_key(surface, event);
             None
         }
         Translation::Text(units) => {

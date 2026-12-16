@@ -2299,7 +2299,7 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
     match top {
         Some(dialog) => {
             if event.vk == VK_RETURN || crate::text_input::paste_key(event) {
-                crate::input::hold_edit_key(event);
+                crate::input::hold_edit_key(surface, event);
             }
             dialog.key(event);
             true

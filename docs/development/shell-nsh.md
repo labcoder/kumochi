@@ -3682,8 +3682,9 @@ sequenceDiagram
 the thread. Then a new key is the loop's while a menu or move/size loop runs. Otherwise only a
 sensitive field focused in the receiving root, with no dialog over it, owns keys, and modifiers
 and lock keys stay the system's. An owned key becomes `WM_NSH_FIELDKEY` with a fresh turn id, so
-no character of it is ever queued. One turn is stored at a time. The next key-down removal, a
-protected release's removal, each focus change, a dialog and a loop's entry empty it, so a key
+no character of it is ever queued. With no sensitive input on the thread, it leaves every key as
+it was. One turn is stored at a time. The next key-down removal, a protected release's removal,
+each focus change, a take or clear of the draft, a dialog and a loop's entry empty it, so a key
 acts only in the dispatch right after its own removal. A press ends at its release's removal,
 so a late release can't end a newer press of the same key; until then its repeats are the field's
 and do nothing once its focus interval ends.
