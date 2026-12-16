@@ -38,6 +38,7 @@ pub mod custody;
 pub mod drawing;
 pub mod escape;
 pub mod github_connections;
+pub mod grants;
 pub mod input;
 pub mod instance;
 pub mod key_paste;
