@@ -19,7 +19,7 @@ use crate::platform::app::{APP_SHOWN_BY, ask};
 use crate::platform::shell::ANSWER;
 use crate::platform::shell::NativeEvent;
 use crate::platform::shell::tray::{Ask, Decision, Reply, Ticket};
-use crate::platform::{ADOPTED, Os, Panels as _, QUIT_MARKER};
+use crate::platform::{ADOPTED, Host as _, Os, Panels as _, QUIT_MARKER};
 use crate::ui::button::{Kind, action_button};
 use crate::ui::control::focus_ring;
 use crate::ui::text::{body, heading, muted};
@@ -103,6 +103,7 @@ impl QuitQuestion {
                 .on_close_press(move |_| close.answer(ticket, Decision::Cancel))
                 .content(move || this.content(ticket)),
         ) else {
+            Os::quit_declined();
             self.closed(ticket);
             return;
         };
@@ -112,6 +113,7 @@ impl QuitQuestion {
             spawn(async move {
                 timer(APP_SHOWN_BY).await;
                 if this.current(ticket) == Some(Status::Opening) {
+                    Os::quit_declined();
                     this.dismiss(ticket);
                 }
             })
@@ -135,6 +137,9 @@ impl QuitQuestion {
         match (self.current(ticket), decision) {
             (Some(Status::Ready | Status::SaveFailed), _)
             | (Some(Status::Opening | Status::Saving), Decision::Cancel) => {
+                if decision == Decision::Cancel {
+                    Os::quit_declined();
+                }
                 self.tell(Reply::Answer(ticket, decision));
             }
             _ => {}

@@ -157,6 +157,10 @@ impl Host for Mac {
         QuitRequestOptions::default().system(true)
     }
 
+    fn quit_declined() {
+        nsh_platform_macos::decline_user_quit();
+    }
+
     fn watch_normal_windows(windows: impl Fn() -> NormalWindows + Clone + 'static) {
         let open = windows.clone();
         let policy = computed(move || activation_policy(&open()));

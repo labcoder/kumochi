@@ -121,13 +121,16 @@ logout (`rlgo`), restart (`rest`) and shutdown (`shut`) reach the root's system 
 with the system reply pending. Quit All, missing and unknown reasons remain user quits.
 The app menu's Quit and Command-Q come with no Apple event, so AppKit's termination is
 cancelled while the shell decides. Any other quit Apple event, such as the Dock's Quit or
-System Settings' Quit & Reopen after a privacy grant, waits for an answer: AppKit sends the
-termination's outcome to its sender, and a cancelled one is `userCanceledErr`
-([Apple](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/Lifecycle.html)).
-So the runner answers it `TerminateLater` while the same pump decision runs, and the shell's
-quit approves it. Answering Cancel and then quitting anyway told Settings the quit was refused,
-and Kumochi closed without reopening (OSC-1741). A declined request is refused at
-NativeShell's 110-second expiry, since the decision reports no Cancel.
+System Settings' Quit & Reopen after a privacy grant, has a sender waiting for the outcome.
+So the runner answers it `TerminateLater` while the same pump decision runs, and owes AppKit
+one [reply](https://developer.apple.com/documentation/appkit/nsapplication/reply(toapplicationshouldterminate:))
+for it. The shell's quit approves it. The quit question's Cancel, or a question that never
+shows, refuses it at once (`Host::quit_declined`), and a later Quit is then the app's own.
+Answering Cancel and then quitting anyway closed Kumochi without Settings reopening it (OSC-1741).
+A logout, restart or shutdown during that decision still reaches the system listener, and the
+decision's Cancel or deadline no longer refuses it. A repeat request waits on the same decision.
+Each `TerminateLater` gets one reply, and any still unanswered is refused at NativeShell's
+110-second expiry.
 The quit's last
 step, `Host::release`, empties the slot on the blocking pool: the log closes, then the lock is
 released. The quit writes nothing after it; a later line from NativeShell's teardown or the link's
