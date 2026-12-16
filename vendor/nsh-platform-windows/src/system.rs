@@ -14,9 +14,10 @@
 //!
 //! The environment follows, re-read on every `WM_SETTINGCHANGE` (and
 //! theme, color and DWM colorization changes, [`settings_changed`]):
-//! - the color scheme: the app's appearance (`nsh.json` `"appearance"`,
-//!   `setColorScheme`; [`set_appearance`]) when it forces one, else
-//!   `AppsUseLightTheme` (Settings > Personalization > Colors), live;
+//! - the color scheme: the system's, `AppsUseLightTheme` (Settings >
+//!   Personalization > Colors), live, whatever the app forces; the surface
+//!   draws in the app's appearance (`nsh.json` `"appearance"`,
+//!   `setColorScheme`; [`set_appearance`]) over it ([`dark`]);
 //! - the locale (`Intl`'s default): the user's regional format
 //!   (`GetUserDefaultLocaleName`), what number and date formats follow on
 //!   Windows. POSIX variables (`LANG`, `LC_*`) are not looked at: Windows
@@ -217,10 +218,15 @@ pub(crate) fn taskbar_dark() -> bool {
     ) != Some(1)
 }
 
-/// True when the surface draws in its dark appearance. The environment is
-/// kept current by this module, so drawing never reads the registry.
+/// True when the surface draws in its dark appearance: the app's, else the
+/// system's. The environment is kept current by this module, so drawing
+/// never reads the registry.
 pub(crate) fn dark(surface: &Surface) -> bool {
-    surface.environment.get().color_scheme == ColorScheme::Dark
+    surface
+        .appearance
+        .get()
+        .resolve(surface.environment.get().color_scheme)
+        == ColorScheme::Dark
 }
 
 /// The color behind the app's views (the default theme's background).
@@ -269,10 +275,11 @@ pub(crate) fn environment_applied(surface: &Surface) {
 }
 
 /// `MountItem::Appearance`: the app forces light or dark (or follows the
-/// system again).
+/// system again). The environment keeps the system's scheme, which the
+/// core resolves the app's over, so only what this backend draws follows.
 pub(crate) fn set_appearance(surface: &Rc<Surface>, appearance: Appearance) {
     if surface.appearance.replace(appearance) != appearance {
-        update(surface, settings());
+        environment_applied(surface);
     }
 }
 
@@ -490,7 +497,7 @@ fn update(surface: &Surface, settings: Settings) {
     } else {
         ColorScheme::Light
     };
-    env.color_scheme = surface.appearance.get().resolve(system);
+    env.color_scheme = system;
     env.locale = settings.locale;
     env.locale_settings = settings.locale_settings;
     env.locale_settings.time_zone = time_zone();
@@ -2618,6 +2625,26 @@ pub(crate) fn clipboard_has_text() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_environment_keeps_the_systems_scheme_under_the_apps_appearance() {
+        // The core and `colorScheme()` resolve the app's appearance over the
+        // reported scheme: one resolved already would leave them Light when
+        // the app follows a dark system again.
+        let surface = Surface::new(Environment::default());
+        let dark_system = Settings {
+            dark: true,
+            ..settings()
+        };
+        update(&surface, dark_system);
+        set_appearance(&surface, Appearance::Light);
+        update(&surface, dark_system);
+        assert_eq!(surface.environment.get().color_scheme, ColorScheme::Dark);
+        assert!(!dark(&surface));
+        set_appearance(&surface, Appearance::System);
+        assert_eq!(surface.environment.get().color_scheme, ColorScheme::Dark);
+        assert!(dark(&surface));
+    }
 
     #[test]
     fn an_ending_session_puts_the_app_in_the_background() {
