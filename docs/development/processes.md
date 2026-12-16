@@ -281,9 +281,9 @@ custody rules live in shared code (`shell-core/platform/child.rs`), so every pla
 against a scripted child; macOS supplies the system calls (`platform/macos/child.rs`):
 `posix_spawn` with an empty environment, an exact-pid `waitpid(WNOHANG)`, SIGKILL, and a read of
 SIGCHLD's disposition. On macOS the link's attempts go through `platform::connect` to
-`connect_pair`, which returns the child's owner with the connection; Windows and Linux keep
-`connect_brain` and get no owner. Nothing reaches the link on macOS yet: the Mac shell opens only
-the disconnected window, so no child starts.
+`connect_pair` (`platform/connect/pair.rs`), which returns the child's owner with the connection;
+Windows and Linux keep the detached route's `connect_brain` and get no owner. On macOS only the
+debug Dev NativeShell build with the `first-light` feature links, so only it starts a child.
 
 - **What the child inherits.** `start_brain` makes the two socket pairs (`platform/macos/pair.rs`)
   and spawns the brain with `--parent-bound` as its only argument, an empty environment and
