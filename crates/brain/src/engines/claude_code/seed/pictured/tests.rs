@@ -99,12 +99,7 @@ fn attached_seed_requires_the_one_sealed_capture_after_the_newest_user() {
     request.input[2] = message(Role::User, "newer");
     assert_eq!(attached(&request).unwrap_err(), PictureSeedError::NoCapture);
 
-    let too_wide = Jpeg::sealed(
-        zeroize::Zeroizing::new(JPEG.to_vec()),
-        [1281, 720],
-        #[cfg(windows)]
-        None,
-    );
+    let too_wide = Jpeg::sealed(zeroize::Zeroizing::new(JPEG.to_vec()), [1281, 720], None);
     request.input.insert(3, InputItem::Image(too_wide));
     request.input.remove(1);
     assert_eq!(

@@ -432,7 +432,7 @@ than growing the window with the text. The existing Settings content region owns
 | `dock_position` | `top_left`, `top_center`, `top_right`, `middle_left`, `center`, `middle_right`, `bottom_left`, `bottom_center`, `bottom_right`, or an along-edge table | `top_center` |
 | `show_in_taskbar` | boolean | `false` |
 | `[appearance] look` | `match_system`, `dusk` or `day` | `match_system` |
-| `[appearance] backdrop` | `blurred` or `solid` | `blurred` |
+| `[appearance] backdrop` | `glass`, `blurred` or `solid` | `glass` |
 | `[appearance] kumo_rate` | `balanced` or `uncapped` | `balanced` |
 | `[voice] talk_back` | boolean | `false` |
 | `[voice] stt_unload` | `kept`, `15m` or `1h` | `kept` |
@@ -633,9 +633,12 @@ NativeShell saves Theme, Backdrop and Kumo's frame rate independently and render
 saves. A pending group shows Saving and keeps the confirmed selection visible while its
 controls are disabled. `Settings::appearance_saving` and `appearance_not_saved` both report
 `AppearanceFields`, one flag per choice, so a refusal shows under the choice it was for: Theme or
-Backdrop in Appearance, the frame rate in General. An existing file without `[appearance]` uses Match system, Blurred and Balanced;
-saving one choice leaves the rest of the file intact. The drawable backdrop can fall back to
-Solid and hide the control when blur is unavailable, without changing the saved choice.
+Backdrop in Appearance, the frame rate in General. An existing file without `[appearance]` uses Match system, Glass and Balanced;
+saving one choice leaves the rest of the file intact. The shell shows `ui::theme::effective`: the
+saved choice lowered to the richest backdrop the system draws, so Glass shows as Blurred on
+Windows and on Macs before macOS 26, and as Solid while Reduce Transparency is on. Lowering
+never changes the saved choice. Settings lists only the backdrops the system draws, and hides the
+Backdrop control when that is Solid alone.
 
 ## When the file is bad
 

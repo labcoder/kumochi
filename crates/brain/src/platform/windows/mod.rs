@@ -71,3 +71,26 @@ pub use spawn::spawn;
 pub(crate) use spawn::spawn_if;
 #[cfg(test)]
 pub(crate) use spawn::{SpawnEdge, observe_next_spawn};
+
+/// Detached is the one launch with an adapter here, runtime-enabled: its helpers join a Job from
+/// creation.
+pub(super) const fn launch_containment(mode: super::Mode) -> super::Containment {
+    match mode {
+        super::Mode::Detached => super::Containment::RuntimeEnabled(super::ContainmentTier::Kernel),
+        super::Mode::ParentBound => super::Containment::Unsupported,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn only_detached_starts_have_a_runtime_enabled_kernel_tier() {
+    use super::{Containment, ContainmentTier, Mode, containment, supports};
+
+    assert!(supports(Mode::Detached));
+    assert!(!supports(Mode::ParentBound));
+    assert_eq!(
+        containment(Mode::Detached),
+        Containment::RuntimeEnabled(ContainmentTier::Kernel)
+    );
+    assert_eq!(containment(Mode::ParentBound), Containment::Unsupported);
+}

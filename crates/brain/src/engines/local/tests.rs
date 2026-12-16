@@ -202,12 +202,7 @@ async fn a_planted_picture_goes_once_under_its_grant_and_never_to_the_log() {
     let _capturing = captured.install();
     let bytes = [&[0xFF, 0xD8][..], PLANTED.as_bytes(), &[0xFF, 0xD9]].concat();
     let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    let picture = crate::context::Jpeg::sealed(
-        zeroize::Zeroizing::new(bytes),
-        [8, 8],
-        #[cfg(windows)]
-        None,
-    );
+    let picture = crate::context::Jpeg::sealed(zeroize::Zeroizing::new(bytes), [8, 8], None);
     let pictured = || {
         request(vec![
             message(Role::User, "Look"),

@@ -102,7 +102,10 @@ back to uncontained workers.
 ## Containment tiers
 
 `platform::containment(mode)` reports a tier separately from runtime admission. A tier does not
-establish custody of any particular process. Windows Detached is runtime-enabled at **Kernel**:
+establish custody of any particular process. Each backend states its own answer
+(`launch_containment` in `platform/windows` and `platform/macos`; other systems have none), and
+`platform::supports(mode)` is true exactly when that answer is runtime-enabled, so no shared file
+decides admission by OS. Windows Detached is runtime-enabled at **Kernel**:
 helpers join a Job from creation, and closing the last Job handle ends its contents. Existing
 Windows jobs, nesting, and bridge peer checks are unchanged.
 

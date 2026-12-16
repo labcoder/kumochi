@@ -16,9 +16,10 @@ editing. **Accounts** manages your [model accounts](accounts.md) and
 
 In NativeShell, open **Settings…** from the tray or press Ctrl+, in the active panel. Use Up
 and Down in the sidebar to choose a section, then Tab into its controls. Under **Appearance**,
-**Theme** offers **Match system**, **Dusk**, or **Day**. You can also choose a **Backdrop** of
-**Blurred** or **Solid** where the system supports blur. If blur isn't available, the dock uses
-Solid without changing your preference. The backdrop is for the dock's peek and panel; Kumochi's
+**Theme** offers **Match system**, **Dusk**, or **Day**. You can also choose a **Backdrop**: **Glass**
+(on macOS 26 and later, the default there), **Blurred** where the system supports blur, or
+**Solid**. A choice is listed only where the system can draw it. If it can't, the dock uses the
+richest one it can, or Solid when transparency is reduced, without changing your preference. The backdrop is for the dock's peek and panel; Kumochi's
 own window, from **Open as window**, is always solid. Each choice is a picture of it over a round button; use the
 arrow keys to change a focused choice. **General** has **Kumo’s name** and **Your name**, which
 save when you press Enter or leave the field. Esc puts the saved name back, and the next Esc

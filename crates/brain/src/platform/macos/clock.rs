@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use super::super::counter::{NANOS, left, stamp};
+
 const CLOCK_MONOTONIC_RAW: std::ffi::c_uint = 4;
 
 unsafe extern "C" {
@@ -27,19 +29,12 @@ pub(crate) fn qpc_now() -> Option<u64> {
 /// Stamp the budget in continuous nanoseconds. Parity with Windows is at admission,
 /// not in the stamp's units: zero or elapsed budgets refuse, and an unrepresentable stamp is absent.
 pub(crate) fn qpc_at(budget: Duration) -> Option<u64> {
-    stamp(counter()?, budget)
+    stamp(counter()?, NANOS, budget)
 }
 
 /// Read the remaining budget, or refuse a stamp at or before now.
 pub(crate) fn qpc_left(deadline: u64) -> Option<Duration> {
-    deadline
-        .checked_sub(counter()?)
-        .filter(|&nanos| nanos != 0)
-        .map(Duration::from_nanos)
-}
-
-fn stamp(now: u64, after: Duration) -> Option<u64> {
-    now.checked_add(u64::try_from(after.as_nanos()).ok()?)
+    left(counter()?, NANOS, deadline)
 }
 
 #[cfg(test)]

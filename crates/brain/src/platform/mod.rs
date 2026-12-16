@@ -248,6 +248,8 @@ pub(crate) fn locate_claude(
 pub use windows::{WindowProbe, WindowSample, WindowSession};
 
 mod connected_shell;
+#[cfg(any(windows, target_os = "macos", test))]
+mod counter;
 #[cfg(not(windows))]
 mod fs;
 #[cfg_attr(
@@ -395,6 +397,8 @@ pub(crate) fn instance_pipe(
     create_owner_only(&name, instance)
 }
 
+#[cfg(target_os = "macos")]
+use macos::launch_containment;
 pub(crate) use pipe::{BridgeConnectError, ClientRefused};
 #[cfg(not(windows))]
 pub(crate) use pipe::{PipeClient, bridge_peer, client_image, open_bridge, shell_connection};
@@ -415,6 +419,15 @@ pub(crate) use protected::{
     remove_model_entry, remove_tree, resume_model_write, unmark, validate_model_path,
 };
 pub use runtime_admission::{Mode, admits_parent_bound, supports};
+#[cfg(windows)]
+use windows::launch_containment;
+
+/// No other system has a launch adapter.
+#[cfg(not(any(windows, target_os = "macos")))]
+const fn launch_containment(_: Mode) -> Containment {
+    Containment::Unsupported
+}
+
 pub(crate) use runtime_admission::{require_mode, serve_speech, serve_voice};
 pub(crate) use session_lock::UnlockOnDrop;
 pub use session_lock::{SessionLock, SessionLockError};
@@ -431,6 +444,19 @@ pub(crate) use trust_roots::{
 };
 #[cfg(windows)]
 pub(crate) use windows::DumpExclusion;
+
+/// A buffer kept out of crash dumps. Only Windows Error Reporting lets a process exclude its own
+/// blocks, so elsewhere no registration is ever made and this can't exist.
+#[cfg(not(windows))]
+#[derive(Debug)]
+pub(crate) enum DumpExclusion {}
+
+#[cfg(not(windows))]
+impl DumpExclusion {
+    pub(crate) fn new(_start: *const u8, _len: usize) -> Option<Self> {
+        None
+    }
+}
 #[cfg(windows)]
 pub(crate) use windows::{PipeClient, bridge_peer, open_bridge, shell_connection};
 
