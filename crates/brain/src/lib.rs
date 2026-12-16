@@ -411,7 +411,7 @@ fn open_history(
 
     let authority = profile.authority_path();
     // Under the writer lock, so no cooperating writer creates or removes either file meanwhile.
-    let present = |path: &std::path::Path| match platform::len(path) {
+    let present = |path: &std::path::Path| match platform::entry_is_file(path) {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(BrainError::Store(store::StoreError::Folder(error))),
@@ -607,6 +607,44 @@ fn a_store_whose_presence_cant_be_checked_refuses_and_makes_nothing() {
         .collect();
     made.sort();
     assert_eq!(made, [kumochi_protocol::constants::SESSION_LOCK]);
+}
+
+/// A link at the store's name whose target is missing is there, not absent: the start opens it
+/// without creating anything and refuses, so no empty store opens and the purge's copy, the only
+/// history, stays. A dangling link at the authority's name keeps the authority from being created
+/// over it. Mutation: the presence check follows the link.
+#[cfg(unix)]
+#[test]
+fn a_dangling_link_at_the_store_or_authority_counts_as_there() {
+    use kumochi_protocol::constants::{AUTHORITY_FILE, SESSION_LOCK, STORE_FILE};
+
+    let scratch = test_support::Scratch::new("store-dangling");
+    std::fs::create_dir_all(scratch.dir()).expect("scratch folder");
+    let profile = profile_lock(&scratch.dir().join(SESSION_LOCK)).expect("the profile");
+    let db = scratch.dir().join(STORE_FILE);
+    let target = scratch.dir().join("gone.db");
+    std::os::unix::fs::symlink(&target, &db).expect("a dangling store link");
+    let old = scratch.dir().join(format!("{STORE_FILE}.purge-old"));
+    std::fs::write(&old, b"the only history").expect("the purge's copy");
+    assert!(matches!(
+        open_history(&profile, &db),
+        Err(BrainError::Store(store::StoreError::Sql(error)))
+            if error.sqlite_error_code() == Some(rusqlite::ErrorCode::CannotOpen)
+    ));
+    assert!(!target.exists(), "nothing was created through the link");
+    assert_eq!(std::fs::read_link(&db).expect("the link stays"), target);
+    assert_eq!(
+        std::fs::read(&old).expect("the copy stays"),
+        b"the only history"
+    );
+
+    std::fs::remove_file(&db).expect("remove the store link");
+    std::fs::remove_file(&old).expect("remove the purge's copy");
+    let authority = scratch.dir().join(AUTHORITY_FILE);
+    std::os::unix::fs::symlink(scratch.dir().join("gone-credentials.db"), &authority)
+        .expect("a dangling authority link");
+    let (_, missing) = open_history(&profile, &db).expect("a fresh store opens");
+    assert_eq!(missing, connections::authority::Missing::Refuse);
 }
 
 #[test]

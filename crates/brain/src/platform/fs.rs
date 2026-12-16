@@ -45,11 +45,13 @@ pub(crate) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
     .map_err(io::Error::from)
 }
 
-/// Whether `path` is known not to exist, without following a link at it; one that can't be
-/// checked may exist.
+/// Whether the entry named `path` is a regular file, not following a link there.
+///
+/// # Errors
+/// Fails as `std::fs::symlink_metadata` does: `NotFound` only when nothing is named `path`.
 #[cfg(unix)]
-pub(crate) fn missing(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+pub(crate) fn entry_is_file(path: &Path) -> io::Result<bool> {
+    std::fs::symlink_metadata(path).map(|metadata| metadata.is_file())
 }
 
 /// The length of the file at `path`, through a link at it.
