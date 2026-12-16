@@ -2,8 +2,9 @@
 //! lock and log come after the brain's READY, in the link's first touch, and this backend holds
 //! them in its slot until the one quit's last step. It binds, places and presents the dock's window,
 //! takes the dock's hover and clicks, shows the menu bar item and serves the typing panel, and
-//! hears the dock's keys through an event tap once Input Monitoring is granted; every other role
-//! answers dormant until its own step.
+//! hears the dock's keys through an event tap once Input Monitoring is granted. It announces the
+//! peek's status and keeps its login item off until a signed check; the screen watch and the
+//! microphone list answer dormant until their own steps.
 
 use std::io::Write as _;
 use std::process::ExitCode;

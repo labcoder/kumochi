@@ -1342,7 +1342,7 @@ existing Needs you notice after a completion doesn't speak. The alert carries on
 localized status, never the task title, and its `Debug` prints a length.
 
 The adapter delivers in pump order and defers an alert during a nested native placement.
-Before raising it, the UI thread checks the opening read back as shown, the pump's live
+On Windows, before raising it, the UI thread checks the opening read back as shown, the pump's live
 witness, and whether the link is quitting or restarting after an erase. Closing, replacing the
 peek with Chat or a drag preview, losing the dock, or ending the shell invalidates a queued alert.
 This does not cancel speech Windows already accepted.

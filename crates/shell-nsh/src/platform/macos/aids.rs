@@ -10,7 +10,8 @@ use async_channel::Sender;
 use kumochi_shell_core::link::LinkHandle;
 use nsh_core::element::{Owner, announce_for_accessibility, blocking, spawn};
 
-use super::{Mac, dock};
+use super::Mac;
+use super::dock::{self, PeekOpening};
 use crate::platform::Aids;
 use crate::platform::app::ask;
 use crate::platform::dormant::no_microphones;
@@ -34,20 +35,23 @@ impl Aids for Mac {
                     }
                     let (answered, reply) = async_channel::bounded(1);
                     // A Place still setting the frame is waited out.
-                    let shown = || (!dock::busy()).then(dock::peek_opening);
-                    ask(shown, Some(due), root, move |answer| {
+                    let read = || match dock::peek_opening() {
+                        PeekOpening::Busy => None,
+                        read => Some(read),
+                    };
+                    ask(read, Some(due), root, move |answer| {
                         answered.try_send(answer).ok();
                     });
-                    match reply.recv().await {
-                        Ok(Some(Some(shown))) => {
-                            if speaks(&said, link.as_ref(), shown) {
+                    match shown(reply.recv().await.unwrap_or(Some(None))) {
+                        Ok(Some(opening)) => {
+                            if speaks(&said, link.as_ref(), Some(opening)) {
                                 announce_for_accessibility(said.text());
                             }
                         }
-                        Ok(Some(None)) => drop(blocking(|| {
+                        Ok(None) => {}
+                        Err(Unread) => drop(blocking(|| {
                             tracing::warn!("can't announce the peek's status");
                         })),
-                        Ok(None) | Err(_) => {}
                     }
                 }
             })
@@ -61,7 +65,49 @@ impl Aids for Mac {
     }
 }
 
+/// The UI thread never answered the read.
+#[derive(Debug, PartialEq, Eq)]
+struct Unread;
+
+/// The opening `answer`, `app::ask`'s, lets a status speak for: none when the deadline came
+/// first or no peek is open, which drops it silently as Windows does; `Unread` only when the UI
+/// thread never answered.
+#[expect(
+    clippy::option_option,
+    reason = "app::ask's answer: the deadline first, never answered, or the read"
+)]
+fn shown(answer: Option<Option<PeekOpening>>) -> Result<Option<NonZeroU64>, Unread> {
+    match answer {
+        Some(Some(PeekOpening::Shown(opening))) => Ok(Some(opening)),
+        Some(Some(PeekOpening::Closed | PeekOpening::Busy)) | None => Ok(None),
+        Some(None) => Err(Unread),
+    }
+}
+
 /// Whether `said` is still for the peek opening the dock `shown`, with the shell not quitting.
 fn speaks(said: &Announcement, link: Option<&LinkHandle>, shown: Option<NonZeroU64>) -> bool {
     !link.is_some_and(|link| link.is_quitting() || link.restarting()) && said.is_current(shown)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A closed peek and a missed deadline drop the status silently; only an unanswered read is
+    /// a failure. Mutations: count a closed peek or a missed deadline as unread.
+    #[test]
+    fn only_an_unanswered_read_fails_and_a_closed_peek_says_nothing() {
+        let opening = NonZeroU64::new(3).expect("nonzero");
+        assert_eq!(
+            [
+                Some(Some(PeekOpening::Shown(opening))),
+                Some(Some(PeekOpening::Closed)),
+                Some(Some(PeekOpening::Busy)),
+                None,
+                Some(None),
+            ]
+            .map(shown),
+            [Ok(Some(opening)), Ok(None), Ok(None), Ok(None), Err(Unread)]
+        );
+    }
 }
