@@ -106,9 +106,7 @@ impl Binding {
     }
 
     fn pack_in_place(&self, frame: &mut [u8; FRAME_LEN], written: usize) -> Result<(), Error> {
-        let draft = frame
-            .get(DRAFT_START..DRAFT_START + written)
-            .ok_or(Error::Invalid)?;
+        let draft = draft_region(frame).get(..written).ok_or(Error::Invalid)?;
         let text = std::str::from_utf8(draft).map_err(|_| Error::Rejected(KeyRejection::Format))?;
         let key = validate_anthropic_key(text).map_err(Error::Rejected)?;
         canonical(key)?;
@@ -384,6 +382,7 @@ mod tests {
                 Error::Rejected(KeyRejection::AdminKey),
             ),
             (&long.as_bytes()[..2048], 2049, Error::Invalid),
+            (&long.as_bytes()[..2048], usize::MAX, Error::Invalid),
         ] {
             let mut frame = drafted(text);
             assert_eq!(binding().pack_draft(&mut frame, written), Err(error));
