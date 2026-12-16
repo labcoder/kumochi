@@ -10,6 +10,10 @@ use objc2_core_graphics::CGContext;
 use objc2_core_text::CTLine;
 use std::ops::Range;
 
+pub(crate) mod group;
+use group::Access;
+pub use group::bind_sensitive;
+
 struct Draft {
     text: SensitiveText,
     anchor: usize,
@@ -205,6 +209,17 @@ fn key_action(code: u16, mods: NSEventModifierFlags, shortcut: Option<char>) -> 
         return KeyAction::Paste;
     }
     if let Some(name) = crate::keyboard::named_name(code) {
+        if name == "Enter"
+            && mods.intersects(
+                NSEventModifierFlags::Shift
+                    | NSEventModifierFlags::Command
+                    | NSEventModifierFlags::Option
+                    | NSEventModifierFlags::Control
+                    | NSEventModifierFlags::Function,
+            )
+        {
+            return KeyAction::Ignore;
+        }
         return KeyAction::Named(name);
     }
     if mods.contains(NSEventModifierFlags::Command) {
@@ -249,21 +264,75 @@ fn resolve(ticket: Ticket) -> Result<Retained<Field>, Refused> {
         .ok_or(Refused::Stale)
 }
 
+type Permit<'a> = Option<&'a dyn Fn() -> bool>;
+
+fn checked(ticket: Ticket, access: Access, live: Permit<'_>) -> Result<Retained<Field>, Refused> {
+    let field = resolve(ticket)?;
+    field.check(ticket.epoch, access, live)?;
+    Ok(field)
+}
+
+fn fill(ticket: Ticket, text: &SensitiveText, live: Permit<'_>) -> Result<SensitiveState, Refused> {
+    let field = checked(ticket, Access::Field, live)?;
+    let input = field.ivars().cx.input.upgrade().ok_or(Refused::Stale)?;
+    let max = input.config.borrow().max_length;
+    let (result, state) = field.update(|draft| draft.fill(text.as_str(), max));
+    result.map(|()| state)
+}
+
+fn show(ticket: Ticket, shown: bool, live: Permit<'_>) -> Result<SensitiveState, Refused> {
+    let field = checked(
+        ticket,
+        if shown { Access::Pair } else { Access::Host },
+        live,
+    )?;
+    if shown && (field.paste_pending() || !field.ivars().draft.borrow().state().filled) {
+        return Err(Refused::Stale);
+    }
+    Ok(field.update(|draft| draft.show(shown)).1)
+}
+
 impl Editors for MacEditors {
     fn take(&self, ticket: Ticket) -> Result<(SensitiveText, SensitiveState), Refused> {
-        Ok(resolve(ticket)?.update(Draft::take))
+        Ok(checked(ticket, Access::Host, None)?.update(Draft::take))
+    }
+
+    fn take_if(
+        &self,
+        ticket: Ticket,
+        live: &dyn Fn() -> bool,
+    ) -> Result<(SensitiveText, SensitiveState), Refused> {
+        let field = checked(ticket, Access::Host, Some(live))?;
+        if field.paste_pending() {
+            return Err(Refused::Stale);
+        }
+        Ok(field.update(Draft::take))
     }
 
     fn fill(&self, ticket: Ticket, text: &SensitiveText) -> Result<SensitiveState, Refused> {
-        let field = resolve(ticket)?;
-        let input = field.editable().ok_or(Refused::Stale)?;
-        let max = input.config.borrow().max_length;
-        let (result, state) = field.update(|draft| draft.fill(text.as_str(), max));
-        result.map(|()| state)
+        fill(ticket, text, None)
+    }
+
+    fn fill_if(
+        &self,
+        ticket: Ticket,
+        text: &SensitiveText,
+        live: &dyn Fn() -> bool,
+    ) -> Result<SensitiveState, Refused> {
+        fill(ticket, text, Some(live))
     }
 
     fn show(&self, ticket: Ticket, shown: bool) -> Result<SensitiveState, Refused> {
-        Ok(resolve(ticket)?.update(|draft| draft.show(shown)).1)
+        show(ticket, shown, None)
+    }
+
+    fn show_if(
+        &self,
+        ticket: Ticket,
+        shown: bool,
+        live: &dyn Fn() -> bool,
+    ) -> Result<SensitiveState, Refused> {
+        show(ticket, shown, Some(live))
     }
 
     fn clear(&self, ticket: Ticket) -> Result<SensitiveState, Refused> {
@@ -278,6 +347,7 @@ pub(super) fn configure(
     config: &InputConfig,
 ) {
     let old = input.editor.borrow().clone();
+    let disabling = matches!(&old, Editor::Sensitive(_)) && input.config.borrow().editable;
     let field = if let Editor::Sensitive(field) = old {
         if !config.sensitive {
             return;
@@ -315,7 +385,9 @@ pub(super) fn configure(
     };
     if !config.editable {
         input.cx.unfocus();
-        field.clear();
+        if disabling {
+            field.clear();
+        }
     }
     if !input.configured.replace(true) && config.auto_focus {
         auto_focus(surface, input);
@@ -325,9 +397,51 @@ pub(super) fn configure(
 
 pub(super) struct FieldState {
     cx: Ctx,
+    group: OnceCell<group::Group>,
     draft: RefCell<Draft>,
     admission: Cell<u64>,
     offset: Cell<f64>,
+}
+
+struct PasteOrigin {
+    field: objc2::rc::Weak<Field>,
+    admission: u64,
+    epoch: Cell<Option<u64>>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = PasteOrigin]
+    #[name = "NshSensitivePasteTarget"]
+    struct PasteTarget;
+
+    // SAFETY: inherits NSObject's protocol implementation.
+    unsafe impl NSObjectProtocol for PasteTarget {}
+
+    impl PasteTarget {
+        #[unsafe(method(nshPasteSelection:))]
+        fn chosen(&self, _: Option<&AnyObject>) {
+            let origin = self.ivars();
+            if let Some(epoch) = origin.epoch.take()
+                && let Some(field) = origin.field.load()
+            {
+                field.paste_at(origin.admission, epoch);
+            }
+        }
+    }
+);
+
+impl PasteTarget {
+    fn for_field(field: &Field, mtm: MainThreadMarker) -> Retained<Self> {
+        let target = Self::alloc(mtm).set_ivars(PasteOrigin {
+            field: objc2::rc::Weak::new(field),
+            admission: field.ivars().admission.get(),
+            epoch: Cell::new(Some(field.ivars().draft.borrow().epoch)),
+        });
+        // SAFETY: NSObject's initializer.
+        unsafe { msg_send![super(target), init] }
+    }
 }
 
 define_class!(
@@ -373,6 +487,11 @@ define_class!(
             }
         }
 
+        #[unsafe(method(nshApplicationResigned:))]
+        fn application_resigned(&self, _: Option<&NSNotification>) {
+            self.end_admission();
+        }
+
         #[unsafe(method(isAccessibilityElement))]
         fn accessibility_element(&self) -> bool { true }
 
@@ -396,11 +515,17 @@ define_class!(
         fn accessibility_enabled(&self) -> bool { self.editable().is_some() }
 
         #[unsafe(method(accessibilityPerformConfirm))]
-        fn confirm(&self) -> bool { self.ivars().cx.confirm() }
+        fn confirm(&self) -> bool {
+            !self.paste_pending() && (self.ivars().group.get().is_none() || self.allows(Access::Field))
+                && self.ivars().cx.confirm()
+        }
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
             let Some(input) = self.editable() else { return };
+            if self.ivars().group.get().is_some() && !self.allows(Access::Field) {
+                return;
+            }
             let cx = &self.ivars().cx;
             if let Some(surface) = cx.surface.upgrade() {
                 surface.control(|c| c.set_input_modality(nsh_core::platform::InputModality::Keyboard));
@@ -419,8 +544,10 @@ define_class!(
                     }
                 }
                 KeyAction::Named("Enter") => {
-                    let blur = input.config.borrow().submit() != SubmitBehavior::Submit;
-                    cx.submitted(blur);
+                    if !event.isARepeat() && !self.paste_pending() {
+                        let blur = input.config.borrow().submit() != SubmitBehavior::Submit;
+                        cx.submitted(blur);
+                    }
                 }
                 KeyAction::Named("Escape") => {
                     self.clear();
@@ -498,8 +625,13 @@ define_class!(
                 let menu = objc2_app_kit::NSMenu::new(self.mtm());
                 let paste = nsh_core::desktop::MenuRole::Paste.label();
                 let title = NSString::from_str(&crate::text::appkit_title(paste, paste));
-                // SAFETY: the responder implements paste: and the item has no retained target.
-                unsafe { menu.addItemWithTitle_action_keyEquivalent(&title, Some(sel!(paste:)), &NSString::new()) };
+                let target = PasteTarget::for_field(self, self.mtm());
+                // SAFETY: the new item sends this action to PasteTarget.
+                let item = unsafe { menu.addItemWithTitle_action_keyEquivalent(&title, Some(sel!(nshPasteSelection:)), &NSString::new()) };
+                // SAFETY: the item retains its target, which holds the original field weakly.
+                unsafe { item.setRepresentedObject(Some(&target)) };
+                // SAFETY: the target answers the action and lives as long as the item.
+                unsafe { item.setTarget(Some(&target)) };
                 menu
             })
         }
@@ -513,6 +645,7 @@ impl Field {
     fn create(mtm: MainThreadMarker, cx: Ctx) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(FieldState {
             cx,
+            group: OnceCell::new(),
             draft: RefCell::new(Draft::new()),
             admission: Cell::new(next_epoch()),
             offset: Cell::new(0.0),
@@ -529,10 +662,27 @@ impl Field {
                 None,
             )
         };
+        for name in [
+            // SAFETY: AppKit's immutable notification name.
+            unsafe { objc2_app_kit::NSApplicationDidResignActiveNotification },
+            // SAFETY: AppKit's immutable notification name.
+            unsafe { objc2_app_kit::NSApplicationDidHideNotification },
+        ] {
+            // SAFETY: the center holds its selector observer weakly.
+            unsafe {
+                NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                    &field,
+                    sel!(nshApplicationResigned:),
+                    Some(name),
+                    None,
+                )
+            };
+        }
         field
     }
 
     fn end_admission(&self) {
+        self.cancel_read();
         self.ivars().admission.set(next_epoch());
         if self.ivars().draft.borrow().shown
             || self
@@ -547,7 +697,8 @@ impl Field {
 
     pub(super) fn editable(&self) -> Option<Rc<InputState>> {
         let (_, view, input) = self.ivars().cx.get()?;
-        if !admitted(&view)
+        if !self.binding_live()
+            || !admitted(&view)
             || !input.config.try_borrow().ok()?.editable
             || view.try_state()?.props().accessibility.state.disabled
         {
@@ -557,6 +708,7 @@ impl Field {
     }
 
     fn report(&self, state: SensitiveState) {
+        self.cancel_read();
         self.setNeedsDisplay(true);
         if !self
             .ivars()
@@ -598,22 +750,36 @@ impl Field {
     }
 
     pub(super) fn erase(&self) {
+        self.cancel_read();
         self.ivars().admission.set(next_epoch());
         self.ivars().draft.borrow_mut().clear();
         self.setNeedsDisplay(true);
     }
 
     pub(super) fn request_paste(&self) {
-        if self.editable().is_some_and(|input| input.focused.get()) {
+        let epoch = self.ivars().draft.borrow().epoch;
+        self.paste_at(self.ivars().admission.get(), epoch);
+    }
+
+    fn paste_at(&self, admission: u64, epoch: u64) {
+        if (self.ivars().group.get().is_none() || self.allows(Access::Field))
+            && self.editable().is_some_and(|input| input.focused.get())
+            && self.ivars().admission.get() == admission
+            && self.ivars().draft.borrow().matches(epoch)
+            && self.capture_paste(epoch)
+        {
             self.ivars()
                 .cx
                 .send(EventKind::PasteRequest, || EventPayload::None);
         }
     }
 
-    fn line(&self, input: &InputState) -> objc2_core_foundation::CFRetained<CTLine> {
+    fn line(&self, input: &InputState) -> Option<objc2_core_foundation::CFRetained<CTLine>> {
         let config = input.config.borrow();
         let font = crate::text::ns_font(&config.style);
+        if !self.binding_live() {
+            return None;
+        }
         let text = self.ivars().draft.borrow().display();
         let attr = if text.length() == 0 {
             placeholder(&config, &font, alignment(config.align))
@@ -627,12 +793,14 @@ impl Field {
             )
         };
         // SAFETY: valid attributed string made with AppKit font and color attributes.
-        unsafe { CTLine::with_attributed_string(attr.as_ref()) }
+        Some(unsafe { CTLine::with_attributed_string(attr.as_ref()) })
     }
 
     fn point(&self, event: &NSEvent, extend: bool) {
         let Some(input) = self.editable() else { return };
-        let line = self.line(&input);
+        let Some(line) = self.line(&input) else {
+            return;
+        };
         let x = self.convertPoint_fromView(event.locationInWindow(), None).x
             + self.ivars().offset.get();
         // SAFETY: the line remains live for this point query.
@@ -648,7 +816,10 @@ impl Field {
             return;
         };
         let ctx = context.CGContext();
-        let line = self.line(&input);
+        let epoch = self.ivars().draft.borrow().epoch;
+        let Some(line) = self.line(&input) else {
+            return;
+        };
         let bounds = self.bounds();
         let mut ascent = 0.0;
         let mut descent = 0.0;
@@ -700,8 +871,10 @@ impl Field {
             -x,
             (bounds.size.height - ascent + descent) / 2.0,
         );
-        // SAFETY: the view's current drawing context and a live Core Text line.
-        unsafe { line.draw(&ctx) };
+        if self.binding_live() && self.ivars().draft.borrow().matches(epoch) {
+            // SAFETY: the view's current drawing context and a live Core Text line.
+            unsafe { line.draw(&ctx) };
+        }
         CGContext::restore_g_state(Some(&ctx));
     }
 }

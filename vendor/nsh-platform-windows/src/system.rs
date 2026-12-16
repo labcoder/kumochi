@@ -1127,6 +1127,9 @@ pub(crate) fn window_resized(surface: &Surface, id: NodeId, width: f32, height: 
 
 /// Hosts a new overlay over `surface`'s views and fades it in.
 fn add_overlay(surface: &Rc<Surface>, serial: u64, kind: OverlayKind) {
+    if let Some(root) = overlay_root(surface, &kind) {
+        crate::text_input::sensitive::covered(surface, &root);
+    }
     if matches!(kind, OverlayKind::Dialog(_)) {
         // Its keys (Return, Escape) are the window's, not a page's.
         crate::native::take_keyboard(surface);
@@ -2288,6 +2291,9 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
     });
     match top {
         Some(dialog) => {
+            if event.vk == VK_RETURN || crate::text_input::paste_key(event) {
+                crate::input::hold_edit_key(event);
+            }
             dialog.key(event);
             true
         }

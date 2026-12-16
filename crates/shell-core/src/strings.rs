@@ -816,6 +816,13 @@ texts! {
 
     // Anthropic API key
     AnthropicTitle => "anthropic-title",
+    AnthropicInlineIntro => "anthropic-inline-intro",
+    AnthropicVerifyFirst => "anthropic-verify-first",
+    AnthropicPlaceholder => "anthropic-placeholder",
+    AnthropicSubmit => "anthropic-submit",
+    AnthropicVerified => "anthropic-verified",
+    AnthropicShowKey => "anthropic-show-key",
+    AnthropicTryAgain => "anthropic-try-again",
     AnthropicIntro => "anthropic-intro",
     AnthropicDisclosure => "anthropic-check-disclosure",
     AnthropicSavedKeyDisclosure => "anthropic-saved-key-check-disclosure",

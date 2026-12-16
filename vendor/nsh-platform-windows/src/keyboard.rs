@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 //! Keyboard focus for custom views, and the hardware key events they hear.
 //!
 //! Windows gives the keyboard to a text field NSH hosts or to a web view's
@@ -398,6 +399,7 @@ pub(crate) fn focus_pointer(surface: &std::rc::Rc<Surface>, view: &NshView) {
 /// Moves the keyboard focus to `view` in its window, reporting the blur of
 /// the view that had it and the focus of the new one.
 fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool) {
+    crate::text_input::clear_pending(surface);
     let window = window_of(surface, view);
     if surface
         .keyboard
@@ -450,6 +452,7 @@ pub(crate) fn focus_link(surface: &std::rc::Rc<Surface>, view: &NshView, node: N
     let Some(link) = link_stop(view, node) else {
         return false;
     };
+    crate::text_input::clear_pending(surface);
     let window = window_of(surface, view);
     if focused_link(surface, window).is_some_and(|(held, l)| held == *view && l.node == node) {
         return true;
@@ -578,6 +581,7 @@ fn within(view: &NshView, ancestor: &NshView) -> bool {
 /// Reports the blur of `view`: its `focus:` state goes off and a `Blur`
 /// event follows.
 fn blur_view(surface: &Surface, view: &NshView) {
+    crate::text_input::sensitive::eye_left(view);
     crate::input::set_state(surface, view, nsh_core::tailwind::state::FOCUSED, false);
     surface.event(view.id(), EventKind::Blur, EventPayload::None);
     view.changed();
@@ -1085,6 +1089,8 @@ pub(crate) enum Pressed {
 /// passed on them. True when handled.
 pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool {
     use nsh_core::keymap::{Key, Modifiers};
+
+    use crate::text_input::sensitive::{Activation, activate_button};
     let key = match event.vk {
         0x0D => Key::Enter,
         0x20 => Key::Char(' '),
@@ -1108,7 +1114,11 @@ pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool
     };
     // A held key presses once: its auto-repeats stay the control's without
     // pressing it again, as on macOS and Linux.
-    if !event.repeat {
+    if !event.repeat
+        && surface
+            .view(node)
+            .is_none_or(|view| activate_button(surface, &view, None) == Activation::Press)
+    {
         surface.event(node, EventKind::Press, EventPayload::None);
     }
     true
@@ -1128,7 +1138,7 @@ pub(crate) fn context_menu(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> 
     if let Some(view) = focused_in(surface, surface.input_root().id()) {
         return crate::input::show_context_menu(surface, &view);
     }
-    let Some(field) = crate::text_input::focused(surface) else {
+    let Some(field) = crate::text_input::receiving(surface) else {
         return false;
     };
     if !crate::input::show_context_menu(surface, &field) {
@@ -1248,7 +1258,9 @@ pub(crate) fn suppress_translation(msg: &mut MSG) -> bool {
         time: None,
     };
     let window = crate::window::app_window_root(msg.hwnd).unwrap_or(nsh_core::ROOT_ID);
-    if !captured_now(&surface, window, &event) {
+    if !crate::input::sensitive_repeat_in(&surface, window, &event)
+        && !captured_now(&surface, window, &event)
+    {
         return false;
     }
     msg.message = if sys {

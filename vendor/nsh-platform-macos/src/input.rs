@@ -84,6 +84,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     surface::Surface,
+    text_input::Activation,
     view::{NshView, ViewObj},
 };
 
@@ -131,6 +132,8 @@ pub(crate) struct WindowPress {
 /// Pointer state of one surface.
 #[derive(Default)]
 pub(crate) struct Input {
+    pub(crate) sensitive_controls:
+        RefCell<FxHashMap<NodeId, std::rc::Weak<crate::text_input::InputState>>>,
     /// A press on a draggable background, waiting to be a click or a drag.
     window_press: RefCell<Option<WindowPress>>,
     /// The root view of the window the event being handled happened in: a
@@ -344,6 +347,7 @@ pub(crate) fn reset(surface: &Surface) {
     input.last.set(None);
     input.cursor.set(None);
     input.gestures.borrow_mut().clear();
+    input.sensitive_controls.borrow_mut().clear();
     input.js_block.set(false);
 }
 
@@ -461,6 +465,7 @@ pub(crate) fn removed(surface: &Surface, view: &NshView) {
 /// list adds one per row it ever made). A view that only leaves its window
 /// ([`removed`]) is kept: it can come back.
 pub(crate) fn deleted(surface: &Surface, id: NodeId) {
+    surface.input.sensitive_controls.borrow_mut().remove(&id);
     surface.input.hover_tracked.borrow_mut().remove(&id);
     surface.input.gestures.borrow_mut().remove(&id);
 }
@@ -479,6 +484,9 @@ pub(crate) fn tracked_counts(surface: &Surface) -> (usize, usize) {
 /// Sets or clears interaction state `bit` of `view` and reports the
 /// states when they changed and the view tracks the bit.
 pub(crate) fn set_state(surface: &Surface, view: &NshView, bit: u16, on: bool) {
+    if bit == FOCUSED && !on {
+        crate::text_input::eye_resigned(surface, view.id());
+    }
     let (id, next) = {
         let mut s = view.state_mut();
         let Some(next) = input::next_states(s.tracked, s.states, bit, on) else {
@@ -1457,7 +1465,10 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &NSEvent, down: bool) -> bool {
         surface.control(|c| c.set_input_modality(InputModality::Keyboard));
     }
     if let Some(view) = control_activation_target(surface, event) {
-        if down && !event.isARepeat() {
+        if down
+            && !event.isARepeat()
+            && crate::text_input::activate_control(surface, &view, None) == Activation::Press
+        {
             activate(surface, view.id(), view.state().events, "keyboard");
         }
         return true;
@@ -1710,7 +1721,11 @@ pub(crate) fn accessibility_press(surface: &Surface, view: &NshView) -> bool {
         crate::window::control_window(&surface, &window, control, false);
         return true;
     }
-    activate(surface, view.id(), view.state().events, "accessibility");
+    match crate::text_input::activate_control(surface, view, None) {
+        Activation::Refused => return false,
+        Activation::Handled => return true,
+        Activation::Press => activate(surface, view.id(), view.state().events, "accessibility"),
+    }
     true
 }
 
@@ -2325,7 +2340,7 @@ fn put(surface: &Surface, p: Pointer) {
     *surface.input.pointer.borrow_mut() = Some(p);
 }
 
-fn down(
+pub(crate) fn down(
     surface: &Rc<Surface>,
     x: f32,
     y: f32,
@@ -2362,10 +2377,15 @@ fn down(
     // selection keeps the field (Cmd+C copies the selection around a
     // chat's composer), and so does a press in a `focusable={false}` view
     // (a completion list, a format toolbar).
-    if hit.native.is_none()
+    let views = chain(&hit.view);
+    let generation = surface.input.next_gen.get();
+    surface.input.next_gen.set(generation + 1);
+    let blocked =
+        hit.native.is_none() && !crate::text_input::control_down(surface, &views, generation);
+    if !blocked
+        && hit.native.is_none()
         && let Some(window) = event_root(surface).ns().window()
     {
-        let views = chain(&hit.view);
         let target = views
             .iter()
             .take_while(|view| !view.state().events.contains(EventKind::Press))
@@ -2476,7 +2496,7 @@ fn down(
     // the focus AppKit gives it (a combobox opens its list), but no view
     // around it does. The input's pad holds the field, its padding too.
     let input_view = native && hit.view.kind() == ViewKind::Input;
-    let press = if (native && !input_view) || caught {
+    let press = if blocked || (native && !input_view) || caught {
         None
     } else {
         let pressable = if input_view {
@@ -2484,7 +2504,7 @@ fn down(
         } else {
             &views[..]
         };
-        find_press(surface, &hit.view, pressable, x, y)
+        find_press(surface, generation, &hit.view, pressable, x, y)
             .map(|p| p.clicked(modifiers(flags), clicks as u32))
     };
     match &selecting {
@@ -2848,7 +2868,7 @@ fn resize_cursor(edge: ResizeEdge) -> Cursor {
     }
 }
 
-fn up(surface: &Rc<Surface>, x: f32, y: f32, time: f64) {
+pub(crate) fn up(surface: &Rc<Surface>, x: f32, y: f32, time: f64) {
     let Some(mut p) = take(surface) else {
         return;
     };
@@ -3132,13 +3152,12 @@ fn release_pressed(surface: &Surface, p: &mut Pointer) {
 /// presses.
 fn find_press(
     surface: &Surface,
+    generation: u64,
     target: &NshView,
     views: &[NshView],
     x: f32,
     y: f32,
 ) -> Option<Press> {
-    let generation = surface.input.next_gen.get();
-    surface.input.next_gen.set(generation + 1);
     {
         let (lx, ly) = local(surface, target, x, y);
         let s = target.state();
@@ -3187,6 +3206,12 @@ fn press_out(surface: &Rc<Surface>, press: &mut Press, fire: bool, at: (f32, f32
 
 /// Sends `kind` of `press` with the pointer at `(x, y)` (root coordinates).
 fn press_event(surface: &Surface, press: &Press, kind: EventKind, (x, y): (f32, f32)) {
+    if kind == EventKind::Press
+        && crate::text_input::activate_control(surface, &press.view, Some(press.generation))
+            != Activation::Press
+    {
+        return;
+    }
     log::debug!(target: "nsh::input", "{} on {}", kind.prop_name(), press.node);
     let (location_x, location_y) = local(surface, &press.view, x, y);
     let event = nsh_core::PressEvent {

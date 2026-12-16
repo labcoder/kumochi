@@ -454,6 +454,152 @@ fn a_root_that_declares_nothing_would_load_every_remote_source() {
     );
 }
 
+struct WelcomeConnect;
+
+impl Component for WelcomeConnect {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::shell::connections::{Inline, Projection};
+        use kumochi_shell_core::onboarding::Welcome;
+
+        let settings = Settings::new(shortcut_section);
+        let page = Page::Welcome(Welcome::Connect);
+        settings.screen.set(Screen {
+            window: 1,
+            page,
+            ..Screen::default()
+        });
+        settings.connections.set(Projection {
+            inline: Some(Inline {
+                verified: true,
+                busy: false,
+            }),
+            ..Projection::default()
+        });
+        show_app(
+            (page, 1),
+            Owner::current(),
+            (signal(None), &Cell::new(0)),
+            settings,
+            &async_channel::unbounded().0,
+        );
+        view()
+    }
+}
+
+fn fresh_welcome_editor(items: &[MountItem]) -> nsh_core::NodeId {
+    let node = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Input { id, config } if config.sensitive => {
+                assert!(config.secure && !config.editable);
+                assert_eq!(config.placeholder, "••••••••");
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("fresh read-only editor");
+    assert!(items.iter().any(|item| matches!(
+        item, MountItem::Create {id, kind: nsh_core::ViewKind::Input} if *id == node
+    )));
+    for item in items {
+        if let MountItem::InputValue { id, text, count } = item
+            && *id == node
+        {
+            assert!(text.is_empty() && *count == 0);
+        }
+    }
+    node
+}
+
+#[test]
+fn restoring_welcome_connect_remounts_only_a_fresh_empty_editor() {
+    use nsh_core::desktop::{DesktopCommand, WindowEvent};
+    use nsh_core::sensitive::SensitiveState;
+    use nsh_core::{Command, EventKind, EventPayload};
+
+    let mut core = Core::new(
+        crate::platform::TextEngine::default(),
+        Size::new(Points(440.), Points(620.)),
+    );
+    core.set_environment(nsh_core::element::Environment {
+        os: nsh_core::platform::Os::Windows,
+        ..Default::default()
+    });
+    core.set_tokens(theme::tokens().unwrap());
+    core.mount_root(&Root::new::<WelcomeConnect>(|| ()));
+    let mut items = core.commit().unwrap().items;
+    let window = items
+        .iter()
+        .find_map(|item| {
+            if let MountItem::Command {
+                id,
+                command: Command::Desktop(command),
+            } = item
+                && let DesktopCommand::OpenWindow(open) = command.as_ref()
+                && open.options.id == "welcome"
+            {
+                return Some(*id);
+            }
+            None
+        })
+        .expect("the retained Welcome window");
+    assert!(
+        !items
+            .iter()
+            .any(|item| matches!(item, MountItem::Input { config, .. } if config.sensitive))
+    );
+    let report = |core: &mut Core<crate::platform::TextEngine>, state| {
+        assert!(core.component_event(
+            window,
+            EventKind::Window,
+            &EventPayload::Window(Box::new(WindowEvent::State(Box::new(state))))
+        ));
+    };
+    let mut shown = WindowState::default();
+    shown.visible = true;
+    report(&mut core, shown);
+    items.extend(core.commit().map_or_default(|batch| batch.items));
+    let mut old = fresh_welcome_editor(&items);
+    let mut focused = shown;
+    focused.focused = true;
+    report(&mut core, focused);
+    let _ = core.commit();
+    assert!(core.listens(old, EventKind::SubmitEditing));
+    let mut minimized = WindowState::default();
+    minimized.minimized = true;
+    for hidden in [minimized, WindowState::default(), minimized] {
+        let state = SensitiveState {
+            filled: true,
+            shown: true,
+            epoch: nsh_core::sensitive::next_epoch(),
+        }
+        .to_payload();
+        assert!(core.component_event(old, EventKind::SensitiveChange, &state));
+        let _ = core.commit();
+        report(&mut core, hidden);
+        let _ = core.commit();
+        assert!(!core.listens(old, EventKind::SubmitEditing));
+        assert!(!core.listens(old, EventKind::PasteRequest));
+        assert!(!core.component_event(old, EventKind::SensitiveChange, &state));
+        report(&mut core, shown);
+        let next = core.commit().unwrap().items;
+        let new = fresh_welcome_editor(&next);
+        assert_ne!(old, new);
+        assert!(core.listens(new, EventKind::SensitiveChange));
+        assert!(!core.listens(old, EventKind::SubmitEditing));
+        assert!(core.listens(window, EventKind::Window));
+        old = new;
+    }
+    report(&mut core, minimized);
+    report(&mut core, shown);
+    let next = core.commit().unwrap().items;
+    assert_ne!(fresh_welcome_editor(&next), old);
+    assert!(!core.listens(old, EventKind::SubmitEditing));
+}
+
 struct Greeting;
 
 impl Component for Greeting {
