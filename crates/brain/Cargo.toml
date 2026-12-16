@@ -17,6 +17,7 @@ fluent-bundle.workspace = true
 kumochi-audio.workspace = true
 kumochi-protocol.workspace = true
 kumochi-scene.workspace = true
+kumochi-storage = { path = "../storage" }
 getrandom.workspace = true
 httparse = "1.10"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
@@ -65,7 +66,6 @@ rustls-native-certs = "0.8"
 core-foundation = "0.10"
 kumochi-logging = { path = "../logging" }
 kumochi-session = { path = "../session" }
-kumochi-storage = { path = "../storage" }
 block2 = "=0.6.2"
 objc2 = "=0.6.5"
 security-framework = "3.7"
@@ -103,7 +103,6 @@ objc2-core-graphics = { version = "=0.3.2", default-features = false, features =
 
 [target.'cfg(windows)'.dependencies]
 keyring.workspace = true
-kumochi-storage = { path = "../storage" }
 windows = { version = "0.62", features = [
     "Foundation",
     "Media_Ocr",

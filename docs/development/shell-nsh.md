@@ -274,6 +274,10 @@ asked, as Windows does: `DisplayWatch` in shell-core's `platform::macos::desktop
 cancels any bar drag and runs that Place again, reading the new work area and scale. A Hide forgets
 the position, so a hidden dock stays hidden, and a Place that failed is retried on the new desktop.
 The pump hears the result as `DockPlaced`. Capture exclusion still answers `Failed`.
+The dock and the typing panel share the status level, so their order is the dock's to keep: a
+Place orders the dock directly behind the panel while the panel shows, and in front otherwise.
+A Reduce Transparency toggle posts the screen-parameters notification too (measured on macOS
+26.5), and a Place that ordered the dock in front would cover the panel's content with its ground.
 
 **The typing panel.** `macos/typing.rs` serves the shared panel (`panel.rs`) on the Mac. The
 panel's marker names the window it sits in, never the host's or the dock's. Its window never

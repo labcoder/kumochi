@@ -10,6 +10,7 @@ mod settings;
 mod shell_files;
 mod stage;
 
+pub use super::partial::{Left, PartialFile, PublishRefused};
 pub use crate::platform::unix::AcquisitionError;
 #[cfg(any(test, feature = "test-support"))]
 pub use anchored_models::anchor_models_at;

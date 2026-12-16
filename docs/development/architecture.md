@@ -396,7 +396,8 @@ killable worker, so a codec abort or a memory bomb takes down only that worker. 
 helpers the macOS adapter shares: descriptor-relative opens and looks that never follow links,
 and the owner, mode and link-count checks. `platform/macos/` keeps what only Darwin has (ACLs,
 the APFS volume policy, dataless files, `sysdir` and the Keychain) and the policy built on both.
-The crate builds only for Windows and macOS.
+Its operations build only for Windows and macOS; other systems get just its refusal,
+`Untrusted`, which every target shares.
 
 The brain reaches every shared protected operation through one facade, `platform/protected.rs`,
 with one signature per operation on every target; Windows-only operations such as `hold_file` stay
@@ -405,7 +406,9 @@ direct calls into `kumochi-storage`. On Windows the facade forwards to `kumochi-
 already private, and the model operations forward to storage's anchored ones (OSC-1509);
 markers, plain holds and generic deletion return `Unsupported` until the erase's native adapters
 are activated, except that an absent marker reads as none, so a profile that never owed anything
-opens. A marker is a
+opens. Every target refuses with storage's one `Untrusted`. Its `Unsupported` variant exists
+only off Windows, for an operation with no admitted adapter, and `Untrusted::is_unsupported` asks
+for it, so shared code needs no OS branch. A marker is a
 `Marker` on both systems, read with `len` and deleted with `unmark`. Deletion and marker
 durability still differ: macOS flushes the folder after an unmark or a deleted tree, checks the
 tree's own parent chain, and stops 32 folders deep, while Windows relies on the caller's held

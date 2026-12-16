@@ -80,7 +80,7 @@ impl InstanceLock {
         self.lock
             .marker_len(OsStr::new(name))
             .map_err(|error| match error {
-                AcquisitionError::Admission(error) => error.into(),
+                AcquisitionError::Admission(error) => error,
                 AcquisitionError::Open(_) => Untrusted::Io,
             })
     }
