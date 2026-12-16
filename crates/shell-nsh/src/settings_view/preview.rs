@@ -24,17 +24,22 @@ pub(super) fn look(look: Look) -> View {
 }
 
 /// Backdrop `backdrop`'s picture: the panel in this look over what is behind it, blurred through
-/// the `glass` tint or covered by the opaque `background`.
+/// the `glass` tint, through Glass's `glass-thin` tint, or covered by the opaque
+/// `background`.
 pub(super) fn backdrop(backdrop: Backdrop) -> View {
-    let ground = view().h_full().justify_center().px(px(15.0));
-    match backdrop {
-        Backdrop::Blurred => ground
+    let ground = || view().h_full().justify_center().px(px(15.0));
+    let behind = |tint: Tone| {
+        ground()
             .bg(tone(Tone::PreviewBehind))
             .bg_linear_to_r()
             .gradient_from(tone(Tone::PreviewBehind))
             .gradient_to(tone(Tone::PreviewBehindEnd))
-            .child(panel(tone(Tone::Glass), theme().foreground)),
-        Backdrop::Solid => ground
+            .child(panel(tone(tint), theme().foreground))
+    };
+    match backdrop {
+        Backdrop::Glass => behind(Tone::GlassThin),
+        Backdrop::Blurred => behind(Tone::Glass),
+        Backdrop::Solid => ground()
             .child(
                 view()
                     .absolute()

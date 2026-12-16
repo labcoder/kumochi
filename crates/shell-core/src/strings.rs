@@ -602,6 +602,7 @@ texts! {
     AppearanceBackdropNote => "appearance-backdrop-note",
     AppearanceBlurred => "appearance-blurred",
     AppearanceSolid => "appearance-solid",
+    AppearanceGlass => "appearance-glass",
     AppearanceKumoRate => "appearance-kumo-rate",
     AppearanceKumoRateHelp => "appearance-kumo-rate-help",
     AppearanceKumoBalanced => "appearance-kumo-balanced",
