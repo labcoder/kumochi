@@ -23,6 +23,8 @@ type Log = Vec<(NodeId, EventKind, EventPayload)>;
 const MARKER: &str = "zq7Kx";
 
 mod binding;
+pub(crate) mod pump;
+mod typing;
 
 #[test]
 fn guarded_operations_require_a_bound_native_owner() {
@@ -138,6 +140,7 @@ fn mount_input(
     parent: NodeId,
     config: InputConfig,
 ) -> (NshView, Rc<InputState>) {
+    host(surface);
     let mut events = EventMask::default();
     for kind in [
         EventKind::SensitiveChange,
@@ -176,6 +179,15 @@ fn mount_input(
     let view = surface.view(id).expect("view");
     let input = input_of(&view).expect("input");
     (view, input)
+}
+
+/// The surface's window, as the app has one: the input method is detached from it, the thread's
+/// hook gets its keys, and a field focused in it owns them.
+fn host(surface: &Rc<Surface>) {
+    if surface.hwnd().is_invalid() {
+        crate::window::create(surface, "NSH sensitive test", (300, 150), None, false)
+            .expect("the test window");
+    }
 }
 
 fn sensitive_input(
@@ -235,6 +247,59 @@ fn key(vk: u16, down: bool) -> KeyEvent {
     }
 }
 
+/// A draft typed into the focused field through the splice a typing key commits with, under the
+/// same owner check, for the focus interval a key removed now would find: setup, not a typing test
+/// (those go through the pump). `Stale` when the field would not own the key.
+fn try_draft(s: &Rc<Surface>, text: &str) -> Result<(), Refused> {
+    let view = super::super::receiving(s).ok_or(Refused::Stale)?;
+    let input = input_of(&view).ok_or(Refused::Stale)?;
+    let generation = focus_at_removal(s, s.input_root().id())
+        .ok()
+        .flatten()
+        .flatten()
+        .ok_or(Refused::Stale)?;
+    let owns = || input.owns_turn(s, &view, generation);
+    if !owns() {
+        return Err(Refused::Stale);
+    }
+    let mut units: Vec<u16> = text.encode_utf16().collect();
+    let max = input.config.borrow().max_length;
+    let result = input.splice(
+        &view,
+        &units,
+        max,
+        &|| owns().then_some(()).ok_or(Refused::Stale),
+        &owns,
+    );
+    wipe_units(&mut units);
+    result?;
+    input.typed(s, &view);
+    Ok(())
+}
+
+/// [`try_draft`], which must go in.
+fn draft(s: &Rc<Surface>, text: &str) {
+    assert_eq!(
+        try_draft(s, text),
+        Ok(()),
+        "the focused field owns the draft"
+    );
+}
+
+/// A fresh press of `event`'s key as the thread's hook records it at removal
+/// (`turn::claim`), then its dispatch.
+fn press(s: &Rc<Surface>, event: KeyEvent) -> bool {
+    if let Ok(Some(owner)) = focus_at_removal(s, s.input_root().id()) {
+        crate::input::hold_press(crate::input::press_slot(&event), event.vk, owner);
+    }
+    crate::input::key(s, event)
+}
+
+/// A protected release's removal: the press ends there, and the release reaches nothing else.
+fn release_removed(event: KeyEvent) {
+    crate::input::retire_press(crate::input::press_slot(&event));
+}
+
 fn text(taken: Result<(SensitiveText, SensitiveState), Refused>) -> Result<String, Refused> {
     taken.map(|(text, _)| text.as_str().to_owned())
 }
@@ -245,7 +310,7 @@ fn a_sensitive_input_reports_its_state_and_never_its_text() {
     surface.record_events();
     let (view, input) = sensitive_input(&surface, 40, None);
     focus(&view);
-    char_input(&surface, MARKER);
+    draft(&surface, MARKER);
     submit(&surface, &view, &input, false);
     paste(&surface, &view, &input);
     let events = surface.take_events();
@@ -323,9 +388,9 @@ fn windows_editors_take_fill_show_and_clear_only_the_current_epoch() {
     let (view, input) = sensitive_input(&surface, 42, Some(6));
     let editors = WindowsEditors;
     focus(&view);
-    char_input(&surface, "abc");
+    draft(&surface, "abc");
     let stale = heard(&surface, &mut log, 42);
-    char_input(&surface, "d");
+    draft(&surface, "d");
     assert_eq!(text(editors.take(ticket(42, stale))), Err(Refused::Stale));
     let (taken, state) = editors
         .take(ticket(42, heard(&surface, &mut log, 42)))
@@ -383,9 +448,14 @@ fn a_sensitive_inputs_length_counts_characters_and_a_fill_goes_in_whole_or_not_a
     assert_eq!(fill("c"), Err(Refused::TooLong));
     assert_eq!(take(), "a😀b😀");
     focus(&view);
-    char_input(&surface, "😀😀😀😀😀");
+    assert_eq!(
+        try_draft(&surface, "😀😀😀😀😀"),
+        Err(Refused::TooLong),
+        "a typing edit past the limit goes in not at all"
+    );
+    assert_eq!(try_draft(&surface, "😀😀😀😀"), Ok(()));
     current.set(ticket(43, heard(&surface, &mut log, 43)));
-    assert_eq!(take(), "😀😀😀😀", "typing stops at four characters");
+    assert_eq!(take(), "😀😀😀😀");
     // Replacing a selection counts what stays.
     assert_eq!(fill("abcd"), Ok(true));
     set_selection(&view, 1, 3);
@@ -495,7 +565,7 @@ fn losing_the_focus_or_the_active_window_hides_and_stales_only_that_windows_fiel
     // A revealed field that loses the focus hides, and the submit of Return comes after.
     window_focus(&a, true);
     focus(&masked_view);
-    char_input(&a, "k1");
+    draft(&a, "k1");
     let shown = editors
         .show(ticket(51, heard(&a, &mut la, 51)), true)
         .expect("reveal");
@@ -524,7 +594,7 @@ fn escape_empties_a_sensitive_field_and_leaves_it() {
     let mut log = Log::new();
     let (view, _input) = sensitive_input(&surface, 53, None);
     focus(&view);
-    char_input(&surface, "abc");
+    draft(&surface, "abc");
     crate::input::key(&surface, key(VK_ESCAPE.0, true));
     assert_eq!(focused(&surface), None);
     let state = heard(&surface, &mut log, 53);
@@ -547,7 +617,7 @@ fn a_key_pressed_in_a_sensitive_field_never_repeats_or_comes_up_elsewhere() {
         .set(EventKind::KeyDown, true);
     let (view, _input) = sensitive_input(&surface, 54, None);
     focus(&view);
-    crate::input::key(&surface, key(0x41, true));
+    press(&surface, key(0x41, true));
     blur_all(&surface);
     surface.take_events();
     let repeated = KeyEvent {
@@ -556,7 +626,9 @@ fn a_key_pressed_in_a_sensitive_field_never_repeats_or_comes_up_elsewhere() {
     };
     assert!(crate::input::sensitive_repeat(&surface, &repeated));
     assert!(crate::input::key(&surface, repeated));
-    crate::input::key(&surface, key(0x41, false));
+    // A release dispatched late still finds the press and goes nowhere; its removal ended it.
+    assert!(crate::input::key(&surface, key(0x41, false)));
+    release_removed(key(0x41, false));
     assert!(surface.take_events().is_empty());
     crate::input::key(&surface, key(0x41, true));
     crate::input::key(&surface, key(0x41, false));
@@ -613,7 +685,7 @@ fn a_paste_choice_is_bound_to_the_selection_and_spent_once() {
     s.record_events();
     let (field, _) = sensitive_input(&s, 141, None);
     focus(&field);
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     let menu = || {
         super::super::context_menu(&s, &field, None);
         crate::chrome::pending_paste(&s)
@@ -748,7 +820,7 @@ fn system_overlays_own_only_their_windows_paste_and_return() {
             },
         );
         focus(&field);
-        char_input(&s, MARKER);
+        draft(&s, MARKER);
         let first = heard(&s, &mut Log::new(), 149);
         let alert = nsh_core::AlertDialogRequest {
             id: 1,
@@ -1017,7 +1089,7 @@ fn focused_return_masks_before_submit_and_retires_the_reveal_ticket() {
         },
     );
     focus(&field);
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     let first = heard(&s, &mut Log::new(), 147);
     let shown = WindowsEditors.show(ticket(147, first), true).unwrap();
     assert!(crate::input::key(&s, key(VK_RETURN.0, true)));
@@ -1247,7 +1319,7 @@ fn a_retained_window_loses_only_its_own_tickets_then_empties_on_hide() {
         .unwrap();
     let _window = enter(&surface, 80).unwrap();
     focus(&field);
-    char_input(&surface, MARKER);
+    draft(&surface, MARKER);
     let shown = WindowsEditors
         .show(ticket(81, heard(&surface, &mut log, 81)), true)
         .unwrap();
@@ -1279,7 +1351,7 @@ fn a_sensitive_input_retires_when_it_or_a_view_around_it_leaves() {
     let (view, input) = mount_input(&surface, 61, 60, sensitive_config(None));
     let editors = WindowsEditors;
     focus(&view);
-    char_input(&surface, "abc");
+    draft(&surface, "abc");
     let before = heard(&surface, &mut log, 61);
     mount(&surface, [MountItem::Remove { id: 60 }]);
     assert_eq!(super::super::focused(&surface), None);
@@ -1315,7 +1387,7 @@ fn a_sensitive_input_retires_when_it_or_a_view_around_it_leaves() {
         Ok(true)
     );
     focus(&view);
-    char_input(&surface, MARKER);
+    draft(&surface, MARKER);
     let shown = heard(&surface, &mut log, 61);
     assert!(shown.shown && shown.filled);
     mount(
@@ -1330,7 +1402,7 @@ fn a_sensitive_input_retires_when_it_or_a_view_around_it_leaves() {
     );
     assert!(view.attached(), "the exit animation still owns the tree");
     focus(&view);
-    char_input(&surface, "late");
+    assert_eq!(try_draft(&surface, "late"), Err(Refused::Stale));
     assert_eq!(focused(&surface), None);
     assert_eq!(input.with_editor(Editor::is_empty), Some(true));
     assert_eq!(editors.clear(ticket(61, shown)), Err(Refused::Stale));
@@ -1408,7 +1480,7 @@ fn moving_an_ancestor_to_another_root_retires_but_reordering_does_not() {
         .insert_before(&root_view(&s, 90).unwrap(), None);
     let (field, input) = mount_input(&s, 93, 91, sensitive_config(None));
     focus(&field);
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     let mut log = Log::new();
     let shown = WindowsEditors
         .show(ticket(93, heard(&s, &mut log, 93)), true)
@@ -1456,7 +1528,7 @@ fn a_hidden_or_minimized_host_renews_tickets_only_when_back() {
     let mut log = Log::new();
     for (visible, minimized) in [(false, false), (true, true)] {
         focus(&field);
-        char_input(&s, MARKER);
+        draft(&s, MARKER);
         let shown = WindowsEditors
             .show(ticket(94, heard(&s, &mut log, 94)), true)
             .unwrap();
@@ -1464,7 +1536,7 @@ fn a_hidden_or_minimized_host_renews_tickets_only_when_back() {
         assert_eq!(input.with_editor(Editor::is_empty), Some(true));
         assert_eq!(WindowsEditors.clear(ticket(94, shown)), Err(Refused::Stale));
         focus(&field);
-        char_input(&s, "late");
+        assert_eq!(try_draft(&s, "late"), Err(Refused::Stale));
         assert_eq!(focused(&s), None);
         assert!(s.take_events().is_empty());
         main_visible(&s, true, false);
@@ -1484,7 +1556,7 @@ fn observing_the_field_does_not_own_its_lifetime() {
     s.record_events();
     let (field, input) = sensitive_input(&s, 95, None);
     focus(&field);
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     let listeners = field.state().events;
     mount(
         &s,
@@ -1498,7 +1570,7 @@ fn observing_the_field_does_not_own_its_lifetime() {
     assert_eq!(input.with_editor(Editor::is_empty), Some(true));
     main_visible(&s, true, false);
     focus(&field);
-    char_input(&s, "fresh");
+    draft(&s, "fresh");
     main_visible(&s, false, false);
     assert_eq!(input.with_editor(Editor::is_empty), Some(true));
     main_visible(&s, true, false);
@@ -1603,7 +1675,7 @@ fn native_back_retires_the_outgoing_screen_during_the_pop() {
     let s = stack_surface();
     let (field, input) = mount_input(&s, 103, 102, sensitive_config(None));
     focus(&field);
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     let state = heard(&s, &mut Log::new(), 103);
     assert!(crate::navigation::go_back(&s));
     assert!(!s.view(102).unwrap().state().concealed);
@@ -1726,7 +1798,7 @@ fn protected_presses_follow_the_original_editor_across_windows_and_surfaces() {
     other.record_events();
     let (first, _) = sensitive_input(&s, 111, None);
     let (second, _) = sensitive_input(&s, 112, None);
-    let press = || crate::input::key(&s, key(0x41, true));
+    let press = || press(&s, key(0x41, true));
     let repeat = || KeyEvent {
         repeat: true,
         ..key(0x41, true)
@@ -1762,6 +1834,7 @@ fn protected_presses_follow_the_original_editor_across_windows_and_surfaces() {
     assert!(crate::input::key(&other, repeat()));
     assert!(crate::input::key(&other, key(0x41, false)));
     assert!(other.take_events().is_empty());
+    release_removed(key(0x41, false));
     assert!(!crate::input::sensitive_repeat(&other, &repeat()));
     blur_all(&s);
     s.windows.borrow_mut().clear();
@@ -1824,7 +1897,7 @@ fn uia_value_fails_for_passwords_even_while_revealed() {
     let secure = password_result();
     config(&s, &field, &sensitive_config(None));
     sync(&s);
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     let masked = password_result();
     let state = heard(&s, &mut Log::new(), 114);
     assert_eq!((state.filled, state.shown), (true, false));
@@ -1841,7 +1914,7 @@ fn a_menu_role_cannot_replace_a_protected_physical_press() {
     s.root.state_mut().events.set(EventKind::KeyUp, true);
     let (field, _) = sensitive_input(&s, 113, None);
     focus(&field);
-    crate::input::key(&s, key(0x41, true));
+    press(&s, key(0x41, true));
     blur_all(&s);
     let mut menu = key(0x41, true);
     menu.scan = 0;
@@ -1866,7 +1939,7 @@ fn fresh_input_in_a_sibling_window_neither_edits_nor_submits_the_retained_field(
         .set(EventKind::KeyDown, true);
     let (field, input) = sensitive_input(&s, 121, None);
     focus(&field);
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     window_focus(&s, false);
     let state = heard(&s, &mut Log::new(), 121);
     let paste = || KeyEvent {
@@ -1882,7 +1955,7 @@ fn fresh_input_in_a_sibling_window_neither_edits_nor_submits_the_retained_field(
         window_focus(&s, true);
         let active = input.active.get();
         crate::input::key(&s, key(0x41, true));
-        char_input(&s, "b");
+        assert_eq!(try_draft(&s, "b"), Err(Refused::Stale));
         crate::input::key(&s, paste());
         crate::input::key(&s, key(VK_RETURN.0, true));
         let events = s.take_events();
@@ -2042,7 +2115,7 @@ fn a_mount_focus_waits_for_admission_but_respects_later_commands() {
             m.end_batch(&s);
         }
         assert_eq!(focused(&s).map(|v| v.id()), expected);
-        char_input(&s, MARKER);
+        draft(&s, MARKER);
         let current = heard(&s, &mut Log::new(), 122);
         let want = if expected == Some(122) { MARKER } else { "" };
         assert_eq!(
@@ -2116,7 +2189,7 @@ fn failed_clear_on_escape_exits_the_field_without_dismissing_its_modal() {
     let (field, input) = mount_input(&s, 71, 70, sensitive_config(None));
     field.state_mut().events.set(EventKind::Blur, true);
     focus(&field);
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     let before = heard(&s, &mut Log::new(), 71);
     crate::richedit::fail_next_set_text();
     let escape = || {
@@ -2179,7 +2252,7 @@ fn refocusing_the_same_editor_does_not_reclaim_an_old_press() {
     };
     focus(&field);
     for deactivate in [false, true] {
-        crate::input::key(&s, key(0x41, true));
+        press(&s, key(0x41, true));
         assert!(!crate::input::sensitive_repeat(&s, &repeat));
         if deactivate {
             window_focus(&s, false);
@@ -2303,7 +2376,7 @@ fn retained_screen_exit_reports_one_blur_but_removal_is_quiet() {
         let (field, input) = mount_input(&s, 103, 102, sensitive_config(None));
         field.state_mut().events.set(EventKind::Blur, true);
         focus(&field);
-        char_input(&s, MARKER);
+        draft(&s, MARKER);
         let shown = WindowsEditors
             .show(ticket(103, heard(&s, &mut Log::new(), 103)), true)
             .unwrap();

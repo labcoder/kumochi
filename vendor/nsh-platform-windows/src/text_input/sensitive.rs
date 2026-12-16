@@ -23,6 +23,7 @@ use crate::{
 };
 
 mod group;
+pub(crate) mod turn;
 use group::Access;
 pub(super) use group::Group;
 pub use group::bind_sensitive;
@@ -52,7 +53,10 @@ fn inputs() -> impl Iterator<Item = Rc<InputState>> {
 }
 
 impl InputState {
+    /// A new focus interval: the field's generation moves on, and every key turn of the old one
+    /// ends here, once ([`turn::cancel`]).
     pub(super) fn entered_focus(&self) {
+        turn::cancel();
         if let Some(admission) = self.admission.borrow_mut().as_mut() {
             admission.generation = sensitive::next_epoch();
         }
@@ -253,6 +257,190 @@ pub(super) fn live(surface: &Surface, view: &NshView) -> bool {
     super::input_of(view)
         .and_then(|i| i.admitted(surface, view))
         .is_some()
+}
+
+/// The focus a key removed for `window` finds, read without side effects for the thread's hook:
+/// `Ok(None)` when no sensitive field of that root has the focus, else the generation of its live
+/// focus interval, if it is live. `Err` when that state is being changed right now.
+pub(crate) fn focus_at_removal(
+    surface: &Surface,
+    window: nsh_core::NodeId,
+) -> Result<Option<Option<u64>>, ()> {
+    let view = super::FOCUS
+        .with(|f| {
+            f.try_borrow()
+                .map(|f| f.get(&surface.key()).and_then(|f| f.view.clone()))
+        })
+        .map_err(drop)?;
+    let Some(view) = view else {
+        return Ok(None);
+    };
+    let Some(input) = view.try_state().ok_or(())?.input.clone() else {
+        return Ok(None);
+    };
+    if !input.is_sensitive() {
+        return Ok(None);
+    }
+    let mut top = view;
+    while let Some(parent) = top.parent_view() {
+        top = parent;
+    }
+    let root = if top == surface.root {
+        nsh_core::ROOT_ID
+    } else {
+        top.try_state().ok_or(())?.id
+    };
+    if root != window {
+        return Ok(None);
+    }
+    let admission = input.admission.try_borrow().map_err(drop)?;
+    Ok(Some(
+        admission
+            .as_ref()
+            .filter(|a| input.active.get() && a.root.ptr_eq(&top))
+            .map(|a| a.generation),
+    ))
+}
+
+/// Types a field key's `units`, `count` times, as one edit: only into the field whose focus
+/// interval `owner` the key went down in, while it still owns its keys, whole or not at all. A
+/// key that types nothing holds its press ended.
+pub(super) fn type_turn(
+    surface: &Rc<Surface>,
+    owner: Option<u64>,
+    units: &[u16],
+    count: usize,
+    event: &crate::input::KeyEvent,
+) {
+    let typed = owner.is_some_and(|generation| {
+        let Some(view) = super::receiving(surface) else {
+            return false;
+        };
+        let Some(input) = super::input_of(&view) else {
+            return false;
+        };
+        input.type_units(surface, &view, generation, units, count)
+    });
+    if !typed {
+        crate::input::hold_edit_key(event);
+    }
+}
+
+impl InputState {
+    fn type_units(
+        &self,
+        surface: &Rc<Surface>,
+        view: &NshView,
+        generation: u64,
+        units: &[u16],
+        count: usize,
+    ) -> bool {
+        let owns = || self.owns_turn(surface, view, generation);
+        if !owns() {
+            return false;
+        }
+        crate::input::key_typed(surface);
+        if let Some(notes) = self.with_editor(Editor::take_notes)
+            && (notes.changed || notes.selection || notes.composition_end)
+        {
+            process(surface, view, self, &notes);
+        }
+        let mut text = Vec::with_capacity(units.len() * count);
+        for _ in 0..count {
+            text.extend_from_slice(units);
+        }
+        let max = self.config.borrow().max_length;
+        let before = || {
+            let quiet = self.with_editor(Editor::has_sensitive_notes) == Some(false);
+            (quiet && owns()).then_some(()).ok_or(Refused::Stale)
+        };
+        let result = self.splice(view, &text, max, &before, &owns);
+        wipe_units(&mut text);
+        if result.is_err() {
+            return false;
+        }
+        self.typed(surface, view);
+        true
+    }
+
+    /// After a typing edit went in: the shown state is kept, the new state published, and the
+    /// caret and scroll follow.
+    fn typed(&self, surface: &Surface, view: &NshView) {
+        self.with_editor(Editor::invalidate_empty);
+        self.follow_limit();
+        self.wake_caret();
+        self.announce(None);
+        process(surface, view, self, &Notes::default());
+    }
+
+    /// Puts `insert` in place of the selection, whole or not at all: refused when the result would
+    /// pass `max` characters, when `before` refuses just before the write, or when `during` stops
+    /// holding as it is written; a failed write puts the old draft and selection back. The one
+    /// writer of a sensitive draft's text: `fill` and typing.
+    fn splice(
+        &self,
+        view: &NshView,
+        insert: &[u16],
+        max: Option<u32>,
+        before: &dyn Fn() -> Result<(), Refused>,
+        during: &dyn Fn() -> bool,
+    ) -> Result<(), Refused> {
+        let mut lost = false;
+        let result = self
+            .with_editor(|e| {
+                e.with_text_wiped(|old| {
+                    let (a, b) = e.try_selection(old.len()).ok_or(Refused::Stale)?;
+                    let (left, right) = (&old[..a as usize], &old[b as usize..]);
+                    if max.is_some_and(|max| {
+                        char_count(left) + char_count(insert) + char_count(right) > max as usize
+                    }) {
+                        return Err(Refused::TooLong);
+                    }
+                    let mut wide = Vec::with_capacity(old.len() + insert.len() + 1);
+                    wide.extend_from_slice(left);
+                    wide.extend_from_slice(insert);
+                    let caret = wide.len() as u32;
+                    wide.extend_from_slice(right);
+                    wide.push(0);
+                    let _drawing = e.drawing();
+                    if let Err(error) = before() {
+                        wipe_units(&mut wide);
+                        return Err(error);
+                    }
+                    let epoch = self.sensitive.get().map(|s| s.epoch);
+                    let accepted = e.try_set_units(&wide)
+                        && during()
+                        && e.try_set_selection(caret, caret)
+                        && e.with_text_wiped(|units| units == &wide[..wide.len() - 1])
+                            == Some(true);
+                    if !during() {
+                        wipe_units(&mut wide);
+                        lost = epoch.is_some() && self.sensitive.get().map(|s| s.epoch) == epoch;
+                        return Err(Refused::Stale);
+                    }
+                    if !accepted {
+                        wipe_units(&mut wide);
+                        wide.clear();
+                        wide.extend_from_slice(old);
+                        wide.push(0);
+                        lost = !e.try_set_units(&wide) || !e.try_set_selection(a, b);
+                    }
+                    wipe_units(&mut wide);
+                    e.take_notes();
+                    accepted.then_some(()).ok_or(Refused::Stale)
+                })
+            })
+            .flatten()
+            .ok_or(Refused::Stale)?;
+        if lost {
+            self.end_binding();
+            self.editor.replace(None);
+            self.admission.take();
+            self.drawn.borrow_mut().take();
+            view.changed();
+        }
+        result
+    }
 }
 
 pub(crate) fn key_owner(surface: &Surface, window: nsh_core::NodeId) -> Option<u64> {
@@ -490,68 +678,19 @@ impl WindowsEditors {
         {
             return Err(Refused::Stale);
         }
-        let mut lost = false;
-        let result = input
-            .with_editor(|e| {
-                e.with_text_wiped(|old| {
-                    let (a, b) = e.try_selection(old.len()).ok_or(Refused::Stale)?;
-                    let (left, right) = (&old[..a as usize], &old[b as usize..]);
-                    if max.is_some_and(|max| {
-                        char_count(left) + text.as_str().chars().count() + char_count(right)
-                            > max as usize
-                    }) {
-                        return Err(Refused::TooLong);
-                    }
-                    let mut wide = Vec::with_capacity(old.len() + text.as_str().len() + 1);
-                    wide.extend_from_slice(left);
-                    wide.extend(
-                        text.as_str()
-                            .encode_utf16()
-                            .map(|u| if u == 10 { 13 } else { u }),
-                    );
-                    let caret = wide.len() as u32;
-                    wide.extend_from_slice(right);
-                    wide.push(0);
-                    let _drawing = e.drawing();
-                    if let Err(error) = input.check(ticket, Access::Field, permit) {
-                        wipe_units(&mut wide);
-                        return Err(error);
-                    }
-                    let current = || input.authorize(ticket, Access::Field, permit).is_ok();
-                    let accepted = e.try_set_units(&wide)
-                        && current()
-                        && e.try_set_selection(caret, caret)
-                        && e.with_text_wiped(|units| units == &wide[..wide.len() - 1])
-                            == Some(true);
-                    if !current() {
-                        wipe_units(&mut wide);
-                        lost = input
-                            .sensitive
-                            .get()
-                            .is_some_and(|s| s.epoch == ticket.epoch);
-                        return Err(Refused::Stale);
-                    }
-                    if !accepted {
-                        wipe_units(&mut wide);
-                        wide.clear();
-                        wide.extend_from_slice(old);
-                        wide.push(0);
-                        lost = !e.try_set_units(&wide) || !e.try_set_selection(a, b);
-                    }
-                    wipe_units(&mut wide);
-                    e.take_notes();
-                    accepted.then_some(()).ok_or(Refused::Stale)
-                })
-            })
-            .flatten()
-            .ok_or(Refused::Stale)?;
-        if lost {
-            input.end_binding();
-            input.editor.replace(None);
-            input.admission.take();
-            input.drawn.borrow_mut().take();
-            view.changed();
-        }
+        let mut insert: Vec<u16> = text
+            .as_str()
+            .encode_utf16()
+            .map(|u| if u == 10 { 13 } else { u })
+            .collect();
+        let result = input.splice(
+            &view,
+            &insert,
+            max,
+            &|| input.check(ticket, Access::Field, permit),
+            &|| input.authorize(ticket, Access::Field, permit).is_ok(),
+        );
+        wipe_units(&mut insert);
         result?;
         input.follow_limit();
         let state = input.moved(Some(false));
@@ -626,4 +765,4 @@ fn consume(view: &NshView, input: &InputState) -> Result<SensitiveState, Refused
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

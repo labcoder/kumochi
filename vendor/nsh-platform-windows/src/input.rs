@@ -1734,6 +1734,9 @@ pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
 /// and runs nothing else.
 pub(crate) fn dispatch_key(surface: &Rc<Surface>, event: KeyEvent, origin: KeyOrigin) -> bool {
     let input = &surface.input;
+    // A press a sensitive field held: its release's removal retired it (`turn::claim`), so a
+    // release still finding it is swallowed without ending it, and its repeats stay the field's.
+    // The field's own presses are recorded at removal, never here.
     if event.time.is_some()
         && !MODIFIER_KEYS.contains(&event.vk)
         && SENSITIVE_KEYS.with(|keys| {
@@ -1741,20 +1744,9 @@ pub(crate) fn dispatch_key(surface: &Rc<Surface>, event: KeyEvent, origin: KeyOr
                 return false;
             };
             if !event.down {
-                return owner.take().is_some();
+                return owner.get().is_some();
             }
-            if event.repeat {
-                return sensitive_repeat(surface, &event);
-            }
-            owner.set(
-                crate::text_input::sensitive::key_owner(surface, surface.input_root().id()).map(
-                    |generation| SensitivePress {
-                        generation,
-                        local: false,
-                    },
-                ),
-            );
-            false
+            event.repeat && sensitive_repeat(surface, &event)
         })
     {
         return true;
@@ -1824,7 +1816,99 @@ pub(crate) fn dispatch_key(surface: &Rc<Surface>, event: KeyEvent, origin: KeyOr
 #[derive(Clone, Copy)]
 struct SensitivePress {
     generation: u64,
+    /// Ended: the press did not act, or its owner's focus interval ended.
     local: bool,
+    vk: u16,
+}
+
+/// A press a sensitive field holds, as removal sees it ([`held`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Held {
+    /// The focus interval the key went down in.
+    pub(crate) generation: u64,
+    /// The press did not act, or its interval ended: its repeats are consumed.
+    pub(crate) ended: bool,
+}
+
+/// Whether `vk` is a modifier key (Shift, Ctrl, Alt, either side, or a Windows key).
+pub(crate) fn is_modifier(vk: u16) -> bool {
+    MODIFIER_KEYS.contains(&vk)
+}
+
+/// The physical key's slot in the held-press table.
+pub(crate) fn slot(vk: u16, scan: u16, extended: bool) -> usize {
+    if scan == 0 {
+        512 + usize::from(vk)
+    } else {
+        usize::from(scan) + 256 * usize::from(extended)
+    }
+}
+
+/// The press a sensitive field holds in `slot`.
+pub(crate) fn held(slot: usize) -> Option<Held> {
+    SENSITIVE_KEYS.with(|keys| {
+        let press = keys.get(slot)?.get()?;
+        Some(Held {
+            generation: press.generation,
+            ended: press.local,
+        })
+    })
+}
+
+/// A sensitive field's fresh press of `vk` in `slot`, removed in the focus interval `owner`;
+/// `None` for a press that may not type, which is held ended.
+pub(crate) fn hold_press(slot: usize, vk: u16, owner: Option<u64>) {
+    SENSITIVE_KEYS.with(|keys| {
+        if let Some(cell) = keys.get(slot) {
+            cell.set(Some(SensitivePress {
+                generation: owner.unwrap_or(0),
+                local: owner.is_none(),
+                vk,
+            }));
+        }
+    });
+}
+
+/// The release of `slot`'s press was removed: the press is over.
+pub(crate) fn retire_press(slot: usize) {
+    SENSITIVE_KEYS.with(|keys| {
+        if let Some(cell) = keys.get(slot) {
+            cell.set(None);
+        }
+    });
+}
+
+/// Every held press ends: its repeats are consumed until its release.
+pub(crate) fn end_presses() {
+    SENSITIVE_KEYS.with(|keys| {
+        for cell in keys {
+            if let Some(press) = cell.get() {
+                cell.set(Some(SensitivePress {
+                    local: true,
+                    ..press
+                }));
+            }
+        }
+    });
+}
+
+/// Whether a key a sensitive field holds, other than the one in `except`, is still down
+/// (`down` asks of a virtual key). A press whose key is up lost its release elsewhere, and ends.
+pub(crate) fn field_key_held(except: Option<usize>, down: impl Fn(u16) -> bool) -> bool {
+    SENSITIVE_KEYS.with(|keys| {
+        let mut held = false;
+        for (slot, cell) in keys.iter().enumerate() {
+            let Some(press) = cell.get() else {
+                continue;
+            };
+            if !down(press.vk) {
+                cell.set(None);
+            } else if Some(slot) != except {
+                held = true;
+            }
+        }
+        held
+    })
 }
 
 thread_local! {
@@ -1832,27 +1916,32 @@ thread_local! {
     static SENSITIVE_KEYS: [Cell<Option<SensitivePress>>; 768] = const { [const { Cell::new(None) }; 768] };
 }
 
-fn press_slot(event: &KeyEvent) -> usize {
-    if event.scan == 0 {
-        512 + usize::from(event.vk)
-    } else {
-        usize::from(event.scan) + 256 * usize::from(event.extended)
-    }
+pub(crate) fn press_slot(event: &KeyEvent) -> usize {
+    slot(event.vk, event.scan, event.extended)
 }
 
+/// A sensitive field's press that acted as a command or did not act: it holds its key, ended,
+/// until its release, so it never repeats into another action.
 pub(crate) fn hold_edit_key(event: &KeyEvent) {
     if event.time.is_some() && !event.repeat {
         SENSITIVE_KEYS.with(|keys| {
-            if let Some(slot) = keys.get(press_slot(event))
-                && let Some(press) = slot.get()
-            {
+            if let Some(slot) = keys.get(press_slot(event)) {
                 slot.set(Some(SensitivePress {
+                    generation: slot.get().map_or(0, |press| press.generation),
                     local: true,
-                    ..press
+                    vk: event.vk,
                 }));
             }
         });
     }
+}
+
+/// The side effects of a key down that acts, for a key a sensitive field types: the focus it
+/// moves shows, and a context menu's key and area are no longer this key's.
+pub(crate) fn key_typed(surface: &Surface) {
+    surface.control(|c| c.set_input_modality(InputModality::Keyboard));
+    surface.chrome.context_area.take();
+    surface.input.context_key.set(false);
 }
 
 pub(crate) fn sensitive_repeat(surface: &Surface, event: &KeyEvent) -> bool {

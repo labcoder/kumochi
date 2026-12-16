@@ -2957,7 +2957,7 @@ index 0227bf3..bd08a6b 100644
      fn svg_tints_through_alpha() {
          // `tintColor` is a color matrix over the premultiplied pixels: the
 diff --git a/src/input.rs b/src/input.rs
-index e57039c..31d04ee 100644
+index e57039c..749d713 100644
 --- a/src/input.rs
 +++ b/src/input.rs
 @@ -1,3 +1,4 @@
@@ -3012,13 +3012,16 @@ index e57039c..31d04ee 100644
  /// A key from the window; true when handled.
  ///
  /// A key down goes, in order, to the window's shortcuts, the dialogs the
-@@ -1712,8 +1732,33 @@ pub(crate) fn wheel(surface: &Rc<Surface>, event: WheelEvent) {
+@@ -1712,8 +1732,25 @@ pub(crate) fn wheel(surface: &Rc<Surface>, event: WheelEvent) {
  /// key the keymap took is not reported to the raw listeners too. A key up
  /// is reported to the focused custom view (or heard for Alt's release)
  /// and runs nothing else.
 -pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
 +pub(crate) fn dispatch_key(surface: &Rc<Surface>, event: KeyEvent, origin: KeyOrigin) -> bool {
      let input = &surface.input;
++    // A press a sensitive field held: its release's removal retired it (`turn::claim`), so a
++    // release still finding it is swallowed without ending it, and its repeats stay the field's.
++    // The field's own presses are recorded at removal, never here.
 +    if event.time.is_some()
 +        && !MODIFIER_KEYS.contains(&event.vk)
 +        && SENSITIVE_KEYS.with(|keys| {
@@ -3026,20 +3029,9 @@ index e57039c..31d04ee 100644
 +                return false;
 +            };
 +            if !event.down {
-+                return owner.take().is_some();
++                return owner.get().is_some();
 +            }
-+            if event.repeat {
-+                return sensitive_repeat(surface, &event);
-+            }
-+            owner.set(
-+                crate::text_input::sensitive::key_owner(surface, surface.input_root().id()).map(
-+                    |generation| SensitivePress {
-+                        generation,
-+                        local: false,
-+                    },
-+                ),
-+            );
-+            false
++            event.repeat && sensitive_repeat(surface, &event)
 +        })
 +    {
 +        return true;
@@ -3047,7 +3039,7 @@ index e57039c..31d04ee 100644
      if MODIFIER_KEYS.contains(&event.vk) && !event.repeat {
          modifiers_changed(surface, event.modifiers);
      } else if event.down {
-@@ -1733,6 +1778,13 @@ pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
+@@ -1733,6 +1770,13 @@ pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
          // Only the `WM_CONTEXTMENU` of this key is NSH's to answer.
          input.context_key.set(false);
      }
@@ -3061,7 +3053,7 @@ index e57039c..31d04ee 100644
      // The window's shortcuts (full screen, the dev host's reload) work
      // wherever the focus is.
      let shortcut = surface.shortcuts.borrow().iter().any(|f| f(&event));
-@@ -1752,8 +1804,8 @@ pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
+@@ -1752,8 +1796,8 @@ pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
              }
              opened
          }
@@ -3072,14 +3064,106 @@ index e57039c..31d04ee 100644
          || crate::text::key(surface, &event)
          || crate::selectable_view::key(surface, &event)
          || crate::app_window::escape(surface, &event)
-@@ -1769,6 +1821,61 @@ pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
+@@ -1769,6 +1813,158 @@ pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
      handled
  }
  
 +#[derive(Clone, Copy)]
 +struct SensitivePress {
 +    generation: u64,
++    /// Ended: the press did not act, or its owner's focus interval ended.
 +    local: bool,
++    vk: u16,
++}
++
++/// A press a sensitive field holds, as removal sees it ([`held`]).
++#[derive(Clone, Copy)]
++pub(crate) struct Held {
++    /// The focus interval the key went down in.
++    pub(crate) generation: u64,
++    /// The press did not act, or its interval ended: its repeats are consumed.
++    pub(crate) ended: bool,
++}
++
++/// Whether `vk` is a modifier key (Shift, Ctrl, Alt, either side, or a Windows key).
++pub(crate) fn is_modifier(vk: u16) -> bool {
++    MODIFIER_KEYS.contains(&vk)
++}
++
++/// The physical key's slot in the held-press table.
++pub(crate) fn slot(vk: u16, scan: u16, extended: bool) -> usize {
++    if scan == 0 {
++        512 + usize::from(vk)
++    } else {
++        usize::from(scan) + 256 * usize::from(extended)
++    }
++}
++
++/// The press a sensitive field holds in `slot`.
++pub(crate) fn held(slot: usize) -> Option<Held> {
++    SENSITIVE_KEYS.with(|keys| {
++        let press = keys.get(slot)?.get()?;
++        Some(Held {
++            generation: press.generation,
++            ended: press.local,
++        })
++    })
++}
++
++/// A sensitive field's fresh press of `vk` in `slot`, removed in the focus interval `owner`;
++/// `None` for a press that may not type, which is held ended.
++pub(crate) fn hold_press(slot: usize, vk: u16, owner: Option<u64>) {
++    SENSITIVE_KEYS.with(|keys| {
++        if let Some(cell) = keys.get(slot) {
++            cell.set(Some(SensitivePress {
++                generation: owner.unwrap_or(0),
++                local: owner.is_none(),
++                vk,
++            }));
++        }
++    });
++}
++
++/// The release of `slot`'s press was removed: the press is over.
++pub(crate) fn retire_press(slot: usize) {
++    SENSITIVE_KEYS.with(|keys| {
++        if let Some(cell) = keys.get(slot) {
++            cell.set(None);
++        }
++    });
++}
++
++/// Every held press ends: its repeats are consumed until its release.
++pub(crate) fn end_presses() {
++    SENSITIVE_KEYS.with(|keys| {
++        for cell in keys {
++            if let Some(press) = cell.get() {
++                cell.set(Some(SensitivePress {
++                    local: true,
++                    ..press
++                }));
++            }
++        }
++    });
++}
++
++/// Whether a key a sensitive field holds, other than the one in `except`, is still down
++/// (`down` asks of a virtual key). A press whose key is up lost its release elsewhere, and ends.
++pub(crate) fn field_key_held(except: Option<usize>, down: impl Fn(u16) -> bool) -> bool {
++    SENSITIVE_KEYS.with(|keys| {
++        let mut held = false;
++        for (slot, cell) in keys.iter().enumerate() {
++            let Some(press) = cell.get() else {
++                continue;
++            };
++            if !down(press.vk) {
++                cell.set(None);
++            } else if Some(slot) != except {
++                held = true;
++            }
++        }
++        held
++    })
 +}
 +
 +thread_local! {
@@ -3087,27 +3171,32 @@ index e57039c..31d04ee 100644
 +    static SENSITIVE_KEYS: [Cell<Option<SensitivePress>>; 768] = const { [const { Cell::new(None) }; 768] };
 +}
 +
-+fn press_slot(event: &KeyEvent) -> usize {
-+    if event.scan == 0 {
-+        512 + usize::from(event.vk)
-+    } else {
-+        usize::from(event.scan) + 256 * usize::from(event.extended)
-+    }
++pub(crate) fn press_slot(event: &KeyEvent) -> usize {
++    slot(event.vk, event.scan, event.extended)
 +}
 +
++/// A sensitive field's press that acted as a command or did not act: it holds its key, ended,
++/// until its release, so it never repeats into another action.
 +pub(crate) fn hold_edit_key(event: &KeyEvent) {
 +    if event.time.is_some() && !event.repeat {
 +        SENSITIVE_KEYS.with(|keys| {
-+            if let Some(slot) = keys.get(press_slot(event))
-+                && let Some(press) = slot.get()
-+            {
++            if let Some(slot) = keys.get(press_slot(event)) {
 +                slot.set(Some(SensitivePress {
++                    generation: slot.get().map_or(0, |press| press.generation),
 +                    local: true,
-+                    ..press
++                    vk: event.vk,
 +                }));
 +            }
 +        });
 +    }
++}
++
++/// The side effects of a key down that acts, for a key a sensitive field types: the focus it
++/// moves shows, and a context menu's key and area are no longer this key's.
++pub(crate) fn key_typed(surface: &Surface) {
++    surface.control(|c| c.set_input_modality(InputModality::Keyboard));
++    surface.chrome.context_area.take();
++    surface.input.context_key.set(false);
 +}
 +
 +pub(crate) fn sensitive_repeat(surface: &Surface, event: &KeyEvent) -> bool {
@@ -3134,7 +3223,7 @@ index e57039c..31d04ee 100644
  /// Whether a key (the Menu key or Shift+F10) opened a context menu since
  /// the last time this was asked: Windows then sends the window a
  /// `WM_CONTEXTMENU` of its own for the key, which the window answers
-@@ -1782,36 +1889,63 @@ pub(crate) fn keyboard_context_menu_opened(surface: &Surface) -> bool {
+@@ -1782,36 +1978,63 @@ pub(crate) fn keyboard_context_menu_opened(surface: &Surface) -> bool {
  /// Tab and Shift + Tab move the keyboard focus between the stops, in tree
  /// order (GTK's focus chain does this on Linux), within the newest modal
  /// of the window the input is in: the text fields and the focusable custom
@@ -3212,7 +3301,7 @@ index e57039c..31d04ee 100644
  fn collect_stops(view: &NshView, out: &mut Vec<NshView>) {
      let skipped = |view: &NshView| {
          let s = view.state();
-@@ -1840,7 +1974,9 @@ fn collect_stops(view: &NshView, out: &mut Vec<NshView>) {
+@@ -1840,7 +2063,9 @@ fn collect_stops(view: &NshView, out: &mut Vec<NshView>) {
          let field = view.state().kind == ViewKind::Input;
          // A field in a `display: none` view has no area, as a custom stop
          // there has none (`keyboard::has_area`).
@@ -3223,7 +3312,7 @@ index e57039c..31d04ee 100644
      }));
  }
  
-@@ -2090,6 +2226,31 @@ fn down(
+@@ -2090,6 +2315,31 @@ fn down(
              item = Some(c);
          }
      }
@@ -3255,7 +3344,7 @@ index e57039c..31d04ee 100644
      // The press gives the keyboard focus to the stop it is on (the view or
      // its nearest focusable ancestor), as a click does on a desktop; a
      // hosted item (a video's controls, a component's window) or a field
-@@ -2102,9 +2263,10 @@ fn down(
+@@ -2102,9 +2352,10 @@ fn down(
          // A press in a `focusable(false)` view (a completion list, a format
          // toolbar, a field's clear button) leaves the focus where it is, as
          // on macOS and Linux: the field keeps its caret and selection.
@@ -3269,7 +3358,7 @@ index e57039c..31d04ee 100644
          _ => {
              if let Some(target) = crate::keyboard::focus_target(surface, &hit.view) {
                  crate::keyboard::focus_pointer(surface, &target);
-@@ -2123,13 +2285,11 @@ fn down(
+@@ -2123,13 +2374,11 @@ fn down(
              }
          }
      }
@@ -3283,7 +3372,7 @@ index e57039c..31d04ee 100644
      // The gate follows the first pointer only, as on the other platforms.
      let first = input.pointers.borrow().is_empty();
      // Where the pointer is from the edges of the root it is measured in.
-@@ -2164,20 +2324,6 @@ fn down(
+@@ -2164,20 +2413,6 @@ fn down(
          .iter()
          .find(|v| pinch.as_ref() == Some(*v) || crate::scroll::pinches(surface, v))
          .cloned();
@@ -3304,7 +3393,7 @@ index e57039c..31d04ee 100644
      let id = input.next_id.get();
      input.next_id.set(id.wrapping_add(1));
      let mut p = Pointer {
-@@ -2603,6 +2749,12 @@ fn press_out(surface: &Rc<Surface>, press: &mut Press, fire: bool, at: (f32, f32
+@@ -2603,6 +2838,12 @@ fn press_out(surface: &Rc<Surface>, press: &mut Press, fire: bool, at: (f32, f32
  
  /// Sends `kind` of `press` with the pointer at `(x, y)` (root coordinates).
  fn press_event(surface: &Surface, press: &Press, kind: EventKind, (x, y): (f32, f32)) {
@@ -3317,7 +3406,7 @@ index e57039c..31d04ee 100644
      log::debug!(target: "nsh::input", "{} on {}", kind.prop_name(), press.node);
      let (location_x, location_y) = local(&press.view, x, y);
      let event = nsh_core::PressEvent {
-@@ -3270,7 +3422,7 @@ fn scroll_wheel(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32) {
+@@ -3270,7 +3511,7 @@ fn scroll_wheel(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32) {
  }
  
  /// Whether `view` is still shown in its surface.
@@ -3327,7 +3416,7 @@ index e57039c..31d04ee 100644
          return false;
      }
 diff --git a/src/keyboard.rs b/src/keyboard.rs
-index ae0306f..7b8326f 100644
+index ae0306f..89f0812 100644
 --- a/src/keyboard.rs
 +++ b/src/keyboard.rs
 @@ -1,3 +1,4 @@
@@ -3344,6 +3433,15 @@ index ae0306f..7b8326f 100644
      keymap::Keystroke,
  };
  use rustc_hash::FxHashMap;
+@@ -65,7 +66,7 @@ use crate::{app_window::window_of, input::KeyEvent, surface::Surface, view::NshV
+ /// `ToUnicodeEx`'s "keyboard state is not changed" flag (Windows 10
+ /// 1607+): translating a key for an event must not store the dead key,
+ /// ligature or Alt+numpad state it reads.
+-const NO_STATE_CHANGE: u32 = 0x4;
++pub(crate) const NO_STATE_CHANGE: u32 = 0x4;
+ 
+ /// A surface's keyboard focus: the view with it in each of its windows.
+ #[derive(Default)]
 @@ -73,11 +74,15 @@ pub(crate) struct Keyboard {
      /// The focused custom view of each native window, by the window's root
      /// node ([`ROOT_ID`](nsh_core::ROOT_ID) for the main window).
@@ -3619,7 +3717,115 @@ index ae0306f..7b8326f 100644
      }
  }
  
-@@ -925,15 +1058,29 @@ pub(crate) fn press(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -485,7 +618,28 @@ fn key_name(event: &KeyEvent) -> SharedString {
+     {
+         return SharedString::new_static(name);
+     }
+-    let named = match event.vk {
++    if let Some(named) = named(event.vk) {
++        return SharedString::new_static(named);
++    }
++    if (0x70..=0x87).contains(&event.vk) {
++        let n = event.vk - 0x6F;
++        return SharedString::from(format!("F{n}"));
++    }
++    match logical_char(event) {
++        Some(c) => SharedString::from(c.to_string()),
++        None => SharedString::new_static("Unidentified"),
++    }
++}
++
++/// Whether `vk` is a key that never types on any layout: a named key other than Space, or a
++/// function key (a sensitive field's command keys, [`nsh_core::sensitive::FieldKey::Named`]).
++pub(crate) fn named_key(vk: u16) -> bool {
++    vk != 0x20 && (named(vk).is_some() || (0x70..=0x87).contains(&vk))
++}
++
++/// The DOM name of a key that has one of its own, whatever the layout.
++fn named(vk: u16) -> Option<&'static str> {
++    match vk {
+         0x03 => Some("Cancel"),
+         0x08 => Some("Backspace"),
+         0x09 => Some("Tab"),
+@@ -544,17 +698,6 @@ fn key_name(event: &KeyEvent) -> SharedString {
+         0xB7 => Some("LaunchApplication2"),
+         0xFA => Some("MediaPlay"),
+         _ => None,
+-    };
+-    if let Some(named) = named {
+-        return SharedString::new_static(named);
+-    }
+-    if (0x70..=0x87).contains(&event.vk) {
+-        let n = event.vk - 0x6F;
+-        return SharedString::from(format!("F{n}"));
+-    }
+-    match logical_char(event) {
+-        Some(c) => SharedString::from(c.to_string()),
+-        None => SharedString::new_static("Unidentified"),
+     }
+ }
+ 
+@@ -607,26 +750,45 @@ fn alt_graph(event: &KeyEvent) -> bool {
+ /// read without being stored: the layout's pending dead key, ligatures and
+ /// Alt+numpad entry are left as `TranslateMessage` left them.
+ fn translated(event: &KeyEvent, state: &[u8; 256]) -> Option<char> {
+-    let mut buffer = [0u16; 4];
+-    // SAFETY: plain calls; `buffer` is a local out value and `state` a
+-    // full keyboard-state array.
+-    let written = unsafe {
+-        ToUnicodeEx(
+-            event.vk as u32,
+-            event.scan as u32,
+-            state,
+-            &mut buffer,
+-            NO_STATE_CHANGE,
+-            Some(layout()),
+-        )
+-    };
++    let mut buffer = [0u16; 16];
++    let written = to_unicode(
++        event.vk,
++        event.scan,
++        state,
++        NO_STATE_CHANGE,
++        layout(),
++        &mut buffer,
++    );
+     if written <= 0 {
+         return None;
+     }
+-    let text = String::from_utf16_lossy(&buffer[..written as usize]);
++    let text = String::from_utf16_lossy(&buffer[..(written as usize).min(buffer.len())]);
+     text.chars().next().filter(|c| !c.is_control())
+ }
+ 
++/// `ToUnicodeEx` of `vk` with `state`, `flags` and `layout` into `out`: what it returns. The one
++/// place this backend translates a key.
++pub(crate) fn to_unicode(
++    vk: u16,
++    scan: u16,
++    state: &[u8; 256],
++    flags: u32,
++    layout: HKL,
++    out: &mut [u16; 16],
++) -> i32 {
++    // SAFETY: a plain call; `out` is the caller's buffer and `state` a full keyboard-state array.
++    unsafe {
++        ToUnicodeEx(
++            u32::from(vk),
++            u32::from(scan),
++            state,
++            out,
++            flags,
++            Some(layout),
++        )
++    }
++}
++
+ /// The keyboard state as the message found it: what the character is with
+ /// every modifier and lock the user holds (AltGr's `@`, Shift's `A`).
+ fn actual_state() -> [u8; 256] {
+@@ -925,15 +1087,29 @@ pub(crate) fn press(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool {
      captured
  }
  
@@ -3654,7 +3860,7 @@ index ae0306f..7b8326f 100644
  }
  
  /// Return or Space press the focused control
-@@ -942,6 +1089,8 @@ pub(crate) fn focused_control(surface: &Surface) -> Option<NshView> {
+@@ -942,6 +1118,8 @@ pub(crate) fn focused_control(surface: &Surface) -> Option<NshView> {
  /// passed on them. True when handled.
  pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool {
      use nsh_core::keymap::{Key, Modifiers};
@@ -3663,7 +3869,7 @@ index ae0306f..7b8326f 100644
      let key = match event.vk {
          0x0D => Key::Enter,
          0x20 => Key::Char(' '),
-@@ -958,13 +1107,19 @@ pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool
+@@ -958,13 +1136,19 @@ pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool
      if !event.down || !nsh_core::input::presses_focused_control(key, held) {
          return false;
      }
@@ -3687,7 +3893,7 @@ index ae0306f..7b8326f 100644
      }
      true
  }
-@@ -983,7 +1138,7 @@ pub(crate) fn context_menu(surface: &std::rc::Rc<Surface>, event: &KeyEvent) ->
+@@ -983,7 +1167,7 @@ pub(crate) fn context_menu(surface: &std::rc::Rc<Surface>, event: &KeyEvent) ->
      if let Some(view) = focused_in(surface, surface.input_root().id()) {
          return crate::input::show_context_menu(surface, &view);
      }
@@ -3696,18 +3902,41 @@ index ae0306f..7b8326f 100644
          return false;
      };
      if !crate::input::show_context_menu(surface, &field) {
-@@ -1103,7 +1258,9 @@ pub(crate) fn suppress_translation(msg: &mut MSG) -> bool {
-         time: None,
-     };
-     let window = crate::window::app_window_root(msg.hwnd).unwrap_or(nsh_core::ROOT_ID);
--    if !captured_now(&surface, window, &event) {
-+    if !crate::input::sensitive_repeat_in(&surface, window, &event)
-+        && !captured_now(&surface, window, &event)
-+    {
+@@ -1070,19 +1254,24 @@ pub(crate) fn release(surface: &std::rc::Rc<Surface>, event: &KeyEvent) {
+     surface.event(view.id(), EventKind::KeyUp, EventPayload::Key(key));
+ }
+ 
+-/// A key down that a mounted capture consumes must not be translated into
+-/// characters: this changes such a message to
+-/// [`crate::window::WM_NSH_KEYDOWN`] / [`crate::window::WM_NSH_SYSKEYDOWN`],
+-/// which `TranslateMessage` ignores, and the window procedure handles as
+-/// the key down it was.
++/// A key message no one may translate: a key a focused sensitive field
++/// owns becomes [`crate::window::WM_NSH_FIELDKEY`]
++/// ([`crate::text_input::sensitive::turn::claim`]), and a key down that a
++/// mounted capture consumes becomes [`crate::window::WM_NSH_KEYDOWN`] /
++/// [`crate::window::WM_NSH_SYSKEYDOWN`], which `TranslateMessage` ignores,
++/// and the window procedure handles as the key down it was. `removed`: the
++/// message leaves the queue (not a peek).
+ ///
+ /// The thread's `WH_GETMESSAGE` hook runs this before the caller's
+-/// `TranslateMessage` (the standalone loop calls it too), so a captured key
++/// `TranslateMessage` (the standalone loop calls it too), so such a key
+ /// never queues a `WM_CHAR` / `WM_SYSCHAR`: nothing of the queue is
+ /// inspected, moved or restamped, and a character queued around the key
+-/// keeps its place. A key no mounted capture takes is left alone and
+-/// translates as usual.
+-pub(crate) fn suppress_translation(msg: &mut MSG) -> bool {
++/// keeps its place. A key neither takes is left alone and translates as
++/// usual.
++pub(crate) fn suppress_translation(msg: &mut MSG, removed: bool) -> bool {
++    if crate::text_input::sensitive::turn::claim(msg, removed) {
++        return true;
++    }
+     let sys = msg.message == WM_SYSKEYDOWN;
+     if !sys && msg.message != WM_KEYDOWN {
          return false;
-     }
-     msg.message = if sys {
-@@ -1885,4 +2042,200 @@ mod tests {
+@@ -1885,4 +2074,200 @@ mod tests {
          apply(&surface, &[MountItem::Delete { id: 4 }]);
          assert!(focused_in(&surface, ROOT_ID).is_none());
      }
@@ -6013,7 +6242,7 @@ index f0545e4..7f6e66a 100644
  
  /// Whether `state` draws its children through its shader now
 diff --git a/src/surface.rs b/src/surface.rs
-index ad903ef..b3ba826 100644
+index ad903ef..2377f30 100644
 --- a/src/surface.rs
 +++ b/src/surface.rs
 @@ -1,3 +1,4 @@
@@ -6093,15 +6322,24 @@ index ad903ef..b3ba826 100644
      /// Where `asset:/` image URIs resolve ([`crate::image::set_asset_base`]).
      pub(crate) asset_base: RefCell<Option<crate::image::AssetBase>>,
      /// The engine's sounds and players ([`crate::audio`]).
-@@ -347,6 +370,7 @@ pub(crate) struct Surface {
+@@ -347,12 +370,15 @@ pub(crate) struct Surface {
  impl Surface {
      /// A surface with no app and no window yet.
      pub(crate) fn new(environment: Environment) -> Rc<Surface> {
++        // The thread's key hook exists before any sensitive editor (`UiThread::current`).
++        let ui_thread = crate::window::UiThread::current();
 +        crate::text_input::sensitive::install();
          let key = NEXT_KEY.fetch_add(1, Ordering::Relaxed);
          let root = NshView::new(ROOT_ID, nsh_core::ViewKind::View);
          let mounter = Mounter::new(root.clone());
-@@ -367,6 +391,7 @@ impl Surface {
+         let surface = Rc::new(Surface {
+             key,
+-            ui_thread: crate::window::UiThread::current(),
++            ui_thread,
+             root: root.clone(),
+             views: mounter.views.clone(),
+             mounter: RefCell::new(mounter),
+@@ -367,6 +393,7 @@ impl Surface {
              recorded_events: RefCell::new(None),
              launch_links: RefCell::new(Vec::new()),
              rx: RefCell::new(None),
@@ -6109,7 +6347,7 @@ index ad903ef..b3ba826 100644
              pending: RefCell::new(Arc::new(AtomicBool::new(false))),
              draining: Cell::new(false),
              drain_deferred: Cell::new(false),
-@@ -403,8 +428,14 @@ impl Surface {
+@@ -403,8 +430,14 @@ impl Surface {
              epoch: std::time::Instant::now(),
              on_error: RefCell::new(None),
              on_hot_update_failed: RefCell::new(None),
@@ -6125,7 +6363,7 @@ index ad903ef..b3ba826 100644
              backdrop_readers: RefCell::default(),
              asset_base: RefCell::new(None),
              audio: Default::default(),
-@@ -449,10 +480,18 @@ impl Surface {
+@@ -449,10 +482,18 @@ impl Surface {
      /// shader's current layer is started when the device arrives; navigation
      /// never replays a transition.
      pub(crate) fn shader_renderer(&self) -> Option<Rc<Renderer>> {
@@ -6146,7 +6384,7 @@ index ad903ef..b3ba826 100644
              ShaderDevice::Unopened => {}
          }
          let (tx, result) = crossbeam_channel::bounded(1);
-@@ -475,12 +514,23 @@ impl Surface {
+@@ -475,12 +516,23 @@ impl Surface {
          None
      }
  
@@ -6171,7 +6409,7 @@ index ad903ef..b3ba826 100644
              return;
          };
          if !published.load(Ordering::Acquire) || self.shader_retry.get() {
-@@ -508,9 +558,21 @@ impl Surface {
+@@ -508,9 +560,21 @@ impl Surface {
      }
  
      fn install_shader_renderer(&self, renderer: Option<Renderer>, views: Vec<NshView>) {
@@ -6194,7 +6432,7 @@ index ad903ef..b3ba826 100644
              for view in views {
                  crate::shader::renderer_opened(self, &view, &renderer);
              }
-@@ -519,6 +581,57 @@ impl Surface {
+@@ -519,6 +583,57 @@ impl Surface {
          }
      }
  
@@ -6252,7 +6490,7 @@ index ad903ef..b3ba826 100644
      /// A worker wake never changes the engine's wake flag. A nested message
      /// during a batch or resize drain leaves delivery to its outer drain.
      pub(crate) fn shader_ready(&self) {
-@@ -527,6 +640,82 @@ impl Surface {
+@@ -527,6 +642,82 @@ impl Surface {
          }
      }
  
@@ -6335,7 +6573,7 @@ index ad903ef..b3ba826 100644
      /// Settles [`Surface::shader_renderer`] as opened without a device, as
      /// on a machine with none (tests open no GPU device).
      #[cfg(test)]
-@@ -534,6 +723,13 @@ impl Surface {
+@@ -534,6 +725,13 @@ impl Surface {
          *self.shader_device.borrow_mut() = ShaderDevice::Open(None);
      }
  
@@ -6349,7 +6587,7 @@ index ad903ef..b3ba826 100644
      /// A drawing fixture without a running message loop needs the settled
      /// device, not the fallback used during startup.
      #[cfg(test)]
-@@ -541,9 +737,11 @@ impl Surface {
+@@ -541,9 +739,11 @@ impl Surface {
          let _ = self.shader_renderer();
          let renderer = match &*self.shader_device.borrow() {
              ShaderDevice::Open(renderer) => return renderer.is_some(),
@@ -6364,7 +6602,7 @@ index ad903ef..b3ba826 100644
              ShaderDevice::Unopened => panic!("device open did not start"),
          };
          let available = renderer.is_some();
-@@ -704,6 +902,7 @@ impl Surface {
+@@ -704,6 +904,7 @@ impl Surface {
      /// Starts `config`'s app, replacing what ran.
      pub(crate) fn start(self: &Rc<Self>, mut config: EngineConfig) {
          self.stop();
@@ -6372,7 +6610,7 @@ index ad903ef..b3ba826 100644
          // The main window's state and the displays are known from the
          // first frame on (an embedded surface's window is the host's).
          let top_level = crate::window_state::top_level(self.hwnd());
-@@ -713,7 +912,7 @@ impl Surface {
+@@ -713,7 +914,7 @@ impl Surface {
          let displays = top_level.then(crate::window_state::displays);
          let env = self.environment.get();
          config.viewport = env.window;
@@ -6381,7 +6619,7 @@ index ad903ef..b3ba826 100644
          // A test session's app: the test's storage, network and trace.
          #[cfg(feature = "dev")]
          if let Some(model) = &*self.test_model.borrow() {
-@@ -726,6 +925,7 @@ impl Surface {
+@@ -726,6 +927,7 @@ impl Surface {
              tx,
              pending: pending.clone(),
          };
@@ -6389,7 +6627,7 @@ index ad903ef..b3ba826 100644
          *self.rx.borrow_mut() = Some(rx);
          *self.pending.borrow_mut() = pending;
          let family = crate::text::ui_family();
-@@ -735,6 +935,9 @@ impl Surface {
+@@ -735,6 +937,9 @@ impl Surface {
          let tokens = self.host_tokens.borrow().clone();
          let launch = self.launch_links.take();
          let setup = |control: &EngineControl| {
@@ -6399,7 +6637,7 @@ index ad903ef..b3ba826 100644
              if tokens.is_some() {
                  control.set_tokens(tokens);
              }
-@@ -784,14 +987,20 @@ impl Surface {
+@@ -784,14 +989,20 @@ impl Surface {
              return;
          }
          self.stop_deferred.set(false);
@@ -6422,7 +6660,7 @@ index ad903ef..b3ba826 100644
          self.mounter.borrow_mut().clear();
          self.native.clear();
          crate::system::clear(self);
-@@ -842,6 +1051,21 @@ impl Surface {
+@@ -842,6 +1053,21 @@ impl Surface {
          self.control(|c| c.dispatch_event(id, kind, payload));
      }
  
@@ -6444,7 +6682,7 @@ index ad903ef..b3ba826 100644
      /// A queue as an engine's ([`Surface::start`]'s sink) for a test
      /// without one: what it is sent wakes the window and is drained there.
      #[cfg(test)]
-@@ -895,12 +1119,30 @@ impl Surface {
+@@ -895,12 +1121,30 @@ impl Surface {
      pub(crate) fn set_environment(&self, mut environment: Environment) {
          // The embedding app's settings over the system's.
          self.host_environment.get().apply(&mut environment);
@@ -6477,7 +6715,7 @@ index ad903ef..b3ba826 100644
      /// Tells the engine the window size and scale the app sees
      /// (`windowSize()`, `pixelRatio()`, the size classes): its primary
      /// window's, the first of its own windows still open
-@@ -924,7 +1166,7 @@ impl Surface {
+@@ -924,7 +1168,7 @@ impl Surface {
          // (`set_environment` applies it again), which a live resize would
          // otherwise do on every step.
          self.environment.set(env);
@@ -6486,7 +6724,7 @@ index ad903ef..b3ba826 100644
      }
  
      /// The window's client area is `pixels` big at `scale` pixels per point.
-@@ -1137,6 +1379,7 @@ impl Surface {
+@@ -1137,6 +1381,7 @@ impl Surface {
              self.request_paint();
          }
          crate::app_window::sync_visibility(self);
@@ -6494,7 +6732,7 @@ index ad903ef..b3ba826 100644
          crate::text_input::update_blink();
          // Re-evaluate hidden shaders whenever visibility, uncloak, session, or
          // display state changes — a shell-uncloaked window still holds its
-@@ -1193,6 +1436,7 @@ impl Surface {
+@@ -1193,6 +1438,7 @@ impl Surface {
                  self.0.set(false);
              }
          }
@@ -6502,7 +6740,7 @@ index ad903ef..b3ba826 100644
          self.invalid.set(false);
          let deferred = {
              self.painting.set(true);
-@@ -1290,14 +1534,28 @@ impl Surface {
+@@ -1290,14 +1536,28 @@ impl Surface {
  
      /// The composed items the frame just shown drew, where they go, and
      /// the layers it drew (how many items are below each): tells them, and
@@ -6534,7 +6772,7 @@ index ad903ef..b3ba826 100644
      }
  
      /// Applies what the engine sent (`WM_NSH_WAKE`).
-@@ -1339,6 +1597,7 @@ impl Surface {
+@@ -1339,6 +1599,7 @@ impl Surface {
              .as_ref()
              .map(|_| std::time::Instant::now());
          self.pending.borrow().store(false, Ordering::Release);
@@ -6542,7 +6780,7 @@ index ad903ef..b3ba826 100644
          let messages: Vec<Message> = match &*self.rx.borrow() {
              Some(rx) => rx.try_iter().collect(),
              None => return,
-@@ -1367,6 +1626,9 @@ impl Surface {
+@@ -1367,6 +1628,9 @@ impl Surface {
      /// Handles what the engine sent; true when it applied a batch.
      fn handle(self: &Rc<Self>, message: Message) -> bool {
          match message {
@@ -6552,7 +6790,7 @@ index ad903ef..b3ba826 100644
              Message::Batch(batch) => {
                  self.apply(&batch);
                  return true;
-@@ -1390,12 +1652,16 @@ impl Surface {
+@@ -1390,12 +1654,16 @@ impl Surface {
              Message::Resized(..) => self.resize_late.set(false),
              // A module's main-thread function: this surface is current
              // while it runs (`crate::element_bounds`, `crate::presenting_window`).
@@ -6570,7 +6808,7 @@ index ad903ef..b3ba826 100644
          crate::access::prepare(batch);
          // The toasts' and the badge's COM calls to the shell may pump the
          // thread's messages (a tick, a deadline's timer, which write the
-@@ -1699,6 +1965,7 @@ impl Surface {
+@@ -1699,6 +1967,7 @@ impl Surface {
          if self.mounter.try_borrow_mut().is_err() {
              return;
          }
@@ -6578,7 +6816,7 @@ index ad903ef..b3ba826 100644
          let started = self
              .fps
              .borrow()
-@@ -1809,20 +2076,25 @@ pub(crate) fn items_placed(
+@@ -1809,20 +2078,25 @@ pub(crate) fn items_placed(
  /// The composed items a window's frame drew (`last`: what its last frame
  /// drew), where they go, and its layers: tells them, and the ones no
  /// longer drawn, and stacks them in `composition`
@@ -6607,7 +6845,7 @@ index ad903ef..b3ba826 100644
      }
      for item in &old {
          if !composed.iter().any(|c| Rc::ptr_eq(&c.item, item)) {
-@@ -1836,7 +2108,11 @@ pub(crate) fn composed_placed(
+@@ -1836,7 +2110,11 @@ pub(crate) fn composed_placed(
      }
      if let Some(composition) = composition {
          composition.arrange(&visuals, layers);
@@ -6619,7 +6857,7 @@ index ad903ef..b3ba826 100644
  }
  
  /// What changed in a window since its last frame: the main window's
-@@ -2195,6 +2471,66 @@ mod tests {
+@@ -2195,6 +2473,66 @@ mod tests {
          assert!(!surface.wants_frames());
      }
  
@@ -6686,7 +6924,7 @@ index ad903ef..b3ba826 100644
      #[test]
      fn a_sent_shader_wake_returns_to_the_loop_before_installing() {
          let surface = Surface::new(Environment::default());
-@@ -2288,6 +2624,18 @@ mod tests {
+@@ -2288,6 +2626,18 @@ mod tests {
              *surface.shader_device.borrow(),
              ShaderDevice::Unopened
          ));
@@ -6705,7 +6943,7 @@ index ad903ef..b3ba826 100644
      }
  
      #[test]
-@@ -2653,6 +3001,78 @@ mod tests {
+@@ -2653,6 +3003,78 @@ mod tests {
          nsh_core::prelude::view()
      }
  
@@ -6785,7 +7023,7 @@ index ad903ef..b3ba826 100644
      /// engine running), a wake-up a handler there pumps waits on the drain
      /// alone, the mounter free, and is asked for again after it: the
 diff --git a/src/system.rs b/src/system.rs
-index 0d6d907..02c369b 100644
+index 0d6d907..b16c419 100644
 --- a/src/system.rs
 +++ b/src/system.rs
 @@ -14,9 +14,10 @@
@@ -6900,7 +7138,7 @@ index 0d6d907..02c369b 100644
              if !written {
                  log::debug!("windows: cannot set the clipboard");
              }
-@@ -1114,6 +1127,9 @@ pub(crate) fn window_resized(surface: &Surface, id: NodeId, width: f32, height:
+@@ -1114,8 +1127,13 @@ pub(crate) fn window_resized(surface: &Surface, id: NodeId, width: f32, height:
  
  /// Hosts a new overlay over `surface`'s views and fades it in.
  fn add_overlay(surface: &Rc<Surface>, serial: u64, kind: OverlayKind) {
@@ -6908,9 +7146,36 @@ index 0d6d907..02c369b 100644
 +        crate::text_input::sensitive::covered(surface, &root);
 +    }
      if matches!(kind, OverlayKind::Dialog(_)) {
-         // Its keys (Return, Escape) are the window's, not a page's.
+-        // Its keys (Return, Escape) are the window's, not a page's.
++        // Its keys (Return, Escape) are the window's, not a page's; a field key removed before
++        // it covered the window, or held under it, does nothing.
++        crate::text_input::sensitive::turn::cancel();
          crate::native::take_keyboard(surface);
-@@ -2275,6 +2291,9 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+     }
+     let env = surface.environment.get();
+@@ -2245,13 +2263,18 @@ pub(crate) fn dialog_point(
+ pub(crate) fn dialog_shown(surface: &Surface) -> bool {
+     // The dialog is modal over the window that showed it, not the app:
+     // another window's keyboard is its own.
+-    let window = surface.input_root().id();
++    dialog_over(surface, surface.input_root().id()).unwrap_or(true)
++}
++
++/// Whether a dialog is shown over `surface`'s window `window`; `None` while the overlays are
++/// being changed (the thread's key hook reads this).
++pub(crate) fn dialog_over(surface: &Surface, window: NodeId) -> Option<bool> {
+     OVERLAYS.with(|overlays| {
+-        overlays.borrow().iter().any(|overlay| {
++        Some(overlays.try_borrow().ok()?.iter().any(|overlay| {
+             overlay.key == surface.key()
+                 && matches!(&overlay.kind, OverlayKind::Dialog(d)
+                     if d.window == window && !d.closing.get())
+-        })
++        }))
+     })
+ }
+ 
+@@ -2275,6 +2298,9 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
      });
      match top {
          Some(dialog) => {
@@ -6920,7 +7185,7 @@ index 0d6d907..02c369b 100644
              dialog.key(event);
              true
          }
-@@ -2305,36 +2324,41 @@ pub(crate) fn set_clipboard_item(text: &str, html: Option<&str>) -> bool {
+@@ -2305,36 +2331,41 @@ pub(crate) fn set_clipboard_item(text: &str, html: Option<&str>) -> bool {
  }
  
  /// Puts `text` on the clipboard (Unicode text).
@@ -6981,7 +7246,7 @@ index 0d6d907..02c369b 100644
          }
          let _ = CloseClipboard();
          ok
-@@ -2608,6 +2632,26 @@ pub(crate) fn clipboard_has_text() -> bool {
+@@ -2608,6 +2639,26 @@ pub(crate) fn clipboard_has_text() -> bool {
  mod tests {
      use super::*;
  
@@ -9128,7 +9393,7 @@ index 0000000..52fdf7b
 +    }
 +}
 diff --git a/src/text_input.rs b/src/text_input.rs
-index d0da5e7..f487a99 100644
+index d0da5e7..5156afa 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
 @@ -1,3 +1,4 @@
@@ -9163,7 +9428,7 @@ index d0da5e7..f487a99 100644
      Some(input.text())
  }
  
-@@ -307,6 +313,11 @@ pub(crate) struct InputState {
+@@ -307,6 +313,13 @@ pub(crate) struct InputState {
      /// Number of times `record()` re-recorded RichEdit into a command list.
      #[cfg(test)]
      record_count: Cell<u32>,
@@ -9172,10 +9437,12 @@ index d0da5e7..f487a99 100644
 +    admission: RefCell<Option<sensitive::Admission>>,
 +    group: std::cell::OnceCell<Box<sensitive::Group>>,
 +    awaiting_first_admission: Cell<bool>,
++    /// The input method is detached from this sensitive field's windows, as of its last focus.
++    ime_off: Cell<bool>,
  }
  
  /// Creates and configures a windowless RichEdit control with `bits`.
-@@ -423,6 +434,10 @@ impl InputState {
+@@ -423,6 +436,11 @@ impl InputState {
                  record_retries: Cell::new(0),
                  #[cfg(test)]
                  record_count: Cell::new(0),
@@ -9183,10 +9450,11 @@ index d0da5e7..f487a99 100644
 +                admission: RefCell::default(),
 +                group: std::cell::OnceCell::new(),
 +                awaiting_first_admission: Cell::new(true),
++                ime_off: Cell::new(false),
              }
          })
      }
-@@ -462,6 +477,10 @@ impl InputState {
+@@ -462,6 +480,10 @@ impl InputState {
  
      /// The text, its line breaks `\n`, in UTF-16 units.
      fn units(&self) -> Vec<u16> {
@@ -9197,7 +9465,7 @@ index d0da5e7..f487a99 100644
          let Some(mut units) = self.with_editor(Editor::text_units) else {
              return Vec::new();
          };
-@@ -504,12 +523,25 @@ impl InputState {
+@@ -504,12 +526,25 @@ impl InputState {
          let Some(max) = self.config.borrow().max_length else {
              return text;
          };
@@ -9228,7 +9496,7 @@ index d0da5e7..f487a99 100644
      }
  
      /// RichEdit's limit (`TxGetMaxLength`) for `maxLength`. RichEdit counts
-@@ -524,12 +556,8 @@ impl InputState {
+@@ -524,12 +559,8 @@ impl InputState {
      /// cut their text by characters first ([`InputState::fit`]) and lift
      /// the limit ([`uncut`]), so they fill the room exactly.
      fn limit(&self) -> u32 {
@@ -9243,7 +9511,7 @@ index d0da5e7..f487a99 100644
      }
  
      fn set_limit(&self, units: u32) {
-@@ -589,6 +617,13 @@ impl InputState {
+@@ -589,6 +620,13 @@ impl InputState {
          if self.use_gdi.get() {
              bits &= !TXTBIT_D2DDWRITE;
          }
@@ -9257,7 +9525,7 @@ index d0da5e7..f487a99 100644
          bits
      }
  
-@@ -917,7 +952,9 @@ impl InputState {
+@@ -917,7 +955,9 @@ impl InputState {
      /// before swapping `self.editor` so any read/write error keeps the previous
      /// editor intact and preserves `pending_gdi` for retry at the next safe point.
      fn ensure_editor_mode(&self, use_gdi: bool) {
@@ -9268,7 +9536,7 @@ index d0da5e7..f487a99 100644
              self.pending_gdi.set(None);
              return;
          }
-@@ -1151,8 +1188,11 @@ impl InputState {
+@@ -1151,8 +1191,11 @@ impl InputState {
          );
          // Spelling (and the touch keyboard's suggestions) where the app
          // wants corrections: never in a password, shown or not.
@@ -9282,7 +9550,7 @@ index d0da5e7..f487a99 100644
          drop(config);
          if !composing && self.applied_lcid.get() != target_lcid {
              apply_lcid_to(e, target_lcid.unwrap_or(0));
-@@ -1176,14 +1216,14 @@ impl InputState {
+@@ -1176,14 +1219,14 @@ impl InputState {
          let Some(max) = self.config.borrow().max_length else {
              return i32::MAX as u32;
          };
@@ -9305,7 +9573,7 @@ index d0da5e7..f487a99 100644
      }
  
      /// Reports how far several lines scrolled, the text's height and the
-@@ -1363,6 +1403,10 @@ impl InputState {
+@@ -1363,6 +1406,10 @@ impl InputState {
  
  impl Hosted for InputState {
      fn draw(&self, cx: &mut DrawCx<'_>, size: (f32, f32)) {
@@ -9316,7 +9584,7 @@ index d0da5e7..f487a99 100644
          // Compute updated origin and host window before borrowing the editor,
          // deferring RichEdit's `update_client_on` until inside `e.drawing()`
          // so `OnTxPropertyBitsChange(TXTBIT_CLIENTRECTCHANGE)` does not fire
-@@ -1510,6 +1554,7 @@ impl Hosted for InputState {
+@@ -1510,6 +1557,7 @@ impl Hosted for InputState {
          // cells) shows nothing of its text.
          let text_alpha = alpha(color);
          if text_alpha > 0.0
@@ -9324,7 +9592,7 @@ index d0da5e7..f487a99 100644
              && let Some(drawn) = &*self.drawn.borrow()
          {
              let faded = text_alpha < 1.0;
-@@ -1774,9 +1819,15 @@ fn dwrite_align(config: &InputConfig) -> DWRITE_TEXT_ALIGNMENT {
+@@ -1774,9 +1822,15 @@ fn dwrite_align(config: &InputConfig) -> DWRITE_TEXT_ALIGNMENT {
  #[derive(Default)]
  struct Focus {
      view: Option<NshView>,
@@ -9340,7 +9608,7 @@ index d0da5e7..f487a99 100644
  thread_local! {
      /// The focus of each surface of this thread, by surface key.
      static FOCUS: RefCell<FxHashMap<u64, Focus>> = RefCell::default();
-@@ -1788,6 +1839,11 @@ fn input_of(view: &NshView) -> Option<Rc<InputState>> {
+@@ -1788,6 +1842,11 @@ fn input_of(view: &NshView) -> Option<Rc<InputState>> {
      view.state().input.clone()
  }
  
@@ -9352,7 +9620,7 @@ index d0da5e7..f487a99 100644
  /// The field's text, whether it is read-only and whether it is secure, for
  /// UI Automation's Value pattern ([`crate::access`]).
  #[allow(dead_code)] // For `crate::access`'s Value pattern.
-@@ -1800,8 +1856,8 @@ pub(crate) fn accessible_value(view: &NshView) -> Option<crate::access::FieldVal
+@@ -1800,8 +1859,8 @@ pub(crate) fn accessible_value(view: &NshView) -> Option<crate::access::FieldVal
          } else {
              input.text()
          },
@@ -9363,7 +9631,7 @@ index d0da5e7..f487a99 100644
      })
  }
  
-@@ -1813,7 +1869,8 @@ pub(crate) fn set_accessible_value(surface: &Rc<Surface>, view: &NshView, text:
+@@ -1813,7 +1872,8 @@ pub(crate) fn set_accessible_value(surface: &Rc<Surface>, view: &NshView, text:
      let Some(input) = input_of(view) else {
          return false;
      };
@@ -9373,7 +9641,7 @@ index d0da5e7..f487a99 100644
          return false;
      }
      let text = pasted(text, input.multiline());
-@@ -1832,7 +1889,7 @@ pub(crate) fn insert_text(view: &NshView, text: &str) {
+@@ -1832,7 +1892,7 @@ pub(crate) fn insert_text(view: &NshView, text: &str) {
      let Some(input) = input_of(view) else {
          return;
      };
@@ -9382,7 +9650,7 @@ index d0da5e7..f487a99 100644
          return;
      }
      let text = pasted(text, input.multiline());
-@@ -1853,13 +1910,70 @@ pub(crate) fn insert_text(view: &NshView, text: &str) {
+@@ -1853,13 +1913,70 @@ pub(crate) fn insert_text(view: &NshView, text: &str) {
  pub(crate) fn focused(surface: &Surface) -> Option<NshView> {
      let view = FOCUS.with(|f| f.borrow().get(&surface.key()).and_then(|f| f.view.clone()))?;
      // A field the app removed loses the focus quietly (its node is gone).
@@ -9454,7 +9722,7 @@ index d0da5e7..f487a99 100644
  /// Updates RichEdit's client origin and IME placement when the surface's
  /// focused field lies inside `ancestor` (used on motion-cache hits where
  /// descendant `draw` calls are skipped).
-@@ -1900,6 +2014,11 @@ pub(crate) fn blink_caret_for_test(view: &NshView) {
+@@ -1900,6 +2017,11 @@ pub(crate) fn blink_caret_for_test(view: &NshView) {
  /// `view` was removed ([`crate::input::removed`]): a field in it loses the
  /// focus without a blur, its `FOCUSED` state cleared.
  pub(crate) fn removed(surface: &Surface, view: &NshView) {
@@ -9466,7 +9734,7 @@ index d0da5e7..f487a99 100644
      let field = FOCUS.with(|f| f.borrow().get(&surface.key()).and_then(|f| f.view.clone()));
      if let Some(field) = field
          && crate::input::holds(view, &field)
-@@ -1907,6 +2026,7 @@ pub(crate) fn removed(surface: &Surface, view: &NshView) {
+@@ -1907,6 +2029,7 @@ pub(crate) fn removed(surface: &Surface, view: &NshView) {
          drop_quietly(surface, &field);
          crate::input::set_state(surface, &field, state::FOCUSED, false);
      }
@@ -9474,7 +9742,7 @@ index d0da5e7..f487a99 100644
  }
  
  /// The focused `field` loses the focus without a word.
-@@ -1928,6 +2048,7 @@ fn drop_quietly(surface: &Surface, field: &NshView) {
+@@ -1928,6 +2051,7 @@ fn drop_quietly(surface: &Surface, field: &NshView) {
  /// now, while the thread is alive, rather than with the thread's locals,
  /// whose destruction order is undefined (#1767).
  pub(crate) fn stopped(surface: &Surface) {
@@ -9482,7 +9750,7 @@ index d0da5e7..f487a99 100644
      let view = FOCUS.with(|f| {
          f.borrow_mut()
              .get_mut(&surface.key())
-@@ -1954,10 +2075,23 @@ fn window_active(surface: &Surface) -> bool {
+@@ -1954,10 +2078,23 @@ fn window_active(surface: &Surface) -> bool {
  /// Moves the surface's focus to `view` (or nowhere), reporting the blur of
  /// the field that had it, then the focus of the new one.
  fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
@@ -9507,7 +9775,7 @@ index d0da5e7..f487a99 100644
      if let Some(view) = view {
          // A custom view of this window gives its keyboard focus to the
          // field, as the field's gives way to the view's
-@@ -1976,6 +2110,10 @@ fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
+@@ -1976,8 +2113,14 @@ fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
              input.select_on_up.set(false);
              input.with_editor(|e| e.set_focus(false));
              process(surface, old, &input);
@@ -9517,8 +9785,12 @@ index d0da5e7..f487a99 100644
 +            }
          }
          FOCUS.with(|f| f.borrow_mut().entry(surface.key()).or_default().view = None);
++        // A key removed for the old field, not yet dispatched, and its held presses end with it.
++        sensitive::turn::cancel();
          crate::input::set_state(surface, old, state::FOCUSED, false);
-@@ -1987,6 +2125,7 @@ fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
+         send(surface, old, EventKind::Blur, || EventPayload::None);
+         old.changed();
+@@ -1987,6 +2130,7 @@ fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
      {
          FOCUS.with(|f| f.borrow_mut().entry(surface.key()).or_default().view = Some(view.clone()));
          input.focused.set(true);
@@ -9526,7 +9798,15 @@ index d0da5e7..f487a99 100644
          input.record_retries.set(0);
          input.active.set(window_active(surface));
          input.follow(view);
-@@ -2018,7 +2157,7 @@ fn update_ime(surface: &Surface) {
+@@ -2013,16 +2157,25 @@ fn set_focus(surface: &Rc<Surface>, view: Option<&NshView>) {
+ /// field and on the host window RichEdit reads its input context from, and
+ /// detaches it from every other window of the surface.
+ fn update_ime(surface: &Surface) {
+-    let shown = FOCUS
+-        .with(|f| f.borrow().get(&surface.key()).and_then(|f| f.view.clone()))
++    let focused = FOCUS.with(|f| f.borrow().get(&surface.key()).and_then(|f| f.view.clone()));
++    let shown = focused
++        .clone()
          .filter(|v| {
              input_of(v).is_some_and(|input| {
                  let c = input.config.borrow();
@@ -9535,7 +9815,41 @@ index d0da5e7..f487a99 100644
              })
          })
          .map(|v| crate::app_window::hwnd_showing(surface, &v));
-@@ -2100,8 +2239,11 @@ pub(crate) fn ime(
++    // A sensitive field's windows must really be detached, or it types nothing.
++    let sensitive = focused.and_then(|v| {
++        let input = input_of(&v).filter(|input| input.is_sensitive())?;
++        Some((input, crate::app_window::hwnd_showing(surface, &v)))
++    });
+     let host = surface.hwnd();
++    let mut detached = sensitive
++        .as_ref()
++        .is_some_and(|(_, w)| !w.is_invalid() && !host.is_invalid());
+     for hwnd in crate::app_window::hwnds(surface).into_iter().chain([host]) {
+         if hwnd.is_invalid() {
+             continue;
+@@ -2030,9 +2183,19 @@ fn update_ime(surface: &Surface) {
+         let on = shown.is_some_and(|w| hwnd == w || hwnd == host);
+         // SAFETY: plain calls on the surface's live windows; a null context
+         // with no flags detaches the IME, IACE_DEFAULT restores the window's own.
+-        unsafe {
+-            let _ = ImmAssociateContextEx(hwnd, HIMC::default(), if on { IACE_DEFAULT } else { 0 });
++        let done = unsafe {
++            ImmAssociateContextEx(hwnd, HIMC::default(), if on { IACE_DEFAULT } else { 0 })
+         }
++        .as_bool();
++        if sensitive
++            .as_ref()
++            .is_some_and(|(_, w)| hwnd == *w || hwnd == host)
++        {
++            detached &= done && !on;
++        }
++    }
++    if let Some((input, _)) = sensitive {
++        input.ime_off.set(detached);
+     }
+ }
+ 
+@@ -2100,8 +2263,11 @@ pub(crate) fn ime(
      wparam: WPARAM,
      lparam: LPARAM,
  ) -> Option<LRESULT> {
@@ -9548,7 +9862,7 @@ index d0da5e7..f487a99 100644
      let lparam = if msg == WM_IME_SETCONTEXT {
          // The composition is drawn in the field, not in the IME's own
          // window.
-@@ -2246,6 +2388,9 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
+@@ -2246,6 +2412,9 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
      let Some(notes) = input.with_editor(Editor::take_notes) else {
          return false;
      };
@@ -9558,7 +9872,7 @@ index d0da5e7..f487a99 100644
      let started = notes
          .composition_start
          .map(|(start, end, len)| (start, len.saturating_sub(end)));
-@@ -2344,13 +2489,25 @@ fn char_count(units: &[u16]) -> usize {
+@@ -2344,13 +2513,25 @@ fn char_count(units: &[u16]) -> usize {
  
  /// Return submitted the input (`blur`: and unfocuses it).
  fn submit(surface: &Rc<Surface>, view: &NshView, input: &InputState, blur: bool) {
@@ -9586,7 +9900,7 @@ index d0da5e7..f487a99 100644
          set_focus(surface, None);
      }
  }
-@@ -2394,7 +2551,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
+@@ -2394,7 +2575,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
                  || old.locale != config.locale
                  || input.font_generation.get() != crate::text::font_generation(),
              old.editable != config.editable || old.secure != config.secure,
@@ -9595,7 +9909,7 @@ index d0da5e7..f487a99 100644
          )
      };
      if font_changed {
-@@ -2407,16 +2564,24 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
+@@ -2407,16 +2588,24 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
      input.record_retries.set(0);
      input.placeholder.borrow_mut().take();
      *input.config.borrow_mut() = config.clone();
@@ -9621,7 +9935,7 @@ index d0da5e7..f487a99 100644
      }
      place(view, &input);
      // A built-in bar (newly) taking the indicator's place hears where the
-@@ -2428,19 +2593,42 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
+@@ -2428,19 +2617,42 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
  
  /// Focuses the field once it is on screen (the batch that made it may
  /// insert it after configuring it).
@@ -9670,7 +9984,7 @@ index d0da5e7..f487a99 100644
      });
  }
  
-@@ -2480,6 +2668,10 @@ pub(crate) fn value(view: &NshView, text: &str, count: u32) -> bool {
+@@ -2480,6 +2692,10 @@ pub(crate) fn value(view: &NshView, text: &str, count: u32) -> bool {
      let Some(input) = input_of(view) else {
          return false;
      };
@@ -9681,7 +9995,7 @@ index d0da5e7..f487a99 100644
      if input.is_composing() {
          input.pending.replace(Some((text.to_owned(), count)));
          return false;
-@@ -2565,6 +2757,16 @@ fn surface_of(view: &NshView) -> Option<Rc<Surface>> {
+@@ -2565,6 +2781,16 @@ fn surface_of(view: &NshView) -> Option<Rc<Surface>> {
  /// `focus()`.
  pub(crate) fn focus(view: &NshView) {
      if let Some(surface) = surface_of(view) {
@@ -9698,7 +10012,7 @@ index d0da5e7..f487a99 100644
          focus_selecting(&surface, view);
      }
  }
-@@ -2588,15 +2790,17 @@ fn focus_selecting(surface: &Rc<Surface>, view: &NshView) {
+@@ -2588,15 +2814,17 @@ fn focus_selecting(surface: &Rc<Surface>, view: &NshView) {
  
  /// `blur()`.
  pub(crate) fn blur(view: &NshView) {
@@ -9720,7 +10034,7 @@ index d0da5e7..f487a99 100644
      set_focus(surface, None);
  }
  
-@@ -2637,23 +2841,35 @@ pub(crate) fn set_selection(view: &NshView, start: u32, end: u32) {
+@@ -2637,23 +2865,36 @@ pub(crate) fn set_selection(view: &NshView, start: u32, end: u32) {
  /// Characters typed (`WM_CHAR`, the script's `type`). Control characters
  /// are keys ([`key`] handles Return, Backspace and Tab).
  pub(crate) fn char_input(surface: &Rc<Surface>, text: &str) {
@@ -9733,7 +10047,8 @@ index d0da5e7..f487a99 100644
      };
 -    let text: String = text.chars().filter(|c| !c.is_control()).collect();
 -    if text.is_empty() || !input.config.borrow().editable {
-+    if !input.config.borrow().editable {
++    // A sensitive field's text comes only from its own keys (`sensitive::turn`) and `fill`.
++    if !input.config.borrow().editable || input.is_sensitive() {
 +        return;
 +    }
 +    let filtered;
@@ -9762,7 +10077,7 @@ index d0da5e7..f487a99 100644
          key_press(surface, &view, key_of(fit));
      }
  }
-@@ -2662,10 +2878,12 @@ pub(crate) fn char_input(surface: &Rc<Surface>, text: &str) {
+@@ -2662,10 +2903,12 @@ pub(crate) fn char_input(surface: &Rc<Surface>, text: &str) {
  /// the focus (an app in the background keeps its field), without a caret.
  pub(crate) fn window_focus(surface: &Rc<Surface>, focused_window: bool) {
      FOCUS.with(|f| f.borrow_mut().entry(surface.key()).or_default().inactive = !focused_window);
@@ -9777,7 +10092,7 @@ index d0da5e7..f487a99 100644
          input.dragging.set(false);
          input.select_on_up.set(false);
          input.caret_on.set(true);
-@@ -2673,6 +2891,9 @@ pub(crate) fn window_focus(surface: &Rc<Surface>, focused_window: bool) {
+@@ -2673,6 +2916,9 @@ pub(crate) fn window_focus(surface: &Rc<Surface>, focused_window: bool) {
          process(surface, &view, &input);
          view.changed();
      }
@@ -9787,7 +10102,7 @@ index d0da5e7..f487a99 100644
      if focused_window {
          update_ime(surface);
      }
-@@ -2868,6 +3089,22 @@ pub(crate) fn open_edit_menu(
+@@ -2868,6 +3114,22 @@ pub(crate) fn open_edit_menu(
  
      use crate::chrome::{Action, LocalItem};
      crate::chrome::close_edit_menu(surface);
@@ -9810,7 +10125,7 @@ index d0da5e7..f487a99 100644
      let items: Vec<LocalItem> = [A::Cut, A::Copy, A::Paste, A::SelectAll]
          .into_iter()
          .filter(|a| actions.contains(a))
-@@ -2878,8 +3115,11 @@ pub(crate) fn open_edit_menu(
+@@ -2878,8 +3140,11 @@ pub(crate) fn open_edit_menu(
                  A::Paste => MenuRole::Paste,
                  _ => MenuRole::SelectAll,
              };
@@ -9823,7 +10138,7 @@ index d0da5e7..f487a99 100644
                  if a == A::Paste {
                      if let Some(input) = input_of(&target) {
                          paste(s, &target, &input);
-@@ -2903,10 +3143,13 @@ pub(crate) fn open_edit_menu(
+@@ -2903,10 +3168,13 @@ pub(crate) fn open_edit_menu(
      if items.is_empty() {
          return;
      }
@@ -9841,7 +10156,7 @@ index d0da5e7..f487a99 100644
  }
  
  /// A right click on field `view`, or the Menu key or Shift+F10 in it: it
-@@ -2923,28 +3166,39 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
+@@ -2923,28 +3191,39 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
      if focused(surface).as_ref() != Some(view) {
          set_focus(surface, Some(view));
      }
@@ -9886,7 +10201,7 @@ index d0da5e7..f487a99 100644
                  paste(s, &view, &input);
              }
          })
-@@ -2970,22 +3224,24 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
+@@ -2970,22 +3249,24 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
              item(
                  Some(MenuRole::Cut),
                  "",
@@ -9916,7 +10231,7 @@ index d0da5e7..f487a99 100644
                  paste_action,
              ),
              item(
-@@ -3006,6 +3262,7 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
+@@ -3006,6 +3287,7 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, view: &NshView, at: Option<(f3
          // At a corner of the field (the keyboard's menu): a right-to-left
          // layout's is its bottom-end one, which the menu opens leftwards from.
          at.is_some() && surface.mounter.try_borrow().is_ok_and(|m| m.rtl),
@@ -9924,7 +10239,7 @@ index d0da5e7..f487a99 100644
      );
  }
  
-@@ -3069,12 +3326,28 @@ fn copy_is_elsewhere(surface: &Surface, input: &InputState) -> bool {
+@@ -3069,12 +3351,28 @@ fn copy_is_elsewhere(surface: &Surface, input: &InputState) -> bool {
          && (crate::text::has_selection(surface) || crate::selectable_view::has_selection(surface))
  }
  
@@ -9955,7 +10270,7 @@ index d0da5e7..f487a99 100644
          return false;
      };
      let Some(input) = input_of(&view) else {
-@@ -3087,6 +3360,25 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3087,6 +3385,25 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
      };
      let vk = event.vk;
      input.follow(&view);
@@ -9981,7 +10296,7 @@ index d0da5e7..f487a99 100644
      // Keys RichEdit takes as they are.
      let forward = |input: &InputState| {
          send_key(input, vk, m);
-@@ -3107,7 +3399,7 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3107,7 +3424,7 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
              if !editable {
                  return true;
              }
@@ -9990,7 +10305,7 @@ index d0da5e7..f487a99 100644
              send_key(&input, vk, m);
              // Backspace in an empty field deletes nothing but is still a
              // key press; Shift+Delete cuts, which is no key press.
-@@ -3136,6 +3428,7 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3136,6 +3453,7 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
                          }
                      }
                  }
@@ -9998,7 +10313,7 @@ index d0da5e7..f487a99 100644
                  Some(blur) => submit(surface, &view, &input, blur),
              }
              true
-@@ -3149,9 +3442,21 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3149,9 +3467,21 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
              }
              if !m.ctrl && !m.alt && !event.repeat {
                  key_press(surface, &view, "Escape");
@@ -10020,7 +10335,7 @@ index d0da5e7..f487a99 100644
          _ if m.ctrl && !m.alt => match vk {
              // A copy with nothing selected in the field is for the selection
              // of the text around it, which goes on to `text::key` and
-@@ -3164,12 +3469,6 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3164,12 +3494,6 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
              // and cuts nothing).
              0x41 | 0x43 | 0x58 => forward(&input),
              _ if vk == VK_INSERT.0 && !m.shift => forward(&input),
@@ -10033,7 +10348,7 @@ index d0da5e7..f487a99 100644
              0x5A if !m.shift => {
                  if editable {
                      input.send(EM_UNDO, 0, 0);
-@@ -3186,12 +3485,6 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3186,12 +3510,6 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
              }
              _ => false,
          },
@@ -10046,7 +10361,7 @@ index d0da5e7..f487a99 100644
          _ => false,
      }
  }
-@@ -3201,6 +3494,18 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3201,6 +3519,18 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
  /// `pasteBehavior` says. The clipboard is read only here, on the user's
  /// paste.
  fn paste(surface: &Surface, view: &NshView, input: &InputState) {
@@ -10065,7 +10380,7 @@ index d0da5e7..f487a99 100644
      let text = crate::system::clipboard_text();
      let mut paste = nsh_core::PasteEvent::new(text.unwrap_or_default());
      if view.state().events.contains(EventKind::Paste) {
-@@ -3210,7 +3515,15 @@ fn paste(surface: &Surface, view: &NshView, input: &InputState) {
+@@ -3210,7 +3540,15 @@ fn paste(surface: &Surface, view: &NshView, input: &InputState) {
          }
          paste.uris = crate::system::clipboard_files();
      }
@@ -10082,7 +10397,7 @@ index d0da5e7..f487a99 100644
  }
  
  /// Pastes `paste` into `view` as the user's paste of it does: reports it
-@@ -3220,8 +3533,17 @@ fn paste_content(
+@@ -3220,8 +3558,17 @@ fn paste_content(
      surface: &Surface,
      view: &NshView,
      input: &InputState,
@@ -10101,7 +10416,7 @@ index d0da5e7..f487a99 100644
      let text = paste.text.clone();
      if view.state().events.contains(EventKind::Paste) {
          surface.event(
-@@ -3247,12 +3569,12 @@ pub(crate) fn paste_focused(
+@@ -3247,12 +3594,12 @@ pub(crate) fn paste_focused(
      surface: &Surface,
      content: nsh_core::PasteEvent,
  ) -> Result<(), String> {
@@ -10116,7 +10431,7 @@ index d0da5e7..f487a99 100644
      Ok(())
  }
  
-@@ -4691,6 +5013,9 @@ mod tests {
+@@ -4691,6 +5038,9 @@ mod tests {
      fn registered_font_resolves_and_renders_after_input_creation() {
          use nsh_core::TextEngine;
  
@@ -10126,7 +10441,7 @@ index d0da5e7..f487a99 100644
          let surface = Surface::new(Default::default());
          let (view, input, cfg) =
              make_input_with_family(&surface, 201, "PacifInp, Consolas, monospace", "gpMM");
-@@ -5239,6 +5564,10 @@ mod tests {
+@@ -5239,6 +5589,10 @@ mod tests {
  
      #[test]
      fn failed_composition_end_migration_preserves_pending_gdi_until_retry_succeeds() {
@@ -10190,7 +10505,7 @@ index 5303d08..8df53ed 100644
              overflow: None,
              live: None,
 diff --git a/src/window.rs b/src/window.rs
-index 92c5669..7af5dcd 100644
+index 92c5669..a31f5ea 100644
 --- a/src/window.rs
 +++ b/src/window.rs
 @@ -1,3 +1,4 @@
@@ -10198,7 +10513,53 @@ index 92c5669..7af5dcd 100644
  //! The Win32 side of a surface: its window, the window procedure, wake-ups
  //! from other threads and the frame ticker.
  //!
-@@ -792,13 +793,13 @@ pub(crate) fn set_foreground(hwnd: HWND) {
+@@ -108,6 +109,9 @@ pub(crate) const WM_NSH_SYSKEYDOWN: u32 = WM_APP + 13;
+ const WM_NSH_ROOT_PRESS: u32 = WM_APP + 14;
+ /// The worker published this surface's shader device. No payload crosses the window.
+ pub(crate) const WM_NSH_SHADER_READY: u32 = WM_APP + 15;
++/// A key a focused sensitive field owns, as the thread's hook left it: `wParam` is its turn id
++/// ([`crate::text_input::sensitive::turn`]), `lParam` 0. `TranslateMessage` ignores it.
++pub(crate) const WM_NSH_FIELDKEY: u32 = WM_APP + 16;
+ 
+ /// How often the ticker asks for the compositor again while nothing
+ /// composes ([`Ticker`]): frames resume within this once it does.
+@@ -182,6 +186,17 @@ pub(crate) fn instance() -> HINSTANCE {
+         .unwrap_or_default()
+ }
+ 
++thread_local! {
++    /// This thread's `WH_GETMESSAGE` hook is installed.
++    static HOOKED: Cell<bool> = const { Cell::new(false) };
++}
++
++/// Whether this thread's `WH_GETMESSAGE` hook is installed: without it, a key could be translated
++/// before the window sees it, so no sensitive field types here.
++pub(crate) fn hooked() -> bool {
++    HOOKED.get()
++}
++
+ fn register_classes() {
+     thread_local! {
+         static DONE: Cell<bool> = const { Cell::new(false) };
+@@ -216,13 +231,12 @@ fn register_classes() {
+         // sees the key down before the caller's `TranslateMessage` (a
+         // thread hook needs no DLL), and the private message it leaves
+         // carries the key to the window procedure untranslated.
+-        if let Err(error) =
+-            SetWindowsHookExW(WH_GETMESSAGE, Some(get_message), None, GetCurrentThreadId())
+-        {
+-            log::warn!(
++        match SetWindowsHookExW(WH_GETMESSAGE, Some(get_message), None, GetCurrentThreadId()) {
++            Ok(_) => HOOKED.set(true),
++            Err(error) => log::warn!(
+                 target: "nsh::window",
+                 "the key pretranslation hook was not installed: {error}"
+-            );
++            ),
+         }
+         if let Ok(hwnd) = CreateWindowExW(
+             WINDOW_EX_STYLE(0),
+@@ -792,13 +806,13 @@ pub(crate) fn set_foreground(hwnd: HWND) {
      if old == Some(hwnd) {
          return;
      }
@@ -10215,7 +10576,40 @@ index 92c5669..7af5dcd 100644
          match app_window_root(h) {
              Some(id) => crate::app_window::state_changed(&surface, id),
              None => crate::window_state::report_main(&surface),
-@@ -1350,6 +1351,20 @@ unsafe extern "system" fn window_proc(
+@@ -1134,9 +1148,10 @@ pub(crate) fn run_loop() -> i32 {
+     // SAFETY: the standard message loop.
+     unsafe {
+         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
++            crate::text_input::sensitive::turn::outer_loop();
+             // The thread hook does this before `GetMessage` returns; this
+             // also covers a hook that could not be installed.
+-            crate::keyboard::suppress_translation(&mut msg);
++            crate::keyboard::suppress_translation(&mut msg, true);
+             let _ = TranslateMessage(&msg);
+             DispatchMessageW(&msg);
+         }
+@@ -1300,15 +1315,17 @@ unsafe extern "system" fn root_proc(
+ }
+ 
+ /// The thread's `WH_GETMESSAGE` hook: sees each message just before the
+-/// caller's `TranslateMessage`, and takes a captured key down's text away
+-/// ([`crate::keyboard::suppress_translation`]).
++/// caller's `TranslateMessage`, and takes the text of a sensitive field's
++/// key or a captured key down away
++/// ([`crate::keyboard::suppress_translation`]). `wParam` says whether the
++/// message is being removed (`PM_REMOVE`) or only looked at.
+ unsafe extern "system" fn get_message(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+     // SAFETY: for a thread `WH_GETMESSAGE` hook with `nCode >= 0`, `lParam`
+     // is the `MSG` about to be returned to the caller.
+     if code >= 0
+         && let Some(msg) = unsafe { (lparam.0 as *mut MSG).as_mut() }
+     {
+-        crate::keyboard::suppress_translation(msg);
++        crate::keyboard::suppress_translation(msg, wparam.0 & PM_REMOVE.0 as usize != 0);
+     }
+     // SAFETY: the next hook, with the values this one got.
+     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+@@ -1350,6 +1367,20 @@ unsafe extern "system" fn window_proc(
          }
      }
      let surface = data.surface.upgrade();
@@ -10236,7 +10630,59 @@ index 92c5669..7af5dcd 100644
      // A window of the app's own hides or goes: in a background app the
      // main window gets the keyboard if this one would have had it.
      if data.window.is_some()
-@@ -1473,12 +1488,10 @@ fn handle(
+@@ -1466,6 +1497,51 @@ fn handle(
+     if surface.testing() && users_pointer(msg) {
+         return None;
+     }
++    // A key a sensitive field owns: only the turn removed just before runs, untranslated.
++    if msg == WM_NSH_FIELDKEY {
++        let Some(turn) = crate::text_input::sensitive::turn::take(wparam.0 as u64) else {
++            return Some(LRESULT(0));
++        };
++        let Some(_root) =
++            crate::app_window::enter(surface, data.window.unwrap_or(nsh_core::ROOT_ID))
++        else {
++            return Some(LRESULT(0));
++        };
++        let Some((original, wparam, lparam)) =
++            crate::text_input::sensitive::turn::run(surface, turn)
++        else {
++            return Some(LRESULT(0));
++        };
++        // Nothing in the app took the key: the window API first (Alt+F4's close policy), then
++        // the system's default handling, with no `TranslateMessage`.
++        if let Some(result) = window_api(surface, data, hwnd, original, wparam, lparam) {
++            // SAFETY: the system's default handling of the window's own message.
++            return Some(
++                result.unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, original, wparam, lparam) }),
++            );
++        }
++        // Alt+Space opens the window menu from its `WM_SYSCHAR`, which no translation made.
++        if original == WM_SYSKEYDOWN && wparam.0 == 0x20 {
++            // SAFETY: a plain send to this window.
++            return Some(unsafe {
++                SendMessageW(
++                    hwnd,
++                    WM_SYSCOMMAND,
++                    Some(WPARAM(SC_KEYMENU as usize)),
++                    Some(LPARAM(0x20)),
++                )
++            });
++        }
++        // SAFETY: the system's default handling of the key, untranslated.
++        return Some(unsafe { DefWindowProcW(hwnd, original, wparam, lparam) });
++    }
++    match msg {
++        WM_ENTERMENULOOP | WM_ENTERSIZEMOVE => {
++            crate::text_input::sensitive::turn::loop_entered(hwnd, msg == WM_ENTERMENULOOP);
++        }
++        WM_EXITMENULOOP | WM_EXITSIZEMOVE => crate::text_input::sensitive::turn::loop_left(),
++        _ => {}
++    }
+     // A captured key down, as the thread's hook left it: its characters
+     // were never made. Report it and run the key logic as for any other
+     // key down; with no characters to swallow, nothing of the queue is
+@@ -1473,12 +1549,10 @@ fn handle(
      if matches!(msg, WM_NSH_KEYDOWN | WM_NSH_SYSKEYDOWN) {
          // A window of the app's own handles its input in its own root, as
          // the key arm below does.
@@ -10251,7 +10697,7 @@ index 92c5669..7af5dcd 100644
              return Some(LRESULT(0));
          }
          // The capture rule went away between the hook and this dispatch (a
-@@ -1553,9 +1566,9 @@ fn handle(
+@@ -1553,9 +1627,9 @@ fn handle(
      let _root = match data.window {
          Some(id) => match crate::app_window::handle(surface, id, hwnd, msg, wparam, lparam) {
              Some(result) => return result,
@@ -10263,7 +10709,7 @@ index 92c5669..7af5dcd 100644
      };
      let scale = match data.window {
          Some(_) => dpi(hwnd) as f32 / 96.0,
-@@ -1584,12 +1597,7 @@ fn handle(
+@@ -1584,12 +1658,7 @@ fn handle(
      match msg {
          WM_NSH_WAKE => surface.drain(),
          WM_NSH_TICK => surface.tick(),
@@ -10277,7 +10723,7 @@ index 92c5669..7af5dcd 100644
          crate::tray::WM_NSH_TRAY => {
              crate::tray::message(surface, hwnd, wparam, lparam);
              return Some(LRESULT(0));
-@@ -1825,7 +1833,8 @@ fn handle(
+@@ -1825,7 +1894,8 @@ fn handle(
          }
          WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
              let event = key_event(msg, wparam, lparam);
@@ -10287,7 +10733,19 @@ index 92c5669..7af5dcd 100644
              if msg == WM_SYSKEYDOWN {
                  data.sys_char.set(handled);
              }
-@@ -1841,12 +1850,16 @@ fn handle(
+@@ -1836,17 +1906,28 @@ fn handle(
+         }
+         WM_SYSCHAR if data.sys_char.replace(false) => return Some(LRESULT(0)),
+         WM_CHAR => {
++            // A sensitive field takes no queued character: its text comes from its own keys.
++            if crate::text_input::receiving(surface)
++                .is_some_and(|f| crate::text_input::is_sensitive(&f))
++            {
++                data.surrogate.set(0);
++                return Some(LRESULT(0));
++            }
+             let unit = wparam.0 as u16;
+             if (0xD800..0xDC00).contains(&unit) {
                  data.surrogate.set(unit);
                  return Some(LRESULT(0));
              }
@@ -10310,6 +10768,183 @@ index 92c5669..7af5dcd 100644
              return Some(LRESULT(0));
          }
          WM_IME_SETCONTEXT
+@@ -3009,6 +3090,9 @@ pub(crate) fn keep<T: 'static>(value: T) {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use crate::text_input::sensitive::tests::pump::{
++        char_queued, drain_messages, next_message, post_key, pump_for, translate_and_dispatch,
++    };
+ 
+     fn apply(surface: &Rc<Surface>, items: &[nsh_core::MountItem]) {
+         for item in items {
+@@ -3151,166 +3235,6 @@ mod tests {
+         }
+     }
+ 
+-    fn pump_for(ms: u64) {
+-        let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+-        let mut msg = MSG::default();
+-        while std::time::Instant::now() < until {
+-            // SAFETY: the test thread's own queue.
+-            unsafe {
+-                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+-                    let _ = TranslateMessage(&msg);
+-                    DispatchMessageW(&msg);
+-                }
+-            }
+-            std::thread::sleep(std::time::Duration::from_millis(2));
+-        }
+-    }
+-
+-    /// Posts a key down for `hwnd` with `vk` and `scan`, as the system
+-    /// would.
+-    fn post_key(hwnd: HWND, vk: u16, scan: usize) {
+-        // SAFETY: posting to a window of this thread; repeat count 1 and
+-        // the scan code.
+-        unsafe {
+-            PostMessageW(
+-                Some(hwnd),
+-                WM_KEYDOWN,
+-                WPARAM(vk as usize),
+-                LPARAM((1 | (scan << 16)) as isize),
+-            )
+-            .unwrap();
+-        }
+-    }
+-
+-    /// The next message of `hwnd`, as the caller's loop gets it (the thread
+-    /// hook runs on it).
+-    fn next_message(hwnd: HWND) -> Option<MSG> {
+-        let mut msg = MSG::default();
+-        // SAFETY: a removal from this thread's queue.
+-        unsafe { PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE) }
+-            .as_bool()
+-            .then_some(msg)
+-    }
+-
+-    /// Whether a `WM_CHAR` waits in `hwnd`'s queue.
+-    fn char_queued(hwnd: HWND) -> bool {
+-        let mut msg = MSG::default();
+-        // SAFETY: a look at this thread's queue (no removal).
+-        unsafe { PeekMessageW(&mut msg, Some(hwnd), WM_CHAR, WM_CHAR, PM_NOREMOVE).as_bool() }
+-    }
+-
+-    /// `TranslateMessage` and `DispatchMessage` for `msg`, as the message
+-    /// loop does them; whether it made a character message.
+-    fn translate_and_dispatch(msg: &MSG) -> bool {
+-        // SAFETY: a message this test made for a window of this thread.
+-        let translated = unsafe { TranslateMessage(msg).as_bool() };
+-        // SAFETY: as above.
+-        unsafe { DispatchMessageW(msg) };
+-        translated
+-    }
+-
+-    /// Dispatch what is already queued for `hwnd`, so a test's posted
+-    /// messages are what it looks at.
+-    fn drain_messages(hwnd: HWND) {
+-        while let Some(msg) = next_message(hwnd) {
+-            let _ = translate_and_dispatch(&msg);
+-        }
+-    }
+-
+-    /// Drain one `WM_CHAR`.
+-    fn drain_char(hwnd: HWND) {
+-        let mut msg = MSG::default();
+-        // SAFETY: a removal from this thread's queue.
+-        unsafe {
+-            let _ = PeekMessageW(&mut msg, Some(hwnd), WM_CHAR, WM_CHAR, PM_REMOVE);
+-        }
+-    }
+-
+-    /// A capture takes its key out of translation: the thread hook gives
+-    /// the window procedure a private key down, `TranslateMessage` makes no
+-    /// `WM_CHAR`, and an uncaptured key still types.
+-    #[test]
+-    fn a_captured_key_is_never_translated() {
+-        use nsh_core::{KeyCapture, MountItem, ROOT_ID, ViewKind};
+-
+-        let surface = Surface::new(Default::default());
+-        surface.root.state_mut().frame = crate::geom::rect(0.0, 0.0, 200.0, 150.0);
+-        let hwnd = create(&surface, "NSH key capture test", (200, 150), None, false).unwrap();
+-        apply(
+-            &surface,
+-            &[
+-                MountItem::Create {
+-                    id: 2,
+-                    kind: ViewKind::View,
+-                },
+-                MountItem::Insert {
+-                    parent: ROOT_ID,
+-                    child: 2,
+-                    before: None,
+-                },
+-                MountItem::Frame {
+-                    id: 2,
+-                    frame: crate::geom::rect(0.0, 0.0, 100.0, 40.0),
+-                },
+-            ],
+-        );
+-        let view = surface.view(2).expect("the view");
+-        let set_capture = |capture: KeyCapture| {
+-            let mut props: nsh_core::ViewProps = (*view.state().props).clone();
+-            props.focusable = Some(true);
+-            props.key_capture = capture;
+-            apply(
+-                &surface,
+-                &[MountItem::ViewProps {
+-                    id: 2,
+-                    props: Box::new(props),
+-                }],
+-            );
+-        };
+-        set_capture(KeyCapture::All);
+-        assert!(crate::keyboard::focus_control(&surface, &view));
+-        drain_messages(hwnd);
+-        // The hook changed the key down before the caller translated it.
+-        post_key(hwnd, 0x41, 0x1E);
+-        let down = next_message(hwnd).expect("the key down");
+-        assert_eq!(down.message, WM_NSH_KEYDOWN, "the capture took its text");
+-        assert!(
+-            !translate_and_dispatch(&down),
+-            "a private key down is not translated"
+-        );
+-        assert!(!char_queued(hwnd), "a captured key types nothing");
+-        // A key no capture takes translates and types as usual.
+-        set_capture(KeyCapture::None);
+-        post_key(hwnd, 0x42, 0x30);
+-        let down = next_message(hwnd).expect("the key down");
+-        assert_eq!(down.message, WM_KEYDOWN);
+-        assert!(
+-            translate_and_dispatch(&down),
+-            "the key translates to a character"
+-        );
+-        assert!(char_queued(hwnd), "an uncaptured key still types");
+-        drain_char(hwnd);
+-        // A captured key that types nothing is taken out too, and leaves
+-        // nothing behind for the next key.
+-        set_capture(KeyCapture::All);
+-        post_key(hwnd, 0x25, 0x4B);
+-        let down = next_message(hwnd).expect("the key down");
+-        assert_eq!(down.message, WM_NSH_KEYDOWN);
+-        let _ = translate_and_dispatch(&down);
+-        assert!(!char_queued(hwnd));
+-        set_capture(KeyCapture::None);
+-        post_key(hwnd, 0x43, 0x2E);
+-        let down = next_message(hwnd).expect("the key down");
+-        assert!(
+-            translate_and_dispatch(&down),
+-            "the key translates to a character"
+-        );
+-        assert!(char_queued(hwnd), "the next key's character is untouched");
+-        drain_char(hwnd);
+-        // SAFETY: the test's own window.
+-        unsafe { DestroyWindow(hwnd).unwrap() };
+-    }
+-
+     /// A captured key down does not touch the queue: a character posted
+     /// around it keeps its place before a later engine/focus message and a
+     /// later key, and no characters are made for either key.
 diff --git a/src/render/motion_cache.rs b/src/render/motion_cache.rs
 index f51d4f2..597029e 100644
 --- a/src/render/motion_cache.rs
@@ -10524,10 +11159,10 @@ index d546ac2..aeb1fe3 100644
  
 diff --git a/src/text_input/sensitive.rs b/src/text_input/sensitive.rs
 new file mode 100644
-index 0000000..97b40d0
+index 0000000..0eea14e
 --- /dev/null
 +++ b/src/text_input/sensitive.rs
-@@ -0,0 +1,629 @@
+@@ -0,0 +1,768 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +//! Windows' [`Editors`]. RichEdit owns the draft; the app receives state, never text events.
 +
@@ -10553,6 +11188,7 @@ index 0000000..97b40d0
 +};
 +
 +mod group;
++pub(crate) mod turn;
 +use group::Access;
 +pub(super) use group::Group;
 +pub use group::bind_sensitive;
@@ -10582,7 +11218,10 @@ index 0000000..97b40d0
 +}
 +
 +impl InputState {
++    /// A new focus interval: the field's generation moves on, and every key turn of the old one
++    /// ends here, once ([`turn::cancel`]).
 +    pub(super) fn entered_focus(&self) {
++        turn::cancel();
 +        if let Some(admission) = self.admission.borrow_mut().as_mut() {
 +            admission.generation = sensitive::next_epoch();
 +        }
@@ -10783,6 +11422,190 @@ index 0000000..97b40d0
 +    super::input_of(view)
 +        .and_then(|i| i.admitted(surface, view))
 +        .is_some()
++}
++
++/// The focus a key removed for `window` finds, read without side effects for the thread's hook:
++/// `Ok(None)` when no sensitive field of that root has the focus, else the generation of its live
++/// focus interval, if it is live. `Err` when that state is being changed right now.
++pub(crate) fn focus_at_removal(
++    surface: &Surface,
++    window: nsh_core::NodeId,
++) -> Result<Option<Option<u64>>, ()> {
++    let view = super::FOCUS
++        .with(|f| {
++            f.try_borrow()
++                .map(|f| f.get(&surface.key()).and_then(|f| f.view.clone()))
++        })
++        .map_err(drop)?;
++    let Some(view) = view else {
++        return Ok(None);
++    };
++    let Some(input) = view.try_state().ok_or(())?.input.clone() else {
++        return Ok(None);
++    };
++    if !input.is_sensitive() {
++        return Ok(None);
++    }
++    let mut top = view;
++    while let Some(parent) = top.parent_view() {
++        top = parent;
++    }
++    let root = if top == surface.root {
++        nsh_core::ROOT_ID
++    } else {
++        top.try_state().ok_or(())?.id
++    };
++    if root != window {
++        return Ok(None);
++    }
++    let admission = input.admission.try_borrow().map_err(drop)?;
++    Ok(Some(
++        admission
++            .as_ref()
++            .filter(|a| input.active.get() && a.root.ptr_eq(&top))
++            .map(|a| a.generation),
++    ))
++}
++
++/// Types a field key's `units`, `count` times, as one edit: only into the field whose focus
++/// interval `owner` the key went down in, while it still owns its keys, whole or not at all. A
++/// key that types nothing holds its press ended.
++pub(super) fn type_turn(
++    surface: &Rc<Surface>,
++    owner: Option<u64>,
++    units: &[u16],
++    count: usize,
++    event: &crate::input::KeyEvent,
++) {
++    let typed = owner.is_some_and(|generation| {
++        let Some(view) = super::receiving(surface) else {
++            return false;
++        };
++        let Some(input) = super::input_of(&view) else {
++            return false;
++        };
++        input.type_units(surface, &view, generation, units, count)
++    });
++    if !typed {
++        crate::input::hold_edit_key(event);
++    }
++}
++
++impl InputState {
++    fn type_units(
++        &self,
++        surface: &Rc<Surface>,
++        view: &NshView,
++        generation: u64,
++        units: &[u16],
++        count: usize,
++    ) -> bool {
++        let owns = || self.owns_turn(surface, view, generation);
++        if !owns() {
++            return false;
++        }
++        crate::input::key_typed(surface);
++        if let Some(notes) = self.with_editor(Editor::take_notes)
++            && (notes.changed || notes.selection || notes.composition_end)
++        {
++            process(surface, view, self, &notes);
++        }
++        let mut text = Vec::with_capacity(units.len() * count);
++        for _ in 0..count {
++            text.extend_from_slice(units);
++        }
++        let max = self.config.borrow().max_length;
++        let before = || {
++            let quiet = self.with_editor(Editor::has_sensitive_notes) == Some(false);
++            (quiet && owns()).then_some(()).ok_or(Refused::Stale)
++        };
++        let result = self.splice(view, &text, max, &before, &owns);
++        wipe_units(&mut text);
++        if result.is_err() {
++            return false;
++        }
++        self.typed(surface, view);
++        true
++    }
++
++    /// After a typing edit went in: the shown state is kept, the new state published, and the
++    /// caret and scroll follow.
++    fn typed(&self, surface: &Surface, view: &NshView) {
++        self.with_editor(Editor::invalidate_empty);
++        self.follow_limit();
++        self.wake_caret();
++        self.announce(None);
++        process(surface, view, self, &Notes::default());
++    }
++
++    /// Puts `insert` in place of the selection, whole or not at all: refused when the result would
++    /// pass `max` characters, when `before` refuses just before the write, or when `during` stops
++    /// holding as it is written; a failed write puts the old draft and selection back. The one
++    /// writer of a sensitive draft's text: `fill` and typing.
++    fn splice(
++        &self,
++        view: &NshView,
++        insert: &[u16],
++        max: Option<u32>,
++        before: &dyn Fn() -> Result<(), Refused>,
++        during: &dyn Fn() -> bool,
++    ) -> Result<(), Refused> {
++        let mut lost = false;
++        let result = self
++            .with_editor(|e| {
++                e.with_text_wiped(|old| {
++                    let (a, b) = e.try_selection(old.len()).ok_or(Refused::Stale)?;
++                    let (left, right) = (&old[..a as usize], &old[b as usize..]);
++                    if max.is_some_and(|max| {
++                        char_count(left) + char_count(insert) + char_count(right) > max as usize
++                    }) {
++                        return Err(Refused::TooLong);
++                    }
++                    let mut wide = Vec::with_capacity(old.len() + insert.len() + 1);
++                    wide.extend_from_slice(left);
++                    wide.extend_from_slice(insert);
++                    let caret = wide.len() as u32;
++                    wide.extend_from_slice(right);
++                    wide.push(0);
++                    let _drawing = e.drawing();
++                    if let Err(error) = before() {
++                        wipe_units(&mut wide);
++                        return Err(error);
++                    }
++                    let epoch = self.sensitive.get().map(|s| s.epoch);
++                    let accepted = e.try_set_units(&wide)
++                        && during()
++                        && e.try_set_selection(caret, caret)
++                        && e.with_text_wiped(|units| units == &wide[..wide.len() - 1])
++                            == Some(true);
++                    if !during() {
++                        wipe_units(&mut wide);
++                        lost = epoch.is_some() && self.sensitive.get().map(|s| s.epoch) == epoch;
++                        return Err(Refused::Stale);
++                    }
++                    if !accepted {
++                        wipe_units(&mut wide);
++                        wide.clear();
++                        wide.extend_from_slice(old);
++                        wide.push(0);
++                        lost = !e.try_set_units(&wide) || !e.try_set_selection(a, b);
++                    }
++                    wipe_units(&mut wide);
++                    e.take_notes();
++                    accepted.then_some(()).ok_or(Refused::Stale)
++                })
++            })
++            .flatten()
++            .ok_or(Refused::Stale)?;
++        if lost {
++            self.end_binding();
++            self.editor.replace(None);
++            self.admission.take();
++            self.drawn.borrow_mut().take();
++            view.changed();
++        }
++        result
++    }
 +}
 +
 +pub(crate) fn key_owner(surface: &Surface, window: nsh_core::NodeId) -> Option<u64> {
@@ -11020,68 +11843,19 @@ index 0000000..97b40d0
 +        {
 +            return Err(Refused::Stale);
 +        }
-+        let mut lost = false;
-+        let result = input
-+            .with_editor(|e| {
-+                e.with_text_wiped(|old| {
-+                    let (a, b) = e.try_selection(old.len()).ok_or(Refused::Stale)?;
-+                    let (left, right) = (&old[..a as usize], &old[b as usize..]);
-+                    if max.is_some_and(|max| {
-+                        char_count(left) + text.as_str().chars().count() + char_count(right)
-+                            > max as usize
-+                    }) {
-+                        return Err(Refused::TooLong);
-+                    }
-+                    let mut wide = Vec::with_capacity(old.len() + text.as_str().len() + 1);
-+                    wide.extend_from_slice(left);
-+                    wide.extend(
-+                        text.as_str()
-+                            .encode_utf16()
-+                            .map(|u| if u == 10 { 13 } else { u }),
-+                    );
-+                    let caret = wide.len() as u32;
-+                    wide.extend_from_slice(right);
-+                    wide.push(0);
-+                    let _drawing = e.drawing();
-+                    if let Err(error) = input.check(ticket, Access::Field, permit) {
-+                        wipe_units(&mut wide);
-+                        return Err(error);
-+                    }
-+                    let current = || input.authorize(ticket, Access::Field, permit).is_ok();
-+                    let accepted = e.try_set_units(&wide)
-+                        && current()
-+                        && e.try_set_selection(caret, caret)
-+                        && e.with_text_wiped(|units| units == &wide[..wide.len() - 1])
-+                            == Some(true);
-+                    if !current() {
-+                        wipe_units(&mut wide);
-+                        lost = input
-+                            .sensitive
-+                            .get()
-+                            .is_some_and(|s| s.epoch == ticket.epoch);
-+                        return Err(Refused::Stale);
-+                    }
-+                    if !accepted {
-+                        wipe_units(&mut wide);
-+                        wide.clear();
-+                        wide.extend_from_slice(old);
-+                        wide.push(0);
-+                        lost = !e.try_set_units(&wide) || !e.try_set_selection(a, b);
-+                    }
-+                    wipe_units(&mut wide);
-+                    e.take_notes();
-+                    accepted.then_some(()).ok_or(Refused::Stale)
-+                })
-+            })
-+            .flatten()
-+            .ok_or(Refused::Stale)?;
-+        if lost {
-+            input.end_binding();
-+            input.editor.replace(None);
-+            input.admission.take();
-+            input.drawn.borrow_mut().take();
-+            view.changed();
-+        }
++        let mut insert: Vec<u16> = text
++            .as_str()
++            .encode_utf16()
++            .map(|u| if u == 10 { 13 } else { u })
++            .collect();
++        let result = input.splice(
++            &view,
++            &insert,
++            max,
++            &|| input.check(ticket, Access::Field, permit),
++            &|| input.authorize(ticket, Access::Field, permit).is_ok(),
++        );
++        wipe_units(&mut insert);
 +        result?;
 +        input.follow_limit();
 +        let state = input.moved(Some(false));
@@ -11156,13 +11930,13 @@ index 0000000..97b40d0
 +}
 +
 +#[cfg(test)]
-+mod tests;
++pub(crate) mod tests;
 diff --git a/src/text_input/sensitive/group.rs b/src/text_input/sensitive/group.rs
 new file mode 100644
-index 0000000..0e6d736
+index 0000000..a7c82e7
 --- /dev/null
 +++ b/src/text_input/sensitive/group.rs
-@@ -0,0 +1,500 @@
+@@ -0,0 +1,530 @@
 +use std::{
 +    cell::{Cell, RefCell},
 +    sync::{
@@ -11230,6 +12004,7 @@ index 0000000..0e6d736
 +            .get()
 +            .is_none_or(|s| s.filled || s.shown || s.epoch != ticket.epoch)
 +        || button == submit
++        || !crate::window::hooked()
 +        || [&button, &submit].into_iter().any(|control| {
 +            control == &field
 +                || !crate::input::holds(&root, control)
@@ -11318,26 +12093,55 @@ index 0000000..0e6d736
 +        };
 +        if !self.binding_live()
 +            || !(group.host)(group.window)
-+            || crate::system::dialog_shown(&surface)
 +            || crate::app_window::hwnd_showing(&surface, &view) != group.window
-+            || live_root(&surface, &view).as_ref() != Some(&root)
-+            || !self
-+                .admission
-+                .borrow()
-+                .as_ref()
-+                .is_some_and(|a| a.observed && a.root.ptr_eq(&root))
-+            || !self.config.borrow().editable
-+            || !crate::keyboard::seen(&view)
++            || !self.ready(&surface, &view, &root)
 +        {
 +            return false;
 +        }
 +        matches!(access, Access::Host)
-+            || (self.active.get()
-+                && self.focused.get()
-+                && crate::text_input::receiving(&surface).as_ref() == Some(&view))
++            || self.receives(&surface, &view)
 +            || (matches!(access, Access::Pair)
 +                && crate::keyboard::focused_in(&surface, root.id())
 +                    .is_some_and(|v| group.eye.ptr_eq(&v)))
++    }
++
++    /// What every access needs of the field in `root`, bound or not.
++    fn ready(&self, surface: &Surface, view: &NshView, root: &NshView) -> bool {
++        !crate::system::dialog_shown(surface)
++            && live_root(surface, view).as_ref() == Some(root)
++            && self
++                .admission
++                .borrow()
++                .as_ref()
++                .is_some_and(|a| a.observed && a.root.ptr_eq(root))
++            && self.config.borrow().editable
++            && crate::keyboard::seen(view)
++    }
++
++    fn receives(&self, surface: &Surface, view: &NshView) -> bool {
++        self.active.get()
++            && self.focused.get()
++            && crate::text_input::receiving(surface).as_ref() == Some(view)
++    }
++
++    /// The owner check for a key the field types: the field still owns the focus interval
++    /// `generation` its key went down in, it is focused, editable and shown in its live root, no
++    /// paste is pending, the thread's hook is installed and the input method is detached; a bound
++    /// field also needs its host, lifetime and window. Run at dispatch and again around the write.
++    pub(super) fn owns_turn(&self, surface: &Surface, view: &NshView, generation: u64) -> bool {
++        if !crate::window::hooked()
++            || !self.ime_off.get()
++            || self.paste_pending()
++            || super::key_owner(surface, surface.input_root().id()) != Some(generation)
++        {
++            return false;
++        }
++        if self.group.get().is_some() {
++            return self.allows(Access::Field);
++        }
++        live_root(surface, view).is_some_and(|root| {
++            self.binding_live() && self.ready(surface, view, &root) && self.receives(surface, view)
++        })
 +    }
 +
 +    pub(super) fn authorize(
@@ -11665,10 +12469,10 @@ index 0000000..0e6d736
 +}
 diff --git a/src/text_input/sensitive/tests.rs b/src/text_input/sensitive/tests.rs
 new file mode 100644
-index 0000000..675bafc
+index 0000000..e3e8b97
 --- /dev/null
 +++ b/src/text_input/sensitive/tests.rs
-@@ -0,0 +1,2404 @@
+@@ -0,0 +1,2477 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +use nsh_core::{
 +    Command, EventMask, EventPayload, InputConfig, MountItem, NodeId, PasteBehavior, ROOT_ID,
@@ -11694,6 +12498,8 @@ index 0000000..675bafc
 +const MARKER: &str = "zq7Kx";
 +
 +mod binding;
++pub(crate) mod pump;
++mod typing;
 +
 +#[test]
 +fn guarded_operations_require_a_bound_native_owner() {
@@ -11809,6 +12615,7 @@ index 0000000..675bafc
 +    parent: NodeId,
 +    config: InputConfig,
 +) -> (NshView, Rc<InputState>) {
++    host(surface);
 +    let mut events = EventMask::default();
 +    for kind in [
 +        EventKind::SensitiveChange,
@@ -11847,6 +12654,15 @@ index 0000000..675bafc
 +    let view = surface.view(id).expect("view");
 +    let input = input_of(&view).expect("input");
 +    (view, input)
++}
++
++/// The surface's window, as the app has one: the input method is detached from it, the thread's
++/// hook gets its keys, and a field focused in it owns them.
++fn host(surface: &Rc<Surface>) {
++    if surface.hwnd().is_invalid() {
++        crate::window::create(surface, "NSH sensitive test", (300, 150), None, false)
++            .expect("the test window");
++    }
 +}
 +
 +fn sensitive_input(
@@ -11906,6 +12722,59 @@ index 0000000..675bafc
 +    }
 +}
 +
++/// A draft typed into the focused field through the splice a typing key commits with, under the
++/// same owner check, for the focus interval a key removed now would find: setup, not a typing test
++/// (those go through the pump). `Stale` when the field would not own the key.
++fn try_draft(s: &Rc<Surface>, text: &str) -> Result<(), Refused> {
++    let view = super::super::receiving(s).ok_or(Refused::Stale)?;
++    let input = input_of(&view).ok_or(Refused::Stale)?;
++    let generation = focus_at_removal(s, s.input_root().id())
++        .ok()
++        .flatten()
++        .flatten()
++        .ok_or(Refused::Stale)?;
++    let owns = || input.owns_turn(s, &view, generation);
++    if !owns() {
++        return Err(Refused::Stale);
++    }
++    let mut units: Vec<u16> = text.encode_utf16().collect();
++    let max = input.config.borrow().max_length;
++    let result = input.splice(
++        &view,
++        &units,
++        max,
++        &|| owns().then_some(()).ok_or(Refused::Stale),
++        &owns,
++    );
++    wipe_units(&mut units);
++    result?;
++    input.typed(s, &view);
++    Ok(())
++}
++
++/// [`try_draft`], which must go in.
++fn draft(s: &Rc<Surface>, text: &str) {
++    assert_eq!(
++        try_draft(s, text),
++        Ok(()),
++        "the focused field owns the draft"
++    );
++}
++
++/// A fresh press of `event`'s key as the thread's hook records it at removal
++/// (`turn::claim`), then its dispatch.
++fn press(s: &Rc<Surface>, event: KeyEvent) -> bool {
++    if let Ok(Some(owner)) = focus_at_removal(s, s.input_root().id()) {
++        crate::input::hold_press(crate::input::press_slot(&event), event.vk, owner);
++    }
++    crate::input::key(s, event)
++}
++
++/// A protected release's removal: the press ends there, and the release reaches nothing else.
++fn release_removed(event: KeyEvent) {
++    crate::input::retire_press(crate::input::press_slot(&event));
++}
++
 +fn text(taken: Result<(SensitiveText, SensitiveState), Refused>) -> Result<String, Refused> {
 +    taken.map(|(text, _)| text.as_str().to_owned())
 +}
@@ -11916,7 +12785,7 @@ index 0000000..675bafc
 +    surface.record_events();
 +    let (view, input) = sensitive_input(&surface, 40, None);
 +    focus(&view);
-+    char_input(&surface, MARKER);
++    draft(&surface, MARKER);
 +    submit(&surface, &view, &input, false);
 +    paste(&surface, &view, &input);
 +    let events = surface.take_events();
@@ -11994,9 +12863,9 @@ index 0000000..675bafc
 +    let (view, input) = sensitive_input(&surface, 42, Some(6));
 +    let editors = WindowsEditors;
 +    focus(&view);
-+    char_input(&surface, "abc");
++    draft(&surface, "abc");
 +    let stale = heard(&surface, &mut log, 42);
-+    char_input(&surface, "d");
++    draft(&surface, "d");
 +    assert_eq!(text(editors.take(ticket(42, stale))), Err(Refused::Stale));
 +    let (taken, state) = editors
 +        .take(ticket(42, heard(&surface, &mut log, 42)))
@@ -12054,9 +12923,14 @@ index 0000000..675bafc
 +    assert_eq!(fill("c"), Err(Refused::TooLong));
 +    assert_eq!(take(), "a😀b😀");
 +    focus(&view);
-+    char_input(&surface, "😀😀😀😀😀");
++    assert_eq!(
++        try_draft(&surface, "😀😀😀😀😀"),
++        Err(Refused::TooLong),
++        "a typing edit past the limit goes in not at all"
++    );
++    assert_eq!(try_draft(&surface, "😀😀😀😀"), Ok(()));
 +    current.set(ticket(43, heard(&surface, &mut log, 43)));
-+    assert_eq!(take(), "😀😀😀😀", "typing stops at four characters");
++    assert_eq!(take(), "😀😀😀😀");
 +    // Replacing a selection counts what stays.
 +    assert_eq!(fill("abcd"), Ok(true));
 +    set_selection(&view, 1, 3);
@@ -12166,7 +13040,7 @@ index 0000000..675bafc
 +    // A revealed field that loses the focus hides, and the submit of Return comes after.
 +    window_focus(&a, true);
 +    focus(&masked_view);
-+    char_input(&a, "k1");
++    draft(&a, "k1");
 +    let shown = editors
 +        .show(ticket(51, heard(&a, &mut la, 51)), true)
 +        .expect("reveal");
@@ -12195,7 +13069,7 @@ index 0000000..675bafc
 +    let mut log = Log::new();
 +    let (view, _input) = sensitive_input(&surface, 53, None);
 +    focus(&view);
-+    char_input(&surface, "abc");
++    draft(&surface, "abc");
 +    crate::input::key(&surface, key(VK_ESCAPE.0, true));
 +    assert_eq!(focused(&surface), None);
 +    let state = heard(&surface, &mut log, 53);
@@ -12218,7 +13092,7 @@ index 0000000..675bafc
 +        .set(EventKind::KeyDown, true);
 +    let (view, _input) = sensitive_input(&surface, 54, None);
 +    focus(&view);
-+    crate::input::key(&surface, key(0x41, true));
++    press(&surface, key(0x41, true));
 +    blur_all(&surface);
 +    surface.take_events();
 +    let repeated = KeyEvent {
@@ -12227,7 +13101,9 @@ index 0000000..675bafc
 +    };
 +    assert!(crate::input::sensitive_repeat(&surface, &repeated));
 +    assert!(crate::input::key(&surface, repeated));
-+    crate::input::key(&surface, key(0x41, false));
++    // A release dispatched late still finds the press and goes nowhere; its removal ended it.
++    assert!(crate::input::key(&surface, key(0x41, false)));
++    release_removed(key(0x41, false));
 +    assert!(surface.take_events().is_empty());
 +    crate::input::key(&surface, key(0x41, true));
 +    crate::input::key(&surface, key(0x41, false));
@@ -12284,7 +13160,7 @@ index 0000000..675bafc
 +    s.record_events();
 +    let (field, _) = sensitive_input(&s, 141, None);
 +    focus(&field);
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    let menu = || {
 +        super::super::context_menu(&s, &field, None);
 +        crate::chrome::pending_paste(&s)
@@ -12419,7 +13295,7 @@ index 0000000..675bafc
 +            },
 +        );
 +        focus(&field);
-+        char_input(&s, MARKER);
++        draft(&s, MARKER);
 +        let first = heard(&s, &mut Log::new(), 149);
 +        let alert = nsh_core::AlertDialogRequest {
 +            id: 1,
@@ -12688,7 +13564,7 @@ index 0000000..675bafc
 +        },
 +    );
 +    focus(&field);
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    let first = heard(&s, &mut Log::new(), 147);
 +    let shown = WindowsEditors.show(ticket(147, first), true).unwrap();
 +    assert!(crate::input::key(&s, key(VK_RETURN.0, true)));
@@ -12918,7 +13794,7 @@ index 0000000..675bafc
 +        .unwrap();
 +    let _window = enter(&surface, 80).unwrap();
 +    focus(&field);
-+    char_input(&surface, MARKER);
++    draft(&surface, MARKER);
 +    let shown = WindowsEditors
 +        .show(ticket(81, heard(&surface, &mut log, 81)), true)
 +        .unwrap();
@@ -12950,7 +13826,7 @@ index 0000000..675bafc
 +    let (view, input) = mount_input(&surface, 61, 60, sensitive_config(None));
 +    let editors = WindowsEditors;
 +    focus(&view);
-+    char_input(&surface, "abc");
++    draft(&surface, "abc");
 +    let before = heard(&surface, &mut log, 61);
 +    mount(&surface, [MountItem::Remove { id: 60 }]);
 +    assert_eq!(super::super::focused(&surface), None);
@@ -12986,7 +13862,7 @@ index 0000000..675bafc
 +        Ok(true)
 +    );
 +    focus(&view);
-+    char_input(&surface, MARKER);
++    draft(&surface, MARKER);
 +    let shown = heard(&surface, &mut log, 61);
 +    assert!(shown.shown && shown.filled);
 +    mount(
@@ -13001,7 +13877,7 @@ index 0000000..675bafc
 +    );
 +    assert!(view.attached(), "the exit animation still owns the tree");
 +    focus(&view);
-+    char_input(&surface, "late");
++    assert_eq!(try_draft(&surface, "late"), Err(Refused::Stale));
 +    assert_eq!(focused(&surface), None);
 +    assert_eq!(input.with_editor(Editor::is_empty), Some(true));
 +    assert_eq!(editors.clear(ticket(61, shown)), Err(Refused::Stale));
@@ -13079,7 +13955,7 @@ index 0000000..675bafc
 +        .insert_before(&root_view(&s, 90).unwrap(), None);
 +    let (field, input) = mount_input(&s, 93, 91, sensitive_config(None));
 +    focus(&field);
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    let mut log = Log::new();
 +    let shown = WindowsEditors
 +        .show(ticket(93, heard(&s, &mut log, 93)), true)
@@ -13127,7 +14003,7 @@ index 0000000..675bafc
 +    let mut log = Log::new();
 +    for (visible, minimized) in [(false, false), (true, true)] {
 +        focus(&field);
-+        char_input(&s, MARKER);
++        draft(&s, MARKER);
 +        let shown = WindowsEditors
 +            .show(ticket(94, heard(&s, &mut log, 94)), true)
 +            .unwrap();
@@ -13135,7 +14011,7 @@ index 0000000..675bafc
 +        assert_eq!(input.with_editor(Editor::is_empty), Some(true));
 +        assert_eq!(WindowsEditors.clear(ticket(94, shown)), Err(Refused::Stale));
 +        focus(&field);
-+        char_input(&s, "late");
++        assert_eq!(try_draft(&s, "late"), Err(Refused::Stale));
 +        assert_eq!(focused(&s), None);
 +        assert!(s.take_events().is_empty());
 +        main_visible(&s, true, false);
@@ -13155,7 +14031,7 @@ index 0000000..675bafc
 +    s.record_events();
 +    let (field, input) = sensitive_input(&s, 95, None);
 +    focus(&field);
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    let listeners = field.state().events;
 +    mount(
 +        &s,
@@ -13169,7 +14045,7 @@ index 0000000..675bafc
 +    assert_eq!(input.with_editor(Editor::is_empty), Some(true));
 +    main_visible(&s, true, false);
 +    focus(&field);
-+    char_input(&s, "fresh");
++    draft(&s, "fresh");
 +    main_visible(&s, false, false);
 +    assert_eq!(input.with_editor(Editor::is_empty), Some(true));
 +    main_visible(&s, true, false);
@@ -13274,7 +14150,7 @@ index 0000000..675bafc
 +    let s = stack_surface();
 +    let (field, input) = mount_input(&s, 103, 102, sensitive_config(None));
 +    focus(&field);
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    let state = heard(&s, &mut Log::new(), 103);
 +    assert!(crate::navigation::go_back(&s));
 +    assert!(!s.view(102).unwrap().state().concealed);
@@ -13397,7 +14273,7 @@ index 0000000..675bafc
 +    other.record_events();
 +    let (first, _) = sensitive_input(&s, 111, None);
 +    let (second, _) = sensitive_input(&s, 112, None);
-+    let press = || crate::input::key(&s, key(0x41, true));
++    let press = || press(&s, key(0x41, true));
 +    let repeat = || KeyEvent {
 +        repeat: true,
 +        ..key(0x41, true)
@@ -13433,6 +14309,7 @@ index 0000000..675bafc
 +    assert!(crate::input::key(&other, repeat()));
 +    assert!(crate::input::key(&other, key(0x41, false)));
 +    assert!(other.take_events().is_empty());
++    release_removed(key(0x41, false));
 +    assert!(!crate::input::sensitive_repeat(&other, &repeat()));
 +    blur_all(&s);
 +    s.windows.borrow_mut().clear();
@@ -13495,7 +14372,7 @@ index 0000000..675bafc
 +    let secure = password_result();
 +    config(&s, &field, &sensitive_config(None));
 +    sync(&s);
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    let masked = password_result();
 +    let state = heard(&s, &mut Log::new(), 114);
 +    assert_eq!((state.filled, state.shown), (true, false));
@@ -13512,7 +14389,7 @@ index 0000000..675bafc
 +    s.root.state_mut().events.set(EventKind::KeyUp, true);
 +    let (field, _) = sensitive_input(&s, 113, None);
 +    focus(&field);
-+    crate::input::key(&s, key(0x41, true));
++    press(&s, key(0x41, true));
 +    blur_all(&s);
 +    let mut menu = key(0x41, true);
 +    menu.scan = 0;
@@ -13537,7 +14414,7 @@ index 0000000..675bafc
 +        .set(EventKind::KeyDown, true);
 +    let (field, input) = sensitive_input(&s, 121, None);
 +    focus(&field);
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    window_focus(&s, false);
 +    let state = heard(&s, &mut Log::new(), 121);
 +    let paste = || KeyEvent {
@@ -13553,7 +14430,7 @@ index 0000000..675bafc
 +        window_focus(&s, true);
 +        let active = input.active.get();
 +        crate::input::key(&s, key(0x41, true));
-+        char_input(&s, "b");
++        assert_eq!(try_draft(&s, "b"), Err(Refused::Stale));
 +        crate::input::key(&s, paste());
 +        crate::input::key(&s, key(VK_RETURN.0, true));
 +        let events = s.take_events();
@@ -13713,7 +14590,7 @@ index 0000000..675bafc
 +            m.end_batch(&s);
 +        }
 +        assert_eq!(focused(&s).map(|v| v.id()), expected);
-+        char_input(&s, MARKER);
++        draft(&s, MARKER);
 +        let current = heard(&s, &mut Log::new(), 122);
 +        let want = if expected == Some(122) { MARKER } else { "" };
 +        assert_eq!(
@@ -13787,7 +14664,7 @@ index 0000000..675bafc
 +    let (field, input) = mount_input(&s, 71, 70, sensitive_config(None));
 +    field.state_mut().events.set(EventKind::Blur, true);
 +    focus(&field);
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    let before = heard(&s, &mut Log::new(), 71);
 +    crate::richedit::fail_next_set_text();
 +    let escape = || {
@@ -13850,7 +14727,7 @@ index 0000000..675bafc
 +    };
 +    focus(&field);
 +    for deactivate in [false, true] {
-+        crate::input::key(&s, key(0x41, true));
++        press(&s, key(0x41, true));
 +        assert!(!crate::input::sensitive_repeat(&s, &repeat));
 +        if deactivate {
 +            window_focus(&s, false);
@@ -13974,7 +14851,7 @@ index 0000000..675bafc
 +        let (field, input) = mount_input(&s, 103, 102, sensitive_config(None));
 +        field.state_mut().events.set(EventKind::Blur, true);
 +        focus(&field);
-+        char_input(&s, MARKER);
++        draft(&s, MARKER);
 +        let shown = WindowsEditors
 +            .show(ticket(103, heard(&s, &mut Log::new(), 103)), true)
 +            .unwrap();
@@ -14075,7 +14952,7 @@ index 0000000..675bafc
 +}
 diff --git a/src/text_input/sensitive/tests/binding.rs b/src/text_input/sensitive/tests/binding.rs
 new file mode 100644
-index 0000000..ef6f7ca
+index 0000000..dd49d25
 --- /dev/null
 +++ b/src/text_input/sensitive/tests/binding.rs
 @@ -0,0 +1,1069 @@
@@ -14214,7 +15091,7 @@ index 0000000..ef6f7ca
 +    let s = Surface::new(Default::default());
 +    let (field, eye, old) = bound(&s);
 +    let input = input_of(&field).unwrap();
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    let first = heard(&s, &mut Log::new(), 161);
 +    old.epoch.store(first.epoch, Ordering::Release);
 +    let shown = WindowsEditors
@@ -14361,7 +15238,7 @@ index 0000000..ef6f7ca
 +fn submit_down_during_a_queued_paste_is_spent_even_if_it_drains_before_up() {
 +    let s = Surface::new(Default::default());
 +    let (field, _, owner) = bound(&s);
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    set_selection(&field, 0, 5);
 +    let old = heard(&s, &mut Log::new(), 161);
 +    super::super::super::context_menu(&s, &field, None);
@@ -14413,7 +15290,7 @@ index 0000000..ef6f7ca
 +    let (field, _, owner) = bound(&s);
 +    let submit = s.view(166).unwrap();
 +    assert!(!crate::access::activate(&s, &submit));
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    let first = heard(&s, &mut Log::new(), 161);
 +    point_at(&s, 220., PointerKind::Down);
 +    let during = s.clone();
@@ -14441,7 +15318,7 @@ index 0000000..ef6f7ca
 +fn an_accepted_submit_blocks_a_queued_show_and_a_new_paste() {
 +    let s = Surface::new(Default::default());
 +    let (field, eye, owner) = bound(&s);
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    let first = heard(&s, &mut Log::new(), 161);
 +    owner.epoch.store(first.epoch, Ordering::Release);
 +    assert!(crate::access::activate(&s, &eye));
@@ -14467,10 +15344,10 @@ index 0000000..ef6f7ca
 +fn submit_never_retargets_a_held_or_denied_press() {
 +    let s = Surface::new(Default::default());
 +    let (field, _, owner) = bound(&s);
-+    char_input(&s, "a");
++    draft(&s, "a");
 +    let a = heard(&s, &mut Log::new(), 161);
 +    point_at(&s, 220., PointerKind::Down);
-+    char_input(&s, "b");
++    draft(&s, "b");
 +    let b = heard(&s, &mut Log::new(), 161);
 +    assert!(b.epoch > a.epoch);
 +    point_at(&s, 220., PointerKind::Up);
@@ -14507,7 +15384,7 @@ index 0000000..ef6f7ca
 +    for trigger in ["return", "pointer", "access"] {
 +        let s = Surface::new(Default::default());
 +        let (_, eye, owner) = bound(&s);
-+        char_input(&s, MARKER);
++        draft(&s, MARKER);
 +        let first = heard(&s, &mut Log::new(), 161);
 +        owner.epoch.store(first.epoch, Ordering::Release);
 +        let shown = WindowsEditors
@@ -14567,7 +15444,7 @@ index 0000000..ef6f7ca
 +fn a_masked_submit_cannot_take_an_edit_made_after_acceptance() {
 +    let s = Surface::new(Default::default());
 +    let (_, _, owner) = bound(&s);
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    let first = heard(&s, &mut Log::new(), 161);
 +    owner.epoch.store(first.epoch, Ordering::Release);
 +    let shown = WindowsEditors
@@ -14576,7 +15453,7 @@ index 0000000..ef6f7ca
 +    assert!(crate::access::activate(&s, &s.view(166).unwrap()));
 +    let original = owner.submission.take().unwrap();
 +    assert!(original.epoch > shown.epoch);
-+    char_input(&s, "b");
++    draft(&s, "b");
 +    let current = heard(&s, &mut Log::new(), 161);
 +    assert!(current.filled && !current.shown && current.epoch > original.epoch);
 +    assert!(matches!(
@@ -14600,7 +15477,7 @@ index 0000000..ef6f7ca
 +            crate::input::dispatch_key(&s, key(VK_RETURN.0, down), crate::input::KeyOrigin::Native);
 +        }
 +    };
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    let first = heard(&s, &mut Log::new(), 161);
 +    owner.epoch.store(first.epoch, Ordering::Release);
 +    let shown = WindowsEditors
@@ -14637,7 +15514,7 @@ index 0000000..ef6f7ca
 +    let s = Surface::new(Default::default());
 +    let (_, eye, owner) = row(&s, true);
 +    let submit = s.view(166).unwrap();
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    heard(&s, &mut Log::new(), 161);
 +    submit.state_mut().events.set(EventKind::Press, true);
 +    submit.state_mut().props.accessibility.state.disabled = false;
@@ -14675,7 +15552,7 @@ index 0000000..ef6f7ca
 +fn a_focus_preserving_wrapper_routes_a_completed_eye_press_once() {
 +    let s = Surface::new(Default::default());
 +    let (field, _, owner) = bound(&s);
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    set_selection(&field, 0, 1);
 +    let first = heard(&s, &mut Log::new(), 161);
 +    owner.epoch.store(first.epoch, Ordering::Release);
@@ -14720,7 +15597,7 @@ index 0000000..ef6f7ca
 +fn a_held_hide_survives_selection_but_a_held_show_does_not() {
 +    let s = Surface::new(Default::default());
 +    let (field, eye, owner) = bound(&s);
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    let first = heard(&s, &mut Log::new(), 161);
 +    owner.epoch.store(first.epoch, Ordering::Release);
 +    point_at(&s, 100., PointerKind::Down);
@@ -14751,7 +15628,7 @@ index 0000000..ef6f7ca
 +fn a_visible_hide_remasks_without_waiting_for_selection_acknowledgment() {
 +    let s = Surface::new(Default::default());
 +    let (field, eye, owner) = bound(&s);
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    let first = heard(&s, &mut Log::new(), 161);
 +    owner.epoch.store(first.epoch, Ordering::Release);
 +    let shown = WindowsEditors
@@ -14785,7 +15662,7 @@ index 0000000..ef6f7ca
 +fn a_local_hide_is_handled_even_when_the_intent_was_refused() {
 +    let s = Surface::new(Default::default());
 +    let (_, eye, owner) = bound(&s);
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    let first = heard(&s, &mut Log::new(), 161);
 +    owner.epoch.store(first.epoch, Ordering::Release);
 +    let shown = WindowsEditors
@@ -14823,7 +15700,7 @@ index 0000000..ef6f7ca
 +        s.view(id).unwrap().state_mut().frame =
 +            Bounds::new(Point::default(), Size::new(Points(20.), Points(16.)));
 +    }
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    let first = heard(&s, &mut Log::new(), 161);
 +    owner.epoch.store(first.epoch, Ordering::Release);
 +    let shown = WindowsEditors
@@ -14900,7 +15777,7 @@ index 0000000..ef6f7ca
 +fn guarded_access_needs_the_original_host_and_a_live_permit_at_mutation() {
 +    let s = Surface::new(Default::default());
 +    let (field, _, owner) = bound(&s);
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    let t = ticket(161, heard(&s, &mut Log::new(), 161));
 +    assert!(matches!(WindowsEditors.take(t), Err(Refused::Stale)));
 +    assert_eq!(WindowsEditors.show(t, true), Err(Refused::Stale));
@@ -14963,7 +15840,7 @@ index 0000000..ef6f7ca
 +fn accepted_paste_owns_selection_and_blocks_submit_before_delivery() {
 +    let s = Surface::new(Default::default());
 +    let (field, _, owner) = bound(&s);
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    let first = heard(&s, &mut Log::new(), 161);
 +    assert_eq!(
 +        WindowsEditors.fill_if(ticket(161, first), &SensitiveText::new("q".into()), &|| {
@@ -15025,7 +15902,7 @@ index 0000000..ef6f7ca
 +fn cover_masks_the_draft_and_invalidates_a_read_before_it_can_resume() {
 +    let s = Surface::new(Default::default());
 +    let (field, _, owner) = bound(&s);
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    let first = heard(&s, &mut Log::new(), 161);
 +    owner.epoch.store(first.epoch, Ordering::Release);
 +    let shown = WindowsEditors
@@ -15066,7 +15943,7 @@ index 0000000..ef6f7ca
 +fn a_pointer_eye_press_cannot_reverse_direction_or_follow_a_blur() {
 +    let s = Surface::new(Default::default());
 +    let (field, eye, owner) = bound(&s);
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    let first = heard(&s, &mut Log::new(), 161);
 +    owner.epoch.store(first.epoch, Ordering::Release);
 +    assert_eq!(button_down(&s, &eye, 1), PressFocus::Keep);
@@ -15103,7 +15980,7 @@ index 0000000..ef6f7ca
 +fn eye_requires_matching_presentation_and_revoked_draft_cannot_return() {
 +    let s = Surface::new(Default::default());
 +    let (field, eye, owner) = bound(&s);
-+    char_input(&s, MARKER);
++    draft(&s, MARKER);
 +    let first = heard(&s, &mut Log::new(), 161);
 +    assert!(!crate::access::activate(&s, &eye));
 +    assert!(s.take_events().is_empty());
@@ -15147,4 +16024,1436 @@ index 0000000..ef6f7ca
 +    sync(&s);
 +    assert!(!live(&s, &field));
 +    assert!(!crate::access::activate(&s, &eye));
++}
+diff --git a/src/text_input/sensitive/turn.rs b/src/text_input/sensitive/turn.rs
+new file mode 100644
+index 0000000..36e537e
+--- /dev/null
++++ b/src/text_input/sensitive/turn.rs
+@@ -0,0 +1,648 @@
++// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
++//! Who owns a key while a sensitive field has the focus, and what it types (OSC-1736).
++//!
++//! Removal decides whose a key is ([`claim`], from the thread's `WH_GETMESSAGE` hook and the
++//! outer loop, before `TranslateMessage`); dispatch decides what it means ([`run`], from the
++//! window procedure). A key of the field becomes [`WM_NSH_FIELDKEY`] carrying a fresh turn id, so
++//! the system never translates it and no character of it is ever queued. One turn is stored at a
++//! time; its dispatch takes it by id, and the next key-down removal, the removal of a protected
++//! release and [`cancel`] empty it. So a field key acts only in the dispatch that follows its own
++//! removal.
++//!
++//! The field's text comes from one translation at dispatch that changes no state, checked by a
++//! probe of the layout's own Space. The only stateful call is a Space with an empty key state,
++//! made only when a dead key that is not the field's is pending. A dead key pressed in the field
++//! types nothing ([`dead_key_in_field`]).
++
++use std::{
++    cell::{Cell, RefCell},
++    rc::Rc,
++};
++
++use nsh_core::{
++    ROOT_ID,
++    sensitive::{FieldKey, KeyAction, Named, key_action},
++};
++use windows::Win32::{
++    Foundation::{HWND, LPARAM, WPARAM},
++    UI::{
++        Input::KeyboardAndMouse::{
++            GetKeyState, GetKeyboardLayout, GetKeyboardState, HKL, MAPVK_VK_TO_CHAR,
++            MapVirtualKeyExW,
++        },
++        WindowsAndMessaging::{
++            EndMenu, MSG, PostMessageW, WM_CANCELMODE, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN,
++            WM_SYSKEYUP,
++        },
++    },
++};
++
++use crate::{
++    input::{KeyEvent, KeyOrigin, Modifiers},
++    surface::Surface,
++    window::WM_NSH_FIELDKEY,
++};
++
++/// `VK_PACKET`: a Unicode unit injected as a key (the touch keyboard, `SendInput`'s Unicode keys).
++const VK_PACKET: u16 = 0xE7;
++/// `VK_PROCESSKEY`: a key an input method took.
++const VK_PROCESSKEY: u16 = 0xE5;
++const VK_SPACE: u16 = 0x20;
++/// Space's scan code.
++const SPACE_SCAN: u16 = 0x39;
++/// Caps Lock, Kana/Hangul, Num Lock and Scroll Lock: the system's own keys, like the modifiers.
++const LOCK_KEYS: [u16; 4] = [0x14, 0x15, 0x90, 0x91];
++/// The most units one translation may write; a result that fills it is refused.
++const UNITS: usize = 16;
++
++/// A key of the field, saved at its removal. It has no `Debug` and wipes what it holds on drop.
++pub(crate) struct Turn {
++    id: u64,
++    message: u32,
++    wparam: WPARAM,
++    lparam: LPARAM,
++    time: u32,
++    keys: [u8; 256],
++    layout: HKL,
++    /// The focus interval the key went down in: the field's generation then, if it was live.
++    owner: Option<u64>,
++    kind: Kind,
++}
++
++enum Kind {
++    /// A key the field may type or run as a command.
++    Field,
++    /// An injected unit, read while its key down was current.
++    Packet(u16),
++    /// A key the field owns that does nothing; `ime` cancels what an input method started.
++    Consumed { ime: bool },
++    /// The release of a protected press: the system's defaults for it, nothing else.
++    Release,
++}
++
++impl Drop for Turn {
++    fn drop(&mut self) {
++        zero(&mut self.keys);
++        self.wparam = WPARAM(0);
++        self.lparam = LPARAM(0);
++        if let Kind::Packet(unit) = &mut self.kind {
++            zero(std::slice::from_mut(unit));
++        }
++    }
++}
++
++/// Overwrites `slots` with zeros in writes the compiler keeps.
++fn zero<T: Copy + Default>(slots: &mut [T]) {
++    for slot in slots {
++        // SAFETY: `slot` is an exclusively borrowed, aligned element.
++        unsafe { std::ptr::write_volatile(slot, T::default()) };
++    }
++    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
++}
++
++thread_local! {
++    /// The one stored turn.
++    static STORE: RefCell<Option<Turn>> = const { RefCell::new(None) };
++    /// The last turn id handed out; 0 is never one.
++    static LAST: Cell<u64> = const { Cell::new(0) };
++    /// How many menu or move/size loops are running on this thread (their own notifications).
++    static LOOPS: Cell<u32> = const { Cell::new(0) };
++    /// A packet's high surrogate, waiting for the next packet's low one.
++    static HALF: Cell<u16> = const { Cell::new(0) };
++    /// The press slot of the field key being dispatched: the key that may open a loop.
++    static DISPATCHING: Cell<Option<usize>> = const { Cell::new(None) };
++}
++
++/// A key message, before `TranslateMessage`: a key the focused sensitive field owns becomes
++/// [`WM_NSH_FIELDKEY`] with a new turn id, or 0 when `removed` is false (a peek, which creates no
++/// turn). True when it rewrote `msg`. Reads only; never calls into the shell or the field's host.
++pub(crate) fn claim(msg: &mut MSG, removed: bool) -> bool {
++    let down = matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN);
++    if !down && !matches!(msg.message, WM_KEYUP | WM_SYSKEYUP) {
++        return false;
++    }
++    let vk = msg.wParam.0 as u16;
++    let bits = msg.lParam.0 as usize;
++    let slot = crate::input::slot(vk, ((bits >> 16) & 0xFF) as u16, (bits >> 24) & 1 == 1);
++    if !down {
++        // A protected press ends at its release's removal, so a release dispatched late can
++        // never end a newer press of the same key.
++        if crate::input::held(slot).is_none() {
++            return false;
++        }
++        if removed {
++            crate::input::retire_press(slot);
++        }
++        return rewrite(msg, removed, Kind::Release, None);
++    }
++    if removed {
++        empty();
++    }
++    let packet = vk == VK_PACKET;
++    let repeat = !packet && (bits >> 30) & 1 == 1;
++    // 1. A held field key comes first, before every exit below, on any window of the thread.
++    if let Some(press) = crate::input::held(slot) {
++        if repeat {
++            let live = !press.ended && owner_now(msg.hwnd) == Ok(Some(press.generation));
++            let kind = if live {
++                Kind::Field
++            } else {
++                Kind::Consumed { ime: false }
++            };
++            return rewrite(msg, removed, kind, Some(press.generation));
++        }
++        // A fresh press: the old one's release went elsewhere.
++        if removed {
++            crate::input::retire_press(slot);
++        }
++    }
++    let Some(surface) = crate::window::surface_of(msg.hwnd) else {
++        return false;
++    };
++    // 2. A menu or move/size loop gets every new key.
++    if LOOPS.get() > 0 {
++        return false;
++    }
++    let window = crate::window::app_window_root(msg.hwnd).unwrap_or(ROOT_ID);
++    // 3. Only a sensitive field focused in the receiving root owns keys; an unreadable state consumes.
++    let owner = match super::focus_at_removal(&surface, window) {
++        Ok(None) => return false,
++        Ok(Some(owner)) => owner,
++        Err(()) => return rewrite(msg, removed, Kind::Consumed { ime: false }, None),
++    };
++    // 4. A dialog over the window owns its keys.
++    match crate::system::dialog_over(&surface, window) {
++        Some(true) => return false,
++        Some(false) => {}
++        None => return rewrite(msg, removed, Kind::Consumed { ime: false }, None),
++    }
++    // 5. Modifier and lock keys are the system's.
++    if crate::input::is_modifier(vk) || LOCK_KEYS.contains(&vk) {
++        return false;
++    }
++    // 6. Everything else is the field's.
++    let kind = if vk == VK_PROCESSKEY {
++        Kind::Consumed { ime: true }
++    } else if repeat {
++        Kind::Consumed { ime: false }
++    } else if packet {
++        if removed {
++            packet_unit().map_or(Kind::Consumed { ime: false }, Kind::Packet)
++        } else {
++            Kind::Consumed { ime: false }
++        }
++    } else {
++        Kind::Field
++    };
++    if removed && !repeat {
++        let types = matches!(kind, Kind::Field | Kind::Packet(_));
++        crate::input::hold_press(slot, vk, owner.filter(|_| types));
++    }
++    rewrite(msg, removed, kind, owner)
++}
++
++/// 7. `msg` becomes [`WM_NSH_FIELDKEY`]: with a new stored turn's id when it was removed, else 0.
++fn rewrite(msg: &mut MSG, removed: bool, kind: Kind, owner: Option<u64>) -> bool {
++    let id = if removed { store(msg, kind, owner) } else { 0 };
++    msg.message = WM_NSH_FIELDKEY;
++    msg.wParam = WPARAM(id as usize);
++    msg.lParam = LPARAM(0);
++    true
++}
++
++fn store(msg: &MSG, kind: Kind, owner: Option<u64>) -> u64 {
++    if !matches!(kind, Kind::Packet(_) | Kind::Release) {
++        HALF.set(0);
++    }
++    let mut keys = [0u8; 256];
++    // SAFETY: a full keyboard-state array as an out value; the state as of this removal.
++    if unsafe { GetKeyboardState(&mut keys) }.is_err() && matches!(kind, Kind::Field) {
++        return 0;
++    }
++    let id = LAST.get() + 1;
++    let turn = Turn {
++        id,
++        message: msg.message,
++        wparam: msg.wParam,
++        lparam: msg.lParam,
++        time: msg.time,
++        keys,
++        // SAFETY: a plain query for this thread's layout.
++        layout: unsafe { GetKeyboardLayout(0) },
++        owner,
++        kind,
++    };
++    zero(&mut keys);
++    STORE.with(|store| match store.try_borrow_mut() {
++        Ok(mut store) => {
++            LAST.set(id);
++            *store = Some(turn);
++            id
++        }
++        Err(_) => 0,
++    })
++}
++
++/// The live owner of the keys `hwnd` receives, as the hook may read it.
++fn owner_now(hwnd: HWND) -> Result<Option<u64>, ()> {
++    let surface = crate::window::surface_of(hwnd).ok_or(())?;
++    let window = crate::window::app_window_root(hwnd).unwrap_or(ROOT_ID);
++    super::focus_at_removal(&surface, window).map(Option::flatten)
++}
++
++/// The unit a packet's key down carries, read while it is the current message.
++fn packet_unit() -> Option<u16> {
++    let mut keys = [0u8; 256];
++    // SAFETY: a full keyboard-state array as an out value.
++    unsafe { GetKeyboardState(&mut keys) }.ok()?;
++    // SAFETY: a plain query for this thread's layout.
++    let layout = unsafe { GetKeyboardLayout(0) };
++    let mut out = Units::default();
++    let written =
++        with_translator(|t| t.to_unicode(VK_PACKET, 0, &keys, false, layout, &mut out.buf));
++    zero(&mut keys);
++    (written == 1).then(|| out.buf[0])
++}
++
++/// Takes the stored turn if it is turn `id`; any other id finds nothing.
++pub(crate) fn take(id: u64) -> Option<Turn> {
++    if id == 0 {
++        return None;
++    }
++    STORE.with(|store| {
++        let mut store = store.try_borrow_mut().ok()?;
++        store
++            .as_ref()
++            .is_some_and(|t| t.id == id)
++            .then(|| store.take())?
++    })
++}
++
++fn empty() {
++    STORE.with(|store| {
++        if let Ok(mut store) = store.try_borrow_mut() {
++            store.take();
++        }
++    });
++}
++
++/// Ends every pending field turn: the stored one, a packet's waiting half, and every held press,
++/// whose repeats and release are then consumed. Called where the focus generation is renewed, when
++/// a dialog covers the window, and when a loop starts.
++pub(crate) fn cancel() {
++    empty();
++    HALF.set(0);
++    crate::input::end_presses();
++}
++
++/// `WM_ENTERMENULOOP` / `WM_ENTERSIZEMOVE` on `hwnd`: a loop starts.
++pub(crate) fn loop_entered(hwnd: HWND, menu: bool) {
++    LOOPS.set(LOOPS.get().saturating_add(1));
++    cancel();
++    // A field key still held, other than the one that opened the loop, would repeat into the
++    // loop's own translation wherever the hook does not run there: the loop ends at its entry.
++    if crate::input::field_key_held(DISPATCHING.get(), |vk| {
++        // SAFETY: a plain query of this thread's key state.
++        let state = unsafe { GetKeyState(i32::from(vk)) };
++        state < 0
++    }) {
++        // Each only stops the loop that is starting; one that already ended leaves nothing to do.
++        if menu {
++            // SAFETY: a plain call for this thread's menu.
++            let _ = unsafe { EndMenu() };
++        }
++        // SAFETY: a plain post to this thread's window; cancelling its mode releases the capture
++        // a move or size drag holds.
++        let _ = unsafe { PostMessageW(Some(hwnd), WM_CANCELMODE, WPARAM(0), LPARAM(0)) };
++    }
++}
++
++/// `WM_EXITMENULOOP` / `WM_EXITSIZEMOVE`: a loop ended.
++pub(crate) fn loop_left() {
++    LOOPS.set(LOOPS.get().saturating_sub(1));
++}
++
++/// The outer message loop got a message: no system loop can be on the stack now, so a loop whose
++/// exit notification never came is over.
++pub(crate) fn outer_loop() {
++    if LOOPS.get() != 0 {
++        LOOPS.set(0);
++    }
++}
++
++/// Runs a turn taken for dispatch. `Some` gives back the original message for the system's
++/// default handling, untranslated: a command key nothing in the app took, or a protected release.
++pub(crate) fn run(surface: &Rc<Surface>, turn: Turn) -> Option<(u32, WPARAM, LPARAM)> {
++    match turn.kind {
++        Kind::Release => Some((turn.message, turn.wparam, turn.lparam)),
++        Kind::Consumed { ime } => {
++            if ime {
++                crate::text_input::notify_composition(
++                    surface,
++                    windows::Win32::UI::Input::Ime::CPS_CANCEL,
++                );
++            }
++            None
++        }
++        Kind::Packet(unit) => {
++            packet(surface, &turn, unit);
++            None
++        }
++        Kind::Field => {
++            let event = turn.event();
++            let previous = DISPATCHING.replace(Some(crate::input::press_slot(&event)));
++            let result = field(surface, &turn, &event);
++            DISPATCHING.set(previous);
++            result
++        }
++    }
++}
++
++impl Turn {
++    /// The key event of the removed message, with the modifiers as of its removal.
++    fn event(&self) -> KeyEvent {
++        let bits = self.lparam.0 as usize;
++        let held = |vk: usize| self.keys[vk] & 0x80 != 0;
++        KeyEvent {
++            vk: self.wparam.0 as u16,
++            down: true,
++            repeat: (bits >> 30) & 1 == 1,
++            modifiers: Modifiers {
++                shift: held(0x10),
++                ctrl: held(0x11),
++                alt: held(0x12),
++                meta: held(0x5B) || held(0x5C),
++            },
++            scan: ((bits >> 16) & 0xFF) as u16,
++            extended: (bits >> 24) & 1 == 1,
++            sys: self.message == WM_SYSKEYDOWN,
++            translated: false,
++            time: Some(self.time),
++        }
++    }
++
++    fn count(&self) -> usize {
++        usize::from(self.lparam.0 as u16).max(1)
++    }
++}
++
++fn field(surface: &Rc<Surface>, turn: &Turn, event: &KeyEvent) -> Option<(u32, WPARAM, LPARAM)> {
++    let key = field_key(event.vk, turn.keys[0x90] & 1 != 0);
++    let modifiers = event.modifiers.core();
++    if key_action(key, false, modifiers, nsh_core::platform::Os::Windows) != KeyAction::Command {
++        return command(surface, turn, event);
++    }
++    match with_translator(|t| translate(t, turn)) {
++        Translation::Nothing => command(surface, turn, event),
++        Translation::Dead => {
++            dead_key_in_field(event);
++            None
++        }
++        Translation::Refused => {
++            crate::input::hold_edit_key(event);
++            None
++        }
++        Translation::Text(units) => {
++            let action = key_action(key, true, modifiers, nsh_core::platform::Os::Windows);
++            if action == KeyAction::BindingOrType && virtual_action(surface, event) {
++                return None;
++            }
++            super::type_turn(surface, turn.owner, units.as_slice(), turn.count(), event);
++            None
++        }
++    }
++}
++
++/// D12 (OSC-1736), the owner's call, accepted 2026-12-16: **a dead key pressed in the masked field
++/// types nothing**, and stores nothing, in the host or the system; paste carries any character. So a
++/// character a layout reaches only through a dead key can't be typed here: `'` and `"` on
++/// US-International, `^` on German, and on Greek Polytonic even `-` and `_` (Shift+OEM_MINUS
++/// then Space). To reverse it, compose here from the layout's own dead-key table, reviewed on its
++/// own; replaying the dead key through the system's shared state is not an option (its race).
++fn dead_key_in_field(event: &KeyEvent) {
++    let _ = event;
++}
++
++/// What a command key does: the app's key chain, untranslated; `Some` when nothing took it.
++fn command(surface: &Rc<Surface>, turn: &Turn, event: &KeyEvent) -> Option<(u32, WPARAM, LPARAM)> {
++    (!crate::input::dispatch_key(surface, *event, KeyOrigin::Native)).then_some((
++        turn.message,
++        turn.wparam,
++        turn.lparam,
++    ))
++}
++
++/// The actions that name a printable Ctrl chord by its virtual key: the window's shortcuts, the
++/// app's bindings, the application menu's shortcuts and the field's own Ctrl commands. Never a
++/// raw key listener, a typed binding or a native default, so the chord's text reaches nothing.
++fn virtual_action(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
++    surface.shortcuts.borrow().iter().any(|f| f(event))
++        || crate::keymap::key(surface, event)
++        || crate::chrome::shortcut(surface, event, KeyOrigin::Native)
++        || crate::text_input::key(surface, event, KeyOrigin::Native)
++}
++
++fn packet(surface: &Rc<Surface>, turn: &Turn, unit: u16) {
++    let event = turn.event();
++    let half = HALF.replace(0);
++    let units: &[u16] = match unit {
++        0xD800..0xDC00 => {
++            HALF.set(unit);
++            return;
++        }
++        0xDC00..0xE000 if half != 0 => &[half, unit],
++        0xDC00..0xE000 => return,
++        _ => &[unit],
++    };
++    if printable(units) {
++        super::type_turn(surface, turn.owner, units, 1, &event);
++    }
++}
++
++/// The key the table names for `vk`.
++fn field_key(vk: u16, num_lock: bool) -> FieldKey {
++    match vk {
++        0x2D => FieldKey::Named(Named::Insert),
++        0x79 => FieldKey::Named(Named::F10),
++        _ if crate::keyboard::named_key(vk) => FieldKey::Named(Named::Other),
++        // Keypad keys with Num Lock off are navigation.
++        0x60..=0x69 | 0x6E if !num_lock => FieldKey::Named(Named::Other),
++        _ => FieldKey::Other(match nsh_core::keymap::Key::from_virtual_key(vk) {
++            Some(nsh_core::keymap::Key::Char(c)) => Some(c),
++            _ => None,
++        }),
++    }
++}
++
++enum Translation {
++    /// No printable text: a command.
++    Nothing,
++    Dead,
++    /// Text that would not go in whole: a lone surrogate, a full buffer, a state never clean.
++    Refused,
++    Text(Units),
++}
++
++/// Translation output on the stack, zeroed on drop.
++#[derive(Default)]
++pub(super) struct Units {
++    pub(super) buf: [u16; UNITS],
++    len: usize,
++}
++
++impl Units {
++    fn as_slice(&self) -> &[u16] {
++        &self.buf[..self.len]
++    }
++}
++
++impl Drop for Units {
++    fn drop(&mut self) {
++        zero(&mut self.buf);
++    }
++}
++
++/// Every unit is part of a printable character, and no surrogate is alone.
++fn printable(units: &[u16]) -> bool {
++    char::decode_utf16(units.iter().copied()).all(|c| c.is_ok_and(|c| !c.is_control()))
++}
++
++/// The turn's key translated once, without changing the system's state, then checked: the system
++/// is clean when Space with no key held translates to exactly what the layout's table says its Space
++/// types. When it is not, a dead key that is not the field's is pending: one stateful Space with an
++/// empty key state consumes it, at most twice, and the key is translated again.
++fn translate(t: &dyn Translator, turn: &Turn) -> Translation {
++    let space = t.space(turn.layout);
++    let own = space & 0xFFFF;
++    // A layout whose Space is no plain character can never be checked: refused before any write.
++    if own == 0 || space & 0x8000_0000 != 0 {
++        return Translation::Refused;
++    }
++    let event = turn.event();
++    let none = [0u8; 256];
++    for attempt in 0..3 {
++        let mut out = Units::default();
++        let written = t.to_unicode(
++            event.vk,
++            event.scan,
++            &turn.keys,
++            false,
++            turn.layout,
++            &mut out.buf,
++        );
++        let mut probe = Units::default();
++        let clean = t.to_unicode(
++            VK_SPACE,
++            SPACE_SCAN,
++            &none,
++            false,
++            turn.layout,
++            &mut probe.buf,
++        ) == 1
++            && u32::from(probe.buf[0]) == own;
++        if clean {
++            return match written {
++                0 => Translation::Nothing,
++                w if w < 0 => Translation::Dead,
++                w if w as usize >= UNITS => Translation::Refused,
++                w => {
++                    out.len = w as usize;
++                    let units = out.as_slice();
++                    if units
++                        .iter()
++                        .any(|u| char::from_u32(u32::from(*u)).is_some_and(char::is_control))
++                    {
++                        Translation::Nothing
++                    } else if printable(units) {
++                        Translation::Text(out)
++                    } else {
++                        Translation::Refused
++                    }
++                }
++            };
++        }
++        if attempt < 2 {
++            let mut spent = Units::default();
++            t.to_unicode(
++                VK_SPACE,
++                SPACE_SCAN,
++                &none,
++                true,
++                turn.layout,
++                &mut spent.buf,
++            );
++        }
++    }
++    Translation::Refused
++}
++
++/// The system's translation, behind one seam so tests can script a layout.
++pub(super) trait Translator {
++    /// `ToUnicodeEx` into `out`; `stateful` false passes its no-state-change flag.
++    fn to_unicode(
++        &self,
++        vk: u16,
++        scan: u16,
++        keys: &[u8; 256],
++        stateful: bool,
++        layout: HKL,
++        out: &mut [u16; UNITS],
++    ) -> i32;
++    /// `MapVirtualKeyExW(VK_SPACE, MAPVK_VK_TO_CHAR)`: the layout's own unshifted Space.
++    fn space(&self, layout: HKL) -> u32;
++}
++
++pub(super) struct System;
++
++impl Translator for System {
++    fn to_unicode(
++        &self,
++        vk: u16,
++        scan: u16,
++        keys: &[u8; 256],
++        stateful: bool,
++        layout: HKL,
++        out: &mut [u16; UNITS],
++    ) -> i32 {
++        let flags = if stateful {
++            0
++        } else {
++            crate::keyboard::NO_STATE_CHANGE
++        };
++        crate::keyboard::to_unicode(vk, scan, keys, flags, layout, out)
++    }
++
++    fn space(&self, layout: HKL) -> u32 {
++        // SAFETY: a plain query of the layout's table.
++        unsafe { MapVirtualKeyExW(u32::from(VK_SPACE), MAPVK_VK_TO_CHAR, Some(layout)) }
++    }
++}
++
++#[cfg(test)]
++thread_local! {
++    /// A scripted layout, for tests.
++    pub(super) static SCRIPT: RefCell<Option<Rc<dyn Translator>>> = RefCell::new(None);
++}
++
++fn with_translator<R>(f: impl FnOnce(&dyn Translator) -> R) -> R {
++    #[cfg(test)]
++    if let Some(script) = SCRIPT.with_borrow(Clone::clone) {
++        return f(&*script);
++    }
++    f(&System)
++}
++
++#[cfg(test)]
++pub(super) fn stored() -> Option<u64> {
++    STORE.with_borrow(|store| store.as_ref().map(|t| t.id))
++}
++
++#[cfg(test)]
++pub(super) fn loops() -> u32 {
++    LOOPS.get()
++}
++
++#[cfg(test)]
++pub(super) fn pending_half() -> bool {
++    HALF.get() != 0
++}
+diff --git a/src/text_input/sensitive/tests/pump.rs b/src/text_input/sensitive/tests/pump.rs
+new file mode 100644
+index 0000000..bd2113c
+--- /dev/null
++++ b/src/text_input/sensitive/tests/pump.rs
+@@ -0,0 +1,201 @@
++// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
++//! The test thread's own message loop, as the app's loop runs it, for tests here and in
++//! `window::tests`: a key is posted, removed (the thread's hook runs on it), translated and
++//! dispatched one step at a time.
++
++use std::rc::Rc;
++
++use windows::Win32::{
++    Foundation::{HWND, LPARAM, WPARAM},
++    UI::WindowsAndMessaging::{
++        DestroyWindow, DispatchMessageW, MSG, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostMessageW,
++        TranslateMessage, WM_CHAR, WM_DEADCHAR, WM_KEYDOWN, WM_SYSCHAR, WM_SYSDEADCHAR, WM_UNICHAR,
++    },
++};
++
++use crate::{surface::Surface, window::WM_NSH_KEYDOWN};
++
++/// Dispatches everything that arrives for `ms` milliseconds.
++pub(crate) fn pump_for(ms: u64) {
++    let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
++    let mut msg = MSG::default();
++    while std::time::Instant::now() < until {
++        // SAFETY: the test thread's own queue.
++        unsafe {
++            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
++                let _ = TranslateMessage(&msg);
++                DispatchMessageW(&msg);
++            }
++        }
++        std::thread::sleep(std::time::Duration::from_millis(2));
++    }
++}
++
++/// Posts `message` for `hwnd` as the system would.
++pub(crate) fn post(hwnd: HWND, message: u32, wparam: usize, lparam: isize) {
++    // SAFETY: posting to a window of this thread.
++    unsafe { PostMessageW(Some(hwnd), message, WPARAM(wparam), LPARAM(lparam)) }.unwrap();
++}
++
++/// A key message's `lParam`: repeat count 1, `scan`, and the previous-state bit for a repeat.
++pub(crate) fn key_bits(scan: usize, repeat: bool) -> isize {
++    (1 | (scan << 16) | (usize::from(repeat) << 30)) as isize
++}
++
++/// Posts a key down for `hwnd` with `vk` and `scan`.
++pub(crate) fn post_key(hwnd: HWND, vk: u16, scan: usize) {
++    post(hwnd, WM_KEYDOWN, usize::from(vk), key_bits(scan, false));
++}
++
++/// The next message of `hwnd`, as the caller's loop gets it (the thread hook runs on it).
++pub(crate) fn next_message(hwnd: HWND) -> Option<MSG> {
++    let mut msg = MSG::default();
++    // SAFETY: a removal from this thread's queue.
++    unsafe { PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE) }
++        .as_bool()
++        .then_some(msg)
++}
++
++/// The next message of `hwnd`, looked at and left in place (the thread hook sees a peek).
++pub(crate) fn peek_message(hwnd: HWND) -> Option<MSG> {
++    let mut msg = MSG::default();
++    // SAFETY: a look at this thread's queue.
++    unsafe { PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_NOREMOVE) }
++        .as_bool()
++        .then_some(msg)
++}
++
++/// Whether a `WM_CHAR` waits in `hwnd`'s queue.
++pub(crate) fn char_queued(hwnd: HWND) -> bool {
++    queued(hwnd, WM_CHAR)
++}
++
++/// Whether any character message waits in `hwnd`'s queue.
++pub(crate) fn any_char_queued(hwnd: HWND) -> bool {
++    [WM_CHAR, WM_DEADCHAR, WM_SYSCHAR, WM_SYSDEADCHAR, WM_UNICHAR]
++        .into_iter()
++        .any(|message| queued(hwnd, message))
++}
++
++fn queued(hwnd: HWND, message: u32) -> bool {
++    let mut msg = MSG::default();
++    // SAFETY: a look at this thread's queue (no removal).
++    unsafe { PeekMessageW(&mut msg, Some(hwnd), message, message, PM_NOREMOVE).as_bool() }
++}
++
++/// `TranslateMessage` and `DispatchMessage` for `msg`, as the message loop does them; whether
++/// it made a character message.
++pub(crate) fn translate_and_dispatch(msg: &MSG) -> bool {
++    // SAFETY: a message this test made for a window of this thread.
++    let translated = unsafe { TranslateMessage(msg).as_bool() };
++    // SAFETY: as above.
++    unsafe { DispatchMessageW(msg) };
++    translated
++}
++
++/// Dispatch what is already queued for `hwnd`, so a test's posted messages are what it looks at.
++pub(crate) fn drain_messages(hwnd: HWND) {
++    while let Some(msg) = next_message(hwnd) {
++        let _ = translate_and_dispatch(&msg);
++    }
++}
++
++/// Drain one `WM_CHAR`.
++pub(crate) fn drain_char(hwnd: HWND) {
++    let mut msg = MSG::default();
++    // SAFETY: a removal from this thread's queue.
++    unsafe {
++        let _ = PeekMessageW(&mut msg, Some(hwnd), WM_CHAR, WM_CHAR, PM_REMOVE);
++    }
++}
++
++fn apply(surface: &Rc<Surface>, items: &[nsh_core::MountItem]) {
++    for item in items {
++        surface.mounter.borrow_mut().apply(surface, item);
++    }
++}
++
++/// A capture takes its key out of translation: the thread hook gives the window procedure a
++/// private key down, `TranslateMessage` makes no `WM_CHAR`, and an uncaptured key still types.
++#[test]
++fn a_captured_key_is_never_translated() {
++    use nsh_core::{KeyCapture, MountItem, ROOT_ID, ViewKind};
++
++    let surface = Surface::new(Default::default());
++    surface.root.state_mut().frame = crate::geom::rect(0.0, 0.0, 200.0, 150.0);
++    let hwnd =
++        crate::window::create(&surface, "NSH key capture test", (200, 150), None, false).unwrap();
++    apply(
++        &surface,
++        &[
++            MountItem::Create {
++                id: 2,
++                kind: ViewKind::View,
++            },
++            MountItem::Insert {
++                parent: ROOT_ID,
++                child: 2,
++                before: None,
++            },
++            MountItem::Frame {
++                id: 2,
++                frame: crate::geom::rect(0.0, 0.0, 100.0, 40.0),
++            },
++        ],
++    );
++    let view = surface.view(2).expect("the view");
++    let set_capture = |capture: KeyCapture| {
++        let mut props: nsh_core::ViewProps = (*view.state().props).clone();
++        props.focusable = Some(true);
++        props.key_capture = capture;
++        apply(
++            &surface,
++            &[MountItem::ViewProps {
++                id: 2,
++                props: Box::new(props),
++            }],
++        );
++    };
++    set_capture(KeyCapture::All);
++    assert!(crate::keyboard::focus_control(&surface, &view));
++    drain_messages(hwnd);
++    // The hook changed the key down before the caller translated it.
++    post_key(hwnd, 0x41, 0x1E);
++    let down = next_message(hwnd).expect("the key down");
++    assert_eq!(down.message, WM_NSH_KEYDOWN, "the capture took its text");
++    assert!(
++        !translate_and_dispatch(&down),
++        "a private key down is not translated"
++    );
++    assert!(!char_queued(hwnd), "a captured key types nothing");
++    // A key no capture takes translates and types as usual.
++    set_capture(KeyCapture::None);
++    post_key(hwnd, 0x42, 0x30);
++    let down = next_message(hwnd).expect("the key down");
++    assert_eq!(down.message, WM_KEYDOWN);
++    assert!(
++        translate_and_dispatch(&down),
++        "the key translates to a character"
++    );
++    assert!(char_queued(hwnd), "an uncaptured key still types");
++    drain_char(hwnd);
++    // A captured key that types nothing is taken out too, and leaves nothing behind for the next
++    // key.
++    set_capture(KeyCapture::All);
++    post_key(hwnd, 0x25, 0x4B);
++    let down = next_message(hwnd).expect("the key down");
++    assert_eq!(down.message, WM_NSH_KEYDOWN);
++    let _ = translate_and_dispatch(&down);
++    assert!(!char_queued(hwnd));
++    set_capture(KeyCapture::None);
++    post_key(hwnd, 0x43, 0x2E);
++    let down = next_message(hwnd).expect("the key down");
++    assert!(
++        translate_and_dispatch(&down),
++        "the key translates to a character"
++    );
++    assert!(char_queued(hwnd), "the next key's character is untouched");
++    drain_char(hwnd);
++    // SAFETY: the test's own window.
++    unsafe { DestroyWindow(hwnd).unwrap() };
++}
+diff --git a/src/text_input/sensitive/tests/typing.rs b/src/text_input/sensitive/tests/typing.rs
+new file mode 100644
+index 0000000..05aef42
+--- /dev/null
++++ b/src/text_input/sensitive/tests/typing.rs
+@@ -0,0 +1,565 @@
++// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
++//! A sensitive field's own keys through the thread's message loop (OSC-1736): removal, the hook's
++//! rewrite, translation and dispatch, one step at a time, with a scripted layout.
++
++use std::collections::VecDeque;
++
++use windows::Win32::{
++    Foundation::{HWND, LPARAM, WPARAM},
++    UI::{
++        Input::KeyboardAndMouse::{GetKeyboardState, SetKeyboardState},
++        WindowsAndMessaging::{
++            MSG, PM_NOREMOVE, PeekMessageW, SendMessageW, WM_CANCELMODE, WM_CHAR, WM_ENTERMENULOOP,
++            WM_EXITMENULOOP, WM_KEYDOWN, WM_KEYUP,
++        },
++    },
++};
++
++use super::{
++    pump::{
++        any_char_queued, drain_messages, key_bits, next_message, peek_message, post,
++        translate_and_dispatch,
++    },
++    *,
++};
++use crate::window::WM_NSH_FIELDKEY;
++
++const VK_PACKET: u16 = 0xE7;
++
++/// A layout the test writes: what each key types, what Space is, and a dead key pending from
++/// elsewhere that `pending` stateful Spaces clear.
++struct Layout {
++    keys: Vec<(u16, i32, Vec<u16>)>,
++    space: u16,
++    pending: Cell<u32>,
++    packets: RefCell<VecDeque<u16>>,
++    stateful: Cell<u32>,
++}
++
++impl Layout {
++    fn new(keys: &[(u16, &str)]) -> Self {
++        Self {
++            keys: keys
++                .iter()
++                .map(|(vk, text)| {
++                    let units: Vec<u16> = text.encode_utf16().collect();
++                    (*vk, units.len() as i32, units)
++                })
++                .collect(),
++            space: 0x20,
++            pending: Cell::new(0),
++            packets: RefCell::default(),
++            stateful: Cell::new(0),
++        }
++    }
++
++    fn dead(mut self, vk: u16) -> Self {
++        self.keys.push((vk, -1, vec![0xB4]));
++        self
++    }
++
++    fn units(mut self, vk: u16, units: Vec<u16>) -> Self {
++        self.keys.push((vk, units.len() as i32, units));
++        self
++    }
++}
++
++impl turn::Translator for Layout {
++    fn to_unicode(
++        &self,
++        vk: u16,
++        _scan: u16,
++        keys: &[u8; 256],
++        stateful: bool,
++        _layout: windows::Win32::UI::Input::KeyboardAndMouse::HKL,
++        out: &mut [u16; 16],
++    ) -> i32 {
++        if stateful {
++            self.stateful.set(self.stateful.get() + 1);
++        }
++        if vk == VK_PACKET {
++            return match self.packets.borrow_mut().pop_front() {
++                Some(unit) => {
++                    out[0] = unit;
++                    1
++                }
++                None => 0,
++            };
++        }
++        if vk == 0x20 && keys.iter().all(|k| *k == 0) {
++            if self.pending.get() > 0 {
++                if stateful {
++                    self.pending.set(self.pending.get() - 1);
++                }
++                out[0] = 0xB4;
++                out[1] = self.space;
++                return 2;
++            }
++            out[0] = self.space;
++            return 1;
++        }
++        let Some((_, result, units)) = self.keys.iter().find(|k| k.0 == vk) else {
++            return 0;
++        };
++        let n = units.len().min(out.len());
++        out[..n].copy_from_slice(&units[..n]);
++        *result
++    }
++
++    fn space(&self, _layout: windows::Win32::UI::Input::KeyboardAndMouse::HKL) -> u32 {
++        u32::from(self.space)
++    }
++}
++
++/// The thread's key state while it lives, with `vks` held; the old state comes back on drop.
++struct Held([u8; 256]);
++
++impl Held {
++    fn new(vks: &[u16]) -> Self {
++        let mut old = [0u8; 256];
++        // SAFETY: a full keyboard-state array as an out value.
++        unsafe { GetKeyboardState(&mut old) }.expect("the key state");
++        let mut state = old;
++        for vk in vks {
++            state[usize::from(*vk)] |= 0x80;
++        }
++        // SAFETY: a full keyboard-state array for this thread.
++        unsafe { SetKeyboardState(&state) }.expect("the key state set");
++        Self(old)
++    }
++}
++
++impl Drop for Held {
++    fn drop(&mut self) {
++        // SAFETY: as in `new`.
++        let _ = unsafe { SetKeyboardState(&self.0) };
++    }
++}
++
++/// A focused sensitive field in the surface's own window, owning its keys, with `layout`.
++struct Typing {
++    s: Rc<Surface>,
++    hwnd: HWND,
++    field: NshView,
++    input: Rc<InputState>,
++    layout: Rc<Layout>,
++}
++
++impl Typing {
++    fn new(id: NodeId, max_length: Option<u32>, layout: Layout) -> Self {
++        let s = Surface::new(Default::default());
++        s.record_events();
++        let (field, input) = sensitive_input(&s, id, max_length);
++        focus(&field);
++        let hwnd = s.hwnd();
++        drain_messages(hwnd);
++        s.take_events();
++        let layout = Rc::new(layout);
++        let script: Rc<dyn turn::Translator> = layout.clone();
++        turn::SCRIPT.with_borrow_mut(|s| *s = Some(script));
++        let t = Self {
++            s,
++            hwnd,
++            field,
++            input,
++            layout,
++        };
++        t.assert_owns();
++        t
++    }
++
++    /// The owner check a typing key meets passes: the positive control every test starts from.
++    fn assert_owns(&self) {
++        let generation = focus_at_removal(&self.s, self.s.input_root().id())
++            .expect("a readable focus")
++            .expect("a sensitive field focused")
++            .expect("a live focus interval");
++        assert!(
++            self.input.owns_turn(&self.s, &self.field, generation),
++            "the field owns its keys"
++        );
++    }
++
++    /// Posts a key message and removes it, as the loop does: the thread's hook has run on it.
++    fn remove(&self, message: u32, vk: u16, bits: isize) -> MSG {
++        post(self.hwnd, message, usize::from(vk), bits);
++        next_message(self.hwnd).expect("the key message")
++    }
++
++    fn down(&self, vk: u16) -> MSG {
++        self.remove(WM_KEYDOWN, vk, key_bits(scan(vk), false))
++    }
++
++    fn up(&self, vk: u16) -> MSG {
++        self.remove(WM_KEYUP, vk, key_bits(scan(vk), true) | (1 << 31))
++    }
++
++    /// Translates and dispatches `msg`, a field key: nothing is translated or queued.
++    fn dispatch(&self, msg: &MSG) {
++        assert_eq!(msg.message, WM_NSH_FIELDKEY, "the field owns the key");
++        assert!(!any_char_queued(self.hwnd));
++        assert!(
++            !translate_and_dispatch(msg),
++            "a field key is never translated"
++        );
++        assert!(
++            !any_char_queued(self.hwnd),
++            "a field key queues no character"
++        );
++    }
++
++    /// A press and release of `vk`.
++    fn tap(&self, vk: u16) {
++        let down = self.down(vk);
++        self.dispatch(&down);
++        let up = self.up(vk);
++        self.dispatch(&up);
++    }
++
++    fn draft(&self) -> String {
++        draft_of(&self.input)
++    }
++}
++
++impl Drop for Typing {
++    fn drop(&mut self) {
++        turn::SCRIPT.with_borrow_mut(|s| *s = None);
++        turn::cancel();
++        blur_all(&self.s);
++    }
++}
++
++fn draft_of(input: &InputState) -> String {
++    input
++        .with_editor(|e| e.with_text_wiped(String::from_utf16_lossy))
++        .flatten()
++        .unwrap_or_default()
++}
++
++/// A made-up scan code per key, so each key has its own press slot.
++fn scan(vk: u16) -> usize {
++    usize::from(vk & 0x7F) + 1
++}
++
++const LETTERS: [(u16, &str); 6] = [
++    (0x5A, "z"),
++    (0x51, "q"),
++    (0x37, "7"),
++    (0x4B, "K"),
++    (0x58, "x"),
++    (0x41, "a"),
++];
++
++#[test]
++fn a_field_key_types_in_its_own_dispatch_and_is_never_a_queued_character() {
++    let t = Typing::new(201, None, Layout::new(&LETTERS));
++    for vk in [0x5A, 0x51, 0x37, 0x4B, 0x58] {
++        t.tap(vk);
++        assert_eq!(turn::stored(), None, "a dispatched turn is gone");
++    }
++    assert_eq!(t.draft(), MARKER);
++    let events = t.s.take_events();
++    assert!(
++        events
++            .iter()
++            .filter(|(id, _, _)| *id == 201)
++            .all(|(_, kind, _)| *kind == EventKind::SensitiveChange),
++        "observers hear only the field's state"
++    );
++    let shown = format!("{events:?}");
++    assert!(!shown.contains(MARKER));
++    assert!(
++        !shown
++            .as_bytes()
++            .windows(MARKER.len())
++            .any(|w| w == MARKER.as_bytes())
++    );
++}
++
++#[test]
++fn a_key_removed_for_a_field_dies_when_the_focus_moves_before_its_dispatch() {
++    let t = Typing::new(202, None, Layout::new(&LETTERS));
++    let (second, other) = sensitive_input(&t.s, 203, None);
++    let (ordinary, plain) = mount_input(&t.s, 204, ROOT_ID, InputConfig::default());
++    for target in [&second, &ordinary] {
++        let down = t.down(0x5A);
++        assert_eq!(down.message, WM_NSH_FIELDKEY);
++        focus(target);
++        focus(&t.field);
++        assert_eq!(turn::stored(), None, "the refocus ended the turn");
++        assert!(!translate_and_dispatch(&down));
++        let up = t.up(0x5A);
++        let _ = translate_and_dispatch(&up);
++        assert!(!any_char_queued(t.hwnd));
++        assert_eq!(t.draft(), "");
++        assert_eq!(draft_of(&other), "");
++        assert_eq!(plain.text(), "");
++    }
++}
++
++#[test]
++fn a_queued_character_never_enters_the_field_and_still_enters_an_ordinary_one() {
++    let t = Typing::new(205, None, Layout::new(&LETTERS));
++    for unit in [u32::from('a'), 0xD83D, 0xDE00] {
++        post(t.hwnd, WM_CHAR, unit as usize, 0);
++    }
++    drain_messages(t.hwnd);
++    char_input(&t.s, "b");
++    assert_eq!(t.draft(), "");
++    // A high surrogate queued for the field is not paired with a low one after it.
++    post(t.hwnd, WM_CHAR, 0xD83D, 0);
++    drain_messages(t.hwnd);
++    let (ordinary, plain) = mount_input(&t.s, 206, ROOT_ID, InputConfig::default());
++    focus(&ordinary);
++    post(t.hwnd, WM_CHAR, 0xDE00, 0);
++    post(t.hwnd, WM_CHAR, usize::from(b'a'), 0);
++    drain_messages(t.hwnd);
++    assert_eq!(plain.text(), "\u{FFFD}a");
++}
++
++#[test]
++fn an_unowned_repeat_is_consumed() {
++    let t = Typing::new(207, None, Layout::new(&LETTERS));
++    let repeat = t.remove(WM_KEYDOWN, 0x5A, key_bits(scan(0x5A), true));
++    t.dispatch(&repeat);
++    assert_eq!(t.draft(), "");
++    assert!(
++        t.s.take_events()
++            .iter()
++            .all(|(_, kind, _)| *kind != EventKind::KeyDown)
++    );
++}
++
++#[test]
++fn a_saved_key_down_acts_only_in_the_dispatch_after_its_own_removal() {
++    let t = Typing::new(208, None, Layout::new(&LETTERS));
++    // (a) Its release was removed before it was dispatched.
++    let saved = t.down(0x5A);
++    let up = t.up(0x5A);
++    t.dispatch(&up);
++    t.dispatch(&saved);
++    assert_eq!(
++        t.draft(),
++        "",
++        "a down dispatched after its release's removal types nothing"
++    );
++    // (b) An identical down removed after a refocus.
++    let saved = t.down(0x5A);
++    let (other, _) = sensitive_input(&t.s, 209, None);
++    focus(&other);
++    focus(&t.field);
++    let fresh = t.down(0x5A);
++    t.dispatch(&saved);
++    assert_eq!(t.draft(), "", "the saved down types nothing");
++    t.dispatch(&fresh);
++    assert_eq!(t.draft(), "z", "the new down types once");
++    let up = t.up(0x5A);
++    t.dispatch(&up);
++}
++
++#[test]
++fn a_packet_types_the_unit_read_at_its_removal() {
++    let t = Typing::new(210, None, Layout::new(&LETTERS));
++    let packet = |unit: u16| {
++        t.layout.packets.borrow_mut().push_back(unit);
++        t.remove(WM_KEYDOWN, VK_PACKET, key_bits(0, false))
++    };
++    let release = || t.remove(WM_KEYUP, VK_PACKET, key_bits(0, true) | (1 << 31));
++    // Two packets, each dispatched after the other was removed.
++    let first = packet(u16::from(b'a'));
++    let second = packet(u16::from(b'b'));
++    t.dispatch(&first);
++    t.dispatch(&second);
++    assert_eq!(t.draft(), "b");
++    let up = release();
++    t.dispatch(&up);
++    // A pair as down, up, down, up types one scalar.
++    for unit in [0xD83D, 0xDE00] {
++        let down = packet(unit);
++        t.dispatch(&down);
++        let up = release();
++        t.dispatch(&up);
++    }
++    assert_eq!(t.draft(), "b\u{1F600}");
++    // A half followed by another key, or by a refocus, types nothing.
++    let half = packet(0xD83D);
++    t.dispatch(&half);
++    assert!(turn::pending_half());
++    t.tap(0x5A);
++    assert!(!turn::pending_half());
++    let low = packet(0xDE00);
++    t.dispatch(&low);
++    let half = packet(0xD83D);
++    t.dispatch(&half);
++    blur_all(&t.s);
++    focus(&t.field);
++    assert!(!turn::pending_half());
++    let low = packet(0xDE00);
++    t.dispatch(&low);
++    assert_eq!(t.draft(), "b\u{1F600}z");
++}
++
++#[test]
++fn a_loop_entered_with_a_field_key_held_ends_and_consumes_its_repeats() {
++    let t = Typing::new(211, None, Layout::new(&LETTERS));
++    let down = t.down(0x5A);
++    t.dispatch(&down);
++    assert_eq!(t.draft(), "z");
++    let _held = Held::new(&[0x5A]);
++    // SAFETY: a plain send to the test's own window, as the system's menu loop sends it.
++    unsafe { SendMessageW(t.hwnd, WM_ENTERMENULOOP, Some(WPARAM(0)), Some(LPARAM(0))) };
++    assert_eq!(turn::loops(), 1);
++    let mut cancel = MSG::default();
++    // SAFETY: a look at this thread's queue.
++    let ended = unsafe {
++        PeekMessageW(
++            &mut cancel,
++            Some(t.hwnd),
++            WM_CANCELMODE,
++            WM_CANCELMODE,
++            PM_NOREMOVE,
++        )
++    };
++    assert!(ended.as_bool(), "the loop ends at its entry");
++    // The held key's repeat is the field's, and does nothing; a new key is the loop's.
++    let repeat = t.remove(WM_KEYDOWN, 0x5A, key_bits(scan(0x5A), true));
++    t.dispatch(&repeat);
++    let arrow = t.remove(WM_KEYDOWN, 0x28, key_bits(0x50, false));
++    assert_eq!(
++        arrow.message, WM_KEYDOWN,
++        "a key pressed in the loop is the loop's"
++    );
++    // SAFETY: as above.
++    unsafe { SendMessageW(t.hwnd, WM_EXITMENULOOP, Some(WPARAM(0)), Some(LPARAM(0))) };
++    assert_eq!(turn::loops(), 0);
++    assert_eq!(t.draft(), "z");
++    // A loop whose exit never came is over once the outer loop runs again.
++    // SAFETY: as above.
++    unsafe { SendMessageW(t.hwnd, WM_ENTERMENULOOP, Some(WPARAM(0)), Some(LPARAM(0))) };
++    turn::outer_loop();
++    assert_eq!(turn::loops(), 0);
++    drain_messages(t.hwnd);
++}
++
++#[test]
++fn a_dead_key_pressed_in_the_field_types_nothing_and_stores_nothing() {
++    let t = Typing::new(212, None, Layout::new(&LETTERS).dead(0xDE));
++    t.tap(0xDE);
++    assert_eq!(t.draft(), "");
++    t.tap(0x5A);
++    assert_eq!(t.draft(), "z", "the next key types its own text");
++    assert_eq!(t.layout.stateful.get(), 0, "no stateful translation");
++}
++
++#[test]
++fn a_space_that_types_another_character_still_checks_clean() {
++    let mut layout = Layout::new(&LETTERS);
++    layout.space = 0x17D2;
++    let t = Typing::new(213, None, layout);
++    t.tap(0x5A);
++    assert_eq!(t.draft(), "z");
++}
++
++#[test]
++fn a_foreign_dead_key_is_spent_once_and_never_composed_into_the_field() {
++    let t = Typing::new(214, None, Layout::new(&LETTERS));
++    t.layout.pending.set(1);
++    t.tap(0x5A);
++    assert_eq!(t.draft(), "z");
++    assert_eq!(t.layout.stateful.get(), 1);
++    // A prefix that will not clear types nothing.
++    t.layout.pending.set(5);
++    t.layout.stateful.set(0);
++    t.tap(0x5A);
++    assert_eq!(t.draft(), "z");
++    assert_eq!(t.layout.stateful.get(), 2);
++}
++
++#[test]
++fn a_printing_ctrl_chord_asks_the_bindings_first_and_altgr_always_types() {
++    let t = Typing::new(215, None, Layout::new(&[(0xBC, "\u{17D2}"), (0x51, "@")]));
++    let fired = Rc::new(Cell::new(0));
++    let bound = Rc::new(Cell::new(false));
++    {
++        let (fired, bound) = (fired.clone(), bound.clone());
++        t.s.shortcuts.borrow_mut().push(Box::new(move |event| {
++            let hit = bound.get() && event.modifiers.ctrl && matches!(event.vk, 0xBC | 0x51);
++            if hit {
++                fired.set(fired.get() + 1);
++            }
++            hit
++        }));
++    }
++    {
++        let _ctrl = Held::new(&[0x11]);
++        t.tap(0xBC);
++        assert_eq!(t.draft(), "\u{17D2}", "nothing binds it: it types");
++        bound.set(true);
++        t.tap(0xBC);
++        assert_eq!(t.draft(), "\u{17D2}", "a binding takes it: nothing types");
++        assert_eq!(fired.get(), 1);
++    }
++    let _alt_graph = Held::new(&[0x11, 0x12]);
++    t.tap(0x51);
++    assert_eq!(t.draft(), "\u{17D2}@");
++    assert_eq!(fired.get(), 1, "AltGr text never reaches the bindings");
++}
++
++#[test]
++fn a_peek_makes_no_turn_and_a_claimed_message_is_never_claimed_again() {
++    let t = Typing::new(216, None, Layout::new(&LETTERS));
++    post(t.hwnd, WM_KEYDOWN, 0x5A, key_bits(scan(0x5A), false));
++    let peeked = peek_message(t.hwnd).expect("the key");
++    assert_eq!(
++        (peeked.message, peeked.wParam),
++        (WM_NSH_FIELDKEY, WPARAM(0))
++    );
++    assert_eq!(turn::stored(), None);
++    let mut removed = next_message(t.hwnd).expect("the key");
++    let id = turn::stored().expect("a turn");
++    assert_eq!(removed.wParam, WPARAM(id as usize));
++    let before = (removed.message, removed.wParam, removed.lParam);
++    assert!(!turn::claim(&mut removed, true));
++    assert_eq!((removed.message, removed.wParam, removed.lParam), before);
++    assert_eq!(turn::stored(), Some(id));
++    t.dispatch(&removed);
++    assert_eq!(t.draft(), "z");
++    let up = t.up(0x5A);
++    t.dispatch(&up);
++}
++
++#[test]
++fn a_typing_edit_goes_in_whole_or_not_at_all() {
++    let short = Typing::new(217, Some(4), Layout::new(&[(0x4C, "\u{FDFA}abcd")]));
++    short.tap(0x4C);
++    assert_eq!(short.draft(), "", "past the limit, nothing goes in");
++    drop(short);
++    let full: Vec<u16> = (0..16).map(|_| u16::from(b'f')).collect();
++    let layout = Layout::new(&[(0x5A, "z"), (0x4C, "\u{FDFA}abcd")]).units(0x46, full);
++    let t = Typing::new(218, None, layout);
++    t.tap(0x4C);
++    assert_eq!(t.draft(), "\u{FDFA}abcd", "a five-unit result types whole");
++    t.tap(0x46);
++    assert_eq!(
++        t.draft(),
++        "\u{FDFA}abcd",
++        "a result filling the buffer types nothing"
++    );
++    let three = t.remove(WM_KEYDOWN, 0x5A, key_bits(scan(0x5A), false) + 2);
++    t.dispatch(&three);
++    assert_eq!(
++        t.draft(),
++        "\u{FDFA}abcdzzz",
++        "a repeat count of 3 types three copies"
++    );
++    let up = t.up(0x5A);
++    t.dispatch(&up);
++}
++
++#[test]
++fn a_field_whose_input_method_stayed_attached_types_nothing() {
++    let t = Typing::new(219, None, Layout::new(&LETTERS));
++    t.input.ime_off.set(false);
++    t.tap(0x5A);
++    assert_eq!(t.draft(), "");
 +}

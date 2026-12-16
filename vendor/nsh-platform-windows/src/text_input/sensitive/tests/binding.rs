@@ -133,7 +133,7 @@ fn a_retired_mount_cannot_follow_a_new_editor_in_the_same_window() {
     let s = Surface::new(Default::default());
     let (field, eye, old) = bound(&s);
     let input = input_of(&field).unwrap();
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     let first = heard(&s, &mut Log::new(), 161);
     old.epoch.store(first.epoch, Ordering::Release);
     let shown = WindowsEditors
@@ -280,7 +280,7 @@ fn point_at(s: &Rc<Surface>, x: f32, kind: PointerKind) {
 fn submit_down_during_a_queued_paste_is_spent_even_if_it_drains_before_up() {
     let s = Surface::new(Default::default());
     let (field, _, owner) = bound(&s);
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     set_selection(&field, 0, 5);
     let old = heard(&s, &mut Log::new(), 161);
     super::super::super::context_menu(&s, &field, None);
@@ -332,7 +332,7 @@ fn a_paste_during_a_held_press_cancels_it_even_without_a_new_epoch() {
     let (field, _, owner) = bound(&s);
     let submit = s.view(166).unwrap();
     assert!(!crate::access::activate(&s, &submit));
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     let first = heard(&s, &mut Log::new(), 161);
     point_at(&s, 220., PointerKind::Down);
     let during = s.clone();
@@ -360,7 +360,7 @@ fn a_paste_during_a_held_press_cancels_it_even_without_a_new_epoch() {
 fn an_accepted_submit_blocks_a_queued_show_and_a_new_paste() {
     let s = Surface::new(Default::default());
     let (field, eye, owner) = bound(&s);
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     let first = heard(&s, &mut Log::new(), 161);
     owner.epoch.store(first.epoch, Ordering::Release);
     assert!(crate::access::activate(&s, &eye));
@@ -386,10 +386,10 @@ fn an_accepted_submit_blocks_a_queued_show_and_a_new_paste() {
 fn submit_never_retargets_a_held_or_denied_press() {
     let s = Surface::new(Default::default());
     let (field, _, owner) = bound(&s);
-    char_input(&s, "a");
+    draft(&s, "a");
     let a = heard(&s, &mut Log::new(), 161);
     point_at(&s, 220., PointerKind::Down);
-    char_input(&s, "b");
+    draft(&s, "b");
     let b = heard(&s, &mut Log::new(), 161);
     assert!(b.epoch > a.epoch);
     point_at(&s, 220., PointerKind::Up);
@@ -426,7 +426,7 @@ fn submitting_a_shown_draft_masks_before_the_wake_and_spends_the_new_ticket() {
     for trigger in ["return", "pointer", "access"] {
         let s = Surface::new(Default::default());
         let (_, eye, owner) = bound(&s);
-        char_input(&s, MARKER);
+        draft(&s, MARKER);
         let first = heard(&s, &mut Log::new(), 161);
         owner.epoch.store(first.epoch, Ordering::Release);
         let shown = WindowsEditors
@@ -486,7 +486,7 @@ fn submitting_a_shown_draft_masks_before_the_wake_and_spends_the_new_ticket() {
 fn a_masked_submit_cannot_take_an_edit_made_after_acceptance() {
     let s = Surface::new(Default::default());
     let (_, _, owner) = bound(&s);
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     let first = heard(&s, &mut Log::new(), 161);
     owner.epoch.store(first.epoch, Ordering::Release);
     let shown = WindowsEditors
@@ -495,7 +495,7 @@ fn a_masked_submit_cannot_take_an_edit_made_after_acceptance() {
     assert!(crate::access::activate(&s, &s.view(166).unwrap()));
     let original = owner.submission.take().unwrap();
     assert!(original.epoch > shown.epoch);
-    char_input(&s, "b");
+    draft(&s, "b");
     let current = heard(&s, &mut Log::new(), 161);
     assert!(current.filled && !current.shown && current.epoch > original.epoch);
     assert!(matches!(
@@ -519,7 +519,7 @@ fn return_and_accessible_submit_share_one_post_mask_receipt() {
             crate::input::dispatch_key(&s, key(VK_RETURN.0, down), crate::input::KeyOrigin::Native);
         }
     };
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     let first = heard(&s, &mut Log::new(), 161);
     owner.epoch.store(first.epoch, Ordering::Release);
     let shown = WindowsEditors
@@ -556,7 +556,7 @@ fn submit_keyboard_and_uia_require_an_available_original_button() {
     let s = Surface::new(Default::default());
     let (_, eye, owner) = row(&s, true);
     let submit = s.view(166).unwrap();
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     heard(&s, &mut Log::new(), 161);
     submit.state_mut().events.set(EventKind::Press, true);
     submit.state_mut().props.accessibility.state.disabled = false;
@@ -594,7 +594,7 @@ fn submit_keyboard_and_uia_require_an_available_original_button() {
 fn a_focus_preserving_wrapper_routes_a_completed_eye_press_once() {
     let s = Surface::new(Default::default());
     let (field, _, owner) = bound(&s);
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     set_selection(&field, 0, 1);
     let first = heard(&s, &mut Log::new(), 161);
     owner.epoch.store(first.epoch, Ordering::Release);
@@ -639,7 +639,7 @@ fn a_focus_preserving_wrapper_routes_a_completed_eye_press_once() {
 fn a_held_hide_survives_selection_but_a_held_show_does_not() {
     let s = Surface::new(Default::default());
     let (field, eye, owner) = bound(&s);
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     let first = heard(&s, &mut Log::new(), 161);
     owner.epoch.store(first.epoch, Ordering::Release);
     point_at(&s, 100., PointerKind::Down);
@@ -670,7 +670,7 @@ fn a_held_hide_survives_selection_but_a_held_show_does_not() {
 fn a_visible_hide_remasks_without_waiting_for_selection_acknowledgment() {
     let s = Surface::new(Default::default());
     let (field, eye, owner) = bound(&s);
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     let first = heard(&s, &mut Log::new(), 161);
     owner.epoch.store(first.epoch, Ordering::Release);
     let shown = WindowsEditors
@@ -704,7 +704,7 @@ fn a_visible_hide_remasks_without_waiting_for_selection_acknowledgment() {
 fn a_local_hide_is_handled_even_when_the_intent_was_refused() {
     let s = Surface::new(Default::default());
     let (_, eye, owner) = bound(&s);
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     let first = heard(&s, &mut Log::new(), 161);
     owner.epoch.store(first.epoch, Ordering::Release);
     let shown = WindowsEditors
@@ -742,7 +742,7 @@ fn a_reveal_cannot_be_cached_in_a_translating_ancestor() {
         s.view(id).unwrap().state_mut().frame =
             Bounds::new(Point::default(), Size::new(Points(20.), Points(16.)));
     }
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     let first = heard(&s, &mut Log::new(), 161);
     owner.epoch.store(first.epoch, Ordering::Release);
     let shown = WindowsEditors
@@ -819,7 +819,7 @@ fn synthetic_key_dispatch_cannot_mint_a_bound_paste_receipt() {
 fn guarded_access_needs_the_original_host_and_a_live_permit_at_mutation() {
     let s = Surface::new(Default::default());
     let (field, _, owner) = bound(&s);
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     let t = ticket(161, heard(&s, &mut Log::new(), 161));
     assert!(matches!(WindowsEditors.take(t), Err(Refused::Stale)));
     assert_eq!(WindowsEditors.show(t, true), Err(Refused::Stale));
@@ -882,7 +882,7 @@ fn guarded_access_needs_the_original_host_and_a_live_permit_at_mutation() {
 fn accepted_paste_owns_selection_and_blocks_submit_before_delivery() {
     let s = Surface::new(Default::default());
     let (field, _, owner) = bound(&s);
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     let first = heard(&s, &mut Log::new(), 161);
     assert_eq!(
         WindowsEditors.fill_if(ticket(161, first), &SensitiveText::new("q".into()), &|| {
@@ -944,7 +944,7 @@ fn accepted_paste_owns_selection_and_blocks_submit_before_delivery() {
 fn cover_masks_the_draft_and_invalidates_a_read_before_it_can_resume() {
     let s = Surface::new(Default::default());
     let (field, _, owner) = bound(&s);
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     let first = heard(&s, &mut Log::new(), 161);
     owner.epoch.store(first.epoch, Ordering::Release);
     let shown = WindowsEditors
@@ -985,7 +985,7 @@ fn cover_masks_the_draft_and_invalidates_a_read_before_it_can_resume() {
 fn a_pointer_eye_press_cannot_reverse_direction_or_follow_a_blur() {
     let s = Surface::new(Default::default());
     let (field, eye, owner) = bound(&s);
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     let first = heard(&s, &mut Log::new(), 161);
     owner.epoch.store(first.epoch, Ordering::Release);
     assert_eq!(button_down(&s, &eye, 1), PressFocus::Keep);
@@ -1022,7 +1022,7 @@ fn a_pointer_eye_press_cannot_reverse_direction_or_follow_a_blur() {
 fn eye_requires_matching_presentation_and_revoked_draft_cannot_return() {
     let s = Surface::new(Default::default());
     let (field, eye, owner) = bound(&s);
-    char_input(&s, MARKER);
+    draft(&s, MARKER);
     let first = heard(&s, &mut Log::new(), 161);
     assert!(!crate::access::activate(&s, &eye));
     assert!(s.take_events().is_empty());
