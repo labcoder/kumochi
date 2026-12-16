@@ -488,6 +488,47 @@ fn a_task_head_leaves_room_under_its_state_line() {
     );
 }
 
+/// Mutations: say a narrowed search's line only in the status line, out of the live region; show
+/// it only under the overview, so the open task's sidebar goes blank.
+#[test]
+fn a_narrowed_search_is_shown_and_announced_under_the_overview_and_beside_an_open_task() {
+    let line = "Too many matches. Add words to narrow the search.";
+    let narrow = |open| Cards {
+        groups: Vec::new(),
+        tally: Tally::default(),
+        list: kumochi_shell_core::tasks::List::Narrow,
+        searched: Some("the".into()),
+        open,
+        ..board_cards()
+    };
+    for (width, part, open) in [
+        (520.0, Part::Overview, Opened::Overview),
+        (920.0, Part::Overview, Opened::Overview),
+        (920.0, Part::Sidebar, trip_open().open),
+    ] {
+        let (_, items) = mounted(narrow(open), width, part);
+        let lines: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == line => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let [shown] = lines[..] else {
+            panic!("one line at {width}: {:?}", said(&items));
+        };
+        let region = parent_of(&items, shown);
+        assert!(items.iter().any(|item| matches!(
+            item, MountItem::ViewProps { id, props }
+                if *id == region && props.accessibility.live_region == LiveRegion::Polite
+        )));
+        assert!(
+            frame_of(&items, region).size.height.0 > 0.0,
+            "it shows at {width}"
+        );
+    }
+}
+
 #[test]
 fn a_task_open_at_920_leaves_all_tasks_and_next_to_the_sidebar() {
     let head = |width| said(&mounted(trip_open(), width, Part::Head).1);

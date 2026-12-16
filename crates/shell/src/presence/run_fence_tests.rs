@@ -1455,11 +1455,9 @@ fn an_exhausted_stop_refuses_the_old_session_at_once_and_a_replacement_works(
 /// The pipe bytes of each step commit [`scene_step`] delivers.
 const STEP_BYTES: u32 = 100;
 
-/// Scene `scene` begins and run `run` commits its first step to it, as the data reader delivers
-/// them, whether or not a `RunState` of that run was applied.
-fn scene_step(owner: &Entity<Presence>, run: u64, scene: u64, cx: &mut TestAppContext) {
+fn frames(run: u64, scene: u64) -> [(u32, kumochi_protocol::message::DataToShell); 2] {
     use kumochi_protocol::message::{DataToShell, SceneHeader, SceneId};
-    use kumochi_scene::{Record, deferred::Deferred, parse_record};
+    use kumochi_scene::{Record, parse_record};
     let begin =
         format!(r#"{{"begin":{{"v":1,"scene":"s{scene}","surface":"overlay","alt":"test"}}}}"#);
     let Ok(Record::Begin(begin)) = parse_record(begin.as_bytes()) else {
@@ -1470,7 +1468,7 @@ fn scene_step(owner: &Entity<Presence>, run: u64, scene: u64, cx: &mut TestAppCo
     let Ok(Record::Step(step)) = parse_record(step) else {
         panic!("a step record");
     };
-    let frames = [
+    [
         (
             0,
             DataToShell::SceneBegin {
@@ -1491,8 +1489,12 @@ fn scene_step(owner: &Entity<Presence>, run: u64, scene: u64, cx: &mut TestAppCo
                 speech: None,
             },
         ),
-    ];
-    for (bytes, frame) in frames {
+    ]
+}
+
+fn scene_step(owner: &Entity<Presence>, run: u64, scene: u64, cx: &mut TestAppContext) {
+    use kumochi_scene::deferred::Deferred;
+    for (bytes, frame) in frames(run, scene) {
         let event = crate::link::LinkEvent::SceneData {
             generation: 1,
             frame: Deferred::new(frame, usize::try_from(bytes).expect("a few bytes")),
@@ -1506,11 +1508,11 @@ fn scene_step(owner: &Entity<Presence>, run: u64, scene: u64, cx: &mut TestAppCo
     }
 }
 
-#[gpui::test]
-fn recognition_fences_a_spoken_run_the_presenter_saw_before_its_run_state(cx: &mut TestAppContext) {
-    kumochi_scene::deferred::start().expect("the dropper starts");
-    let (owner, _data, controls) = ready(cx);
-    let _kept = owner.update(cx, |owner, _| {
+fn seed_spoken_drawing(
+    owner: &Entity<Presence>,
+    cx: &mut TestAppContext,
+) -> (Receiver<Command>, Arc<Tail>) {
+    owner.update(cx, |owner, cx| {
         owner.presenter.connected(1);
         owner
             .presenter
@@ -1525,9 +1527,24 @@ fn recognition_fences_a_spoken_run_the_presenter_saw_before_its_run_state(cx: &m
             spoken: 6,
             ..SPOKEN
         });
+        for (bytes, frame) in frames(6, 1) {
+            let effects = owner.presenter.data(
+                1,
+                kumochi_scene::deferred::Deferred::new(frame, 0),
+                bytes,
+                std::time::Instant::now(),
+            );
+            owner.scene_effects(effects, cx);
+        }
         (commands, tail)
-    });
-    scene_step(&owner, 6, 1, cx);
+    })
+}
+
+#[gpui::test]
+fn recognition_fences_a_spoken_run_the_presenter_saw_before_its_run_state(cx: &mut TestAppContext) {
+    kumochi_scene::deferred::start().expect("the dropper starts");
+    let (owner, _data, controls) = ready(cx);
+    let _kept = seed_spoken_drawing(&owner, cx);
     owner.update(cx, |owner, _| {
         assert_eq!(owner.runs.stoppable(), None, "no RunState of run 6 yet");
         assert_eq!(
@@ -1551,6 +1568,22 @@ fn recognition_fences_a_spoken_run_the_presenter_saw_before_its_run_state(cx: &m
         owner.session.as_ref().expect("connected").granted()
     });
     scene_step(&owner, 6, 2, cx);
+    let register = |run, cx: &mut TestAppContext| {
+        let event = crate::link::LinkEvent::RunState {
+            generation: 1,
+            run: RunId(run),
+            thread: ThreadId(1),
+            phase: Phase::Thinking,
+            error: None,
+            origin: Some(RunOrigin::Typed { turn: 9 }),
+        };
+        owner
+            .update(cx, |owner, cx| {
+                owner.link_events(crate::link::Batch::Plain(vec![event]), cx)
+            })
+            .expect("registered");
+    };
+    register(6, cx);
     cx.run_until_parked();
     owner.update(cx, |owner, _| {
         assert_eq!(
@@ -1589,6 +1622,7 @@ fn recognition_fences_a_spoken_run_the_presenter_saw_before_its_run_state(cx: &m
             "and credited"
         );
     });
+    register(7, cx);
     scene_step(&owner, 7, 3, cx);
     owner.update(cx, |owner, _| {
         assert_eq!(

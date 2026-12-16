@@ -4,17 +4,29 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use async_channel::Sender;
 use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::presence::tray::{TrayMenu, TrayPick};
-use nsh_core::element::desktop::{MenuItem, popup_menu, set_tray, tray};
+use nsh_core::ImageSource;
+use nsh_core::desktop::TrayAnchor;
+use nsh_core::element::desktop::{MenuItem, popup_tray_menu, set_tray, tray};
 use nsh_core::element::{Owner, spawn};
+use nsh_core::image::ImageData;
 
 use crate::platform::shell::NativeEvent;
 use crate::platform::shell::tray::{Reply, Ticket};
 use crate::platform::tray_menu::{Labels, picked};
+
+static TRAY_ICON: LazyLock<ImageSource> = LazyLock::new(|| {
+    ImageSource::default().with_bytes(
+        "image/png",
+        ImageData::new(include_bytes!(
+            "../../../../../assets/icon/tray-dark-32.png"
+        )),
+    )
+});
 
 /// What the next menu shows: `set` is written on the engine thread, the rest on the UI thread, and
 /// the engine thread reads it all when a menu opens.
@@ -39,12 +51,19 @@ fn shown() -> MutexGuard<'static, Shown> {
 
 /// Sets the item with `text` as its tooltip, on the engine thread. A click, primary or secondary
 /// (the vendored backend reports a secondary one, since the item has no menu of its own), asks the
-/// pump for the menu; the point is unused, since the menu opens under the item.
+/// pump for the menu with the clicked item's binding and center.
 pub(super) fn tooltip(text: String, natives: &Sender<NativeEvent>) {
     let natives = natives.clone();
-    set_tray(tray().tooltip(text).on_click(move |_| {
-        natives.try_send(NativeEvent::TrayMenu([0, 0])).ok();
-    }));
+    set_tray(
+        tray()
+            .template_icon(TRAY_ICON.clone())
+            .tooltip(text)
+            .on_click(move |event| {
+                if let Some(anchor) = event.anchor {
+                    natives.try_send(NativeEvent::TrayMenu(anchor)).ok();
+                }
+            }),
+    );
     shown().set = true;
 }
 
@@ -64,10 +83,9 @@ pub(super) fn placed(position: usize) {
 
 /// Opens the admitted menu for `ticket` under the item, on the engine thread, from a task `root`
 /// owns, and tells `natives` what was picked once it closes; with no item, it closes unpicked.
-/// It gives the menu no place: the vendored backend then opens it under the item while the mouse is
-/// on it, where a click left it (OSC-1468), and a place would override that.
 pub(super) fn menu(
     ticket: Ticket,
+    anchor: TrayAnchor,
     escape: Option<Escape>,
     root: Owner,
     natives: &Sender<NativeEvent>,
@@ -86,7 +104,7 @@ pub(super) fn menu(
         .map(|row| item(row, &chosen))
         .collect();
     root.run(|| {
-        let closed = popup_menu(items);
+        let closed = popup_tray_menu(items, anchor);
         spawn(async move {
             closed.await;
             let pick = chosen
@@ -205,12 +223,12 @@ impl crate::platform::Dock for super::Mac {
 
     fn tray_menu(
         ticket: Ticket,
-        _at: [i32; 2],
+        at: TrayAnchor,
         escape: Option<Escape>,
         root: Owner,
         natives: &Sender<NativeEvent>,
     ) {
-        menu(ticket, escape, root, natives);
+        menu(ticket, at, escape, root, natives);
     }
 
     /// Drops `reports`, so the root's cleanup writer ends at once: the Mac's dock frees nothing
@@ -235,7 +253,7 @@ mod tests {
     };
     use nsh_core::platform::Os;
     use nsh_core::{
-        Command, Core, EventKind, EventPayload, MountBatch, MountItem, PayloadValue, Points,
+        Command, Core, EventKind, EventPayload, MountBatch, MountItem, PayloadValue, Point, Points,
         ROOT_ID, Size,
     };
 
@@ -365,8 +383,8 @@ mod tests {
             let root = Owner::current();
             let told = natives.clone();
             spawn(async move {
-                while let Ok(ticket) = asks.recv().await {
-                    super::menu(ticket, None, root, &told);
+                while let Ok((ticket, at)) = asks.recv().await {
+                    super::menu(ticket, at, None, root, &told);
                 }
             });
             effect(move || tooltip("Kumochi".to_owned(), &natives));
@@ -374,9 +392,11 @@ mod tests {
         }
     }
 
+    type Request = (Ticket, TrayAnchor);
+
     thread_local! {
         static NATIVES: RefCell<Option<Sender<NativeEvent>>> = const { RefCell::new(None) };
-        static ASKS: RefCell<Option<Receiver<Ticket>>> = const { RefCell::new(None) };
+        static ASKS: RefCell<Option<Receiver<Request>>> = const { RefCell::new(None) };
     }
 
     fn desktop(batch: Option<MountBatch>) -> Vec<DesktopCommand> {
@@ -396,6 +416,31 @@ mod tests {
 
     fn chosen(core: &mut Core<TextEngine>, fields: Vec<(&'static str, PayloadValue)>) {
         core.component_event(ROOT_ID, EventKind::Menu, &EventPayload::Map(fields));
+    }
+
+    fn click_item(
+        core: &mut Core<TextEngine>,
+        id: u32,
+        heard: &Receiver<NativeEvent>,
+    ) -> TrayAnchor {
+        let click = ("id", PayloadValue::Number(f64::from(id)));
+        let binding = ("trayBinding", PayloadValue::Number(42.0));
+        let bounds = (
+            "bounds",
+            PayloadValue::Bounds(nsh_core::Bounds::new(
+                Point::new(Points(-420.0), Points(-214.0)),
+                Size::new(Points(30.0), Points(24.0)),
+            )),
+        );
+        chosen(core, vec![click.clone(), binding.clone()]);
+        assert!(heard.is_empty(), "a detached item can't open a menu");
+        chosen(core, vec![click.clone(), bounds.clone()]);
+        assert!(heard.is_empty(), "a location alone isn't a binding");
+        chosen(core, vec![click, binding, bounds]);
+        let NativeEvent::TrayMenu(anchor) = heard.try_recv().expect("the clicked item") else {
+            panic!("not a menu request");
+        };
+        anchor
     }
 
     fn closed(
@@ -451,25 +496,35 @@ mod tests {
             })
             .expect("the item");
         assert_eq!((item.tooltip.as_str(), item.menu.len()), ("Kumochi", 0));
+        assert!(item.icon_template, "AppKit tints the tray artwork");
+        let icon = item.icon.expect("Kumochi artwork instead of the app icon");
+        let artwork = icon.data.expect("the menu bar icon travels with the app");
+        assert_eq!(
+            artwork.bytes(),
+            include_bytes!("../../../../../assets/icon/tray-dark-32.png")
+        );
         assert!(offer(Some(5)), "the item is set");
         placed(2);
 
-        chosen(
-            &mut core,
-            vec![("id", PayloadValue::Number(f64::from(item.click)))],
+        let anchor = click_item(&mut core, item.click, &heard);
+        assert_eq!(
+            anchor,
+            TrayAnchor {
+                center: Point::new(-405, -202),
+                binding: 42
+            }
         );
-        assert!(matches!(heard.try_recv(), Ok(NativeEvent::TrayMenu(_))));
 
-        ask.try_send(Ticket::new(1)).expect("asked");
+        ask.try_send((Ticket::new(1), anchor)).expect("asked");
         core.run_component_tasks();
         let (items, at) = desktop(core.commit())
             .into_iter()
             .find_map(|command| match command {
-                DesktopCommand::PopupMenu { items, at } => Some((items, at)),
+                DesktopCommand::PopupTrayMenu { items, anchor } => Some((items, anchor)),
                 _ => None,
             })
             .expect("the menu");
-        assert_eq!(at, None, "the backend places it under the item");
+        assert_eq!(at, anchor);
         let MenuItem::Action(retry) = &items[0] else {
             panic!("Retry leads: {items:?}");
         };
@@ -501,7 +556,7 @@ mod tests {
             (ticket, Some(Pick::Retry(5))) if ticket == Ticket::new(1)
         ));
 
-        ask.try_send(Ticket::new(2)).expect("asked");
+        ask.try_send((Ticket::new(2), anchor)).expect("asked");
         core.run_component_tasks();
         assert!(core.commit().is_some(), "the second menu opens");
         core.run_component_tasks();

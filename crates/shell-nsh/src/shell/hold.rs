@@ -10,12 +10,15 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    CaptureFor, ControlToBrain, GestureId, HoldStatus, LeaseGeneration, Phase, RunId, ScreenHolds,
+    CaptureFor, ControlToBrain, GestureId, HoldStatus, LeaseGeneration, Phase, RunId, RunOrigin,
+    ScreenHolds,
 };
 use kumochi_shell_core::custody::{Enqueued, Follow, Retirement};
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::link::Session;
-use kumochi_shell_core::link::policy::{self, Offered, STOP_RETRY, Sent, SpeakerStops, Told};
+use kumochi_shell_core::link::policy::{
+    self, Offered, RunStop, STOP_RETRY, Sent, SpeakerStops, Told,
+};
 use kumochi_shell_core::platform::microphone::{
     Finalization, Generation, MicError, MicOwner, Reserved, Running, StopReason,
 };
@@ -485,6 +488,7 @@ impl Shell {
         generation: u64,
         tail: RunTail,
         phase: Phase,
+        origin: Option<RunOrigin>,
         applied: &mut Applied,
     ) {
         let (run, thread) = (tail.run, tail.thread);
@@ -495,13 +499,15 @@ impl Shell {
         let now = Instant::now();
         self.apply_hold(steps, now);
         self.spoken_settle(Some((run, phase)), now);
-        // A run stopped before it was named, a retired hold's or a cancelled turn's, is stopped
-        // by name as the GPUI shell stops a hold's: its own scenes are cut, or its stop goes.
+        // A cancelled input can be named while an unrelated scene is waiting behind it.
         let session = (self.session.clone()).filter(|s| s.generation() == generation);
-        if let Some((ControlToBrain::Stop { run, revealed }, session)) =
-            applied.stop.take().zip(session)
-        {
-            self.stop_named(session, run, revealed, now);
+        if let Some((stop, session)) = applied.stop.take().zip(session) {
+            match RunStop::owed(origin, stop) {
+                RunStop::Exact { run, revealed } => self.stop_named(session, run, revealed, now),
+                RunStop::Ordinary(stop) => {
+                    self.tell_stop(session, stop);
+                }
+            }
         }
     }
 
@@ -516,7 +522,7 @@ impl Shell {
     ) {
         if matches!(self.scenes, Scenes::Drawn(_)) {
             self.drive(|driver| {
-                let effects = policy::hold_run_stop(driver.presenter(), run, revealed, now);
+                let effects = policy::named_run_stop(driver.presenter(), run, revealed, now);
                 scene_effects(driver, effects);
             });
         } else {

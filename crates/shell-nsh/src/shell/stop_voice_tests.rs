@@ -1049,6 +1049,14 @@ fn prepare_next_step(
         frame: kumochi_scene::deferred::Deferred::new(next, 0),
         bytes: drawing::FRAME,
     });
+    assert!(work.is_empty(), "R6 waits for its own registration");
+    state(
+        &mut voice.shell,
+        1,
+        LATER,
+        Phase::Thinking,
+        Some(RunOrigin::Typed { turn: 2 }),
+    );
     let admitted = work.try_recv().expect("R6's next step is admitted");
     voice.deliver(NativeEvent::Prepared(Box::new(admitted)), now);
     let prepared = work.try_recv().expect("and then prepared");

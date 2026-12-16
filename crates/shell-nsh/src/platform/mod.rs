@@ -141,7 +141,8 @@ use kumochi_shell_core::presence::role::Report;
 use kumochi_shell_core::presence::surface::{Receipt, Request};
 use kumochi_shell_core::voice::gates::CutView;
 use nsh_core::NodeId;
-use nsh_core::desktop::{QuitRequestOptions, WindowAttributes, WindowPointerEvents};
+use nsh_core::desktop::{QuitRequestOptions, WindowAttributes, WindowPointerEvents, WindowState};
+use nsh_core::element::desktop::WindowRef;
 use nsh_core::element::{Owner, Root};
 
 pub(crate) use app::shortcut_section;
@@ -155,6 +156,8 @@ use shell::{
     Announcement, DockGeometry, EscapeAsk, NativeEvent, Presentation, TypingAsk, TypingEvent,
     WatchAsk,
 };
+
+pub(crate) type NormalWindows = [Option<(WindowState, WindowRef)>; 2];
 
 /// The process's edges, which each system's backend answers: `main` starts, then the root runs.
 pub(crate) trait Host {
@@ -186,6 +189,9 @@ pub(crate) trait Host {
 
     /// Which requests beyond the app's own reach the root's one quit.
     fn quit_requests() -> QuitRequestOptions;
+
+    /// The app window and pop-out eligible for switching. Windows already lists each separately.
+    fn watch_normal_windows(_windows: impl Fn() -> NormalWindows + Clone + 'static) {}
 
     /// The one quit's last step, off the engine thread: what the backend holds for the process is
     /// released. The quit writes nothing after it, and a later line from anywhere may be dropped.
@@ -274,6 +280,24 @@ pub(crate) trait Surfaces {
     fn exclude(slot: Slot, op: Op, held: Option<Held>) -> Reply;
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) use nsh_core::desktop::TrayAnchor;
+#[cfg(not(target_os = "macos"))]
+pub(crate) type TrayAnchor = [i32; 2];
+
+#[cfg(test)]
+pub(crate) fn test_tray_anchor(point: [i32; 2]) -> TrayAnchor {
+    #[cfg(target_os = "macos")]
+    {
+        TrayAnchor {
+            center: nsh_core::Point::new(point[0], point[1]),
+            binding: 7,
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    point
+}
+
 /// The dock's presentation and its tray, on the UI thread unless a function says otherwise.
 pub(crate) trait Dock {
     /// A dock resource that couldn't be released, reported as it happens.
@@ -302,7 +326,7 @@ pub(crate) trait Dock {
     /// thread, from a task `root` owns, telling `natives` if it never opens.
     fn tray_menu(
         ticket: Ticket,
-        at: [i32; 2],
+        at: TrayAnchor,
         escape: Option<kumochi_shell_core::escape::Escape>,
         root: Owner,
         natives: &Sender<NativeEvent>,

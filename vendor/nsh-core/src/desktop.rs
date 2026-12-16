@@ -1407,6 +1407,16 @@ impl MenuRole {
     }
 }
 
+/// The status item binding and screen point of a deferred tray click.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrayAnchor {
+    /// A point in the clicked item, in whole screen points.
+    pub center: Point<i32>,
+    /// Identifies one continuous ownership of the item, across tooltip changes.
+    pub binding: u32,
+}
+
 /// A desktop command, on a window's root node (the root for the main
 /// window and what is the app's: menus, the tray, global shortcuts).
 #[derive(Debug, Clone, PartialEq)]
@@ -1476,6 +1486,14 @@ pub enum DesktopCommand {
         items: Arc<[MenuItem]>,
         /// Where its top left corner goes.
         at: Option<Point<Points>>,
+    },
+    /// A deferred menu of the clicked status item, not a context menu at the pointer.
+    #[cfg(target_os = "macos")]
+    PopupTrayMenu {
+        /// Its items.
+        items: Arc<[MenuItem]>,
+        /// The clicked status item.
+        anchor: TrayAnchor,
     },
     /// Closes the context menu [`DesktopCommand::PopupMenu`] showed, if
     /// it is still open, with nothing chosen. The core sends it when the
@@ -1576,6 +1594,8 @@ pub struct Tray {
     /// panel's text color where the platform has such icons: macOS);
     /// `None`: the app's icon where the platform has one.
     pub icon: Option<ImageSource>,
+    /// Draw an explicit icon as a template on macOS, including raster sources.
+    pub icon_template: bool,
     /// Shown when the pointer rests on it; `""` for the app's name.
     pub tooltip: String,
     /// Text beside the icon, in runs each of its own color: what the app

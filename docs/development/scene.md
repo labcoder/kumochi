@@ -2057,6 +2057,31 @@ membership, ordinals, full log and retained counts, and every received frame byt
 its header. It returns credit per consumed chunk so recovery can exceed the data window;
 only pre-membership chunks and the waiting live suffix withhold bounded credit.
 
+Control names each live run before the brain starts drawing, but data can arrive first.
+A `SceneStepCommit` waiting for that registration stays in the presenter's ordered queue,
+before screen judgment, replacement binding and admission. The first `RunState` supplies
+the exact live or stopped decision, even if both endings retire the stop in that same turn.
+After the shell applies stops and updates the screen watch, it releases only that run's
+commits on the still-open pair. Stopped steps can advance the mirror for a cut but never
+prepare or show. Snapshots, other data owners, control and work already admitted keep going.
+
+Later scene frames wait behind an unnamed commit. A later first registration on ordered
+control proves a missing name and breaks the pair, whichever pipe arrived first. Preview
+IDs can leave gaps: the chat high-water mark alone never proves a registration. A data
+`RunEnd` cannot release a waiting commit. Silence alone can hold the bounded queue until
+a clear or disconnection. The admission deadline does not run while waiting for a name.
+
+`Runs` retains exact IDs only from first registration to raw `RunEnd` on this pair.
+The data reader and both UI consumers preserve the order of a commit and its end. A
+commit already in the presenter keeps its own verdict even after that end. An early end
+prevents any new commit for that run, but the first state still resolves a commit received
+before the end and needs no retained ID. The limit is one data window divided by
+the frame header size (131,072 IDs). Each end in flight costs at least six bytes; each
+queued end also costs a queue entry. At turn admission the 512 KiB credit window and
+512 KiB brain queue therefore leave room under that limit for the current run, ending
+runs and the 64 drawing frames held for deletion. A peer withholding ends past the limit
+breaks the drawing pair rather than evicting a name that could still be needed.
+
 One ordered admission lane holds a read-only `SceneRead` on a worker. It builds a protected
 `DetachedCandidate` without a global budget; only the non-cloneable `SceneBinding` can
 install it. Application checks the snapshot's owner, context, revision and mutation,
@@ -2089,7 +2114,9 @@ flowchart LR
     Pipe[Typed pipe frames] -->|snapshots| Assembly[Bounded log assembly]
     Assembly --> Recovery[Scene-local batch recovery]
     Recovery --> Mirror[Canonical mirror and shared budget]
-    Pipe -->|live commits| Lane[Ordered admission lane]
+    Pipe -->|live commits| Queue[Ordered scene queue]
+    Control[First RunState] -->|run verdict| Queue
+    Queue --> Lane[Ordered admission lane]
     Lane --> Candidate[Read-only worker admission]
     Candidate --> Apply[Validate stamps, current caps and uniqueness]
     Apply --> Mirror
@@ -2304,7 +2331,7 @@ running/ready/queued work, the lane and received run-bearing commits identify ow
 a bare begin or recovered snapshot does not. Other scenes and unrelated or unbound replacement
 retirement survive. The first tagged successor commit binds retirement before discarding only
 that matching bank. A scene remains the atomic cut unit, not a per-run partition.
-The automatic stop for a hold cancelled before its first naming state uses this same exact
+The automatic stop for a hold or typed turn cancelled before its first naming state uses this exact
 scene ownership, even with newer Presenter work present. With no owned cut it retains the
 original exact Stop rather than making a global or promoted scene-stop decision.
 
@@ -2424,15 +2451,11 @@ stateDiagram-v2
   exempt. Without sources, or when `start`
   says no, the watch counts as changed at once: nothing could say the screen stayed as it
   was.
-- **The first mark** is a screen scene's first `SceneStepCommit`. It is judged as its frame
-  arrives, in the pipe's order, so a change counts even while the scene's frames wait behind
-  an admission. It is shown only while a release is waiting with nothing changed, and only
-  from the run `screen_run` named. Until a run is named no first mark is shown: control and
-  data come down separate pipes, so an earlier hold's queued scene can arrive under a new
-  release before either hold's first `RunState`, and a run that is only newer than `after`
-  is not known to be the hold's. The hold's own scene is skipped too if it comes before its
-  run's first state (`shortcut:`). A scene skipped for the missing name doesn't end the
-  watch: the hold's own marks still show once its state names its run. Anything
+- **The first mark** is a screen scene's first `SceneStepCommit`. A live mark is judged
+  in pipe order once its run is known. Changes and watch expiry still count while it waits.
+  It is shown only while a release is waiting with nothing changed, and only from the run
+  `screen_run` named. An earlier hold's queued scene can arrive under a new release before
+  either hold's first `RunState`, so being newer than `after` is not enough. Anything
   else is skipped: the scene never installs a step or paints, and the brain gets
   `SceneSkipped`, which tells the model the screen may have changed. `SceneFailed` would
   read as a preparation it could try again. A begin that was still held never installs; one

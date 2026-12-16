@@ -676,7 +676,7 @@ flowchart LR
 |---|---|---|
 | `PageRequest` | Shell to brain, data | `request`, `PageOf::Threads { search, after }`, `PageOf::Events { thread, before }`, `PageOf::EventsAfter { thread, after }` or `PageOf::Tasks { search, seek }` |
 | `ThreadList` | Brain to shell, data | `request`, thread rows (`id`, `title`, `updated_ms`, `kind`, optional `choice`, optional `task`, `last_line`), `next` |
-| `TaskPage` | Brain to shell, data | `request` and a `TaskResult`: `Window` (task rows as in `ThreadList`, `previous` and `next` as `TaskEdge`s, `TaskTotals` with `needs_you`, `done`, `earlier`, `sleeping`, `as_of_ms`) or `Changed` |
+| `TaskPage` | Brain to shell, data | `request` and a `TaskResult`: `Window` (task rows as in `ThreadList`, `previous` and `next` as `TaskEdge`s, `TaskTotals` with `needs_you`, `done`, `earlier`, `sleeping`, `as_of_ms`), `Changed` or `Narrow` |
 | `Page` | Brain to shell, data | `request`, `thread`, events (`id`, `created_ms`, optional `run`, `kind`, `text`, `cut`), `next` |
 | `PageFailed` | Brain to shell, data | `request`; the read failed and the brain logged its kind |
 
@@ -701,7 +701,11 @@ task lies beyond it. The same statement counts every task the list holds into `T
 the totals and rows come from one snapshot at `as_of_ms`; a search counts only its matching
 tasks. A search ranks as the threads search does, and its words never print in `Debug`. When
 the frame is too big, the rows farthest from the seek go first and that edge moves in. Both
-tags are appended, so every existing frame's bytes are unchanged.
+tags are appended, so every existing frame's bytes are unchanged. A search materializes at most
+`SEARCH_HITS + 1` ranked hits for the join and grouping. The extra hit yields `Narrow` (result
+tag 2, appended after `Changed`) with no rows, edges or totals, so a broad search never claims a
+prefix as its whole result. FTS5 can still scan all phrase matches to compute BM25 weights
+([store](store.md#page-reads-and-checkpoints) has the budget's measurements).
 
 ```mermaid
 sequenceDiagram
@@ -722,8 +726,8 @@ statement. A seek whose list no longer has that digest answers `Changed` instead
 a task that crossed the edge between reads is never skipped, repeated or mistaken for the end.
 Facts that don't move a task, such as its saved state, leave the revision as it was.
 With no list index, the read scans every live task with two index lookups each and sorts for
-the page: about 18 ms at 10,000 tasks and 86 ms at 50,000 on an M-series Mac
-([guess] for Windows). A `(updated_ms, id)` index (OSC-1586's follow-up) would make the rows a
+the page: about 18 ms at 10,000 tasks and 86 ms at 50,000 on an M-series Mac, and 14 ms for
+the first page and 24 ms deep at 10,000, 64 ms and 103 ms at 50,000, on the reference machine. A `(updated_ms, id)` index (OSC-1586's follow-up) would make the rows a
 seek, but the totals and the revision still count every task, so they stay linear until they
 come from kept counts.
 

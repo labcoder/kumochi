@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Wake, Waker};
 
 use kumochi_protocol::geometry::WindowRef;
-use kumochi_protocol::message::{DataToShell, Incarnation, SceneId};
+use kumochi_protocol::message::{DataToBrain, DataToShell, Incarnation, SceneId};
 use kumochi_render::fixture::{self, Asked};
 use kumochi_render::limits::SINK_EVENTS;
 use kumochi_render::{EventSink, HostId, Outcome, Report as StageReport, RequestId, Tick};
@@ -365,6 +365,7 @@ fn a_drawing_through_the_pump_is_shown_once_and_cut_when_the_link_leaves() {
     let (_session, open) = connected(1);
     rig.send(open);
     rig.send([
+        drawing_started(),
         scene(1, begin(A), 10),
         scene(1, commit_frame(A, 0, rect("a")), 20),
     ]);
@@ -448,6 +449,7 @@ fn the_root_s_drawing_owner_draws_through_serve_in_place_of_the_refuser() {
     let mut running = pin!(running);
     let (_session, open) = connected(1);
     let frames = [
+        drawing_started(),
         scene(1, begin(A), 10),
         scene(1, commit_frame(A, 0, rect("a")), 20),
     ];
@@ -736,6 +738,7 @@ fn artwork_after_dock_placement(placement_notice: Option<NativeEvent>) {
     tell(NativeEvent::Anchored(Anchor(dock)));
     drain(running.as_mut());
     rig.send(connected(1).1);
+    rig.send([drawing_started()]);
     begin_scene(A);
     commit(
         A,
@@ -844,6 +847,41 @@ fn escapable_with(
     }
     drop(controls(&heard));
     (shell, heard, stage)
+}
+
+fn typed_state(run: kumochi_protocol::message::RunId, turn: u32, phase: Phase) -> LinkEvent {
+    LinkEvent::RunState {
+        generation: 1,
+        run,
+        thread: kumochi_protocol::message::ThreadId(1),
+        phase,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn }),
+    }
+}
+
+fn drawing_started() -> LinkEvent {
+    typed_state(RUN, 9, Phase::Thinking)
+}
+
+fn drawing_alone(shell: &mut Shell) {
+    shell.apply(drawing_started());
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
+    shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RUN,
+        thread: kumochi_protocol::message::ThreadId(1),
+        phase: Phase::Done,
+        error: None,
+        origin: None,
+    });
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::RunEnd { run: RUN },
+        bytes: 5,
+    });
+    assert!(!shell.chat.runs().working());
 }
 
 fn answering() -> LinkEvent {
@@ -1039,8 +1077,7 @@ fn plain_escape_stops_a_speaking_drawing_run_while_its_data_credit_is_held() {
 fn with_the_panel_open_esc_stops_then_clears_a_drawing_before_it_dismisses() {
     let jobs = Jobs::default();
     let (mut shell, heard, _stage) = escapable(&jobs);
-    let _ = shell.apply(scene(1, begin(A), 10));
-    let _ = shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
+    drawing_alone(&mut shell);
     open(&mut shell);
     active(&mut shell, 1);
     drop(controls(&heard));
@@ -1072,8 +1109,7 @@ fn stops(shell: &mut Shell) -> Option<bool> {
 fn the_box_keeps_its_field_for_an_esc_that_stops_a_drawing_alone() {
     let jobs = Jobs::default();
     let (mut shell, _heard, _stage) = escapable(&jobs);
-    let _ = shell.apply(scene(1, begin(A), 10));
-    let _ = shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
+    drawing_alone(&mut shell);
     open(&mut shell);
     active(&mut shell, 1);
     let visit = chat::Visit::new(chat::Host::Panel(1));
@@ -1102,8 +1138,7 @@ fn from_the_popout_esc_stops_then_clears_a_drawing_and_never_closes_it() {
     let jobs = Jobs::default();
     let (mut shell, heard, stage) = escapable(&jobs);
     let now = Instant::now();
-    let _ = shell.apply(scene(1, begin(A), 10));
-    let _ = shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
+    drawing_alone(&mut shell);
     prepare(&mut shell, &jobs);
     shell.drawn();
     let [(host, request)] = opens(&stage)[..] else {
@@ -1225,11 +1260,16 @@ fn presented_with(
     report: Report,
 ) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
     let (mut shell, heard, stage) = escapable_with(jobs, report);
-    let _ = shell.apply(scene(1, begin(A), 10));
-    let _ = shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
-    prepare(&mut shell, jobs);
+    drawing_alone(&mut shell);
+    show(&mut shell, jobs, &stage);
+    drop(controls(&heard));
+    (shell, heard, stage)
+}
+
+fn show(shell: &mut Shell, jobs: &Jobs, stage: &fixture::Stage) {
+    prepare(shell, jobs);
     shell.drawn();
-    let [(host, request)] = opens(&stage)[..] else {
+    let [(host, request)] = opens(stage)[..] else {
         panic!("the prepared step opens the host once");
     };
     shell.stage(stage.opened(host, request));
@@ -1238,8 +1278,6 @@ fn presented_with(
         shell.stage(event);
         shell.drawn();
     }
-    drop(controls(&heard));
-    (shell, heard, stage)
 }
 
 #[test]
@@ -1323,6 +1361,263 @@ fn a_restored_scene_paints_on_the_new_host_after_reconnect() {
 const STILL_A: &str = r#"{"step":{"id":"a","put":[
     {"shape":{"id":"a","kind":"rect","box":[0,0,10,10],"enter":"none"}}
 ]}}"#;
+
+fn submitted_drawing(
+    jobs: &Jobs,
+    now: Instant,
+) -> (
+    Shell,
+    Receiver<ControlToBrain>,
+    fixture::Stage,
+    chat::Visit,
+    Receiver<DataToBrain>,
+) {
+    use kumochi_protocol::message::DockPosition;
+    let (mut link, sent) = LinkHandle::recording();
+    let heard = link.record_controls();
+    let (painter, stage) = fixture::painter();
+    let drawings = Drawings::new(staged(), painter, queued(jobs), system_dark);
+    let (mut shell, _) = place_with(Shell::drawing(link, drawings), WIRED, now);
+    let (pair, events) = connected(1);
+    for event in events {
+        shell.apply(event);
+    }
+    shell.apply(super::tests::settings_at(1, DockPosition::Center));
+    open(&mut shell);
+    active(&mut shell, 1);
+    let visit = chat::Visit::new(chat::Host::Panel(1));
+    shell.native(NativeEvent::Chat(visit.clone(), chat::Input::Enter), now);
+    shell.chat_settle(now);
+    shell
+        .chat
+        .runs_mut()
+        .submit("turn", |turn| shell.link.send_data(&pair, turn))
+        .expect("accepted");
+    assert_eq!(
+        std::iter::from_fn(|| sent.try_recv().ok())
+            .filter(|frame| matches!(frame, DataToBrain::TextSubmit { turn: 1, .. }))
+            .count(),
+        1
+    );
+    shell.chat_settle(now);
+    assert!(shell.chat.runs().working());
+    drop(controls(&heard));
+    (shell, heard, stage, visit, sent)
+}
+
+#[test]
+fn stopping_a_named_turn_before_its_first_scene_still_cancels_its_commit() {
+    use kumochi_protocol::message::SceneFailure;
+    use kumochi_shell_core::presenter::fixture::failed;
+
+    let now = Instant::now();
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage, visit, _sent) = submitted_drawing(&jobs, now);
+    let pair = shell.session.clone().expect("connected");
+    let before = pair.granted();
+    shell.apply(typed_state(RUN, 1, Phase::Thinking));
+    shell.native(NativeEvent::Compose(visit, shell.stop_for_tests()), now);
+    shell.chat_settle(now);
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::Stop {
+            run: RUN,
+            revealed: vec![]
+        }]
+    );
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, step(STILL_A)), 20));
+    assert_eq!(prepare(&mut shell, &jobs), 1, "mirror only");
+    shell.drawn();
+    assert_eq!(opens(&stage), []);
+    assert_eq!(controls(&heard), [failed(A, 0, SceneFailure::Cancelled)]);
+    assert_eq!(pair.granted(), before + 30);
+    assert!(pair.open());
+}
+
+#[test]
+fn a_commit_missing_its_earlier_registration_breaks_only_that_pair() {
+    for proof in [
+        typed_state(kumochi_protocol::message::RunId(6), 2, Phase::Thinking),
+        LinkEvent::Data {
+            generation: 1,
+            message: DataToShell::RunEnd { run: RUN },
+            bytes: 5,
+        },
+    ] {
+        let jobs = Jobs::default();
+        let (mut shell, heard, stage) = escapable(&jobs);
+        let pair = shell.session.clone().expect("connected");
+        let before = pair.granted();
+        shell.apply(proof);
+        shell.apply(scene(1, begin(A), 10));
+        shell.apply(scene(1, commit_frame(A, 0, step(STILL_A)), 20));
+        let ends: Vec<_> = shell
+            .owed
+            .iter()
+            .filter_map(|act| match act {
+                Owed::Act(Act::End(_, session)) => Some(session.generation()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends, [pair.generation()]);
+        assert!(shell.session.is_none());
+        shell.apply(typed_state(RUN, 1, Phase::Thinking));
+        assert_eq!(pair.granted(), before + 10);
+        assert_eq!(prepare(&mut shell, &jobs), 0);
+        assert_eq!(controls(&heard), []);
+        assert_eq!(opens(&stage), []);
+    }
+}
+
+#[test]
+fn a_stopped_turn_never_opens_its_scene_whichever_pipe_arrives_first() {
+    use kumochi_protocol::message::SceneFailure;
+    use kumochi_shell_core::presenter::fixture::failed;
+
+    for order in ["stop first", "commit first", "state first", "data ended"] {
+        let now = Instant::now();
+        let jobs = Jobs::default();
+        let (mut shell, heard, stage, visit, _sent) = submitted_drawing(&jobs, now);
+        let pair = shell.session.clone().expect("connected");
+        let before = pair.granted();
+        let commit = |shell: &mut Shell| {
+            shell.apply(scene(1, begin(A), 10));
+            shell.apply(scene(1, commit_frame(A, 0, step(STILL_A)), 20));
+        };
+        if order == "commit first" {
+            commit(&mut shell);
+        }
+        shell.native(NativeEvent::Compose(visit, shell.stop_for_tests()), now);
+        shell.chat_settle(now);
+        assert!(!shell.chat.runs().working());
+        if matches!(order, "stop first" | "data ended") {
+            commit(&mut shell);
+        }
+        if order == "data ended" {
+            shell.apply(LinkEvent::Data {
+                generation: 1,
+                message: DataToShell::RunEnd { run: RUN },
+                bytes: 5,
+            });
+        }
+        assert_eq!(prepare(&mut shell, &jobs), 0, "{order}: no early admission");
+        shell.drawn();
+        assert_eq!(opens(&stage), [], "{order}");
+        assert_eq!(controls(&heard), [], "{order}");
+        assert_eq!(
+            pair.granted(),
+            before + if order == "state first" { 0 } else { 10 }
+        );
+        let phase = if order == "data ended" {
+            Phase::Interrupted
+        } else {
+            Phase::Thinking
+        };
+        shell.apply(typed_state(RUN, 1, phase));
+        shell.chat_settle(now);
+        if order == "state first" {
+            commit(&mut shell);
+        }
+        assert_eq!(prepare(&mut shell, &jobs), 1, "{order}: mirror only");
+        shell.drawn();
+        assert_eq!(opens(&stage), [], "{order}");
+        let expected = if order == "state first" {
+            vec![
+                ControlToBrain::Stop {
+                    run: RUN,
+                    revealed: Vec::new(),
+                },
+                failed(A, 0, SceneFailure::Cancelled),
+            ]
+        } else {
+            vec![stopped(A, 0)]
+        };
+        assert_eq!(controls(&heard), expected, "{order}");
+        assert_eq!(
+            pair.granted(),
+            before + if order == "data ended" { 35 } else { 30 }
+        );
+        assert!(pair.open());
+    }
+}
+
+#[test]
+fn the_next_turns_drawing_waits_for_its_own_name_not_the_stopped_turns() {
+    use kumochi_protocol::message::RunId;
+
+    let now = Instant::now();
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage, visit, sent) = submitted_drawing(&jobs, now);
+    let pair = shell.session.clone().expect("connected");
+    let before = pair.granted();
+    shell.native(NativeEvent::Compose(visit, shell.stop_for_tests()), now);
+    shell.chat_settle(now);
+    shell
+        .chat
+        .runs_mut()
+        .submit("next", |turn| shell.link.send_data(&pair, turn))
+        .expect("accepted");
+    assert!(matches!(
+        sent.try_recv(),
+        Ok(DataToBrain::TextSubmit { turn: 2, .. })
+    ));
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, step(STILL_A)), 20));
+    shell.apply(scene(
+        1,
+        DataToShell::SceneBegin {
+            scene: B,
+            header: second_scene_header(),
+        },
+        10,
+    ));
+    let run = RunId(6);
+    let next = DataToShell::SceneStepCommit {
+        run,
+        scene: B,
+        index: 0,
+        step: step(STILL_A),
+        speech: None,
+    };
+    shell.apply(scene(1, next, 20));
+    assert_eq!(pair.granted(), before + 10);
+    shell.apply(typed_state(RUN, 1, Phase::Thinking));
+    assert_eq!(prepare(&mut shell, &jobs), 1);
+    assert_eq!(controls(&heard), [stopped(A, 0)]);
+    assert_eq!(pair.granted(), before + 40);
+    shell.drawn();
+    let [Asked::Barrier { request }] = stage.controls()[..] else {
+        panic!("only the stopped scene's cut precedes the next drawing");
+    };
+    shell.stage(stage.cleared(request));
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::RunEnd { run },
+        bytes: 5,
+    });
+    assert_eq!(prepare(&mut shell, &jobs), 0);
+    assert_eq!(pair.granted(), before + 40);
+    shell.apply(typed_state(run, 2, Phase::Thinking));
+    show(&mut shell, &jobs, &stage);
+    assert_eq!(
+        controls(&heard),
+        [
+            ControlToBrain::StepReady {
+                run,
+                scene: B,
+                index: 0
+            },
+            ControlToBrain::StepShown {
+                run,
+                scene: B,
+                index: 0
+            },
+        ]
+    );
+    assert_eq!(pair.granted(), before + 65);
+    assert!(pair.open());
+}
 
 fn second_scene_header() -> kumochi_protocol::message::SceneHeader {
     let mut header = header();
@@ -1985,7 +2280,10 @@ fn peek_stop_cannot_become_clear_at_speech_expiry() {
 
 /// The tray menu a right-click on the icon asks for, and its ticket.
 fn tray_menu(shell: &mut Shell) -> (tray::Ticket, Option<Escape>) {
-    shell.native(NativeEvent::TrayMenu([0, 0]), Instant::now());
+    shell.native(
+        NativeEvent::TrayMenu(crate::platform::test_tray_anchor([0, 0])),
+        Instant::now(),
+    );
     let asks: Vec<_> = shell
         .owed
         .drain(..)
@@ -2347,6 +2645,7 @@ fn saved(look: kumochi_protocol::message::Look) -> LinkEvent {
 fn the_look_as_shown_reaches_the_next_drawing_s_palette() {
     let jobs = Jobs::default();
     let (mut shell, _heard, _stage) = escapable(&jobs);
+    shell.apply(drawing_started());
     let _ = shell.apply(scene(1, begin(A), 10));
     system_turns_light();
     let _ = shell.native(
@@ -2375,6 +2674,7 @@ fn a_saved_look_picks_the_next_drawing_s_palette_before_the_window_shows_it() {
     let jobs = Jobs::default();
     let (mut shell, _heard, _stage) = escapable(&jobs);
     let _ = shell.apply(saved(Look::Day));
+    shell.apply(drawing_started());
     let _ = shell.apply(scene(1, begin(A), 10));
     let _ = shell.apply(scene(1, commit_frame(A, 0, blue("a")), 20));
     assert_eq!(
@@ -2412,6 +2712,7 @@ fn a_gate_preset_s_look_keeps_the_shown_palette_over_a_saved_one() {
         Instant::now(),
     );
     let _ = shell.apply(saved(Look::Dusk));
+    shell.apply(drawing_started());
     let _ = shell.apply(scene(1, begin(A), 10));
     let _ = shell.apply(scene(1, commit_frame(A, 0, blue("a")), 20));
     assert_eq!(
@@ -2426,6 +2727,7 @@ fn match_system_s_first_drawing_takes_the_system_s_palette_before_the_window_rep
     system_turns_light();
     let jobs = Jobs::default();
     let (mut shell, _heard, _stage) = escapable(&jobs);
+    shell.apply(drawing_started());
     let _ = shell.apply(scene(1, begin(A), 10));
     let _ = shell.apply(scene(1, commit_frame(A, 0, blue("a")), 20));
     assert_eq!(
@@ -2447,6 +2749,7 @@ fn a_drawing_begun_with_the_switch_to_match_system_takes_the_system_s_palette() 
         Instant::now(),
     );
     let _ = shell.apply(saved(Look::MatchSystem));
+    shell.apply(drawing_started());
     let _ = shell.apply(scene(1, begin(A), 10));
     let _ = shell.apply(scene(1, commit_frame(A, 0, blue("a")), 20));
     assert_eq!(
@@ -2487,7 +2790,15 @@ fn hold_named_late(shell: &mut Shell, run: kumochi_protocol::message::RunId) {
 #[test]
 fn a_late_named_hold_run_s_stop_cuts_the_scene_it_shows() {
     let jobs = Jobs::default();
-    let (mut shell, heard, _stage) = presented(&jobs);
+    let (mut shell, heard, stage) = escapable(&jobs);
+    shell.drive(|driver| {
+        for frame in [begin(A), commit_frame(A, 0, rect("a"))] {
+            let effects = arrive(driver.presenter(), frame, Instant::now());
+            owner::scene_effects(driver, effects);
+        }
+    });
+    show(&mut shell, &jobs, &stage);
+    drop(controls(&heard));
     hold_named_late(&mut shell, RUN);
     assert_eq!(controls(&heard), [stopped(A, 1)]);
 }
@@ -2524,21 +2835,35 @@ fn a_stopped_hold_run_s_later_scene_is_never_shown() {
 /// takes its next step. Mutation: admit every scene frame as `Live`.
 #[test]
 fn a_retired_hold_s_late_run_is_cancelled_beside_another_run_s_scene() {
-    use kumochi_protocol::message::{DockPosition, Phase, SceneFailure};
+    use kumochi_protocol::message::{DockPosition, Phase, RunId, SceneFailure, ThreadId};
     use kumochi_scene::StopCut;
 
-    use super::hold::tests::{ANSWER, answer, leave_for_task, ready_on, released_on};
+    use super::hold::tests::{leave_for_task, ready_on, released_on};
     use super::tests::settings_at;
 
+    const ANSWER: RunId = RunId(6);
     let now = Instant::now();
     let jobs = Jobs::default();
-    let (shell, heard, _stage) = presented(&jobs);
+    let (mut shell, heard, stage) = escapable(&jobs);
+    shell.apply(drawing_started());
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
+    show(&mut shell, &jobs, &stage);
     let ready = ready_on((shell, heard), settings_at(1, DockPosition::Center));
     let (mut shell, heard) = released_on(ready, now);
     let pair = shell.session.clone().expect("connected");
     leave_for_task(&mut shell, now);
     drop(controls(&heard));
-    answer(&mut shell, Phase::Thinking);
+    shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: ANSWER,
+        thread: ThreadId(1),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Hold {
+            gesture: GestureId(1),
+        }),
+    });
     let stops: Vec<_> = (controls(&heard).into_iter())
         .filter(|sent| {
             matches!(

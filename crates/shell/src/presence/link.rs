@@ -193,13 +193,13 @@ impl Presence {
                     }
                 }
                 LinkEvent::RunState {
+                    generation,
                     run,
                     thread,
                     phase,
                     error,
                     origin,
-                    ..
-                } => self.run_state(run, thread, phase, error, origin, cx),
+                } => self.run_state((generation, run), thread, phase, error, origin, cx),
                 LinkEvent::Data {
                     generation,
                     message,
@@ -409,7 +409,7 @@ impl Presence {
     /// delete fenced the run off first.
     fn run_state(
         &mut self,
-        run: RunId,
+        (generation, run): (u64, RunId),
         thread: ThreadId,
         phase: Phase,
         error: Option<UserError>,
@@ -428,13 +428,22 @@ impl Presence {
         }
         if let Some(stop) = applied.stop.take() {
             match RunStop::owed(origin, stop) {
-                RunStop::Hold { run, revealed } => {
+                RunStop::Exact { run, revealed } => {
                     let effects =
-                        policy::hold_run_stop(&mut self.presenter, run, revealed, Instant::now());
+                        policy::named_run_stop(&mut self.presenter, run, revealed, Instant::now());
                     self.scene_effects(effects, cx);
                 }
                 RunStop::Ordinary(stop) => self.stop_run(stop, cx),
             }
+        }
+        if let Some(effects) = policy::registered(
+            &mut self.presenter,
+            self.session.as_ref(),
+            generation,
+            run,
+            &applied,
+        ) {
+            self.scene_effects(effects, cx);
         }
         self.grant(applied.credit);
         if policy::settles(&self.runs, run, phase, &applied) {

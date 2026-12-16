@@ -26,9 +26,10 @@ use nsh_core::element::{
     ParentElement, ReaderScrollEvent, Root, Scope, Styled, effect, element_ref, signal, spawn,
     view, when,
 };
-use nsh_core::geometry::{deg, point, px};
+use nsh_core::geometry::{Point, deg, point, px};
 use nsh_core::keymap::Keystroke;
 use nsh_core::platform::Os;
+use nsh_core::scroll::{self, ScrollHost, ScrollState};
 use nsh_core::tailwind::state;
 use nsh_core::{
     AccessibilityRole, AttributedText, Command, Core, EventKind, EventPayload, Gradient,
@@ -334,6 +335,10 @@ impl Mounted {
     }
 
     fn flush(&mut self, frames: Frames) {
+        self.flush_with_mounts(frames, |_| {});
+    }
+
+    fn flush_with_mounts(&mut self, frames: Frames, mut apply: impl FnMut(&MountItem)) {
         for _ in 0..24 {
             self.woken.store(false, Ordering::Relaxed);
             self.core.run_component_tasks();
@@ -348,6 +353,7 @@ impl Mounted {
                 return;
             }
             for item in batch.into_iter().flat_map(|b| b.items) {
+                apply(&item);
                 match item {
                     MountItem::Insert { child, parent, .. } => {
                         self.parents.insert(child, parent);
@@ -1365,6 +1371,180 @@ fn arrived(m: &mut Mounted) {
     };
     assert!(m.inputs.is_empty(), "one arrival");
     m.chat.fixture_input(input);
+}
+
+struct ThumbHost {
+    state: RefCell<ScrollState>,
+    viewport: Size<Points>,
+}
+
+impl ScrollHost for ThumbHost {
+    fn scroll<R>(&self, f: impl FnOnce(&ScrollState, Size<Points>) -> R) -> Option<R> {
+        Some(f(&self.state.borrow(), self.viewport))
+    }
+
+    fn scroll_mut<R>(&self, f: impl FnOnce(&mut ScrollState, Size<Points>) -> R) -> Option<R> {
+        Some(f(&mut self.state.borrow_mut(), self.viewport))
+    }
+
+    fn now(&self) -> f64 {
+        0.0
+    }
+
+    fn listens(&self, _: EventKind) -> bool {
+        false
+    }
+
+    fn event(&self, _: EventKind, _: EventPayload) {}
+    fn report(&self, _: Point<Points>, _: u32) {}
+    fn moved(&self, _: Point<Points>) {}
+    fn pulled(&self, _: Points) {}
+    fn relayout(&self) {}
+    fn redraw(&self) {}
+
+    fn attached(&self) -> bool {
+        false
+    }
+
+    fn start_ticking(&self) {}
+}
+
+fn hold_thumb_at_end(m: &mut Mounted) -> ThumbHost {
+    m.scroll(m.end() - 120.0);
+    m.reading(HistoryEdge::Inside);
+    let sample = m.physical_sample();
+    let mut state = ScrollState::default();
+    state.content = sample.content_size;
+    state.y = sample.offset.y;
+    state.indicator = true;
+    let thumb = ThumbHost {
+        state: RefCell::new(state),
+        viewport: sample.size,
+    };
+    scroll::thumb_begin(&thumb);
+    scroll::thumb_move(&thumb, point(px(0.0), px(20.0)));
+    let end = thumb.state.borrow().y.0;
+    assert!((end - m.end()).abs() <= 1.0, "the thumb reached the end");
+    m.scroll(end);
+    m.settle();
+    arrived(m);
+    thumb
+}
+
+fn publish_during_thumb_drag(m: &mut Mounted, thumb: &ThumbHost) {
+    let list = m.list();
+    m.changes
+        .try_send(Change::Publish)
+        .expect("mounted change receiver");
+    m.flush_with_mounts(Frames::Advance, |item| match item {
+        MountItem::ScrollContent { id, size } if *id == list => scroll::content(thumb, *size),
+        MountItem::ScrollBy { id, dx, dy } if *id == list => {
+            scroll::scroll_by(thumb, point(*dx, *dy));
+        }
+        MountItem::Command { id, command } if *id == list => scroll::command(thumb, command),
+        _ => {}
+    });
+    assert_eq!(m.list(), list, "the thumb's viewport stays mounted");
+    let end = thumb.state.borrow().y.0;
+    assert!(
+        (end - m.end()).abs() <= 1.0,
+        "the list still follows the end: thumb at {end}, core at {}, end {}",
+        m.physical_sample().offset.y.0,
+        m.end()
+    );
+}
+
+fn finish_thumb_drag(m: &mut Mounted, thumb: &ThumbHost) {
+    let end = thumb.state.borrow().y.0;
+    scroll::thumb_move(thumb, point(px(0.0), px(-20.0)));
+    let up = thumb.state.borrow().y.0;
+    assert!(up < end - 1.0, "the held thumb moves up: {end} -> {up}");
+    m.scroll(up);
+    m.reading(HistoryEdge::Inside);
+    scroll::thumb_end(thumb);
+}
+
+#[test]
+fn a_held_chat_thumb_survives_a_row_arriving() {
+    let mut m = Mounted::new(1);
+    let thumb = hold_thumb_at_end(&mut m);
+    let old_end = m.end();
+    stream(&mut m, "A new answer arrived.");
+    publish_during_thumb_drag(&mut m, &thumb);
+    assert!(m.end() > old_end, "the arriving row grew the list");
+    finish_thumb_drag(&mut m, &thumb);
+}
+
+#[test]
+fn a_held_chat_thumb_follows_a_new_row_as_the_full_window_rotates() {
+    let mut m = Mounted::ending_at(4, 1199);
+    assert_eq!(m.window(), (1000, 1199));
+    m.move_to(0.0);
+    m.settle();
+    assert!(m.tall_row_height() > 82.0);
+    let thumb = hold_thumb_at_end(&mut m);
+    let old_end = m.end();
+    m.chat.fixture_update(|threads, _| {
+        threads.run_state(MAIN);
+        reply(threads, &older(None), 1151..=1200, Some(1151));
+    });
+    publish_during_thumb_drag(&mut m, &thumb);
+    assert_eq!(m.window(), (1001, 1200));
+    assert!(
+        m.end() < old_end - 82.0,
+        "evicting the tall row shrinks the end"
+    );
+    assert_eq!(m.button("Latest ↓"), None);
+    let newest = m
+        .props
+        .iter()
+        .find_map(|(&id, p)| {
+            (p.accessibility.label.as_deref()
+                == Some("You: Row 1200 with text that wraps at a narrow width."))
+            .then_some(id)
+        })
+        .expect("newest message is mounted");
+    let newest = m.core.measure(newest).expect("newest message bounds");
+    let list = m.core.measure(m.list()).expect("list viewport");
+    assert!(newest.page.y + newest.frame.size.height <= list.page.y + list.frame.size.height);
+    finish_thumb_drag(&mut m, &thumb);
+}
+
+#[test]
+fn a_held_chat_thumb_survives_the_live_answer_becoming_stored() {
+    let mut m = Mounted::new(1);
+    stream(&mut m, "Live words.");
+    m.change(Change::Publish);
+    let thumb = hold_thumb_at_end(&mut m);
+    let run = RunId(7);
+    m.chat.fixture_update(|threads, runs| {
+        runs.apply_state(run, MAIN, Phase::Done, None);
+        threads.settled(MAIN, run);
+        threads.run_state(MAIN);
+        let request = request(threads, &older(None));
+        let mut events = vec![PageEvent {
+            id: EventId(251),
+            created_ms: 0,
+            run: Some(run),
+            kind: PageEventKind::AssistantText,
+            text: "Stored words.".into(),
+            cut: false,
+        }];
+        events.extend(threads.events.iter().take(49).cloned());
+        let next = events.last().map(|e| e.id);
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events,
+                next,
+            },
+            1,
+        );
+    });
+    publish_during_thumb_drag(&mut m, &thumb);
+    assert_eq!(m.window().1, 251, "storage owns the final answer");
+    finish_thumb_drag(&mut m, &thumb);
 }
 
 #[test]

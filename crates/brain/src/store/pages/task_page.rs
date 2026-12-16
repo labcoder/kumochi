@@ -14,13 +14,32 @@ use crate::store::StoreError;
 const EVERY_TASK: &str = "SELECT thread AS id, title, updated_ms, kind, model, effort, connection,
         0.0 AS score, activity_ms, priority FROM task_facts";
 
+/// The largest raw match count eligible for a page. One more materialized hit yields
+/// [`TaskResult::Narrow`](kumochi_protocol::message::TaskResult::Narrow); this does not bound
+/// FTS5's internal ranking work.
+pub(super) const SEARCH_HITS: usize = 200_000;
+
+/// The search's index hits, at most one past the read's budget. Every hit counts, shown or not,
+/// so the budget bounds the rows joined and grouped. It doesn't bound the whole read: FTS5's
+/// `rank` (bm25) counts every row matching each phrase once per read for its weights.
+const HITS: &str = "SELECT rowid, rank FROM events_fts WHERE events_fts MATCH ?5 LIMIT ?6";
+
 /// The live tasks with a matching shown event, each at its best rank, as the threads search
 /// scores them.
 const MATCHING_TASKS: &str = "SELECT f.thread AS id, f.title, f.updated_ms, f.kind, f.model,
         f.effort, f.connection, m.score, f.activity_ms, f.priority
-    FROM (SELECT e.thread, min(x.rank) AS score FROM events_fts x JOIN events e ON e.id = x.rowid
-          WHERE events_fts MATCH ?5 AND e.kind NOT IN ('note', 'tool_call') GROUP BY e.thread) m
+    FROM (SELECT e.thread, min(x.rank) AS score FROM hits x JOIN events e ON e.id = x.rowid
+          WHERE e.kind NOT IN ('note', 'tool_call') GROUP BY e.thread) m
     JOIN task_facts f ON f.thread = m.thread";
+
+/// What one task read found.
+pub(super) enum TaskRead {
+    Page(TaskRows),
+    /// The list no longer reads as the result the seek's edge came from.
+    Changed,
+    /// The search has more hits than the read's budget.
+    Narrow,
+}
 
 /// A page of tasks in list order with their keys, the list's totals, the page's edges, and the
 /// result they came from.
@@ -80,11 +99,19 @@ pub(crate) fn register(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 /// The statement for a plain or ranked list, read forward or back from its pivot. The list is
-/// read once: its totals and revision, whether any task stands on the pivot's other side, and the
-/// page's nearest rows plus one more.
+/// read once: its totals and revision, whether any task stands on the pivot's other side, the
+/// page's nearest rows plus one more, and for a search whether its hits passed the budget.
 pub(super) fn statement(search: Option<&str>, seek: TaskSeek) -> String {
     let ranked = search.is_some();
     let backward = matches!(seek, TaskSeek::Before(_));
+    let (hits, over) = if ranked {
+        (
+            format!("hits AS MATERIALIZED ({HITS}),"),
+            "(SELECT count(*) FROM hits) >= ?6",
+        )
+    } else {
+        (String::new(), "0")
+    };
     let (tasks, key, after, before, order) = if ranked {
         (
             MATCHING_TASKS,
@@ -109,7 +136,7 @@ pub(super) fn statement(search: Option<&str>, seek: TaskSeek) -> String {
     };
     let [first, second] = order;
     format!(
-        "WITH tasks AS MATERIALIZED ({tasks}),
+        "WITH {hits} tasks AS MATERIALIZED ({tasks}),
          pivot AS (SELECT ?2 AS k, ?3 AS id),
          page AS (SELECT t.id, t.title, t.updated_ms, t.kind, t.model, t.effort, t.connection,
                   t.score FROM tasks t, pivot p WHERE p.id IS NULL OR {beyond}
@@ -118,12 +145,12 @@ pub(super) fn statement(search: Option<&str>, seek: TaskSeek) -> String {
                     count(*) FILTER (WHERE activity_ms >= ?1 AND priority = 1) AS done,
                     count(*) FILTER (WHERE activity_ms >= ?1 AND priority = 0) AS earlier,
                     count(*) FILTER (WHERE activity_ms < ?1) AS sleeping,
-                    task_digest(id, {key}) AS revision FROM tasks),
+                    task_digest(id, {key}) AS revision, {over} AS over FROM tasks),
          near AS (SELECT p.id IS NOT NULL AND EXISTS (
                       SELECT 1 FROM tasks t WHERE NOT ({beyond})) AS near FROM pivot p)
          SELECT page.id, page.title, page.updated_ms, page.kind, page.model, page.effort,
                 page.connection, page.score, totals.needs_you, totals.done, totals.earlier,
-                totals.sleeping, near.near, totals.revision
+                totals.sleeping, near.near, totals.revision, totals.over
          FROM totals, near LEFT JOIN page ON 1 ORDER BY page.{first}, page.{second}"
     )
 }
@@ -138,8 +165,9 @@ fn reversed(term: &str) -> String {
 
 impl Pages<'_> {
     /// Up to [`MAX_PAGE_ROWS`] live tasks from `seek`, in list order, with the totals over every
-    /// task the list holds at `now` and the edges to the tasks on either side, or none when the
-    /// list no longer reads as the result the seek's edge came from.
+    /// task the list holds at `now` and the edges to the tasks on either side. A search can return
+    /// a page with at most `hits` raw matches. It materializes up to `hits + 1` for grouping,
+    /// without bounding FTS5's internal ranking work.
     ///
     /// # Errors
     /// Fails with a content-free error when SQLite fails or a rank isn't finite.
@@ -148,7 +176,8 @@ impl Pages<'_> {
         search: Option<&str>,
         seek: TaskSeek,
         now: i64,
-    ) -> Result<Option<TaskRows>, StoreError> {
+        hits: usize,
+    ) -> Result<TaskRead, StoreError> {
         let (edge, backward) = match seek {
             TaskSeek::First => (None, false),
             TaskSeek::After(key) => (Some(key), false),
@@ -165,7 +194,7 @@ impl Pages<'_> {
             revision: 0,
         };
         if search.is_some_and(|words| words.contains('\0')) {
-            return Ok(Some(page));
+            return Ok(TaskRead::Page(page));
         }
         let ranked = search.is_some();
         let pivot = edge.map(|edge| edge.key);
@@ -182,17 +211,18 @@ impl Pages<'_> {
         };
         let id = pivot.map(|key| bounded_id(key.id.0));
         let limit = i64::try_from(MAX_PAGE_ROWS + 1).map_err(|_| StoreError::Read)?;
+        let hits = i64::try_from(hits.saturating_add(1)).map_err(|_| StoreError::Read)?;
         let awake = task_awake_since(now);
         let mut query = self
             .0
             .prepare(&statement(search, seek))
             .map_err(|_| StoreError::Read)?;
         let mut rows = match search {
-            Some(words) => query.query(params![awake, key, id, limit, phrase(words)]),
+            Some(words) => query.query(params![awake, key, id, limit, phrase(words), hits]),
             None => query.query(params![awake, key, id, limit]),
         }
         .map_err(|_| StoreError::Read)?;
-        let mut near = false;
+        let (mut near, mut over) = (false, false);
         while let Some(row) = rows.next().map_err(|_| StoreError::Read)? {
             let count = |at| {
                 row.get::<_, i64>(at)
@@ -204,6 +234,7 @@ impl Pages<'_> {
             page.totals.earlier = count(10)?;
             page.totals.sleeping = count(11)?;
             near = row.get(12).map_err(|_| StoreError::Read)?;
+            over = row.get(14).map_err(|_| StoreError::Read)?;
             page.revision = row
                 .get::<_, i64>(13)
                 .map_err(|_| StoreError::Read)?
@@ -227,8 +258,11 @@ impl Pages<'_> {
             };
             page.rows.push((task, cursor));
         }
+        if over {
+            return Ok(TaskRead::Narrow);
+        }
         if edge.is_some_and(|edge| edge.revision != page.revision) {
-            return Ok(None);
+            return Ok(TaskRead::Changed);
         }
         let more = page.rows.len() > MAX_PAGE_ROWS;
         page.rows.truncate(MAX_PAGE_ROWS);
@@ -240,6 +274,6 @@ impl Pages<'_> {
         let (before, after) = if backward { (more, near) } else { (near, more) };
         page.previous = first.filter(|_| before);
         page.next = last.filter(|_| after);
-        Ok(Some(page))
+        Ok(TaskRead::Page(page))
     }
 }

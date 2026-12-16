@@ -73,7 +73,7 @@ use nsh_core::{
 use objc2::{rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSView, NSWindow};
 use objc2_foundation::NSString;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{surface::Surface, view::NshView};
 
@@ -81,7 +81,7 @@ use crate::{surface::Surface, view::NshView};
 #[derive(Default)]
 pub(crate) struct KeyboardState {
     /// Neither the keymap nor a later responder gets a protected key's repeat or release.
-    sensitive: Cell<u128>,
+    sensitive: RefCell<FxHashMap<u16, Option<u64>>>,
     /// The local monitor of this surface, while it runs.
     monitor: RefCell<Option<Retained<AnyObject>>>,
     /// The modifier keys held, by virtual key code: the next `flagsChanged`
@@ -153,23 +153,55 @@ pub(crate) fn install(surface: &Rc<Surface>) {
         .set(NSEvent::modifierFlags_class().contains(NSEventModifierFlags::CapsLock));
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    Ordinary,
+    Responder,
+    Consume,
+}
+
+impl KeyboardState {
+    fn down(&self, code: u16, repeat: bool, owner: Option<u64>) -> Route {
+        let mut held = self.sensitive.borrow_mut();
+        if repeat {
+            return match (held.get(&code), owner) {
+                (Some(Some(origin)), Some(now)) if *origin == now => Route::Responder,
+                (None, None) => Route::Ordinary,
+                _ => {
+                    held.insert(code, None);
+                    Route::Consume
+                }
+            };
+        }
+        if owner.is_some() {
+            held.insert(code, owner);
+            Route::Responder
+        } else {
+            held.remove(&code);
+            Route::Ordinary
+        }
+    }
+
+    fn up(&self, code: u16) -> bool {
+        self.sensitive.borrow_mut().remove(&code).is_some()
+    }
+}
+
 /// The monitor's decision: whether `event` is consumed.
 fn press(surface: &Rc<Surface>, event: &NSEvent) -> bool {
     match event.r#type() {
         NSEventType::KeyDown => {
-            let protected = &surface.keyboard.sensitive;
-            let bit = 1u128.checked_shl(event.keyCode().into()).unwrap_or(0);
-            if event
+            let owner = event
                 .window(surface.mtm)
-                .is_some_and(|w| crate::text_input::sensitive_focused(&w))
+                .and_then(|w| crate::text_input::sensitive_focused(&w));
+            match surface
+                .keyboard
+                .down(event.keyCode(), event.isARepeat(), owner)
             {
-                protected.set(protected.get() | bit);
-                return false;
+                Route::Responder => return false,
+                Route::Consume => return true,
+                Route::Ordinary => {}
             }
-            if event.isARepeat() && protected.get() & bit != 0 {
-                return true;
-            }
-            protected.set(protected.get() & !bit);
             // The app's shortcuts keep their precedence: a binding that
             // fires consumes the key before any view or menu sees it.
             if crate::keymap::pressed(surface, event) {
@@ -182,11 +214,7 @@ fn press(surface: &Rc<Surface>, event: &NSEvent) -> bool {
             }
             key_down(surface, event)
         }
-        NSEventType::KeyUp => {
-            let protected = &surface.keyboard.sensitive;
-            let bit = 1u128.checked_shl(event.keyCode().into()).unwrap_or(0);
-            protected.replace(protected.get() & !bit) & bit != 0 || key_up(surface, event)
-        }
+        NSEventType::KeyUp => surface.keyboard.up(event.keyCode()) || key_up(surface, event),
         NSEventType::FlagsChanged => {
             flags_changed(surface, event);
             false
@@ -418,6 +446,9 @@ pub(crate) fn flags_changed(surface: &Surface, event: &NSEvent) {
 /// The app stopped, or its surface went away: nothing is held any more
 /// and no release is made up.
 pub(crate) fn reset(surface: &Surface) {
+    for owner in surface.keyboard.sensitive.borrow_mut().values_mut() {
+        *owner = None;
+    }
     surface.keyboard.modifiers.borrow_mut().clear();
     surface.keyboard.last.set(None);
 }
@@ -933,6 +964,35 @@ mod tests {
     use objc2_foundation::NSPoint;
 
     use super::*;
+
+    #[test]
+    fn sensitive_repeats_belong_to_one_uninterrupted_admission() {
+        let _guard = crate::text::detached_views_lock();
+        let surface = crate::text::mounted_surface();
+        let state = &surface.keyboard;
+        let a = Some(1);
+        let b = Some(2);
+        for code in [0, 36] {
+            assert_eq!(state.down(code, false, a), Route::Responder);
+            assert_eq!(state.down(code, true, a), Route::Responder);
+            assert_eq!(state.down(code, true, b), Route::Consume);
+            assert_eq!(state.down(code, true, a), Route::Consume);
+            assert_eq!(state.down(code, true, None), Route::Consume);
+            assert!(state.up(code));
+            assert!(!state.up(code));
+            assert_eq!(state.down(code, true, b), Route::Consume);
+            assert_eq!(state.down(code, false, b), Route::Responder);
+            assert_eq!(state.down(code, true, b), Route::Responder);
+            reset(&surface);
+            assert_eq!(state.down(code, true, b), Route::Consume);
+            assert_eq!(state.down(code, true, None), Route::Consume);
+            assert!(state.up(code));
+            assert_eq!(state.down(code, false, a), Route::Responder);
+            assert_eq!(state.down(code, false, None), Route::Ordinary);
+            assert_eq!(state.down(code, true, None), Route::Ordinary);
+            assert!(!state.up(code));
+        }
+    }
 
     /// A key event of virtual key `code` typing `chars` (the key alone
     /// types `bare`) with `flags` held.

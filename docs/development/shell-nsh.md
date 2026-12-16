@@ -96,9 +96,31 @@ after that, or after the quit, nothing fills it again. The link never relaunches
 Retry: its `Failed` quits, and so does an erase, which ends it `Lost`; the owner opens the app
 again (a `shortcut:` until a relaunch owner is chosen).
 
-`Mac::run` runs `run_app` on the main thread as an accessory app (no Dock icon or app menu),
-with NativeShell's image cache off and the dock's and the typing panel's markers as its native components. The root asks NativeShell for
-the system's quit requests too, so logout, restart and shutdown run the one quit. The quit's last
+`Mac::run` starts `run_app` on the main thread as an accessory app (no Dock icon or app menu),
+with NativeShell's image cache off and the dock's and the typing panel's markers as its native components.
+The shared root supplies the app window (including Welcome) and the Chat/Settings pop-out to the
+Mac switcher. NativeShell's `taskbar` attribute alone doesn't put the app in the macOS Dock:
+the switcher asks AppKit for regular activation policy while either window is open, and accessory
+again when the last one closes or returns to the dock. A refused policy gets one more main-thread
+turn, only while still current; a second refusal logs a warning without blocking the windows.
+NativeShell can report a hidden app window
+before its first frame. Only its first shown or minimized state admits that opening to the switcher;
+switching away or hiding the entire app later doesn't retire it. A Dock reopen targets an existing
+normal window, preferring a non-minimized one, never the ambient dock, panel or quit dialog.
+NativeShell's Mac-only `Reopen` request rechecks that the app is active and unhidden with no key
+window before raising or restoring its target. It runs outside the mount batch so a resize on
+restore can apply its layout. A minimized window deminiaturizes first; the adapter checks the
+window and keyboard again before making it key. Both checks require a live window watch and
+reject a hide still waiting for full screen to end. Unlike explicit `Focus`, this never activates
+the app, so a delayed request can't take back the keyboard after a switch away.
+
+The Mac runner's `on_user_quit` hook sends Quit from the Dock, app menu or Command-Q to the
+same pump decision as tray Quit, including the working-task warning and Cancel. AppKit's
+ordinary termination request is cancelled while the shell decides. NativeShell checks the
+`aevt`/`quit` Apple event's `why?` parameter (falling back to the attribute). Only actual
+logout (`rlgo`), restart (`rest`) and shutdown (`shut`) reach the root's system quit listener,
+with the system reply pending. Quit All, missing and unknown reasons remain user quits.
+The quit's last
 step, `Host::release`, empties the slot on the blocking pool: the log closes, then the lock is
 released. The quit writes nothing after it; a later line from NativeShell's teardown or the link's
 worker is dropped. Closing joins the log's writer, which only the backstop's quit grace bounds. An ordinary quit then returns from `run_app`, which always
@@ -261,12 +283,15 @@ The pop-out and the quit question still answer dormant.
 **The menu bar item.** `macos/tray.rs` shows the tray through NativeShell's `set_tray`. It's set by
 `Dock::tooltip`, which the root's status effect calls on the engine thread, so the item exists
 from the root's mount, while the link is still starting.
-- **Clicks.** The item has no menu of its own. A click sends `TrayMenu`, and the pump admits the
-  menu, holding capture, as it does on Windows. `Dock::tray_menu` then opens `popup_menu` with
-  no place, and the vendored backend puts it under the item while the mouse is on it, as a menu
-  of the item's own opens (see [the NativeShell pin](#the-nativeshell-pin)). The click's point is
-  unused. The pick goes
-  back as `MenuClosed` once the menu closes, chosen or dismissed. The Mac
+- **Icon.** The Mac adapter embeds the shipped `assets/icon/tray-dark-32.png` and opts in to
+  NativeShell's tray template. AppKit tints it for the menu bar at 18 points without the SVG
+  decoder. Ordinary color icons and the application icon are unchanged.
+- **Clicks.** The item has no permanent menu. A click sends `TrayMenu` with the clicked item's
+  binding and center in screen points. The pump admits the menu, holding capture, as it does on Windows.
+  `Dock::tray_menu` then opens `popup_tray_menu` for that item, even if the pointer has moved.
+  AppKit fits the menu below the menu bar, including on a notched display. A missing target
+  dismisses the menu instead of opening it elsewhere. `MenuClosed` carries the pick or dismissal.
+  The Mac
   never sends `TrayClicked`, so a click only ever asks for the menu. A secondary click (or a
   Control-click) asks too: the vendored backend reports one like a primary click when the item
   has no menu of its own, where upstream sends it to that menu and so drops it (OSC-1433).
@@ -913,8 +938,11 @@ flowchart LR
 
 - **Intake.** `connected` starts the presenter on the session's generation. `described` passes the
   connection's `ScenesV1`, or an empty list for a legacy `Scenes`. `scene` passes every scene
-  frame as a live run's (`Presenter::data`), stale ones included, so the presenter drops them and
-  the session earns only what it credits. `ended` forgets the session and its drawings without
+  frame with the runs' classification, stale ones included so the presenter drops them.
+  A commit can await its run's first state in the [scene queue](scene.md). A cancelled input's
+  first state cuts only its own scenes, not a queued successor. After the stop and
+  watch updates, `registered` resumes it only on the same open session. The session earns
+  only what the presenter credits. `ended` forgets the session and its drawings without
   ending it (`owner::forget_scene_connection`). `connected` and `ended` then redraw, as the GPUI
   shell does after every link change, so the host follows a presenter the change emptied.
 - **Controls.** `send_control` sends on the open session. `send_stop` sends through `Sent::send`:
@@ -1038,8 +1066,8 @@ flowchart LR
 - **Not wired yet.** Narration, the plain escape, activity and run changes do nothing: this shell asks for plain narration and has no run state to update. Where it doesn't
   draw, the shell starts neither the drawing owner nor `text_profiles`, so it measures
   nothing, opens no host and refuses every drawing. Where it draws, each scene frame carries its
-  run's `scene_disposition`, so a stopped run's later commit is admitted and dropped, and a hold's
-  run named after its hold ended is stopped through `hold_run_stop`, as the GPUI shell does.
+  run's `scene_disposition`, so a stopped run's later commit is admitted and dropped, and a
+  cancelled input's newly named run is stopped through `named_run_stop`, as in the GPUI shell.
 - **Draw timing.** A Gate build's `--draw-timing` gives the pump the replay's question. It
   stands in for a hold: once its pair admits turns, `ask_fixture` wakes the stage as a hold's
   start does and sends the question once the stage has reported `Warmed` (or stopped, so a
@@ -1634,6 +1662,12 @@ when it rewraps. Latest has a slot of its own below the list that keeps its heig
 comes and goes, so it covers no row, and following is a bound list setting (`follow_end_while`).
 Arriving at the end or leaving it then changes neither the list's height, which would move the
 extent under the scrollbar's thumb, nor the scope that owns its pending measurements (OSC-1735).
+Once the newest end is established for a visit and viewport size, a row arrival or live-to-stored
+handoff follows it with the list's anchoring adjustment, not another scroll-to-end command. This
+keeps a held thumb alive. A fresh visit, a viewport resize, and explicit Latest still restore
+the end when needed (OSC-1747).
+The anchor reconciles to the measured end even if a row is shorter than estimated or the bounded
+history drops an old row as a new one arrives. A native overscroll remains under the platform's control.
 
 #### Answers as rich text
 
@@ -2949,8 +2983,13 @@ applies each call's steps at once.
 
 ## Quit
 
-The tray asks for confirmation only when the current brain says a task is Working and the
-confirmed warning preference is enabled. An ordinary reply is not a task. The separate question
+The tray, Settings and native Mac user Quit share one confirmation decision: ask only when
+the current brain says a task is Working and the confirmed warning preference is enabled.
+An ordinary reply is not a task. Quit replaces a menu still waiting on capture. Once a menu
+is requested, its ticket holds one Quit until the matching menu dismissal; a stale dismissal
+can't release it and a late selection can't displace it. Further Quit requests don't duplicate
+a pending confirmation or save. Once shutdown starts, a menu dismissal, capture retirement
+or late save can't open another question or start a second quit. The separate question
 opens centered on the primary display with Cancel focused; Escape and the close button cancel.
 **Don't show this again** starts unchecked and is saved only when the user presses Quit. For a
 checked Quit, the pump waits up to two seconds for the current connection's authoritative settings
@@ -3416,13 +3455,18 @@ cargo test --locked --manifest-path "$nsh_src/Cargo.toml" -p nsh-engine \
     --features websocket --test engine
 ```
 
-The macOS backend's patch opens a context menu given no place under the menu bar item while the
-mouse is on it (`tray::under_item`, OSC-1468). Upstream places such a menu where the backend last
-saw a pointer event in one of the app's windows, and a menu bar click isn't one, so the menu bar
-item's menu could open over the dock. It also reports a secondary click on an item with no menu
+The macOS backend's `tray::under_item` (OSC-1468) places an ordinary unpositioned context menu
+below the status window while the pointer is on it. That is not a deferred tray click: the
+pointer can move during admission, and a status window's bottom need not be the menu bar's.
+The Rust `nsh-core` patch adds a macOS-only `PopupTrayMenu` command (OSC-1740) using the same
+menu handlers, icon checks, owner cancellation and close answer as a context menu. A surface's
+binding changes when it acquires the item, not on a tooltip update. At dispatch the backend
+checks ownership, that binding and the clicked point against the live window, so a replacement
+in the same slot cannot inherit the click. It temporarily attaches the menu and restores the
+current binding when tracking returns. A refusal still answers unpicked, but only tracking can
+consume an app press. The backend also reports a secondary click on an item with no menu
 of its own like a primary one (`tray::opens_menu`, OSC-1433); upstream sends it to that menu, so
-Kumochi's item, which has none, never heard it. Those two fixes are upstream-shaped: a later pin
-that has them retires them. The patch also gives Chat the typed reader samples the Windows
+Kumochi's item, which has none, never heard it. The patch also gives Chat the typed reader samples the Windows
 backend sends (OSC-1672). The Mac backend has its own scroll engine, which only reported
 offsets, so Chat never saw reading on the Mac: it kept following, and a window handoff or changed
 rows restored to the end. Like the carried `nsh-core` engine, it now tells reader input (wheel,
@@ -3431,8 +3475,8 @@ clamps and zoom. A reader move on a viewport with a `reader_scope` sends its fir
 row and inset (`scroll::reader_sample`). A counted scroll command drops trackpad input not yet
 shown, so End or Latest is never followed by an older reader move carrying the command's count.
 `cargo test -p nsh-platform-macos --lib reader_input` and `--lib a_counted_command` check them. The patch also drops the package's dev-dependencies, which only its integration tests
-use, so Cargo runs its unit tests from the workspace. The `under` test runs only on a Mac:
-`cargo test -p nsh-platform-macos --lib under`.
+use, so Cargo runs its unit tests from the workspace. The tray tests run only on a Mac:
+`cargo test -p nsh-platform-macos --lib tray::tests`.
 
 The macOS patch implements `sensitive::Editors` for a single line. `Surface::new` installs the
 main-thread handler; a ticket finds a mounted editor by node and process-wide epoch, not by
@@ -3452,11 +3496,25 @@ dictation or give accessibility a value in this stage. The element stays a secur
 The OS's key events and temporary strings and glyphs used for drawing are outside the buffers
 we can wipe. Losing focus hides the text; taking, clearing, cancelling and removing the input
 empty it. Logical removal retires the responder and its tickets immediately, even if an ancestor
-is animating out or the input pad is hosted above that ancestor. Reattaching starts a new epoch
-with an empty, hidden draft. A sensitive input never becomes an ordinary editor again. No product
-field is enabled by this patch. Run `cargo test -p nsh-platform-macos --lib sensitive` with the
-pinned gallery font available under `examples/gallery/fonts/`. The detached tests exercise
-mounted views and the paste selector, not real window focus, VoiceOver or speech.
+is animating out or the input pad is hosted above that ancestor. When a stack changes its top,
+the outgoing screen can still move, but its sensitive pads and their layers hide before motion.
+Any navigation shader that could have pictured the retiring field loses its output layer and
+stops sampling or collecting frames. Navigation settles that motion immediately so a popped
+page cannot obscure the new top. A returning page publishes its fresh empty, hidden draft
+only after all changed stacks agree on their tops. Reattaching also starts a new epoch. This follows
+mounted ancestry, not a portal hosted elsewhere. A sensitive input never becomes an ordinary
+editor again.
+
+The field accepts the first mouse click like its pad, then checks editing eligibility before
+moving focus or the caret. Blur, keyboard dismissal or a newer accepted focus in the same
+window cancels pending sensitive autofocus. An explicit focus request for a returning page
+waits for stack reconciliation.
+A held key belongs to one uninterrupted responder visit, independent of draft edits. After
+responder, window or app focus loss, the monitor suppresses its repeats until release or a
+fresh press. No product field is enabled by this patch. Run `cargo test -p nsh-platform-macos
+--lib sensitive` with the pinned gallery font available under `examples/gallery/fonts/`. The
+detached tests cover mounted transitions, focus intent, key routing and the paste selector,
+not real window focus, displayed pixels, app-menu dispatch, VoiceOver or speech.
 
 The `nsh-core` patch also carries a sensitive input (`Input::sensitive`, `nsh_core::sensitive`) for
 the Anthropic key field (OSC-1736). It's dormant until a backend installs its `sensitive::Editors`,
@@ -3503,7 +3561,11 @@ let go before it had a value computes once, untracked, on its first read. Probes
 such a signal is dropped, while `update` stores its value, observed by no one. A run that replaces N rows peaks at about 2N slots until it returns.
 App code the core calls outside any run (a listener, timer, task or method, through `caught`) holds
 what it lets go the same way until it returns (`enter_hold`), so a listener that closes its own
-view can still read the view's signals (OSC-1732); after it returns they are gone. The same
+view can still read the view's signals (OSC-1732); after it returns they are gone. A disposal
+that starts while nothing runs holds until its cleanups have run, so a cleanup reads the signals and
+memos its owner made wherever the disposal started: a window the OS closed, a recycled list cell
+(OSC-1750). They are freed before the owner itself, so its slot is still the next one taken, and a
+value's `Drop` run as they are freed finds no hold. The same
 abort makes the component-failure display test-only in release: any other panic in a component
 still ends the shell, and so would one inside `svg::guarded`, which Kumochi doesn't use for
 untrusted SVG today.

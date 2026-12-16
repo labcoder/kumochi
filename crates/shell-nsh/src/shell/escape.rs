@@ -187,7 +187,7 @@ impl Shell {
         self.pull_hold_changed(now)
     }
 
-    fn quitting_or_restarting(&self) -> bool {
+    pub(super) fn quitting_or_restarting(&self) -> bool {
         self.quit || self.quitting.is_some() || self.link.is_quitting() || self.link.restarting()
     }
 

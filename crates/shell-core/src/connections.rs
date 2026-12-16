@@ -293,26 +293,24 @@ impl Connections {
                 }
             }
             LinkEvent::KeyStage { generation, reply } if self.session == Some(*generation) => {
-                let job = match reply {
+                return self.complete_key(|key| match reply {
                     ControlToShell::AnthropicKeyStage { .. } => {
-                        self.key.planned(*generation, reply, now)
+                        key.planned(*generation, reply, now)
                     }
                     ControlToShell::AnthropicKeyRemoved { .. } => {
-                        self.key.removed(reply);
+                        key.removed(reply);
                         None
                     }
                     ControlToShell::AnthropicKeyReconciled { .. } => {
-                        self.key.reconciled(reply);
+                        key.reconciled(reply);
                         None
                     }
                     ControlToShell::AnthropicKeyStageDone { .. } => {
-                        self.key.done(*generation, reply, now);
+                        key.done(*generation, reply, now);
                         None
                     }
-                    _ => return None,
-                };
-                self.invalidate(Provider::ClaudeKey);
-                return job;
+                    _ => None,
+                });
             }
             LinkEvent::GitHub {
                 generation,
@@ -519,9 +517,9 @@ impl Connections {
         now: Instant,
         send: impl FnOnce(ControlToBrain) -> bool,
     ) {
-        self.key
-            .clipboard_read(at, result, now, |op| send(ControlToBrain::Connection(op)));
-        self.invalidate(Provider::ClaudeKey);
+        self.complete_key(|key| {
+            key.clipboard_read(at, result, now, |op| send(ControlToBrain::Connection(op)));
+        });
     }
 
     /// The staged write returned; only the current plan's success sends Staged.
@@ -531,9 +529,18 @@ impl Connections {
         now: Instant,
         send: impl FnOnce(ControlToBrain) -> bool,
     ) {
-        self.key
-            .written(result, now, |op| send(ControlToBrain::Connection(op)));
-        self.invalidate(Provider::ClaudeKey);
+        self.complete_key(|key| {
+            key.written(result, now, |op| send(ControlToBrain::Connection(op)));
+        });
+    }
+
+    fn complete_key<T>(&mut self, complete: impl FnOnce(&mut KeyPaste) -> T) -> T {
+        let pending = self.key.pending_reply();
+        let result = complete(&mut self.key);
+        if self.key.pending_reply() != pending {
+            self.invalidate(Provider::ClaudeKey);
+        }
+        result
     }
 
     /// End the paste in flight at its deadline.

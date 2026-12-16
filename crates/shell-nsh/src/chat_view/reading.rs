@@ -58,8 +58,19 @@ impl List {
         }
         match reading {
             Reading::Following => {
+                let newest = self.following_newest();
+                let state = if newest {
+                    self.followed_viewport()
+                } else {
+                    Viewport::Measured
+                };
+                let viewport = self.visit.get_untracked().map(|visit| (visit, state));
+                let anchored = newest && viewport.is_some() && self.viewport.get() == viewport;
                 self.remember_end();
-                self.element.scroll_to_end(false);
+                if !anchored {
+                    self.element.scroll_to_end(false);
+                    self.viewport.replace(viewport);
+                }
             }
             Reading::Paused => {}
             Reading::At(anchor) => {
@@ -194,7 +205,7 @@ impl List {
             HistoryEdge::Inside
         };
         if end && tail == Tail::Newest {
-            self.track_viewport(Viewport::Measured);
+            self.track_viewport(Viewport::FollowingEnd(event.size));
             self.confirm_depth(self.height.get_untracked());
             c.reading.set(Reading::Following);
             c.passage.replace(None);
@@ -301,7 +312,7 @@ impl List {
                 && edge == HistoryEdge::Newer
                 && c.page.with_untracked(|p| p.tail == Tail::Newest)
             {
-                self.track_viewport(Viewport::Measured);
+                self.track_viewport(self.followed_viewport());
                 self.confirm_depth(self.height.get_untracked());
                 c.passage.replace(None);
                 c.reading.set(Reading::Following);
@@ -394,8 +405,15 @@ impl List {
         }
     }
 
+    fn followed_viewport(self) -> Viewport {
+        Viewport::FollowingEnd(Size::new(
+            self.width.get_untracked(),
+            self.height.get_untracked(),
+        ))
+    }
+
     fn track_viewport(self, state: Viewport) {
-        if state == Viewport::Measured {
+        if matches!(state, Viewport::Measured | Viewport::FollowingEnd(_)) {
             self.conversation.known_end.replace(None);
         }
         self.viewport
@@ -415,9 +433,14 @@ impl List {
         let c = self.conversation;
         self.invalidate();
         self.delta_basis.replace(None);
-        self.track_viewport(Viewport::Measured);
+        let newest = c.page.with_untracked(|page| page.tail == Tail::Newest);
+        self.track_viewport(if newest {
+            self.followed_viewport()
+        } else {
+            Viewport::Measured
+        });
         self.send(Input::Latest);
-        if c.page.with_untracked(|page| page.tail == Tail::Newest) {
+        if newest {
             self.remember_end();
             self.element.scroll_to_end(false);
         }
