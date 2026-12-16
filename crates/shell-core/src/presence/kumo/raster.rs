@@ -380,11 +380,15 @@ fn eye_coverage(e: &Eye, rel: Vec2, upp: f32) -> (f32, f32) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::{
-        FRAMING, FrameState, Lit, Look, Renderer, SizeMismatch, bleed_clear, bleed_lit, index,
+        Eye, FRAMING, FrameState, Lit, Look, Renderer, SizeMismatch, bleed_clear, bleed_lit,
+        eye_coverage, index, v2,
     };
     use crate::presence::kumo::math::hex;
     use crate::presence::kumo::shape::Silhouette;
+    use crate::presence::kumo::{Facts, Mood, Motion, Presenter, Run, Told};
 
     #[expect(
         clippy::as_conversions,
@@ -464,6 +468,34 @@ mod tests {
         let px = &out[index(size, pixel(at.x), pixel(at.y)) * 4..][..4];
         // The theme's eye ink is 0x353A5E, fully opaque: BGRA 5E 3A 35 FF.
         assert_eq!(px, &[0x5E, 0x3A, 0x35, 0xFF]);
+    }
+
+    /// The peek's 64 px at 100% is the smallest Kumo is drawn, and Thinking's lower lid must
+    /// read there: the ink down the right eye's middle is at least two pixels shorter.
+    #[test]
+    fn thinkings_lower_lid_shows_by_two_pixels_at_the_peeks_size() {
+        let size = 64;
+        let thinking = Facts {
+            run: Run::Thinking,
+            ..Facts::READY
+        };
+        let pose = Presenter::new(Mood::Ready, 1)
+            .present(Told::only(thinking), Instant::now(), Motion::Reduced, 0.0)
+            .pose;
+        let upp = FRAMING.units_per_pixel(size);
+        let shown = |e: Eye| -> f32 {
+            (0..size)
+                .map(|j| {
+                    let y = FRAMING.to_cloud(size, 0.5, f32::from(j) + 0.5).y;
+                    eye_coverage(&e, v2(0.0, y - e.center.y), upp).0
+                })
+                .sum()
+        };
+        let [left, right] = pose.eyes.map(shown);
+        assert!(
+            left - right >= 2.0,
+            "the left eye shows {left} px and the right {right} px"
+        );
     }
 
     #[test]
