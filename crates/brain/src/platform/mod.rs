@@ -250,6 +250,14 @@ pub use windows::{WindowProbe, WindowSample, WindowSession};
 mod connected_shell;
 #[cfg(not(windows))]
 mod fs;
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(
+        dead_code,
+        reason = "the Mac speech load policy is its first caller (G4)"
+    )
+)]
+mod library;
 #[cfg(target_os = "macos")]
 mod macos;
 mod model_files;
@@ -477,8 +485,11 @@ pub(crate) fn spawn_lock_until(
     }
 }
 
-#[cfg(windows)]
 #[expect(unsafe_code, reason = "calls into the pinned sherpa-onnx C API")]
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "the Mac speech worker activates it (G4)")
+)]
 pub(crate) mod sherpa;
 
 #[cfg_attr(

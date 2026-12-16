@@ -31,12 +31,10 @@ use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
 use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
 
-use super::super::windows::{dacl_sddl, final_path_matches, local_app_data};
+use super::super::windows::{dacl_sddl, final_path_matches, local_app_data, modules, system_dir};
 use super::abi::{LAYOUT, RawRecognizer, RawStream, RecognizerConfig, RecognizerResult};
-use super::{
-    Fns, MAX_TRANSCRIPT_BYTES, MODEL_FILES, NATIVE_CLOSURE, NativeError, ORT, SHERPA, Sherpa,
-    check_closure, only_expected_added, sample_count, stage,
-};
+use super::staging::{NATIVE_CLOSURE, ORT, SHERPA, check_closure, only_expected_added, stage};
+use super::{Fns, MAX_TRANSCRIPT_BYTES, MODEL_FILES, NativeError, Sherpa, sample_count};
 use crate::scratch::Scratch as ScratchDir;
 use crate::speech::SpeechSupervisor;
 use crate::test_support::Scratch;
@@ -649,7 +647,7 @@ pub(crate) fn stage_root(name: &str) -> ScratchDir {
 
 fn fake_pin(source: &Path, name: &'static str) -> NativeFile {
     std::fs::create_dir_all(source).expect("source folder");
-    let system = super::system_dir().expect("system folder");
+    let system = system_dir().expect("system folder");
     let bytes = std::fs::read(system.join("version.dll")).expect("version.dll");
     std::fs::write(source.join(name), &bytes).expect("pin written");
     let mut hex = String::new();
@@ -669,14 +667,14 @@ fn staged_dir(root: &Path) -> PathBuf {
 
 fn loaded_from(path: &Path) -> bool {
     let path = path.to_string_lossy().to_lowercase();
-    super::modules()
+    modules()
         .expect("module list")
         .iter()
         .any(|module| module.to_string_lossy().to_lowercase() == path)
 }
 
 fn loaded_named(name: &str) -> bool {
-    super::modules()
+    modules()
         .expect("module list")
         .iter()
         .any(|module| module.ends_with(name))
@@ -1227,7 +1225,7 @@ fn child_preloads_a_foreign_onnxruntime() {
     let Some(dir) = std::env::var_os(CHILD).map(PathBuf::from) else {
         return;
     };
-    let system = super::system_dir().expect("system folder");
+    let system = system_dir().expect("system folder");
     let foreign = dir.join("onnxruntime.dll");
     std::fs::copy(system.join("version.dll"), &foreign).expect("copied");
     let _foreign = super::Library::load(&foreign).expect("the renamed copy loads");
@@ -1235,7 +1233,7 @@ fn child_preloads_a_foreign_onnxruntime() {
         Sherpa::load(&dir.join("natives"), &dir).err(),
         Some(NativeError::Conflict)
     );
-    let modules = super::modules().expect("module list");
+    let modules = modules().expect("module list");
     assert!(
         !modules
             .iter()
@@ -1372,14 +1370,14 @@ fn measure_native_imports() {
 fn measure_planted_neighbor() {
     let root = stage_root("sherpa-neighbor");
     drop(stage(&natives_dir(), &root, kumochi_protocol::voice::NATIVE_FILES).expect("staged"));
-    let system = super::system_dir().expect("system folder");
+    let system = system_dir().expect("system folder");
     std::fs::copy(
         system.join("version.dll"),
         staged_dir(&root).join("MSVCP140.dll"),
     )
     .expect("neighbor planted beside the staged pins");
     let sherpa = Sherpa::load(&natives_dir(), &root).expect("loads with the neighbor ignored");
-    let modules = super::modules().expect("module list");
+    let modules = modules().expect("module list");
     let dir = staged_dir(&root).to_string_lossy().to_lowercase();
     let from_scratch: Vec<String> = modules
         .iter()

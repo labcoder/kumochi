@@ -8,6 +8,16 @@ use std::path::Path;
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 
+#[expect(unsafe_code, reason = "loads pinned native libraries with dlopen")]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the Mac speech load policy is its first caller (G4)"
+    )
+)]
+pub(super) mod library;
+
 /// Creates the product folder owner-only when missing. Checks the final folder on an open
 /// descriptor, without following a link at its name or changing an existing folder.
 ///
