@@ -683,7 +683,8 @@ it asks for is `ui::theme::Backdrop`: Blurred, the default, or Solid.
 
 - **Blurred:** the `glass` tint over NativeShell's per-view Windows backdrop
   (`windows_backdrop`), a host backdrop brush placed under the view's box and corners, or on
-  the Mac its behind-window, always active `NSVisualEffectView` (`macos_backdrop`).
+  the Mac its behind-window, always active `NSVisualEffectView` (`macos_backdrop`), once the
+  Mac offers Blurred.
 - **Solid:** the opaque `background`.
 
 Both get a one-point `border` hairline. The pill stays `background`. Every text field's
@@ -737,9 +738,11 @@ panel in place.
 On the Mac, `platform::macos::watch` feeds it through shell-core's `TransparencyWatch`: Blurred
 unless Reduce Transparency is on (System Settings → Accessibility → Display), read on the main
 thread right after subscribing to `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification`
-and again at each, which asks for no permission. Its `cursor`, `primary_display` and input
-counter (`CLOCK_MONOTONIC_RAW`, the brain's Mac clock) are read on shell-core's `desktop` too;
-the screen and fullscreen watches stay dormant.
+and again at each, which asks for no permission. Until the blur has been seen on a desk build,
+`BLUR_SEEN` is false and it sends Solid, so the Backdrop row stays hidden. Its `cursor` and
+`primary_display` are read on shell-core's `desktop`, and its input counter is shell-core's
+`keys::input_stamp` (`CLOCK_MONOTONIC_RAW`, the brain's Mac clock); the screen and fullscreen
+watches stay dormant. The diagram below is the Windows path.
 
 ```mermaid
 flowchart LR

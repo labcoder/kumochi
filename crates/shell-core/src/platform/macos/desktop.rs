@@ -401,24 +401,23 @@ mod tests {
     #[test]
     fn the_live_pointer_and_primary_display_read_on_the_desktops_one_scale() {
         let screens = screens().expect("Quartz lists the displays");
-        let Ok(desktop) = Desktop::map(&screens) else {
+        if Desktop::map(&screens).is_err() {
             assert_eq!((primary_display(), cursor()), (None, None));
             return;
-        };
-        let primary = desktop.primary();
-        let (bounds, scale) = primary_display().expect("the primary display");
-        assert_eq!((bounds, scale), (primary.bounds, primary.scale));
-        let primary_points = screens
+        }
+        let origin = screens
             .iter()
             .find(|screen| screen.origin == [0.0, 0.0])
-            .expect("a display at the origin")
-            .points;
-        let points_scale = f64::from(scale);
+            .expect("a display at the origin");
+        let (bounds, scale) = primary_display().expect("the primary display");
         assert_eq!(bounds.origin, [0, 0]);
         assert_eq!(
-            [f64::from(bounds.size[0]), f64::from(bounds.size[1])],
-            primary_points.map(|side| side * points_scale)
+            bounds.size.map(|side| usize::try_from(side).expect("fits")),
+            origin.pixels
         );
+        let pixel_width = f64::from(u32::try_from(origin.pixels[0]).expect("fits"));
+        assert_eq!(f64::from(scale), pixel_width / origin.points[0]);
+        let points_scale = f64::from(scale);
         let point = cursor().expect("the pointer is on a display");
         let [x, y] = point.0.map(f64::from);
         assert!(
