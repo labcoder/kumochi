@@ -118,7 +118,8 @@ macOS timers are taken to need nothing (unmeasured).
 
 ## The drawing overlay
 
-Drawings and Kumo in the peek each have a `FrameLoop`, paced by the same cap. A drawing's
+Drawings and Kumo in the peek each have a `FrameLoop`, but not the same pace: a drawing's is
+paced by the cap, Kumo's by its own rate ([Kumo's rate](#kumos-rate)). A drawing's
 frames come from the dock's window, which peek, typing and Settings changes keep shown, and
 Kumo's from the peek's window.
 Windows sends a hidden window no `WM_PAINT`, so a frame callback armed on one waits until it's
