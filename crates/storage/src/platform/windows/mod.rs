@@ -8,6 +8,7 @@ mod gate;
 mod models;
 mod protected;
 
+pub use super::partial::{Left, PartialFile, PublishRefused};
 pub use admit::{SQLITE_FILES, admit_leaf};
 pub use files::{
     Marker, check_marker, file_id, hold_file, hold_or_create_plain, hold_plain, mark, mark_len,

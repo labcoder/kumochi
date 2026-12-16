@@ -737,10 +737,9 @@ fn optional_file<T>(opened: Result<T, Untrusted>) -> Result<Option<T>, DownloadE
 
 fn path_error(error: Untrusted) -> DownloadError {
     match error {
+        error if error.is_unsupported() => DownloadError::UnsupportedPlatform,
         Untrusted::Reparse | Untrusted::Unsafe => DownloadError::ModelPath,
-        Untrusted::Missing | Untrusted::Io => DownloadError::Io,
-        #[cfg(not(windows))]
-        Untrusted::Unsupported => DownloadError::UnsupportedPlatform,
+        _ => DownloadError::Io,
     }
 }
 

@@ -21,7 +21,7 @@ use super::private::{LIMITS, kind, list, look, sync, unlink, vanished};
 use super::protected::{ObjectKind, inspect_private, no_acl_at};
 use super::shell_files::{Directories, admit_support};
 use crate::Untrusted;
-use crate::partial::{Left, PartialFile, PublishRefused};
+use crate::platform::partial::{Left, PartialFile, PublishRefused};
 use crate::platform::unix::{
     AcquisitionError, DIRECTORY_FLAGS, components, named, open_at, same_object, stat,
 };

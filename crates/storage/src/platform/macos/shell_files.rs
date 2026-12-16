@@ -16,7 +16,7 @@ use crate::platform::unix::{
     self, AcquisitionError, DIRECTORY_FLAGS, basename, entry_stat, named, open_at,
     private_directory, same_object,
 };
-use crate::unlock::UnlockOnDrop;
+use crate::platform::unlock::UnlockOnDrop;
 
 const SCAN_LIMIT: usize = 256;
 const DIRENT_NAME_OFFSET: usize = offset_of!(libc::dirent, d_name);
