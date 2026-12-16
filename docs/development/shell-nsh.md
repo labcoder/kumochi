@@ -454,7 +454,7 @@ Match system (`AppsUseLightTheme`), the Mac reads `AppleInterfaceStyle`, which t
 appearance leaves alone, and `Unsupported` says dark, the palette's default.
 
 `dormant.rs` answers `Watch`, `Login` and `Aids` for a backend marked `DormantWatch`, `DormantLogin` and
-`DormantAids`: the Mac, one file per role under `platform/macos/` until each lands, and `Unsupported`,
+`DormantAids`: the Mac's login and aids, one file per role under `platform/macos/` until each lands, and `Unsupported`,
 though its `start` refuses before the root runs. `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
 `DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
 menu bar item and serves the typing panel. `Keys` answers for a backend marked `DormantKeys`:
@@ -681,7 +681,9 @@ The peek and the Chat panel are one view, `ui::card::ground`, which grows along 
 it asks for is `ui::theme::Backdrop`: Blurred, the default, or Solid.
 
 - **Blurred:** the `glass` tint over NativeShell's per-view Windows backdrop
-  (`windows_backdrop`), a host backdrop brush placed under the view's box and corners.
+  (`windows_backdrop`), a host backdrop brush placed under the view's box and corners, or on
+  the Mac its behind-window, always active `NSVisualEffectView` (`macos_backdrop`), once the
+  Mac offers Blurred.
 - **Solid:** the opaque `background`.
 
 Both get a one-point `border` hairline. The pill stays `background`. Every text field's
@@ -731,6 +733,15 @@ panel in place.
   fails later sends Solid.
 - An accepted quit queues the unsubscribe on the UI thread at once, before the binding's retire,
   whose barrier a timeout skips.
+
+On the Mac, `platform::macos::watch` feeds it through shell-core's `TransparencyWatch`: Blurred
+unless Reduce Transparency is on (System Settings → Accessibility → Display), read on the main
+thread right after subscribing to `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification`
+and again at each, which asks for no permission. Until the blur has been seen on a desk build,
+`BLUR_SEEN` is false and it sends Solid, so the Backdrop row stays hidden. Its `cursor` and
+`primary_display` are read on shell-core's `desktop`, and its input counter is shell-core's
+`keys::input_stamp` (`CLOCK_MONOTONIC_RAW`, the brain's Mac clock); the screen and fullscreen
+watches stay dormant. The diagram below is the Windows path.
 
 ```mermaid
 flowchart LR
