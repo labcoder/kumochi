@@ -59,14 +59,7 @@ const REMOVING: &str = "removing";
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ConfigError {
     /// The platform did not supply a settings folder candidate.
-    #[cfg_attr(
-        not(target_os = "macos"),
-        error("the roaming application data folder is unavailable")
-    )]
-    #[cfg_attr(
-        target_os = "macos",
-        error("macOS Application Support folder is unavailable")
-    )]
+    #[error("the settings folder is unavailable")]
     NoHome,
     /// The file exists but can't be read or parsed; it's never overwritten.
     #[error("config.toml can't be read or parsed")]
