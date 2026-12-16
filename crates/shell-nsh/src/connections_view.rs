@@ -6,8 +6,8 @@ use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{dialog, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    AccessibilityRole, Accessible, Element, IntoElement, ParentElement, Signal, Styled, computed,
-    dynamic, effect, element_ref, open_url, px, signal, spawn, view, when,
+    AccessibilityRole, Accessible, Element, IntoElement, ParentElement, Signal, Styled, cleanup,
+    computed, dynamic, effect, element_ref, open_url, px, signal, spawn, view, when,
 };
 
 use crate::platform::shell::connections::{Input, Projection, Visit};
@@ -19,6 +19,9 @@ use crate::ui::dropdown::dropdown;
 use crate::ui::setting::{action_strip, title};
 use crate::ui::text::{body, heading, muted};
 use crate::ui::theme::length;
+
+#[path = "connections_view/inline.rs"]
+mod inline;
 
 /// GitHub's place in `Connections::rows`; Welcome shows no GitHub row.
 const GITHUB_ROW: usize = 3;
@@ -46,6 +49,11 @@ impl Mount {
     pub(super) fn new(active: impl Fn() -> bool + 'static, send: impl Fn(Input) + 'static) -> Self {
         let visit = signal(None::<Visit>);
         let consent = signal(None);
+        cleanup(move || {
+            if let Some(left) = visit.get_untracked() {
+                left.retire();
+            }
+        });
         effect(move || match (active(), visit.get_untracked()) {
             (true, None) => {
                 let entered = Visit::default();
@@ -53,6 +61,7 @@ impl Mount {
                 send(Input::Enter(entered));
             }
             (false, Some(left)) => {
+                left.retire();
                 consent.set(None);
                 visit.set(None);
                 send(Input::Leave(left));
@@ -71,6 +80,8 @@ impl Mount {
     ) -> impl IntoElement {
         let strings = Strings::english();
         let manage = mode == Mode::Settings;
+        let key_mount = nsh_core::element::stored(None);
+        let exposed = computed(move || active() && self.consent.get().is_none());
         let choose = send.clone();
         view()
             .gap(|| px(length(Size::GapGroupHeader, 8.0)))
@@ -81,22 +92,25 @@ impl Mount {
                     .map(|index| {
                         let row =
                             computed(move || settings.connections.with(|p| p.rows[index].clone()));
+                        let inline = computed(move || {
+                            settings.connections.with(|p| {
+                                p.rows[index].provider == Provider::ClaudeKey && p.inline.is_some()
+                            })
+                        });
                         let send = send.clone();
                         dynamic(move || {
                             let send = send.clone();
                             let rendered = self.visit.get();
-                            let mut row = row.get();
-                            if !manage {
-                                row.actions
-                                    .retain(|action| action.kind() != ActionKind::Disconnect);
-                            }
-                            provider_row(row, move |provider, action: Action| {
+                            let bind = send.clone();
+                            let visit = rendered.clone();
+                            let press = move |provider, action: Action| {
                                 if active()
                                     && let Some(visit) = &rendered
                                     && self.visit.get_untracked().as_ref() == Some(visit)
                                 {
                                     if action.kind() == ActionKind::Disconnect {
                                         if self.consent.get_untracked().is_none() {
+                                            key_mount.replace(None);
                                             self.consent.set(Some(Consent {
                                                 provider,
                                                 action,
@@ -107,7 +121,28 @@ impl Mount {
                                         send(Input::Press(visit.clone(), action));
                                     }
                                 }
-                            })
+                            };
+                            if inline.get() {
+                                let Some(visit) = visit else {
+                                    return view().into_element();
+                                };
+                                return inline::row(
+                                    settings.connections,
+                                    row,
+                                    visit,
+                                    mode,
+                                    (key_mount, exposed),
+                                    bind,
+                                    press,
+                                )
+                                .into_element();
+                            }
+                            let mut row = row.get();
+                            if !manage {
+                                row.actions
+                                    .retain(|action| action.kind() != ActionKind::Disconnect);
+                            }
+                            provider_row(row, press).into_element()
                         })
                     }),
             )
@@ -204,26 +239,32 @@ fn provider_row(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) ->
                 .children(row.saved.map(|saved| muted(strings.get(saved))))
                 .children(row.notice.map(|notice| muted(strings.get(notice)))),
         )
-        .child(action_strip().children(row.actions.into_iter().map(|item| {
-            let label = strings.get(item.label());
-            let name = format!("{}, {label}", strings.get(provider.title()));
-            let (kind, dense) = match item.kind() {
-                ActionKind::PasteKey | ActionKind::CancelSignIn => (Kind::Secondary, false),
-                ActionKind::CopyCode => (Kind::Link, false),
-                ActionKind::Check => (Kind::Link, true),
-                ActionKind::Disconnect => (Kind::Secondary, true),
-                ActionKind::SignIn => (Kind::Primary, false),
-            };
-            let press = press.clone();
-            let button = if dense {
-                compact(label, kind, || false)
-            } else {
-                action_button(label, kind, || false)
-            };
-            button
-                .on_press(move || press(provider, item.clone()))
-                .accessibility_label(name)
-        })))
+        .child(actions(row, press))
+}
+
+fn actions(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) -> impl IntoElement {
+    let strings = Strings::english();
+    let provider = row.provider;
+    action_strip().children(row.actions.into_iter().map(|item| {
+        let label = strings.get(item.label());
+        let name = format!("{}, {label}", strings.get(provider.title()));
+        let (kind, dense) = match item.kind() {
+            ActionKind::PasteKey | ActionKind::CancelSignIn => (Kind::Secondary, false),
+            ActionKind::CopyCode => (Kind::Link, false),
+            ActionKind::Check => (Kind::Link, true),
+            ActionKind::Disconnect => (Kind::Secondary, true),
+            ActionKind::SignIn => (Kind::Primary, false),
+        };
+        let press = press.clone();
+        let button = if dense {
+            compact(label, kind, || false)
+        } else {
+            action_button(label, kind, || false)
+        };
+        button
+            .on_press(move || press(provider, item.clone()))
+            .accessibility_label(name)
+    }))
 }
 
 fn github_details(

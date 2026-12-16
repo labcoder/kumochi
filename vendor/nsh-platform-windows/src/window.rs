@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 //! The Win32 side of a surface: its window, the window procedure, wake-ups
 //! from other threads and the frame ticker.
 //!
@@ -792,13 +793,13 @@ pub(crate) fn set_foreground(hwnd: HWND) {
     if old == Some(hwnd) {
         return;
     }
-    if let Some(surface) = surface_of(hwnd) {
-        crate::text_input::window_focus(&surface, true);
-    }
     for h in old.into_iter().chain([hwnd]) {
         let Some(surface) = surface_of(h) else {
             continue;
         };
+        if let Some(_root) = crate::app_window::enter_hwnd(&surface, h) {
+            crate::text_input::window_focus(&surface, h == hwnd);
+        }
         match app_window_root(h) {
             Some(id) => crate::app_window::state_changed(&surface, id),
             None => crate::window_state::report_main(&surface),
@@ -1361,6 +1362,7 @@ unsafe extern "system" fn window_proc(
         };
         if let Some(root) = root {
             crate::text::retire_selection_within(surface.key(), &root);
+            crate::text_input::sensitive::retire_within(surface, &root);
         }
     }
     // A window of the app's own hides or goes: in a background app the
@@ -1489,7 +1491,7 @@ fn handle(
         let _root = crate::app_window::enter(surface, data.window.unwrap_or(nsh_core::ROOT_ID))?;
         let event = key_event(msg, wparam, lparam);
         let sys = event.sys;
-        if crate::input::key(surface, event) {
+        if crate::input::dispatch_key(surface, event, crate::input::KeyOrigin::Native) {
             return Some(LRESULT(0));
         }
         // The capture rule went away between the hook and this dispatch (a
@@ -1595,12 +1597,7 @@ fn handle(
     match msg {
         WM_NSH_WAKE => surface.drain(),
         WM_NSH_TICK => surface.tick(),
-        // An app-level popup (the host is not a user window) belongs to the
-        // focused window of the app's own, where the app is working.
-        WM_NSH_MENU => crate::chrome::show_popup(
-            surface,
-            crate::app_window::focused_hwnd(surface).unwrap_or(hwnd),
-        ),
+        WM_NSH_MENU => crate::chrome::show_popup(surface, hwnd, wparam.0),
         crate::tray::WM_NSH_TRAY => {
             crate::tray::message(surface, hwnd, wparam, lparam);
             return Some(LRESULT(0));
@@ -1836,7 +1833,8 @@ fn handle(
         }
         WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
             let event = key_event(msg, wparam, lparam);
-            let handled = crate::input::key(surface, event);
+            let handled =
+                crate::input::dispatch_key(surface, event, crate::input::KeyOrigin::Native);
             if msg == WM_SYSKEYDOWN {
                 data.sys_char.set(handled);
             }
@@ -1852,12 +1850,16 @@ fn handle(
                 data.surrogate.set(unit);
                 return Some(LRESULT(0));
             }
-            let text = if (0xDC00..0xE000).contains(&unit) {
-                String::from_utf16_lossy(&[data.surrogate.replace(0), unit])
-            } else {
-                String::from_utf16_lossy(&[unit])
-            };
-            crate::text_input::char_input(surface, &text);
+            let high = data.surrogate.replace(0);
+            let pair = [high, unit];
+            let first = usize::from(high == 0 || !(0xDC00..0xE000).contains(&unit));
+            for c in char::decode_utf16(pair[first..].iter().copied()) {
+                crate::text_input::char_input(
+                    surface,
+                    c.unwrap_or(char::REPLACEMENT_CHARACTER)
+                        .encode_utf8(&mut [0; 4]),
+                );
+            }
             return Some(LRESULT(0));
         }
         WM_IME_SETCONTEXT

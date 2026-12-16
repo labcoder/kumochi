@@ -138,7 +138,7 @@ pub(crate) fn window_for(surface: &Surface) -> Option<HWND> {
 }
 
 /// The surface whose main-thread function runs now, while it lives.
-fn current() -> Option<Rc<Surface>> {
+pub(crate) fn current() -> Option<Rc<Surface>> {
     CURRENT.with_borrow(|current| current.as_ref()?.upgrade())
 }
 

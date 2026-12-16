@@ -58,6 +58,10 @@
 //! keyboard and have no meaning on the desktop: they are never shown.
 
 mod sensitive;
+pub use sensitive::bind_sensitive;
+pub(crate) use sensitive::group::{
+    Activation, activate_control, control_down, eye_resigned, retire_revoked,
+};
 pub(crate) use sensitive::{focused as sensitive_focused, install as install_sensitive};
 
 use std::{
@@ -925,8 +929,13 @@ impl Ctx {
     }
 
     /// Submits the input's live draft value (`blur`: and unfocuses it).
-    fn submit_editing(&self, input: &InputState, blur: bool) {
+    fn submit_editing(&self, input: &InputState, blur: bool) -> bool {
         if input.sensitive() {
+            if let Editor::Sensitive(field) = &*input.editor.borrow()
+                && !field.accept_submit()
+            {
+                return false;
+            }
             // Blur advances the ticket. Submit against that epoch, not the one it retires.
             if blur {
                 self.unfocus();
@@ -935,7 +944,7 @@ impl Ctx {
                 text: String::new(),
                 count: 0,
             });
-            return;
+            return true;
         }
         let text = input.editor.borrow().text();
         let count = input.count.get();
@@ -946,6 +955,7 @@ impl Ctx {
         if blur {
             self.unfocus();
         }
+        true
     }
 
     /// Return submitted the input (`blur`: and unfocuses it).
@@ -1030,14 +1040,8 @@ impl Ctx {
         }
         match behavior {
             SubmitBehavior::Newline => false,
-            SubmitBehavior::Submit => {
-                self.submit_editing(&input, false);
-                true
-            }
-            SubmitBehavior::BlurAndSubmit => {
-                self.submit_editing(&input, true);
-                true
-            }
+            SubmitBehavior::Submit => self.submit_editing(&input, false),
+            SubmitBehavior::BlurAndSubmit => self.submit_editing(&input, true),
         }
     }
 
@@ -4634,7 +4638,9 @@ fn set_hidden(input: &InputState, hidden: bool) {
         if let Editor::Sensitive(field) = &*input.editor.borrow() {
             if hidden {
                 field.clear();
-            } else if !input.cx.get().is_some_and(|(_, view, _)| admitted(&view)) {
+            } else if !field.binding_live()
+                || !input.cx.get().is_some_and(|(_, view, _)| admitted(&view))
+            {
                 return;
             }
         }

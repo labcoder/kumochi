@@ -266,6 +266,33 @@ pub trait Editors {
     fn show(&self, ticket: Ticket, shown: bool) -> Result<SensitiveState, Refused>;
     /// Empties and hides the input.
     fn clear(&self, ticket: Ticket) -> Result<SensitiveState, Refused>;
+
+    /// Like `take`, checking the host and `live` again after native calls, just before mutation.
+    fn take_if(
+        &self,
+        _ticket: Ticket,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<(SensitiveText, SensitiveState), Refused> {
+        Err(Refused::Unsupported)
+    }
+    /// Like `fill`, checking the host and `live` (including the deadline) just before mutation.
+    fn fill_if(
+        &self,
+        _ticket: Ticket,
+        _text: &SensitiveText,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<SensitiveState, Refused> {
+        Err(Refused::Unsupported)
+    }
+    /// Like `show`, checking group focus, the host and `live` just before revealing.
+    fn show_if(
+        &self,
+        _ticket: Ticket,
+        _shown: bool,
+        _live: &dyn Fn() -> bool,
+    ) -> Result<SensitiveState, Refused> {
+        Err(Refused::Unsupported)
+    }
 }
 
 thread_local! {
@@ -320,6 +347,54 @@ pub fn show(ticket: Ticket, shown: bool) -> OnMainThread<Result<SensitiveState, 
 /// Empties and hides the input; see [`Editors::clear`].
 pub fn clear(ticket: Ticket) -> OnMainThread<Result<SensitiveState, Refused>> {
     on_main(move |editors| editors.clear(ticket))
+}
+
+/// One operation on an editor while its caller still has authority.
+pub struct Guarded<F> {
+    ticket: Ticket,
+    live: F,
+}
+
+/// `live` must be cheap, nonblocking and non-reentrant; once false it must stay false.
+/// Backends without guarded operations refuse rather than falling back to an unguarded edit.
+pub fn guarded<F: Fn() -> bool + Send + 'static>(ticket: Ticket, live: F) -> Guarded<F> {
+    Guarded { ticket, live }
+}
+
+impl<F: Fn() -> bool + Send + 'static> Guarded<F> {
+    /// Consumes and hides the current draft.
+    pub fn take(self) -> OnMainThread<Result<(SensitiveText, SensitiveState), Refused>> {
+        self.dispatch(|editors, ticket, live| editors.take_if(ticket, live))
+    }
+
+    /// Replaces the selection and masks the draft, strictly before `deadline`.
+    pub fn fill(
+        self,
+        text: SensitiveText,
+        deadline: Instant,
+    ) -> OnMainThread<Result<SensitiveState, Refused>> {
+        guarded(self.ticket, move || {
+            (self.live)() && crate::time::now() < deadline
+        })
+        .dispatch(move |editors, ticket, live| editors.fill_if(ticket, &text, live))
+    }
+
+    /// Applies an explicit reveal intent. Loss of authority must mask independently.
+    pub fn show(self, shown: bool) -> OnMainThread<Result<SensitiveState, Refused>> {
+        self.dispatch(move |editors, ticket, live| editors.show_if(ticket, shown, live))
+    }
+
+    fn dispatch<R: Send + 'static>(
+        self,
+        op: impl FnOnce(&dyn Editors, Ticket, &dyn Fn() -> bool) -> Result<R, Refused> + Send + 'static,
+    ) -> OnMainThread<Result<R, Refused>> {
+        crate::element::run_on_main_thread(move || {
+            if !(self.live)() {
+                return Err(Refused::Stale);
+            }
+            with_editors(|editors| op(editors, self.ticket, &self.live))
+        })
+    }
 }
 
 fn on_main<R: Send + 'static>(
@@ -639,6 +714,73 @@ mod tests {
                 shown: false,
                 epoch: 9
             })
+        );
+    }
+
+    #[test]
+    fn guarded_requests_observe_revocation_and_the_fill_deadline_inside_dispatch() {
+        use crate::element::{RustCall, RustOp, ToJs, spawn};
+        use crate::{ApproxTextEngine, Core, Op, Points, Size};
+        use std::sync::{Arc, mpsc};
+        use std::time::{Duration, SystemTime};
+
+        let clock = crate::time::Clock::manual(SystemTime::UNIX_EPOCH);
+        let _clock = clock.enter();
+        let deadline = clock.now() + Duration::from_secs(1);
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(10.), Points(10.)));
+        let (sent, heard) = mpsc::channel();
+        let permit = Arc::new(());
+        let weak = Arc::downgrade(&permit);
+        core.apply(Op::Rust(RustOp {
+            call: 0,
+            run: RustCall::Op(Box::new(move |_| {
+                let sent = sent.clone();
+                let weak = weak.clone();
+                spawn(async move {
+                    let ticket = Ticket { node: 1, epoch: 1 };
+                    let request = || {
+                        let weak = weak.clone();
+                        guarded(ticket, move || weak.strong_count() != 0)
+                    };
+                    let take = request().take();
+                    let show = request().show(true);
+                    let fill =
+                        guarded(ticket, || true).fill(SensitiveText::new("test".into()), deadline);
+                    let current = guarded(ticket, || true).take();
+                    sent.send([
+                        take.await.unwrap().map(drop),
+                        show.await.unwrap().map(drop),
+                        fill.await.unwrap().map(drop),
+                        current.await.unwrap().map(drop),
+                    ])
+                    .unwrap();
+                });
+                Ok(Box::new(()) as Box<dyn ToJs>)
+            })),
+        }))
+        .unwrap();
+        core.run_component_tasks();
+        drop(permit);
+        clock.advance_to(deadline);
+        std::thread::scope(|scope| {
+            let tasks = core.take_main_thread_tasks();
+            scope.spawn(|| {
+                let _clock = clock.enter();
+                install(Rc::new(Fake));
+                for task in tasks {
+                    task.run();
+                }
+            });
+        });
+        core.run_component_tasks();
+        assert_eq!(
+            heard.try_recv().unwrap(),
+            [
+                Err(Refused::Stale),
+                Err(Refused::Stale),
+                Err(Refused::Stale),
+                Err(Refused::Unsupported)
+            ]
         );
     }
 

@@ -2,28 +2,45 @@
 //! keyboard as a panel that never activates the app, and where the keyboard went. The pop-out and
 //! the quit question aren't shown here yet.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::time::Instant;
 
 use kumochi_shell_core::presence::geometry::Position;
 use nsh_core::NodeId;
 use nsh_core::desktop::{WindowAttributes, WindowLevel, WindowPointerEvents, Workspaces};
 use nsh_platform_macos::native_view;
-use nsh_platform_macos::objc2::MainThreadMarker;
 use nsh_platform_macos::objc2::runtime::NSObjectProtocol;
+use nsh_platform_macos::objc2::{MainThreadMarker, rc::Weak};
 use nsh_platform_macos::objc2_app_kit::{
-    NSApplication, NSRunningApplication, NSScreen, NSWorkspace,
+    NSApplication, NSRunningApplication, NSScreen, NSWindow, NSWorkspace,
 };
 use nsh_platform_macos::objc2_foundation::NSRect;
 
 use super::{binding, dock};
 use crate::platform::panel::serving::{self, Slot};
 use crate::platform::panel::{self, Location, Placement, Shaped};
+use crate::platform::shell::connections::{Host, KeyBinding};
 use crate::platform::shell::{DockGeometry, TypingAsk, TypingEvent};
 
 thread_local! {
     /// The opening served; what its claim holds is the panel taking the keyboard.
     static SERVING: Slot<(), ()> = const { Cell::new(None) };
+    static CLAIMED: RefCell<Option<(u64, Weak<NSWindow>)>> = const { RefCell::new(None) };
+}
+
+fn key_panel(opening: u64, window: &NSWindow, mtm: MainThreadMarker) -> bool {
+    let claimed = CLAIMED.with_borrow(|claim| {
+        let (served, held) = claim.as_ref()?;
+        (*served == opening).then(|| held.load()).flatten()
+    });
+    claimed.as_deref() == Some(window)
+        && binding::panel(mtm).as_deref() == Some(window)
+        && window.isVisible()
+        && window.isKeyWindow()
+        && SERVING.with(|slot| {
+            serving::served(slot, opening)
+                .is_some_and(|s| s.claim == serving::Claim::FieldConfirmed && s.held.is_some())
+        })
 }
 
 /// What holds the keyboard as the panel's opening is checked.
@@ -64,6 +81,42 @@ fn fits(frame: NSRect, points: [f32; 4], primary: f64) -> bool {
 }
 
 impl crate::platform::Panels for super::Mac {
+    fn bind_key(
+        host: Host,
+        binding: KeyBinding,
+        ticket: nsh_core::sensitive::Ticket,
+        eye: (NodeId, std::sync::Arc<std::sync::atomic::AtomicU64>),
+        submit: (
+            NodeId,
+            impl Fn() -> bool + 'static,
+            impl Fn(nsh_core::sensitive::Ticket) -> bool + 'static,
+        ),
+        paste: impl Fn(u64, std::sync::Weak<()>) -> Option<std::sync::Weak<()>> + 'static,
+        intent: impl Fn(nsh_core::sensitive::SensitiveState) -> bool + 'static,
+    ) -> bool {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return false;
+        };
+        if !binding.live() {
+            return false;
+        }
+        nsh_platform_macos::bind_sensitive(
+            mtm,
+            ticket,
+            (eye, submit),
+            move |window| match host {
+                Host::Panel(opening) => key_panel(opening, window, mtm),
+                Host::Welcome(_) | Host::Window(_) => {
+                    NSApplication::sharedApplication(mtm).isActive()
+                }
+            },
+            move || binding.live(),
+            paste,
+            intent,
+        )
+        .is_ok()
+    }
+
     fn popout_hidden() -> bool {
         false
     }
@@ -133,7 +186,11 @@ impl crate::platform::Panels for super::Mac {
                     .filter(|window| window.isVisible() && window.ignoresMouseEvents())
                     .is_some_and(|window| {
                         window.makeKeyWindow();
-                        window.isKeyWindow()
+                        if !window.isKeyWindow() {
+                            return false;
+                        }
+                        CLAIMED.set(Some((opening, Weak::from_retained(&window))));
+                        true
                     })
                     .then_some(())
             })

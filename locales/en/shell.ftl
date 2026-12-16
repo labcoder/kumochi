@@ -966,6 +966,13 @@ error-not-repeatable = That message can't be sent again.
 # Anthropic
 
 anthropic-title = Anthropic API key
+anthropic-inline-intro = Use a workspace-scoped key from the Anthropic Console.
+anthropic-verify-first = Only verified keys are saved.
+anthropic-placeholder = Type or paste a key
+anthropic-submit = Submit
+anthropic-verified = Verified
+anthropic-show-key = Show key
+anthropic-try-again = Couldn’t verify this key. Try again.
 anthropic-intro = Copy a workspace-scoped API key from the Anthropic Console.
 anthropic-check-disclosure = Kumochi checks the key with Anthropic when you paste it and each time Kumochi starts.
 anthropic-saved-key-check-disclosure = Kumochi checks saved keys with Anthropic at startup.

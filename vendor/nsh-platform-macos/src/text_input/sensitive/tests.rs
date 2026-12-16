@@ -146,6 +146,36 @@ fn sensitive_word_deletion_selection_and_splicing_keep_whole_clusters() {
 const PARENT: u32 = 10;
 const NODE: u32 = 11;
 
+fn submit_button(surface: &Rc<Surface>) -> NshView {
+    mounted_button(surface, 31)
+}
+
+fn mounted_button(surface: &Rc<Surface>, button: u32) -> NshView {
+    use nsh_core::MountItem;
+    let mut m = surface.mounter.borrow_mut();
+    for (id, parent) in [(button - 1, PARENT), (button, button - 1)] {
+        m.apply(
+            surface,
+            &MountItem::Create {
+                id,
+                kind: ViewKind::View,
+            },
+        );
+        m.apply(
+            surface,
+            &MountItem::Insert {
+                parent,
+                child: id,
+                before: None,
+            },
+        );
+    }
+    m.views[&(button - 1)].state_mut().props_mut().focusable = Some(false);
+    let button = m.views[&button].clone();
+    button.state_mut().events.set(EventKind::Press, true);
+    button
+}
+
 fn mounted_field() -> (Rc<Surface>, NshView, Retained<Field>) {
     use nsh_core::{MountItem, ROOT_ID};
     let surface = crate::text::mounted_surface();
@@ -210,6 +240,592 @@ fn sensitive_lower_limit_allows_shrinking_without_truncation() {
         NSEventModifierFlags::empty(),
     ));
     assert_eq!(field.update(Draft::take).0.as_str(), "abcde");
+}
+
+#[test]
+fn sensitive_disabled_field_keeps_one_empty_epoch_until_binding() {
+    let _guard = crate::text::detached_views_lock();
+    let (surface, owner, field) = mounted_field();
+    let mut config = field.editable().unwrap().config.borrow().clone();
+    owner
+        .state_mut()
+        .events
+        .set(EventKind::SensitiveChange, true);
+    config.editable = false;
+    super::super::config(&surface, &owner, &config);
+    let initial = field.ivars().draft.borrow().state();
+    assert!(!initial.filled && !initial.shown);
+    config.placeholder = "••••••••".to_owned();
+    super::super::config(&surface, &owner, &config);
+    assert_eq!(
+        surface.detached_events.take(),
+        [(NODE, EventKind::SensitiveChange, initial.to_payload())]
+    );
+    assert_eq!(field.ivars().draft.borrow().state(), initial);
+}
+
+#[test]
+fn sensitive_eye_departure_masks_and_invalidates_even_without_a_blur_listener() {
+    use nsh_core::{MountItem, tailwind::state::FOCUSED};
+    let _guard = crate::text::detached_views_lock();
+    let (surface, _, field) = mounted_field();
+    let eye = NODE + 1;
+    for item in [
+        MountItem::Create {
+            id: eye,
+            kind: ViewKind::View,
+        },
+        MountItem::Insert {
+            parent: PARENT,
+            child: eye,
+            before: None,
+        },
+    ] {
+        surface.mounter.borrow_mut().apply(&surface, &item);
+    }
+    let button = surface.mounter.borrow().views[&eye].clone();
+    let other = surface.mounter.borrow().views[&PARENT].clone();
+    let initial = field.ivars().draft.borrow().epoch;
+    assert_eq!(field.check(initial, Access::Host, None), Ok(()));
+    field
+        .bind_controls(
+            (&button, Default::default()),
+            (submit_button(&surface), || true, |_| false),
+            |_| false,
+            || true,
+            |_, _| None,
+            |_| false,
+        )
+        .unwrap();
+    assert_eq!(
+        field.check(initial, Access::Host, None),
+        Err(Refused::Stale)
+    );
+    assert_eq!(
+        field.check(initial, Access::Host, Some(&|| true)),
+        Err(Refused::Stale)
+    );
+    assert_eq!(
+        crate::text_input::activate_control(&surface, &button, None),
+        group::Activation::Refused
+    );
+    field.update(|draft| draft.fill("abc", None)).0.unwrap();
+    let (_, shown) = field.update(|draft| draft.show(true));
+    crate::input::set_state(&surface, &other, FOCUSED, false);
+    assert_eq!(field.ivars().draft.borrow().state(), shown);
+    crate::input::set_state(&surface, &button, FOCUSED, false);
+    let hidden = field.ivars().draft.borrow().state();
+    assert!(hidden.filled && !hidden.shown);
+    assert_ne!(hidden.epoch, shown.epoch);
+    assert!(surface.detached_events.take().is_empty());
+    field.update(|draft| draft.show(true));
+    // SAFETY: the field's notification selector accepts a nullable notification.
+    let _: () = unsafe { msg_send![&field, nshApplicationResigned: None::<&NSNotification>] };
+    assert!(!field.ivars().draft.borrow().shown);
+    assert_eq!(field.update(Draft::take).0.as_str(), "abc");
+}
+
+#[test]
+fn sensitive_only_plain_return_and_keypad_enter_submit() {
+    use NSEventModifierFlags as Flags;
+    let _guard = crate::text::detached_views_lock();
+    let (surface, owner, field) = mounted_field();
+    let input = field.editable().unwrap();
+    input.focused.set(true);
+    input.config.borrow_mut().submit_behavior = Some(SubmitBehavior::Submit);
+    for kind in [EventKind::SubmitEditing, EventKind::KeyPress] {
+        owner.state_mut().events.set(kind, true);
+    }
+    for (code, base) in [(36, Flags::empty()), (76, Flags::NumericPad)] {
+        for extra in [
+            Flags::Command,
+            Flags::Shift,
+            Flags::Control,
+            Flags::Option,
+            Flags::Function,
+        ] {
+            field.keyDown(&crate::keyboard::test_key(code, "\r", "\r", base | extra));
+        }
+        assert!(surface.detached_events.take().is_empty());
+        field.keyDown(&crate::keyboard::test_key(code, "\r", "\r", base));
+        assert_eq!(
+            surface.detached_events.take(),
+            [
+                (
+                    NODE,
+                    EventKind::KeyPress,
+                    EventPayload::Map(vec![("key", PayloadValue::Str("Enter".into()))])
+                ),
+                (
+                    NODE,
+                    EventKind::SubmitEditing,
+                    EventPayload::Text {
+                        text: String::new(),
+                        count: 0
+                    }
+                ),
+            ]
+        );
+    }
+}
+
+#[test]
+fn sensitive_revoked_mount_wipes_before_transition_and_cannot_reappear() {
+    let _guard = crate::text::detached_views_lock();
+    let (surface, _, field) = mounted_field();
+    let input = field.editable().unwrap();
+    let eye = surface.mounter.borrow().views[&PARENT].clone();
+    let live = Rc::new(Cell::new(true));
+    let permit = live.clone();
+    field
+        .bind_controls(
+            (&eye, Default::default()),
+            (submit_button(&surface), || true, |_| false),
+            |_| false,
+            move || permit.get(),
+            |_, _| None,
+            |_| false,
+        )
+        .unwrap();
+    field.update(|d| d.fill("abc", None)).0.unwrap();
+    field.update(|d| d.show(true));
+    surface.detached_batch();
+    assert!(field.ivars().draft.borrow().shown);
+    live.set(false);
+    assert!(field.editable().is_none());
+    assert!(field.line(&input).is_none());
+    surface.detached_batch();
+    assert!(input.pad.isHidden());
+    super::super::sync(&surface);
+    let state = field.ivars().draft.borrow().state();
+    assert!(!state.shown && !state.filled);
+    super::super::set_hidden(&input, false);
+    assert!(input.pad.isHidden());
+}
+
+#[test]
+fn sensitive_submit_never_rearms_a_blocked_down_or_resamples_a_successor() {
+    use std::sync::Arc;
+    let _guard = crate::text::detached_views_lock();
+    let (surface, _, field) = mounted_field();
+    let eye = mounted_button(&surface, 41);
+    let button = submit_button(&surface);
+    let pending = Arc::new(());
+    let held = Arc::downgrade(&pending);
+    let receipt = held.clone();
+    field
+        .bind_controls(
+            (&eye, Default::default()),
+            (
+                button.clone(),
+                move || held.strong_count() == 0,
+                |_| panic!("no live window"),
+            ),
+            |_| false,
+            || true,
+            move |_, _| Some(receipt.clone()),
+            |_| false,
+        )
+        .unwrap();
+    let group = field.ivars().group.get().unwrap();
+    let (_, a) = field.update(|d| d.fill("a", None));
+    assert!(field.capture_paste(a.epoch));
+    for id in [PARENT, 30, 31] {
+        surface.mounter.borrow().views[&id].state_mut().frame.size =
+            nsh_core::Size::new(Points(44.), Points(44.));
+    }
+    button.state_mut().events.set(EventKind::PressDown, true);
+    surface.detached_events.take();
+    crate::input::down(&surface, 10., 10., 1., 1, NSEventModifierFlags::empty());
+    field.end_admission();
+    assert!(!group.start_press(&field, &button, 2));
+    drop(pending);
+    crate::input::up(&surface, 10., 10., 2.);
+    assert!(surface.detached_events.take().is_empty());
+    assert_eq!(group.activation(&field, &button, Some(2)), None);
+    assert!(group.start_press(&field, &button, 3));
+    let (_, b) = field.update(|d| d.fill("b", None));
+    assert_eq!(group.activation(&field, &button, Some(3)), None);
+    let expected = Some(group::Intent::Submit(Ticket {
+        node: NODE,
+        epoch: b.epoch,
+    }));
+    assert!(group.start_press(&field, &button, 4));
+    assert_eq!(group.activation(&field, &button, Some(4)), expected);
+    assert_eq!(group.activation(&field, &button, Some(4)), None);
+    assert_eq!(group.activation(&field, &button, None), expected);
+    assert!(!crate::input::accessibility_press(&surface, &button));
+    crate::text_input::eye_resigned(&surface, button.id());
+    assert_eq!(field.ivars().draft.borrow().state(), b);
+}
+
+#[test]
+fn sensitive_submit_publishes_the_mask_ticket_before_a_late_hide_or_edit() {
+    let _guard = crate::text::detached_views_lock();
+    let (surface, owner, field) = mounted_field();
+    let eye = mounted_button(&surface, 41);
+    let submit = submit_button(&surface);
+    let published = Rc::new(Cell::new(None));
+    let record = published.clone();
+    let weak = Rc::downgrade(&surface);
+    field
+        .bind_controls(
+            (&eye, Default::default()),
+            (
+                submit.clone(),
+                || true,
+                move |ticket| {
+                    let surface = weak.upgrade().unwrap();
+                    record.set(Some((ticket, surface.detached_events.borrow().len())));
+                    true
+                },
+            ),
+            |_| false,
+            || true,
+            |_, _| None,
+            |_| panic!("a masked draft cannot send another eye intent"),
+        )
+        .unwrap();
+    let group = field.ivars().group.get().unwrap();
+    field.update(|d| d.fill("a", None)).0.unwrap();
+    let (_, shown) = field.update(|d| d.show(true));
+    eye.state_mut().props_mut().accessibility.state.pressed = Some(nsh_core::Checked::True);
+    owner
+        .state_mut()
+        .events
+        .set(EventKind::SensitiveChange, true);
+    surface.detached_events.take();
+    assert!(group.start_press(&field, &submit, 5));
+    let Some(group::Intent::Submit(original)) = group.activation(&field, &submit, Some(5)) else {
+        panic!("expected a completed Submit");
+    };
+    assert_eq!(
+        original,
+        Ticket {
+            node: NODE,
+            epoch: shown.epoch
+        }
+    );
+    assert!(group.publish_submit(&field, original));
+    let (ticket, before_wake) = published.take().unwrap();
+    let masked = field.ivars().draft.borrow().state();
+    assert!(masked.filled && !masked.shown && masked.epoch > shown.epoch);
+    assert_eq!(
+        ticket,
+        Ticket {
+            node: NODE,
+            epoch: masked.epoch
+        }
+    );
+    assert_eq!(before_wake, 1);
+    assert!(crate::input::accessibility_press(&surface, &eye));
+    assert_eq!(field.ivars().draft.borrow().state(), masked);
+    assert_eq!(
+        surface.detached_events.take(),
+        [(NODE, EventKind::SensitiveChange, masked.to_payload())]
+    );
+    assert!(mounted(&owner, ticket.epoch).is_some());
+    assert!(!group.publish_submit(&field, original));
+    field.select(0, 1);
+    assert!(!group.publish_submit(&field, ticket));
+    field.update(|d| d.fill("b", None)).0.unwrap();
+    let (_, b) = field.update(|d| d.show(true));
+    assert!(!group.publish_submit(&field, ticket));
+    assert!(mounted(&owner, ticket.epoch).is_none());
+    assert_eq!(field.ivars().draft.borrow().state(), b);
+    field.clear();
+    assert!(!group.publish_submit(
+        &field,
+        Ticket {
+            node: NODE,
+            epoch: b.epoch
+        }
+    ));
+    assert!(published.take().is_none());
+}
+
+#[test]
+fn sensitive_hide_survives_selection_without_an_ack_or_an_accepted_callback() {
+    use std::sync::{Arc, atomic::AtomicU64};
+    let _guard = crate::text::detached_views_lock();
+    let (surface, owner, field) = mounted_field();
+    let eye = mounted_button(&surface, 41);
+    field.update(|d| d.fill("abc", None)).0.unwrap();
+    let (_, shown) = field.update(|d| d.show(true));
+    let pending = Arc::new(());
+    let permit = Arc::downgrade(&pending);
+    let accept = Rc::new(Cell::new(false));
+    let callback = accept.clone();
+    field
+        .bind_controls(
+            (&eye, Arc::new(AtomicU64::new(shown.epoch))),
+            (submit_button(&surface), || true, |_| false),
+            |_| false,
+            || true,
+            move |_, _| Some(permit.clone()),
+            move |state| {
+                assert!(state.shown);
+                callback.get()
+            },
+        )
+        .unwrap();
+    eye.state_mut().props_mut().accessibility.state.pressed = Some(nsh_core::Checked::True);
+    for id in [PARENT, 40, 41] {
+        surface.mounter.borrow().views[&id].state_mut().frame.size =
+            nsh_core::Size::new(Points(44.), Points(44.));
+    }
+    let down = || crate::input::down(&surface, 10., 10., 1., 1, NSEventModifierFlags::empty());
+    down();
+    crate::input::up(&surface, 90., 90., 2.);
+    assert!(field.ivars().draft.borrow().shown);
+    down();
+    field.select(0, 0);
+    let changed = field.ivars().draft.borrow().state();
+    assert!(changed.shown && changed.epoch > shown.epoch);
+    assert!(field.capture_paste(changed.epoch));
+    crate::input::up(&surface, 10., 10., 2.);
+    let hidden = field.ivars().draft.borrow().state();
+    assert!(!hidden.shown && hidden.epoch > changed.epoch);
+    assert!(!field.paste_pending());
+    assert_eq!(
+        crate::text_input::activate_control(&surface, &eye, None),
+        group::Activation::Handled
+    );
+    assert_eq!(field.ivars().draft.borrow().state(), hidden);
+    eye.state_mut().events.set(EventKind::Press, true);
+    field.update(|d| d.show(true));
+    field.select(1, 1);
+    assert!(crate::text_input::control_down(
+        &surface,
+        std::slice::from_ref(&eye),
+        8
+    ));
+    assert_eq!(
+        crate::text_input::activate_control(&surface, &eye, Some(9)),
+        group::Activation::Refused
+    );
+    assert!(field.ivars().draft.borrow().shown);
+    owner
+        .state_mut()
+        .events
+        .set(EventKind::SensitiveChange, true);
+    surface.detached_events.take();
+    assert!(crate::input::accessibility_press(&surface, &eye));
+    let masked = field.ivars().draft.borrow().state();
+    assert!(!masked.shown);
+    assert_eq!(
+        surface.detached_events.take(),
+        [(NODE, EventKind::SensitiveChange, masked.to_payload())]
+    );
+    accept.set(true);
+    field.update(|d| d.show(true));
+    surface.detached_events.take();
+    assert!(crate::input::accessibility_press(&surface, &eye));
+    let masked = field.ivars().draft.borrow().state();
+    assert!(!masked.shown);
+    assert_eq!(
+        surface.detached_events.take(),
+        [
+            (NODE, EventKind::SensitiveChange, masked.to_payload()),
+            (eye.id(), EventKind::Press, EventPayload::None),
+        ]
+    );
+    assert!(crate::input::accessibility_press(&surface, &eye));
+    assert!(surface.detached_events.take().is_empty());
+    eye.state_mut().props_mut().accessibility.state.pressed = Some(nsh_core::Checked::False);
+    assert!(!crate::text_input::control_down(
+        &surface,
+        std::slice::from_ref(&eye),
+        10
+    ));
+}
+
+#[test]
+fn sensitive_scripted_or_connected_paste_never_calls_the_bound_stamp() {
+    let _guard = crate::text::detached_views_lock();
+    let (surface, _, field) = mounted_field();
+    let eye = surface.mounter.borrow().views[&PARENT].clone();
+    let calls = Rc::new(Cell::new(0));
+    let count = calls.clone();
+    field
+        .bind_controls(
+            (&eye, Default::default()),
+            (submit_button(&surface), || true, |_| false),
+            |_| false,
+            || true,
+            move |_, _| {
+                count.set(count.get() + 1);
+                None
+            },
+            |_| false,
+        )
+        .unwrap();
+    let epoch = field.ivars().draft.borrow().epoch;
+    let key = crate::keyboard::test_key(9, "v", "v", NSEventModifierFlags::Command);
+    assert!(!crate::view::scripted(&key, || field.capture_paste(epoch)));
+    #[cfg(feature = "dev")]
+    for testing in [false, true] {
+        surface.set_test_model(Some(Default::default()), testing);
+        assert!(!field.capture_paste(epoch));
+        surface.set_test_model(None, false);
+    }
+    assert_eq!(calls.get(), 0);
+    assert!(!field.capture_paste(epoch));
+    assert_eq!(calls.get(), 1);
+}
+
+#[test]
+fn sensitive_presented_hide_never_becomes_show_after_focus_loss() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
+    let _guard = crate::text::detached_views_lock();
+    let (surface, _, field) = mounted_field();
+    let button = surface.mounter.borrow().views[&PARENT].clone();
+    field.update(|d| d.fill("abc", None)).0.unwrap();
+    let (_, shown) = field.update(|d| d.show(true));
+    let presented = Arc::new(AtomicU64::new(shown.epoch));
+    field
+        .bind_controls(
+            (&button, presented.clone()),
+            (submit_button(&surface), || true, |_| false),
+            |_| false,
+            || true,
+            |_, _| None,
+            |_| false,
+        )
+        .unwrap();
+    button.state_mut().props_mut().accessibility.state.pressed = Some(nsh_core::Checked::True);
+    assert_eq!(group::presented(&field, &button), Some(shown));
+    field.end_admission();
+    presented.store(field.ivars().draft.borrow().epoch, Ordering::Release);
+    assert_eq!(group::presented(&field, &button), None);
+    button.state_mut().props_mut().accessibility.state.pressed = Some(nsh_core::Checked::False);
+    let masked = group::presented(&field, &button).unwrap();
+    assert!(!masked.shown);
+    field.select(0, 0);
+    field.select(3, 3);
+    assert_eq!(group::presented(&field, &button), None);
+}
+
+#[test]
+fn sensitive_selection_and_admission_loss_revoke_paste_before_engine_delivery() {
+    let _guard = crate::text::detached_views_lock();
+    let (surface, _, field) = mounted_field();
+    let eye = surface.mounter.borrow().views[&PARENT].clone();
+    let received = Rc::new(Cell::new(None));
+    let send = received.clone();
+    let pending = std::sync::Arc::new(());
+    let permit = std::sync::Arc::downgrade(&pending);
+    field
+        .bind_controls(
+            (&eye, Default::default()),
+            (submit_button(&surface), || true, |_| false),
+            |_| false,
+            || true,
+            move |epoch, lease| {
+                send.set(Some((epoch, lease)));
+                Some(permit.clone())
+            },
+            |_| false,
+        )
+        .unwrap();
+    field.update(|d| d.fill("abc", None)).0.unwrap();
+    let capture = || {
+        let epoch = field.ivars().draft.borrow().epoch;
+        assert!(field.capture_paste(epoch));
+        assert!(field.paste_pending());
+        assert!(!field.capture_paste(epoch));
+        let (sent, lease) = received.take().unwrap();
+        assert_eq!(sent, epoch);
+        assert_eq!(lease.strong_count(), 1);
+        lease
+    };
+    let old = capture();
+    field.select(0, 0);
+    assert!(!field.paste_pending());
+    field.select(3, 3);
+    assert_eq!(old.strong_count(), 0);
+    let old = capture();
+    field.end_admission();
+    assert_eq!(old.strong_count(), 0);
+    let old = capture();
+    field.erase();
+    assert_eq!(old.strong_count(), 0);
+    let _read = capture();
+    drop(pending);
+    assert!(!field.paste_pending());
+}
+
+#[test]
+fn sensitive_held_return_submits_only_the_initial_press() {
+    let _guard = crate::text::detached_views_lock();
+    let (surface, owner, field) = mounted_field();
+    let input = field.editable().unwrap();
+    input.focused.set(true);
+    input.config.borrow_mut().submit_behavior = Some(SubmitBehavior::Submit);
+    owner.state_mut().events.set(EventKind::SubmitEditing, true);
+    for repeat in [false, true, true] {
+        let key = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown,
+            NSPoint::default(),
+            NSEventModifierFlags::empty(),
+            0.0,
+            0,
+            None,
+            &NSString::from_str("\r"),
+            &NSString::from_str("\r"),
+            repeat,
+            36,
+        )
+        .unwrap();
+        field.keyDown(&key);
+    }
+    assert_eq!(
+        surface.detached_events.take(),
+        [(
+            NODE,
+            EventKind::SubmitEditing,
+            EventPayload::Text {
+                text: String::new(),
+                count: 0
+            }
+        )]
+    );
+    assert!(input.focused.get());
+}
+
+#[test]
+fn sensitive_context_paste_is_spent_once_on_its_original_selection_and_admission() {
+    let _guard = crate::text::detached_views_lock();
+    let (surface, owner, field) = mounted_field();
+    let input = field.editable().unwrap();
+    input.focused.set(true);
+    owner.state_mut().events.set(EventKind::PasteRequest, true);
+    field.update(|draft| draft.fill("abc", None)).0.unwrap();
+    let open = || PasteTarget::for_field(&field, surface.mtm);
+    let invoke = |target: &PasteTarget| {
+        // SAFETY: the detached target takes a nullable sender, not a pasteboard.
+        let _: () = unsafe { msg_send![target, nshPasteSelection: None::<&AnyObject>] };
+    };
+    let selection = open();
+    field.select(0, 0);
+    field.select(3, 3);
+    let admission = open();
+    field.end_admission();
+    let current = open();
+    assert!(surface.detached_events.take().is_empty());
+    invoke(&selection);
+    invoke(&admission);
+    assert!(surface.detached_events.take().is_empty());
+    invoke(&current);
+    invoke(&current);
+    assert_eq!(
+        surface.detached_events.take(),
+        [(NODE, EventKind::PasteRequest, EventPayload::None)]
+    );
+    assert_eq!(field.update(Draft::take).0.as_str(), "abc");
 }
 
 #[test]

@@ -11,6 +11,7 @@ use nsh_core::desktop::{WindowAttributes, WindowPointerEvents};
 
 use super::{binding, dock};
 use crate::platform::panel::{self, Location, Placement, Shaped};
+use crate::platform::shell::connections::{Host, KeyBinding};
 use crate::platform::shell::{DockGeometry, TypingAsk, TypingEvent};
 
 mod menu;
@@ -28,7 +29,73 @@ mod transient;
 
 pub(super) use menu::{foreground_event, reset_foregrounds, tray_menu, tray_pressed};
 
+#[expect(unsafe_code, reason = "checks the UI thread's current keyboard owner")]
+fn key_window(window: windows::Win32::Foundation::HWND) -> bool {
+    // SAFETY: GetFocus only queries this UI thread's focus, without activating a window.
+    let focused = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() };
+    focused == window && focus::foreground() == window && presence::shown(window)
+}
+
 impl crate::platform::Panels for super::Windows {
+    fn bind_key(
+        host: Host,
+        binding: KeyBinding,
+        ticket: nsh_core::sensitive::Ticket,
+        eye: (NodeId, std::sync::Arc<std::sync::atomic::AtomicU64>),
+        submit: (
+            NodeId,
+            impl Fn() -> bool + 'static,
+            impl Fn(nsh_core::sensitive::Ticket) -> bool + 'static,
+        ),
+        paste: impl Fn(u64, std::sync::Weak<()>) -> Option<std::sync::Weak<()>> + 'static,
+        intent: impl Fn(nsh_core::sensitive::SensitiveState) -> bool + 'static,
+    ) -> bool {
+        let Some(field) = nsh_platform_windows::element_bounds(ticket.node) else {
+            return false;
+        };
+        let kind = match host {
+            Host::Panel(_) => Some(binding::Kind::Panel),
+            Host::Window(_) => Some(binding::Kind::Window),
+            Host::Welcome(_) => None,
+        };
+        let gone = match kind {
+            Some(kind) => {
+                let Some((window, gone)) = binding::witnessed(kind) else {
+                    return false;
+                };
+                if window != field.window {
+                    return false;
+                }
+                Some(gone)
+            }
+            None => None,
+        };
+        nsh_platform_windows::bind_sensitive(
+            ticket,
+            eye,
+            submit,
+            move |window| {
+                window == field.window
+                    && key_window(window)
+                    && match host {
+                        Host::Panel(opening) => serving::SERVING.get().is_some_and(|s| {
+                            s.opening == opening
+                                && s.claim == panel::serving::Claim::FieldConfirmed
+                                && s.held.is_some_and(|active| active.window == window)
+                                && binding::panel() == Some(window)
+                        }),
+                        Host::Window(_) => binding::witnessed(binding::Kind::Window)
+                            .is_some_and(|(current, _)| current == window),
+                        Host::Welcome(_) => true,
+                    }
+            },
+            move || binding.live() && gone.as_ref().is_none_or(|gone| !gone.get()),
+            paste,
+            intent,
+        )
+        .is_ok()
+    }
+
     fn popout_hidden() -> bool {
         binding::popout_hidden()
     }

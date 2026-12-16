@@ -1,6 +1,7 @@
 //! The two Settings hosts share one portable model. Each host's visit retires its own presses.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use kumochi_protocol::message::{RepoName, UserCode};
@@ -41,7 +42,17 @@ impl Host {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Visit(Arc<()>);
+pub(crate) struct Visit(Arc<AtomicBool>);
+
+impl Visit {
+    pub(crate) fn live(&self) -> bool {
+        !self.0.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn retire(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
 
 impl PartialEq for Visit {
     fn eq(&self, other: &Self) -> bool {
@@ -55,10 +66,54 @@ impl Eq for Visit {}
 pub(crate) enum Input {
     Enter(Visit),
     Leave(Visit),
+    BindKey(
+        Visit,
+        Admission,
+        std::sync::Weak<()>,
+        async_channel::Sender<(Host, KeyBinding)>,
+    ),
     Press(Visit, Action),
     ConfirmDisconnect(Visit, Action),
     ChooseRepository(Visit, RepoChoices, RepoName),
 }
+
+#[derive(Clone)]
+pub(crate) struct KeyBinding {
+    visit: Visit,
+    session: Session,
+    generation: Admission,
+    mount: std::sync::Weak<()>,
+}
+
+impl KeyBinding {
+    #[cfg(test)]
+    pub(crate) fn detached(owner: &Arc<()>) -> Self {
+        Self {
+            visit: Visit::default(),
+            session: Session::detached(1, kumochi_protocol::message::Incarnation(1)),
+            generation: Admission(Arc::downgrade(owner)),
+            mount: Arc::downgrade(owner),
+        }
+    }
+
+    pub(crate) fn live(&self) -> bool {
+        self.mount.strong_count() != 0
+            && self.generation.0.strong_count() != 0
+            && self.visit.live()
+            && self.session.open()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Admission(pub(crate) std::sync::Weak<()>);
+
+impl PartialEq for Admission {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
+impl Eq for Admission {}
 
 /// A paste's one clipboard read, for the app to capture and run off the UI thread.
 pub(crate) struct ReadKey(pub(crate) ClipboardAttempt);
@@ -87,15 +142,25 @@ pub(crate) struct Challenge {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Projection {
     pub(crate) rows: [Row; 4],
+    pub(crate) inline: Option<Inline>,
+    pub(crate) admission: Option<Admission>,
     pub(crate) needs_you: bool,
     pub(crate) repo_choices: Option<RepoChoices>,
     pub(crate) challenge: Option<Challenge>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Inline {
+    pub(crate) verified: bool,
+    pub(crate) busy: bool,
 }
 
 impl Projection {
     fn read(model: &Connections, now: Instant) -> Self {
         Self {
             rows: model.rows(now),
+            inline: None,
+            admission: None,
             needs_you: model.needs_you(now),
             repo_choices: model.repo_choices(),
             challenge: model
@@ -120,6 +185,7 @@ pub(super) struct Mounted {
     visits: [Option<(Host, Visit)>; 3],
     last: Projection,
     session: Option<u64>,
+    key_generation: Option<Arc<()>>,
     dirty: bool,
 }
 
@@ -213,14 +279,34 @@ impl Shell {
         let model = &mut self.connections.model;
         self.connections.dirty = true;
         match input {
-            Input::Enter(token) => {
-                *visit = Some((host, token));
+            Input::Enter(token) if token.live() && !current(&token) => {
+                if let Some((_, old)) = visit.replace((host, token)) {
+                    old.retire();
+                }
                 model.open(send);
             }
             Input::Leave(token) if current(&token) => {
+                token.retire();
                 *visit = None;
                 if self.connections.visits.iter().all(Option::is_none) {
                     model.close();
+                }
+            }
+            Input::BindKey(token, generation, mount, reply) if token.live() && current(&token) => {
+                if self.connections.last.inline.is_some()
+                    && let Some(session) = session
+                    && self.connections.session == Some(session.generation())
+                    && self.connections.admission().as_ref() == Some(&generation)
+                {
+                    drop(reply.try_send((
+                        host,
+                        KeyBinding {
+                            visit: token,
+                            session: session.clone(),
+                            generation,
+                            mount,
+                        },
+                    )));
                 }
             }
             Input::Press(token, action) if current(&token) && session.is_some() => {
@@ -239,7 +325,7 @@ impl Shell {
                                 })));
                         }
                     }
-                    ActionKind::PasteKey => {
+                    ActionKind::PasteKey if self.connections.last.inline.is_none() => {
                         if let Some(read) = model.paste(&action, now) {
                             let deadline = read.attempt().deadline;
                             self.owed.push(Owed::Next(Next::ReadKey(ReadKey(read))));
@@ -249,7 +335,7 @@ impl Shell {
                     ActionKind::SignIn | ActionKind::CancelSignIn => {
                         model.sign_in(&action, host.surface(), send);
                     }
-                    ActionKind::Disconnect => {}
+                    ActionKind::Disconnect | ActionKind::PasteKey => {}
                 }
             }
             Input::ConfirmDisconnect(token, action)
@@ -282,9 +368,10 @@ impl Shell {
 
     pub(super) fn connections_settle(&mut self, now: Instant) {
         for index in 0..self.connections.visits.len() {
-            if let Some((host, _)) = &self.connections.visits[index]
+            if let Some((host, visit)) = &self.connections.visits[index]
                 && !self.admits_connections(*host)
             {
+                visit.retire();
                 self.connections.visits[index] = None;
                 self.connections.dirty = true;
                 if self.connections.visits.iter().all(Option::is_none) {
@@ -312,7 +399,10 @@ impl Shell {
             self.session.as_ref().filter(|s| s.open()),
             mounted.model.github(),
         );
-        let next = Projection::read(&mounted.model, now);
+        let mut next = Projection::read(&mounted.model, now);
+        if next.inline.is_some() {
+            next.admission = mounted.admission();
+        }
         if next != mounted.last {
             self.owed
                 .push(Owed::Next(Next::Connections(Box::new(next.clone()))));
@@ -332,8 +422,15 @@ impl Mounted {
         self.model.key_paste()
     }
 
+    fn admission(&self) -> Option<Admission> {
+        self.key_generation
+            .as_ref()
+            .map(|owner| Admission(Arc::downgrade(owner)))
+    }
+
     fn set_session(&mut self, session: Option<u64>) {
         if self.session != session {
+            self.key_generation = session.map(|_| Arc::new(()));
             self.session = session;
             self.model.set_session(session);
             self.dirty = true;

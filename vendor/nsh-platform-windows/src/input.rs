@@ -1,3 +1,4 @@
+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 //! Pointer, wheel and keyboard input of a surface: hit testing over the
 //! views, touches for the JS responder system, presses, hover / pressed
 //! states, cursors, native pan / pinch / rotation values, routing wheel,
@@ -1707,6 +1708,17 @@ pub(crate) fn wheel(surface: &Rc<Surface>, event: WheelEvent) {
     wheel_input(surface, x, y, dx, dy, event.time * 1000.0, kind);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyOrigin {
+    Native,
+    Synthetic,
+}
+
+#[cfg(any(test, feature = "dev"))]
+pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
+    dispatch_key(surface, event, KeyOrigin::Synthetic)
+}
+
 /// A key from the window; true when handled.
 ///
 /// A key down goes, in order, to the window's shortcuts, the dialogs the
@@ -1720,8 +1732,33 @@ pub(crate) fn wheel(surface: &Rc<Surface>, event: WheelEvent) {
 /// key the keymap took is not reported to the raw listeners too. A key up
 /// is reported to the focused custom view (or heard for Alt's release)
 /// and runs nothing else.
-pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
+pub(crate) fn dispatch_key(surface: &Rc<Surface>, event: KeyEvent, origin: KeyOrigin) -> bool {
     let input = &surface.input;
+    if event.time.is_some()
+        && !MODIFIER_KEYS.contains(&event.vk)
+        && SENSITIVE_KEYS.with(|keys| {
+            let Some(owner) = keys.get(press_slot(&event)) else {
+                return false;
+            };
+            if !event.down {
+                return owner.take().is_some();
+            }
+            if event.repeat {
+                return sensitive_repeat(surface, &event);
+            }
+            owner.set(
+                crate::text_input::sensitive::key_owner(surface, surface.input_root().id()).map(
+                    |generation| SensitivePress {
+                        generation,
+                        local: false,
+                    },
+                ),
+            );
+            false
+        })
+    {
+        return true;
+    }
     if MODIFIER_KEYS.contains(&event.vk) && !event.repeat {
         modifiers_changed(surface, event.modifiers);
     } else if event.down {
@@ -1740,6 +1777,13 @@ pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
         surface.chrome.context_area.take();
         // Only the `WM_CONTEXTMENU` of this key is NSH's to answer.
         input.context_key.set(false);
+    }
+    if crate::text_input::before_shortcuts(&event)
+        && crate::text_input::receiving(surface)
+            .is_some_and(|view| crate::text_input::is_sensitive(&view))
+    {
+        return crate::system::key(surface, &event)
+            || crate::text_input::key(surface, &event, origin);
     }
     // The window's shortcuts (full screen, the dev host's reload) work
     // wherever the focus is.
@@ -1760,8 +1804,8 @@ pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
             }
             opened
         }
-        || crate::chrome::shortcut(surface, &event)
-        || crate::text_input::key(surface, &event)
+        || crate::chrome::shortcut(surface, &event, origin)
+        || crate::text_input::key(surface, &event, origin)
         || crate::text::key(surface, &event)
         || crate::selectable_view::key(surface, &event)
         || crate::app_window::escape(surface, &event)
@@ -1775,6 +1819,61 @@ pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
         input.alt_combo.set(true);
     }
     handled
+}
+
+#[derive(Clone, Copy)]
+struct SensitivePress {
+    generation: u64,
+    local: bool,
+}
+
+thread_local! {
+    // One UI queue across windows. A key has a scan byte plus E0, or only a virtual key.
+    static SENSITIVE_KEYS: [Cell<Option<SensitivePress>>; 768] = const { [const { Cell::new(None) }; 768] };
+}
+
+fn press_slot(event: &KeyEvent) -> usize {
+    if event.scan == 0 {
+        512 + usize::from(event.vk)
+    } else {
+        usize::from(event.scan) + 256 * usize::from(event.extended)
+    }
+}
+
+pub(crate) fn hold_edit_key(event: &KeyEvent) {
+    if event.time.is_some() && !event.repeat {
+        SENSITIVE_KEYS.with(|keys| {
+            if let Some(slot) = keys.get(press_slot(event))
+                && let Some(press) = slot.get()
+            {
+                slot.set(Some(SensitivePress {
+                    local: true,
+                    ..press
+                }));
+            }
+        });
+    }
+}
+
+pub(crate) fn sensitive_repeat(surface: &Surface, event: &KeyEvent) -> bool {
+    sensitive_repeat_in(surface, surface.input_root().id(), event)
+}
+
+pub(crate) fn sensitive_repeat_in(
+    surface: &Surface,
+    window: nsh_core::NodeId,
+    event: &KeyEvent,
+) -> bool {
+    event.repeat
+        && SENSITIVE_KEYS.with(|keys| {
+            keys.get(press_slot(event))
+                .and_then(Cell::get)
+                .is_some_and(|owner| {
+                    owner.local
+                        || Some(owner.generation)
+                            != crate::text_input::sensitive::key_owner(surface, window)
+                })
+        })
 }
 
 /// Whether a key (the Menu key or Shift+F10) opened a context menu since
@@ -2127,6 +2226,31 @@ fn down(
             item = Some(c);
         }
     }
+    let native = matches!(item, Some(Item::Hosted(..) | Item::Input(_)));
+    let views = chain(&hit.view);
+    // A text field takes its own clicks (focus, caret, selection drags);
+    // the `Input` itself hears them as a press too (a combobox opens its
+    // list), but no view around it does.
+    let input_view = matches!(item, Some(Item::Input(_)));
+    let press = if native && !input_view {
+        None
+    } else {
+        let pressable = if input_view {
+            std::slice::from_ref(&hit.view)
+        } else {
+            &views[..]
+        };
+        find_press(surface, &hit.view, pressable, x, y).map(|p| p.clicked(modifiers.core(), clicks))
+    };
+    use crate::text_input::sensitive::{PressFocus, button_down};
+    let keep_focus = match press
+        .as_ref()
+        .map(|p| button_down(surface, &p.view, p.generation))
+    {
+        Some(PressFocus::Refuse) => return,
+        Some(PressFocus::Keep) => true,
+        Some(PressFocus::Normal) | None => false,
+    };
     // The press gives the keyboard focus to the stop it is on (the view or
     // its nearest focusable ancestor), as a click does on a desktop; a
     // hosted item (a video's controls, a component's window) or a field
@@ -2139,9 +2263,10 @@ fn down(
         // A press in a `focusable(false)` view (a completion list, a format
         // toolbar, a field's clear button) leaves the focus where it is, as
         // on macOS and Linux: the field keeps its caret and selection.
-        _ if chain(&hit.view)
-            .iter()
-            .any(|v| v.state().props.focusable == Some(false)) => {}
+        _ if keep_focus
+            || views
+                .iter()
+                .any(|v| v.state().props.focusable == Some(false)) => {}
         _ => {
             if let Some(target) = crate::keyboard::focus_target(surface, &hit.view) {
                 crate::keyboard::focus_pointer(surface, &target);
@@ -2160,13 +2285,11 @@ fn down(
             }
         }
     }
-    let native = matches!(item, Some(Item::Hosted(..) | Item::Input(_)));
     let selects = matches!(item, Some(Item::Text(_) | Item::Area(..)));
     let input = &surface.input;
     if input.pointers.borrow().is_empty() {
         input.js_block.set(false);
     }
-    let views = chain(&hit.view);
     // The gate follows the first pointer only, as on the other platforms.
     let first = input.pointers.borrow().is_empty();
     // Where the pointer is from the edges of the root it is measured in.
@@ -2201,20 +2324,6 @@ fn down(
         .iter()
         .find(|v| pinch.as_ref() == Some(*v) || crate::scroll::pinches(surface, v))
         .cloned();
-    // A text field takes its own clicks (focus, caret, selection drags);
-    // the `Input` itself hears them as a press too (a combobox opens its
-    // list), but no view around it does.
-    let input_view = matches!(item, Some(Item::Input(_)));
-    let press = if native && !input_view {
-        None
-    } else {
-        let pressable = if input_view {
-            std::slice::from_ref(&hit.view)
-        } else {
-            &views[..]
-        };
-        find_press(surface, &hit.view, pressable, x, y).map(|p| p.clicked(modifiers.core(), clicks))
-    };
     let id = input.next_id.get();
     input.next_id.set(id.wrapping_add(1));
     let mut p = Pointer {
@@ -2640,6 +2749,12 @@ fn press_out(surface: &Rc<Surface>, press: &mut Press, fire: bool, at: (f32, f32
 
 /// Sends `kind` of `press` with the pointer at `(x, y)` (root coordinates).
 fn press_event(surface: &Surface, press: &Press, kind: EventKind, (x, y): (f32, f32)) {
+    use crate::text_input::sensitive::{Activation, activate_button};
+    if kind == EventKind::Press
+        && activate_button(surface, &press.view, Some(press.generation)) != Activation::Press
+    {
+        return;
+    }
     log::debug!(target: "nsh::input", "{} on {}", kind.prop_name(), press.node);
     let (location_x, location_y) = local(&press.view, x, y);
     let event = nsh_core::PressEvent {

@@ -1,4 +1,4 @@
-// Modified for Kumochi: shader views on visuals (docs/development/shell-nsh.md).
+// Modified for Kumochi: shader views on visuals and sensitive inputs (docs/development/shell-nsh.md).
 //! `NshView`: the retained view of one node.
 //!
 //! The core lays everything out, so a view never measures itself: it sits
@@ -208,6 +208,7 @@ pub(crate) struct ViewState {
     pub(crate) fade: f32,
     /// Not drawn and not hit (screens below the top one of a stack).
     pub(crate) concealed: bool,
+    pub(crate) inactive_screen: bool,
     /// Scroll state (scroll views).
     pub(crate) scroll: Option<ScrollState>,
     /// Text content (text views).
@@ -221,6 +222,7 @@ pub(crate) struct ViewState {
     pub(crate) shader: Option<crate::shader::ShaderState>,
     /// Text field (input views).
     pub(crate) input: Option<Rc<crate::text_input::InputState>>,
+    pub(crate) sensitive_owner: Option<Weak<crate::text_input::InputState>>,
     /// Hosted items, drawn above the children.
     pub(crate) natives: Vec<Native>,
     /// The area descendants cover outside the bounds (`MountItem::Overflow`):
@@ -247,6 +249,7 @@ impl ViewState {
             shift: (0.0, 0.0),
             fade: 1.0,
             concealed: false,
+            inactive_screen: false,
             // Its children are drawn, hit and exposed through the zoom
             // ([`ViewState::child_place`]).
             scroll: matches!(kind, ViewKind::Scroll).then(|| {
@@ -259,6 +262,7 @@ impl ViewState {
             canvas: None,
             shader: None,
             input: None,
+            sensitive_owner: None,
             natives: Vec::new(),
             overflow: None,
             live: None,

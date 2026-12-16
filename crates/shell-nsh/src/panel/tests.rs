@@ -60,6 +60,25 @@ fn a_queued_shortcut_open_loses_authority_before_it_can_take_focus() {
 }
 
 #[test]
+fn ending_the_panel_revokes_connections_before_the_window_fades() {
+    use crate::platform::shell::connections::Visit;
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let panel = Panel::new(async_channel::unbounded().0, Owner::detached());
+    let (_arrival, _stopped) = panel.begin(3, Instant::now());
+    let visit = Visit::default();
+    panel.connections.set(Some(visit.clone()));
+    let close = |opening| TypingAsk::Hide {
+        opening,
+        restore: false,
+    };
+    assert!(panel.end_opening(&close(2)).is_none());
+    assert!(visit.live());
+    assert!(panel.end_opening(&close(3)).is_some());
+    assert!(!visit.live());
+}
+
+#[test]
 fn header_navigation_waits_for_activation_and_drops_older_window_callbacks() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();
