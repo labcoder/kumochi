@@ -1018,7 +1018,7 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn scoped_gate_failed_handshake_keeps_the_actual_child_result() {
-        use crate::platform::{Failed, LinkError, connect::finish_gate_attempt};
+        use crate::platform::{Failed, LinkError, connect::gate::finish_gate_attempt};
 
         for result in [Settled::Reaped(Exit::Code(0)), Settled::Lost] {
             let fake = Fake::with(|script| {

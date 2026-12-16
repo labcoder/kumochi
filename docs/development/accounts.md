@@ -490,7 +490,14 @@ owner can't admit a lookup or native check, but can't retract one already admitt
 SecTrust check can run at a time. A competing handshake can wait for the slot on its own
 worker until its original deadline or cancellation. An admitted check keeps the slot until
 it returns; a boundary timeout always refuses, even under soft-fail revocation. If all four
-workers are occupied, new connections refuse without queuing. Mac reqwest clients disable
+workers are occupied, new connections refuse without queuing. The deadline and cancellation come
+from the brain's connect control (`platform/tls_control.rs`), shared by every platform: each
+connect path runs under a task-local scope that keeps the earliest enclosing deadline, the
+download's cancel and up to three connect cuts. `connect_with_cut` refuses a repeated or fourth
+cut with `Interrupted` before the connect runs. `connect_owned_scope` instead marks the control
+invalid and still runs its work; only `Control::current` then refuses it, and only the Mac
+boundary calls that, so on Windows and Linux rustls connects under the control unread. Mac
+reqwest clients disable
 the idle pool and retries. Offline fixtures use synthetic certificates with in-memory or
 loopback transport and never change the user or system trust settings.
 
