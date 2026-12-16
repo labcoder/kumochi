@@ -146,6 +146,24 @@ mod tests {
     }
 }
 
+#[cfg(all(test, not(windows)))]
+mod layout_tests {
+    use std::time::Instant;
+
+    use super::{EventTime, detached_layout};
+
+    #[test]
+    fn an_event_read_in_no_layout_is_current_only_on_the_mac_or_under_a_fixture() {
+        const MAC: bool = cfg!(target_os = "macos");
+        let at = EventTime::new(Instant::now());
+        assert_eq!(at.layout_current(), MAC);
+        detached_layout(|| true);
+        assert!(at.layout_current());
+        detached_layout(|| false);
+        assert_eq!(at.layout_current(), MAC);
+    }
+}
+
 #[cfg(test)]
 mod debug_tests {
     use std::time::Instant;
