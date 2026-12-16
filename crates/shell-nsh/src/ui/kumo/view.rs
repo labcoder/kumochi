@@ -12,7 +12,7 @@ use kumochi_shell_core::presence::geometry::peek::Action;
 use kumochi_shell_core::presence::kumo::{Facts, Mood, Wake};
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::theme;
-use nsh_core::color::{Hsla, Rgba};
+use nsh_core::color::Rgba;
 use nsh_core::element::desktop::{displays, window_state};
 use nsh_core::element::{
     Accessible, AdaptiveColor, AnyElement, IntoElement, Memo, ParentElement, ShaderErrorEvent,
@@ -26,7 +26,6 @@ use super::{Input, Place, Preset, Shown, Stage, Words};
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::platform::{Os, Timers};
 use crate::ui::card;
-use crate::ui::control::inked;
 use crate::ui::motion::Reveal;
 use crate::ui::theme::Tone;
 
@@ -541,13 +540,16 @@ fn plain_fill(tint: AdaptiveColor, tone: Tone, words: &Words) -> AdaptiveColor {
             Rgba { r, g, b, ..shade }.to_hsla()
         })
     };
-    if opacity >= 1.0 {
-        greyed
-    } else {
-        // Opaque even if a theme's background isn't, so the body never lets the card's edge through.
-        let ground = theme().background.map(|c| Hsla { a: 1.0, ..c });
-        inked(ground, greyed, opacity)
-    }
+    greyed.map(|c| {
+        let c = c.to_rgb();
+        Rgba {
+            r: c.r * opacity,
+            g: c.g * opacity,
+            b: c.b * opacity,
+            ..c
+        }
+        .to_hsla()
+    })
 }
 
 /// The next display frame `stage` steps on, asked for only when its cap would draw one.

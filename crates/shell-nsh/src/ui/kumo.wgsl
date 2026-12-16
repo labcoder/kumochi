@@ -157,7 +157,7 @@ fn shade(uv: vec2f) -> vec4f {
       let mh = 0.012 + 0.035 * fx.y;
       let m = sd_box(p - vec2f(face.x * 0.5, 0.2 + (face.y - 0.4) * 0.5), vec2f(0.04, mh), min(0.04, mh));
       ink = max(ink, clamp(0.5 - m / aa, 0.0, 1.0) * min(fx.y * 6.0, 1.0));
-      acc = over(acc, mix(uniforms.w[GROUND].rgb, mix(body, uniforms.w[INK].rgb, ink), on), cover);
+      acc = over(acc, mix(body, uniforms.w[INK].rgb, ink) * on, cover);
     }
   }
   // NativeShell takes straight colour and premultiplies it itself.
