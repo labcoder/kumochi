@@ -475,6 +475,47 @@ fn the_dialogs_answer_retires_the_read_in_flight() {
     assert_eq!(state(&grants, Grant::Microphone).seen, ON);
 }
 
+/// A no to Ask macOS instead keeps System Settings open. Mutation: let a read from before the no
+/// overwrite it while the handoff stays.
+#[test]
+fn a_no_during_a_handoff_retires_the_read_in_flight() {
+    let mut grants = read_as(Grant::Microphone, OFF_ASKABLE);
+    let id = launch(
+        &mut grants,
+        Grant::Microphone,
+        How::Settings,
+        OFF_ASKABLE,
+        How::Settings,
+    );
+    assert_eq!(
+        grants.asked(id, Ok(Route::Settings(Guide::Switch))),
+        [
+            Effect::Follow(id),
+            Effect::Helper(Some((id, Grant::Microphone, Guide::Switch)))
+        ]
+    );
+    assert_eq!(
+        grants.press(
+            Grant::Microphone,
+            revision(&grants, Grant::Microphone),
+            How::Request
+        ),
+        [Effect::Ask(id, Grant::Microphone, How::Request)]
+    );
+    let before = refresh_one(&mut grants, Grant::Microphone);
+    assert_eq!(grants.answered(id, Access::Off), []);
+    let row = grants.row(Grant::Microphone);
+    assert_eq!(
+        grants.read(Grant::Microphone, before, Some(OFF_ASKABLE), Page::Current),
+        []
+    );
+    assert_eq!(grants.row(Grant::Microphone), row);
+    assert_eq!(
+        state(&grants, Grant::Microphone).open,
+        Some((id, Open::Settings(Guide::Switch)))
+    );
+}
+
 /// Mutation: end the handoff on a read that says off, or on a drop.
 #[test]
 fn a_handoff_ends_only_on_a_read_that_says_on() {
