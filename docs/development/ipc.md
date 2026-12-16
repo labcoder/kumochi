@@ -465,9 +465,10 @@ length or payload.
 - `BeginAnthropicKeyCheck { request, target }` starts an attempt against the saved
   revision `target` (`None` when no key is saved).
 - `SubmitAnthropicKey { request }` is the marker for one private frame that follows it
-  directly on the control pipe. Until the brain can receive one, its reader ends the
-  pair on a marker, because the frame that follows can't be skipped. The erase-maintenance
-  reader never receives one, so it ends that connection on a marker the same way.
+  directly on the control pipe. The pair's reader takes that frame straight after the
+  marker when the attempt armed it (accounts.md); any other marker ends the pair, because
+  the frame that follows can't be skipped. The erase-maintenance reader never receives
+  one, so it ends that connection on a marker.
 - `CommitAnthropicKey { request }` saves the checked key. It is the only step that
   changes the key's route, so it is the only one that ends a hold.
 - `CancelAnthropicKeyCheck { request }` gives the attempt up.
@@ -477,8 +478,8 @@ length or payload.
   `PairUnsupported` is standing: the connection can't carry a key, and retrying on it
   can't help. Each `Failed` kind can pass.
 
-Today the brain answers every Begin with `Failed(Unavailable)` and ignores Commit and
-Cancel.
+The shipped build keeps key entry `Legacy`: the brain answers every Begin with
+`Failed(Unavailable)`, and Commit and Cancel find no attempt.
 
 ## Transport
 
