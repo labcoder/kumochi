@@ -446,7 +446,8 @@ pub struct Environment {
     pub keyboard_height: Points,
     /// Duration of the keyboard's show / hide animation in milliseconds.
     pub keyboard_duration: f32,
-    /// Light or dark appearance.
+    /// The system's light or dark appearance, whatever the app forces: the
+    /// core and `colorScheme()` resolve the app's [`Appearance`] over it.
     pub color_scheme: ColorScheme,
     /// Preferred text size relative to the default (1.0).
     pub font_scale: f32,
