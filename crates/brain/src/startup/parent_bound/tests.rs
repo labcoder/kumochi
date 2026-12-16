@@ -530,12 +530,6 @@ fn first_light_is_ready_only_where_parent_bound_is_supported() {
     assert_eq!(FirstLight::production(StartMode::Normal).ready(), expected);
 }
 
-/// Counts every model request and refuses none, so a fixture that asserts none were sent shows it
-/// whatever budget production passes.
-fn counted() -> Budget {
-    Budget::limited(Some(u32::MAX))
-}
-
 #[test]
 fn first_light_allows_one_model_request_and_refuses_the_second() {
     let first_light = FirstLight::production(StartMode::Normal);
@@ -1935,6 +1929,12 @@ mod first_light {
                 );
             }
         }
+    }
+
+    /// Counts every model request and refuses none, so a fixture that asserts none were sent
+    /// shows it whatever budget production passes.
+    fn counted() -> Budget {
+        Budget::limited(Some(u32::MAX))
     }
 
     fn private_root(scratch: &Scratch) -> PathBuf {
