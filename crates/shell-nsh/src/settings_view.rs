@@ -240,10 +240,13 @@ pub(super) fn content(
                         Section::Connections => connections
                             .section(settings, active, connect.clone(), Mode::Settings)
                             .into_element(),
-                        Section::Models => {
-                            models::content(screen, displayed_generation.get(), preference.clone())
-                                .into_element()
-                        }
+                        Section::Models => models::content(
+                            screen,
+                            visible,
+                            displayed_generation.get(),
+                            preference.clone(),
+                        )
+                        .into_element(),
                         Section::Shortcut => when(visible, shortcut).into_element(),
                         Section::About => about_section(screen, preference.clone()),
                         Section::Privacy => {
