@@ -389,12 +389,13 @@ fn a_mounted_kumo_uses_live_rate_changes_without_animating_quiet() {
     let refresh = Duration::from_nanos(6_944_444);
     REFRESH_HZ.set(Some(144.0));
     RATES.set(vec![(3200, KumoRate::Uncapped), (4500, KumoRate::Balanced)]);
-    // Ambient, where Balanced and Uncapped differ: in focus both draw every refresh.
+    // Ambient, where Balanced and Uncapped differ: in focus both draw every refresh. Its asks
+    // wait on timers, which fire before the refresh they precede, as `refresh` runs them.
     let (mut working, _) = mount("working:ambient", &[]);
     let mut writes = [0; 3];
     for frame in 1..=834 {
-        let stepped = working
-            .step_by(refresh)
+        let (_, _, items) = working.refresh(refresh);
+        let stepped = items
             .iter()
             .any(|item| matches!(item, MountItem::Shader { layer: Some(_), .. }));
         let interval = match frame {
