@@ -428,6 +428,15 @@ const fn launch_containment(_: Mode) -> Containment {
     Containment::Unsupported
 }
 
+#[cfg(all(test, not(any(windows, target_os = "macos"))))]
+#[test]
+fn no_launch_mode_has_an_adapter_elsewhere() {
+    for mode in [Mode::Detached, Mode::ParentBound] {
+        assert_eq!(containment(mode), Containment::Unsupported, "{mode:?}");
+        assert!(!supports(mode), "{mode:?}");
+    }
+}
+
 pub(crate) use runtime_admission::{require_mode, serve_speech, serve_voice};
 pub(crate) use session_lock::UnlockOnDrop;
 pub use session_lock::{SessionLock, SessionLockError};

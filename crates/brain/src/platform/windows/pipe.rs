@@ -617,6 +617,7 @@ mod tests {
         .expect("retain the live child's waitable handle");
         let owner = ShellProcess::native(pid, super::ShellOwner(handle));
         assert!(!owner.exited().unwrap(), "the exact owner is still alive");
+        assert_eq!(owner.exit_code(), None, "a running owner has no code");
         drop(child.stdin.take().unwrap());
         assert!(child.process.exits_within(Duration::from_secs(5)).unwrap());
         assert_eq!(
@@ -624,6 +625,11 @@ mod tests {
             CAPTURE_OWNER_EXIT.cast_unsigned()
         );
         assert!(owner.exited().unwrap(), "the retained owner witnessed exit");
+        assert_eq!(
+            owner.exit_code(),
+            Some(CAPTURE_OWNER_EXIT.cast_unsigned()),
+            "the retained owner reads the exact child's code"
+        );
     }
 
     #[test]

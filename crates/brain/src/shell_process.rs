@@ -75,14 +75,6 @@ const CLAIMED: u8 = 1;
 const LOST: u8 = 2;
 
 /// Orders the first parent-loss publication against the one commit claim.
-#[cfg_attr(
-    not(any(
-        test,
-        all(debug_assertions, feature = "test-support"),
-        target_os = "macos"
-    )),
-    expect(dead_code, reason = "only Darwin arms a parent watch")
-)]
 pub(crate) struct CommitGate(AtomicU8);
 
 #[cfg_attr(
