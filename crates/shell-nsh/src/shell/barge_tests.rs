@@ -419,3 +419,30 @@ fn a_box_stop_ends_a_hold_waiting_on_the_speech_it_cut() {
         );
     }
 }
+
+/// Chat's Stop, taken as the box would post it while a hold waits on the drain of the speech it
+/// cut, drops that hold: once the pair takes turns it sends no `KeyDown`. Mutation: leave the
+/// waiting hold out of the press.
+#[test]
+fn chat_stop_while_a_hold_waits_on_its_drain_never_opens_the_microphone() {
+    use crate::platform::shell::chat::{Host, Visit};
+
+    let mut speaking = Speaking::new();
+    let (due, _) = speaking.hold();
+    assert!(
+        speaking.shell.hold.barge.press().is_some(),
+        "the hold waits on its drain"
+    );
+    assert_eq!(speaking.key_downs(), []);
+    let stop = speaking.shell.stop_for_tests();
+    let compose = NativeEvent::Compose(Visit::new(Host::Panel(1)), stop);
+    speaking.shell.native(compose, due);
+    speaking.present(None);
+    speaking.pair(TurnBlock::Open);
+    speaking.tick(due + RECHECK);
+    assert_eq!(
+        speaking.key_downs(),
+        [],
+        "after Stop the waiting hold never opens the microphone"
+    );
+}
