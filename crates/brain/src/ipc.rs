@@ -200,7 +200,7 @@ pub struct Pipes {
     data: PipeServer,
     last_queued: Option<IssueSession>,
     /// The last admitted shell, watched until its exit is handled, whatever ended its session.
-    served: Option<platform::ShellProcess>,
+    served: Option<crate::shell_process::ShellProcess>,
 }
 
 #[cfg(all(test, windows))]
@@ -305,13 +305,13 @@ impl Pipes {
     }
 
     /// The last admitted shell, until its exit is handled.
-    pub(crate) fn served(&self) -> Option<&platform::ShellProcess> {
+    pub(crate) fn served(&self) -> Option<&crate::shell_process::ShellProcess> {
         self.served.as_ref()
     }
 
     async fn scoped_session(
         &mut self,
-        peer: &platform::ShellProcess,
+        peer: &crate::shell_process::ShellProcess,
         identity: &Identity,
         brain: &mut Brain,
         tap: &mut Tap,
@@ -458,7 +458,7 @@ struct PipeLegs<'a> {
 }
 
 impl Legs for PipeLegs<'_> {
-    type Peer = platform::ShellProcess;
+    type Peer = crate::shell_process::ShellProcess;
     type Data = PipeServer;
 
     async fn control_greeting(
@@ -510,7 +510,7 @@ impl Legs for PipeLegs<'_> {
         Ok(Some((auth, session)))
     }
 
-    fn bind(&mut self) -> Result<platform::ShellProcess, SessionError> {
+    fn bind(&mut self) -> Result<crate::shell_process::ShellProcess, SessionError> {
         platform::shell_connection(
             &self.pipes.control,
             &self.pipes.data,
@@ -636,7 +636,7 @@ async fn exited(launched: &mut Option<oneshot::Receiver<Option<i32>>>) -> Sessio
 }
 
 /// Resolves once `shell` has exited or can no longer be checked; never without a shell.
-pub(crate) async fn ended(shell: Option<&platform::ShellProcess>) {
+pub(crate) async fn ended(shell: Option<&crate::shell_process::ShellProcess>) {
     let Some(shell) = shell else {
         return std::future::pending().await;
     };
@@ -1183,7 +1183,7 @@ mod tests {
         use std::sync::atomic::{AtomicU8, Ordering};
 
         use super::{EXIT_POLL, ended};
-        use crate::platform::ShellProcess;
+        use crate::shell_process::ShellProcess;
 
         let state = Arc::new(AtomicU8::new(0));
         let shell = ShellProcess::fixture(7, Arc::clone(&state));
@@ -1581,7 +1581,7 @@ mod tests {
         use std::sync::Arc;
         use std::sync::atomic::AtomicU8;
 
-        use crate::platform::ShellProcess;
+        use crate::shell_process::ShellProcess;
 
         let scratch = Scratch::new("ipc");
         let mut brain = test_support::brain(&scratch, "");
@@ -1608,7 +1608,7 @@ mod tests {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicU8, Ordering};
 
-        use crate::platform::ShellProcess;
+        use crate::shell_process::ShellProcess;
 
         let session = u32::MAX - 50 - std::process::id();
         let mut pipes = Pipes::create(session).expect("the test pipes are free");
@@ -1657,7 +1657,8 @@ mod tests {
         let mut brain = test_support::brain(&scratch, "");
         for state in [1, 2] {
             let mut pipes = Pipes::create_for_startup_test(81 + u32::from(state)).unwrap();
-            let peer = crate::platform::ShellProcess::fixture(7, Arc::new(AtomicU8::new(state)));
+            let peer =
+                crate::shell_process::ShellProcess::fixture(7, Arc::new(AtomicU8::new(state)));
             let now = tokio::time::Instant::now();
             let session = pipes
                 .scoped_session(&peer, &identity(), &mut brain, &mut Tap::from_env())

@@ -159,7 +159,10 @@ before arming. Only that registration's `NOTE_EXIT` proves exit. If lineage chan
 that note, the watcher polls once more and reports unconfirmed loss if no exit note arrives.
 It blocks in the kernel between one-second lineage checks, and a stop pipe lets an abandoned
 in-process attempt wake and join it. `ShellProcess::loss()` gives a receiver for the retained
-verdict on Mac and no receiver on Windows or Linux. Transport EOF doesn't change the verdict,
+verdict on Mac and no receiver on Windows or Linux. The commit claim, the verdict and the fence
+are one shared machine (`crate::shell_process`); each platform supplies only a `ShellOwner`
+that reports its gate, verdict, receiver and exit: Darwin's parent watch, Windows' process
+handle with no watch, and nothing elsewhere. Transport EOF doesn't change the verdict,
 and this watch doesn't enable Mac startup or shutdown.
 
 Before I1d wires the watch, use copied verdicts and release all watch borrows before teardown,

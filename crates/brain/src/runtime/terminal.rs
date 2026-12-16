@@ -5,7 +5,7 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use tokio::sync::{mpsc, watch};
 
-use crate::platform::shell_process::Verdict;
+use crate::shell_process::Verdict;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Fatal {

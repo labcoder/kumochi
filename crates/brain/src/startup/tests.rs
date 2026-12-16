@@ -6,8 +6,9 @@ use super::*;
 use crate::engines::fixture::Fixture;
 use kumochi_protocol::constants::SESSION_LOCK;
 
-use crate::platform::{SessionLockError, ShellProcess};
+use crate::platform::SessionLockError;
 use crate::runtime::Quit;
+use crate::shell_process::ShellProcess;
 use crate::test_support::{Scratch, held_accounts};
 
 const POINTS: [Checkpoint; 4] = [

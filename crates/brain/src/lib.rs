@@ -32,6 +32,7 @@ mod runtime;
 #[path = "../../../tests/support/scratch.rs"]
 mod scratch;
 pub mod screen;
+mod shell_process;
 pub mod speech;
 mod startup;
 pub mod store;
@@ -321,7 +322,7 @@ pub fn run_parent_bound(
     let by = tokio::time::Instant::now() + startup::parent_bound::ADMISSION;
     platform::harden().map_err(|_| ParentBoundError::Refused)?;
     let pair = fds.adopt().map_err(|_| ParentBoundError::Refused)?;
-    let shell = platform::ShellProcess::arm_parent().map_err(|_| ParentBoundError::Refused)?;
+    let shell = shell_process::ShellProcess::arm_parent().map_err(|_| ParentBoundError::Refused)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

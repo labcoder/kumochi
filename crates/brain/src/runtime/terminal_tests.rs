@@ -23,7 +23,7 @@ use super::{
 };
 use crate::coordinator::StoreOp;
 use crate::ipc;
-use crate::platform::shell_process::{Unconfirmed, Verdict};
+use crate::shell_process::{Unconfirmed, Verdict};
 use crate::tap::Tap;
 use crate::test_support::{self, Scratch};
 
@@ -155,7 +155,7 @@ async fn scoped_gate_quit_checks_the_peer_between_watcher_polls() {
 
     for state in [1, 2, 0] {
         let alive = Arc::new(AtomicU8::new(0));
-        let peer = crate::platform::ShellProcess::fixture(7, Arc::clone(&alive));
+        let peer = crate::shell_process::ShellProcess::fixture(7, Arc::clone(&alive));
         let (frames, _heard) = mpsc::channel(1);
         let (mut input, mut shell) = tokio::io::duplex(256);
         let quit = Cell::new(None);
