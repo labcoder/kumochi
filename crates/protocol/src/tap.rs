@@ -67,6 +67,14 @@ impl Tapped for ControlToBrain {
                 "BeginAnthropicKeyStage"
             }
             Self::Connection(ConnectionOp::AnthropicKeyStaged { .. }) => "AnthropicKeyStaged",
+            Self::Connection(ConnectionOp::BeginAnthropicKeyCheck { .. }) => {
+                "BeginAnthropicKeyCheck"
+            }
+            Self::Connection(ConnectionOp::SubmitAnthropicKey { .. }) => "SubmitAnthropicKey",
+            Self::Connection(ConnectionOp::CommitAnthropicKey { .. }) => "CommitAnthropicKey",
+            Self::Connection(ConnectionOp::CancelAnthropicKeyCheck { .. }) => {
+                "CancelAnthropicKeyCheck"
+            }
             Self::Connection(_) => "Connection",
             Self::Warm { .. } => "Warm",
             Self::KeyDown { .. } => "KeyDown",
@@ -180,6 +188,7 @@ impl Tapped for ControlToShell {
             Self::ProfileErase { .. } => "ProfileErase",
             Self::VoicePreview { .. } => "VoicePreview",
             Self::TaskCounts(_) => "TaskCounts",
+            Self::AnthropicKeyCheck { .. } => "AnthropicKeyCheck",
             Self::Voice(_) => "Voice",
             Self::GitHubError(_) => "GitHubError",
             Self::DrawingReplacementFailed { .. } => "DrawingReplacementFailed",
@@ -380,6 +389,11 @@ fn op_only(op: &str) -> bool {
             | "AnthropicKeyStaged"
             | "AnthropicKeyStage"
             | "AnthropicKeyStageDone"
+            | "BeginAnthropicKeyCheck"
+            | "SubmitAnthropicKey"
+            | "CommitAnthropicKey"
+            | "CancelAnthropicKeyCheck"
+            | "AnthropicKeyCheck"
     )
 }
 
