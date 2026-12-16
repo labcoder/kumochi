@@ -18,6 +18,7 @@ use kumochi_protocol::Secret;
 use kumochi_protocol::message::{Effort, EffortSet, KeyRejection, ModelInfo, ModelName, ModelSlug};
 use serde::Deserialize;
 
+use super::fence::Fenced;
 use super::key::AnthropicKey;
 use super::tls::{AnthropicConnect, HOST};
 use crate::connections::http_client::MAX_BODY_BYTES;
@@ -118,9 +119,10 @@ struct ProviderError {
 }
 
 pub(super) async fn read_fenced(
-    connect: &impl AnthropicConnect,
+    connect: &Fenced<impl AnthropicConnect>,
     key: &Secret<AnthropicKey>,
     by: tokio::time::Instant,
+    admit: impl Fn() -> Option<()>,
 ) -> Result<Vec<CatalogModel>, CheckError> {
     let head =
         format!("GET /v1/models?limit=65 HTTP/1.1\r\nHost: {HOST}\r\nAuthorization: Bearer ");
@@ -137,12 +139,12 @@ pub(super) async fn read_fenced(
         request.extend_from_slice(part);
     }
     let mut conn = ModelConn::new(
-        crate::platform::connect_scope(by, None, connect.connect())
+        crate::platform::connect_scope(by, None, connect.connect_while(&admit))
             .await
             .map_err(|_| CheckError::Unconfirmed)?,
     );
     let head = match conn
-        .upload(&request, || Some(()))
+        .upload(&request, admit)
         .await
         .map_err(|_| CheckError::Unconfirmed)?
     {

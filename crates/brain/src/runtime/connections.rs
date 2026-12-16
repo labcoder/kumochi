@@ -28,6 +28,11 @@ use super::account::{Accounts, Event, Work};
 use super::{Brain, Full, Link};
 
 mod question;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no live replacement ingress yet")
+)]
+pub(super) mod replacement;
 
 pub(crate) enum ConnectionEvent {
     Op(ConnectionOp),
@@ -154,6 +159,7 @@ impl fmt::Debug for ConnectionEvent {
 }
 
 pub(super) struct Connections {
+    pub(super) replacement: replacement::Replacement,
     generation: u64,
     key: Option<Secret<AnthropicKey>>,
     transport: Option<Transport>,
@@ -189,6 +195,7 @@ pub(super) struct Connections {
 impl Default for Connections {
     fn default() -> Self {
         Self {
+            replacement: replacement::Replacement::default(),
             generation: 0,
             key: None,
             transport: None,
@@ -320,6 +327,7 @@ impl Connections {
     }
 
     pub(super) fn stage_session(&mut self, epoch: Option<u64>) {
+        self.replacement.session(epoch);
         self.stage_link = epoch;
         self.stage_request = None;
         self.stage_admission = None;
@@ -335,6 +343,7 @@ impl Connections {
     }
 
     pub(super) fn close(&mut self) {
+        self.replacement.session(None);
         if self.transport.is_some() {
             self.retire();
             self.advance();
@@ -390,6 +399,7 @@ impl Connections {
     }
 
     fn advance(&mut self) -> u64 {
+        self.replacement.supersede();
         self.cancel();
         self.generation = self
             .generation
@@ -408,6 +418,7 @@ impl Connections {
 
 impl Drop for Connections {
     fn drop(&mut self) {
+        self.replacement.interrupt();
         self.retire();
     }
 }
@@ -549,6 +560,7 @@ impl Accounts {
     }
 
     fn recovery_check(&mut self, request: u64) -> Vec<ControlToShell> {
+        self.connections.replacement.supersede();
         if self.connections.stage_link.is_none() {
             return Vec::new();
         }
@@ -556,7 +568,10 @@ impl Accounts {
             request,
             read: None,
         };
-        if self.connections.removing.is_some() || self.connections.check_request.is_some() {
+        if self.connections.removing.is_some()
+            || self.connections.check_request.is_some()
+            || self.connections.replacement.local_recovery()
+        {
             return vec![refused];
         }
         self.load_key(KeyOp::Load);
@@ -578,7 +593,12 @@ impl Accounts {
 
     fn recovery_read(&mut self, generation: u64, result: &KeyResult) -> Option<ControlToShell> {
         let request = self.take_check_request(generation)?;
-        let read = match (result.0, &result.1) {
+        let read = Self::local_read(result);
+        Some(ControlToShell::AnthropicKeyReconciled { request, read })
+    }
+
+    fn local_read(result: &KeyResult) -> Option<KeyRecoveryRead> {
+        match (result.0, &result.1) {
             (_, Ok(None)) => Some(KeyRecoveryRead::Missing),
             (Some(revision), Ok(Some(_))) => Some(KeyRecoveryRead::Present {
                 revision,
@@ -589,8 +609,7 @@ impl Accounts {
                 rejection: Some(*reason),
             }),
             _ => None,
-        };
-        Some(ControlToShell::AnthropicKeyReconciled { request, read })
+        }
     }
 
     fn stage_done(
@@ -648,7 +667,11 @@ impl Accounts {
         if self.connections.removing.is_some() {
             if matches!(result, Err(KeyError::Changed)) {
                 self.connections.removing = None;
-                self.load_key(KeyOp::Load);
+                if self.connections.replacement.local_recovery() {
+                    self.connections.view.anthropic = KeyView::Unconfirmed;
+                } else {
+                    self.load_key(KeyOp::Load);
+                }
                 return self.removal_reply(Err(KeyRemovalFailure::Changed));
             }
             self.connections.stage_request = None;

@@ -15,11 +15,28 @@ impl<C: AnthropicConnect> Connect for Fenced<C> {
     type Io = Fenced<C::Io>;
 
     async fn connect(&self) -> io::Result<Self::Io> {
+        self.connect_while(|| Some(())).await
+    }
+}
+
+impl<C: AnthropicConnect> Fenced<C> {
+    pub(super) async fn connect_while(
+        &self,
+        admit: impl Fn() -> Option<()>,
+    ) -> io::Result<Fenced<C::Io>> {
         let mut opening = pin!(
             self.1
-                .with(|| { connect_with_cut(Arc::clone(self.1.cut()), self.0.connect()) })?
+                .with(|| admit()
+                    .map(|()| connect_with_cut(Arc::clone(self.1.cut()), self.0.connect())))?
+                .ok_or(io::ErrorKind::TimedOut)?
         );
-        let io = poll_fn(|cx| self.1.with(|| opening.as_mut().poll(cx))?).await?;
+        let io = poll_fn(|cx| {
+            self.1.with(|| {
+                admit().ok_or(io::ErrorKind::TimedOut)?;
+                opening.as_mut().poll(cx)
+            })?
+        })
+        .await?;
         Ok(Fenced(io, self.1.clone()))
     }
 }

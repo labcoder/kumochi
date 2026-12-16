@@ -28,13 +28,6 @@ use crate::platform::credential::{
 
 pub(crate) mod erase;
 mod github;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "key replacement is not connected to the worker yet"
-    )
-)]
 pub(crate) mod replacement;
 pub(crate) mod staging;
 

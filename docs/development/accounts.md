@@ -208,8 +208,23 @@ to the held session and requires custody even on v5, without changing older rows
 eligibility. Only a provider-checked key can enter the private write/read-back path. The
 authority rechecks that custody at Pending insertion and in the activation transaction.
 Loss of custody blocks activation and immediate deletion. Ambiguous activation is unknown,
-never permission to delete. A later owned open handles any cleanup still owed. No product
-caller constructs that proof yet.
+never permission to delete. A later owned open handles any cleanup still owed.
+
+The dormant runtime path has no shell entry or live progress driver. One link-bound attempt
+owns its key and check future. After FIFO preflight, the same catalog budget and endpoint apply,
+with the earlier of the 30-second submission and 15-second provider deadlines checked inside
+each fenced connect poll and at upload, as well as at reservation and completion. A valid catalog,
+even an empty one, binds the checked value and models. Until a matching Commit actually enters
+the credential FIFO, the old authority is untouched. Enqueue and retirement share the old
+send fence, so an earlier provider denial wins even before its notification arrives.
+
+An accepted job keeps erase busy until settlement, even across disconnect. Only its current
+generation can publish the new authority and checked models; a later Check or exact Remove wins
+publication, not the earlier receipt. A failed save never reopens a retired route. Unknown
+outcomes require a matching local read on the current link before another submission. That read
+never checks with the provider or grants a route. Same-link supersession leaves a single failure
+notice for the interrupted attempt or read, not a stale success. Link loss discards those notices
+and resets request numbering, not the local-only recovery policy of the replacement slot.
 
 The worker mints one pending write-once plan for a validated 16–2048-byte
 length without changing the saved key. One protocol helper owns its lowercase

@@ -492,7 +492,7 @@ impl Authority {
     }
 
     #[cfg(test)]
-    pub(super) fn open_with_inline_custody(
+    pub(crate) fn open_with_inline_custody(
         session: &SessionLock,
         missing: Missing,
         machine: u8,
@@ -750,13 +750,6 @@ impl Authority {
         current(&self.conn, kind)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "key replacement is not connected to the worker yet"
-        )
-    )]
     pub(super) fn replacement_head(&self) -> Result<ReplacementHead, AuthorityError> {
         if !self.conn.is_autocommit() {
             return Err(AuthorityError::Conflict);
@@ -769,7 +762,6 @@ impl Authority {
         Ok(ReplacementHead { current, custody })
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "key replacement is dormant"))]
     pub(super) fn begin_replacement(
         &mut self,
         base: &ReplacementHead,
@@ -784,7 +776,6 @@ impl Authority {
         )
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "key replacement is dormant"))]
     pub(super) fn owns_pending_key(&self, base: &ReplacementHead, id: Generation) -> bool {
         self.conn.is_autocommit()
             && matches!(base.custody.pending(&self.conn, id), Ok(true))

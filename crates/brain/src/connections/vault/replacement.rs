@@ -6,6 +6,11 @@ use zeroize::Zeroizing;
 
 use super::{Vault, generation};
 use crate::connections::anthropic::key::AnthropicKey;
+use crate::connections::anthropic::{
+    fence::Fence,
+    models::{CatalogModel, CheckError},
+    route::Transport,
+};
 use crate::connections::authority::{AuthorityError, Kind, ReplacementHead};
 use crate::platform::SessionLock;
 use crate::platform::credential::{CredentialStore, PasteStage};
@@ -25,6 +30,25 @@ pub(crate) struct Base {
 pub(crate) struct CheckedKey {
     base: Base,
     key: Secret<AnthropicKey>,
+}
+
+pub(crate) type Saved = Result<(u64, Secret<AnthropicKey>), Failure>;
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no live replacement ingress yet")
+)]
+impl CheckedKey {
+    pub(crate) async fn verify(
+        base: Base,
+        key: Secret<AnthropicKey>,
+        transport: &Transport,
+        fence: &Fence,
+        by: tokio::time::Instant,
+    ) -> Result<(Self, Vec<CatalogModel>), CheckError> {
+        let models = transport.catalog_until(fence, &key, Some(by)).await?;
+        Ok((Self { base, key }, models))
+    }
 }
 
 impl fmt::Debug for CheckedKey {
@@ -68,10 +92,7 @@ impl<S: CredentialStore> Vault<S> {
         })
     }
 
-    pub(crate) fn commit_key(
-        &mut self,
-        checked: CheckedKey,
-    ) -> Result<(u64, Secret<AnthropicKey>), Failure> {
+    pub(crate) fn commit_key(&mut self, checked: CheckedKey) -> Saved {
         let CheckedKey { base, key } = checked;
         if !base.session.ptr_eq(&Arc::downgrade(&self.session)) || self.key_base()? != base.head {
             return Err(Failure::Changed);

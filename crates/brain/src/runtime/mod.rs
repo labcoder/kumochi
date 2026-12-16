@@ -1258,6 +1258,7 @@ impl Brain {
                 ended = core => ended,
             }
         };
+        self.account.connections.replacement.session(None);
         if let Some(deadline) = self.erase_ended().filter(|_| writing) {
             // The erase's answer is the last frame: the writer ends once it's out.
             drop(out_tx);
