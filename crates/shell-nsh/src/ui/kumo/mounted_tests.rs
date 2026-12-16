@@ -413,6 +413,7 @@ fn a_mounted_kumo_uses_live_rate_changes_without_animating_quiet() {
     // Ambient, where the live rate changes what it asks for: Balanced the refresh before each
     // drawn one and that one (72 of 144), Uncapped every refresh. Asks, not shader writes, since a
     // pose equal to the last writes nothing.
+    REFRESH_HZ.set(Some(144.0));
     RATES.set(vec![(3200, KumoRate::Uncapped), (4500, KumoRate::Balanced)]);
     let (mut working, _) = mount("working:ambient", &[]);
     let mut asks = [0; 3];
