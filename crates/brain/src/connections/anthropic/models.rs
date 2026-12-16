@@ -17,6 +17,7 @@ use zeroize::Zeroizing;
 use kumochi_protocol::Secret;
 use kumochi_protocol::message::{Effort, EffortSet, KeyRejection, ModelInfo, ModelName, ModelSlug};
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 use super::fence::Fenced;
 use super::key::AnthropicKey;
@@ -27,6 +28,7 @@ use crate::connections::model::{
     conn::{ModelConn, Upload},
     wire::Body as WireBody,
 };
+use crate::json::rows;
 
 /// Brain-local support flags, false until support has been established.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -61,7 +63,7 @@ pub enum CheckError {
 
 #[derive(Deserialize)]
 struct Body {
-    data: Vec<Entry>,
+    data: Vec<IgnoredAny>,
     has_more: bool,
 }
 
@@ -72,7 +74,8 @@ struct Entry {
     id: String,
     display_name: String,
     /// Read leniently: a malformed or missing object means no capability, never a failed Check.
-    #[serde(default)]
+    /// Taken from the literal entry, not through serde, which reads `serde_json`'s raw-value marker.
+    #[serde(skip)]
     capabilities: Option<serde_json::Value>,
 }
 
@@ -198,8 +201,14 @@ fn catalog(status: u16, bytes: &[u8]) -> Result<Vec<CatalogModel>, CheckError> {
     if body.has_more || body.data.len() > 64 {
         return Err(CheckError::Unconfirmed);
     }
-    let mut models: Vec<CatalogModel> = Vec::with_capacity(body.data.len());
-    for entry in body.data {
+    let entries = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|body| rows(body, "data"))
+        .ok_or(CheckError::Unconfirmed)?;
+    let mut models: Vec<CatalogModel> = Vec::with_capacity(entries.len());
+    for row in &entries {
+        let mut entry = Entry::deserialize(row).map_err(|_| CheckError::Unconfirmed)?;
+        entry.capabilities = row.get("capabilities").cloned();
         let slug = ModelSlug::new(&entry.id).map_err(|_| CheckError::Unconfirmed)?;
         let display_name =
             ModelName::new(&entry.display_name).map_err(|_| CheckError::Unconfirmed)?;

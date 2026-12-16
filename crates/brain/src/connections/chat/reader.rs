@@ -11,10 +11,10 @@ use std::ops::ControlFlow;
 
 use serde_json::{Map, Value};
 
-use crate::connections::anthropic::request::literal;
 use crate::connections::model::framer::{Framer, Limit};
 use crate::connections::model::sse::MAX_TEXT_BYTES;
 use crate::engines::CallId;
+use crate::json::literal;
 
 /// The most calls one round may start.
 pub(crate) const MAX_CALLS: usize = 64;

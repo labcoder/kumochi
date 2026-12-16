@@ -9,12 +9,10 @@ use serde_json::Value;
 
 use super::{CallId, EngineFailure, Finish, Opaque, Tokens, ToolName, TurnEvent, Usage};
 use crate::connections::{
-    anthropic::{
-        error::Failure,
-        request::{literal, members},
-    },
+    anthropic::error::Failure,
     model::sse::{Progress, SseEvent},
 };
+use crate::json::{literal, members};
 
 const ITEMS: usize = 64;
 const BYTES: usize = 1024 * 1024;

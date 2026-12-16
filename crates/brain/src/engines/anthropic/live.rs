@@ -14,7 +14,6 @@ use super::{Mapper, Reply};
 use crate::connections::anthropic::error::Failure;
 use crate::connections::anthropic::fence::Fence;
 use crate::connections::anthropic::messages::MessagesBody;
-use crate::connections::anthropic::request::members;
 use crate::connections::anthropic::route::{Offer, Transport, Verified};
 use crate::connections::anthropic::sse_map::StopReason;
 use crate::connections::model::Events;
@@ -23,6 +22,7 @@ use crate::connections::model::sse::{Progress, SseEvent};
 use crate::context::{ConnectionTag, InputItem};
 use crate::coordinator::{PictureRoutes, SendKey};
 use crate::engines::{Answer, CallId, EngineFailure, Finish, RunRequest, SendGate, TurnEvent};
+use crate::json::members;
 
 /// What a round sends on: the key, the tag it became Ready with, and the run's and the
 /// process's request budgets.

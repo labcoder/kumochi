@@ -575,3 +575,32 @@ async fn sparse_supported_models_do_not_replace_a_listed_unsendable_default() {
         Some(at("first", Effort::Medium))
     );
 }
+
+#[tokio::test]
+async fn a_marker_or_repeated_member_grants_no_image_or_effort() {
+    let image = r#"{"$serde_json::private::RawValue":"\"image\""}"#;
+    let high = r#"{"$serde_json::private::RawValue":"\"high\""}"#;
+    let body = format!(
+        r#"{{"models":[
+          {{"slug":"m-marker","display_name":"Model","visibility":"list","supported_reasoning_levels":[{{"effort":"low"}}],"input_modalities":[{image}]}},
+          {{"slug":"m-repeated","display_name":"Model","visibility":"list","supported_reasoning_levels":[{{"effort":"low"}}],"input_modalities":["text"],"input_modalities":["image"]}},
+          {{"slug":"m-effort","display_name":"Model","visibility":"list","supported_reasoning_levels":[{{"effort":{high}}}]}},
+          {{"slug":"m-plain","display_name":"Model","visibility":"list","supported_reasoning_levels":[{{"effort":"low"}}],"input_modalities":["text"]}}
+        ]}}"#
+    );
+    let listing = read(
+        &answering(200, &body),
+        Secret::new(Zeroizing::new("bearer".to_owned())),
+    )
+    .await
+    .expect("the catalog reads");
+    let images: Vec<&str> = listing.images.iter().map(ModelSlug::as_str).collect();
+    let models: Vec<&str> = listing.models.iter().map(|m| m.slug.as_str()).collect();
+    assert_eq!(
+        (images, models),
+        (
+            Vec::<&str>::new(),
+            vec!["m-marker", "m-repeated", "m-plain"]
+        )
+    );
+}
