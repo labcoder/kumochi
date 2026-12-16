@@ -6,8 +6,7 @@ use std::sync::Arc;
 use kumochi_protocol::Secret;
 use kumochi_protocol::message::{
     ClaudeCodeView, ConnectionKind, ConnectionOp, ConnectionsView, ControlToShell, DataToShell,
-    KeyCheckFailure, KeyCheckOutcome, KeyRecoveryRead, KeyRemovalFailure, KeyStageFailure,
-    KeyStageId, KeyStagePlan, KeyView, RunId,
+    KeyRecoveryRead, KeyRemovalFailure, KeyStageFailure, KeyStageId, KeyStagePlan, KeyView, RunId,
 };
 use tokio::task::JoinHandle;
 
@@ -29,11 +28,8 @@ use super::account::{Accounts, Event, Work};
 use super::{Brain, Full, Link};
 
 mod question;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no live replacement ingress yet")
-)]
 pub(super) mod replacement;
+use replacement::{Attempt, KeyEntryMode, Outcome};
 
 pub(crate) enum ConnectionEvent {
     Op(ConnectionOp),
@@ -561,6 +557,19 @@ impl Accounts {
             .then_some(ControlToShell::AnthropicKeyRemoved { request, result })
     }
 
+    /// A recovery check under `Verified`: one local read through the replacement slot.
+    fn reconcile(&mut self, request: u64) -> Vec<ControlToShell> {
+        let read = match self.connections.stage_link {
+            Some(epoch) => match self.reconcile_key(Attempt { epoch, request }) {
+                Ok(()) => return Vec::new(),
+                Err(Outcome::Reconciled(read)) => read,
+                Err(_) => None,
+            },
+            None => None,
+        };
+        vec![ControlToShell::AnthropicKeyReconciled { request, read }]
+    }
+
     fn recovery_check(&mut self, request: u64) -> Vec<ControlToShell> {
         self.connections.replacement.supersede();
         if self.connections.stage_link.is_none() {
@@ -742,7 +751,10 @@ impl Accounts {
 
     fn key_op(&mut self, op: ConnectionOp) -> Vec<ControlToShell> {
         if let ConnectionOp::ReconcileAnthropicKey { request } = op {
-            return self.recovery_check(request);
+            return match self.connections.replacement.mode {
+                KeyEntryMode::Legacy => self.recovery_check(request),
+                KeyEntryMode::Verified => self.reconcile(request),
+            };
         }
         let in_flight = self.connections.removing.is_some() && self.connections.loading;
         match op {
@@ -977,6 +989,45 @@ impl Brain {
         self.apply(effects, link).map_err(|_| Full)
     }
 
+    /// The key slot moved on: tell the pair that began the attempt. A `ReadyToSubmit` arms the
+    /// pair's receiver before its reply is queued, so the marker can never arrive first.
+    pub(super) fn key_progress(
+        &mut self,
+        id: Attempt,
+        outcome: Outcome,
+        link: Option<&mut Link<'_, '_>>,
+    ) -> Result<(), Full> {
+        let replacement = &mut self.account.connections.replacement;
+        let Some(link) = link.filter(|_| id.epoch == self.epoch) else {
+            if outcome == Outcome::ReadyToSubmit {
+                replacement.cancel(id);
+            }
+            return Ok(());
+        };
+        let outcome = match outcome {
+            Outcome::ReadyToSubmit => {
+                if let Some((intercept, receiver)) = link.intercept.zip(replacement.receiver(id)) {
+                    intercept.arm(receiver);
+                    Outcome::ReadyToSubmit
+                } else {
+                    replacement.cancel(id);
+                    Outcome::Unverified
+                }
+            }
+            outcome => outcome,
+        };
+        let settled = matches!(
+            outcome,
+            Outcome::Committed(_) | Outcome::Failed(_) | Outcome::Reconciled(_)
+        );
+        link.control(&replacement::key_check_reply(id.request, outcome))?;
+        if settled {
+            let frame = self.account.connections.frame();
+            link.control(&self.composed(&frame))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn connection_op(
         &mut self,
         op: ConnectionOp,
@@ -999,15 +1050,17 @@ impl Brain {
                     .iter()
                     .try_for_each(|frame| link.control(&self.composed(frame)))
             }
-            ConnectionOp::BeginAnthropicKeyCheck { request, .. } => link.map_or(Ok(()), |link| {
-                link.control(&ControlToShell::AnthropicKeyCheck {
-                    request,
-                    outcome: KeyCheckOutcome::Failed(KeyCheckFailure::Unavailable),
-                })
-            }),
-            ConnectionOp::CommitAnthropicKey { .. }
-            | ConnectionOp::CancelAnthropicKeyCheck { .. }
-            | ConnectionOp::SubmitAnthropicKey { .. } => Ok(()),
+            ConnectionOp::BeginAnthropicKeyCheck { .. }
+            | ConnectionOp::SubmitAnthropicKey { .. }
+            | ConnectionOp::CommitAnthropicKey { .. }
+            | ConnectionOp::CancelAnthropicKeyCheck { .. } => {
+                // Offline, the attempt is already gone with its pair.
+                let Some(link) = link else { return Ok(()) };
+                let frames = self.account.key_check(self.epoch, op);
+                frames
+                    .iter()
+                    .try_for_each(|frame| link.control(&self.composed(frame)))
+            }
             ConnectionOp::ReconcileAnthropicKey { .. } if link.is_none() => Ok(()),
             ConnectionOp::CheckAnthropicKey
             | ConnectionOp::RemoveAnthropicKey { .. }

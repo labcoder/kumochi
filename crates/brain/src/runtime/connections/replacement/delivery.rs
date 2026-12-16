@@ -13,6 +13,7 @@ use super::{
     Accounts, Attempt, Candidate, Failure, Fence, Outcome, Replacement, SecretBytes, State, Step,
 };
 use crate::runtime::Ended;
+use crate::runtime::key_intercept::OpenError;
 
 #[derive(Default)]
 enum Frame {
@@ -34,9 +35,6 @@ pub(in crate::runtime) struct Receiver {
     inbox: Weak<Mutex<Frame>>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(in crate::runtime) struct Arrival(Attempt);
-
 struct Revoke<'a>(Option<&'a Fence>);
 
 impl Drop for Revoke<'_> {
@@ -48,7 +46,7 @@ impl Drop for Revoke<'_> {
 }
 
 impl Replacement {
-    fn ready(&self, id: Attempt) -> Option<(&Candidate, &Inbox)> {
+    pub(super) fn ready(&self, id: Attempt) -> Option<(&Candidate, &Inbox)> {
         let State::Pending(p) = &self.slot.as_ref()?.state else {
             return None;
         };
@@ -71,6 +69,10 @@ impl Replacement {
 }
 
 impl Receiver {
+    pub(in crate::runtime) fn id(&self) -> Attempt {
+        self.id
+    }
+
     fn live(&self) -> Result<(), Ended> {
         if Instant::now() >= self.by
             || !self.fence.open()
@@ -110,8 +112,8 @@ impl Receiver {
         &mut self,
         id: Attempt,
         input: &mut (impl AsyncRead + Unpin),
-        open: impl FnOnce(&mut [u8; BODY_LEN]) -> Result<(), ()>,
-    ) -> Result<Arrival, Ended> {
+        open: impl FnOnce(&mut [u8; BODY_LEN]) -> Result<(), OpenError>,
+    ) -> Result<(), Ended> {
         let mut revoke = Revoke(Some(&self.fence));
         self.live()?;
         {
@@ -142,18 +144,18 @@ impl Receiver {
         .ok_or(Ended::Lost)?
         .map_err(|_| Ended::Lost)??;
         self.live()?;
-        open(bytes.as_mut_slice().try_into().map_err(|_| Ended::Lost)?)
-            .map_err(|()| Ended::Lost)?;
+        open(bytes.as_mut_slice().try_into().map_err(|_| Ended::Lost)?).map_err(|_| Ended::Lost)?;
         self.live()?;
         let inbox = self.inbox.upgrade().ok_or(Ended::Lost)?;
         *inbox.try_lock().map_err(|_| Ended::Lost)? = Frame::Complete(Secret::new(bytes));
         revoke.0 = None;
-        Ok(Arrival(id))
+        Ok(())
     }
 }
 
 impl Accounts {
-    pub(in crate::runtime) fn consume_key(&mut self, Arrival(id): Arrival) -> Result<(), Outcome> {
+    /// Checks the frame `receive` completed for `id`; only `receive` makes one complete.
+    pub(in crate::runtime) fn consume_key(&mut self, id: Attempt) -> Result<(), Outcome> {
         let stale = Outcome::Failed(Failure::Changed);
         let Some((_, inbox)) = self.connections.replacement.ready(id) else {
             return Err(stale);

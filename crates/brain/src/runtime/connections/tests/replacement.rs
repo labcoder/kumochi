@@ -1,4 +1,4 @@
-use super::super::replacement::{Attempt, Outcome};
+use super::super::replacement::{Attempt, KeyEntryMode, Outcome};
 use super::*;
 use crate::connections::authority::{Authority, Missing};
 use crate::connections::vault::fake::Fault;
@@ -63,6 +63,8 @@ async fn seeded(scratch: &Scratch) -> (Accounts, FakeStore, FakeStore) {
         1,
     );
     settle(&mut account).await;
+    account.connections.replacement.mode = KeyEntryMode::Verified;
+    account.connections.replacement.by_hand = true;
     account.connections.stage_session(Some(1));
     account.connections.replacement.bind(1, WIRE).unwrap();
     assert_eq!(account.connections.anthropic(), KeyView::Ready);
@@ -622,18 +624,11 @@ async fn reconnect_cannot_turn_a_stale_remove_or_reconcile_into_a_catalog_check(
         account.connection_event(ConnectionEvent::Op(ConnectionOp::ReconcileAnthropicKey {
             request: 8,
         }));
-    assert_eq!(
-        frames,
-        [ControlToShell::AnthropicKeyReconciled {
-            request: 8,
-            read: None
-        }]
-    );
+    assert_eq!(frames, []);
     let next = Attempt {
         epoch: 2,
-        request: 1,
+        request: 8,
     };
-    account.reconcile_key(next).unwrap();
     assert_eq!(
         account.next_replacement().await,
         Some((

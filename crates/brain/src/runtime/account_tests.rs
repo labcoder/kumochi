@@ -286,6 +286,83 @@ async fn a_brain_without_key_entry_refuses_a_check_and_ends_the_pair_on_its_mark
 }
 
 #[tokio::test]
+async fn only_a_verified_pair_with_an_opener_binds_the_key_slot() {
+    use kumochi_protocol::message::{
+        ConnectionOp, Incarnation, KeyCheckFailure, KeyCheckOutcome, KeyRecoveryRead,
+    };
+
+    use crate::runtime::connections::replacement::KeyEntryMode;
+    use crate::runtime::key_intercept::KeyOpener;
+
+    for (mode, opener, begun) in [
+        (
+            KeyEntryMode::Legacy,
+            true,
+            KeyCheckOutcome::Failed(KeyCheckFailure::Unavailable),
+        ),
+        (
+            KeyEntryMode::Verified,
+            false,
+            KeyCheckOutcome::PairUnsupported,
+        ),
+        (KeyEntryMode::Verified, true, KeyCheckOutcome::Unverified),
+    ] {
+        let scratch = Scratch::new("key-entry-mode");
+        let mut brain = test_support::brain(&scratch, "");
+        brain.account.connections.replacement.mode = mode;
+        brain.prepare_issue_session(Incarnation(5));
+        brain.key_opener = opener.then_some(KeyOpener::Plain);
+        let ((control, data), mut shell) = duplex();
+        let mut tap = Tap::from_env();
+        let client = async {
+            shell
+                .send(&ControlToBrain::Connection(
+                    ConnectionOp::BeginAnthropicKeyCheck {
+                        request: 1,
+                        target: None,
+                    },
+                ))
+                .await;
+            shell
+                .send(&ControlToBrain::Connection(
+                    ConnectionOp::ReconcileAnthropicKey { request: 2 },
+                ))
+                .await;
+            let mut answers = Vec::new();
+            while answers.len() < 2 {
+                match shell.frame().await {
+                    ControlToShell::AnthropicKeyCheck { request, outcome } => {
+                        answers.push(format!("{request} {outcome:?}"));
+                    }
+                    ControlToShell::AnthropicKeyReconciled { request, read } => {
+                        answers.push(format!("{request} {read:?}"));
+                    }
+                    _ => {}
+                }
+            }
+            drop(shell);
+            answers
+        };
+        let (ended, answers) = tokio::join!(brain.serve(control, data, &mut tap), client);
+        assert_eq!(ended, Ended::Lost);
+        assert_eq!(
+            answers,
+            [
+                format!("1 {begun:?}"),
+                format!("2 {:?}", Some(KeyRecoveryRead::Missing)),
+            ],
+            "{mode:?} {opener}"
+        );
+        let verified = mode == KeyEntryMode::Verified;
+        assert_eq!(
+            brain.account.connections.replacement.local_recovery(),
+            verified
+        );
+        brain.close().await;
+    }
+}
+
+#[tokio::test]
 async fn a_lock_busy_at_startup_is_retried_when_a_shell_connects() {
     let scratch = Scratch::new("account-busy-runtime");
     let held = SessionLock::try_acquire(&scratch.db().with_file_name(SESSION_LOCK)).expect("lock");

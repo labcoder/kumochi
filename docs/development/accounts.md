@@ -213,18 +213,27 @@ authority rechecks that custody at Pending insertion and in the activation trans
 Loss of custody blocks activation and immediate deletion. Ambiguous activation is unknown,
 never permission to delete. A later owned open handles any cleanup still owed.
 
-The dormant runtime path has no shell entry or live progress driver. It binds the negotiated
+The runtime path is wired but dormant. `Replacement` holds a `KeyEntryMode` read once from
+`VERIFIED_KEY_ENTRY` (false), kept as a value so tests run both modes. Under `Legacy` no pair binds
+the slot, recovery checks take the legacy local path, and Begin answers `Failed(Unavailable)`.
+Under `Verified`, a pair binds the slot only when its admission minted a key opener; without one
+Begin answers `PairUnsupported`, the one standing refusal. Only under `Verified` does the account
+loop poll the slot. No production admission mints an opener yet. A bound pair binds the negotiated
 `IssueSession` once to the local connection epoch; their counters need not agree. Begin takes
 metadata only. A matching FIFO preflight installs the exact base and private body binding before
 `ReadyToSubmit` is reported. That notice is neither a verified route nor permission to save.
-The ready step owns a single private inbox. Its receiver borrows the ordered input for
-one fixed-size frame and requires an explicit in-place opener. There is no live opener.
+The ready step owns a single private inbox. The brain arms its receiver in the pair's
+`Intercept` (`runtime/key_intercept.rs`) before it queues `ReadyToSubmit`, so the marker can't
+arrive first. The control reader takes the frame straight after its marker, with the pair's
+opener, then forwards the marker; any other marker ends the pair.
 It rechecks the deadline and both fences before every underlying read.
 Framing, deadline, cancellation or opening failure ends the pair; never resume ordinary
 decoding in a partial frame. Only the attempt marker belongs on the control FIFO. The
 inbox drops with the ready step, even if the receiver or marker outlives it.
 
-Folding the marker, not filling the inbox, releases the guarded body to the attempt once;
+Folding the marker, not filling the inbox, releases the guarded body to the attempt once
+(`consume_key` takes the attempt and requires the inbox to be complete). A marker whose attempt
+already ended reports nothing, because that end was already its one outcome;
 the inbox is spent even if delivery fails. A different binding inside the attempt's own frame
 is a broken peer, so it retires the attempt as `Unverified`. For a body handed in directly,
 a different binding leaves the slot available. Once the full binding matches, malformed

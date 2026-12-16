@@ -10,6 +10,7 @@ use tokio::io::AsyncRead;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+use super::key_intercept::Intercept;
 use super::terminal::Fence;
 use super::{Brain, Ended, Full, Link, close_wait};
 use crate::connections::account::Input as AccountInput;
@@ -73,8 +74,17 @@ pub(super) async fn read_control<const WATCH_FATAL: bool>(
     frames: &mpsc::Sender<(ControlToBrain, usize)>,
     quit: &Cell<Option<Instant>>,
     fence: Option<&Fence>,
+    intercept: Option<&Intercept>,
 ) -> Ended {
-    read_control_from::<WATCH_FATAL>(pipe, frames, quit, fence, crate::platform::gate_shell()).await
+    read_control_from::<WATCH_FATAL>(
+        pipe,
+        frames,
+        quit,
+        fence,
+        crate::platform::gate_shell(),
+        intercept,
+    )
+    .await
 }
 
 pub(super) async fn read_control_from<const WATCH_FATAL: bool>(
@@ -83,6 +93,7 @@ pub(super) async fn read_control_from<const WATCH_FATAL: bool>(
     quit: &Cell<Option<Instant>>,
     fence: Option<&Fence>,
     initiator: Option<&crate::platform::ShellProcess>,
+    intercept: Option<&Intercept>,
 ) -> Ended {
     loop {
         match ipc::read_sized::<ControlToBrain>(pipe, Pipe::Control).await {
@@ -111,14 +122,21 @@ pub(super) async fn read_control_from<const WATCH_FATAL: bool>(
                 quit.set(Some(deadline));
                 return Ended::Quit { deadline };
             }
-            // A private frame follows the marker and can't be skipped, and nothing here receives
-            // one yet.
-            Ok(Some((ControlToBrain::Connection(ConnectionOp::SubmitAnthropicKey { .. }), _))) => {
-                return Ended::Broken("unexpected key submission");
-            }
             Ok(Some(sized)) => {
                 if kumochi_protocol::constants::SCOPED_GATE && !gate_control(&sized.0) {
                     return Ended::Broken("unexpected scoped Gate request");
+                }
+                // The private frame follows its marker directly and can't be skipped: it is read
+                // here, before anything else, or the pair ends.
+                if let ControlToBrain::Connection(ConnectionOp::SubmitAnthropicKey { request }) =
+                    sized.0
+                {
+                    let Some(intercept) = intercept else {
+                        return Ended::Broken("unexpected key submission");
+                    };
+                    if let Err(ended) = intercept.receive(request, pipe).await {
+                        return ended;
+                    }
                 }
                 #[cfg(draw_replay)]
                 mark_shown(&sized.0);
