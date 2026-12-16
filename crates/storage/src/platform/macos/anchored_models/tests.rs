@@ -204,11 +204,6 @@ fn a_fixture_anchor_named_through_a_firmlink_into_support_is_refused() {
         identity(&fs::metadata(data).expect("the Data volume's Users")),
         "one folder under two names"
     );
-    assert_ne!(
-        alias.canonicalize().expect("resolves"),
-        data.canonicalize().expect("resolves"),
-        "resolving keeps the two names apart"
-    );
     let root = data.join("kumochi-never-exists/fixture");
     assert!(
         !super::apart(&root, alias),

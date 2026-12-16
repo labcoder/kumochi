@@ -48,6 +48,8 @@ fn apart(root: &Path, support: &Path) -> bool {
 
 /// A path as the identities of its deepest existing folder and that folder's ancestors, nearest
 /// first, and the missing plain names below it.
+// shortcut: a folder reached through a second mount of its volume has another `st_dev` and
+// compares as a different folder; compare volume UUIDs if a fixture parent can sit on such a mount.
 #[cfg(any(test, feature = "test-support"))]
 struct Located {
     chain: Vec<(u64, u64)>,
