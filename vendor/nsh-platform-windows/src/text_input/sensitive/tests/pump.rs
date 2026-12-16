@@ -9,7 +9,8 @@ use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     UI::WindowsAndMessaging::{
         DestroyWindow, DispatchMessageW, MSG, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostMessageW,
-        TranslateMessage, WM_CHAR, WM_DEADCHAR, WM_KEYDOWN, WM_SYSCHAR, WM_SYSDEADCHAR, WM_UNICHAR,
+        TranslateMessage, WM_CHAR, WM_DEADCHAR, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_SYSCHAR,
+        WM_SYSDEADCHAR, WM_UNICHAR,
     },
 };
 
@@ -56,11 +57,21 @@ pub(crate) fn next_message(hwnd: HWND) -> Option<MSG> {
         .then_some(msg)
 }
 
-/// The next message of `hwnd`, looked at and left in place (the thread hook sees a peek).
-pub(crate) fn peek_message(hwnd: HWND) -> Option<MSG> {
+/// The next key message of `hwnd`, as the caller's loop gets it (the thread hook runs on it).
+/// Whatever else the system queued for the window meanwhile stays where it is.
+pub(crate) fn next_key(hwnd: HWND) -> Option<MSG> {
+    let mut msg = MSG::default();
+    // SAFETY: a removal from this thread's queue.
+    unsafe { PeekMessageW(&mut msg, Some(hwnd), WM_KEYFIRST, WM_KEYLAST, PM_REMOVE) }
+        .as_bool()
+        .then_some(msg)
+}
+
+/// The next key message of `hwnd`, looked at and left in place (the thread hook sees a peek).
+pub(crate) fn peek_key(hwnd: HWND) -> Option<MSG> {
     let mut msg = MSG::default();
     // SAFETY: a look at this thread's queue.
-    unsafe { PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_NOREMOVE) }
+    unsafe { PeekMessageW(&mut msg, Some(hwnd), WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE) }
         .as_bool()
         .then_some(msg)
 }

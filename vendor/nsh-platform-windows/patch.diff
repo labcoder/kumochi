@@ -16803,10 +16803,10 @@ index 0000000..ea64a78
 +}
 diff --git a/src/text_input/sensitive/tests/pump.rs b/src/text_input/sensitive/tests/pump.rs
 new file mode 100644
-index 0000000..bd2113c
+index 0000000..fc4ee8c
 --- /dev/null
 +++ b/src/text_input/sensitive/tests/pump.rs
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,212 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +//! The test thread's own message loop, as the app's loop runs it, for tests here and in
 +//! `window::tests`: a key is posted, removed (the thread's hook runs on it), translated and
@@ -16818,7 +16818,8 @@ index 0000000..bd2113c
 +    Foundation::{HWND, LPARAM, WPARAM},
 +    UI::WindowsAndMessaging::{
 +        DestroyWindow, DispatchMessageW, MSG, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostMessageW,
-+        TranslateMessage, WM_CHAR, WM_DEADCHAR, WM_KEYDOWN, WM_SYSCHAR, WM_SYSDEADCHAR, WM_UNICHAR,
++        TranslateMessage, WM_CHAR, WM_DEADCHAR, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_SYSCHAR,
++        WM_SYSDEADCHAR, WM_UNICHAR,
 +    },
 +};
 +
@@ -16865,11 +16866,21 @@ index 0000000..bd2113c
 +        .then_some(msg)
 +}
 +
-+/// The next message of `hwnd`, looked at and left in place (the thread hook sees a peek).
-+pub(crate) fn peek_message(hwnd: HWND) -> Option<MSG> {
++/// The next key message of `hwnd`, as the caller's loop gets it (the thread hook runs on it).
++/// Whatever else the system queued for the window meanwhile stays where it is.
++pub(crate) fn next_key(hwnd: HWND) -> Option<MSG> {
++    let mut msg = MSG::default();
++    // SAFETY: a removal from this thread's queue.
++    unsafe { PeekMessageW(&mut msg, Some(hwnd), WM_KEYFIRST, WM_KEYLAST, PM_REMOVE) }
++        .as_bool()
++        .then_some(msg)
++}
++
++/// The next key message of `hwnd`, looked at and left in place (the thread hook sees a peek).
++pub(crate) fn peek_key(hwnd: HWND) -> Option<MSG> {
 +    let mut msg = MSG::default();
 +    // SAFETY: a look at this thread's queue.
-+    unsafe { PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_NOREMOVE) }
++    unsafe { PeekMessageW(&mut msg, Some(hwnd), WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE) }
 +        .as_bool()
 +        .then_some(msg)
 +}
@@ -17010,10 +17021,10 @@ index 0000000..bd2113c
 +}
 diff --git a/src/text_input/sensitive/tests/typing.rs b/src/text_input/sensitive/tests/typing.rs
 new file mode 100644
-index 0000000..fc035bf
+index 0000000..aa69b59
 --- /dev/null
 +++ b/src/text_input/sensitive/tests/typing.rs
-@@ -0,0 +1,623 @@
+@@ -0,0 +1,622 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +//! A sensitive field's own keys through the thread's message loop (OSC-1736): removal, the hook's
 +//! rewrite, translation and dispatch, one step at a time, with a scripted layout.
@@ -17034,8 +17045,7 @@ index 0000000..fc035bf
 +
 +use super::{
 +    pump::{
-+        any_char_queued, drain_messages, key_bits, next_message, peek_message, post,
-+        translate_and_dispatch,
++        any_char_queued, drain_messages, key_bits, next_key, peek_key, post, translate_and_dispatch,
 +    },
 +    *,
 +};
@@ -17220,7 +17230,7 @@ index 0000000..fc035bf
 +    /// Posts a key message and removes it, as the loop does: the thread's hook has run on it.
 +    fn remove(&self, message: u32, vk: u16, bits: isize) -> MSG {
 +        post(self.hwnd, message, usize::from(vk), bits);
-+        next_message(self.hwnd).expect("the key message")
++        next_key(self.hwnd).expect("the key message")
 +    }
 +
 +    fn down(&self, vk: u16) -> MSG {
@@ -17546,13 +17556,13 @@ index 0000000..fc035bf
 +fn a_peek_makes_no_turn_and_a_claimed_message_is_never_claimed_again() {
 +    let t = Typing::new(216, None, Layout::new(&LETTERS));
 +    post(t.hwnd, WM_KEYDOWN, 0x5A, key_bits(scan(0x5A), false));
-+    let peeked = peek_message(t.hwnd).expect("the key");
++    let peeked = peek_key(t.hwnd).expect("the key");
 +    assert_eq!(
 +        (peeked.message, peeked.wParam),
 +        (WM_NSH_FIELDKEY, WPARAM(0))
 +    );
 +    assert_eq!(turn::stored(), None);
-+    let mut removed = next_message(t.hwnd).expect("the key");
++    let mut removed = next_key(t.hwnd).expect("the key");
 +    let id = turn::stored().expect("a turn");
 +    assert_eq!(removed.wParam, WPARAM(id as usize));
 +    let before = (removed.message, removed.wParam, removed.lParam);

@@ -18,8 +18,7 @@ use windows::Win32::{
 
 use super::{
     pump::{
-        any_char_queued, drain_messages, key_bits, next_message, peek_message, post,
-        translate_and_dispatch,
+        any_char_queued, drain_messages, key_bits, next_key, peek_key, post, translate_and_dispatch,
     },
     *,
 };
@@ -204,7 +203,7 @@ impl Typing {
     /// Posts a key message and removes it, as the loop does: the thread's hook has run on it.
     fn remove(&self, message: u32, vk: u16, bits: isize) -> MSG {
         post(self.hwnd, message, usize::from(vk), bits);
-        next_message(self.hwnd).expect("the key message")
+        next_key(self.hwnd).expect("the key message")
     }
 
     fn down(&self, vk: u16) -> MSG {
@@ -530,13 +529,13 @@ fn a_printing_ctrl_chord_asks_the_bindings_first_and_altgr_always_types() {
 fn a_peek_makes_no_turn_and_a_claimed_message_is_never_claimed_again() {
     let t = Typing::new(216, None, Layout::new(&LETTERS));
     post(t.hwnd, WM_KEYDOWN, 0x5A, key_bits(scan(0x5A), false));
-    let peeked = peek_message(t.hwnd).expect("the key");
+    let peeked = peek_key(t.hwnd).expect("the key");
     assert_eq!(
         (peeked.message, peeked.wParam),
         (WM_NSH_FIELDKEY, WPARAM(0))
     );
     assert_eq!(turn::stored(), None);
-    let mut removed = next_message(t.hwnd).expect("the key");
+    let mut removed = next_key(t.hwnd).expect("the key");
     let id = turn::stored().expect("a turn");
     assert_eq!(removed.wParam, WPARAM(id as usize));
     let before = (removed.message, removed.wParam, removed.lParam);
