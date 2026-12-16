@@ -47,7 +47,8 @@ fn chip_label(model: &ModelShown) -> String {
 }
 
 /// The chip, in the message box's second row or on Settings › Models; pressing it opens the
-/// picker at `placement`. It can't be pressed while read-only.
+/// picker at `placement`. It can't be pressed while read-only. Both hosts draw one projection, so
+/// only an `admitted` host shows its picker.
 pub(crate) fn model_chip(
     chip: Memo<ChipShown>,
     admitted: impl Fn() -> bool + Copy + 'static,
@@ -56,7 +57,7 @@ pub(crate) fn model_chip(
 ) -> impl IntoElement {
     let (changed, keys) = (pick.clone(), pick.clone());
     let search_field = element_ref();
-    let open = move || chip.with(|c| c.picker.is_some());
+    let open = move || admitted() && chip.with(|c| c.picker.is_some());
     let picker = popover()
         .open(move || Some(open()))
         .on_open_change(move |event: &PopoverEvent| {
@@ -367,6 +368,54 @@ mod tests {
                 .child(choice_row("Highlighted".into(), || false, || true))
                 .child(choice_row("Selected".into(), || true, || false))
         }
+    }
+
+    /// The panel and the pop-out, each with a chip on the one open picker the pump projects;
+    /// only the pop-out is admitted, as while Chat shows as a window.
+    struct TwoHosts;
+
+    impl Component for TwoHosts {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let chip = nsh_core::element::computed(|| ChipShown {
+                picker: Some(PickerShown {
+                    query: String::new(),
+                    groups: Vec::new(),
+                    highlight: None,
+                    levels: Vec::new(),
+                    level: None,
+                    level_highlight: None,
+                    default: None,
+                }),
+                ..ChipShown::default()
+            });
+            view()
+                .flex_col()
+                .child(model_chip(chip, || false, Placement::Top, |_| ()))
+                .child(model_chip(chip, || true, Placement::Top, |_| ()))
+        }
+    }
+
+    #[test]
+    fn only_the_admitted_hosts_chip_opens_the_shared_picker() {
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(920.0), Points(720.0)));
+        core.set_environment(Environment {
+            idiom: Idiom::Desktop,
+            ..Environment::default()
+        });
+        core.set_tokens(tokens().expect("product theme"));
+        core.mount_root(&Root::new::<TwoHosts>(|| ()));
+        let items = core.commit().expect("both hosts' chips mounted").items;
+        let searches = items
+            .iter()
+            .filter(|item| matches!(item, MountItem::Input { .. }))
+            .count();
+        assert_eq!(
+            searches, 1,
+            "one picker's search field, the admitted host's"
+        );
     }
 
     #[test]
