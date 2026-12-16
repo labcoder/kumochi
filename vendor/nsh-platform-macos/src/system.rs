@@ -1891,14 +1891,17 @@ mod tests {
     fn the_environment_keeps_the_systems_scheme_under_the_apps_appearance() {
         use nsh_core::platform::Appearance;
         use nsh_engine::ColorScheme;
-        use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua};
+        use objc2_app_kit::{
+            NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
+        };
 
         use super::{dark, set_appearance, system_scheme};
 
         // The core and `colorScheme()` resolve the app's appearance over the
         // reported scheme: one resolved already would leave them Light when
-        // the app follows a dark system again. The application's appearance
-        // is passed in: the test never touches the shared application.
+        // the app follows a dark system again. Forcing a look reads the
+        // system's scheme again, so the test forces the look the machine
+        // isn't in, whichever that is; it never sets the shared application's.
         let _guard = crate::text::detached_views_lock();
         let named = |name| NSAppearance::appearanceNamed(name).expect("a system appearance");
         // SAFETY: an immutable AppKit constant.
@@ -1909,18 +1912,23 @@ mod tests {
         assert_eq!(system_scheme(&dark_aqua), ColorScheme::Dark);
 
         let surface = crate::text::mounted_surface();
-        let report = |appearance: &NSAppearance| {
-            let mut env = surface.environment.get();
-            env.color_scheme = system_scheme(appearance);
-            surface.set_environment(env);
+        let system =
+            system_scheme(&NSApplication::sharedApplication(surface.mtm).effectiveAppearance());
+        let mut env = surface.environment.get();
+        env.color_scheme = system;
+        surface.set_environment(env);
+        let system_dark = system == ColorScheme::Dark;
+        let other = if system_dark {
+            Appearance::Light
+        } else {
+            Appearance::Dark
         };
-        report(&dark_aqua);
-        set_appearance(&surface, Appearance::Light);
+        set_appearance(&surface, other);
         let forced = (surface.environment.get().color_scheme, dark(&surface));
         set_appearance(&surface, Appearance::System);
         let following = (surface.environment.get().color_scheme, dark(&surface));
-        assert_eq!(forced, (ColorScheme::Dark, false));
-        assert_eq!(following, (ColorScheme::Dark, true));
+        assert_eq!(forced, (system, !system_dark));
+        assert_eq!(following, (system, system_dark));
     }
 
     #[test]
