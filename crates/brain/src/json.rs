@@ -1,4 +1,4 @@
-//! JSON read exactly as written, for every byte a provider or a record supplies.
+//! JSON read exactly as written, and a scanner over the members of JSON already read.
 
 use std::fmt;
 
@@ -6,15 +6,16 @@ use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 
 /// `bytes` as one JSON value read exactly as written: a member name repeated in any object is
-/// refused, since readers differ on which copy counts. Every provider reply a decision rests on
-/// is read this way. Names are read as plain strings, so no object is taken for `serde_json`'s
-/// embedded raw value, which the brain's `raw_value` feature would otherwise read.
+/// refused, since readers differ on which copy counts. Names are read as plain strings, so no
+/// object is taken for `serde_json`'s embedded raw value, which the brain's `raw_value` feature
+/// would otherwise read.
 pub(crate) fn literal(bytes: &[u8]) -> serde_json::Result<Value> {
     serde_json::from_slice::<Literal>(bytes).map(|Literal(value)| value)
 }
 
-/// The members of `object`, JSON that [`literal`] has read, in order: each name decoded and
-/// each value exactly as written. None for anything else.
+/// The members of `object` in order, each name decoded and each value exactly as written; None
+/// when `object` isn't one object. A scanner for JSON already parsed, not a validator: it
+/// accepts repeated names and values that [`literal`] refuses, so [`rows`] can set them aside.
 pub(crate) fn members(object: &str) -> Option<Vec<(String, &str)>> {
     let bytes = object.as_bytes();
     let mut at = space(bytes, 0);
