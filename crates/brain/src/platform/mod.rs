@@ -366,13 +366,17 @@ pub(crate) const DATA_ROOT_ERROR: &str = "macOS Application Support folder is un
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use fs::{config_dir, data_dir};
 #[cfg(unix)]
-pub(crate) use fs::{confirm_file, entry_is_file, flush_file, len, publish_file, remove_file};
+pub(crate) use fs::{
+    confirm_file, create_new_file, entry_is_file, flush_file, len, publish_file, remove_file,
+};
 #[cfg(not(windows))]
 pub use fs::{free_space, links_unsupported, model_free_space, replace_file};
 #[cfg(unix)]
 pub use unix::product_folder;
 #[cfg(windows)]
-pub(crate) use windows::{confirm_file, entry_is_file, flush_file, len, publish_file, remove_file};
+pub(crate) use windows::{
+    confirm_file, create_new_file, entry_is_file, flush_file, len, publish_file, remove_file,
+};
 
 /// Whether this process's store is held in custody's folder, which custody made.
 #[cfg(target_os = "macos")]

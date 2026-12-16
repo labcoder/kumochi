@@ -795,7 +795,7 @@ fn delivery_cause_receipt_and_repeat_are_projected_independently_without_text() 
                 delivery,
                 cause,
                 screenshot_left,
-                repeat: Repeat::None,
+                repeat: None,
                 asking,
                 asked_below: false,
             }),
@@ -871,41 +871,37 @@ fn only_the_newest_message_offers_the_repeat_its_delivery_allows() {
     .map(|screen| {
         (
             failed(DeliveryProof::NotSent, screen),
-            Repeat::TryAgain,
+            Some(RepeatHow::TryAgain),
             false,
         )
     });
     let cases = [
-        (
-            failed(DeliveryProof::NotAccepted, None),
-            Repeat::None,
-            false,
-        ),
+        (failed(DeliveryProof::NotAccepted, None), None, false),
         (
             failed(DeliveryProof::PartialAnswer, changed),
-            Repeat::AskAgain,
+            Some(RepeatHow::AskAgain),
             false,
         ),
-        (unproven, Repeat::AskAgain, false),
-        (PageEventKind::FailedUser, Repeat::AskAgain, false),
+        (unproven, Some(RepeatHow::AskAgain), false),
+        (PageEventKind::FailedUser, Some(RepeatHow::AskAgain), false),
         (
             PageEventKind::FailedHeldTurn {
                 screen: HeldScreen::Withdrawn,
             },
-            Repeat::AskAgain,
+            Some(RepeatHow::AskAgain),
             false,
         ),
         (
             repeated(RepeatHow::AskAgain, DeliveryProof::PartialAnswer),
-            Repeat::None,
+            None,
             true,
         ),
         (
             repeated(RepeatHow::TryAgain, DeliveryProof::NotSent),
-            Repeat::None,
+            None,
             true,
         ),
-        (PageEventKind::User, Repeat::None, false),
+        (PageEventKind::User, None, false),
     ];
     for (kind, offered, asked_below) in not_sent.into_iter().chain(cases) {
         let mut threads = open();
@@ -938,10 +934,10 @@ fn only_the_newest_message_offers_the_repeat_its_delivery_allows() {
             .collect();
         assert_eq!(
             mine,
-            [(1, Repeat::None, false), (2, offered, asked_below)],
+            [(1, None, false), (2, offered, asked_below)],
             "{kind:?}"
         );
-        assert_eq!(chat.offered(EventId(2)), offered.how(), "{kind:?}");
+        assert_eq!(chat.offered(EventId(2)), offered, "{kind:?}");
         assert_eq!(chat.offered(EventId(1)), None);
     }
 }

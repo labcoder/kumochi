@@ -3,7 +3,7 @@ use kumochi_protocol::message::{
     DataToShell, DeliveryProof, EventId, HeldScreen, HistoryFailure, MAX_LAST_LINE_BYTES,
     MAX_PAGE_BYTES, MAX_PAGE_ROWS, MAX_TITLE_CHARS, PageEvent, PageEventKind, PageOf, RunId,
     SceneId, TaskCounts, TaskEdge, TaskFact, TaskResult, TaskRun, TaskRunOutcome, TaskSeek,
-    TaskState, ThreadCursor, ThreadId, ThreadKind, ThreadRow,
+    TaskState, ThreadCursor, ThreadId, ThreadKind, ThreadRow, WorkingTask,
 };
 use markdown::mdast::{Code, Html, Image, ImageReference, InlineCode, Node, Text};
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
@@ -105,8 +105,13 @@ impl EventPage {
 }
 
 impl super::context::Snapshot<'_> {
-    pub(crate) fn page(&self, request: u32, page: PageOf) -> Result<DataToShell, StoreError> {
-        Pages(&self.0).read_page(request, page)
+    pub(crate) fn page(
+        &self,
+        request: u32,
+        page: PageOf,
+        working: Option<WorkingTask>,
+    ) -> Result<DataToShell, StoreError> {
+        Pages(&self.0).read_page(request, page, working)
     }
 }
 
@@ -259,7 +264,7 @@ impl super::Store {
     /// # Errors
     /// Returns a content-free failure when the page cannot be read or encoded.
     pub fn page_for_tests(&self, request: u32, page: PageOf) -> Result<DataToShell, StoreError> {
-        Pages(&self.conn).read_page(request, page)
+        Pages(&self.conn).read_page(request, page, None)
     }
 }
 
@@ -271,14 +276,24 @@ impl Pages<'_> {
     ///
     /// # Errors
     /// Fails with a content-free error when reading or encoding fails.
-    pub(crate) fn read_page(&self, request: u32, page: PageOf) -> Result<DataToShell, StoreError> {
-        self.read_page_with_clock(request, page, now_ms)
+    pub(crate) fn read_page(
+        &self,
+        request: u32,
+        page: PageOf,
+        working: Option<WorkingTask>,
+    ) -> Result<DataToShell, StoreError> {
+        self.read_page_with_clock(request, page, working, now_ms)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one dispatch over every page kind, each with its own read"
+    )]
     fn read_page_with_clock(
         &self,
         request: u32,
         page: PageOf,
+        working: Option<WorkingTask>,
         clock: impl FnOnce() -> i64,
     ) -> Result<DataToShell, StoreError> {
         let newer = matches!(page, PageOf::EventsAfter { .. });
@@ -316,23 +331,24 @@ impl Pages<'_> {
             }
             PageOf::Tasks { search, seek } => {
                 let now = clock();
-                let result = match self.task_rows(search.as_deref(), seek, now, SEARCH_HITS)? {
-                    TaskRead::Page(page) => {
-                        revision = page.revision;
-                        let edge = |key| TaskEdge { key, revision };
-                        let mut tasks: Vec<_>;
-                        (tasks, cursors) = page.rows.into_iter().unzip();
-                        self.attach_task_facts(&mut tasks, now)?;
-                        TaskResult::Window {
-                            tasks,
-                            previous: page.previous.map(edge),
-                            next: page.next.map(edge),
-                            totals: page.totals,
+                let result =
+                    match self.task_rows(search.as_deref(), seek, now, SEARCH_HITS, working)? {
+                        TaskRead::Page(page) => {
+                            revision = page.revision;
+                            let edge = |key| TaskEdge { key, revision };
+                            let mut tasks: Vec<_>;
+                            (tasks, cursors) = page.rows.into_iter().unzip();
+                            self.attach_task_facts(&mut tasks, now)?;
+                            TaskResult::Window {
+                                tasks,
+                                previous: page.previous.map(edge),
+                                next: page.next.map(edge),
+                                totals: page.totals,
+                            }
                         }
-                    }
-                    TaskRead::Changed => TaskResult::Changed,
-                    TaskRead::Narrow => TaskResult::Narrow,
-                };
+                        TaskRead::Changed => TaskResult::Changed,
+                        TaskRead::Narrow => TaskResult::Narrow,
+                    };
                 DataToShell::TaskPage { request, result }
             }
         };

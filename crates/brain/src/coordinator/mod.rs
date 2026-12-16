@@ -1328,7 +1328,11 @@ impl Coordinator {
                 self.drawing_written(serial, reply, &mut effects)?;
             }
             Input::ReadPage { key, page } => {
-                let op = StoreOp::ReadPage { key, page };
+                let working = match &page {
+                    PageOf::Tasks { .. } => self.working_task(),
+                    _ => None,
+                };
+                let op = StoreOp::ReadPage { key, page, working };
                 return Ok(vec![Effect::Store(op)]);
             }
             Input::PageRead { key, reply } => return Ok(vec![Effect::Page { key, reply }]),

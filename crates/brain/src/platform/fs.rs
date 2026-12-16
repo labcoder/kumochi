@@ -88,6 +88,22 @@ pub(crate) fn remove_file(path: &Path) -> io::Result<()> {
     std::fs::remove_file(path)
 }
 
+/// Creates an empty file at `path` with SQLite's permissions, never over anything already there.
+///
+/// # Errors
+/// Fails with `AlreadyExists` when something is named `path`, or as the create fails.
+#[cfg(unix)]
+pub(crate) fn create_new_file(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .open(path)
+        .map(drop)
+}
+
 /// Flushes a just-written file's contents and metadata to disk.
 #[cfg(unix)]
 pub(crate) fn flush_file(path: &Path) -> io::Result<()> {

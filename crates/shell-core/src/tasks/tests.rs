@@ -638,6 +638,7 @@ fn the_tally_counts_every_listed_task_moving_only_the_cards_shown_elsewhere() {
                 done: 10,
                 earlier: 5,
                 sleeping: 7,
+                working: None,
                 as_of_ms: AT,
             },
         },
