@@ -87,7 +87,11 @@ pub use windows::presence;
 pub use windows::{data_dir, keyboard_ticks, session_id};
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::keyboard_ticks;
+pub(crate) use macos::{keyboard_ticks, layout_current};
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) use unsupported::layout_current;
+#[cfg(windows)]
+pub(crate) use windows::keys::raw::layout_current;
 
 /// The profile's folder, for the system's file manager to open: this edition's product folder in
 /// the per-user data root, only while it's there and admitted, held as [`ProfileFolder`]. Reads

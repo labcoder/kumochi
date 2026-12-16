@@ -65,6 +65,32 @@ pub(crate) fn launch_detached(_: &Path) -> io::Result<std::process::Child> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static DETACHED_LAYOUT: std::cell::Cell<Option<fn() -> bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Off Windows, lets a test fixture say whether this thread has a current keyboard layout, which
+/// [`EventTime::layout_current`](super::delivery::EventTime::layout_current) then reports; on the
+/// Mac, whose layout is always current, it changes nothing.
+#[cfg(any(test, feature = "test-support"))]
+pub fn detached_layout(current: fn() -> bool) {
+    DETACHED_LAYOUT.set(Some(current));
+}
+
+/// With no key reader there's no layout to check, so no event's layout is current, unless a test
+/// fixture stands in for one.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn layout_current(_: Option<super::delivery::KeyLayout>) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        DETACHED_LAYOUT.get().is_some_and(|current| current())
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
