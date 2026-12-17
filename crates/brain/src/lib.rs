@@ -314,7 +314,7 @@ pub enum ParentBoundError {
 /// Release names would reach another edition's data.
 pub fn run_parent_bound(
     fds: platform::InheritedFds,
-    mode: StartMode,
+    start: kumochi_protocol::constants::ParentBoundStart,
 ) -> Result<(), ParentBoundError> {
     use kumochi_protocol::constants::ProductIdentity;
 
@@ -330,7 +330,7 @@ pub fn run_parent_bound(
         .build()
         .map_err(|_| ParentBoundError::Refused)?;
     let ended = runtime.block_on(startup::parent_bound::run_production(
-        pair, &shell, by, mode,
+        pair, &shell, by, start,
     ));
     drop(runtime);
     drop(shell);

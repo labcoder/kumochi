@@ -25,6 +25,7 @@ use crate::runtime::{Brain, Ended, Quit, Selected, Shutdown, Stage, Terminal, ac
 use crate::shell_process::{Committed, ShellProcess};
 use crate::store::StoreError;
 use crate::{BrainError, ParentBoundError, StartMode};
+use kumochi_protocol::constants::ParentBoundStart;
 
 /// How long admission and the stages have, from before the first bootstrap action. Settlement
 /// has no admission deadline.
@@ -144,12 +145,11 @@ impl Ordinary {
         super::open_state_held(profile, replay, self.budget.clone(), acquired)
     }
 
-    /// A start in `mode` as production runs it, on the live-budget variable as Detached reads it.
-    /// The macOS shell starts this brain with an empty environment, so in practice there's no cap.
-    pub(in crate::startup) fn production(mode: StartMode) -> Self {
+    /// A parent-bound start uses only its explicit cap; the detached route reads the environment.
+    pub(in crate::startup) fn production(start: ParentBoundStart) -> Self {
         Self {
-            mode,
-            ..Self::new(Budget::from_env())
+            mode: start.mode,
+            ..Self::new(Budget::limited(start.live_budget))
         }
     }
 
@@ -237,7 +237,8 @@ impl Prerequisites for Ordinary {
     fn log(&mut self, custody: &SessionCustody) -> Result<LogStart, BrainError> {
         crate::logging::install_panic_hook();
         kumochi_scene::deferred::start()?;
-        platform::brain_log(custody.lock().ok_or_else(no_lock)?).map(LogStart::Run)
+        platform::brain_log(custody.lock().ok_or_else(no_lock)?, self.budget.limit())
+            .map(LogStart::Run)
     }
 
     fn open(
@@ -376,14 +377,14 @@ pub(crate) async fn run_production(
     pair: platform::InheritedPair,
     shell: &ShellProcess,
     by: Instant,
-    mode: StartMode,
+    start: ParentBoundStart,
 ) -> Result<(), ParentBoundError> {
     Box::pin(run::<platform::InstanceItem, _>(
         pair,
         shell,
         by,
-        &mut Ordinary::production(mode),
-        || SessionCustody::bootstrap(mode),
+        &mut Ordinary::production(start),
+        || SessionCustody::bootstrap(start.mode),
         platform::InstanceItem::admit,
     ))
     .await

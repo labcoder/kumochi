@@ -75,6 +75,7 @@ fn every_input_is_named_once_and_the_identity_is_an_exact_hash() {
             shell: Shell::Gpui,
             first_light: false,
             key_paste: false,
+            live_budget: None,
             identity: SHA1.to_owned(),
             shell_profile: "s".into(),
             brain_profile: "b".into(),
@@ -104,6 +105,48 @@ fn every_input_is_named_once_and_the_identity_is_an_exact_hash() {
             refused(&list),
             "--identity is a 40-digit SHA-1 certificate hash"
         );
+    }
+}
+
+#[test]
+fn only_a_native_dev_bundle_stages_an_explicit_live_budget_argument() {
+    let base = [
+        "--identity",
+        SHA1,
+        "--shell-profile",
+        "s",
+        "--brain-profile",
+        "b",
+        "--out",
+        "o",
+    ];
+    let parse = |flags: &[&str]| args(&[&base[..], flags].concat());
+    assert_eq!(
+        parse(&["--shell", "nsh", "--live-budget=0"])
+            .expect("capped Dev bundle")
+            .live_budget
+            .map(live_budget_arg),
+        Some("--live-budget=0".to_owned())
+    );
+    for (flags, why) in [
+        (
+            &["--live-budget=1"][..],
+            "--live-budget needs --shell nsh and excludes --beta",
+        ),
+        (
+            &["--shell", "nsh", "--beta", "--live-budget=1"],
+            "--live-budget needs --shell nsh and excludes --beta",
+        ),
+        (
+            &["--shell", "nsh", "--live-budget=4294967296"],
+            "--live-budget needs a u32 count",
+        ),
+        (
+            &["--shell", "nsh", "--live-budget=0", "--live-budget=1"],
+            "--live-budget given twice",
+        ),
+    ] {
+        assert_eq!(parse(flags).expect_err("must refuse").to_string(), why);
     }
 }
 

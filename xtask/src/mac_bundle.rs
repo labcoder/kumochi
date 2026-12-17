@@ -10,7 +10,10 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
-use kumochi_protocol::constants::{AppleIds, BRAIN_EXE, NSH_SHELL_EXE, ProductIdentity, SHELL_EXE};
+use kumochi_protocol::constants::{
+    AppleIds, BRAIN_EXE, LIVE_BUDGET_ARG, NSH_SHELL_EXE, ProductIdentity, SHELL_EXE,
+    live_budget_arg, live_budget_count,
+};
 use serde_json::{Value, json};
 
 use plist::{catalog_line, plist};
@@ -54,12 +57,14 @@ const FIRST_LIGHT_KEY_PASTE: &str = "kumochi-brain/first-light,kumochi-shell-nsh
 const NSH_BIN: &str = NSH_SHELL_EXE.split_at(NSH_SHELL_EXE.len() - ".exe".len()).0;
 
 pub(crate) const USAGE: &str =
-    "  mac-bundle [--beta | --first-light [--key-paste]] [--shell nsh] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
+    "  mac-bundle [--beta | --first-light [--key-paste]] [--shell nsh] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
                     for an Anthropic API key check, use --shell nsh --first-light --key-paste
                     and confirm 'first-light API-key paste: enabled'. Without --key-paste
                     you can't add or replace a key. --first-light adds the drawing replay;
                     it requires --shell nsh and excludes --beta. Neither connects a Claude
                     subscription.
+                    --live-budget with --shell nsh (not --beta) prints the argument for a
+                    separately approved capped shell launch. It does not launch the shell.
                     Build the Dev shell (--shell nsh: NativeShell menu bar app), nest the
                     brain as a background helper, embed each profile, sign both
                     with that Apple Development identity (--beta: Developer ID, with
@@ -124,6 +129,7 @@ struct Args {
     shell: Shell,
     first_light: bool,
     key_paste: bool,
+    live_budget: Option<u32>,
     identity: String,
     shell_profile: PathBuf,
     brain_profile: PathBuf,
@@ -261,6 +267,12 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     } else if args.mode == Mode::Beta {
         println!("{}", notarize::dormant(&notary));
     }
+    if let Some(count) = args.live_budget {
+        println!(
+            "shell launch argument (pass with open -n <app> --args): {}",
+            live_budget_arg(count)
+        );
+    }
     Ok(())
 }
 
@@ -294,8 +306,17 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let mut mode = Mode::Dev;
     let mut first_light = false;
     let mut key_paste = false;
+    let mut live_budget = None;
     let mut shell_kind = None;
     while let Some(flag) = args.next() {
+        if let Some(value) = flag.strip_prefix(LIVE_BUDGET_ARG) {
+            let count = live_budget_count(value).context("--live-budget needs a u32 count")?;
+            ensure!(
+                live_budget.replace(count).is_none(),
+                "--live-budget given twice"
+            );
+            continue;
+        }
         if flag == "--beta" {
             ensure!(mode == Mode::Dev, "--beta given twice");
             mode = Mode::Beta;
@@ -345,6 +366,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     );
     let shell_kind = shell_kind.unwrap_or(Shell::Gpui);
     ensure!(
+        live_budget.is_none() || (shell_kind == Shell::Nsh && mode == Mode::Dev),
+        "--live-budget needs --shell nsh and excludes --beta"
+    );
+    ensure!(
         !first_light || shell_kind == Shell::Nsh,
         "--first-light needs --shell nsh: only the NativeShell shell has a first-light link"
     );
@@ -359,6 +384,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
         shell: shell_kind,
         first_light,
         key_paste,
+        live_budget,
         identity: identity.to_ascii_uppercase(),
         shell_profile: shell.context("mac-bundle needs --shell-profile")?.into(),
         brain_profile: brain.context("mac-bundle needs --brain-profile")?.into(),

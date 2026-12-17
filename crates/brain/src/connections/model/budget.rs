@@ -1,10 +1,10 @@
-//! A cap on model requests for live checks. Only debug builds read it; release builds have none.
+//! A cap on model requests for live checks, from debug launch arguments or environment.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use kumochi_protocol::constants::{
-    LIVE_BUDGET_ENV, LIVE_KEY_CATALOG_BUDGET_ENV, LIVE_KEY_MESSAGES_BUDGET_ENV,
+    LIVE_BUDGET_ENV, LIVE_KEY_CATALOG_BUDGET_ENV, LIVE_KEY_MESSAGES_BUDGET_ENV, live_budget_count,
 };
 
 /// The model requests this process may still send. Clones share one count, so a caller that
@@ -40,6 +40,10 @@ impl Budget {
         }
     }
 
+    pub(crate) fn limit(&self) -> Option<u32> {
+        self.limit
+    }
+
     #[cfg(any(test, debug_assertions))]
     pub(crate) fn spent(&self) -> u32 {
         self.used.load(Ordering::SeqCst)
@@ -52,7 +56,7 @@ impl Budget {
         };
         self.used
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
-                (used < limit).then_some(used + 1)
+                (used < limit).then(|| used + 1)
             })
             .is_ok()
     }
@@ -77,12 +81,12 @@ pub fn handed_on(present: impl Fn(&str) -> bool) -> &'static [(&'static str, &'s
 
 /// The variable's cap; a value that isn't a count allows nothing.
 fn limit(value: Option<&str>) -> Option<u32> {
-    value.map(|value| value.trim().parse().unwrap_or(0))
+    value.map(|value| live_budget_count(value).unwrap_or(0))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::limit;
+    use super::{Budget, Ordering, limit};
 
     #[test]
     fn the_variable_sets_the_cap_and_garbage_allows_nothing() {
@@ -91,5 +95,14 @@ mod tests {
         assert_eq!(limit(Some(" 3 ")), Some(3));
         assert_eq!(limit(Some("two")), Some(0));
         assert_eq!(limit(Some("-1")), Some(0));
+    }
+
+    #[test]
+    fn the_largest_budget_refuses_without_overflow_when_spent() {
+        let budget = Budget::limited(Some(u32::MAX));
+        budget.used.store(u32::MAX - 1, Ordering::SeqCst);
+        assert!(budget.reserve());
+        assert!(!budget.reserve());
+        assert_eq!(budget.spent(), u32::MAX);
     }
 }

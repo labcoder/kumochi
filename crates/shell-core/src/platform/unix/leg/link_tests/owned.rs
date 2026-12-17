@@ -1,7 +1,7 @@
 //! The owned link, built by the constructor production uses: its policy, its step at every READY
 //! and the reason each attempt leaves.
 
-use kumochi_protocol::constants::{ProductIdentity, StartMode};
+use kumochi_protocol::constants::{ParentBoundStart, ProductIdentity, StartMode};
 
 use super::*;
 use crate::link::{AtReady, NORMAL_OWNED, Route, owned as route, start_scripted_owned};
@@ -40,7 +40,7 @@ fn counted(mode: StartMode, normal: Relaunch, touches: &Arc<AtomicUsize>) -> Rou
             touches.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }),
-        mode,
+        mode.into(),
         ProductIdentity::DEV,
         normal,
     )
@@ -110,6 +110,32 @@ fn production_draw_ends_at_its_first_loss() {
     assert_eq!(relaunches.load(Ordering::SeqCst), 0);
     assert_eq!(touches.load(Ordering::SeqCst), 1);
     assert!(!link.retries());
+}
+
+#[test]
+fn a_capped_link_cannot_start_a_fresh_budget_after_loss() {
+    let start = ParentBoundStart {
+        mode: StartMode::Normal,
+        live_budget: Some(0),
+    };
+    let route = route(
+        AtReady::new(|| Ok(())),
+        start,
+        ProductIdentity::DEV,
+        NORMAL_OWNED,
+    )
+    .expect("the Mac's Dev edition owns its brain");
+    let child = Child::default();
+    let lose = held_after_commit(&child);
+    let (link, states) = owned_link(route, &child, Then::ExitsAfterCommit(0), |_, _, _| {
+        panic!("a capped link may not relaunch")
+    });
+    assert!(!link.retries(), "no Retry can reset the cap");
+    until(&states, connected);
+    drop(lose);
+    until(&states, failed);
+    worker_ended(&link);
+    assert_eq!(link.reason(), Some(LinkRefusal::Lost));
 }
 
 /// Production's Normal relaunches a lost brain once, running the step at READY again, and a
@@ -361,7 +387,7 @@ fn a_refused_step_at_a_later_ready_fails_that_attempt_with_its_kind() {
     let (events, states) = async_channel::unbounded();
     let route = route(
         AtReady::new(|| Err(FirstTouchError::Refused)),
-        StartMode::Normal,
+        StartMode::Normal.into(),
         ProductIdentity::DEV,
         Relaunch::Ordinary,
     )

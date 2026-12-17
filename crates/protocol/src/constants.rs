@@ -282,6 +282,39 @@ pub const PARENT_BOUND: &str = "--parent-bound";
 /// `first-light` debug brain accepts it.
 pub const DRAW_REPLAY_ARG: &str = "--draw-replay";
 
+/// An optional count of model requests on a debug parent-bound launch.
+pub const LIVE_BUDGET_ARG: &str = "--live-budget=";
+
+/// What the shell starts its owned brain to serve, and its optional live request cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParentBoundStart {
+    /// Configured engines or the offline drawing replay.
+    pub mode: StartMode,
+    /// The model request limit for this launch, including zero; `None` is uncapped.
+    pub live_budget: Option<u32>,
+}
+
+impl From<StartMode> for ParentBoundStart {
+    fn from(mode: StartMode) -> Self {
+        Self {
+            mode,
+            live_budget: None,
+        }
+    }
+}
+
+/// Reads a request count. Callers decide whether malformed input refuses the start or caps at zero.
+#[must_use]
+pub fn live_budget_count(value: &str) -> Option<u32> {
+    value.trim().parse().ok()
+}
+
+/// The explicit argument carrying an approved cap to the next process.
+#[must_use]
+pub fn live_budget_arg(count: u32) -> String {
+    format!("{LIVE_BUDGET_ARG}{count}")
+}
+
 /// The model slug the offline drawing replay answers as, on the `ChatGpt` connection.
 pub const DRAW_REPLAY_MODEL: &str = "draw-replay";
 

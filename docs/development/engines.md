@@ -610,12 +610,24 @@ authentication and billing categories, instead of deriving a cause from the noti
 The Messages 401 keeps the post's exact send key as it retires the credential. Claude Code's
 sign-out is only a confirmed Status result after the seed.
 
-A dev build caps its requests with `KUMOCHI_LIVE_BUDGET` (`Budget::from_env`), except the macOS
-parent-bound start, whose brain has an empty environment and so no cap; a release build has none
-either. A round refused for a spent budget is saved with the `LiveBudgetSpent` cause on every
-route, and inline compaction records every failure's real cause, never a delivery the run can't
-prove. Each round is one start; the coordinator's tool loop starts the next, unless a clean
-draw-only round ended the run (runs.md, "The tool loop").
+Detached Windows debug builds read `KUMOCHI_LIVE_BUDGET` (`Budget::from_env`), unchanged. For an
+approved macOS live check, stage a NativeShell Dev bundle with `mac-bundle --shell nsh
+--live-budget=<count>`, then pass its printed argument to the staged app:
+
+```sh
+open -n "$APP" --args --live-budget=2
+```
+
+The count is an unsigned 32-bit value; zero refuses all model requests. Staging doesn't launch
+the shell. The owned pair passes the cap as a launch argument and keeps the brain's environment
+empty. The brain logs `live_budget` on its start line when capped, and the link can't start a new
+brain to reset the cap. Ordinary Mac launches and release builds are uncapped. The cap applies
+to model requests, not OAuth or catalog calls.
+
+A round refused for a spent budget is saved with the `LiveBudgetSpent` cause on every route,
+and inline compaction records every failure's real cause, never a delivery the run can't prove.
+Each round is one start; the coordinator's tool loop starts the next, unless a clean draw-only
+round ended the run (runs.md, "The tool loop").
 
 ## The Claude Code stream
 

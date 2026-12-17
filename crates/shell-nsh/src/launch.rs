@@ -1,13 +1,16 @@
 //! The shell's launch flags: `--quit-after-ms=<1..=120000>`, in a Gate build
 //! `--open-typing-after-ms=<1..=120000>` and `--kumo-preset=<state>[:<option>]...`, and where
-//! [`draw_admission`] admits it `--draw-timing`, each at most once, and nothing else.
+//! [`draw_admission`] admits it `--draw-timing`. An owned Dev start can take `--live-budget=<count>`
+//! in a debug build. Each flag comes at most once.
 
 use std::ffi::OsString;
 use std::time::Duration;
 
 use kumochi_protocol::constants::{
-    self, DrawRefusal, GATE_IDENTITY, ProductIdentity, Side, StartMode,
+    self, DrawRefusal, GATE_IDENTITY, LIVE_BUDGET_ARG, ProductIdentity, Side, StartMode,
+    live_budget_count,
 };
+use kumochi_shell_core::platform::admits_owned;
 use kumochi_shell_core::startup::quit_after_ms;
 
 use crate::ui::kumo::Preset;
@@ -24,6 +27,7 @@ pub(crate) struct Launch {
     /// Whether the shell asks the brain's offline drawing replay once, as soon as its pair admits
     /// turns; only where [`draw_admission`] admits it.
     pub(crate) draw_timing: bool,
+    pub(crate) live_budget: Option<u32>,
 }
 
 /// Why the flags were refused. Unit variants only, so no argument value is kept or shown.
@@ -43,6 +47,12 @@ pub(crate) enum LaunchError {
     KumoRepeated,
     #[error("--draw-timing comes at most once")]
     DrawTimingRepeated,
+    #[error("--live-budget needs a u32 count")]
+    LiveBudget,
+    #[error("--live-budget comes at most once")]
+    LiveBudgetRepeated,
+    #[error("--live-budget needs an owned Dev debug start")]
+    LiveBudgetUnavailable,
     #[error("unknown launch flag")]
     Unknown,
 }
@@ -50,10 +60,17 @@ pub(crate) enum LaunchError {
 impl Launch {
     /// The flags in `args`, the program name left out.
     pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Self, LaunchError> {
-        if constants::SCOPED_GATE {
-            return Self::scoped_gate(args);
+        let launch = if constants::SCOPED_GATE {
+            Self::scoped_gate(args)
+        } else {
+            Self::parse_in::<GATE_IDENTITY>(draw_admission(StartMode::Draw), args)
+        }?;
+        if launch.live_budget.is_some()
+            && !(cfg!(debug_assertions) && admits_owned(ProductIdentity::ACTIVE))
+        {
+            return Err(LaunchError::LiveBudgetUnavailable);
         }
-        Self::parse_in::<GATE_IDENTITY>(draw_admission(StartMode::Draw), args)
+        Ok(launch)
     }
 
     fn scoped_gate(args: impl Iterator<Item = OsString>) -> Result<Self, LaunchError> {
@@ -71,8 +88,16 @@ impl Launch {
     ) -> Result<Self, LaunchError> {
         let (mut quit_after, mut open_typing_after, mut kumo) = (None, None, None);
         let mut draw_timing = false;
+        let mut live_budget = None;
         for arg in args {
             let arg = arg.to_str().ok_or(LaunchError::Unknown)?;
+            if let Some(value) = arg.strip_prefix(LIVE_BUDGET_ARG) {
+                let count = live_budget_count(value).ok_or(LaunchError::LiveBudget)?;
+                if live_budget.replace(count).is_some() {
+                    return Err(LaunchError::LiveBudgetRepeated);
+                }
+                continue;
+            }
             if timing == Ok(StartMode::Draw) && arg == "--draw-timing" {
                 if std::mem::replace(&mut draw_timing, true) {
                     return Err(LaunchError::DrawTimingRepeated);
@@ -106,6 +131,7 @@ impl Launch {
             open_typing_after,
             kumo,
             draw_timing,
+            live_budget,
         })
     }
 }
@@ -139,7 +165,36 @@ mod tests {
             open_typing_after: None,
             kumo: None,
             draw_timing: false,
+            live_budget: None,
         }
+    }
+
+    #[test]
+    fn a_dev_mac_takes_an_explicit_live_budget() {
+        let takes_budget = cfg!(debug_assertions)
+            && kumochi_protocol::platform::Os::CURRENT == kumochi_protocol::platform::Os::MacOs;
+        for (flag, count) in [("--live-budget=0", 0), ("--live-budget=2", 2)] {
+            let expected = if takes_budget {
+                Ok(Launch {
+                    live_budget: Some(count),
+                    ..after(500)
+                })
+            } else {
+                Err(LaunchError::LiveBudgetUnavailable)
+            };
+            assert_eq!(parse(&["--quit-after-ms=500", flag]), expected);
+        }
+        for flag in [
+            "--live-budget=",
+            "--live-budget=-1",
+            "--live-budget=4294967296",
+        ] {
+            assert_eq!(parse(&[flag]), Err(LaunchError::LiveBudget));
+        }
+        assert_eq!(
+            parse(&["--live-budget=0", "--live-budget=1"]),
+            Err(LaunchError::LiveBudgetRepeated)
+        );
     }
 
     #[test]
@@ -184,6 +239,7 @@ mod tests {
                     open_typing_after: None,
                     kumo: None,
                     draw_timing: false,
+                    live_budget: None,
                 }),
             ),
         ] {

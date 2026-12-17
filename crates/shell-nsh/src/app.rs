@@ -256,6 +256,7 @@ const DRAW_FIXTURE: &str = "Draw the timing fixture.";
 #[derive(Clone, PartialEq, Props)]
 struct EmptyAppProps {
     quit_after_ms: Option<u64>,
+    live_budget: Option<u32>,
 }
 
 /// The dock's app. Its tasks follow the link, bind its window, place it and quit it once.
@@ -312,8 +313,9 @@ impl Component for EmptyApp {
                 }
             })
         });
-        let (drawing, link, events) =
-            shell::linked(started, |draws| shell::started(draws.then(text_profiles)));
+        let (drawing, link, events) = shell::linked(started, |draws| {
+            shell::started(draws.then(text_profiles), props.live_budget)
+        });
         let cuts = CutView::default();
         let cleanups = watch_platform(link.clone(), natives.clone(), cuts.clone());
         let shortcut = global::<ShortcutSection>();
@@ -1113,11 +1115,13 @@ pub(crate) fn run(launch: &Launch, deadline: Option<Instant>, backstop: Backstop
         .get()
         .and_then(|preset| preset.look)
         .unwrap_or_default();
+    let live_budget = launch.live_budget;
     let root = Root::new::<EmptyApp>(move || EmptyAppProps {
         quit_after_ms: deadline.map(|deadline| {
             let left = deadline.saturating_duration_since(Instant::now());
             u64::try_from(left.as_millis()).unwrap_or(u64::MAX)
         }),
+        live_budget,
     })
     .app_id(constants::SHELL_APP_ID)
     .capabilities(app_capabilities())

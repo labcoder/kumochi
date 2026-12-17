@@ -67,7 +67,10 @@ impl Host for Unsupported {
     }
 
     /// Never reached, since `start` refuses first.
-    fn link(_events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)> {
+    fn link(
+        _events: Sender<LinkEvent>,
+        _live_budget: Option<u32>,
+    ) -> std::io::Result<(LinkHandle, LinkStart)> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 

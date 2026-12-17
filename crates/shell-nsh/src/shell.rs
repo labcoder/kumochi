@@ -3287,11 +3287,12 @@ pub(crate) fn linked<D>(
 /// nothing then holds the sender, so no clone of it outlives the link.
 pub(crate) fn started(
     profiles: Option<impl FnMut(Instant) -> DrawingText + Send + 'static>,
+    live_budget: Option<u32>,
 ) -> (Option<LinkHandle>, Receiver<LinkEvent>) {
     // Unbounded and always drained: a stopped link can't strand the pump behind its own events.
     let (sender, events) = async_channel::unbounded();
     let link = kumochi_scene::deferred::start()
-        .and_then(|()| Os::link(sender))
+        .and_then(|()| Os::link(sender, live_budget))
         .and_then(|(link, start)| {
             let mut profiles = profiles;
             let sample = move |now| {

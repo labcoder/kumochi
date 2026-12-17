@@ -352,12 +352,14 @@ On the Mac:
 - `containment` opens the helpers gate ([processes.md](processes.md), "The helpers lock"). No
   leaf starts: worker assembly needs Kernel containment, so voice, Claude Code, the screen worker
   and speech stay unavailable.
-- The engine sends within the budget the prerequisites are given. Production passes
-  `Budget::from_env()`, as Detached does (`Ordinary::production`), but the macOS shell starts this
-  brain with an empty environment, so `KUMOCHI_LIVE_BUDGET` never reaches it and there's no cap, and a bounded Mac live session is bounded by its brief.
-  OAuth and catalog traffic don't draw on it. Tests inject their own budget and read its shared
-  count. The fixtures that assert no request was sent hold one that counts every request. The
-  draw replay's single run comes from its own receipt, not from this budget.
+- The engine sends within the budget the prerequisites are given. An approved Mac live check can
+  pass `--live-budget=<count>` to the shell. The owned pair launch passes the validated count to
+  the parent-bound brain in its arguments, not its environment, which stays empty. The brain's
+  start log records the cap, and the shell does not relaunch or offer Retry for a capped brain:
+  a fresh brain would reset the count. An ordinary Mac launch has no cap. The detached Windows
+  path still reads `KUMOCHI_LIVE_BUDGET` in debug builds. OAuth and catalog traffic don't draw on
+  the model-request budget. The draw replay's single run comes from its own receipt, not from
+  this budget.
 
 ## Crates
 
