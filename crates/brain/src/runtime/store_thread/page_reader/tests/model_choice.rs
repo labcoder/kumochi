@@ -103,21 +103,55 @@ fn a_cancelled_or_late_read_answers_failed() {
     }
 }
 
-/// A read cancelled by its owner (a lost pair, a quit) is an expected no-op: it answers
-/// Failed without the failure warning. Mutation: log every failed read as a failure.
-#[test]
-fn a_cancelled_read_is_quiet() {
+fn quiet_read(control: Control) -> String {
     let captured = crate::test_support::Captured::default();
     let _guard = captured.install();
-    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let read = ModelRead {
         session: 1,
         request: 1,
         thread: TASK,
-        control: Control::new(std::time::Instant::now() + READ_TIME).observe(cancel),
+        control,
     };
-    let reply = context::read_model(None, read, || {});
-    assert_eq!(answered(reply), (1, ChoiceRead::Failed));
-    let text = captured.text();
+    assert_eq!(
+        answered(context::read_model(None, read, || {})),
+        (1, ChoiceRead::Failed)
+    );
+    captured.text()
+}
+
+/// A read ended by its own owner (a lost pair, a quit) is an expected no-op: it answers Failed
+/// at debug, never as a failure. Mutation: log it as a failure.
+#[test]
+fn a_cancelled_read_is_quiet() {
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let text = quiet_read(Control::new(std::time::Instant::now() + READ_TIME).owned_by(cancel));
+    assert!(
+        text.contains("a cancelled model choice read answered nothing"),
+        "{text}"
+    );
     assert!(!text.contains("a model choice read failed"), "{text}");
+}
+
+/// A read that ran out of time is a failure: its pair is still live and the answer is lost.
+/// Mutation: quiet every failed read.
+#[test]
+fn an_expired_read_still_warns() {
+    let text = quiet_read(Control::new(std::time::Instant::now()));
+    assert!(text.contains("a model choice read failed"), "{text}");
+    assert!(
+        !text.contains("a cancelled model choice read answered nothing"),
+        "{text}"
+    );
+}
+
+/// A store closing under a live pair is an ending, not the pair's cancel: it still warns.
+#[test]
+fn a_store_closing_still_warns() {
+    let closed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let text = quiet_read(Control::new(std::time::Instant::now() + READ_TIME).observe(closed));
+    assert!(text.contains("a model choice read failed"), "{text}");
+    assert!(
+        !text.contains("a cancelled model choice read answered nothing"),
+        "{text}"
+    );
 }

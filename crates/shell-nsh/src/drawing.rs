@@ -223,6 +223,8 @@ pub(crate) struct Drawings {
     refuse: bool,
     /// The quit's wait for the host's proof: dropped once no retire is out.
     proved: Option<Sender<()>>,
+    /// The quit began: the host is retired for the last time and no drawing is refused again.
+    quitting: bool,
     /// A cut is owed to the painter. Owing one twice owes one.
     cut: bool,
     /// The dock's last settled placement, which drawings keep clear of.
@@ -302,6 +304,7 @@ impl Drawings {
             restack: Restack::None,
             refuse: false,
             proved: None,
+            quitting: false,
             cut: false,
             dock: None,
             placed: None,
@@ -609,7 +612,7 @@ impl Driver<'_> {
                     tick: Some(tick), ..
                 },
             ) => self.frame(tick.at, tick.interval),
-            Some(Report::Barrier { .. }) => owner::overdue(self, now),
+            Some(Report::Barrier { .. }) => self.overdue(now),
             Some(Report::Warmed | Report::Stopped { .. }) => self.drawings.warmed = true,
             _ => {}
         }
@@ -625,11 +628,11 @@ impl Driver<'_> {
         }
         if let Some(due) = self.drawings.painter.next_due().filter(|due| *due <= now) {
             self.drawings.asked = Some(due);
-            owner::overdue(self, now);
+            self.overdue(now);
         }
         if self.drawings.mismatch.is_some_and(|at| at <= now) {
             self.drawings.mismatch = Some(now + SCALE_WAIT);
-            owner::refuse(self, now);
+            self.refuse(now);
         }
     }
 
@@ -691,10 +694,31 @@ impl Driver<'_> {
         if self.link.is_quitting() {
             self.retire_last();
         }
+        if self.drawings.quitting {
+            // The quit is an ending, not a failure: the last retire may leave the sample
+            // unshowable, and its scenes go with the session instead of being refused.
+            self.drawings.refuse = false;
+            return;
+        }
         let refused = std::mem::take(&mut self.drawings.refuse) || self.sync_host().is_err();
         if refused {
             owner::refuse(self, Instant::now());
             self.drawings.refuse = self.sync_host().is_err();
+        }
+    }
+
+    /// Refuses every drawing as failed, unless the quit began: a quit ends its scenes with the
+    /// session and reports no failure.
+    fn refuse(&mut self, now: Instant) {
+        if !self.drawings.quitting {
+            owner::refuse(self, now);
+        }
+    }
+
+    /// Asks after an overdue host, unless the quit began: its retire is already the last one.
+    fn overdue(&mut self, now: Instant) {
+        if !self.drawings.quitting {
+            owner::overdue(self, now);
         }
     }
 
@@ -840,6 +864,7 @@ impl Driver<'_> {
     /// The quit began: the host is retired for the last time, and `proved` is held until its
     /// proof, so the quit can wait for it.
     pub(crate) fn quit(&mut self, proved: Sender<()>) {
+        self.drawings.quitting = true;
         self.retire_last();
         self.drawings.proved = self.drawings.host.awaiting().then_some(proved);
     }

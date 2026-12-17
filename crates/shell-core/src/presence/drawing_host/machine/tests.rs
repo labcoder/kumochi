@@ -755,6 +755,11 @@ fn a_second_end_before_a_paint_counts_is_the_last_retire_and_refuses_every_later
         (LOST, vec![]),
         "refused before the proof, with no second retire"
     );
+    assert_eq!(
+        rig.overdue(2),
+        (true, vec![]),
+        "the last retire is still overdue outside a quit"
+    );
     assert_eq!(rig.retired(2, true), (OK, vec![Gone(2)]));
     assert_eq!(rig.state(), State::Lost { host: None });
     assert_eq!(
@@ -840,24 +845,13 @@ fn quit_opens_nothing_again_from_any_state() {
     assert_eq!(rig.sync(false), (OK, vec![Hidden(1), Retire(1, false)]));
     rig.quit();
     assert_eq!(rig.calls(), [], "a retire already out is not sent again");
-    assert_eq!(rig.overdue(1), (false, vec![]), "the quit refuses nothing");
+    assert_eq!(rig.overdue(1), (true, vec![]));
     assert_eq!(rig.retired(1, true), (OK, vec![Gone(1)]));
     assert_eq!(
         rig.state(),
         State::Lost { host: None },
         "and it was the last"
     );
-}
-
-/// The quit's retire is the last one: a late one refuses nothing, so its scenes are cleared
-/// with the quit rather than failed. Mutation: refuse a late retire after the quit too.
-#[test]
-fn a_host_retiring_for_the_quit_is_never_refused_as_overdue() {
-    let mut rig = Rig::showing();
-    rig.quit();
-    assert_eq!(rig.calls(), [Hidden(1), Retire(1, false)]);
-    assert_eq!(rig.overdue(1), (false, vec![]));
-    assert_eq!(rig.overdue(1), (false, vec![]));
 }
 
 #[test]

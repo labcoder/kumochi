@@ -1199,10 +1199,11 @@ fn the_quit_holds_its_proof_until_the_retire_answers_and_opens_nothing_after() {
     let [request] = retires(&rig.stage().controls())[..] else {
         panic!("the quit retires the host");
     };
+    let heard = rig.heard();
     assert_eq!(
-        failures(&rig.heard()),
-        1,
-        "refused while the proof is withheld"
+        failures(&heard),
+        0,
+        "the quit ends its scenes, it doesn't fail them: {heard:?}"
     );
     assert_eq!(proof.try_recv(), Err(TryRecvError::Empty));
     let retired = rig.stage().report(Report::Retired {
@@ -1218,7 +1219,11 @@ fn the_quit_holds_its_proof_until_the_retire_answers_and_opens_nothing_after() {
     rig.work();
     rig.driver().settle();
     assert_eq!(opens(&rig.stage().controls()), []);
-    assert_eq!(failures(&rig.heard()), 1, "the new drawing is refused");
+    assert_eq!(
+        failures(&rig.heard()),
+        0,
+        "a drawing after the quit goes with it"
+    );
 }
 
 #[test]

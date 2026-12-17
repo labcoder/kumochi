@@ -727,7 +727,7 @@ mod tests {
         assert_eq!(queue.admit_page(8, 7), None);
         assert_eq!(queue.admit_page(8, 9), None, "write is still in progress");
         queue.wrote();
-        assert_eq!(key.control.check(), Err(crate::recall::Error::Ended));
+        assert_eq!(key.control.check(), Err(crate::recall::Error::Cancelled));
         assert_eq!(queue.pop(Instant::now()), None, "no duplicate or run frame");
         queue.wrote();
 
@@ -754,13 +754,16 @@ mod tests {
         assert_eq!(queue.frames_for_tests(), 0);
         assert!(queue.reads_ended());
         queue.end_reads();
-        assert_eq!(second.control.check(), Err(crate::recall::Error::Ended));
+        assert_eq!(second.control.check(), Err(crate::recall::Error::Cancelled));
         let current = queue.admit_page(4, 1).unwrap();
         queue.push_page(&first, vec![2]);
         assert!(queue.accepts_page(&current));
         assert_eq!(queue.frames_for_tests(), 0);
         drop(queue);
-        assert_eq!(current.control.check(), Err(crate::recall::Error::Ended));
+        assert_eq!(
+            current.control.check(),
+            Err(crate::recall::Error::Cancelled)
+        );
     }
 
     #[test]

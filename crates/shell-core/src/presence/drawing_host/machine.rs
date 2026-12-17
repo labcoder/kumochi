@@ -368,13 +368,11 @@ impl<H: Copy + Eq> DrawingHost<H> {
                 self.retire(p, frames, host, None, t);
                 true
             }
-            // The quit's retire is the last one: the shell is ending, so its drawings
-            // are cleared with it, never refused as failures.
             State::Retiring {
                 host: open,
                 asked,
                 late: false,
-            } if open == host && !self.last => {
+            } if open == host => {
                 self.state = State::Retiring {
                     host,
                     asked,

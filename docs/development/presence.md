@@ -802,8 +802,7 @@ drops it. The frame step never cuts. A compound dispatch can cut twice, through 
 consumption or a refused send; the renderer holds a barrier sent while one is out and replaces any
 other that waits. `overdue` asks `Port::host_overdue`, which retires a host past one of its
 deadlines, and then refuses every drawing as failed. A shell asks it on a tick and at the painter's
-next deadline, never from the frame step. The quit's retire is the last one: once a host retires
-for the quit, a late one refuses nothing, so the quit clears its scenes instead of failing them.
+next deadline, never from the frame step.
 
 `presenter/text_profile.rs` in shell-core holds the drawing font's startup sample, with no GPUI
 import: the corpus, the weights and sizes it is measured at, the floors and the padding, behind a
