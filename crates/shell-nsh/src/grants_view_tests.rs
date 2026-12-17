@@ -230,7 +230,10 @@ impl Component for Rows {
         }
         rows(
             screen,
-            Rc::new(|press| ASKED.with_borrow_mut(|asked| asked.push(press))),
+            Some(Rc::new(|press| {
+                ASKED.with_borrow_mut(|asked| asked.push(press));
+            })),
+            nsh_core::element::stored(0),
         )
     }
 }
@@ -415,9 +418,11 @@ fn an_allowed_attempt_is_announced_once_while_its_row_shows() {
 
 thread_local! {
     static PREFERRED: RefCell<Vec<(u64, GrantPress)>> = const { RefCell::new(Vec::new()) };
+    static HOSTS: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
 }
 
-/// Settings' shared content on Privacy, as both Settings hosts mount it, with the keys' row.
+/// Settings' shared content on Privacy, as each Settings host mounts it over the same settings,
+/// with the keys' row: `HOSTS` copies, as while the panel hands Settings to the pop-out.
 struct Privacy;
 
 impl Component for Privacy {
@@ -428,25 +433,207 @@ impl Component for Privacy {
         use crate::platform::settings_view::{self, PreferencePress, Settings};
         use kumochi_shell_core::presence::navigation::Section;
 
-        let mut screen = FIRST.take().expect("a first screen");
-        screen.appearance_generation = Some(4);
-        settings_view::content(
-            Settings {
-                screen: signal(screen),
-                ..Settings::new(crate::platform::shortcut_section)
-            },
-            || Section::Privacy,
-            (px(160.0), settings_view::section_refs()),
-            |_| {},
-            |generation, press| {
-                if let PreferencePress::Grant(press) = press {
-                    PREFERRED.with_borrow_mut(|all| all.push((generation, press)));
+        let settings = Settings {
+            screen: signal(FIRST.take().expect("a first screen")),
+            ..Settings::new(crate::platform::shortcut_section)
+        };
+        if let Some(screens) = SCREENS.take() {
+            nsh_core::element::spawn(async move {
+                while let Ok(next) = screens.recv().await {
+                    settings.screen.set(next);
                 }
-            },
-            |_, _| {},
-            (|| true, |_| {}),
+            });
+        }
+        view().children(
+            (0..HOSTS.get())
+                .map(|_| {
+                    settings_view::content(
+                        settings,
+                        || Section::Privacy,
+                        (px(160.0), settings_view::section_refs()),
+                        |_| {},
+                        |generation, press| {
+                            if let PreferencePress::Grant(press) = press {
+                                PREFERRED.with_borrow_mut(|all| all.push((generation, press)));
+                            }
+                        },
+                        |_, _| {},
+                        (|| true, |_| {}),
+                    )
+                    .into_element()
+                })
+                .collect::<Vec<_>>(),
         )
     }
+}
+
+/// The keys' row on Privacy under settings view 4, in `hosts` Settings hosts of one shown and
+/// focused window, with a route for later screens.
+fn privacy(
+    rows: &[GrantRow],
+    allowed: (u64, Option<Grant>),
+    hosts: usize,
+) -> (
+    Core<ApproxTextEngine>,
+    Vec<MountItem>,
+    async_channel::Sender<Screen>,
+) {
+    let (post, screens) = async_channel::bounded(1);
+    FIRST.set(Some(on_view(shown(rows, allowed), Some(4))));
+    SCREENS.set(Some(screens));
+    HOSTS.set(hosts);
+    PREFERRED.take();
+    let mut core = Core::new(ApproxTextEngine, Size::new(Points(560.0), Points(900.0)));
+    window(&mut core, Shown::Visible);
+    core.mount_root(&Root::new::<Privacy>(|| ()));
+    let items = core.commit().expect("Privacy mounted").items;
+    (core, items, post)
+}
+
+fn on_view(mut screen: Screen, generation: Option<u64>) -> Screen {
+    screen.appearance_generation = generation;
+    screen
+}
+
+/// Shows the window, or hides it as the Mac's Hide does, without a minimize or a lost focus.
+fn window(core: &mut Core<ApproxTextEngine>, shown: Shown) {
+    let mut state = WindowState::default();
+    state.visible = shown == Shown::Visible;
+    state.focused = true;
+    core.set_environment(Environment {
+        window_state: Some(state),
+        ..Environment::default()
+    });
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Shown {
+    Visible,
+    Hidden,
+}
+
+/// Hands the mounted view `screen`: what it announced, and every mount item it changed.
+fn screen_to(
+    core: &mut Core<ApproxTextEngine>,
+    post: &async_channel::Sender<Screen>,
+    screen: Screen,
+) -> Vec<MountItem> {
+    post.try_send(screen).expect("room for one screen");
+    core.run_component_tasks();
+    core.commit().map_or_else(Vec::new, |batch| batch.items)
+}
+
+/// Whether the control `label` names is disabled, as last drawn.
+fn disabled(items: &[MountItem], label: &str) -> Option<bool> {
+    items.iter().rev().find_map(|item| match item {
+        MountItem::ViewProps { props, .. }
+            if props.accessibility.label.as_deref() == Some(label) =>
+        {
+            Some(props.accessibility.state.disabled)
+        }
+        _ => None,
+    })
+}
+
+/// Privacy's other parts redraw from every screen, but its rows stay mounted: their visit, its
+/// read on show and their announcement's count outlive a screen that changes something else.
+/// Mutation: draw the rows inside a part that reads the screen.
+#[test]
+fn a_screen_update_leaves_the_rows_mounted_and_reads_nothing() {
+    let States { on, .. } = states();
+    let (mut core, _items, post) = privacy(&[keys(on)], (3, Some(Grant::Keys)), 1);
+    assert!(matches!(PREFERRED.take()[..], [(4, GrantPress::Check)]));
+    let mut other = on_view(shown(&[keys(on)], (3, Some(Grant::Keys))), Some(4));
+    other.assistant = "Mochi".into();
+    screen_to(&mut core, &post, other);
+    assert_eq!(PREFERRED.take(), []);
+}
+
+/// While the panel hands Settings to the pop-out, both hosts show Privacy for a moment: an attempt
+/// allowed then is said once, not once per host. Mutation: let each mount announce for itself.
+#[test]
+fn two_hosts_showing_the_row_announce_an_allowed_attempt_once() {
+    let States { on, .. } = states();
+    let (mut core, _items, post) = privacy(&[keys(on)], (3, Some(Grant::Keys)), 2);
+    let items = screen_to(
+        &mut core,
+        &post,
+        on_view(shown(&[keys(on)], (4, Some(Grant::Keys))), Some(4)),
+    );
+    assert_eq!(announced(&items), ["Input Monitoring allowed"]);
+}
+
+/// A hidden window's rows say nothing of an attempt allowed meanwhile, and showing the window
+/// again doesn't replay it. Mutation: announce whatever the window's state.
+#[test]
+fn rows_in_a_hidden_window_announce_nothing_then_or_on_return() {
+    let States { on, .. } = states();
+    let (mut core, _items, post) = privacy(&[keys(on)], (3, Some(Grant::Keys)), 1);
+    window(&mut core, Shown::Hidden);
+    core.commit();
+    let allowed = on_view(shown(&[keys(on)], (4, Some(Grant::Keys))), Some(4));
+    assert_eq!(
+        announced(&screen_to(&mut core, &post, allowed)),
+        Vec::<String>::new()
+    );
+    window(&mut core, Shown::Visible);
+    core.commit();
+    let mut reopen = keys(on);
+    reopen.reopen = true;
+    let back = on_view(shown(&[reopen], (4, Some(Grant::Keys))), Some(4));
+    assert_eq!(
+        announced(&screen_to(&mut core, &post, back)),
+        Vec::<String>::new()
+    );
+}
+
+/// While the link reconnects there's no settings view to send under, so the row's buttons are
+/// disabled, as Clear chat is; they work again once a view returns. Mutation: leave them enabled.
+#[test]
+fn the_row_s_buttons_are_disabled_while_there_is_no_settings_view() {
+    let States { prompt, .. } = states();
+    let (mut core, items, post) = privacy(&[keys(prompt)], (0, None), 1);
+    assert_eq!(disabled(&items, "Input Monitoring, Allow"), Some(false));
+    let offline = screen_to(
+        &mut core,
+        &post,
+        on_view(shown(&[keys(prompt)], (0, None)), None),
+    );
+    assert_eq!(disabled(&offline, "Input Monitoring, Allow"), Some(true));
+    let back = screen_to(
+        &mut core,
+        &post,
+        on_view(shown(&[keys(prompt)], (0, None)), Some(5)),
+    );
+    assert_eq!(disabled(&back, "Input Monitoring, Allow"), Some(false));
+    PREFERRED.take();
+    assert!(core.component_event(
+        labelled_button(&back, "Input Monitoring, Allow"),
+        EventKind::Press,
+        &EventPayload::None
+    ));
+    assert!(
+        matches!(
+            PREFERRED.take()[..],
+            [(5, GrantPress::Ask { how: How::Main, .. })]
+        ),
+        "the press goes out under the new view"
+    );
+}
+
+fn labelled_button(items: &[MountItem], label: &str) -> nsh_core::NodeId {
+    items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref() == Some(label) =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no {label}"))
 }
 
 /// Privacy shows the keys' row and hands its presses on as the settings view's grant presses,
@@ -454,18 +641,7 @@ impl Component for Privacy {
 #[test]
 fn privacy_hands_its_rows_presses_on_under_the_settings_view() {
     let States { prompt, .. } = states();
-    FIRST.set(Some(shown(&[keys(prompt)], (0, None))));
-    PREFERRED.take();
-    let mut core = Core::new(ApproxTextEngine, Size::new(Points(560.0), Points(900.0)));
-    let mut focused = WindowState::default();
-    focused.visible = true;
-    focused.focused = true;
-    core.set_environment(Environment {
-        window_state: Some(focused),
-        ..Environment::default()
-    });
-    core.mount_root(&Root::new::<Privacy>(|| ()));
-    let items = core.commit().expect("Privacy mounted").items;
+    let (mut core, items, _post) = privacy(&[keys(prompt)], (0, None), 1);
     assert!(core.component_event(
         button(&items, "Allow"),
         EventKind::Press,

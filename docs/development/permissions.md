@@ -158,12 +158,17 @@ it's for, and a line and buttons for its state:
 Every section that draws rows holds a `Visit` from `grants_view::visit`, the shortcut editor
 too. Showing it, or its window taking focus again, sends `Check`, and the pump reads every row
 with `refresh`; nothing else reads, and a read never asks. Privacy mounts its rows only while
-Settings shows, so leaving it ends the visit. Its presses go out as the settings view's grant
-presses, which both Settings hosts gate as they gate every preference press.
+Settings shows, so leaving it ends the visit. Privacy's other parts each redraw from the screen
+on their own, so a screen that changes something else leaves the rows mounted and reads
+nothing. Their presses go out as the settings view's grant presses, which both Settings hosts
+gate as they gate every preference press. While there's no settings view, as while the link
+reconnects, the rows have no route and every button is disabled, as **Clear Kumo's chat** is.
 
-The machine's `Say` stays in the pump: an attempt that ends allowed raises the display's count,
-and a rows view that shows announces the grant once, so the announcement is scoped to the page
-that shows the row. A view mounted later doesn't repeat it.
+The machine's `Say` stays in the pump: an attempt that ends allowed raises the display's count.
+A rows view announces a rise it sees while its window is shown and not minimized, once across
+both Settings hosts: they share the last count announced, so the panel handing Settings to the
+pop-out says it once. Each view spends every rise it sees, shown or not, so a view mounted
+later, or a window shown again, doesn't repeat it.
 
 ## The helper's place
 
