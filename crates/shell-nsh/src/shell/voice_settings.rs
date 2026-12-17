@@ -230,6 +230,20 @@ impl fmt::Debug for Devices {
 }
 
 impl Shell {
+    /// The first Spoken Replies install ended its snapshot: a pair opened Off takes the checkbox's
+    /// switch through the shared rule, once. A refusal stays refused, with no retry of its own.
+    pub(super) fn offer_deferred_talk_back(&mut self, generation: u64) {
+        let Some(session) = self
+            .session
+            .as_ref()
+            .filter(|session| session.generation() == generation)
+        else {
+            return;
+        };
+        let Self { prefs, link, .. } = self;
+        let _offered = prefs.send_deferred_talk_back(|| link.send_talk_back(session, true));
+    }
+
     pub(super) fn voice_host(&self) -> VoiceHost<'static> {
         VoiceHost {
             models: self.voice_models,
@@ -545,7 +559,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use kumochi_protocol::message::{DockPosition, Incarnation, PartState, VoiceView};
+    use kumochi_protocol::message::{DockPosition, Incarnation, PartState, SettingsOp, VoiceView};
     use kumochi_shell_core::link::LinkEvent;
 
     use super::*;
@@ -564,6 +578,70 @@ mod tests {
         };
         assert!(!listed(&mut shell, Devices::with::<true, false>()));
         assert!(listed(&mut shell, Devices::with::<true, true>()));
+    }
+
+    #[test]
+    fn the_first_install_asks_for_talk_back_once_and_never_retries_it() {
+        let (link, heard) = super::super::tests::recording();
+        let mut shell = Shell::new(link);
+        shell.apply(LinkEvent::Connected(Session::detached(7, Incarnation(1))));
+        let LinkEvent::Settings {
+            view: mut saved, ..
+        } = super::super::tests::settings_at(7, DockPosition::Center)
+        else {
+            unreachable!()
+        };
+        let ready = || LinkEvent::Voice {
+            generation: 7,
+            view: VoiceView {
+                speech_input: PartState::Ready,
+                spoken_replies: PartState::Ready,
+            },
+        };
+        shell.apply(LinkEvent::Settings {
+            generation: 7,
+            view: saved.clone(),
+            answer: false,
+        });
+        shell.apply(ready());
+        let talk_back = ControlToBrain::Settings(SettingsOp::SetTalkBack(true));
+        assert!(
+            !super::super::tests::controls(&heard).contains(&talk_back),
+            "an Off pair without the default asks for nothing"
+        );
+
+        saved.talk_back = true;
+        shell.apply(LinkEvent::SpokenRepliesDefaulted {
+            generation: 7,
+            view: saved.clone(),
+        });
+        assert_eq!(
+            super::super::tests::controls(&heard)
+                .iter()
+                .filter(|sent| **sent == talk_back)
+                .count(),
+            1,
+            "the idle pair saves On so its answer reconnects it speaking"
+        );
+        assert!(shell.prefs.talk_back_pending());
+
+        shell.apply(LinkEvent::Settings {
+            generation: 7,
+            view: saved.clone(),
+            answer: true,
+        });
+        assert!(!shell.prefs.talk_back_pending(), "the save is settled");
+        shell.apply(ready());
+        shell.apply(LinkEvent::Settings {
+            generation: 7,
+            view: saved,
+            answer: false,
+        });
+        shell.apply(ready());
+        assert!(
+            !super::super::tests::controls(&heard).contains(&talk_back),
+            "only the default's snapshot asks"
+        );
     }
 
     #[test]

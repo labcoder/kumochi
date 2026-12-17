@@ -2,7 +2,7 @@
 
 use std::os::fd::OwnedFd;
 
-use crate::platform::macos::pair::{self, InheritedPair, PairError};
+use super::pair::{self, InheritedPair, PairError};
 
 /// The inherited control and data descriptors, owned. Only the executable makes one, from its
 /// descriptors 3 and 4, so the library never takes a process descriptor itself.

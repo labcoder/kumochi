@@ -21,12 +21,23 @@ pub(super) mod fs;
     )
 )]
 pub(super) mod library;
+#[cfg_attr(
+    all(not(target_os = "macos"), not(test)),
+    expect(dead_code, reason = "only the Mac starts a brain on an inherited pair")
+)]
+#[expect(unsafe_code, reason = "reads the inherited sockets' options")]
+pub(super) mod pair;
 #[cfg(target_os = "macos")]
 #[expect(
     unsafe_code,
     reason = "posix_spawn, waitpid and kill keep custody of macOS workers"
 )]
 pub(super) mod process;
+#[cfg_attr(
+    all(not(target_os = "macos"), not(test)),
+    expect(dead_code, reason = "only the Mac starts a brain on an inherited pair")
+)]
+pub(super) mod stream;
 
 /// Creates the product folder owner-only when missing. Checks the final folder on an open
 /// descriptor, without following a link at its name or changing an existing folder.

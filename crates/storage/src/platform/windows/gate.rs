@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use kumochi_protocol::constants::{
     self, DATA_DIR, GATE_IDENTITY, GATE_RUN_ENV, HOST_ANCHOR_DIR, LOGS_DIR, SCOPED_GATE,
-    SCOPED_GATE_DIR, SHELL_LOCK,
+    SCOPED_GATE_DIR, SHELL_LOCK, WINDOW_STATE_DIR,
 };
 use windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData;
 
@@ -17,7 +17,6 @@ use super::{
 };
 
 const INVALID: AppDataError = AppDataError::InvalidOverride;
-const WINDOW_STATE: &str = "window-state";
 static RUN: OnceLock<GateRun> = OnceLock::new();
 
 /// The validated public scope and its pinned pair of roots, held for this process.
@@ -120,7 +119,7 @@ impl GateRun {
     pub fn shell_host() -> Result<(PathBuf, String), AppDataError> {
         let run = RUN.get().ok_or(INVALID)?;
         Ok((
-            run.pair.local.join(WINDOW_STATE),
+            run.pair.local.join(DATA_DIR).join(WINDOW_STATE_DIR),
             qualified(constants::SHELL_APP_ID, run.label, run.shell),
         ))
     }
@@ -223,7 +222,7 @@ fn claim_pair(
     held.extend([hold(parent)?, hold(&pair.local)?, hold(&pair.roaming)?]);
     contents(parent, &["local", "roaming"])?;
     let data = pair.local.join(DATA_DIR);
-    let windows = pair.local.join(WINDOW_STATE);
+    let windows = data.join(WINDOW_STATE_DIR);
     match claim {
         Claim::Shell => {
             claim_empty(pair)?;
@@ -238,10 +237,10 @@ fn claim_pair(
                 "{}.lock",
                 qualified(&format!("{SHELL_LOCK}-{session}"), label, shell)
             );
-            contents(&pair.local, &[DATA_DIR, WINDOW_STATE])?;
+            contents(&pair.local, &[DATA_DIR])?;
             contents(&pair.roaming, &[DATA_DIR])?;
             contents(&roaming, &[])?;
-            contents(&data, &[LOGS_DIR, &lock])?;
+            contents(&data, &[LOGS_DIR, &lock, WINDOW_STATE_DIR])?;
             for entry in fs::read_dir(logs).map_err(|_| INVALID)? {
                 let name = entry.map_err(|_| INVALID)?.file_name();
                 if Path::new(&name).extension().is_none_or(|ext| ext != "log")
@@ -410,7 +409,11 @@ mod tests {
         };
         assert_eq!(claim_pair(&pair, dead, label, shell).unwrap_err(), INVALID);
         assert!(!pair.local.join(HOST_ANCHOR_DIR).exists());
-        let placement = pair.local.join("window-state").join("storage.json");
+        let placement = pair
+            .local
+            .join(DATA_DIR)
+            .join(WINDOW_STATE_DIR)
+            .join("storage.json");
         fs::write(&placement, b"bounds").unwrap();
         let _held = brain().unwrap();
         assert_eq!(fs::read(placement).unwrap(), b"bounds");

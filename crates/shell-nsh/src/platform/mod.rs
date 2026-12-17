@@ -132,6 +132,8 @@ pub(crate) use windows::Windows as Os;
 #[cfg(all(test, windows))]
 pub(crate) use windows::fine_held;
 
+#[cfg(any(windows, target_os = "macos"))]
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -440,7 +442,7 @@ pub(crate) trait Aids {
     )
 )]
 pub(crate) enum GrantReport {
-    /// A read's answer, none when it failed.
+    /// The newest read's answer for its grant, none when it failed.
     Read(Grant, ReadId, Option<Seen>),
     /// Where a press led, or why nothing was asked.
     Asked(AttemptId, Result<GrantRoute, Refused>),
@@ -453,7 +455,8 @@ pub(crate) trait Grants {
     /// no rows, so nothing below is ever called.
     const GATED: &'static [Grant] = &[];
 
-    /// Reads `grant` without prompting, and tells `Read`.
+    /// Reads `grant` without prompting, and tells `Read` for the newest read of that grant; one
+    /// a newer read replaced tells nothing.
     fn read(_tell: impl Fn(GrantReport) + Clone + Send + 'static, _grant: Grant, _id: ReadId) {}
 
     /// Carries out one press the pump admitted, reading the system afresh first, and tells
@@ -625,6 +628,13 @@ pub(crate) trait Panels {
 
     /// Brings the shown quit question `ticket` to the front; whether one was there to ask.
     fn quit_activate(ticket: u64) -> bool;
+}
+
+/// `NativeShell`'s storage folder inside the profile's product folder `product`: the window
+/// placements and web storage that a throwaway profile must isolate and an erase must remove.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn window_state_dir(product: &Path) -> PathBuf {
+    product.join(kumochi_protocol::constants::WINDOW_STATE_DIR)
 }
 
 /// The text engine the platform's views lay out with, for headless tests.

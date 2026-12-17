@@ -123,6 +123,7 @@ mod tests {
                 connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
             }),
             connection: ConnectionTag(0),
+            help_instructions: None,
         };
         let ask = "a".repeat(ASK_CHARS + 1);
         let request = title_request(&snapshot, &ask);

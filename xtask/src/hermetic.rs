@@ -206,6 +206,8 @@ pub(crate) fn build(
         cargo.arg("--release");
     }
     cargo.arg("--manifest-path").arg(root.join("Cargo.toml"));
+    // Cargo's config names the checkout it runs from, not a baseline checkout it builds.
+    cargo.env("KUMOCHI_CHECKOUT", root);
     let built = live::run_bounded(cargo, BUILD_LIMIT, "the gate build")?;
     ensure!(built.success(), "the gate build failed ({built})");
     let profile = target.join(match profile {

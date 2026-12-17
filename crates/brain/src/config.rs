@@ -14,8 +14,9 @@ use crate::store::choice::StoredChoice;
 use kumochi_protocol::constants::{CONFIG_FILE, DEFAULT_ASSISTANT_NAME};
 use kumochi_protocol::message::{
     AccountView, AppearanceSettings, AssistantName, DEFAULT_WARN_ON_WORKING_QUIT, DockPosition,
-    ErrorKey, MaxFrameRate, MicrophoneId, OnboardingStep, RepoName, RunId, SettingsOp,
-    SettingsView, ShellTuning, ShortcutChord, ShortcutView, SttUnload, ThreadId, UserName,
+    ErrorKey, HelpInstructions, MaxFrameRate, MicrophoneId, OnboardingStep, RepoName, RunId,
+    SettingsOp, SettingsView, ShellTuning, ShortcutChord, ShortcutView, SttUnload, ThreadId,
+    UserName,
 };
 use kumochi_protocol::voice::VoicePart;
 use toml::{Table, Value};
@@ -40,6 +41,7 @@ const DEFAULT_REPO: &str = "default_repo";
 const DOCK_POSITION: &str = "dock_position";
 const SHOW_IN_TASKBAR: &str = "show_in_taskbar";
 const WARN_ON_WORKING_QUIT: &str = "warn_on_working_quit";
+const HELP_INSTRUCTIONS: &str = "help_instructions";
 const SHORTCUT: &str = "shortcut";
 const APPEARANCE: &str = "appearance";
 const LOOK: &str = "look";
@@ -500,6 +502,7 @@ impl Config {
             SettingsOp::SetWarnOnWorkingQuit(enabled) => {
                 table.insert(WARN_ON_WORKING_QUIT.to_owned(), Value::Boolean(enabled));
             }
+            SettingsOp::SetHelpInstructions(help) => set_help(&mut table, help),
             SettingsOp::SetShortcut(Some(chord)) => {
                 let value =
                     Value::try_from(chord).expect("a shortcut is a table of small integers");
@@ -782,6 +785,7 @@ fn view_of(table: &Table, main_thread: ThreadId, in_use: bool) -> SettingsView {
     let show_in_taskbar = stored_bool::<false>(table, SHOW_IN_TASKBAR);
     let warn_on_working_quit =
         stored_bool::<DEFAULT_WARN_ON_WORKING_QUIT>(table, WARN_ON_WORKING_QUIT);
+    let help_instructions = help_instructions_of(table);
     let voice = match table.get(VOICE) {
         None => None,
         Some(Value::Table(voice)) => Some(voice),
@@ -838,6 +842,30 @@ fn view_of(table: &Table, main_thread: ThreadId, in_use: bool) -> SettingsView {
         appearance: appearance_of(table),
         microphone: microphone_of(table),
         warn_on_working_quit,
+        help_instructions,
+    }
+}
+
+/// The saved help instructions; an invalid value reads as none and stays until the user sets it.
+fn help_instructions_of(table: &Table) -> Option<HelpInstructions> {
+    match table.get(HELP_INSTRUCTIONS) {
+        None => None,
+        Some(Value::String(text)) => HelpInstructions::new(text)
+            .ok()
+            .or_else(|| invalid(HELP_INSTRUCTIONS)),
+        Some(_) => invalid(HELP_INSTRUCTIONS),
+    }
+}
+
+/// Saves the help instructions, or removes the key when there are none.
+fn set_help(table: &mut Table, help: Option<HelpInstructions>) {
+    match help {
+        Some(help) => {
+            table.insert(HELP_INSTRUCTIONS.to_owned(), Value::String(help.into()));
+        }
+        None => {
+            table.remove(HELP_INSTRUCTIONS);
+        }
     }
 }
 
