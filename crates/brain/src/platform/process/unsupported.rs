@@ -126,7 +126,7 @@ pub struct Helper(Infallible);
 #[cfg(not(target_os = "macos"))]
 impl Helper {
     pub(crate) const fn admit(&mut self) -> io::Result<()> {
-        match *self {}
+        match self.0 {}
     }
 
     /// The helper's process id.
