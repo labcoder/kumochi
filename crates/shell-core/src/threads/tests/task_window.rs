@@ -402,6 +402,7 @@ fn a_failed_task_page_keeps_the_shown_one() {
     let mut browse = browsing();
     seeks(&mut browse);
     browse.apply(window(1, &[9, 8], Some(edge(8))));
+    let first = browse.task_paging().expect("the first page's turns");
     assert!(turn(&mut browse, Turn::More));
     seeks(&mut browse);
     browse.apply(DataToShell::PageFailed { request: 2 });
@@ -409,6 +410,11 @@ fn a_failed_task_page_keeps_the_shown_one() {
     assert_eq!(rows(&browse), [9, 8]);
     assert_eq!(browse.task_totals(), Some(TOTALS));
     assert_eq!(offered(&browse), Some((false, true, true)));
+    let retry = browse.task_paging().expect("Retry");
+    assert!(
+        retry.same_page(first),
+        "a failure offers Retry from the same shown page"
+    );
     assert!(turn(&mut browse, Turn::Retry));
     assert_eq!(
         seeks(&mut browse),
@@ -435,6 +441,11 @@ fn a_turn_is_taken_once_and_only_from_the_page_it_was_offered_on() {
     assert_eq!(seeks(&mut browse), [(2, None, TaskSeek::After(edge(8)))]);
     browse.apply(page(2, &[7, 6], Some(edge(7)), Some(edge(6))));
     assert_eq!(offered(&browse), Some((true, true, false)));
+    let second = browse.task_paging().expect("the second page's turns");
+    assert!(
+        !first.same_page(second),
+        "a landed page is another than the one turned from"
+    );
     assert!(
         !browse.turn_tasks(first, Turn::Previous),
         "the first page's control can't turn the second"

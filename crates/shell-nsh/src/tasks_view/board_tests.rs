@@ -1,7 +1,7 @@
 //! The Tasks tab laid out wide, as the window shows it from 720 points, against the panel's list
 //! at 520: the columns under their tiles, Sleeping as a fourth, and the sidebar a task open brings.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use async_channel::Receiver;
 
@@ -10,7 +10,8 @@ use kumochi_protocol::message::{
 };
 use kumochi_shell_core::tasks::{Tally, wide};
 use kumochi_shell_core::threads::{Paging, Threads, Turn};
-use nsh_core::element::{Component, NoEvent, Root, Scope, spawn};
+use nsh_core::element::{Component, NoEvent, ReaderScrollEvent, Root, Scope, spawn};
+use nsh_core::geometry::point;
 use nsh_core::{
     Core, EllipsizeMode, EventKind, EventPayload, LiveRegion, MountItem, Points, PressEvent,
     Size as Extent,
@@ -37,6 +38,8 @@ thread_local! {
     static MOUNT: RefCell<Option<(Cards, f32, Part)>> = const { RefCell::new(None) };
     static SENT: RefCell<Vec<TasksInput>> = const { RefCell::new(Vec::new()) };
     static NEXT: RefCell<Option<Receiver<Cards>>> = const { RefCell::new(None) };
+    /// The next mount opens a reply field on a card, holding words a page turn could take away.
+    static OPEN_REPLY: Cell<bool> = const { Cell::new(false) };
 }
 
 /// `MOUNT`'s part of the tab, laid out for its width, telling `SENT` what it sends.
@@ -50,6 +53,9 @@ impl Component for Tab {
         let (cards, width, part) = MOUNT.take().expect("what to mount");
         let state = TasksState::fixture();
         state.cards.set(cards);
+        if OPEN_REPLY.replace(false) {
+            state.answering.set(Some(ThreadId(2)));
+        }
         if let Some(next) = NEXT.take() {
             spawn(async move {
                 while let Ok(cards) = next.recv().await {
@@ -795,4 +801,176 @@ fn an_emptied_page_keeps_its_turns_and_never_says_there_are_no_tasks() {
             "at {width}: {all:?}"
         );
     }
+}
+
+/// The mounted list's scroll, named `host` for native code: its node and its reader scope.
+fn list_reader(items: &[MountItem], host: &str) -> (nsh_core::NodeId, u64) {
+    let node = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props } if props.native_id.as_deref() == Some(host) => {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("the list's scroll");
+    let scope = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ScrollBehavior { id, behavior } if *id == node => behavior.reader_scope,
+            _ => None,
+        })
+        .expect("the list's reader scope");
+    (node, scope)
+}
+
+/// A committed reader sample over a viewport `size` high holding `content`, at `offset`,
+/// moving `delta`.
+fn reader_sample(
+    host: &str,
+    scope: u64,
+    offset: f32,
+    delta: f32,
+    content: f32,
+    size: f32,
+) -> ReaderScrollEvent {
+    ReaderScrollEvent {
+        scope,
+        offset_installed: true,
+        geometry_available: true,
+        host: host.to_owned(),
+        row: None,
+        inset: Points(0.0),
+        row_size: Extent::default(),
+        size: Extent::new(Points(0.0), Points(size)),
+        content_size: Extent::new(Points(0.0), Points(content)),
+        offset: point(Points(0.0), Points(offset)),
+        delta: point(Points(0.0), Points(delta)),
+    }
+}
+
+/// Delivers one reader sample of the mounted list, 1200 points of content in 600 of viewport
+/// unless given others, and says whether the core took it.
+fn reader_scroll(
+    core: &mut Core<TextEngine>,
+    items: &[MountItem],
+    host: &str,
+    offset: f32,
+    delta: f32,
+    content: f32,
+    size: f32,
+) -> bool {
+    let (node, scope) = list_reader(items, host);
+    core.reader_scrolled(
+        node,
+        0,
+        reader_sample(host, scope, offset, delta, content, size),
+    )
+}
+
+/// Mutation: turn on any reader movement, not only a signed one into the real end.
+#[test]
+fn a_reader_at_the_lists_end_turns_to_the_page_after_it_once() {
+    let (paging, _) = offered(Some(edge(9)), Some(edge(4)));
+    let (mut core, items) = mounted(paged(Open::Overview, paging), 920.0, Part::Overview);
+    assert!(
+        reader_scroll(&mut core, &items, "tasks:page", 600.0, 40.0, 1200.0, 600.0),
+        "the sample reaches the list"
+    );
+    assert_eq!(turned(SENT.take()), [(Open::Overview, paging, Turn::More)]);
+    let _ = reader_scroll(&mut core, &items, "tasks:page", 600.0, 40.0, 1200.0, 600.0);
+    assert_eq!(
+        SENT.take(),
+        Vec::<TasksInput>::new(),
+        "one edge sample turns one page"
+    );
+}
+
+/// Mutation: read the start as the end, or offer the turn the page doesn't have.
+#[test]
+fn a_reader_at_the_lists_start_turns_back_to_the_page_before_it() {
+    let (paging, _) = offered(Some(edge(9)), Some(edge(4)));
+    let (mut core, items) = mounted(paged(Open::Overview, paging), 920.0, Part::Overview);
+    assert!(reader_scroll(
+        &mut core,
+        &items,
+        "tasks:page",
+        0.0,
+        -40.0,
+        1200.0,
+        600.0
+    ));
+    assert_eq!(
+        turned(SENT.take()),
+        [(Open::Overview, paging, Turn::Previous)]
+    );
+}
+
+#[test]
+fn a_reader_moving_inside_the_list_or_in_a_list_that_fits_turns_nothing() {
+    let (paging, _) = offered(Some(edge(9)), Some(edge(4)));
+    let (mut core, items) = mounted(paged(Open::Overview, paging), 920.0, Part::Overview);
+    for (offset, delta, content, size) in [
+        (300.0, 40.0, 1200.0, 600.0),
+        (300.0, -40.0, 1200.0, 600.0),
+        (600.0, 40.0, 600.0, 600.0),
+        (600.0, 0.0, 1200.0, 600.0),
+        (600.0, -40.0, 1200.0, 600.0),
+        (0.0, 40.0, 1200.0, 600.0),
+    ] {
+        let _ = reader_scroll(
+            &mut core,
+            &items,
+            "tasks:page",
+            offset,
+            delta,
+            content,
+            size,
+        );
+    }
+    assert_eq!(SENT.take(), Vec::<TasksInput>::new());
+}
+
+/// Mutation: trust an offset the core didn't install.
+#[test]
+fn a_reader_sample_without_its_geometry_turns_nothing() {
+    let (paging, _) = offered(Some(edge(9)), Some(edge(4)));
+    let (mut core, items) = mounted(paged(Open::Overview, paging), 920.0, Part::Overview);
+    let (node, scope) = list_reader(&items, "tasks:page");
+    let mut sample = reader_sample("tasks:page", scope, 600.0, 40.0, 1200.0, 600.0);
+    sample.geometry_available = false;
+    let _ = core.reader_scrolled(node, 0, sample);
+    let mut elsewhere = reader_sample("another:view", scope, 600.0, 40.0, 1200.0, 600.0);
+    elsewhere.offset_installed = false;
+    let _ = core.reader_scrolled(node, 0, elsewhere);
+    assert_eq!(SENT.take(), Vec::<TasksInput>::new());
+}
+
+/// Mutation: page a list out from under an open reply.
+#[test]
+fn an_open_reply_keeps_the_view_instead_of_turning_it() {
+    let (paging, _) = offered(Some(edge(9)), Some(edge(4)));
+    OPEN_REPLY.set(true);
+    let (mut core, items) = mounted(paged(Open::Overview, paging), 920.0, Part::Overview);
+    let _ = reader_scroll(&mut core, &items, "tasks:page", 600.0, 40.0, 1200.0, 600.0);
+    assert_eq!(SENT.take(), Vec::<TasksInput>::new());
+}
+
+#[test]
+fn the_sidebars_reader_turns_the_page_with_a_task_open() {
+    let (paging, _) = offered(Some(edge(9)), Some(edge(4)));
+    let (mut core, items) = mounted(paged(Open::Task(ThreadId(2)), paging), 920.0, Part::Sidebar);
+    assert!(reader_scroll(
+        &mut core,
+        &items,
+        "tasks:sidebar",
+        600.0,
+        40.0,
+        1200.0,
+        600.0
+    ));
+    assert_eq!(
+        turned(SENT.take()),
+        [(Open::Task(ThreadId(2)), paging, Turn::More)]
+    );
 }

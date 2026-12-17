@@ -2310,8 +2310,13 @@ read is out or a delete waits. A failed read keeps the shown page and adds "Coul
 page." (a polite live region) and Retry, which sends that read again with a new request. A turn
 that goes or is disabled while it holds the focus hands the focus to the Tasks tab.
 
-shortcut: card times refresh with each change or visit, not on a timer. The turns are buttons
-only; reaching a page's end by scrolling reads nothing (OSC-1586's reader-scroll follow-up).
+A reader's own scroll also turns the page (`tasks_view/reader.rs`): a signed movement into the
+list's real end turns to the page after it, and one at its start turns back, once per page. The
+turn goes through the same `Pager`, so a read that is out or a delete that waits still stops it,
+and no turn is taken while an editor or a question holds words. When the turned page lands, the
+list is revealed from its leading boundary, or from its end for a step back.
+
+shortcut: card times refresh with each change or visit, not on a timer.
 
 #### Tasks in a wide window
 

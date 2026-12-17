@@ -53,6 +53,14 @@ pub struct Paging {
     pub retry: bool,
 }
 
+impl Paging {
+    /// Whether `other` is a turn on the same shown page: a failed read keeps its page and
+    /// offers Retry from it, while a page that lands is another.
+    pub fn same_page(self, other: Self) -> bool {
+        self.shown == other.shown
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Turn {
     Previous,

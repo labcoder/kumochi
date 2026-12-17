@@ -129,7 +129,12 @@ return or reconnect keeps the last Narrow until a real page answers; editing the
 it. The pager's polite live line asks for more words under the overview or in the wide sidebar
 beside an open task. A `Changed` reply keeps the shown rows, drops both edges and reads
 the first page; a new search or a reconnect starts from the first page and drops the totals until
-it lands. The two members share the four read slots. Chat
+it lands. The pager's turns also follow a reader's own scroll (`tasks_view/reader.rs`): a signed
+movement into the real end of an overflowing list turns to the page after it, and one at its
+start turns back, once per page and only while the shown placement owns the turns. No turn is
+taken while an editor or a question holds words, so a page never takes them away. The page that
+lands is revealed from its leading boundary, or its end for a step back, once it commits.
+The two members share the four read slots. Chat
 stays on Kumo's thread, so its reading position survives a tab switch. Browse lists tasks only
 while a host shows the Tasks tab:
 - The mount tells the pump when a Tasks visit begins and ends, as it does for Chat. Entering shows
