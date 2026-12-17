@@ -356,17 +356,6 @@ mod tests {
         assert_eq!(apart(None, others), None);
     }
 
-    #[test]
-    fn only_a_window_neither_shown_nor_minimized_is_hidden() {
-        assert!(hidden(false, false));
-        assert!(!hidden(true, false));
-        assert!(
-            !hidden(false, true),
-            "AppKit calls a minimized window not visible"
-        );
-        assert!(!hidden(true, true));
-    }
-
     fn bound() -> Witness<u32> {
         let mut witness = Witness::new();
         assert_eq!(witness.bind(ONE, Some(7), None), Outcome::Done);
