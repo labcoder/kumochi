@@ -12,6 +12,7 @@ use kumochi_protocol::message::{
     ControlToBrain, GitHubOp, GitHubView, Incarnation, KeyView, PlanState, UserCode,
 };
 use kumochi_scene::text::Bounded;
+use kumochi_shell_core::settings::VoiceModels;
 
 fn detached_settings(
     owner: &mut Presence,
@@ -2297,7 +2298,10 @@ fn disabling_hold_to_talk_in_settings_stops_live_recording_without_moving_focus(
         assert!(!owner.activity.working);
         assert_eq!(owner.voice.state.status, Some(Text::HoldStopping));
         assert_eq!(
-            owner.settings.read(cx).hold_to_talk_notice(),
+            owner
+                .settings
+                .read(cx)
+                .hold_to_talk_notice(VoiceModels::BOTH),
             Some(Text::HoldDisabled)
         );
     });

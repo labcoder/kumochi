@@ -2631,7 +2631,7 @@ fn an_invalid_picture_authorization_leaves_an_owed_correction_for_the_next_valid
     reason = "one table of turns, then what each kept in every table"
 )]
 async fn a_local_turn_is_stored_only_bound_to_its_server() {
-    use kumochi_protocol::message::{Action, ErrorKey, HeldScreen, ScreenClass, UserError};
+    use kumochi_protocol::message::{ErrorKey, HeldScreen, ScreenClass};
 
     let scratch = Scratch::new("local-turn-bound");
     let store = Store::open(&scratch.db()).expect("store");
@@ -2671,14 +2671,7 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
         (
             turn(RunId(3), "refusedmoved", Some((9, false)), None),
             RunId(3),
-            Some(
-                UserError::new(
-                    ErrorKey::ModelUnavailable,
-                    Vec::new(),
-                    vec![Action::OpenSettings],
-                )
-                .expect("one action"),
-            ),
+            Some(ErrorKey::LocalMoved.into()),
         ),
         (
             turn(RunId(4), "refusedoff", None, None),

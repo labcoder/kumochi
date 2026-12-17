@@ -161,6 +161,14 @@ impl<T: DormantWatch> Watch for T {
 impl<T: DormantLogin> super::Login for T {
     const LOGIN: bool = false;
 
+    // Never read: without an entry the row isn't drawn.
+    const WORDS: super::LoginWords = super::LoginWords {
+        label: Text::SettingsOpenAtLoginMacos,
+        refused: Text::SettingsLoginRefusedMacos,
+        held: Text::SettingsLoginItems,
+        unread: Text::SettingsLoginUnreadMacos,
+    };
+
     fn login() -> Option<super::LoginState> {
         None
     }

@@ -391,7 +391,9 @@ flowchart LR
 with nothing but the standard library: resource 1 is the app icon (16 to 256 px), which
 NativeShell's window class loads, so every window, the taskbar and Alt+Tab show it; 2 and 3 are
 the tray's white and dark outlines (16 to 32 px, see [the tray](#the-tray)). New art is new PNGs
-under the same names. The Mac's app icon and menu bar image aren't wired yet.
+under the same names. The Mac's app icon comes from its bundle (`CFBundleIconFile`,
+[mac-dev-bundle.md](mac-dev-bundle.md)), and its menu bar image is the tray's
+([the tray](#the-tray)).
 
 **Optional taskbar button (not wired).** `platform/windows/taskbar.rs` owns a separate, unowned
 zero-area popup with the app title and shared icon 1. NativeShell gives a zero-size declaration
@@ -590,23 +592,31 @@ points. A custom point shows **Custom position** and describes its nearest prese
 selecting it; only an explicit pick requests a save. The projection follows pending and refused
 saves through the existing Settings state. A `GeneralPress` carries a name's or the help box's
 text, so Settings presses aren't `Copy`, and its Debug prints only lengths. Show in the taskbar isn't drawn: NativeShell has no taskbar entry to show.
-**Open when Windows starts** is a switch over the system's own sign-in entry, its only record:
-nothing is saved beside it, so a choice the user made in Task Manager is what the row reads.
+**Open when Windows starts**, **Open at login** on a Mac, is a switch over the system's own
+sign-in entry, its only record: nothing is saved beside it, so a choice the user made in Task
+Manager or System Settings is what the row reads. The row's label and its three lines are the
+backend's (`Login::WORDS`), since each system has its own name for the setting and for the place
+its own switch lives.
 
 - The platform's `Login` trait owns the entry. On Windows (`platform/windows/login.rs`) it is the
   per-user Run value, named for the edition (`ProductIdentity::display_name`, so a Dev build
   never touches an installed Kumochi) and holding this executable's quoted path, read with Task
   Manager's Startup apps record of it (`login_state`). On the Mac (`platform/macos/login.rs`) it
   is NativeShell's `LoginItem`, `SMAppService.mainApp`, whose approval wait in System Settings'
-  Login Items reads as `OffInStartupApps`. `LOGIN` stays false there until a signed bundle's
-  register, approval and removal are checked, so the row isn't drawn and nothing asks the system.
+  Login Items reads as `OffInStartupApps`. A signed Dev bundle on macOS 26.5 showed registering
+  and removing: registering needs no approval and makes macOS post its own "Login Item Added"
+  notification, and removing leaves the item's record there, switched off. The approval line
+  wasn't seen, since a Dev-signed bundle is never made to wait, so `LOGIN` stays false there
+  until that line is read at a desk: the row isn't drawn and nothing asks the system. macOS keeps
+  one item per bundle id and points it at whichever copy last asked, a read included, so every
+  copy of an edition shares one item: showing General in a second Dev bundle moves the item to it.
 - General showing asks `GeneralPress::ReadLogin` where the system keeps an entry (as Voice asks
   for its microphones), since Startup apps can change it meanwhile; a switch press asks
   `OpenAtLogin` under the settings view it was pressed on. The pump keeps one read or change out
   at a time (`LoginDisplay::busy`) and owes `Next::Login`, which the root runs on the blocking
   pool: change, then read back. `NativeEvent::Login` brings the entry read back, which is the
-  row's state, whether the change was refused ("Windows said no to that one.") and whether the
-  read failed ("Couldn't read this from Windows.").
+  row's state, whether the change was refused ("Windows said no to that one.", or macOS) and
+  whether the read failed ("Couldn't read this from Windows.", or macOS).
 - A user's Startup apps choice is theirs. The entry reads `OffInStartupApps`, the switch is
   inert and says to turn it back on there, the adapter refuses to write over it, and nothing ever
   touches that record. A disabled record left without a Run value reads Off, since Task Manager
@@ -843,8 +853,8 @@ rights the measuring session lacked), DWM's CPU, and the allocations above.
 
 The typing panel, pop-out and Welcome share Voice rows. The host declares support for speech
 input and spoken replies separately; `Aids` declares microphone support. Windows supplies all
-three. Mac first light supplies none: the rows say so instead of showing download sizes or
-claiming no microphone was found. Saved choices remain visible but read-only. The pump checks
+three. Mac first light supplies microphone support only: the speech rows say so instead of
+showing download sizes. Saved choices remain visible but read-only. The pump checks
 support again before acting, including automatic microphone refresh. Only Welcome can start
 a microphone check, and only with an available device observation. Preview needs spoken
 replies, not speech input or a microphone. When the first Spoken Replies install finishes, its
@@ -2332,8 +2342,16 @@ read is out or a delete waits. A failed read keeps the shown page and adds "Coul
 page." (a polite live region) and Retry, which sends that read again with a new request. A turn
 that goes or is disabled while it holds the focus hands the focus to the Tasks tab.
 
-shortcut: card times refresh with each change or visit, not on a timer. The turns are buttons
-only; reaching a page's end by scrolling reads nothing (OSC-1586's reader-scroll follow-up).
+A reader's own scroll also turns the page (`tasks_view/reader.rs`): a signed movement into the
+list's real end turns to the page after it, and one at its start turns back. The turn goes
+through the same `Pager`, so a read that is out, a delete that waits, a page whose read failed
+(Retry is the way on) or a turn already out still stops it, and no turn is taken while an editor
+or a question holds words. The pump keeps the seek that turn reads: the pager carries it while
+the read is out, and projects it once as landed when it is. The list is then revealed from its
+leading boundary, or from its end for a step back, in the next frame, once the new page is laid
+out. A failed read, another page landing or the page going drops the turn without a reveal.
+
+shortcut: card times refresh with each change or visit, not on a timer.
 
 #### Tasks in a wide window
 
@@ -3092,6 +3110,11 @@ applies each call's steps at once.
   owner holds no hold for that gesture (a refusal, a failure or an end), the pump gives it back
   once: `Next::TalkEscape(g)`, then `Keys::release_talk` on the UI thread, which lets it go only
   while that gesture's keys still hold it, so a newer hold keeps its own.
+- **A host that can't hear.** `Settings::hold_to_talk_notice` takes the host's `VoiceModels`
+  (`Host::VOICE_MODELS`) and asks it before the setting or the brain's model state, since neither
+  can change it. A host with no speech input, the Mac until its speech worker lands, refuses
+  every hold with the sentence Settings → Voice shows for it, "Speech input isn't available in
+  this build." That notice ends `Failed`, so the peek shows it for the failure's linger.
 - **Gates.** Key-down warms a gate. The dispatcher runs after the event that poked it, or at the
   gates' deadline through the pump's `Wake`; every `Tick` pokes it.
 - **The screen.** At `Effect::Listening` the keys freeze the chord's published screen offer
@@ -3618,7 +3641,7 @@ built-ins and uniforms with `Queue::write_buffer`, for which wgpu makes a stagin
 it later: on Windows, a D3D12 buffer made and freed twice a frame. Each view keeps a few mapped
 buffers instead (`frames::Uploads`). On the reference machine with Kumo working uncapped at 144 Hz,
 that took the UI thread from 0.69 to 0.64 ms of CPU per frame and the shell from 11.1% to 10.4% of a
-core (median of six interleaved pairs); at Balanced's 72 frames, 0.86 to 0.81 ms per frame. A
+core (median of six interleaved pairs); at 72 frames, 0.86 to 0.81 ms per frame. A
 frame fills a free one, its own commands copy from it ahead of the draw, and its encoder maps it
 again once those commands ran (`map_buffer_on_submit`), so there are at most about as many as
 frames on their way (one for Kumo on the reference machine). A buffer that can't be made is mapped with an error rather than a panic,

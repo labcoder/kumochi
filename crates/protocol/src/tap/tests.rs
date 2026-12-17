@@ -96,6 +96,36 @@ fn drawing_failure_controls_record_only_their_closed_kinds() {
 }
 
 #[test]
+fn a_refusal_with_an_appended_key_reads_whole_and_an_older_reader_shows_it_undecoded() {
+    use crate::message::ErrorKey;
+
+    let moved = ControlToShell::Error(ErrorKey::LocalMoved.into());
+    let record = record(Direction::ToShell, &moved);
+    let payload = record.payload.clone().expect("a refusal keeps its fields");
+    assert_eq!(payload[1], 60);
+    assert!(record.describe().contains("LocalMoved"));
+
+    // A catalog that ends before this tag refuses it the same way as any later one, so the
+    // record is still read and only its fields are lost.
+    let mut unread = payload;
+    unread[1] = 61;
+    let unread = Record {
+        payload: Some(unread),
+        ..record.clone()
+    };
+    assert_eq!(
+        unread.describe(),
+        format!("undecodable {} bytes: malformed message", unread.len)
+    );
+
+    let mut file = std::io::Cursor::new(recording(&[record.clone(), unread.clone()]));
+    read_header(&mut file).expect("header");
+    assert_eq!(read(&mut file).expect("reads"), Some(record));
+    assert_eq!(read(&mut file).expect("reads"), Some(unread));
+    assert_eq!(read(&mut file).expect("clean end"), None);
+}
+
+#[test]
 fn github_refusal_is_content_free_while_its_repository_request_remains_redacted() {
     use crate::message::{ErrorKey, GitHubOp, RepoName};
     let marker = "sentinel/private-repository";

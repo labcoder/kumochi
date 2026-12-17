@@ -347,7 +347,7 @@ impl Shell {
                 qpc,
                 offer,
             } => {
-                let off = self.prefs.hold_to_talk_notice();
+                let off = self.prefs.hold_to_talk_notice(self.voice_models);
                 self.hold.gates.follow(off.is_none());
                 let gates = &self.hold.gates;
                 gates.warm_with(
@@ -403,7 +403,7 @@ impl Shell {
                 };
                 self.hold.state.lost = None;
                 let facts = Facts {
-                    hold_to_talk: self.prefs.hold_to_talk_notice(),
+                    hold_to_talk: self.prefs.hold_to_talk_notice(self.voice_models),
                     view: self.prefs.view().is_some(),
                     show_pending: self.prefs.show_screen_pending(),
                     warns: true,

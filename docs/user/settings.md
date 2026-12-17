@@ -80,6 +80,12 @@ the selected model supports it.
 Where shortcuts are supported, **Try it here** is only practice: it doesn't open chat,
 record audio or take a screenshot.
 
+On a Mac, **Privacy** also shows **Input Monitoring**, which lets Kumochi hear the talk shortcut
+while you're in another app. The row says whether macOS allows it, and offers **Allow** or
+**Open Settings**, which takes you to the switch in System Settings. Kumochi never changes it for
+you. If you turn it on while Kumochi runs, the row asks you to quit and reopen Kumochi to use it.
+While Kumochi reconnects to its background process, the row's buttons wait.
+
 The preference can be chosen before speech input is installed. It doesn't install models,
 start recording, reload an unloaded model or change spoken replies. **Installed · unloaded**
 means the installed speech-input files remain available without a ready recognizer; it is not

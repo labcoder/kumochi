@@ -152,6 +152,7 @@ chat-screen-sent = A screenshot of your screen was sent in this message. { $app 
 chat-cause-chatgpt-signed-out = I’ve been signed out of ChatGPT.
 chat-cause-anthropic-credit = My Anthropic account is out of credit.
 chat-cause-claude-signed-out = I’ve been signed out of Claude Code.
+chat-cause-live-budget-spent = I ran out of model requests for this run.
 chat-open-connections = Open Connections
 chat-no-model-title = I need a model to think with
 chat-no-model-body = Connect a plan or a key and I’m good to go.
@@ -259,7 +260,7 @@ thread-older = Older messages
 threads-close = Close
 thread-user = You
 thread-assistant = { $assistant }
-thread-no-visual = Drawing step
+thread-no-visual = I made a drawing here.
 thread-drawing-shown = Drawing shown on screen
 thread-issue-title = Issue: { $title }
 
@@ -718,10 +719,15 @@ settings-models-not-listed = No models listed yet. Connect an account to choose 
 settings-saving = Saving…
 settings-working-quit-warning = Ask before quitting during a task
 settings-working-quit-warning-help = Quitting interrupts the task.
-settings-open-at-login = Open when Windows starts
-settings-login-refused = Windows said no to that one.
+# The sign-in switch speaks of the system's own setting: Startup apps on Windows, Login Items on a Mac.
+settings-open-at-login-windows = Open when Windows starts
+settings-open-at-login-macos = Open at login
+settings-login-refused-windows = Windows said no to that one.
+settings-login-refused-macos = macOS said no to that one.
 settings-login-startup-apps = Turned off in Task Manager's Startup apps. Turn it back on there.
-settings-login-unread = Couldn't read this from Windows.
+settings-login-items = Off in System Settings, under Login Items. Turn it on there.
+settings-login-unread-windows = Couldn't read this from Windows.
+settings-login-unread-macos = Couldn't read this from macOS.
 settings-cancel-quit = Cancel Quit
 settings-choose = Choose one
 settings-offline = Reconnect to change settings.
@@ -855,6 +861,25 @@ shortcut-not-granted = Turn on { $app } in Privacy & Security › Input Monitori
 shortcut-allow = Allow Input Monitoring…
 shortcut-show-settings = Show System Settings
 shortcut-not-now = Not now
+
+# A permission row in Settings › Privacy: the permission's name as System Settings shows it, what
+# it's for, and where it lives. The path is always shown when System Settings is involved, since an
+# opened link proves only that something handled it.
+grant-keys = Input Monitoring
+grant-keys-purpose = Lets { $app } hear the talk shortcut while you're in another app.
+grant-keys-path = It's in System Settings › Privacy & Security › Input Monitoring.
+# What a screen reader hears when the permission turns on while its row shows.
+grant-keys-allowed = Input Monitoring allowed
+grant-unchecked = { $app } couldn't check this.
+grant-off = Off
+grant-question = Answer macOS's question.
+grant-finish = Finish in System Settings.
+grant-allowed = Allowed
+grant-reopen = Allowed. Quit and reopen { $app } to use it.
+grant-allow = Allow
+grant-open-settings = Open Settings
+grant-check-again = Check again
+grant-ask-macos = Ask macOS instead
 shortcut-unwired = This build of { $app } doesn’t listen for a shortcut yet.
 shortcut-global-unavailable = The custom shortcut is saved, but isn’t active outside this control.
 shortcut-old-value = The saved combination isn’t supported. The profile uses the default choice.
@@ -977,6 +1002,7 @@ error-local-unfinished = The request to the model on this computer didn't finish
 error-local-refused = The model on this computer didn't accept that request.
 error-local-incomplete = The answer stopped at the model's length limit.
 error-local-unreadable = The answer from the model on this computer couldn't be read.
+error-local-moved = The model on this computer that this conversation started with isn't available to me now. I can only continue it with that model.
 error-not-repeatable = That message can't be sent again.
 
 # Anthropic
