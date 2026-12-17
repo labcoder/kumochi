@@ -467,6 +467,7 @@ registers its own components under them in `Host::run`.
 | | `route(to)` | engine |
 | `Watch` | `screen_prepare`, `screen_run`, `screen_shutdown`, `fullscreen_start`, `fullscreen_stop() -> Option<Summary>`, `backdrop_start(route) -> Result<(), Unwatched>`, `backdrop_stop` | UI |
 | `Panels` | the pop-out's, the typing panel's and the quit question's asks ([Open as window](#open-as-window), [The typing panel](#the-typing-panel)) | UI |
+| | `popout_reopens() -> bool`, whether the system brings a quit app's windows back | any; the root asks it on the blocking pool |
 | `Scheme` | `system_dark() -> bool`, the system's own scheme, whatever look the app shows | any; the pump reads it on the engine thread |
 | `Aids` | `DOCUMENTS`: whether the package places Kumochi's own documents beside the executable | any |
 | | `announce_start(link, root) -> Sender<(Announcement, Instant)>` | engine |
@@ -1618,15 +1619,24 @@ work area.
 back, and there's no Kumochi setting for it. The pump keeps whether the window is open
 (`Next::KeepWindow`, from `Surfaces::window` after each step: shown or minimized counts, asked
 doesn't), and the root writes it to NativeShell's storage beside the placement, under
-`kumochi/window-open`. A Close or Back to the dock clears it. A quit takes the surfaces without a
-step, so its close leaves it set. At the next start the root spends the record and asks
-`Panels::popout_reopens`. Windows answers no, its default for an app that registers no restart.
-The Mac reads System Settings' "Close windows when quitting an application"
-(`NSQuitAlwaysKeepsWindows`): on, the default, says no; off says yes. A relaunch by "Reopen
-windows when logging back in" follows the same setting for now (a `shortcut:` in
-`platform/macos.rs`). `NativeEvent::ReopenWindow` then opens the window on Chat, once, as a tray
-pick of Open as window would, as soon as the dock is placed, settings say Welcome is done and no
-erase holds the profile. The normal frame retains native minimize, maximize and close; the empty header
+`kumochi/window-open`. The press of the window's close clears it (`WindowEvent::Close`), before
+the hide is proved, so a quit right behind it can't keep it; so does Back to the dock. A quit
+takes the surfaces without a step, so its close leaves it set. While an erase is asked or owed
+nothing is kept or read: NativeShell's storage loads its whole map on first use and writes it all
+back, so it would put back what the erase swept.
+
+At the next start one owner, `Shell::reopen_window`, checked after every native event and every
+settings view, decides. Once this start's profile is open (its link is up, which on the Mac
+means it took the instance lock at the brain's READY, an ordinary settings view came, and no erase
+or quit is under way) it asks the root once (`Next::ReadKeptWindow`). The root spends the record
+and, on the blocking pool, asks `Panels::popout_reopens`. Windows answers no, its default for an
+app that registers no restart. The Mac reads System Settings' "Close windows when quitting an
+application" (`NSQuitAlwaysKeepsWindows`, the toggle's inverse): the toggle on, the default, says
+no; off says yes. A relaunch by "Reopen windows when logging back in" follows the same setting for
+now (a `shortcut:` in `platform/macos.rs`). A yes comes back as `NativeEvent::ReopenWindow`, and
+the window opens on Chat, once, as a tray pick of Open as window would, when the dock's placement
+is confirmed (its receipt; the Mac sends the geometry first) and Welcome is done. A window action
+the user takes before then, or a quit, ends it. The normal frame retains native minimize, maximize and close; the empty header
 space drags it too. The window is opaque whatever the Backdrop setting, which is the dock's.
 Its header draws its own Kumo (`kumo::view::header_face`, through `surface_view::Mount::kumo`):
 the peek's facts, shaded at a header's pace (`Focus::Ambient`: Balanced's calm pace of every second

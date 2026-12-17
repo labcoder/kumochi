@@ -402,7 +402,6 @@ impl Component for EmptyApp {
             });
         }
         scheduled_typing(&natives);
-        reopen_left_window(&natives);
         if Os::DOCUMENTS {
             let found = natives.clone();
             drop(blocking(move || {
@@ -565,6 +564,7 @@ impl Component for EmptyApp {
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
                 Next::Window(ask) => popout.ask(ask),
+                Next::ReadKeptWindow => reopen_left_window(&poster),
                 Next::KeepWindow(true) => keep_window(),
                 Next::KeepWindow(false) => Storage::remove_item(WINDOW_OPEN),
                 Next::Tray(shell::tray::Ask::Menu(ticket, at, escape)) => {

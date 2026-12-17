@@ -162,7 +162,7 @@ pub(crate) mod tray;
 pub(crate) mod voice_settings;
 #[path = "shell/welcome.rs"]
 mod welcome;
-pub(crate) use peek::{DockGeometry, Presentation};
+pub(crate) use peek::{DockGeometry, Presentation, Reopen};
 
 /// What reaches the pump beside the link: the UI thread's answers, their deadlines, the bound
 /// window's end, and the quit.
@@ -532,6 +532,8 @@ pub(crate) enum WindowEvent {
     Back(Generation, Tab),
     Settings(Generation, SettingsPress),
     Escape(Generation),
+    /// The user pressed the window's close; its `Closed` report follows once the hide is proved.
+    Close(Generation),
     Report(Generation, WindowReport),
 }
 
@@ -701,6 +703,9 @@ pub(crate) enum Next {
     /// A request for the typing panel.
     Typing(TypingAsk),
     Window(WindowAsk),
+    /// The start that owns the instance and an open profile reads the window the last run left
+    /// open, once, and answers [`NativeEvent::ReopenWindow`] when the system brings it back.
+    ReadKeptWindow,
     /// Keep whether the window is open, for the next start to bring back; a quit keeps the last.
     KeepWindow(bool),
     /// A fixed line to log off the engine thread.
@@ -1239,7 +1244,6 @@ impl Shell {
                 if let Some(peek) = &mut self.peek {
                     let event = peek.placed(geometry);
                     self.surface(event, now);
-                    self.reopen_window(now);
                 }
                 match geometry {
                     Some(g) => self.drive(|driver| driver.docked(g)),
@@ -1359,10 +1363,11 @@ impl Shell {
                 None
             }
             NativeEvent::ReopenWindow => {
-                if let Some(peek) = &mut self.peek {
-                    peek.reopen = true;
+                if let Some(peek) = &mut self.peek
+                    && peek.reopen == Reopen::Asked
+                {
+                    peek.reopen = Reopen::Owed;
                 }
-                self.reopen_window(now);
                 None
             }
             NativeEvent::TrayClicked => {
@@ -1512,6 +1517,7 @@ impl Shell {
         if self.dock.settled() {
             self.quitting = None;
         }
+        self.reopen_window(now);
         let post = next.map(|request| self.post(request));
         self.publish_shortcut();
         self.excluding(now);

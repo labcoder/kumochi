@@ -3,6 +3,7 @@ use std::num::NonZeroU64;
 use std::time::Instant;
 
 use kumochi_shell_core::escape::Panel as EscapePanel;
+use kumochi_shell_core::link::Session;
 use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{DockArea, RoundedRect, Shapes, Visibility};
@@ -188,10 +189,25 @@ pub(super) struct Peek {
     window_hiding: Option<Generation>,
     window_binding_expected: bool,
     shortcut: Option<(u64, super::ShortcutLease)>,
-    /// The window the last run left open is owed to this start.
-    pub(super) reopen: bool,
+    /// The window the last run left open, across this start.
+    pub(super) reopen: Reopen,
     /// Whether the window was open at the last step, as last kept for the next start.
     kept: bool,
+    /// The window whose close the user pressed, kept as closed before its hide is proved.
+    closing: Option<Generation>,
+}
+
+/// The window the last run left open, as this start learns of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reopen {
+    /// Not read yet.
+    Unread,
+    /// The root was asked to read it.
+    Asked,
+    /// It was open and the system brings windows back: owed until it can open.
+    Owed,
+    /// Opened, or a newer window action took its place.
+    Done,
 }
 
 #[derive(Debug)]
@@ -209,8 +225,9 @@ impl Default for Peek {
             window_hiding: None,
             window_binding_expected: false,
             shortcut: None,
-            reopen: false,
+            reopen: Reopen::Unread,
             kept: false,
+            closing: None,
         }
     }
 }
@@ -243,10 +260,14 @@ impl Peek {
         Some(want)
     }
 
-    /// Keep whether the window is open after the last step, when that changed. A quit takes the
-    /// surfaces without a step, so its close leaves the window kept for the next start.
+    /// Keep whether the window is open after the last step, when that changed; one whose close
+    /// the user pressed is closed already. A quit takes the surfaces without a step, so its close
+    /// leaves the window kept for the next start.
     fn keep(&mut self) -> Option<Next> {
-        let open = self.surfaces.window().is_some_and(|window| window.shown);
+        let open = self
+            .surfaces
+            .window()
+            .is_some_and(|window| window.shown && Some(window.generation) != self.closing);
         (open != std::mem::replace(&mut self.kept, open)).then_some(Next::KeepWindow(open))
     }
 
@@ -329,6 +350,16 @@ impl Shell {
                 self.escape(EscapePanel::Closed, now);
                 return None;
             }
+            WindowEvent::Close(generation) => {
+                // A quit right behind the press can take the surfaces before the hide is proved.
+                if self.window_admitted(generation)
+                    && let Some(peek) = &mut self.peek
+                {
+                    peek.closing = Some(generation);
+                    self.owed.extend(peek.keep().map(Owed::Next));
+                }
+                return None;
+            }
             WindowEvent::Report(generation, report) => {
                 if report == WindowReport::Closed
                     && let Some(peek) = &mut self.peek
@@ -356,18 +387,28 @@ impl Shell {
         self.surface_from_shortcut(event, now, None);
     }
 
-    /// Opens on Chat the window the last run left open, once: when the dock is placed, settings
-    /// say Welcome is done and no erase holds the profile, as a tray pick of Open as window would.
+    /// The one owner of the window the last run left open. It's read once this start's profile is
+    /// open: its link is up, so it owns the instance, an ordinary settings view came, and no erase
+    /// is owed, since the storage it lives in would load the pre-erase map. It opens on Chat, once,
+    /// as a tray pick of Open as window would, when the dock is placed and Welcome is done. Every
+    /// native event and every settings view asks again, so whichever comes last opens it; a quit
+    /// or a window action, its own open included, ends it.
     pub(super) fn reopen_window(&mut self, now: Instant) {
-        let ready = !self.quit
+        let profile = !self.quitting_or_restarting()
             && !self.inert()
+            && self.session.as_ref().is_some_and(Session::open)
+            && self.prefs.view().is_some();
+        let ready = profile
             && self.prefs.view().is_some_and(|view| view.onboarded)
             && matches!(self.placing.shown(), Shown::At(_));
-        if ready
-            && let Some(peek) = &mut self.peek
-            && std::mem::take(&mut peek.reopen)
-        {
-            self.surface(Event::OpenWindow(Tab::Chat), now);
+        let Some(peek) = &mut self.peek else { return };
+        match peek.reopen {
+            Reopen::Unread if profile => {
+                peek.reopen = Reopen::Asked;
+                self.owed.push(Owed::Next(Next::ReadKeptWindow));
+            }
+            Reopen::Owed if ready => self.surface(Event::OpenWindow(Tab::Chat), now),
+            _ => {}
         }
     }
 
@@ -388,7 +429,15 @@ impl Shell {
         {
             return;
         }
+        let inert = self.inert();
         let Some(peek) = &mut self.peek else { return };
+        if matches!(
+            event,
+            Event::OpenWindow(_) | Event::BackToDock(_) | Event::Window(..)
+        ) && matches!(peek.reopen, Reopen::Asked | Reopen::Owed)
+        {
+            peek.reopen = Reopen::Done;
+        }
         let position = self.placing.shown();
         if !peek.owns_input(event) {
             return;
@@ -399,7 +448,9 @@ impl Shell {
         }
         let before = peek.surfaces.panel().map(|p| p.opening.id());
         let [native, waited, wake] = peek.surfaces.step(now, event);
-        self.owed.extend(peek.keep().map(Owed::Next));
+        if !inert {
+            self.owed.extend(peek.keep().map(Owed::Next));
+        }
         let after = peek.surfaces.panel().map(|p| p.opening.id());
         if before != after {
             peek.shortcut = after.zip(lease);

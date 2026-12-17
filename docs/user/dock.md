@@ -69,6 +69,15 @@ with the keyboard, unless Windows refuses it, for example while an app running a
 is in front. During Welcome both do nothing. **Retry** appears for a failed
 background connection after automatic retries end.
 
+If you quit with the window still open, minimized included, it comes back on Chat the next time
+Kumochi starts, but only on the Mac and only with **System Settings → Desktop & Dock → Close
+windows when quitting an application** turned off (it's on by default). It waits for Welcome to be
+done and the dock to be placed. A window you closed, or left with Back to the dock, doesn't come
+back. Windows never reopens it, as Windows does for any app that doesn't register for restart.
+Either way, opening the window yourself puts it where you last left it. After the Mac signs you
+back in, the window follows the same setting for now, not **Reopen windows when logging back
+in**.
+
 **Quit Kumochi** shuts down the app and its background process. If a task is Working,
 NativeShell asks first; a chat reply by itself doesn't prompt. Choose **Cancel** or press Esc
 to keep working. **Don't show this again** is saved only when you choose Quit. Closing a panel
