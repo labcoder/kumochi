@@ -8,8 +8,8 @@ use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::ptr;
-use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::constants::{DRAW_REPLAY_ARG, PARENT_BOUND, StartMode};
@@ -90,6 +90,7 @@ pub(crate) struct Darwin {
     /// Taken by the spawn and closed when it returns, whether or not it made a child.
     ends: Option<ChildEnds>,
     group: Option<OwnedGroup>,
+    stop_watch: Weak<OwnedFd>,
 }
 
 impl Darwin {
@@ -111,6 +112,7 @@ impl Darwin {
             argv,
             ends: Some(ends),
             group: None,
+            stop_watch: Weak::new(),
         })
     }
 }
@@ -200,28 +202,18 @@ impl Os for Darwin {
             data: 0,
             udata: ptr::null_mut(),
         };
-        // SAFETY: one valid change and no event output; the queue is open for the call.
-        let added = unsafe {
-            libc::kevent(
-                queue.as_raw_fd(),
-                &raw const change,
-                1,
-                ptr::null_mut(),
-                0,
-                ptr::null(),
-            )
-        };
-        if added != 0 {
+        if let Err(error) = change_watch(&queue, &[stop_event(libc::EV_ADD, 0), change]) {
             // A child that already exited can't be watched: the owner's next poll reaps it.
             let gone: ExitWatch = Box::new(|| {});
-            return (io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH))
-                .then_some(gone);
+            return (error.raw_os_error() == Some(libc::ESRCH)).then_some(gone);
         }
+        let queue = Arc::new(queue);
+        self.stop_watch = Arc::downgrade(&queue);
         Some(Box::new(move || {
             loop {
                 let mut event = std::mem::MaybeUninit::<libc::kevent>::uninit();
                 // SAFETY: the output slot is writable for one event; the queue lives in this
-                // closure, and a null timeout waits until the registered exit comes.
+                // closure, and a null timeout waits for the exit or owner's stop event.
                 let got = unsafe {
                     libc::kevent(
                         queue.as_raw_fd(),
@@ -248,6 +240,54 @@ impl Os for Darwin {
                 self.group = None;
                 Err(io::ErrorKind::NotFound.into())
             }
+        }
+    }
+}
+
+impl Drop for Darwin {
+    fn drop(&mut self) {
+        if let Some(queue) = self.stop_watch.upgrade()
+            && let Err(error) = change_watch(&queue, &[stop_event(0, libc::NOTE_TRIGGER)])
+        {
+            tracing::error!(
+                errno = error.raw_os_error(),
+                "couldn't stop the brain child exit watch"
+            );
+        }
+    }
+}
+
+fn stop_event(flags: u16, note: u32) -> libc::kevent {
+    libc::kevent {
+        ident: 0,
+        filter: libc::EVFILT_USER,
+        flags,
+        fflags: note,
+        data: 0,
+        udata: ptr::null_mut(),
+    }
+}
+
+fn change_watch(queue: &OwnedFd, changes: &[libc::kevent]) -> io::Result<()> {
+    let count = i32::try_from(changes.len()).expect("at most two changes");
+    loop {
+        // SAFETY: the queue and changes live through the call, with no event output.
+        if unsafe {
+            libc::kevent(
+                queue.as_raw_fd(),
+                changes.as_ptr(),
+                count,
+                ptr::null_mut(),
+                0,
+                ptr::null(),
+            )
+        } == 0
+        {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
         }
     }
 }
@@ -563,6 +603,72 @@ mod tests {
             seen = child.poll();
         }
         assert_eq!(seen, Observation::Reaped(Exit::Code(4)));
+    }
+
+    #[test]
+    fn a_lost_owner_releases_its_native_exit_watch_while_the_child_is_alive() {
+        struct Lost {
+            darwin: Darwin,
+            returned: std::sync::mpsc::Sender<()>,
+        }
+
+        impl Os for Lost {
+            fn auto_reaps(&self) -> bool {
+                self.darwin.auto_reaps()
+            }
+
+            fn spawn(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+
+            fn poll(&mut self) -> Observation {
+                Observation::Lost
+            }
+
+            fn exit_watch(&mut self) -> Option<ExitWatch> {
+                let wait = self.darwin.exit_watch()?;
+                let returned = self.returned.clone();
+                Some(Box::new(move || {
+                    wait();
+                    let _seen = returned.send(());
+                }))
+            }
+
+            fn kill(&mut self) -> io::Result<()> {
+                Err(io::ErrorKind::Unsupported.into())
+            }
+        }
+
+        use std::process::{Command, Stdio};
+
+        // A real, live target for kqueue, held by the fixture so it can release and reap it
+        // even if the owner's simulated ECHILD leaves the watch stuck.
+        let mut process = Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("fixture child");
+        let mut darwin = sh("exit 0");
+        darwin.group = Some(OwnedGroup::from_spawn(process.id().try_into().unwrap()).unwrap());
+        let (returned, seen) = std::sync::mpsc::channel();
+        let owner = ChildOwner::start(Lost { darwin, returned }, Arc::default(), BOUND);
+        let reports = owner.as_ref().ok().map(|owner| {
+            (
+                owner.next(Instant::now() + BOUND),
+                owner.next(Instant::now() + BOUND),
+            )
+        });
+        let watch = seen.recv_timeout(BOUND);
+        let status = process.try_wait();
+        drop(process.stdin.take());
+        assert!(process.wait().expect("fixture child reaped").success());
+
+        assert!(matches!(
+            reports,
+            Some((Some(Report::Spawned), Some(Report::Settled(Settled::Lost))))
+        ));
+        assert_eq!(status.expect("live status"), None);
+        assert_eq!(watch, Ok(()), "the watch must end before the child exits");
     }
 
     #[test]

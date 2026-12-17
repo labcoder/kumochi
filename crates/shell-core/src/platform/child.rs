@@ -121,7 +121,8 @@ pub(crate) trait Os: Send + 'static {
     /// A wait that blocks until the child may have exited, run on a thread of its own; it never
     /// reaps, so the owner's `poll` stays the one that does. Asked once, right after the spawn
     /// and before any poll, while the pid is surely still this child's. None when the platform
-    /// can't watch, and the owner polls instead.
+    /// can't watch, and the owner polls instead. Dropping the adapter must wake the native wait
+    /// even if the child is still alive.
     fn exit_watch(&mut self) -> Option<ExitWatch>;
     /// Requests forced retirement while this owner still has custody.
     fn kill(&mut self) -> io::Result<()>;
@@ -455,6 +456,7 @@ fn own(
             Observation::Running | Observation::Stopped => None,
         };
         if let Some(settled) = settled {
+            drop(os);
             if phase != Phase::Unsettled {
                 let settled = if retirement_refused && matches!(settled, Settled::Reaped(_)) {
                     Settled::Unsettled

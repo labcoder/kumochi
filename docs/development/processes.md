@@ -360,18 +360,22 @@ Dev NativeShell build links, so only it starts a child.
   code in the shell that waits on, signals or reaps the brain. The UI never blocks on it. Between
   deadlines it sleeps until something happens: `retire`, Quit, or the child's exit. Right after the
   spawn the platform adapter hands it an exit watch, a blocking wait that never reaps (`EVFILT_PROC`
-  with `NOTE_EXIT` on macOS, `WaitForSingleObject` on a cloned process handle on Windows), run on a
-  thread of its own that wakes the owner when it returns; the owner then polls, and its poll stays
-  the only reap. An adapter with no watch, or a watch that has returned, leaves the owner polling
-  every 20 ms, in retirement too, a poll period, not a scheduling bound: Darwin can report the
-  exit to the watch a moment before a wait can reap it, and a spent watch never wakes it again. Retirement's grace and kill waits wake at
-  their deadlines, and each deadline is acted on at the first poll at or after it. The kill is `killpg` on the private session the spawn created, after
+  with `NOTE_EXIT` on macOS, `WaitForMultipleObjects` with a cloned process handle on Windows),
+  run on a thread of its own that wakes the owner when it returns; the owner then polls, and its
+  poll stays the only reap. An adapter with no watch, or a watch that has returned, leaves the
+  owner polling every 20 ms, in retirement too, a poll period, not a scheduling bound: Darwin can
+  report the exit to the watch a moment before a wait can reap it, and a spent watch never wakes
+  it again. Retirement's grace and kill waits wake at their deadlines, and each deadline is
+  acted on at the first poll at or after it. The kill is `killpg` on the private session the spawn created, after
   an exact-pid `waitid(P_PID, WEXITED | WNOHANG | WNOWAIT)` peek that reaps nothing
   (`platform/unix/brain_group.rs`), not a plain SIGKILL to the pid.
 - **What a wait means.** Only an exit or a signal is a reap. Any other status, such as a traced
   stop, which Darwin can report without `WUNTRACED`, counts as alive. An interrupted wait is
   retried. Any other error is **Lost**: custody is gone, never success, and the child is never
-  signalled again.
+  signalled again. The owner drops the adapter when it stops waiting, which wakes the exit watch
+  even if the child is still alive: `EVFILT_USER` on macOS, a manual-reset event on Windows.
+  The watch keeps its wait resources open until it returns; the owner never closes them out
+  from under the wait or joins the watch.
 - **Quit against spawn.** One atomic word holds SPAWN and QUIT, and the process has only one:
   every link it prepares claims against the same word. The owner claims it right before the spawn,
   only while both bits are clear, and `LinkHandle::begin_quit` sets QUIT on it. Quit first means
