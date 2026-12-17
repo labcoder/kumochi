@@ -142,8 +142,12 @@ brain pins in that order, not hashes taken from a different build for this invoc
 For NativeShell's idle, build `--package kumochi-shell-nsh` in place of the GPUI shell, without
 the recorder, and copy `kumochi-nsh.exe` as `kumochi.exe` into a new folder beside that build's
 `kumochid.exe` and `xtask.exe`, the names the shell and the brain admit each other by. Run
-`bench idle --prebuilt` from that folder. A drawing-replay build (`gate-draw-replay`) can't stand
-in: its brain refuses any start but the replay's.
+`bench idle --prebuilt <shell-sha> <brain-sha> --nsh` from that folder: `--nsh` says the pinned
+pair is NativeShell's, which takes only the quit deadline, so `--panel` and `--paint-check`
+refuse instead of passing flags it rejects. `hold-gate <transcript> --nsh --prebuilt
+<shell-sha> <brain-sha>` is refused too: its Layouts and Listening trials need GPUI's observer
+and input diagnostics, so those modes are GPUI-only and GPUI is frozen. A drawing-replay build
+(`gate-draw-replay`) can't stand in: its brain refuses any start but the replay's.
 
 For `hold-gate --speech`, add `kumochi-brain/gate-fixture` to the build's features. It reads
 `ChatGPT` ready with no account, so a hold is admitted and its microphone opens, and it fails
@@ -237,18 +241,19 @@ flowchart TD
    them to exit. A product process outside the job, such as the owner's own Kumochi, is never
    touched. If one of the run's processes still runs after that, the run deletes nothing and says
    so, naming the processes; they end with the job when xtask exits, and the next gate run deletes
-   what they left. Otherwise the run:
-   - deletes the gate's staged and saved Anthropic key names, `anthropic-key-staged.Kumochi Gate`
-     and `anthropic-key.Kumochi Gate`. A failure on one doesn't skip the other; it's named, and
-     the run's folder stays so the next run tries again;
+   the generation entries they left. Otherwise the run:
+   - deletes no fixed Gate name. A forced kill can leave the session's
+     `capability-<session>.Kumochi Gate instance` entry behind, and nothing in xtask deletes it:
+     an operator's own check must refuse while it is there, a normal brain retracts its own
+     instance capability when it settles, and OSC-1781 will give harness runs their own
+     run-qualified namespace;
    - reads each launch's own `credentials.db`. For a legacy authority it deletes the recorded
      `Kumochi Gate/gen/<kind>/<generation>/<n>` names (chunks 0 to 63), never by prefix or wildcard.
      For a v6 authority it deletes no generation targets: this tool can't prove the original
      authority's custody. An unreadable authority or a v6 authority with cleanup still owed keeps
      its files and generation inventory, and the run fails naming the launch. A fresh v6 launch
      or one with only settled records can be removed normally. A failed run keeps its folders
-     with the product logs for recovery;
-   - deletes `capability-<session>.Kumochi Gate instance` by its exact name.
+     with the product logs for recovery.
 
    No files outside the run's root are deleted. Claude Code's lock and the speech staging folder
    land in each launch's `local` folder, so a run makes no `Kumochi Gate` profile folder in the
@@ -262,12 +267,12 @@ created owner-only and exclusively, so a folder already there is refused. The ru
 handles until it ends, and its per-run files are under that root. A run that keeps a
 transcript (`cold-start`, `gate-session`, `hover-gate`, `measure-gate`, `hold-gate`, `draw-timing`) keeps its evidence in the
 transcript's own new folder, and only the launches' data under the root. The run writes a new
-random run id into the root's
-`gate-run` file, and names both in the lock file, as one line ending in a newline, until it has
-cleaned up. If a run is interrupted (Ctrl-C, a killed xtask, a panic, or one of its processes
-still running after cleanup ended it), the next gate run attempts the same cleanup before it starts.
-If custody can't be proved, the kept launch still needs attention. The instance entry goes at the end of that next
-run. Recovery starts only when the lock's line is whole, the folder it names sits directly in
+random run id into the root's `gate-run` file, then names the id and folder in the lock file, as
+one line ending in a newline, until it has cleaned up. If a run is interrupted (Ctrl-C, a killed
+xtask, a panic, or one of its processes still running after cleanup ended it), the next gate run
+attempts the same cleanup before it starts.
+If custody can't be proved, the kept launch still needs attention.
+Recovery starts only when the lock's line is whole, the folder it names sits directly in
 `kumochi-gate-runs` and passes the same checks, opened without following a link, and only then
 the folder's `gate-run` holds the same id; nothing is read at a folder before it passes. Anything else, such as a lock cut short, a folder without that id, or one
 outside `kumochi-gate-runs` or behind a link, is refused with a message naming the lock and the folder, and then nothing is deleted. A
@@ -278,8 +283,9 @@ owns; do not delete entries based on the shared `Kumochi Gate/gen/...` prefix. D
 refusal that names a folder no gate run made, or one outside `kumochi-gate-runs` or behind a link;
 that folder is kept for you to check.
 
-The gate identity never signs in: the `live` checks refuse anything but the dev identity, and no
-gate tool has a path that stores a credential.
+The gate identity never signs in to an account: the `live` checks refuse anything but the dev
+identity. `live anthropic-key` is the one gate tool that handles a key, under the gate's own
+names only.
 
 ## What it still shares
 

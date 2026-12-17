@@ -111,10 +111,30 @@ enum Workload {
     Onboarding,
 }
 
+/// Which shell a benchmark launches: the GPUI app, or `NativeShell`, the built default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shell {
+    Gpui,
+    Nsh,
+}
+
+impl Shell {
+    /// Refuses `mode`, which needs the GPUI-only `flags`, on a shell that doesn't take them.
+    fn refuse_gpui_only(self, mode: &str, flags: &str) -> Result<()> {
+        ensure!(
+            self == Self::Gpui,
+            "{mode} needs GPUI's {flags}; it is GPUI-only and GPUI is frozen, and NativeShell has \
+             no equivalent (OSC-1779)"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Images {
     Build(Option<PathBuf>),
-    Prepared(Prebuilt),
+    /// Pinned images, and the shell they are: only GPUI takes its diagnostic flags.
+    Prepared(Prebuilt, Shell),
 }
 
 fn options(mut args: impl Iterator<Item = String>) -> Result<(u64, Images, Workload, bool)> {
@@ -122,12 +142,13 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<(u64, Images, Workl
         Some("idle") => Workload::Idle,
         Some("stretch") => bail!("motion trials return with the pull (C2a)"),
         _ => bail!(
-            "use bench idle [--duration 1..60] [--baseline <checkout> | --prebuilt <shell-sha> <brain-sha>] [--panel | --onboarding] [--paint-check]"
+            "use bench idle [--duration 1..60] [--baseline <checkout> | --prebuilt <shell-sha> <brain-sha> [--nsh]] [--panel | --onboarding] [--paint-check]"
         ),
     };
     let mut duration = None;
     let mut baseline = None;
     let mut prepared = None;
+    let mut nsh = false;
     let mut paint_check = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -147,6 +168,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<(u64, Images, Workl
                     args.next().context("--baseline needs a checkout")?,
                 ));
             }
+            "--nsh" if !nsh => nsh = true,
             "--prebuilt" if prepared.is_none() => prepared = Some(Prebuilt::parse(&mut args)?),
             "--panel" if workload == Workload::Idle => workload = Workload::Panel,
             "--onboarding" if workload == Workload::Idle => workload = Workload::Onboarding,
@@ -154,6 +176,10 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<(u64, Images, Workl
             _ => bail!("unknown or duplicate benchmark option"),
         }
     }
+    ensure!(
+        !nsh || prepared.is_some(),
+        "--nsh describes --prebuilt images; the built pair is NativeShell's"
+    );
     ensure!(
         prepared.is_none() || baseline.is_none(),
         "--prebuilt cannot be combined with --baseline"
@@ -164,10 +190,19 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<(u64, Images, Workl
     );
     ensure!(
         prepared.is_some() || (workload != Workload::Panel && !paint_check),
-        "--panel and --paint-check drive a GPUI shell's flags, so they need --prebuilt GPUI images"
+        "--panel and --paint-check drive a GPUI shell's flags, so they need --prebuilt images"
     );
+    let shell = if nsh { Shell::Nsh } else { Shell::Gpui };
+    if prepared.is_some() {
+        if workload == Workload::Panel {
+            shell.refuse_gpui_only("--panel", "--smoke")?;
+        }
+        if paint_check {
+            shell.refuse_gpui_only("--paint-check", "--input-diagnostics and --settle-after-ms")?;
+        }
+    }
     let images = match prepared {
-        Some(pins) => Images::Prepared(pins),
+        Some(pins) => Images::Prepared(pins, shell),
         None => Images::Build(baseline),
     };
     Ok((duration.unwrap_or(60), images, workload, paint_check))
@@ -192,9 +227,9 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     }
     let (seconds, images, workload, paint_check) = options(args)?;
     let (baseline, prepared) = match images {
-        Images::Prepared(pins) => {
+        Images::Prepared(pins, shell) => {
             let release = pins.release()?;
-            (None, Some((pins, release)))
+            (None, Some((pins, release, shell)))
         }
         Images::Build(baseline) => (baseline, None),
     };
@@ -205,7 +240,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         if workload == Workload::Onboarding {
             folders.owe_onboarding()?;
         }
-        if let Some((pins, release)) = prepared {
+        if let Some((pins, release, shell)) = prepared {
             let release = pins.stage(&release, &folders)?;
             println!(
                 "driver_build_id={} identity={} shell_sha256={} brain_sha256={} build_seconds=0.0",
@@ -221,6 +256,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
                 None,
                 workload,
                 paints.as_deref(),
+                shell,
             );
             return session::combine([measured, pins.verify(&release)]);
         }
@@ -243,6 +279,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
             baseline.as_deref(),
             workload,
             paints.as_deref(),
+            Shell::Nsh,
         )
     })();
     run.finish(measured)
@@ -314,6 +351,7 @@ fn idle(
     baseline: Option<&Path>,
     workload: Workload,
     paints: Option<&Path>,
+    kind: Shell,
 ) -> Result<()> {
     if let Some(path) = paints {
         println!("dock paint diagnostics: {}", path.display());
@@ -325,7 +363,7 @@ fn idle(
         shell,
         folders,
         (seconds + 40) * 1000,
-        idle_args(workload, paints),
+        idle_args(kind, workload, paints),
     )
     .context("launching release shell at normal priority")?;
     let deadline = Instant::now() + Duration::from_secs(seconds + 60);
@@ -353,7 +391,11 @@ fn idle(
     Ok(())
 }
 
-fn idle_args(workload: Workload, paints: Option<&Path>) -> Vec<OsString> {
+fn idle_args(kind: Shell, workload: Workload, paints: Option<&Path>) -> Vec<OsString> {
+    if kind == Shell::Nsh {
+        // NativeShell takes only the deadline launch adds, its gated modes and the draw option.
+        return Vec::new();
+    }
     let mut extra = Vec::new();
     if workload == Workload::Panel {
         extra.push("--smoke".into());
@@ -651,7 +693,9 @@ mod tests {
 
     use kumochi_protocol::constants::{BRAIN_EXE, SHELL_EXE};
 
-    use super::{Images, Workload, cycle_percent, idle_args, options, percent, settled_paints};
+    use super::{
+        Images, Shell, Workload, cycle_percent, idle_args, options, percent, settled_paints,
+    };
     use crate::hermetic::{Folders, Prebuilt, image};
 
     #[test]
@@ -698,10 +742,13 @@ mod tests {
             .unwrap(),
             (
                 60,
-                Images::Prepared(Prebuilt {
-                    shell_sha256: pin.clone(),
-                    brain_sha256: pin.clone()
-                }),
+                Images::Prepared(
+                    Prebuilt {
+                        shell_sha256: pin.clone(),
+                        brain_sha256: pin.clone()
+                    },
+                    Shell::Gpui
+                ),
                 Workload::Panel,
                 false
             )
@@ -711,7 +758,7 @@ mod tests {
                 options(args.into_iter().map(str::to_owned))
                     .unwrap_err()
                     .to_string(),
-                "--panel and --paint-check drive a GPUI shell's flags, so they need --prebuilt GPUI images",
+                "--panel and --paint-check drive a GPUI shell's flags, so they need --prebuilt images",
                 "the built NativeShell has neither flag"
             );
         }
@@ -741,11 +788,58 @@ mod tests {
     }
 
     #[test]
+    fn native_shell_refuses_gpui_modes() {
+        let pin = "1".repeat(64);
+        for (mode, needed) in [
+            ("--panel", "--smoke"),
+            ("--paint-check", "--input-diagnostics and --settle-after-ms"),
+        ] {
+            let args = ["idle", "--nsh", "--prebuilt", &pin, &pin, mode];
+            assert_eq!(
+                options(args.into_iter().map(str::to_owned))
+                    .unwrap_err()
+                    .to_string(),
+                format!(
+                    "{mode} needs GPUI's {needed}; it is GPUI-only and GPUI is frozen, and \
+                     NativeShell has no equivalent (OSC-1779)"
+                )
+            );
+        }
+        assert_eq!(
+            options(["idle", "--nsh"].into_iter().map(str::to_owned))
+                .unwrap_err()
+                .to_string(),
+            "--nsh describes --prebuilt images; the built pair is NativeShell's"
+        );
+        assert_eq!(
+            options(
+                ["idle", "--nsh", "--prebuilt", &pin, &pin]
+                    .into_iter()
+                    .map(str::to_owned)
+            )
+            .unwrap()
+            .1,
+            Images::Prepared(
+                Prebuilt {
+                    shell_sha256: pin.clone(),
+                    brain_sha256: pin.clone()
+                },
+                Shell::Nsh
+            )
+        );
+    }
+
+    #[test]
     fn current_and_baseline_idle_launch_without_paint_diagnostics() {
         let args = |cli: &[&str]| {
-            let (_, _, workload, paint_check) =
+            let (_, images, workload, paint_check) =
                 options(cli.iter().map(|arg| (*arg).to_owned())).unwrap();
+            let shell = match images {
+                Images::Prepared(_, shell) => shell,
+                Images::Build(_) => Shell::Nsh,
+            };
             idle_args(
+                shell,
                 workload,
                 paint_check.then_some(Path::new("dock paints.txt")),
             )
@@ -761,6 +855,15 @@ mod tests {
                 OsString::from("--input-diagnostics=dock paints.txt"),
                 OsString::from("--settle-after-ms=30000"),
             ]
+        );
+        assert_eq!(
+            idle_args(
+                Shell::Nsh,
+                Workload::Panel,
+                Some(Path::new("dock paints.txt"))
+            ),
+            Vec::<OsString>::new(),
+            "NativeShell takes neither GPUI flag, whatever the mode asks"
         );
         assert!(
             options(

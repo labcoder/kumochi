@@ -322,7 +322,7 @@ pub(crate) fn hover(args: impl Iterator<Item = String>) -> Result<()> {
     )
 }
 
-const HOLD_USAGE: &str = "hold-gate needs <path-session.txt> [--prebuilt <shell-sha256> <brain-sha256> [--speech <models-dir> <natives-dir>]]";
+const HOLD_USAGE: &str = "hold-gate needs <path-session.txt> [--nsh] [--prebuilt <shell-sha256> <brain-sha256> [--speech <models-dir> <natives-dir>]]";
 
 /// The hold to talk rows alone, opened by the owner's away rule: `AltGr` typing under two layouts,
 /// then, with `--speech`, hold recognised to Listening on screen with the microphone open.
@@ -353,17 +353,29 @@ pub(crate) fn hold(mut args: impl Iterator<Item = String>) -> Result<()> {
     )
 }
 
-/// `hold-gate`'s options after its transcript: optional prebuilt pins, then an optional speech
-/// source, in that order.
+/// A pinned `NativeShell` pair is refused: every hold trial reads GPUI's observer or input
+/// diagnostics, and `NativeShell` takes neither.
+const HOLD_GPUI_ONLY: &str = "hold-gate is GPUI-only and GPUI is frozen: its Layouts and Listening \
+                              trials need --gate-observer and --input-diagnostics, and NativeShell \
+                              has no equivalent (OSC-1779)";
+
+/// `hold-gate`'s options after its transcript: an optional `--nsh`, refused because the trials are
+/// GPUI-only, then optional prebuilt pins, then an optional speech source, in that order.
 fn hold_options(
     mut args: impl Iterator<Item = String>,
 ) -> Result<(Option<Prebuilt>, Option<Speech>)> {
     let mut next = args.next();
+    let nsh = next.as_deref() == Some("--nsh");
+    if nsh {
+        next = args.next();
+    }
     let pins = if next.as_deref() == Some("--prebuilt") {
         let pins = Prebuilt::parse(&mut args)?;
         next = args.next();
+        ensure!(!nsh, HOLD_GPUI_ONLY);
         Some(pins)
     } else {
+        ensure!(!nsh, "--nsh describes --prebuilt images");
         None
     };
     let speech = match (next.as_deref(), args.next(), args.next(), args.next()) {
@@ -1180,7 +1192,7 @@ mod tests {
     #[test]
     fn hold_gate_takes_prebuilt_pins_then_a_speech_source() {
         let (shell, brain) = ("a".repeat(64), "B".repeat(64));
-        let pins = Prebuilt {
+        let pins = || Prebuilt {
             shell_sha256: shell.clone(),
             brain_sha256: "b".repeat(64),
         };
@@ -1191,17 +1203,11 @@ mod tests {
         assert_eq!(options(&[]).unwrap(), (None, None));
         assert_eq!(
             options(&["--prebuilt", &shell, &brain]).unwrap(),
-            (
-                Some(Prebuilt {
-                    shell_sha256: shell.clone(),
-                    brain_sha256: "b".repeat(64),
-                }),
-                None
-            )
+            (Some(pins()), None)
         );
         assert_eq!(
             options(&["--prebuilt", &shell, &brain, "--speech", "m", "n"]).unwrap(),
-            (Some(pins), Some(speech))
+            (Some(pins()), Some(speech))
         );
         for refused in [
             &["--speech", "m", "n"][..],
@@ -1214,6 +1220,20 @@ mod tests {
         ] {
             assert!(options(refused).is_err(), "{refused:?}");
         }
+        assert_eq!(
+            options(&["--nsh", "--prebuilt", &shell, &brain])
+                .unwrap_err()
+                .to_string(),
+            "hold-gate is GPUI-only and GPUI is frozen: its Layouts and Listening trials need \
+             --gate-observer and --input-diagnostics, and NativeShell has no equivalent \
+             (OSC-1779)"
+        );
+        assert_eq!(
+            options(&["--nsh", "--speech", "m", "n"])
+                .unwrap_err()
+                .to_string(),
+            "--nsh describes --prebuilt images"
+        );
     }
 
     #[test]

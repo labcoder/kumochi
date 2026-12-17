@@ -15,8 +15,7 @@ use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use kumochi_protocol::constants::{
     ACCOUNT_MAX_CHUNKS, AUTHORITY_FILE, BRAIN_EXE, CONFIG_FILE, DRAW_REPLAY_MODEL, GATE_EDITION,
     LOCAL_APPDATA_OVERRIDE, NSH_SHELL_EXE, ProductIdentity, ROAMING_APPDATA_OVERRIDE, SHELL_EXE,
-    anthropic_key_target, anthropic_staging_target, generation_hex, generation_target,
-    instance_target,
+    generation_hex, generation_target,
 };
 use kumochi_storage::checked::{Kind, Trusted, open_checked};
 use rusqlite::{Connection, OpenFlags};
@@ -418,11 +417,10 @@ impl Run {
     }
 
     /// Ends the run with `result`. First ends every process the run started that is still
-    /// running, whichever started it; once they're gone, deletes the gate's two key entries and
-    /// what each launch's own authority names in Credential Manager, then the gate's instance
-    /// entry for this session. After a success it also deletes the run's folders; after a failure
-    /// it keeps them, with the product logs, until the next run. Nothing outside the run's root
-    /// is deleted.
+    /// running, whichever started it; once they're gone, deletes what each launch's own authority
+    /// names in Credential Manager. After a success it also deletes the run's folders; after a
+    /// failure it keeps them, with the product logs, until the next run. Nothing outside the
+    /// run's root is deleted, and the fixed Gate names are left for their owners.
     pub(crate) fn finish(self, result: Result<()>) -> Result<()> {
         self.finish_with(result, Keep::Folders)
     }
@@ -437,18 +435,14 @@ impl Run {
             return crate::session::combine([
                 result,
                 Err(anyhow!(
-                    "{running:#}; so nothing was deleted: the gate's key entries may stay in \
-                     Credential Manager until the next gate run deletes them, and {}",
+                    "{running:#}; so nothing was deleted: what the launches stored may stay in \
+                     Credential Manager until their own cleanup, and {}",
                     kept(&self.root)
                 )),
             ]);
         }
         let mut store = CredentialManager;
-        let ended = end(&self.root, &self.alone, result, &mut store, on_failure);
-        let instance = platform::gate_pipe::session_id()
-            .map_err(anyhow::Error::from)
-            .and_then(|session| store.delete(&instance_target(GATE.instance_service, session)));
-        crate::session::combine([ended, instance])
+        end(&self.root, &self.alone, result, &mut store, on_failure)
     }
 }
 
@@ -685,18 +679,11 @@ impl Credentials for CredentialManager {
 
 /// Deletes each launch's legacy generation targets and removes its folder unless kept. Inline
 /// authorities with cleanup still owed keep their folders and entries: this tool can't prove
-/// custody of those records. One refused launch does not stop cleanup of the others.
+/// custody of those records. One refused launch does not stop cleanup of the others. Fixed Gate
+/// names outside these authorities are never deleted: a forced kill may leave them, and their
+/// owners retract them.
 fn remove_entries(root: &Path, store: &mut impl Credentials, keep: Keep) -> Result<()> {
     let mut kept = Vec::new();
-    // The shell stages a pasted key under a fixed gate name that no authority records.
-    for target in [
-        anthropic_staging_target(GATE.credential_service),
-        anthropic_key_target(GATE.credential_service),
-    ] {
-        if let Err(error) = store.delete(&target) {
-            kept.push(format!("{error:#}"));
-        }
-    }
     for launch in fs::read_dir(root)? {
         let launch = launch?.path();
         if launch.file_name() == Some(MARKER.as_ref()) {
@@ -896,20 +883,6 @@ mod tests {
             .expect("next gate run can claim and recover");
         assert!(!first.exists());
         end(&next, &lock, Ok(()), &mut store, Keep::Nothing).unwrap();
-    }
-
-    /// Refuses to delete one target, as a locked Credential Manager entry would.
-    struct Refusing(BTreeSet<String>, &'static str);
-
-    impl Credentials for Refusing {
-        fn delete(&mut self, target: &str) -> Result<()> {
-            ensure!(
-                target != self.1,
-                "couldn't delete {target} from Credential Manager"
-            );
-            self.0.remove(target);
-            Ok(())
-        }
     }
 
     const REFUSAL: &str = "a gate tool runs only as the gate identity: cargo run --release \
@@ -1290,19 +1263,17 @@ mod tests {
             "Kumochi Dev/gen/host/07070707070707070707070707070707/0",
             "Kumochi/gen/host/07070707070707070707070707070707/0",
             "Kumochi Gate/gen/host/07070707070707070707070707070707/64",
+            "anthropic-key-staged.Kumochi Gate",
+            "anthropic-key.Kumochi Gate",
+            "capability-7.Kumochi Gate instance",
             "anthropic-key-staged.Kumochi Dev",
             "anthropic-key.Kumochi",
         ];
         let mut store = Fake(
-            [
-                format!("{ours}/0"),
-                format!("{ours}/63"),
-                "anthropic-key-staged.Kumochi Gate".to_owned(),
-                "anthropic-key.Kumochi Gate".to_owned(),
-            ]
-            .into_iter()
-            .chain(others.map(str::to_owned))
-            .collect(),
+            [format!("{ours}/0"), format!("{ours}/63")]
+                .into_iter()
+                .chain(others.map(str::to_owned))
+                .collect(),
         );
         remove_entries(&root, &mut store, Keep::Nothing).expect("cleaned up");
         assert_eq!(store.0, others.map(str::to_owned).into());
@@ -1310,24 +1281,23 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_staging_delete_still_deletes_the_saved_key_and_names_what_is_left() {
-        let root = scratch::dir("gate-refused-delete");
-        Folders::create(&root.join("app")).expect("a launch that stored nothing");
-        let staged = "anthropic-key-staged.Kumochi Gate";
-        let mut store = Refusing(
-            [staged.to_owned(), "anthropic-key.Kumochi Gate".to_owned()].into(),
-            staged,
-        );
-        let error = remove_entries(&root, &mut store, Keep::Nothing).expect_err("one is left");
-        assert_eq!(store.0, [staged.to_owned()].into());
+    fn fixed_gate_names_are_never_deleted() {
+        let dir = scratch::dir("gate-fixed");
+        let root = dir.join("run");
+        fs::create_dir(&root).expect("run root");
+        let names = [
+            "anthropic-key-staged.Kumochi Gate",
+            "anthropic-key.Kumochi Gate",
+            "capability-7.Kumochi Gate instance",
+            "anthropic-key.Kumochi",
+            "capability-7.Kumochi instance",
+        ];
+        let mut store = Fake(names.map(str::to_owned).into());
+        remove_entries(&root, &mut store, Keep::Nothing).expect("nothing to clean up");
         assert_eq!(
-            format!("{error:#}"),
-            "kept for a manual cleanup: couldn't delete anthropic-key-staged.Kumochi Gate from \
-             Credential Manager"
-        );
-        assert!(
-            root.is_dir(),
-            "the root stays, so the next run deletes what is left"
+            store.0,
+            names.map(str::to_owned).into(),
+            "a fixed name belongs to its owner, not to the run"
         );
     }
 
@@ -1335,13 +1305,7 @@ mod tests {
     fn a_failed_run_deletes_its_entries_but_keeps_its_folders() {
         let root = scratch::dir("gate-failed");
         authority(&root.join("app"), &[[0x07; 16]]);
-        let mut store = Fake(
-            [
-                "Kumochi Gate/gen/host/07070707070707070707070707070707/0".to_owned(),
-                "anthropic-key-staged.Kumochi Gate".to_owned(),
-            ]
-            .into(),
-        );
+        let mut store = Fake([HELD.to_owned()].into());
         remove_entries(&root, &mut store, Keep::Folders).expect("entries deleted");
         assert_eq!(store.0, BTreeSet::new());
         assert!(
