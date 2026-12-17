@@ -36,6 +36,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
+use crate::connections::model::error::ProviderError;
 use crate::context::compact::clean_summary;
 use crate::context::{ModelRequest, Origin};
 use crate::coordinator::{
@@ -480,6 +481,104 @@ pub enum Finish {
     /// The engine stopped the round itself. Only the coordinator interrupts runs, so this fails
     /// an active one.
     Interrupted,
+}
+
+impl Finish {
+    /// The content-free facts of this ending for the `run failed` line: its kind, the engine
+    /// failure's kind, the HTTP status a provider or local server gave, and a provider's code and
+    /// parameter as this build's fixed names. Never the body.
+    pub(crate) fn logged(&self) -> FinishLog {
+        use crate::connections::anthropic::error::Failure as Anthropic;
+        use crate::connections::local::Failure as Local;
+        use crate::connections::model::error::Failure as Responses;
+
+        match self {
+            Self::Completed => FinishLog::of("completed"),
+            Self::Truncated => FinishLog::of("truncated"),
+            Self::ReceiptOrdered => FinishLog::of("receipt_ordered"),
+            Self::Interrupted => FinishLog::of("interrupted"),
+            Self::Failed(failure) => match failure {
+                EngineFailure::Provider => FinishLog::failed("provider"),
+                EngineFailure::Stream(Responses::Provider(error)) => FinishLog::refused(*error),
+                EngineFailure::Stream(_) => FinishLog::failed("stream"),
+                EngineFailure::Anthropic(Anthropic::Provider(error)) => FinishLog {
+                    status: Some(error.status()),
+                    ..FinishLog::failed("provider")
+                },
+                EngineFailure::Anthropic(_) => FinishLog::failed("anthropic"),
+                EngineFailure::Local(Local::Refused { status }) => FinishLog {
+                    status: Some(*status),
+                    ..FinishLog::failed("local")
+                },
+                EngineFailure::Local(_) => FinishLog::failed("local"),
+                EngineFailure::Access(_) => FinishLog::failed("access"),
+                EngineFailure::TurnCap => FinishLog::failed("turn_cap"),
+                EngineFailure::ClaudeStream(_) => FinishLog::failed("claude_stream"),
+                EngineFailure::Claude(_) => FinishLog::failed("claude"),
+                EngineFailure::ClaudeSignedOut { .. } => FinishLog::failed("claude_signed_out"),
+            },
+        }
+    }
+}
+
+/// A round's ending as the `run failed` line names it: its kind, the engine failure's kind, an
+/// HTTP status and a provider's code and parameter, with no provider text. It prints as
+/// `failed/provider status=400 code=InvalidRequest param=Reasoning`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FinishLog {
+    kind: &'static str,
+    failure: Option<&'static str>,
+    status: Option<u16>,
+    code: Option<crate::connections::model::error::Code>,
+    param: Option<crate::connections::model::error::Param>,
+}
+
+impl FinishLog {
+    fn of(kind: &'static str) -> Self {
+        Self {
+            kind,
+            failure: None,
+            status: None,
+            code: None,
+            param: None,
+        }
+    }
+
+    fn failed(failure: &'static str) -> Self {
+        Self {
+            failure: Some(failure),
+            ..Self::of("failed")
+        }
+    }
+
+    /// A Responses provider's refusal: its status, and its code and parameter as fixed names.
+    fn refused(error: ProviderError) -> Self {
+        Self {
+            status: Some(error.status),
+            code: error.code,
+            param: error.param,
+            ..Self::failed("provider")
+        }
+    }
+}
+
+impl fmt::Display for FinishLog {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.kind)?;
+        if let Some(failure) = self.failure {
+            write!(f, "/{failure}")?;
+        }
+        if let Some(status) = self.status {
+            write!(f, " status={status}")?;
+        }
+        if let Some(code) = self.code {
+            write!(f, " code={code:?}")?;
+        }
+        if let Some(param) = self.param {
+            write!(f, " param={param:?}")?;
+        }
+        Ok(())
+    }
 }
 
 /// Why a round failed.

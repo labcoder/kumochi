@@ -427,7 +427,11 @@ never lost:
 
 A run's first turn to failure logs one warning, `run failed`, with the run id, the failure's kind
 and the source line that chose it (`#[track_caller]` through `Coordinator::fail` and `end`), so a
-generic `failed(engine)`, which the store keeps as `engine` alone, still names its site. That
+generic `failed(engine)`, which the store keeps as `engine` alone, still names its site. When the
+engine's ending failed it, the line also names that ending's kind, any HTTP status the provider
+or local server gave, and a provider's code and parameter as this build's fixed names, as
+`finish=failed/provider status=400 code=InvalidRequest param=Reasoning`; the provider's body
+never appears. That
 includes an ending whose last write fails after `done`, a Stop or a replacement, logged once as
 `Store` however often the write is retried. The line names the file from the crate's `src` folder
 on, `/`-separated, so no build path reaches the log, and carries no text, tool arguments or
