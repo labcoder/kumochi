@@ -34,6 +34,7 @@ use crate::tap::Tap;
 pub(crate) enum PairError {
     #[error("an inherited descriptor isn't a connected Unix stream")]
     NotAStream,
+    #[cfg(target_os = "macos")]
     #[error("an inherited descriptor doesn't suppress SIGPIPE")]
     SigPipe,
     #[error("an inherited descriptor has no stable identity")]
@@ -78,8 +79,12 @@ fn stable(first: Identity, second: Identity) -> Result<Identity, PairError> {
 
 fn identity(fd: BorrowedFd<'_>) -> Result<Identity, PairError> {
     let stat = rustix::fs::fstat(fd).map_err(|_| PairError::NotAStream)?;
+    #[cfg(target_os = "macos")]
+    let dev = i64::from(stat.st_dev);
+    #[cfg(not(target_os = "macos"))]
+    let dev = i64::try_from(stat.st_dev).map_err(|_| PairError::Unstable)?;
     Ok(Identity {
-        dev: i64::from(stat.st_dev),
+        dev,
         ino: stat.st_ino,
     })
 }
@@ -113,6 +118,8 @@ fn checked(fd: OwnedFd) -> Result<(StdStream, Identity), PairError> {
     // std refuses a peer whose family isn't AF_UNIX. Darwin doesn't answer SO_ACCEPTCONN for a
     // Unix socket, so a listener is caught here too: it has no peer.
     stream.peer_addr().map_err(|_| PairError::NotAStream)?;
+    // Darwin suppresses SIGPIPE per socket; Linux does it per send, so there is nothing to read.
+    #[cfg(target_os = "macos")]
     if socket_option(stream.as_fd(), libc::SO_NOSIGPIPE)? == 0 {
         return Err(PairError::SigPipe);
     }
