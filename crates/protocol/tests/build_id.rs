@@ -25,14 +25,22 @@ fn run(command: &mut Command) -> String {
         .to_owned()
 }
 
-fn git(dir: &Path) -> Command {
+fn git(dir: &Path, config: &Path) -> Command {
     let mut command = Command::new("git");
-    command.arg("-C").arg(dir);
+    command
+        .arg("-C")
+        .arg(dir)
+        // The developer's own config and any hook's git environment stay out of the fixture.
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", config)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE");
     command
 }
 
-fn head(dir: &Path) -> String {
-    run(git(dir).args(["rev-parse", "--short=12", "HEAD"]))
+fn head(dir: &Path, config: &Path) -> String {
+    run(git(dir, config).args(["rev-parse", "--short=12", "HEAD"]))
 }
 
 /// Builds the fixture crate in `checkout` into the shared `target`, then returns the stamp its
@@ -57,11 +65,13 @@ fn build(checkout: &Path, target: &Path) -> String {
 #[test]
 fn a_shared_target_dir_never_reuses_another_checkouts_build_id() {
     let scratch = scratch::dir("protocol-build-id");
+    let config = scratch.path().join("gitconfig");
+    fs::write(&config, "").expect("an empty git config");
     let repo = scratch.path().join("repo");
     fs::create_dir(&repo).expect("the fixture repo");
-    run(git(&repo).args(["init", "--quiet"]));
-    run(git(&repo).args(["config", "user.name", "Kumochi Test"]));
-    run(git(&repo).args(["config", "user.email", "test@example.com"]));
+    run(git(&repo, &config).args(["init", "--quiet"]));
+    run(git(&repo, &config).args(["config", "user.name", "Kumochi Test"]));
+    run(git(&repo, &config).args(["config", "user.email", "test@example.com"]));
     // The real build script and cargo config, so this test keeps following them.
     let protocol = Path::new(env!("CARGO_MANIFEST_DIR"));
     let checkout = protocol.join("../..");
@@ -83,30 +93,30 @@ fn a_shared_target_dir_never_reuses_another_checkouts_build_id() {
         "fn main() { println!(\"{}\", env!(\"KUMOCHI_COMMIT\")); }\n",
     )
     .expect("the fixture binary");
-    run(git(&repo).args(["add", "."]));
-    run(git(&repo).args(["commit", "--quiet", "-m", "one"]));
+    run(git(&repo, &config).args(["add", "."]));
+    run(git(&repo, &config).args(["commit", "--quiet", "-m", "one"]));
     let first = scratch.path().join("first");
     let second = scratch.path().join("second");
-    run(git(&repo)
+    run(git(&repo, &config)
         .args(["worktree", "add", "--quiet", "-b", "first"])
         .arg(&first));
-    run(git(&repo)
+    run(git(&repo, &config)
         .args(["worktree", "add", "--quiet", "-b", "second"])
         .arg(&second));
     fs::write(second.join("second.txt"), "two").expect("a second commit");
-    run(git(&second).args(["add", "."]));
-    run(git(&second).args(["commit", "--quiet", "-m", "two"]));
+    run(git(&second, &config).args(["add", "."]));
+    run(git(&second, &config).args(["commit", "--quiet", "-m", "two"]));
     let target = scratch.path().join("target");
 
-    assert_eq!(build(&first, &target), head(&first));
+    assert_eq!(build(&first, &target), head(&first, &config));
     assert_eq!(
         build(&second, &target),
-        head(&second),
+        head(&second, &config),
         "the shared target dir reused the first checkout's stamp"
     );
     assert_eq!(
         build(&first, &target),
-        head(&first),
+        head(&first, &config),
         "the shared target dir reused the second checkout's stamp"
     );
 }
