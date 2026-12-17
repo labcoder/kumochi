@@ -146,7 +146,7 @@ mod escape;
 mod general;
 #[path = "shell/grants.rs"]
 mod grants;
-pub(crate) use grants::GrantPress;
+pub(crate) use grants::{GrantPress, Visit};
 #[path = "shell/hold.rs"]
 mod hold;
 pub(crate) use hold::{Join, Listen, MicEvent};

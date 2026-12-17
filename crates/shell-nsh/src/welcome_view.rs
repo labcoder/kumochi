@@ -118,8 +118,9 @@ pub(super) fn welcome(
                     .gap(|| px(length(Size::GapGroupHeader, 8.0)))
                     .child({
                         let onboard = grant_onboard;
+                        let generation = computed(move || screen.with(|s| s.welcome.generation));
                         dynamic(move || {
-                            let drawn = screen.with(|s| s.welcome.generation);
+                            let drawn = generation.get();
                             let onboard = onboard.clone();
                             (settings.shortcut)(Rc::new(move |press| {
                                 if let Some(generation) = drawn {

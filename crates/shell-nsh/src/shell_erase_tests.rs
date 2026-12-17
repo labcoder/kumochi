@@ -2605,7 +2605,7 @@ fn a_settings_section_switched_away_before_its_check_read_asks_nothing() {
     use kumochi_shell_core::grants::{Access, Effect, End, Grant, Grants, How, Offer, Seen};
 
     use crate::platform::GrantReport;
-    use crate::platform::shell::GrantPress;
+    use crate::platform::shell::{GrantPress, Visit};
 
     let (mut shell, _heard, panel) = with_panel(Instant::now());
     shell.grants = Grants::new(&[Grant::Keys]);
@@ -2630,7 +2630,7 @@ fn a_settings_section_switched_away_before_its_check_read_asks_nothing() {
                 grant: Grant::Keys,
                 revision,
                 how: How::Main,
-                visit: 3,
+                visit: Visit::new(3).claim(),
             },
         },
     );

@@ -2,6 +2,9 @@
 //! drew them, hands the backend's reports in, and owes the root each read, ask, link and release.
 //! How it fits: docs/development/permissions.md.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use kumochi_shell_core::grants::{AttemptId, Effect, End, Grant, Grants, How, Open, Page};
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::role::Report;
@@ -12,15 +15,68 @@ use crate::platform::erase::Page as Shown;
 use crate::platform::shortcut::keys_wired_for;
 use crate::platform::{GrantReport, Grants as _, Os};
 
+/// A mounted shortcut section's lease on the presses it sends: the section revokes it when it
+/// unmounts or its window loses focus, on the UI thread, whatever its host still passes on.
+#[derive(Clone, Debug)]
+pub(crate) struct Visit {
+    id: u64,
+    lease: Arc<AtomicU64>,
+}
+
+impl Visit {
+    pub(crate) fn new(id: u64) -> Self {
+        Self {
+            id,
+            lease: Arc::default(),
+        }
+    }
+
+    /// Ends every claim taken so far; a press after it, from a refocused window, takes a new one.
+    pub(crate) fn revoke(&self) {
+        self.lease.fetch_add(1, Ordering::Release);
+    }
+
+    /// The claim a press sends now.
+    pub(crate) fn claim(&self) -> Claim {
+        Claim {
+            id: self.id,
+            lease: Arc::clone(&self.lease),
+            at: self.lease.load(Ordering::Acquire),
+        }
+    }
+}
+
+/// A press's claim on its section's visit, live until the section revokes it.
+#[derive(Clone, Debug)]
+pub(crate) struct Claim {
+    id: u64,
+    lease: Arc<AtomicU64>,
+    at: u64,
+}
+
+impl Claim {
+    fn live(&self) -> bool {
+        self.lease.load(Ordering::Acquire) == self.at
+    }
+}
+
+impl PartialEq for Claim {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.at == other.at && Arc::ptr_eq(&self.lease, &other.lease)
+    }
+}
+
+impl Eq for Claim {}
+
 /// A press on a permission row, or the end of the section that drew it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum GrantPress {
-    /// One of the row's buttons, with the revision it was drawn at, from the section's `visit`.
+    /// One of the row's buttons, with the revision it was drawn at and its section's claim.
     Ask {
         grant: Grant,
         revision: u64,
         how: How,
-        visit: u64,
+        visit: Claim,
     },
     /// Not now, for the attempt the row drew.
     NotNow(AttemptId),
@@ -37,13 +93,13 @@ pub(super) enum GrantPage {
     Welcome { window: u64, generation: u64 },
 }
 
-/// The open attempt's press: its row, the page and the mounted section that drew it.
-#[derive(Clone, Copy, Debug)]
+/// The open attempt's press: its row, the page and the mounted section's claim that drew it.
+#[derive(Clone, Debug)]
 pub(super) struct Pressed {
     attempt: AttemptId,
     grant: Grant,
     page: GrantPage,
-    visit: u64,
+    visit: Claim,
 }
 
 impl Shell {
@@ -84,15 +140,17 @@ impl Shell {
             .is_some_and(|session| session.open() && session.generation() == generation)
     }
 
-    /// A press from `page`, taken only while that page is admitted. An attempt it opens keeps the
-    /// page and the section's visit; the check read is admitted against the page again, and the
-    /// visit ending first ends the attempt, before anything is asked.
+    /// A press from `page`, taken only while that page is admitted and its section's claim holds.
+    /// An attempt it opens keeps both; the check read is admitted against them again, and the
+    /// section's end, if it reaches the pump first, ends the attempt before anything is asked.
     pub(super) fn grant_pressed(&mut self, page: GrantPage, press: GrantPress) {
         if let GrantPress::Left(visit) = press {
-            self.grant_left(|pressed| pressed.visit == visit);
+            self.grant_left(|pressed| pressed.visit.id == visit);
             return;
         }
-        if !self.grant_page_admitted(page) {
+        if !self.grant_page_admitted(page)
+            || matches!(&press, GrantPress::Ask { visit, .. } if !visit.live())
+        {
             return;
         }
         let (effects, drawn) = match press {
@@ -130,27 +188,36 @@ impl Shell {
     /// Ends the open attempt `left` names, while it still checks: once its ask is out, the handoff
     /// outlives the page, whose window System Settings may have just taken focus from.
     fn grant_left(&mut self, left: impl FnOnce(&Pressed) -> bool) {
-        let Some(pressed) = self.pressed.filter(left) else {
+        let Some((attempt, grant)) = self
+            .pressed
+            .as_ref()
+            .filter(|pressed| left(pressed))
+            .map(|pressed| (pressed.attempt, pressed.grant))
+        else {
             return;
         };
         let checking = self
             .grants
-            .row(pressed.grant)
+            .row(grant)
             .and_then(|row| row.open)
-            .is_some_and(|open| open == (pressed.attempt, Open::Checking));
+            .is_some_and(|open| open == (attempt, Open::Checking));
         if checking {
-            let effects = self.grants.end(pressed.attempt, End::Invalid);
+            let effects = self.grants.end(attempt, End::Invalid);
             self.grant_effects(effects);
         }
     }
 
-    /// The backend's report. A check read is admitted against the pressing page: the press already
-    /// matched the row's revision, and only the machine moves it since.
+    /// The backend's report. A check read is admitted against the pressing page and its section's
+    /// claim: the press already matched the row's revision, and only the machine moves it since.
     pub(super) fn grant_told(&mut self, report: GrantReport) {
         let effects = match report {
             GrantReport::Read(grant, id, seen) => {
-                let page = match self.pressed {
-                    Some(pressed) if !self.grant_page_admitted(pressed.page) => Page::Stale,
+                let page = match &self.pressed {
+                    Some(pressed)
+                        if !pressed.visit.live() || !self.grant_page_admitted(pressed.page) =>
+                    {
+                        Page::Stale
+                    }
                     _ => Page::Current,
                 };
                 self.grants.read(grant, id, seen, page)
@@ -172,6 +239,7 @@ impl Shell {
     fn grant_effects(&mut self, effects: Vec<Effect>) {
         if self
             .pressed
+            .as_ref()
             .is_some_and(|pressed| self.grants.open() != Some(pressed.attempt))
         {
             self.pressed = None;
@@ -199,8 +267,12 @@ mod tests {
         offer: Offer::Prompt,
     };
 
-    /// The mounted shortcut section every press in these tests comes from.
+    /// The mounted shortcut section's id every press in these tests comes from.
     const VISIT: u64 = 7;
+
+    thread_local! {
+        static SECTION: Visit = Visit::new(VISIT);
+    }
 
     /// A shell on Welcome's Shortcut page under session and settings view 1, whose build gates
     /// Input Monitoring whatever system runs the test.
@@ -237,7 +309,7 @@ mod tests {
                 grant: Grant::Keys,
                 revision,
                 how,
-                visit: VISIT,
+                visit: SECTION.with(Visit::claim),
             },
         );
         effects(shell)
@@ -440,5 +512,143 @@ mod tests {
             );
         }
         assert_eq!(posts, [Effect::Release(attempt, End::Quit)]);
+    }
+
+    /// The section's revoked claim fences its check read even when its end never reaches the pump,
+    /// as when the host gates the section's presses by the tab it left; a press under a revoked
+    /// claim starts nothing, and one after a new claim does. Mutations: admit the read without the
+    /// claim; take a press under a revoked claim.
+    #[test]
+    fn a_revoked_claim_ends_the_check_with_no_word_from_the_section() {
+        let (mut shell, page) = shell();
+        let [Effect::Read(Grant::Keys, read)] = press(&mut shell, page, How::Main)[..] else {
+            panic!("one read");
+        };
+        let (attempt, _) = open(&shell).expect("an open attempt");
+        SECTION.with(Visit::revoke);
+        shell.grant_told(GrantReport::Read(Grant::Keys, read, Some(OFF)));
+        assert_eq!(
+            effects(&mut shell),
+            [Effect::Release(attempt, End::Invalid)]
+        );
+
+        let revision = shell.grants.row(Grant::Keys).expect("the row").revision;
+        let stale = SECTION.with(Visit::claim);
+        SECTION.with(Visit::revoke);
+        let ask = |visit| GrantPress::Ask {
+            grant: Grant::Keys,
+            revision,
+            how: How::Main,
+            visit,
+        };
+        shell.grant_pressed(page, ask(stale));
+        assert_eq!(effects(&mut shell), []);
+        shell.grant_pressed(page, ask(SECTION.with(Visit::claim)));
+        assert!(matches!(
+            effects(&mut shell)[..],
+            [Effect::Read(Grant::Keys, _)]
+        ));
+    }
+
+    /// The real shortcut section, mounted under a host that, like the pop-out's, passes its
+    /// presses on only while its tab is selected: Allow is pressed, then the tab changes before
+    /// the check read lands. The section's end is dropped by the host, yet its unmount revokes
+    /// the press's claim, so the read asks nothing. Mutation: don't revoke on unmount.
+    #[test]
+    fn a_section_unmounted_under_a_gated_host_asks_nothing() {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        use nsh_core::desktop::WindowState;
+        use nsh_core::element::{
+            Component, Environment, IntoElement, NoEvent, Root, Scope, global, signal, when,
+        };
+        use nsh_core::{ApproxTextEngine, Core, EventKind, EventPayload, MountItem, Points, Size};
+
+        use crate::platform::shell::{KeysLoss, KeysState};
+        use crate::platform::shortcut::Section;
+        use kumochi_shell_core::input::shortcut::binding::Binding;
+
+        thread_local! {
+            static ROW: Cell<Option<kumochi_shell_core::grants::RowState>> = const { Cell::new(None) };
+            static TABS: RefCell<Option<async_channel::Receiver<bool>>> = const { RefCell::new(None) };
+            static SENT: RefCell<Vec<GrantPress>> = const { RefCell::new(Vec::new()) };
+        }
+        struct Host;
+        impl Component for Host {
+            type Props = ();
+            type Event = NoEvent;
+
+            fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+                global::<Section>().set(
+                    Section::project(&Binding::default(), KeysState::Lost(KeysLoss::NotGranted))
+                        .granting(ROW.get()),
+                );
+                let selected = signal(true);
+                if let Some(tabs) = TABS.take() {
+                    nsh_core::element::spawn(async move {
+                        while let Ok(shown) = tabs.recv().await {
+                            selected.set(shown);
+                        }
+                    });
+                }
+                let ask: Rc<dyn Fn(GrantPress)> = Rc::new(move |press| {
+                    if selected.get_untracked() {
+                        SENT.with_borrow_mut(|sent| sent.push(press));
+                    }
+                });
+                when(selected, move || {
+                    crate::platform::shortcut_section(Rc::clone(&ask))
+                })
+            }
+        }
+
+        let (mut shell, page) = shell();
+        ROW.set(shell.grants.row(Grant::Keys));
+        let (tab, tabs) = async_channel::bounded(1);
+        TABS.set(Some(tabs));
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(440.0), Points(500.0)));
+        let mut focused = WindowState::default();
+        focused.visible = true;
+        focused.focused = true;
+        core.set_environment(Environment {
+            window_state: Some(focused),
+            ..Environment::default()
+        });
+        core.mount_root(&Root::new::<Host>(|| ()));
+        let items = core.commit().expect("the section mounted").items;
+        let label = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == "Allow Input Monitoring…" => {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .expect("Allow's label");
+        let allow = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Insert { parent, child, .. } if *child == label => Some(*parent),
+                _ => None,
+            })
+            .expect("Allow");
+        assert!(core.component_event(allow, EventKind::Press, &EventPayload::None));
+        let [pressed] = SENT.take().try_into().expect("one press");
+        shell.grant_pressed(page, pressed);
+        let [Effect::Read(Grant::Keys, read)] = effects(&mut shell)[..] else {
+            panic!("one read");
+        };
+        let (attempt, _) = open(&shell).expect("an open attempt");
+
+        tab.try_send(false).expect("room for the tab change");
+        core.run_component_tasks();
+        drop(core.commit());
+        assert_eq!(SENT.take(), [], "the host dropped the section's end");
+        shell.grant_told(GrantReport::Read(Grant::Keys, read, Some(OFF)));
+        assert_eq!(
+            effects(&mut shell),
+            [Effect::Release(attempt, End::Invalid)]
+        );
     }
 }

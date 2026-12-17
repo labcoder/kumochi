@@ -25,7 +25,7 @@ use nsh_core::{
     keymap::{Key, Keystroke, Modifiers},
 };
 
-use crate::platform::shell::{GrantPress, KeysLoss, KeysState};
+use crate::platform::shell::{GrantPress, KeysLoss, KeysState, Visit};
 use crate::platform::{Host as _, Os};
 use crate::ui::button::{Kind, action_button};
 use crate::ui::control::focus_ring;
@@ -198,7 +198,7 @@ impl Default for Section {
 /// press on the permission row the keys were lost for, only ever from the user's press.
 pub(crate) fn section(
     model: Signal<Section>,
-    (area, visit): (ElementRef, u64),
+    (area, visit): (ElementRef, Visit),
     press: impl Fn(u64, Action) + Clone + 'static,
     ask: impl Fn(GrantPress) + Clone + 'static,
 ) -> impl IntoElement {
@@ -307,11 +307,11 @@ pub(crate) fn section(
 /// Input Monitoring's row for keys lost for want of it, shown only then and drawn afresh from each
 /// row: Allow while no attempt is open and the read isn't on, disabled while one checks or
 /// launches; Show System Settings once System Settings was opened; Not now whenever an attempt is
-/// open. Each press carries the revision, attempt and section `visit` it was drawn with.
+/// open. Each press carries the revision and attempt it was drawn with, and its section's claim.
 fn allow(
     model: Signal<Section>,
     strings: &Strings,
-    visit: u64,
+    visit: Visit,
     ask: impl Fn(GrantPress) + Clone + 'static,
 ) -> impl IntoElement {
     let row = computed(move || {
@@ -333,12 +333,13 @@ fn allow(
         let [allow, show, not_now] = labels.clone();
         let pressed = |how| {
             let ask = ask.clone();
+            let visit = visit.clone();
             move || {
                 ask(GrantPress::Ask {
                     grant: Grant::Keys,
                     revision: row.revision,
                     how,
-                    visit,
+                    visit: visit.claim(),
                 });
             }
         };
@@ -722,7 +723,7 @@ pub(super) mod tests {
                     saved: Some(ShortcutView::Default),
                     ..Section::project(&Binding::default(), KeysState::Armed)
                 }),
-                (element_ref(), 1),
+                (element_ref(), SECTION_VISIT.with(Clone::clone)),
                 |_, action| ACTIONS.with_borrow_mut(|actions| actions.push(action)),
                 |_| {},
             )
@@ -734,6 +735,7 @@ pub(super) mod tests {
         static PRESSES: RefCell<Vec<(u64, Action)>> = const { RefCell::new(Vec::new()) };
         static UPDATES: RefCell<Option<async_channel::Receiver<Section>>> = const { RefCell::new(None) };
         static ASKS: RefCell<Vec<GrantPress>> = const { RefCell::new(Vec::new()) };
+        static SECTION_VISIT: Visit = Visit::new(1);
     }
 
     struct Writes;
@@ -754,7 +756,7 @@ pub(super) mod tests {
             }
             section(
                 model,
-                (element_ref(), 1),
+                (element_ref(), SECTION_VISIT.with(Clone::clone)),
                 move |serial, action| {
                     PRESSES.with_borrow_mut(|presses| presses.push((serial, action)));
                     // The binding's answer to a write: its Check route, saving.
@@ -896,7 +898,7 @@ pub(super) mod tests {
             grant: Grant::Keys,
             revision,
             how: How::Main,
-            visit: 1,
+            visit: SECTION_VISIT.with(Visit::claim),
         }
     }
 
@@ -970,7 +972,7 @@ pub(super) mod tests {
                     grant: Grant::Keys,
                     revision: opened.revision,
                     how: How::Settings,
-                    visit: 1,
+                    visit: SECTION_VISIT.with(Visit::claim),
                 },
                 GrantPress::NotNow(attempt),
             ]

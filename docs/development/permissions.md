@@ -120,11 +120,14 @@ root, which hands it to the backend, and the backend's `GrantReport` comes back 
 event. A press comes from the shortcut section as `GrantPress`, only from a focused window, with
 the page that drew it: Settings' host and settings view, as Voice's presses carry them, or
 Welcome's window and view. It carries what the row drew: the revision for Allow and Show System
-Settings, the attempt for Not now, and the section's visit, one per mount. The pump takes it only
-while that page is still shown and active, under the same settings view and session, with the
-shell neither quitting nor erasing. An attempt keeps its page and visit until its ask goes out:
-the visit unmounting or its window losing focus, or Welcome's Shortcut page being left, ends it
-`Invalid`, and its check read is admitted against the page again just before anything is asked.
+Settings, the attempt for Not now, and a claim on the section's `Visit`, one per mount. The section
+revokes its visit itself when it unmounts or its window loses focus, so a host that drops the
+section's end, as the pop-out does once Settings isn't selected, can't leave a claim alive.
+The pump takes a press only while its claim holds and its page is still shown and active, under
+the same settings view and session, with the shell neither quitting nor erasing. An attempt keeps
+its page and claim until its ask goes out, and its check read is admitted against both again just
+before anything is asked: a revoked claim, a page that closed, or Welcome's Shortcut page being
+left ends it `Invalid`. The section's `Left`, when its host passes it on, ends the check at once.
 Once the ask is out, the handoff outlives the page, since System Settings or macOS's alert takes
 the focus. The quit ends the open attempt, and so does the link's end, whose release goes straight
 to the root, so the backend stops serving it. The section draws Input Monitoring's row for keys

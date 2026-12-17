@@ -51,7 +51,7 @@ use crate::platform::quit_question;
 use crate::platform::settings_view::{Document, Settings};
 use crate::platform::shell::{
     self, ANSWER, Act, Begun, DockGeometry, GrantPress, NativeEvent, Next, Pick, Post, Quit,
-    Verdict, before,
+    Verdict, Visit, before,
 };
 use crate::platform::shortcut::{self, Section as ShortcutSection};
 use crate::platform::{
@@ -155,18 +155,23 @@ pub(crate) fn app_capabilities() -> Capabilities {
 }
 
 /// Each mounted section owns an opening, including a revisit in the same window. Its permission
-/// row's presses go to `ask` from a focused window, and the opening's end, by unmount or a lost
-/// focus, follows them so an attempt it started can't ask after it.
+/// row's presses go to `ask` from a focused window under the opening's visit, which its unmount
+/// or a lost focus revokes here, whether or not its host passes the `Left` that follows on.
 pub(crate) fn shortcut_section(ask: Rc<dyn Fn(GrantPress)>) -> AnyElement {
     let opening = NEXT_OPENING.fetch_add(1, Ordering::Relaxed) + 1;
+    let visit = Visit::new(opening);
     let model = global::<ShortcutSection>();
     let window = nsh_core::element::desktop::current_window();
     let focused = window.clone();
-    let left = Rc::clone(&ask);
-    cleanup(move || left(GrantPress::Left(opening)));
-    let left = Rc::clone(&ask);
+    let (left, ended) = (Rc::clone(&ask), visit.clone());
+    cleanup(move || {
+        ended.revoke();
+        left(GrantPress::Left(opening));
+    });
+    let (left, ended) = (Rc::clone(&ask), visit.clone());
     window.on_focus_change(move |now| {
         if !now {
+            ended.revoke();
             left(GrantPress::Left(opening));
         }
     });
@@ -174,7 +179,7 @@ pub(crate) fn shortcut_section(ask: Rc<dyn Fn(GrantPress)>) -> AnyElement {
     let current = Rc::new(RefCell::new(None::<Arc<AtomicBool>>));
     shortcut::section(
         model,
-        (area, opening),
+        (area, visit),
         move |serial, action| {
             if action != Action::Leave && !window.state().is_some_and(|state| state.focused) {
                 return;
