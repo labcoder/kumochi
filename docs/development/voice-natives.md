@@ -1,7 +1,7 @@
 # Voice native runtime
 
 Speech input runs Parakeet through sherpa-onnx's C API, loaded at run time from an owner-only
-copy under the user's local application data folder (see voice.md, "Staging"). Nothing links to it at build time, so builds, tests and CI never need it, and
+copy under the user's local application data folder (see voice.md, "Staging"). Nothing links to it at build time, so ordinary builds, tests and CI never need it, and
 voice stays optional. Loading it at run time doesn't change what shipping it obliges, which is
 what this page records.
 
@@ -72,6 +72,37 @@ library loads only if Apple or the app's own team signed it, so a downloaded thi
 library won't load and the Mac natives will likely ship inside the signed bundle rather than be
 fetched and staged (not yet checked on a signed build). The shared hash check still applies to
 whatever path that policy hands it.
+
+## Offline Mac arm64 ABI fixture
+
+The test-only `platform::sherpa::arm64_fixture` exercises the pinned sherpa/ORT pair without
+starting a worker, creating a recognizer or opening a microphone. It reads the two arm64
+libraries extracted from `sherpa-onnx-v2.0.1-osx-arm64-shared-lib.tar.bz2` from the same v2.0.1
+release. The archive SHA-256 is
+`e2d57ad9c83803d6c48f259caa66e44879bd4c4724c61f0d51a277b411bffb1d`. The fixture checks each
+library's own byte count and SHA-256 while copying into a fresh private APFS directory. It
+loads only the sealed, reverified copies, ONNX Runtime first, and checks the mapped paths of
+both exports. A nonprivate stage parent or same-size library with the wrong hash must refuse.
+The normal arm64 Mac CI runs those two refusal tests with local scratch and synthetic bytes.
+It does not need the vendor archive or run the native load.
+
+With the pins already extracted, build the brain test binary with
+`cargo test --locked --offline -p kumochi-brain --lib --no-run`. Run the reported executable
+alone with a clean environment (Cargo itself may add `DYLD_*` settings). `fixture_parent`
+must be a fresh 0700 directory under an owned local APFS folder, outside an app profile:
+
+```sh
+env -i KUMOCHI_ARM64_SPEECH_LIBS="$extracted_lib_dir" \
+  STORAGE_ADMISSION_FIXTURE_PARENT="$fixture_parent" \
+  "$brain_test_binary" --exact \
+  platform::sherpa::arm64_fixture::pinned_arm64_speech_abi_loads_from_a_private_stage \
+  --ignored --test-threads=1
+```
+
+The fixture verifies ORT's API and the shared sherpa release and export checks. The loaded
+libraries stay mapped until that test process exits. No models or binaries are redistributed
+by this test. This is an ABI check, not a transcript, signed bundle, production loader or
+capture check; model decode, dependency auditing and signing remain separate gates.
 
 ## Telemetry
 
