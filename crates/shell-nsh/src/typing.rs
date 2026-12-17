@@ -192,6 +192,8 @@ pub(crate) fn header(
         .child(switch)
         .child(
             text(move || word().unwrap_or_default())
+                .flex_shrink(1.0)
+                .truncate()
                 .accessibility_live_region(|| LiveRegion::Polite)
                 .text_size(px(12.0))
                 .line_height(px(16.0))
