@@ -32,36 +32,28 @@ fn closed(control: &crate::recall::control::Control) -> StoreError {
 }
 
 /// A model choice by id, in one read transaction with the shared deadline; any failure answers
-/// `Failed`, never a guess. Only the read's own cancellation is quiet: a deadline, a closed store
-/// or a store error is logged as the failure it is.
+/// `Failed`, never a guess. `admitting` is what the barrier observed, so the cause logged is that
+/// observation, never a later recheck. Only the read's own cancellation is quiet: a deadline, a
+/// closed store or a store error is logged as the failure it is.
 pub(super) fn read_model(
-    side: Option<&Side>,
+    admitting: Result<&Side, crate::recall::Error>,
     read: crate::coordinator::ModelRead,
     #[cfg(test)] hold: impl FnOnce(),
 ) -> crate::coordinator::Input {
-    let result = side.map_or_else(
-        || {
-            Err(read
-                .control
-                .check()
-                .err()
-                .unwrap_or(crate::recall::Error::Ended))
-        },
-        |side| {
-            side.read_until(&read.control, |conn, control| {
-                control.with_handler(conn, |conn, scope| {
-                    scope.query(conn, || {
-                        let snapshot = Snapshot::begin(conn)?;
-                        #[cfg(test)]
-                        hold();
-                        let choice = snapshot.model_choice(read.thread)?;
-                        snapshot.end()?;
-                        Ok(choice)
-                    })
+    let result = admitting.map_or_else(Err, |side| {
+        side.read_until(&read.control, |conn, control| {
+            control.with_handler(conn, |conn, scope| {
+                scope.query(conn, || {
+                    let snapshot = Snapshot::begin(conn)?;
+                    #[cfg(test)]
+                    hold();
+                    let choice = snapshot.model_choice(read.thread)?;
+                    snapshot.end()?;
+                    Ok(choice)
                 })
             })
-        },
-    );
+        })
+    });
     let result = result
         .and_then(|answered| answered)
         .unwrap_or_else(|error| {

@@ -161,6 +161,10 @@ impl Port for Driver<'_> {
         self.drawings.watchdog.map(|watchdog| watchdog.deadline)
     }
 
+    fn quitting(&self) -> bool {
+        self.drawings.quitting || self.link.is_quitting()
+    }
+
     fn send_control(&mut self, control: ControlToBrain) -> bool {
         self.session
             .as_ref()

@@ -612,7 +612,7 @@ impl Driver<'_> {
                     tick: Some(tick), ..
                 },
             ) => self.frame(tick.at, tick.interval),
-            Some(Report::Barrier { .. }) => self.overdue(now),
+            Some(Report::Barrier { .. }) => owner::overdue(self, now),
             Some(Report::Warmed | Report::Stopped { .. }) => self.drawings.warmed = true,
             _ => {}
         }
@@ -628,11 +628,11 @@ impl Driver<'_> {
         }
         if let Some(due) = self.drawings.painter.next_due().filter(|due| *due <= now) {
             self.drawings.asked = Some(due);
-            self.overdue(now);
+            owner::overdue(self, now);
         }
         if self.drawings.mismatch.is_some_and(|at| at <= now) {
             self.drawings.mismatch = Some(now + SCALE_WAIT);
-            self.refuse(now);
+            owner::refuse(self, now);
         }
     }
 
@@ -694,31 +694,10 @@ impl Driver<'_> {
         if self.link.is_quitting() {
             self.retire_last();
         }
-        if self.drawings.quitting {
-            // The quit is an ending, not a failure: the last retire may leave the sample
-            // unshowable, and its scenes go with the session instead of being refused.
-            self.drawings.refuse = false;
-            return;
-        }
         let refused = std::mem::take(&mut self.drawings.refuse) || self.sync_host().is_err();
         if refused {
             owner::refuse(self, Instant::now());
             self.drawings.refuse = self.sync_host().is_err();
-        }
-    }
-
-    /// Refuses every drawing as failed, unless the quit began: a quit ends its scenes with the
-    /// session and reports no failure.
-    fn refuse(&mut self, now: Instant) {
-        if !self.drawings.quitting {
-            owner::refuse(self, now);
-        }
-    }
-
-    /// Asks after an overdue host, unless the quit began: its retire is already the last one.
-    fn overdue(&mut self, now: Instant) {
-        if !self.drawings.quitting {
-            owner::overdue(self, now);
         }
     }
 
