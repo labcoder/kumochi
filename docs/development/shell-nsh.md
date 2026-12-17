@@ -600,13 +600,13 @@ its own switch lives.
   never touches an installed Kumochi) and holding this executable's quoted path, read with Task
   Manager's Startup apps record of it (`login_state`). On the Mac (`platform/macos/login.rs`) it
   is NativeShell's `LoginItem`, `SMAppService.mainApp`, whose approval wait in System Settings'
-  Login Items reads as `OffInStartupApps`. A signed Dev bundle on macOS 26.5 showed the rest:
-  registering needs no approval and makes macOS post its own "Login Item Added" notification, and
-  removing leaves the item's record there, switched off. The approval line wasn't seen, since a
-  Dev-signed bundle is never made to wait: it follows `SMAppService`'s contract until a desk
-  check. macOS keeps one item per bundle id and points it at whichever copy last asked, a read
-  included, so every copy of an edition shares one item: showing General in a second Dev bundle
-  moves the item to it.
+  Login Items reads as `OffInStartupApps`. A signed Dev bundle on macOS 26.5 showed registering
+  and removing: registering needs no approval and makes macOS post its own "Login Item Added"
+  notification, and removing leaves the item's record there, switched off. The approval line
+  wasn't seen, since a Dev-signed bundle is never made to wait, so `LOGIN` stays false there
+  until that line is read at a desk: the row isn't drawn and nothing asks the system. macOS keeps
+  one item per bundle id and points it at whichever copy last asked, a read included, so every
+  copy of an edition shares one item: showing General in a second Dev bundle moves the item to it.
 - General showing asks `GeneralPress::ReadLogin` where the system keeps an entry (as Voice asks
   for its microphones), since Startup apps can change it meanwhile; a switch press asks
   `OpenAtLogin` under the settings view it was pressed on. The pump keeps one read or change out

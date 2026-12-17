@@ -34,9 +34,7 @@ undo an accepted quit. If you chose **Don’t show this again**, turn on **Ask b
 a task** in **General** to bring the warning back. On Windows, **Open when Windows starts**
 adds Kumochi to the apps Windows opens when you sign in, or takes it off. The switch shows what
 Windows has: if you turned Kumochi off in Task Manager's **Startup apps**, it says so, and you turn
-it back on there. On a Mac the switch is **Open at login**: macOS tells you with a **Login Item
-Added** notification, and if Kumochi is off under **Login Items** in System Settings, the switch
-says so and you turn it on there. **Kumo’s frame rate** offers **Balanced**
+it back on there. **Kumo’s frame rate** offers **Balanced**
 (every refresh when Kumo has your attention, and slower when it's small beside other things) or **Uncapped** (the display's refresh rate everywhere while Kumo is animating). Each setting shows **Saving…** and keeps its previous choice
 until the save settles. Confirmed changes take effect without restarting.
 

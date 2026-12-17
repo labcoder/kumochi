@@ -18,10 +18,11 @@ use super::Mac;
 use crate::platform::{Login, LoginChange, LoginState, LoginWords};
 
 impl Login for Mac {
-    const LOGIN: bool = true;
+    // shortcut: off until the `held` line is read at a desk. Registering and removing are checked,
+    // but a Dev-signed bundle is never made to wait, so what the row says once the user turns the
+    // item off in System Settings hasn't been seen; turn it on after that.
+    const LOGIN: bool = false;
 
-    // shortcut: the `held` line follows `SMAppService`'s contract and wasn't seen, since a Dev-signed
-    // bundle is never made to wait; read it at a desk after turning the item off in System Settings.
     const WORDS: LoginWords = LoginWords {
         label: Text::SettingsOpenAtLoginMacos,
         refused: Text::SettingsLoginRefusedMacos,
