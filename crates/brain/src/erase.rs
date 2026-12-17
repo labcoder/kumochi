@@ -243,13 +243,13 @@ impl Finalization {
     ) -> Option<Result<u32, Remaining>> {
         let (swept, others) = self.0?;
         let files = EraseFiles(profile);
+        let Ok(_held) = files.hold_folder(files.local()) else {
+            return Some(Err(left(Category::Other)));
+        };
         if files.check_session_lock(SESSION_LOCK).is_err() {
             return Some(Err(left(Category::Other)));
         }
         if swept == Models::Keep {
-            let Ok(_held) = files.hold_folder(files.local()) else {
-                return Some(Err(left(Category::Other)));
-            };
             let Ok(owed) = owed_profile(profile) else {
                 return Some(Err(left(Category::Other)));
             };
