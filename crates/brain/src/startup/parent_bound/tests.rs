@@ -987,7 +987,11 @@ impl Prerequisites for Unready {
         panic!("accounts start only once ready")
     }
 
-    fn containment(&mut self, _: &SessionCustody) -> Result<Option<HelpersGate>, BrainError> {
+    fn containment(
+        &mut self,
+        _: &SessionCustody,
+        _: LeafLaunch,
+    ) -> Result<Option<HelpersGate>, BrainError> {
         panic!("containment is asked only once ready")
     }
 }
@@ -1069,7 +1073,11 @@ impl<F: FnMut()> Prerequisites for Checking<F> {
         panic!("no accounts start once the log refused")
     }
 
-    fn containment(&mut self, _: &SessionCustody) -> Result<Option<HelpersGate>, BrainError> {
+    fn containment(
+        &mut self,
+        _: &SessionCustody,
+        _: LeafLaunch,
+    ) -> Result<Option<HelpersGate>, BrainError> {
         panic!("no containment once the log refused")
     }
 }
@@ -1192,7 +1200,7 @@ async fn the_stage_driver_fences_on_entry_before_asking_whether_its_ready() {
                 by,
                 &cell,
                 || false,
-                &committed
+                LeafLaunch::committed(committed, Incarnation(42))
             ))
             .await,
             Err(ParentBoundError::Refused),
@@ -1709,8 +1717,9 @@ mod ordinary {
         fn containment(
             &mut self,
             custody: &SessionCustody,
+            launch: LeafLaunch,
         ) -> Result<Option<HelpersGate>, BrainError> {
-            self.inner.containment(custody)
+            self.inner.containment(custody, launch)
         }
     }
 

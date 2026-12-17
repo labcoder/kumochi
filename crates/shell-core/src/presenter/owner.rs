@@ -160,6 +160,20 @@ pub fn watchdog_fired_at<P: Port>(
     p.runs_changed()
 }
 
+/// Dismiss shown overlays through the usual credit, control, cut and redraw sequence.
+pub fn app_switched<P: Port>(p: &mut P, runs: &mut crate::runs::Runs, now: Instant) {
+    if !p.presenter().overlays() {
+        return;
+    }
+    let effects = crate::escape::app_switched(runs, p.presenter(), now);
+    if matches!(&effects, Ok(effects) if effects.is_empty()) {
+        // A frozen picture alone has no live ID to clear, but its queued paints must not land.
+        p.cut();
+        p.publish_plain_escape();
+    }
+    scene_effects(p, effects);
+}
+
 /// Applies the presenter's effects now, and asks for frames while the drawing moves.
 pub fn scene_effects<P: Port>(p: &mut P, result: Result<Vec<Effect>, Broken>) {
     if scene_effects_at(p, result, Instant::now()) {

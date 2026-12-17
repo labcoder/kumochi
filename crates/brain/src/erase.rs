@@ -193,7 +193,7 @@ fn decide(
 ///
 /// # Errors
 /// The marker's refusal: then the erase isn't owed, or may be, and the caller fails closed.
-#[cfg(test)]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 pub(crate) fn mark(local: &Path, models: Models) -> Result<(), Untrusted> {
     let _held = platform::hold_chain(local)?;
     platform::mark(&local.join(models.pending()))
@@ -244,13 +244,13 @@ impl Finalization {
     ) -> Option<Result<u32, Remaining>> {
         let (swept, others) = self.0?;
         let files = EraseFiles(profile);
+        let Ok(_held) = files.hold_folder(files.local()) else {
+            return Some(Err(left(Category::Other)));
+        };
         if files.check_session_lock(SESSION_LOCK).is_err() {
             return Some(Err(left(Category::Other)));
         }
         if swept == Models::Keep {
-            let Ok(_held) = files.hold_folder(files.local()) else {
-                return Some(Err(left(Category::Other)));
-            };
             let Ok(owed) = owed_profile(profile) else {
                 return Some(Err(left(Category::Other)));
             };

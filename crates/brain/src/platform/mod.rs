@@ -496,7 +496,7 @@ pub use process::{
     ChildPipes, Container, Containment, ContainmentTier, Helper, Job, Launch, Spawned, Stdio,
     containment, launch_detached, spawn, system_env,
 };
-pub(crate) use process::{HelpersJob, admit_helpers};
+pub(crate) use process::{HelpersJob, LeafLaunch, admit_helpers};
 pub(crate) use protected::{
     Left, PartialFile, Untrusted, check_model_final, create_model_dir, create_model_write,
     discard_model, discard_model_partial, hold_chain, hold_model_chain, hold_model_creation,

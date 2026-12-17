@@ -1,7 +1,7 @@
 use std::future::{pending, ready};
 use std::task::{Context, Poll, Waker};
 
-use kumochi_protocol::message::{DockEdge, DockPosition, KumoRate};
+use kumochi_protocol::message::{DockEdge, DockPosition, KumoRate, Permille};
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::navigation::{Intent, Row, Section, SettingsTarget};
@@ -641,7 +641,7 @@ fn bare_position_prefs<const CUSTOM_POSITION: bool>() -> Prefs {
     let position = if CUSTOM_POSITION {
         DockPosition::Along {
             edge: DockEdge::Top,
-            permille: 175,
+            permille: Permille::new(175).expect("within the span"),
         }
     } else {
         DockPosition::TopCenter
@@ -2941,7 +2941,7 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
         1,
         DockPosition::Along {
             edge: DockEdge::Top,
-            permille: 450,
+            permille: Permille::new(450).expect("within the span"),
         },
     ) else {
         unreachable!("settings_at makes a settings event")
@@ -3015,7 +3015,7 @@ fn a_refused_preset_save_restores_the_custom_projection() {
 
     let custom = DockPosition::Along {
         edge: DockEdge::Top,
-        permille: 175,
+        permille: Permille::new(175).expect("within the span"),
     };
     let LinkEvent::Settings { view, .. } = settings_at(1, custom) else {
         unreachable!("settings_at makes a settings event")

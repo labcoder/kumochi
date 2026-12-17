@@ -22,9 +22,9 @@ use crate::connections::authority::BoundOpen;
 use crate::connections::model::budget::Budget;
 use crate::erase::Models;
 use crate::platform::credential::CredentialStoreError;
-use crate::platform::{self, ContainmentTier, Mode, SessionLock, native_workers};
+use crate::platform::{self, ContainmentTier, LeafLaunch, Mode, SessionLock, native_workers};
 use crate::runtime::{Brain, Ended, Quit, Selected, Shutdown, Stage, Terminal, account::Accounts};
-use crate::shell_process::{Committed, ShellProcess};
+use crate::shell_process::ShellProcess;
 use crate::store::StoreError;
 use crate::{BrainError, ParentBoundError, StartMode};
 use kumochi_protocol::constants::ParentBoundStart;
@@ -94,7 +94,11 @@ pub(in crate::startup) trait Prerequisites {
     ///
     /// # Errors
     /// When the lock file can't be opened or the gate can't start. A busy lock isn't one.
-    fn containment(&mut self, custody: &SessionCustody) -> Result<Option<HelpersGate>, BrainError>;
+    fn containment(
+        &mut self,
+        custody: &SessionCustody,
+        launch: LeafLaunch,
+    ) -> Result<Option<HelpersGate>, BrainError>;
 }
 
 /// The log's start: production's blocking work, which the root runs off the dispatcher, or a
@@ -324,7 +328,11 @@ impl Prerequisites for Ordinary {
         .map_err(BrainError::Accounts)
     }
 
-    fn containment(&mut self, custody: &SessionCustody) -> Result<Option<HelpersGate>, BrainError> {
+    fn containment(
+        &mut self,
+        custody: &SessionCustody,
+        launch: LeafLaunch,
+    ) -> Result<Option<HelpersGate>, BrainError> {
         if native_workers::contained(Mode::ParentBound, ContainmentTier::Group).is_err() {
             return Ok(None);
         }
@@ -334,7 +342,7 @@ impl Prerequisites for Ordinary {
             .helpers_lock()
             .map_err(BrainError::Helpers)?;
         let image = std::env::current_exe().map_err(BrainError::Helpers)?;
-        HelpersGate::open(gate::admitting(file, image), GATE_RETRY)
+        HelpersGate::open(gate::admitting(file, image, launch), GATE_RETRY)
             .map(Some)
             .map_err(BrainError::Helpers)
     }
@@ -553,7 +561,7 @@ impl<S: InstanceStore> Root<S> {
         by: Instant,
         custody: impl FnOnce() -> Result<SessionCustody, CustodyError>,
         store: impl FnOnce() -> Result<S, S::Error>,
-    ) -> Result<(P::Greeted, Committed), ParentBoundError> {
+    ) -> Result<(P::Greeted, LeafLaunch), ParentBoundError> {
         if std::mem::replace(&mut self.admitting, true) {
             return Err(ParentBoundError::Refused);
         }
@@ -598,7 +606,7 @@ impl<S: InstanceStore> Root<S> {
             hook();
         }
         let committed = shell.claim_commit().ok_or(ParentBoundError::Refused)?;
-        Ok((greeted, committed))
+        Ok((greeted, LeafLaunch::committed(committed, incarnation)))
     }
 
     /// Admits, then runs the stages, then serves until the runtime ends. Returns the greeted pair
@@ -618,7 +626,7 @@ impl<S: InstanceStore> Root<S> {
             pre.probe_erase(&held);
             Ok(held)
         };
-        let (mut greeted, committed) = match self.admit(pair, shell, by, custody, store).await {
+        let (mut greeted, launch) = match self.admit(pair, shell, by, custody, store).await {
             Ok(admitted) => admitted,
             Err(refused) => return (Err(refused), None),
         };
@@ -629,7 +637,7 @@ impl<S: InstanceStore> Root<S> {
                 by,
                 &P::cell(&greeted),
                 || P::closed_greeted(&greeted),
-                &committed,
+                launch,
             )
             .await
         {
@@ -678,7 +686,7 @@ impl<S: InstanceStore> Root<S> {
         by: Instant,
         cell: &watch::Receiver<bool>,
         closed: impl Fn() -> bool + Copy,
-        _: &Committed,
+        launch: LeafLaunch,
     ) -> Result<Staged, ParentBoundError> {
         let fence = || -> Result<(), BrainError> {
             let refused =
@@ -730,7 +738,7 @@ impl<S: InstanceStore> Root<S> {
             .expect("admission holds the attempt before any stage starts")
             .custody();
         self.helpers = pre
-            .containment(custody)
+            .containment(custody, launch)
             .map_err(|_| ParentBoundError::Refused)?;
         fence().map_err(|_| ParentBoundError::Refused)?;
         Ok(Staged::Ordinary)

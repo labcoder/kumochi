@@ -63,6 +63,8 @@ pub(crate) use connect::{detached::open, handshake_pair};
 #[cfg(windows)]
 pub use kumochi_storage::GateRun;
 #[cfg(target_os = "macos")]
+pub use macos::foreground;
+#[cfg(target_os = "macos")]
 pub use macos::session_id;
 #[cfg(target_os = "macos")]
 pub(crate) use unix::instance::{try_acquire_existing_lock, try_acquire_instance_lock};
@@ -76,6 +78,8 @@ use unsupported::launch_detached;
 pub use unsupported::session_id;
 #[cfg(windows)]
 pub(crate) use windows::PipeClient;
+#[cfg(windows)]
+pub use windows::foreground;
 #[cfg(windows)]
 pub use windows::keys;
 #[cfg(windows)]

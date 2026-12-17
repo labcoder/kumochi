@@ -899,8 +899,11 @@ fn leaf_gate(
         .truncate(false)
         .open(scratch.dir().join("edition.helpers.lock"))
         .expect("the lock file");
-    let gate = HelpersGate::open(admitting(lock, image.clone()), Duration::from_millis(20))
-        .expect("the gate");
+    let gate = HelpersGate::open(
+        admitting(lock, image.clone(), crate::platform::LeafLaunch::fixture()),
+        Duration::from_millis(20),
+    )
+    .expect("the gate");
     let (sent, started) = mpsc::channel();
     gate.when_open(Box::new(move |job| {
         sent.send(crate::platform::Job::spawn_piped(

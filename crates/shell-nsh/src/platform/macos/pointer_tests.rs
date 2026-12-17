@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use kumochi_protocol::message::{DockEdge, DockPosition};
+use kumochi_protocol::message::{DockEdge, DockPosition, Permille};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{Action, DisplayTop, DockArea, Hit};
 use kumochi_shell_core::presence::wanted::PeekEvent;
@@ -499,7 +499,7 @@ fn a_side_drag_previews_snaps_and_replays_at_the_same_display_center() {
         pointer.rules.preview(),
         Some(Position::Along {
             edge: DockEdge::Bottom,
-            permille: 500
+            permille: Permille::MID
         })
     );
     assert_eq!(pointer.at(Contact::Dragged([1000, 0]), AWAY), MOVED);
@@ -508,7 +508,7 @@ fn a_side_drag_previews_snaps_and_replays_at_the_same_display_center() {
         preview,
         Some(Position::Along {
             edge: DockEdge::Top,
-            permille: 500
+            permille: Permille::MID
         })
     );
     let shown = DockGeometry::shown(side, preview, WITH_MENU, 1.0, rest).unwrap();
@@ -753,7 +753,7 @@ fn a_bar_dragged_past_six_logical_pixels_previews_and_drops_where_it_is_let_go()
         rest.rules.preview(),
         Some(Position::Along {
             edge: DockEdge::Top,
-            permille: 489
+            permille: Permille::new(489).expect("within the span")
         })
     );
     assert_eq!(rest.at(Contact::Dragged(SIDE), AWAY), MOVED);
@@ -839,7 +839,7 @@ fn a_drop_the_pump_cannot_hear_ends_its_preview_and_one_it_hears_waits() {
     drag(BAND, SIDE);
     let left_half = Some(Position::Along {
         edge: DockEdge::Left,
-        permille: 500,
+        permille: Permille::MID,
     });
     assert_eq!(preview(), left_half);
     let_go(SIDE);

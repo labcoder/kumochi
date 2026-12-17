@@ -9,20 +9,20 @@ use std::fs::{File, TryLockError};
 use std::io;
 use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::platform::process::{ChildPipes, Container};
+use crate::platform::macos::leaf::channel::{ADMISSION_FD, ADMIT_WAIT, Channel, LOCK_FD};
+use crate::platform::process::{ChildPipes, Container, LeafLaunch};
 
 /// How often a wait looks at a child again.
 const POLL: Duration = Duration::from_millis(10);
 /// How long [`Job::terminate`] waits for its children to be reaped.
 const EMPTY_TIMEOUT: Duration = Duration::from_secs(5);
-/// Where a leaf finds the helpers lock; 3 is left for its admission.
-const LOCK_FD: libc::c_int = 4;
 
 /// A worker the Group tier may start: the brain's own image with the one argument naming its role.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,7 +99,7 @@ struct Shared {
     dropped: Condvar,
     /// The helpers lock and the brain's image, for a job made by [`Job::admitted`]; a test's
     /// [`Job::new`] has none.
-    admitted: Option<(HelpersLock, PathBuf)>,
+    admitted: Option<(HelpersLock, PathBuf, LeafLaunch)>,
 }
 
 #[derive(Debug)]
@@ -116,6 +116,16 @@ struct JobState {
 pub struct Helper {
     pid: u32,
     child: Arc<Child>,
+    admission: Admission,
+}
+
+type PendingAdmission = (Channel, LeafRole, LeafLaunch);
+
+#[derive(Debug)]
+enum Admission {
+    Fixture,
+    Pending(PendingAdmission),
+    Spent,
 }
 
 #[derive(Debug)]
@@ -151,8 +161,12 @@ impl Job {
     ///
     /// # Errors
     /// Fails if the reaper thread can't start; no child ever runs without one.
-    pub(crate) fn admitted(lock: HelpersLock, image: PathBuf) -> io::Result<Self> {
-        Self::start(Some((lock, image)), reaper_thread)
+    pub(crate) fn admitted(
+        lock: HelpersLock,
+        image: PathBuf,
+        launch: LeafLaunch,
+    ) -> io::Result<Self> {
+        Self::start(Some((lock, image, launch)), reaper_thread)
     }
 
     /// A job that caps how many processes run at once. Nothing here can enforce one, so a worker
@@ -166,7 +180,7 @@ impl Job {
 
     /// Starts the reaper before the job exists, so no child can outlive a missing one.
     fn start(
-        admitted: Option<(HelpersLock, PathBuf)>,
+        admitted: Option<(HelpersLock, PathBuf, LeafLaunch)>,
         spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>,
     ) -> io::Result<Self> {
         let shared = Arc::new(Shared {
@@ -272,7 +286,7 @@ impl Job {
 
     /// Starts a worker with piped stdin and stdout, `/dev/null` on stderr, an empty environment
     /// and `/` as its folder, in the brain's process group. Only descriptors 0 to 2 reach it, and
-    /// from an admitted job the helpers lock on 4.
+    /// from an admitted job also the admission socket on 3 and the helpers lock on 4.
     ///
     /// # Errors
     /// `Unsupported`, before any pipe exists, from an admitted job for anything but its image
@@ -284,8 +298,11 @@ impl Job {
         let [job] = jobs else {
             return Err(io::ErrorKind::InvalidInput.into());
         };
-        let inherited = match &job.shared.admitted {
-            Some((held, image)) if exe == image && LeafRole::named(arg).is_some() => Some(&held.0),
+        let admitted = match &job.shared.admitted {
+            Some((held, image, launch)) if exe == image => {
+                let role = LeafRole::named(arg).ok_or(io::ErrorKind::Unsupported)?;
+                Some((&held.0, role, *launch))
+            }
             Some(_) => return Err(io::ErrorKind::Unsupported.into()),
             None if cfg!(not(any(test, feature = "test-support"))) => {
                 return Err(io::ErrorKind::Unsupported.into());
@@ -313,10 +330,10 @@ impl Job {
             state.launching += 1;
         }
         // Made with the job's lock free, so no retirement or join waits on a slow spawn.
-        let made = launch(&program, &argument, inherited);
+        let made = launch(&program, &argument, admitted);
         let mut state = lock(&job.shared.state);
         state.launching -= 1;
-        let (pid, pipes) = made?;
+        let (pid, pipes, admission) = made?;
         let child = Arc::new(Child {
             pid,
             status: Mutex::new(Custody::Running),
@@ -333,6 +350,7 @@ impl Job {
         let helper = Helper {
             pid: u32::try_from(pid).map_err(|_| io::ErrorKind::InvalidData)?,
             child,
+            admission: admission.map_or(Admission::Fixture, Admission::Pending),
         };
         Ok((helper, pipes))
     }
@@ -342,8 +360,8 @@ impl Job {
 fn launch(
     program: &CString,
     argument: &CString,
-    inherited: Option<&OwnedFd>,
-) -> io::Result<(libc::pid_t, ChildPipes)> {
+    inherited: Option<(&OwnedFd, LeafRole, LeafLaunch)>,
+) -> io::Result<(libc::pid_t, ChildPipes, Option<PendingAdmission>)> {
     #[cfg(test)]
     faults::pause_spawn();
     let (stdin, child_stdin) = {
@@ -354,12 +372,35 @@ fn launch(
         let (read, write) = io::pipe()?;
         (OwnedFd::from(read), OwnedFd::from(write))
     };
-    let pid = spawn(program, argument, &child_stdin, &child_stdout, inherited)?;
+    let admission = inherited
+        .map(|(lock, role, launch)| {
+            let (mine, theirs) = UnixStream::pair()?;
+            rustix::net::sockopt::set_socket_nosigpipe(&mine, true)?;
+            rustix::net::sockopt::set_socket_nosigpipe(&theirs, true)?;
+            let theirs = rustix::io::fcntl_dupfd_cloexec(&theirs, LOCK_FD + 1)?;
+            Ok::<_, io::Error>((
+                (
+                    Channel::new(mine, Instant::now() + ADMIT_WAIT),
+                    role,
+                    launch,
+                ),
+                theirs,
+                lock,
+            ))
+        })
+        .transpose()?;
+    let pid = spawn(
+        program,
+        argument,
+        &child_stdin,
+        &child_stdout,
+        admission.as_ref().map(|(_, socket, lock)| (socket, *lock)),
+    )?;
     let pipes = ChildPipes {
         stdin: File::from(stdin),
         stdout: File::from(stdout),
     };
-    Ok((pid, pipes))
+    Ok((pid, pipes, admission.map(|(channel, ..)| channel)))
 }
 
 fn reaper_thread(reaper: Box<dyn FnOnce() + Send>) -> io::Result<()> {
@@ -374,8 +415,12 @@ fn reaper_thread(reaper: Box<dyn FnOnce() + Send>) -> io::Result<()> {
 /// # Errors
 /// `file` back only while another holder has the lock; inside `Ok`, as
 /// [`HelpersLock::try_hold`] and [`Job::admitted`].
-pub(crate) fn admit_helpers(file: File, image: PathBuf) -> Result<io::Result<Job>, File> {
-    HelpersLock::try_hold(file).map(|held| held.and_then(|lock| Job::admitted(lock, image)))
+pub(crate) fn admit_helpers(
+    file: File,
+    image: PathBuf,
+    launch: LeafLaunch,
+) -> Result<io::Result<Job>, File> {
+    HelpersLock::try_hold(file).map(|held| held.and_then(|lock| Job::admitted(lock, image, launch)))
 }
 
 impl Drop for Job {
@@ -441,6 +486,14 @@ fn settle<T>(
 }
 
 impl Helper {
+    pub(crate) fn admit(&mut self) -> io::Result<()> {
+        match std::mem::replace(&mut self.admission, Admission::Spent) {
+            Admission::Fixture => Ok(()),
+            Admission::Pending((channel, role, launch)) => channel.admit(role, launch.id()),
+            Admission::Spent => Err(io::ErrorKind::InvalidInput.into()),
+        }
+    }
+
     /// The worker's process id.
     #[must_use]
     pub const fn pid(&self) -> u32 {
@@ -584,18 +637,23 @@ fn signal(pid: libc::pid_t) -> io::Result<()> {
     Ok(())
 }
 
-/// `posix_spawn`s `[program, argument]` with the two pipe ends on 0 and 1, and `lock` on 4.
+/// `posix_spawn`s `[program, argument]` with the two pipe ends on 0 and 1.
 fn spawn(
     program: &CString,
     argument: &CString,
     stdin: &OwnedFd,
     stdout: &OwnedFd,
-    lock: Option<&OwnedFd>,
+    admission: Option<(&OwnedFd, &OwnedFd)>,
 ) -> io::Result<libc::pid_t> {
     let (stdin, stdout) = (stdin.as_raw_fd(), stdout.as_raw_fd());
     // A pipe end on 0 to 2 would be overwritten or kept close-on-exec by the moves below, and a
     // lock on 0 to 4 by those or by its own.
-    if stdin <= 2 || stdout <= 2 || lock.is_some_and(|lock| lock.as_raw_fd() <= LOCK_FD) {
+    if stdin <= 2
+        || stdout <= 2
+        || admission.is_some_and(|(socket, lock)| {
+            socket.as_raw_fd() <= LOCK_FD || lock.as_raw_fd() <= LOCK_FD
+        })
+    {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut actions = FileActions::new()?;
@@ -608,7 +666,11 @@ fn spawn(
     check(unsafe {
         libc::posix_spawn_file_actions_addopen(raw, 2, c"/dev/null".as_ptr(), libc::O_WRONLY, 0)
     })?;
-    if let Some(lock) = lock {
+    if let Some((socket, lock)) = admission {
+        // SAFETY: as above; the socket is open for this call and sits above 4.
+        check(unsafe {
+            libc::posix_spawn_file_actions_adddup2(raw, socket.as_raw_fd(), ADMISSION_FD)
+        })?;
         // SAFETY: as above; the lock is open for this call and sits above 4.
         check(unsafe { libc::posix_spawn_file_actions_adddup2(raw, lock.as_raw_fd(), LOCK_FD) })?;
     }

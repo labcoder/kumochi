@@ -20,10 +20,13 @@ pub(super) mod instance;
     not(test),
     expect(
         dead_code,
-        reason = "the macOS speech worker loop arms it before serving (OSC-1159)"
+        reason = "Mac leaf routes stay dormant until the signed composition passes"
     )
 )]
-#[expect(unsafe_code, reason = "a worker whose brain is gone ends with _exit")]
+#[expect(
+    unsafe_code,
+    reason = "the leaf checks inherited descriptors and code identity and ends with _exit"
+)]
 pub(super) mod leaf;
 pub(super) mod log;
 #[expect(

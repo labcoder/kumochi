@@ -368,6 +368,15 @@ pub struct Helper {
 }
 
 impl Helper {
+    #[expect(
+        clippy::unused_self,
+        clippy::unnecessary_wraps,
+        reason = "the Windows Job already admits its workers"
+    )]
+    pub(crate) const fn admit(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
     pub(super) const fn new(process: OwnedHandle, pid: u32) -> Self {
         Self { process, pid }
     }
