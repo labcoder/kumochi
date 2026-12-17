@@ -2,7 +2,7 @@
 //! typed turn, with its words left to the store.
 
 use kumochi_protocol::message::{
-    ControlToShell, EventId, Phase, RepeatHow, RunId, RunOrigin, WorkingTask,
+    ControlToShell, DataToShell, EventId, Phase, RepeatHow, RunId, RunOrigin, WorkingTask,
 };
 
 use super::{R, T, WALL_CLOCK, state};
@@ -107,22 +107,174 @@ fn other_run(core: &mut Coordinator) -> RunId {
 }
 
 #[test]
-fn a_repeat_is_refused_while_another_threads_run_is_current() {
+fn a_repeat_behind_a_live_run_writes_its_begin_first_and_leaves_the_run_current() {
     let mut core =
         Coordinator::ready_for_tests(kumochi_protocol::message::ThreadId(1), T, R, Vec::new());
     let other = other_run(&mut core);
     let working = core.working_task().expect("another thread works");
+    let repeat_run = RunId(other.0 + 1);
     assert_eq!(
         core.handle(repeat_turn(2, Some(working))),
-        Ok(vec![Effect::Control(ControlToShell::TurnRefused {
-            turn: 2,
-            thread: Some(T),
+        Ok(vec![Effect::Store(StoreOp::BeginRepeat {
+            thread: T,
+            run: repeat_run,
+            repeats: (EventId(5), RepeatHow::AskAgain),
+            local_default: crate::config::DefaultIntent::Other,
+            local: None,
+            replaced: None,
         })]),
-        "the repeat is refused before it gets a run"
+        "the begin is written while the other run keeps running"
     );
     assert_eq!(
         core.current_run(),
         Some(other),
         "the other run is untouched"
     );
+}
+
+#[test]
+fn the_store_accepting_the_repeat_ends_the_live_run_before_it_names_the_repeat() {
+    let mut core =
+        Coordinator::ready_for_tests(kumochi_protocol::message::ThreadId(1), T, R, Vec::new());
+    let other = other_run(&mut core);
+    core.handle(Input::TurnStored { run: other })
+        .expect("the other turn is stored");
+    let working = core.working_task().expect("another thread works");
+    let repeat_run = RunId(other.0 + 1);
+    core.handle(repeat_turn(2, Some(working)))
+        .expect("the repeat is admitted");
+    let effects = core
+        .handle(Input::TurnStored { run: repeat_run })
+        .expect("the store accepted it");
+    let ended = effects
+        .iter()
+        .position(|effect| {
+            matches!(
+                effect,
+                Effect::Control(ControlToShell::RunState {
+                    run,
+                    phase: Phase::Interrupted,
+                    ..
+                }) if *run == other
+            )
+        })
+        .expect("the live run ended");
+    let named = effects
+        .iter()
+        .position(|effect| {
+            matches!(
+                effect,
+                Effect::Control(ControlToShell::RunState {
+                    run,
+                    phase: Phase::Thinking,
+                    origin: Some(RunOrigin::Typed { turn: 2 }),
+                    ..
+                }) if *run == repeat_run
+            )
+        })
+        .expect("the repeat is named");
+    assert!(ended < named, "{effects:?}");
+    assert_eq!(core.current_run(), Some(repeat_run));
+}
+
+#[test]
+fn a_refused_repeat_leaves_the_live_run_current() {
+    let mut core =
+        Coordinator::ready_for_tests(kumochi_protocol::message::ThreadId(1), T, R, Vec::new());
+    let other = other_run(&mut core);
+    let working = core.working_task().expect("another thread works");
+    let repeat_run = RunId(other.0 + 1);
+    core.handle(repeat_turn(2, Some(working)))
+        .expect("the repeat is admitted");
+    let reason: kumochi_protocol::message::UserError =
+        kumochi_protocol::message::ErrorKey::NotRepeatable.into();
+    assert_eq!(
+        core.handle(Input::TurnRefused {
+            run: repeat_run,
+            reason: reason.clone(),
+        }),
+        Ok(vec![
+            Effect::Control(ControlToShell::RunState {
+                run: repeat_run,
+                thread: T,
+                phase: Phase::Failed,
+                error: Some(reason),
+                origin: None,
+            }),
+            Effect::Data(DataToShell::RunEnd { run: repeat_run }),
+        ])
+    );
+    assert_eq!(core.current_run(), Some(other), "the live run is untouched");
+}
+
+#[test]
+fn a_stopped_live_run_still_lets_the_admitted_repeat_start() {
+    let mut core =
+        Coordinator::ready_for_tests(kumochi_protocol::message::ThreadId(1), T, R, Vec::new());
+    let other = other_run(&mut core);
+    core.handle(Input::TurnStored { run: other })
+        .expect("the other turn is stored");
+    let working = core.working_task().expect("another thread works");
+    let repeat_run = RunId(other.0 + 1);
+    core.handle(repeat_turn(2, Some(working)))
+        .expect("the repeat is admitted");
+    core.handle(Input::Stop {
+        run: other,
+        revealed: Vec::new(),
+    })
+    .expect("the live run is stopped");
+    core.handle(Input::TurnStored { run: repeat_run })
+        .expect("the store accepted it");
+    assert_eq!(core.current_run(), Some(repeat_run));
+}
+
+const ERASE: crate::coordinator::EraseKey = crate::coordinator::EraseKey {
+    epoch: 1,
+    request: 3,
+    models: crate::erase::Models::Keep,
+};
+
+#[test]
+fn an_erase_is_refused_while_a_repeat_waits_for_the_store() {
+    let mut core =
+        Coordinator::ready_for_tests(kumochi_protocol::message::ThreadId(1), T, R, Vec::new());
+    let other = other_run(&mut core);
+    let working = core.working_task().expect("another thread works");
+    core.handle(repeat_turn(2, Some(working)))
+        .expect("the repeat is admitted");
+    assert!(!core.fence_erase(ERASE), "a repeat waiting for the store");
+    assert_eq!(core.current_run(), Some(other));
+}
+
+#[test]
+fn a_delete_of_the_repeats_thread_answers_its_stored_begin_and_never_builds_it() {
+    let mut core =
+        Coordinator::ready_for_tests(kumochi_protocol::message::ThreadId(1), T, R, Vec::new());
+    let other = other_run(&mut core);
+    core.handle(Input::TurnStored { run: other })
+        .expect("the other turn is stored");
+    let working = core.working_task().expect("another thread works");
+    let repeat_run = RunId(other.0 + 1);
+    core.handle(repeat_turn(2, Some(working)))
+        .expect("the repeat is admitted");
+    core.handle(Input::Delete {
+        thread: T,
+        after_turns: 0,
+        resend: false,
+    })
+    .expect("the delete is sent");
+    let effects = core
+        .handle(Input::TurnStored { run: repeat_run })
+        .expect("the store accepted the begin");
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Control(ControlToShell::TurnRefused {
+                turn: 2,
+                thread: Some(thread),
+            }) if *thread == T
+        )),
+        "{effects:?}"
+    );
+    assert_eq!(core.current_run(), Some(other), "the live run is untouched");
 }

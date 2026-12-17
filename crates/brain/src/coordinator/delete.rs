@@ -213,11 +213,10 @@ impl Coordinator {
         );
     }
 
-    /// A stored message sent again, admitted as a typed turn is, but never over a current run:
-    /// a repeat carries no screenshot and no answer of its own to lose, and stopping another
-    /// thread's run for one the store may refuse loses that run for nothing. Its words are the
-    /// store's to read: the store refuses the turn, failing its run, when `repeats` can't be
-    /// repeated.
+    /// A stored message sent again, admitted as a typed turn is. While another run is live, its
+    /// begin is written first and that run stays live until the store accepts the repeat, so a
+    /// refused repeat stops nothing. Its words are the store's to read: the store refuses the
+    /// turn when `repeats` can't be repeated.
     pub(super) fn repeated(
         &mut self,
         turn: u32,
@@ -229,12 +228,21 @@ impl Coordinator {
         if !self.count(effects) {
             return;
         }
-        if !self.admits_typed(turn, Some(thread), working) || self.current.occupied() {
+        if !self.admits_typed(turn, Some(thread), working)
+            || self
+                .current
+                .live()
+                .is_some_and(|current| current.thread == thread)
+        {
             let refused = ControlToShell::TurnRefused {
                 turn,
                 thread: Some(thread),
             };
             effects.push(Effect::Control(refused));
+            return;
+        }
+        if self.current.occupied() {
+            self.admit_repeat(turn, thread, repeats, effects);
             return;
         }
         let (event, how) = repeats;
@@ -247,6 +255,46 @@ impl Coordinator {
         );
     }
 
+    /// Writes a repeat's begin behind the live run's outcome: the run keeps going until the
+    /// store accepts the repeat, and its build waits for that run's outcome to be queued.
+    fn admit_repeat(
+        &mut self,
+        turn: u32,
+        thread: ThreadId,
+        repeats: (EventId, RepeatHow),
+        effects: &mut Vec<Effect>,
+    ) {
+        self.last_run = RunId(self.last_run.0 + 1);
+        let run = self.last_run;
+        let arrived = self.arrived_now();
+        let local = arrived
+            .get(kumochi_protocol::message::ConnectionKind::LocalChat)
+            .map(|tag| tag.0);
+        let begin = StoreOp::BeginRepeat {
+            thread,
+            run,
+            repeats,
+            local_default: self.local_default,
+            local,
+            replaced: None,
+        };
+        let live = self.current.take_live();
+        self.current.set(super::owner::Current::Admitting(Box::new(
+            super::owner::Admitting {
+                live,
+                repeat: super::owner::Repeat {
+                    turn,
+                    thread,
+                    run,
+                    begin: Some(begin),
+                    stored: false,
+                    doomed: false,
+                },
+            },
+        )));
+        self.begin_turns(effects);
+    }
+
     /// Classifies a typed turn just counted: its thread, the preview and its replacement
     /// authority admit it.
     fn admits_typed(
@@ -256,6 +304,7 @@ impl Coordinator {
         working: Option<WorkingTask>,
     ) -> bool {
         self.admits(thread)
+            && self.current.repeat().is_none()
             && !self.preview_busy()
             && self.replacement_for(thread) == working
             && (working.is_none() || turn == self.turns_read)
@@ -454,10 +503,35 @@ impl Coordinator {
             let deleted = RunEnd::Interrupted(Interruption::Deleted);
             self.end(current, deleted, None, Notify::Shell, effects);
         }
+        // A repeat whose thread is deleted is answered once, and never built.
+        if self
+            .current
+            .repeat()
+            .is_some_and(|repeat| repeat.thread == thread)
+        {
+            if self
+                .current
+                .repeat()
+                .is_some_and(|repeat| repeat.begin.is_some())
+            {
+                if let Some((live, repeat)) = self.current.take_repeat() {
+                    if let Some(live) = live {
+                        self.current.set(super::owner::Current::Live(live));
+                    }
+                    let refused = ControlToShell::TurnRefused {
+                        turn: repeat.turn,
+                        thread: Some(repeat.thread),
+                    };
+                    effects.push(Effect::Control(refused));
+                }
+            } else if let Some(repeat) = self.current.repeat_mut() {
+                repeat.doomed = true;
+            }
+        }
         let named = self
             .current
-            .owned()
-            .find(|current| current.key_granted && current.sent.contains(&thread))
+            .live()
+            .filter(|current| current.key_granted && current.sent.contains(&thread))
             .map(|current| current.id);
         if let Some(named) = named {
             self.fail(named, Failure::Engine, effects)

@@ -709,6 +709,10 @@ impl Brain {
             return Ok(false);
         }
         self.holds.high = key.gesture.0;
+        if self.coordinator.owner_admitting() {
+            Self::hold_status(key, HoldStatus::Failed(HoldFailure::Busy), link)?;
+            return Ok(false);
+        }
         if !self.hold_pair_supported(link) || self.coordinator.replacement_for(thread) != working {
             Self::hold_status(key, HoldStatus::Failed(HoldFailure::ChoiceChanged), link)?;
             return Ok(false);
@@ -1086,13 +1090,15 @@ impl Brain {
             return Ok(());
         };
         let snapshot = hold.snapshot.take().expect("decode has a pinned snapshot");
-        match self.coordinator.submit_hold(snapshot, text.into(), screen) {
-            Ok(effects) => self.apply(effects, Some(link)).map_err(|_| Full),
-            Err(()) => Self::hold_status(
-                hold.key,
-                HoldStatus::Failed(HoldFailure::ChoiceChanged),
-                link,
-            ),
+        if let Ok(effects) = self.coordinator.submit_hold(snapshot, text.into(), screen) {
+            self.apply(effects, Some(link)).map_err(|_| Full)
+        } else {
+            let failure = if self.coordinator.owner_admitting() {
+                HoldFailure::Busy
+            } else {
+                HoldFailure::ChoiceChanged
+            };
+            Self::hold_status(hold.key, HoldStatus::Failed(failure), link)
         }
     }
 

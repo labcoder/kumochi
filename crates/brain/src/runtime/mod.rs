@@ -1457,6 +1457,7 @@ impl Brain {
                 reported_cleanup = Some(pending);
             }
             let running = self.coordinator.current_run();
+            let owner = self.coordinator.owner_generation();
             let deadline = self.deadline;
             let first_pcm = self.pump.as_ref().and_then(Pump::first_pcm_deadline);
             let first_pcm_due = first_pcm.is_some_and(|due| due.at <= Instant::now());
@@ -1656,8 +1657,10 @@ impl Brain {
             let Some(effects) = self.handle(input) else {
                 continue;
             };
+            // A repeat that only starts admitting leaves the live run unchanged, so the
+            // hold is cancelled by an owner change, not by a different current run.
             let hold_reply_failed = direct_turn
-                && self.coordinator.current_run() != running
+                && self.coordinator.owner_generation() != owner
                 && self
                     .hold_end(kumochi_protocol::message::HoldStatus::Cancelled, &mut link)
                     .is_err();

@@ -502,7 +502,8 @@ impl Coordinator {
             || snapshot
                 .thread
                 .is_some_and(|thread| self.deleting_thread(thread))
-            || !self.answers(snapshot))
+            || !self.answers(snapshot)
+            || self.current.repeat().is_some())
     }
 
     /// Whether `hold` can still answer: its kind's sign-in from when it began is still ready, and
