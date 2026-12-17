@@ -195,12 +195,14 @@ pre-drop reply is discarded, even if it says access is on. A cancelled drag, a d
 target, and a drop on System Settings all mean the same thing: read again, never assume access.
 A removed or replaced attempt ignores the report.
 
-The tile is a Mac native component. The grants worker takes a file-reference URL of the main Dev
-bundle only after checking its directory and comparing its executable's device and inode to the
-kernel's vnode for the loaded image. It refuses symlinked bundle or executable components,
-unavailable file references and identity mismatches. The UI takes no source path, URL or file
-data from the view and does no filesystem check while starting a drag. AppKit writes the reference
-as a file URL, so moving the bundle and replacing its old path does not redirect the drag.
+The tile is a Mac native component. The grants worker opens the main Dev bundle directory and
+walks to its executable relative to that descriptor, comparing its device and inode to the
+kernel's vnode for the loaded image. Foundation makes the file-reference URL from the same
+open directory via `/dev/fd`, not from the bundle's launch path. The worker refuses symlinked
+bundle or executable components, identity mismatches and unavailable or non-leaf references.
+The UI takes no source path, URL or file data from the view and does no filesystem check while
+starting a drag. AppKit writes the reference as a file URL, so moving the bundle and replacing
+its old path does not redirect the drag.
 The reference identifies the directory, not an immutable snapshot of its contents. The source
 stays alive until AppKit ends its session; the helper never takes focus or tries to move System
 Settings forward. The visual tile is not a button.

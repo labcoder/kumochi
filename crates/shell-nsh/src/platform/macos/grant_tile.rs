@@ -4,11 +4,11 @@
 )]
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use kumochi_protocol::constants::{AppleIds, SHELL_EXE};
+use kumochi_protocol::constants::AppleIds;
 use nsh_core::JsonValue;
 use nsh_platform_macos::objc2::rc::Retained;
 use nsh_platform_macos::objc2::runtime::{NSObject, ProtocolObject};
@@ -23,11 +23,12 @@ use nsh_platform_macos::objc2_foundation::{
     NSArray, NSBundle, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL, ns_string,
 };
 use nsh_platform_macos::{ComponentContext, Components, NativeComponent};
+use rustix::fs::{Mode, fstat, open};
 
 use crate::platform::{GRANT_TILE, GRANT_TILE_ENDED};
 
 mod identity;
-use identity::FileId;
+use identity::{DIRECTORY, FileId};
 
 static SOURCE: OnceLock<Retained<NSURL>> = OnceLock::new();
 
@@ -57,18 +58,32 @@ fn bind(id: &NSString, bundle: &NSURL, running: FileId) -> Option<Retained<NSURL
     {
         return None;
     }
-    let named = PathBuf::from(bundle.path()?.to_string());
-    let identity = FileId::directory(&named)?;
-    let reference = bundle.fileReferenceURL()?;
-    let resolved = PathBuf::from(reference.filePathURL()?.path()?.to_string());
-    if !reference.isFileReferenceURL() || FileId::directory(&resolved)? != identity {
+    let named = bundle.path()?.to_string();
+    let directory = open(named.as_str(), DIRECTORY, Mode::empty()).ok()?;
+    bind_directory(&directory, running)
+}
+
+fn bind_directory(directory: &OwnedFd, running: FileId) -> Option<Retained<NSURL>> {
+    if FileId::bundle_image(directory)? != running {
         return None;
     }
-    let contents = resolved.join("Contents");
-    FileId::directory(&contents)?;
-    let macos = contents.join("MacOS");
-    FileId::directory(&macos)?;
-    (FileId::executable(&macos.join(SHELL_EXE))? == running).then_some(reference)
+    // fd(4): this name refers to the held descriptor, not the bundle's launch path.
+    let path = NSString::from_str(&format!("/dev/fd/{}", directory.as_raw_fd()));
+    let reference = NSURL::fileURLWithPath_isDirectory(&path, true).fileReferenceURL()?;
+    let text = reference.absoluteString()?.to_string();
+    let inode = fstat(directory).ok()?.st_ino;
+    (reference.isFileReferenceURL() && leaf_reference(&text, inode)).then_some(reference)
+}
+
+fn leaf_reference(text: &str, inode: u64) -> bool {
+    // shortcut: refuse unrecognized or partial file references until Foundation exposes a leaf identity API.
+    let Some(token) = text.strip_prefix("file:///.file/id=") else {
+        return false;
+    };
+    let Some((volume, item)) = token.strip_suffix('/').unwrap_or(token).split_once('.') else {
+        return false;
+    };
+    !volume.is_empty() && volume.bytes().all(|b| b.is_ascii_digit()) && item == inode.to_string()
 }
 
 pub(super) fn register(components: &Components, mtm: MainThreadMarker) {

@@ -32,6 +32,7 @@ tracing.workspace = true
 nsh-platform-macos.workspace = true
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSDraggingItem", "NSDraggingSession"] }
 objc2-quartz-core = { version = "=0.3.2", default-features = false, features = ["std", "CATransaction"] }
+rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
 nsh-platform-windows.workspace = true

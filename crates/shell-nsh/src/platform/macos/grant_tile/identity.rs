@@ -1,7 +1,13 @@
 use std::ffi::c_void;
-use std::fs;
-use std::os::unix::fs::MetadataExt as _;
-use std::path::Path;
+use std::os::fd::AsFd;
+
+use kumochi_protocol::constants::SHELL_EXE;
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, statat};
+
+pub(super) const DIRECTORY: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
 
 const PROC_PIDREGIONPATHINFO: i32 = 8;
 
@@ -53,13 +59,15 @@ impl FileId {
         (got == size && info.inode != 0).then_some(Self(u64::from(info.device), info.inode))
     }
 
-    pub(super) fn directory(path: &Path) -> Option<Self> {
-        let dir = fs::symlink_metadata(path).ok()?;
-        dir.is_dir().then(|| Self(dir.dev(), dir.ino()))
+    pub(super) fn bundle_image(directory: &impl AsFd) -> Option<Self> {
+        let contents = openat(directory, "Contents", DIRECTORY, Mode::empty()).ok()?;
+        let macos = openat(&contents, "MacOS", DIRECTORY, Mode::empty()).ok()?;
+        Self::executable_at(&macos, SHELL_EXE)
     }
 
-    pub(super) fn executable(path: &Path) -> Option<Self> {
-        let file = fs::symlink_metadata(path).ok()?;
-        (file.is_file() && file.nlink() == 1).then(|| Self(file.dev(), file.ino()))
+    pub(super) fn executable_at(dir: impl AsFd, path: impl rustix::path::Arg) -> Option<Self> {
+        let file = statat(dir, path, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+        (FileType::from_raw_mode(file.st_mode) == FileType::RegularFile && file.st_nlink == 1)
+            .then_some(Self(u64::from(file.st_dev.cast_unsigned()), file.st_ino))
     }
 }
