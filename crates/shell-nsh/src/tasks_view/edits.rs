@@ -112,7 +112,7 @@ pub(super) fn name_row(
 }
 
 /// The open task's name as a field, focused with its words selected: Enter or Save sends them,
-/// Cancel closes it, and the line under it says why the pump didn't send them.
+/// Esc or Cancel closes it, and the line under it says why the pump didn't send them.
 fn editor(
     state: TasksState,
     id: impl Fn() -> Option<ThreadId> + Copy + 'static,
@@ -157,6 +157,11 @@ fn editor(
                             });
                         })
                         .on_submit(move |_: &str| save())
+                        .on_key_press(move |key: &str| {
+                            if key == "Escape" {
+                                renaming.set(None);
+                            }
+                        })
                         .flex_1()
                         .h(px(36.0))
                         .px(px(12.0))

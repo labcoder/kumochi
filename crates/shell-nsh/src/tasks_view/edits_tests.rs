@@ -5,7 +5,9 @@ use std::cell::{Cell, RefCell};
 
 use kumochi_protocol::message::ThreadId;
 use nsh_core::element::{Component, NoEvent, Root, Scope};
-use nsh_core::{Command, Core, EventKind, EventPayload, MountItem, NodeId, Points, Size as Extent};
+use nsh_core::{
+    Command, Core, EventKind, EventPayload, MountItem, NodeId, PayloadValue, Points, Size as Extent,
+};
 
 use super::tests::{shown, texts};
 use super::*;
@@ -300,6 +302,27 @@ fn rename_edits_in_place_shows_the_pumps_refusal_and_gives_the_focus_back() {
     let again = pressable(&items, "Rename");
     assert_eq!(focused(&closed), [again], "Rename takes the focus back");
     assert_eq!(POSTED.take(), []);
+}
+
+/// An Esc as the focused field reports it to its own `on_key_press`.
+fn escape(core: &mut Core<TextEngine>, field: NodeId) {
+    let press = EventPayload::Map(vec![("key", PayloadValue::Str("Escape".into()))]);
+    core.component_event(field, EventKind::KeyPress, &press);
+}
+
+#[test]
+fn escape_closes_the_editor_and_gives_the_focus_back() {
+    let (mut core, mut items) = mount(task_open());
+    assert!(press_on(&mut core, &items, "Rename"));
+    let _opened = settled(&mut core, &mut items);
+    escape(&mut core, field(&items, "Rename"));
+    let closed = settled(&mut core, &mut items);
+    assert_eq!(POSTED.take(), [], "Esc posts nothing");
+    assert!(
+        !texts(&items).contains(&"Save".to_owned()),
+        "the editor closed"
+    );
+    assert_eq!(focused(&closed), [pressable(&items, "Rename")]);
 }
 
 #[test]
