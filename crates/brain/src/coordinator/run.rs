@@ -244,6 +244,7 @@ impl Coordinator {
             TurnEvent::Finished(finish) => {
                 current.retain_failed_reply(effects);
                 let failure = super::history_failure::from_finish(key, current, &finish);
+                current.finish = Some(finish.logged());
                 self.current(run)?.error = self.round_reason(key, finish);
                 self.fail(run, failure, effects)?;
             }

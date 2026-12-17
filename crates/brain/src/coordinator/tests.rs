@@ -882,16 +882,21 @@ fn a_failed_ending_is_reported_after_done_after_stop_and_after_a_replacement() {
             .expect("the replacement is untouched"),
         vec![build_context(RunId(11), T, 2)]
     );
-    let (row, column) = site(include_str!("mod.rs"), "log_failure(id, Failure::Store);");
+    assert_store_failure_lines(&logs.text());
+}
+
+/// Asserts every `run failed` line names the store write's own source line: once after Done,
+/// once after Stop though its retry failed too, once after a replacement.
+fn assert_store_failure_lines(text: &str) {
+    let (row, column) = site(
+        include_str!("mod.rs"),
+        "log_failure(id, Failure::Store, None);",
+    );
     let line = format!(
         "WARN kumochi_brain::coordinator: run failed run=10 failure=Store \
          at=coordinator/mod.rs:{row}:{column}"
     );
-    assert_eq!(
-        failure_lines(&logs.text()),
-        [line.as_str(); 3],
-        "once after Done, once after Stop though its retry failed too, once after a replacement"
-    );
+    assert_eq!(failure_lines(text), [line.as_str(); 3]);
 }
 
 /// Where `call` first sits in `source`, as a one-based row and column.
