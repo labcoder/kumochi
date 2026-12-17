@@ -26,6 +26,10 @@ use crate::limits::{
 /// these to its `voice::line`.
 pub(crate) const HOLD_LINE: [(u32, f32); 2] = [(0x00FF_FFFF, 1.0), (0x00FF_1493, 0.6)];
 
+/// How long the hold line's fade takes, in milliseconds: shell-core's `input::path::FADE`,
+/// which the shader reads as an override. The stage names no shell-core, so a test pins it.
+pub(crate) const HOLD_FADE_MS: u32 = 1_500;
+
 /// One mesh vertex in primitive space. A consumer interpolates `along`, `reveal` and `weight`
 /// across a triangle and reads `skip` flat from the triangle's first index.
 #[derive(Clone, Copy, PartialEq)]
@@ -47,8 +51,9 @@ pub struct Vertex {
     pub weight: f32,
     /// Its piece, for paint.
     pub piece: u32,
-    /// The fade the hold line draws it at, 0 to 1; 1 everywhere else.
-    pub fade: f32,
+    /// When the hold line's point is, in whole milliseconds from the line's start, or -1 off
+    /// the hold line: the shader fades it against the frame's clock.
+    pub born: f32,
 }
 
 /// Positions are drawing content: nothing.
@@ -248,7 +253,7 @@ impl Mesh {
     pub(crate) fn hold_line(
         &mut self,
         points: &[[f32; 2]],
-        alphas: &[u8],
+        born: &[u32],
         width: f32,
     ) -> Result<(), Failure> {
         self.begin(GeometryId(u64::MAX));
@@ -259,7 +264,7 @@ impl Mesh {
         };
         HOLD_LINE.iter().try_for_each(|&(rgb, share)| {
             let piece = stroke(Color { rgb, opacity: 1.0 }, Layer::Ink);
-            self.line(line, width * share, Ends::Round, piece, Some(alphas))
+            self.line(line, width * share, Ends::Round, piece, Some(born))
         })
     }
 
@@ -435,7 +440,7 @@ impl Mesh {
         width: f32,
         ends: Ends,
         piece: Piece,
-        fade: Option<&[u8]>,
+        born: Option<&[u32]>,
     ) -> Result<(), Failure> {
         let points = line.points;
         let round = ends == Ends::Round;
@@ -469,7 +474,7 @@ impl Mesh {
         };
         let ends = index(points.len())?;
         let out = self.piece(piece)?;
-        self.stroke(walk.events(0..ends), line, &options, out, &mut walk, fade)?;
+        self.stroke(walk.events(0..ends), line, &options, out, &mut walk, born)?;
         let Some(turn) = turn else {
             return Ok(());
         };
@@ -483,7 +488,7 @@ impl Mesh {
             &options,
             back,
             &mut walk,
-            fade,
+            born,
         )
     }
 
@@ -494,14 +499,14 @@ impl Mesh {
         options: &StrokeOptions,
         piece: u32,
         walk: &mut Walk<'_>,
-        fade: Option<&[u8]>,
+        born: Option<&[u32]>,
     ) -> Result<(), Failure> {
         let mut sink = Sink::new(
             &mut self.vertices,
             &mut self.indices,
             piece,
             Some(walk),
-            fade,
+            born,
         );
         let result = self
             .stroke
@@ -626,7 +631,7 @@ impl Mesh {
                     reveal,
                     weight,
                     piece,
-                    fade: 1.0,
+                    born: -1.0,
                 });
             }
             self.indices
@@ -944,8 +949,9 @@ struct Sink<'a, 'w> {
     piece: u32,
     /// A stroke's distances; none for a fill.
     walk: Option<&'a mut Walk<'w>>,
-    /// The hold line's fade at each of its points; none for any other stroke.
-    fade: Option<&'a [u8]>,
+    /// When each of the hold line's points is, in milliseconds from the line's start; none
+    /// for any other stroke.
+    born: Option<&'a [u32]>,
     mark: [usize; 2],
     full: bool,
     /// A closed line's first closing vertex and first opening vertex, once emitted. lyon
@@ -962,7 +968,7 @@ impl<'a, 'w> Sink<'a, 'w> {
         indices: &'a mut Vec<u32>,
         piece: u32,
         walk: Option<&'a mut Walk<'w>>,
-        fade: Option<&'a [u8]>,
+        born: Option<&'a [u32]>,
     ) -> Self {
         let mark = [vertices.len(), indices.len()];
         Self {
@@ -970,7 +976,7 @@ impl<'a, 'w> Sink<'a, 'w> {
             indices,
             piece,
             walk,
-            fade,
+            born,
             mark,
             full: false,
             seam: [None; 2],
@@ -982,7 +988,7 @@ impl<'a, 'w> Sink<'a, 'w> {
         &mut self,
         at: [f32; 2],
         [along, skip]: [f64; 2],
-        fade: f32,
+        born: f32,
     ) -> Result<VertexId, GeometryBuilderError> {
         if self.vertices.len() >= MESH_VERTICES {
             return Err(GeometryBuilderError::TooManyVertices);
@@ -996,7 +1002,7 @@ impl<'a, 'w> Sink<'a, 'w> {
             reveal: 0.0,
             weight: 1.0,
             piece: self.piece,
-            fade,
+            born,
         });
         Ok(VertexId(id))
     }
@@ -1018,7 +1024,7 @@ impl<'a, 'w> Sink<'a, 'w> {
         let at = self.vertices.get(usize::try_from(corner.0).ok()?)?.at;
         let open = *self.vertices.get(usize::try_from(opening).ok()?)?;
         let copy = self
-            .vertex(at, [open.along, open.skip].map(f64::from), open.fade)
+            .vertex(at, [open.along, open.skip].map(f64::from), open.born)
             .ok()?;
         self.copy = Some([corner.0, copy.0]);
         Some(copy)
@@ -1070,7 +1076,7 @@ impl FillGeometryBuilder for Sink<'_, '_> {
         &mut self,
         vertex: FillVertex<'_>,
     ) -> Result<VertexId, GeometryBuilderError> {
-        self.vertex(vertex.position().to_array(), [0.0; 2], 1.0)
+        self.vertex(vertex.position().to_array(), [0.0; 2], -1.0)
     }
 }
 
@@ -1086,11 +1092,11 @@ impl StrokeGeometryBuilder for Sink<'_, '_> {
             Some(walk) => walk.vertex(id.to_usize(), vertex.advancement()),
             None => ([0.0; 2], Seam::Away),
         };
-        let fade = self.fade.map_or(1.0, |alphas| {
-            let at = id.to_usize().min(alphas.len().saturating_sub(1));
-            f32::from(alphas[at]) / 255.0
+        let born = self.born.map_or(-1.0, |born| {
+            let at = id.to_usize().min(born.len().saturating_sub(1));
+            millis(born[at])
         });
-        let made = self.vertex(vertex.position().to_array(), distance, fade)?;
+        let made = self.vertex(vertex.position().to_array(), distance, born)?;
         let side = match seam {
             Seam::Away => return Ok(made),
             Seam::Closing => 0,
@@ -1099,6 +1105,16 @@ impl StrokeGeometryBuilder for Sink<'_, '_> {
         self.seam[side].get_or_insert(made.0);
         Ok(made)
     }
+}
+
+/// A time in whole milliseconds as the shader reads it.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a line's times stay far under the integers f32 holds exactly"
+)]
+fn millis(at: u32) -> f32 {
+    at as f32
 }
 
 fn length(a: [f32; 2], b: [f32; 2]) -> f64 {

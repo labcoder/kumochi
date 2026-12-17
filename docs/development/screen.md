@@ -515,9 +515,10 @@ paints it (`screen/ink.rs`) on the scaled RGB image before the JPEG encode, so t
 same width on any monitor. Each segment maps both ends per axis without refusing points off the
 image, in 64-bit floats, and colours only pixels inside it, so a segment that leaves the image
 is painted up to the edge. The line is 3 pixels of pink with a 1-pixel white edge on each side
-[guess]. Each segment blends over the image once, at the fainter of its ends' alphas, the
-innermost layer covering a pixel chosen first, so a faded line leaves the picture as faint as it
-was on screen and a vanished one leaves nothing. A path of fewer than two points paints nothing. `ScreenContext` carries the painted
+[guess]. A segment's alpha is interpolated between its ends, as the overlay interpolates its
+fade. Each pixel blends once: it takes the strongest alpha of the segments covering it in the
+pink core, or else in the white edge, so a bend or a faded line leaves the picture as faint as
+it was on screen, and a segment touching a vanished point leaves nothing. A path of fewer than two points paints nothing. `ScreenContext` carries the painted
 pixels' bounding rectangle in image pixels, left out of its `Debug`, as `InkBounds`, whose
 `Debug` prints no numbers. `InkBounds` also holds `focus`, the pixel where the path's points
 are densest: the points inside the image are counted in 48-pixel cells [guess], and the focus is

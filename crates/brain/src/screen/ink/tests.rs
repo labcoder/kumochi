@@ -310,3 +310,64 @@ fn a_path_with_no_point_on_the_image_names_no_place() {
     assert_eq!(paint(&mut rgb, [100, 100], region, &path), None);
     assert_ne!(coloured(&rgb, 100, PINK).len(), 0);
 }
+
+/// The alpha a segment's pixel is drawn at is interpolated between its ends, as the overlay
+/// interpolates its fade, not the fainter end's all along. The middle pixel of a 255 to 128
+/// segment is drawn at 192: 255 - (255 - 128) / 2, rounded.
+/// Mutation: take the fainter end's alpha for the whole segment.
+#[test]
+fn a_segment_s_alpha_follows_its_ends() {
+    let (mut rgb, region) = blank([40, 24]);
+    let path = [
+        PathPoint::opaque(PhysicalPoint([10, 10])),
+        PathPoint {
+            at: PhysicalPoint([30, 10]),
+            alpha: 128,
+        },
+    ];
+    paint(&mut rgb, [40, 24], region, &path).expect("a painted line");
+    // Pink at 192/255 over black: 255, 20 and 147 each times 192/255, rounded.
+    let at = (10 * 40 + 20) * 3;
+    assert_eq!(rgb[at..at + 3], [192, 15, 111]);
+    // And a quarter along, 223: 255 - (255 - 128) * 5 / 20.
+    let at = (10 * 40 + 15) * 3;
+    assert_eq!(rgb[at..at + 3], [223, 17, 129]);
+}
+
+/// A segment touching a point faded to nothing paints nothing: the shell keeps the line above
+/// zero, and the release carries the same points.
+/// Mutation: interpolate a zero end up to the other's alpha.
+#[test]
+fn a_segment_touching_a_vanished_point_paints_nothing() {
+    let (mut rgb, region) = blank([40, 24]);
+    let path = [
+        PathPoint {
+            at: PhysicalPoint([10, 10]),
+            alpha: 0,
+        },
+        PathPoint::opaque(PhysicalPoint([30, 10])),
+    ];
+    assert_eq!(paint(&mut rgb, [40, 24], region, &path), None);
+    assert!(rgb.iter().all(|byte| *byte == 0), "nothing painted");
+}
+
+/// At a bend, a pixel the two segments both cover is blended once, not once per segment: two
+/// 128 halves give 128, not 192. Mutation: blend each segment's visit.
+#[test]
+fn a_bend_paints_its_joint_once() {
+    let (mut rgb, region) = blank([48, 48]);
+    let path: Vec<PathPoint> = [[10, 10], [30, 10], [30, 30]]
+        .into_iter()
+        .map(|at| PathPoint {
+            at: PhysicalPoint(at),
+            alpha: 128,
+        })
+        .collect();
+    paint(&mut rgb, [48, 48], region, &path).expect("a painted line");
+    // The joint's own pixel centre, where both segments end: pink at 128 over black.
+    let at = (10 * 48 + 30) * 3;
+    assert_eq!(rgb[at..at + 3], [128, 10, 74]);
+    // The middle of the second segment, covered by it alone.
+    let at = (20 * 48 + 30) * 3;
+    assert_eq!(rgb[at..at + 3], [128, 10, 74]);
+}

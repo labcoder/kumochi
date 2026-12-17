@@ -47,6 +47,7 @@ use crate::limits::{
     ABANDONED, INPUT_OBJECTS, INPUT_PRIMS, LINE_INDICES, LINE_PIECES, LINE_VERTICES, MAX_LABELS,
     STAGE_RECORDS, UPLOADED,
 };
+use draw::VERTEX_WORDS;
 
 /// The image format drawing needs, as GPUI's Windows renderer draws paths.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
@@ -899,8 +900,6 @@ impl Budget {
     }
 }
 
-/// Words per encoded vertex: position, along, skip, reveal, weight and piece.
-const VERTEX_WORDS: usize = 7;
 /// Words per encoded piece: colour, opacity, length, flags and two of padding.
 const PIECE_WORDS: usize = 8;
 /// Piece flags, as drawing reads them.
@@ -921,7 +920,16 @@ fn vertex_words(vertex: &Vertex) -> [u32; VERTEX_WORDS] {
         vertex.weight,
     ]
     .map(f32::to_bits);
-    [x, y, along, skip, reveal, weight, vertex.piece]
+    [
+        x,
+        y,
+        along,
+        skip,
+        reveal,
+        weight,
+        vertex.piece,
+        vertex.born.to_bits(),
+    ]
 }
 
 /// A piece as drawing reads it: its paint's channels from 0 to 1, opacity, length, flags.

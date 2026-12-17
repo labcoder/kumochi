@@ -13,24 +13,27 @@ use crate::{
 };
 
 const POINTS: [[f32; 2]; 3] = [[1.0, 2.0], [5.0, 2.0], [5.0, 6.0]];
-const ALPHAS: [u8; 3] = [255, 128, 0];
+const BORN: [u32; 3] = [0, 500, 1_000];
+const NOW: u32 = 1_200;
 
 fn line() -> Line<'static> {
     Line {
         points: &POINTS,
-        alphas: &ALPHAS,
+        born: &BORN,
+        now: NOW,
         width: 4.0,
     }
 }
 
-/// What a frame carries of the line: its revision, and its points and width.
-type Carried = (u64, Option<(Vec<[f32; 2]>, Vec<u8>, f32)>);
+/// What a frame carries of the line: its revision, and its points, their times, its clock and
+/// width.
+type Carried = (u64, Option<(Vec<[f32; 2]>, Vec<u32>, u32, f32)>);
 
 fn carried(buf: &FrameBuf) -> Carried {
     let line = buf.line();
     let got = line
         .get()
-        .map(|(points, alphas, width)| (points.to_vec(), alphas.to_vec(), width));
+        .map(|(points, born, now, width)| (points.to_vec(), born.to_vec(), now, width));
     (line.revision(), got)
 }
 
@@ -42,30 +45,29 @@ fn the_stage_s_line_is_the_sampler_s_colours_and_widths() {
     assert_eq!(HOLD_LINE, [(rgb(WHITE), 1.0), (rgb(PINK), CORE / EDGE)]);
 }
 
-/// The fade each point was given reaches the line's vertices, clamped to its ends.
-/// Mutation: drop the fade from the vertices.
+/// The time each point was given reaches the line's vertices, and vertices off the line carry
+/// no time.
+/// Mutation: drop the times from the vertices.
 #[test]
-fn the_line_s_fade_reaches_its_vertices() {
+fn the_line_s_times_reach_its_vertices() {
     let mut mesh = Mesh::new();
-    mesh.hold_line(&POINTS, &ALPHAS, 4.0)
+    mesh.hold_line(&POINTS, &BORN, 4.0)
         .expect("the line builds");
-    let fades: Vec<f32> = mesh.vertices().iter().map(|vertex| vertex.fade).collect();
-    for alpha in ALPHAS {
-        let fade = f32::from(alpha) / 255.0;
-        assert!(
-            fades.iter().any(|at| (at - fade).abs() < 1e-6),
-            "{fade} is drawn"
-        );
+    let times: Vec<f32> = mesh.vertices().iter().map(|vertex| vertex.born).collect();
+    for born in [0.0, 500.0, 1_000.0] {
+        assert!(times.contains(&born), "{born} is drawn");
     }
-    assert!(fades.iter().all(|fade| (0.0..=1.0).contains(fade)));
+    assert!(times.iter().all(|born| *born >= 0.0), "none off the line");
 }
 
-/// The join is one tessellated stroke, not overlapping capsules: no piece covers a point of the
-/// line twice, so a faded joint is not blended twice. Mutation: stroke each pair on its own.
+/// The join is one tessellated stroke, not overlapping capsules: at the bend and on a straight
+/// stretch, each piece covers a point of the line's middle exactly once, so a faded joint is not
+/// blended twice and nothing is missing.
+/// Mutation: stroke each pair on its own.
 #[test]
 fn no_piece_paints_the_line_twice() {
     let mut mesh = Mesh::new();
-    mesh.hold_line(&POINTS, &ALPHAS, 4.0)
+    mesh.hold_line(&POINTS, &BORN, 4.0)
         .expect("the line builds");
     let covers = |piece: u32, point: [f32; 2]| {
         mesh.indices()
@@ -83,12 +85,14 @@ fn no_piece_paints_the_line_twice() {
             })
             .count()
     };
-    // Points on the line's own middle, on both segments and either side of the join.
-    for point in [[3.0, 2.0], [4.5, 2.0], [5.0, 2.5], [5.0, 4.0]] {
+    // Points on the line's own middle: a straight stretch, then the inside and outside of the
+    // bend and both arms.
+    for point in [[3.0, 2.3], [4.6, 2.3], [4.6, 1.7], [5.3, 2.6], [5.3, 4.0]] {
         for piece in [0, 1] {
-            assert!(
-                covers(piece, point) <= 1,
-                "{point:?} is painted twice by piece {piece}"
+            assert_eq!(
+                covers(piece, point),
+                1,
+                "{point:?} is painted once by piece {piece}"
             );
         }
     }
@@ -124,7 +128,7 @@ fn every_frame_carries_the_line_and_only_a_change_moves_it_and_owes_a_frame() {
         let frame = inbox.frame().expect("a frame is queued");
         seen.push((carried(&frame.buf), painter.owed()));
     }
-    let first = (1, Some((POINTS.to_vec(), ALPHAS.to_vec(), 4.0)));
+    let first = (1, Some((POINTS.to_vec(), BORN.to_vec(), NOW, 4.0)));
     assert_eq!(
         seen,
         vec![(first, false); FRAME_BUFFERS],
@@ -132,7 +136,8 @@ fn every_frame_carries_the_line_and_only_a_change_moves_it_and_owes_a_frame() {
     );
     painter.set_line(Some(Line {
         points: &POINTS[..2],
-        alphas: &ALPHAS[..2],
+        born: &BORN[..2],
+        now: NOW,
         width: 4.0,
     }));
     assert!(painter.owed(), "a changed line owes a frame");
@@ -147,17 +152,19 @@ fn a_line_past_the_round_caps_is_no_line_and_one_at_them_is_carried_whole() {
     let mut buf = FrameBuf::new();
     assert!(line.set(Some(Line {
         points: &at_caps,
-        alphas: &fades,
+        born: &fades,
+        now: NOW,
         width: ROUND_WIDTH,
     })));
     buf.set_line(&line);
     assert_eq!(
         buf.line().get(),
-        Some((&at_caps[..], &fades[..], ROUND_WIDTH))
+        Some((&at_caps[..], &fades[..], NOW, ROUND_WIDTH))
     );
     assert!(line.set(Some(Line {
         points: &over,
-        alphas: &fades,
+        born: &fades,
+        now: NOW,
         width: ROUND_WIDTH,
     })));
     buf.set_line(&line);
@@ -169,7 +176,8 @@ fn a_line_past_the_round_caps_is_no_line_and_one_at_them_is_carried_whole() {
     for width in [ROUND_WIDTH + 0.5, -1.0, f32::NAN] {
         let refused = Line {
             points: &POINTS,
-            alphas: &ALPHAS,
+            born: &BORN,
+            now: NOW,
             width,
         };
         assert!(!line.set(Some(refused)), "a width off the caps is no line");
@@ -177,7 +185,8 @@ fn a_line_past_the_round_caps_is_no_line_and_one_at_them_is_carried_whole() {
     for at in [f32::NAN, f32::INFINITY] {
         let refused = Line {
             points: &[[1.0, 2.0], [at, 3.0]],
-            alphas: &[255, 255],
+            born: &[255, 255],
+            now: NOW,
             width: 4.0,
         };
         assert!(!line.set(Some(refused)), "a point not finite is no line");
@@ -192,20 +201,23 @@ fn no_debug_output_carries_the_line_s_points() {
     let mut painter = Painter::with(renderer);
     painter.set_line(Some(Line {
         points: &marked,
-        alphas: &[255; 3],
+        born: &[255; 3],
+        now: NOW,
         width: 4.0,
     }));
     let mut line = LineBuf::with_capacity(ROUND_POINTS);
     line.set(Some(Line {
         points: &marked,
-        alphas: &[255; 3],
+        born: &[255; 3],
+        now: NOW,
         width: 4.0,
     }));
     let mut buf = FrameBuf::new();
     buf.set_line(&line);
     let public = Line {
         points: &marked,
-        alphas: &[255; 3],
+        born: &[255; 3],
+        now: NOW,
         width: 4.0,
     };
     let printed = format!("{painter:?} {painter:#?} {buf:?} {buf:#?} {line:?} {public:?}");
@@ -288,7 +300,7 @@ mod device {
             });
             assert_eq!(listed, Ok(true));
         }
-        mesh.hold_line(&[[0.0, 4.0], [8.0, 4.0]], &[255, 255], 4.0)
+        mesh.hold_line(&[[0.0, 4.0], [8.0, 4.0]], &[0, 0], 4.0)
             .expect("the line builds");
         gpu.write_line(&mesh).expect("the line is written");
         let target = gpu.target(8, 8).expect("a target");
@@ -323,6 +335,54 @@ mod device {
         gpu.release_built(blue).expect("its own geometry");
     }
 
+    /// At a partial fade, the bend's core pixel is blended once, like a straight stretch's:
+    /// both read the same colour, and the packer wrote the fade it reads. A second blend at the
+    /// joint, or a dropped fade word, would take green from 10 to 15.
+    /// Mutation: blend each segment's visit, or pack seven words for eight.
+    #[test]
+    fn a_bend_paints_its_joint_once_at_a_partial_fade() {
+        let _one_at_a_time = shared();
+        let mut gpu = software(BUDGET);
+        let mut mesh = Mesh::new();
+        let points = [[1.0, 4.0], [4.0, 4.0], [4.0, 7.0]];
+        let born = [0, 0, 0];
+        mesh.hold_line(&points, &born, 4.0)
+            .expect("the line builds");
+        gpu.write_line(&mesh).expect("the line is written");
+        let mut line = LineBuf::with_capacity(ROUND_POINTS);
+        line.set(Some(Line {
+            points: &points,
+            born: &born,
+            now: 750,
+            width: 4.0,
+        }));
+        let mut buf = FrameBuf::new();
+        buf.set_line(&line);
+        let target = gpu.target(8, 8).expect("a target");
+        let view = View {
+            origin: [0.0, 0.0],
+            scale: 1.0,
+        };
+        assert_eq!(
+            gpu.draw(&target, &buf, None, &[], view),
+            Ok(Drawn {
+                drawn: 0,
+                empty: 0,
+                unbuilt: 0
+            })
+        );
+        let pixels = gpu.read(&target);
+        let bend = pixels[4 * 8 + 4];
+        let straight = pixels[4 * 8 + 2];
+        assert_eq!(
+            bend, straight,
+            "the joint is blended as often as a straight stretch"
+        );
+        // Pink at 128 of 255 over nothing: green is 20 * 128 / 255 = 10.
+        assert_eq!(straight[1], 10);
+        gpu.release_target(target).expect("its own target");
+    }
+
     #[test]
     fn the_line_s_slot_is_charged_once_at_open_and_holds_a_line_at_the_round_caps() {
         let _one_at_a_time = shared();
@@ -338,7 +398,7 @@ mod device {
             })
             .collect();
         let mut mesh = Mesh::new();
-        mesh.hold_line(&zigzag, &vec![255; ROUND_POINTS], ROUND_WIDTH)
+        mesh.hold_line(&zigzag, &vec![0; ROUND_POINTS], ROUND_WIDTH)
             .expect("a line at the caps builds");
         gpu.write_line(&mesh).expect("and fits the slot");
         assert_eq!(
@@ -348,7 +408,7 @@ mod device {
         );
         let over = vec![[0.0, 0.0]; ROUND_POINTS + 1];
         assert!(
-            mesh.hold_line(&over, &vec![255; ROUND_POINTS + 1], ROUND_WIDTH)
+            mesh.hold_line(&over, &vec![0; ROUND_POINTS + 1], ROUND_WIDTH)
                 .is_err(),
             "one more is refused"
         );
@@ -472,7 +532,8 @@ mod device {
         let first = slot(&mut rig);
         line.set(Some(Line {
             points: &super::POINTS[..2],
-            alphas: &super::ALPHAS[..2],
+            born: &super::BORN[..2],
+            now: super::NOW,
             width: 4.0,
         }));
         trace();

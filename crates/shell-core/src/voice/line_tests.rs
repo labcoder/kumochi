@@ -48,34 +48,107 @@ fn the_line_is_the_recorder_s_points_and_then_the_pointer_as_pixel_centres() {
     assert!(sampler.sample(PhysicalPoint([31, 40]), after(1_012)));
     assert_eq!(sampler.line(), [kept[0], kept[1], Vec2::new(31.5, 40.5)]);
     assert!(!sampler.sample(PhysicalPoint([31, 40]), after(2_012)));
-    // Two points are older than the fade by the release, and the last is a second old.
+    // The GPUI shell draws the line whole and opaque, so its release is the whole path.
     assert_eq!(
         sampler.finish(PhysicalPoint([33, 44])),
         PointerPath(vec![
-            PathPoint {
-                at: PhysicalPoint([31, 40]),
-                alpha: 85
-            },
+            PathPoint::opaque(PhysicalPoint([0, 0])),
+            PathPoint::opaque(PhysicalPoint([19, 25])),
+            PathPoint::opaque(PhysicalPoint([31, 40])),
             PathPoint::opaque(PhysicalPoint([33, 44])),
         ])
     );
 }
 
-/// Each point's alpha follows the clock, and the release reads the clock of the last sampled
-/// frame. Mutation: stamp the line once, or finish at another clock.
+/// Each point's alpha follows the clock, and the release reads the clock of the last frame the
+/// line was drawn at. Mutation: stamp the line once, or finish at another clock.
 #[test]
 fn the_line_s_alpha_follows_the_clock_and_the_release_keeps_its_last_frame() {
+    let mut sampler = Sampler::fading(GestureId(3), recorder(REFERENCE_DISPLAY));
     let start = Instant::now();
     let after = |millis: u64| start + Duration::from_millis(millis);
-    let mut sampler = Sampler::new(GestureId(3), recorder(REFERENCE_DISPLAY));
     assert!(sampler.sample(PhysicalPoint([100, 0]), after(0)));
     let faded = |sampler: &Sampler, millis| sampler.faded(after(millis)).collect::<Vec<_>>();
     assert_eq!(faded(&sampler, 0), [255, 255]);
-    assert_eq!(faded(&sampler, 750), [127, 127]);
+    assert_eq!(faded(&sampler, 750), [128, 128]);
     assert_eq!(faded(&sampler, 1_500), [0, 0]);
+    sampler.frame(after(750));
     assert!(!sampler.sample(PhysicalPoint([100, 0]), after(1_500)));
     let released = sampler.finish(PhysicalPoint([104, 0]));
-    assert_eq!(released.0.len(), 1, "only the release's own point is drawn");
+    assert_eq!(released.0.len(), 2);
+    assert!(
+        released.0.iter().all(|point| point.alpha == 128),
+        "each point at the alpha the last frame drew it at, not the release's clock"
+    );
+    assert_eq!(
+        released.0.iter().map(|point| point.at).collect::<Vec<_>>(),
+        [PhysicalPoint([0, 0]), PhysicalPoint([100, 0])],
+        "the key-up pointer adds no point it didn't draw"
+    );
+}
+
+/// A point kept after the last drawn frame never reaches the release: the release carries the
+/// line the user last saw. Mutation: build the release from the newest sample instead.
+#[test]
+fn a_point_added_after_the_last_frame_is_not_released() {
+    let mut sampler = Sampler::fading(GestureId(3), recorder(REFERENCE_DISPLAY));
+    let start = Instant::now();
+    let after = |millis: u64| start + Duration::from_millis(millis);
+    assert!(sampler.sample(PhysicalPoint([100, 0]), after(0)));
+    sampler.frame(after(0));
+    assert!(sampler.sample(PhysicalPoint([200, 0]), after(500)));
+    let released = sampler.finish(PhysicalPoint([200, 0]));
+    assert_eq!(
+        released.0.iter().map(|point| point.at).collect::<Vec<_>>(),
+        [PhysicalPoint([0, 0]), PhysicalPoint([100, 0])],
+        "only what was drawn"
+    );
+}
+
+/// With no cursor to read, the fade still follows the clock the frame was handed at.
+#[test]
+fn a_frame_without_a_sample_still_moves_the_release_s_clock() {
+    let mut sampler = Sampler::fading(GestureId(3), recorder(REFERENCE_DISPLAY));
+    let start = Instant::now();
+    let after = |millis: u64| start + Duration::from_millis(millis);
+    assert!(sampler.sample(PhysicalPoint([100, 0]), after(0)));
+    sampler.frame(after(0));
+    sampler.frame(after(750));
+    let released = sampler.finish(PhysicalPoint([100, 0]));
+    assert!(
+        released.0.iter().all(|point| point.alpha == 128),
+        "the last frame's clock, not the sample's"
+    );
+}
+
+/// A release across a path that filled and thinned carries exactly the line the last frame
+/// drew, point for point.
+#[test]
+fn a_release_across_thinning_carries_the_drawn_line() {
+    let start = Instant::now();
+    let mut sampler = Sampler::fading(GestureId(3), recorder([8192, 100]));
+    // A sample every 16 ms, the least time between kept points: the path fills and thins.
+    let step = Duration::from_millis(16);
+    let place = |at: u32| i32::try_from(100 + 2 * at).expect("small");
+    for at in 0..2_100u32 {
+        let now = start + step * at;
+        assert!(sampler.sample(PhysicalPoint([place(at), 0]), now));
+        sampler.frame(now);
+    }
+    let drawn: Vec<(PhysicalPoint, u8)> = sampler
+        .line()
+        .iter()
+        .zip(sampler.faded(sampler.drawn()))
+        .map(|(at, alpha)| (pixel(*at), alpha))
+        .collect();
+    assert!(drawn.len() > 1, "the drawn line has points");
+    let released: Vec<(PhysicalPoint, u8)> = sampler
+        .finish(PhysicalPoint([place(2_099), 0]))
+        .0
+        .into_iter()
+        .map(|point| (point.at, point.alpha))
+        .collect();
+    assert_eq!(released, drawn);
 }
 
 #[test]

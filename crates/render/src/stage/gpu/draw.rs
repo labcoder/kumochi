@@ -2,18 +2,40 @@
 //! per record one indexed draw and one draw of its labels, then the hold line's draw over them,
 //! into a 4x multisampled image, resolved into the target.
 
-use std::fmt;
+use std::{fmt, mem::size_of};
 
 use super::{Built, FORMAT, Gpu, GpuFailure, SAMPLES, Target, bytes, channels, label, scoped};
 use crate::limits::{DASH, HALO, STAGE_RECORDS};
-use crate::stage::{FrameBuf, Picture, Record};
+use crate::stage::{FrameBuf, Picture, Record, mesh::HOLD_FADE_MS};
 
 /// Words per encoded record: four rows of four.
 const RECORD_WORDS: usize = 16;
 /// Bytes per encoded record.
 pub(super) const RECORD_BYTES: usize = RECORD_WORDS * 4;
-/// The vertex stride: `VERTEX_WORDS` of four bytes.
-const VERTEX_STRIDE: u64 = 32;
+/// Words per encoded vertex: position, along, skip, reveal, weight, piece and fade. The one
+/// owner of the vertex layout: the uploader, the budget and the pipeline all read it.
+pub(super) const VERTEX_WORDS: usize = 8;
+/// The vertex stride in bytes: `VERTEX_WORDS` of four.
+#[expect(
+    clippy::as_conversions,
+    reason = "a stride of a few dozen bytes fits u64, and From isn't const"
+)]
+const VERTEX_STRIDE: u64 = (VERTEX_WORDS * size_of::<u32>()) as u64;
+/// The hold line's vertex corners, in the order the shader reads them.
+const CORNERS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+    0 => Float32x2, 1 => Float32, 2 => Float32, 3 => Float32, 4 => Float32, 5 => Uint32,
+    6 => Float32
+];
+// The corners are laid end to end and fill the stride the uploader writes.
+const _: () = {
+    let (mut at, mut bytes) = (0, 0u64);
+    while at < CORNERS.len() {
+        assert!(CORNERS[at].offset == bytes, "corners are laid end to end");
+        bytes += CORNERS[at].format.size();
+        at += 1;
+    }
+    assert!(bytes == VERTEX_STRIDE, "the corners fill the vertex stride");
+};
 /// The hold line's record slot, past every slot a frame's pictures use.
 #[expect(
     clippy::as_conversions,
@@ -102,7 +124,7 @@ impl Gpu {
         let pictures = self.pictures(frame, picture, built)?;
         let (first, records) = frame.span(pictures);
         self.stage_records(first, records, view, target.size())?;
-        self.stage_line(target.size())?;
+        self.stage_line(frame, target.size())?;
         let done = self.submitted + 1;
         let (encoder, drawn) =
             self.encode(&target.samples, &target.view, frame, pictures, built, done);
@@ -234,12 +256,15 @@ impl Gpu {
         (encoder, drawn)
     }
 
-    /// Stages the hold line's record for an image of `image` pixels while the line draws.
-    pub(super) fn stage_line(&self, image: [u32; 2]) -> Result<(), GpuFailure> {
+    /// Stages the hold line's record for an image of `image` pixels while the line draws. Its
+    /// opacity word carries the fade clock, which the line's vertices read as `now`.
+    pub(super) fn stage_line(&self, frame: &FrameBuf, image: [u32; 2]) -> Result<(), GpuFailure> {
         if self.line.len == 0 {
             return Ok(());
         }
-        self.stage_records(LINE_AT, &[LINE], PIXELS, image)
+        let mut words = record_words(&LINE, PIXELS, image);
+        words[RECORD_WORDS - 1] = clock(frame.line().now());
+        self.stage_words(LINE_AT, 1, words.into_iter())
     }
 
     /// Stages `records` for their slots from `first` on, as an upload stages its buffers.
@@ -250,10 +275,23 @@ impl Gpu {
         view: View,
         image: [u32; 2],
     ) -> Result<(), GpuFailure> {
-        if records.is_empty() {
+        let words = records
+            .iter()
+            .flat_map(|record| record_words(record, view, image));
+        self.stage_words(first, records.len(), words)
+    }
+
+    /// Stages `words`, `count` records, for their slots from `first` on.
+    fn stage_words(
+        &self,
+        first: u32,
+        count: usize,
+        words: impl Iterator<Item = u32>,
+    ) -> Result<(), GpuFailure> {
+        if count == 0 {
             return Ok(());
         }
-        let size = bytes(records.len(), RECORD_BYTES)?;
+        let size = bytes(count, RECORD_BYTES)?;
         let offset = u64::from(first) * bytes(1, RECORD_BYTES)?;
         let staged = scoped(&self.device, || {
             let mut staging = self.queue.write_buffer_with(
@@ -262,16 +300,22 @@ impl Gpu {
                 wgpu::BufferSize::new(size)?,
             )?;
             let (slots, _) = staging.slice(..).into_chunks::<4>();
-            slots.write_iter(
-                records
-                    .iter()
-                    .flat_map(|record| record_words(record, view, image))
-                    .map(u32::to_le_bytes),
-            );
+            slots.write_iter(words.map(u32::to_le_bytes));
             Some(())
         });
         self.staged(staged)
     }
+}
+
+/// The clock word the shader reads as `now`: whole milliseconds as a bit-cast `f32`, exact for
+/// any hold (under 2^24 ms, four and a half hours).
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a hold's whole milliseconds stay under the integers f32 holds exactly"
+)]
+fn clock(now: u32) -> u32 {
+    (now as f32).to_bits()
 }
 
 /// A record as the shader reads it: its pose taken to clip space through `view` and the
@@ -360,15 +404,12 @@ pub(super) fn pipeline(
         ("ON", f64::from(DASH[0])),
         ("PERIOD", f64::from(DASH[0] + DASH[1])),
         ("GROW", f64::from(HALO)),
+        ("FADE", f64::from(HOLD_FADE_MS)),
     ];
     let options = || wgpu::PipelineCompilationOptions {
         constants: &constants,
         zero_initialize_workgroup_memory: false,
     };
-    let attributes = wgpu::vertex_attr_array![
-        0 => Float32x2, 1 => Float32, 2 => Float32, 3 => Float32, 4 => Float32, 5 => Uint32,
-        6 => Float32
-    ];
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: None,
         layout: Some(&pipeline_layout),
@@ -379,7 +420,7 @@ pub(super) fn pipeline(
             buffers: &[wgpu::VertexBufferLayout {
                 array_stride: VERTEX_STRIDE,
                 step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &attributes,
+                attributes: &CORNERS,
             }],
         },
         primitive: wgpu::PrimitiveState::default(),
@@ -426,4 +467,54 @@ pub(super) fn bind(
             },
         ],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CORNERS;
+
+    /// What the shader reads at a corner's location, as its WGSL type names it.
+    fn kind(format: wgpu::VertexFormat) -> &'static str {
+        match format {
+            wgpu::VertexFormat::Float32x2 => "vec2<f32>",
+            wgpu::VertexFormat::Float32 => "f32",
+            wgpu::VertexFormat::Uint32 => "u32",
+            other => panic!("no shader kind for {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_shader_reads_the_corners_the_pipeline_lays_out() {
+        let source = include_str!("draw.wgsl");
+        let corner = source
+            .split("struct Corner {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the shader declares its Corner inputs");
+        let read: Vec<(u32, String, String)> = corner
+            .lines()
+            .filter_map(|line| {
+                let rest = line.trim().strip_prefix("@location(")?;
+                let (at, rest) = rest.split_once(')')?;
+                let (name, kind) = rest.trim().split_once(':')?;
+                Some((
+                    at.parse().expect("a location number"),
+                    name.trim().to_owned(),
+                    kind.trim().trim_end_matches(',').to_owned(),
+                ))
+            })
+            .collect();
+        assert_eq!(read.len(), CORNERS.len(), "one shader input per corner");
+        for (corner, (at, name, reads)) in CORNERS.iter().zip(&read) {
+            assert_eq!(
+                corner.shader_location, *at,
+                "`{name}` is at its own location"
+            );
+            assert_eq!(
+                kind(corner.format),
+                *reads,
+                "`{name}` reads its corner's format"
+            );
+        }
+    }
 }

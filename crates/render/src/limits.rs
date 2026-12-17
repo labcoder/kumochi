@@ -40,7 +40,7 @@ pub const SINK_EVENTS: usize = FRAME_BUFFERS + CONTROL_SLOTS + 4;
 pub const UPLOADED: usize = PICTURES + 1;
 
 /// The bytes each renderer's device may charge [proposal; RB-4c fixes it]: 64 MiB for geometry,
-/// the record buffer and the hold line's slot (3,473,440 bytes), and one surface at 24 bytes a pixel on the largest display accepted,
+/// the record buffer and the hold line's slot (3,473,472 bytes), and one surface at 24 bytes a pixel on the largest display accepted,
 /// 7680 by 4320.
 pub const GPU_BUDGET: u64 = 64 * 1024 * 1024 + 24 * 7680 * 4320;
 /// How long a warm stage holds its device and label raster with no host, from the last warm or
@@ -263,7 +263,7 @@ const _: () = assert!(
 /// reserved buffers, the stage's two lists for its one host, the label sheet, page and copy, the
 /// uploaded geometries' range tables, the painter's hold line and lyon's allowance.
 pub const FIXED_BYTES: usize = FRAME_BUFFERS * FrameBuf::BYTES
-    + ROUND_POINTS * (size_of::<[f32; 2]>() + size_of::<u8>())
+    + ROUND_POINTS * (size_of::<[f32; 2]>() + size_of::<u32>())
     + Show::BYTES
     + BuildInput::BYTES
     + Mesh::BYTES

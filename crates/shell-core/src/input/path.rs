@@ -34,9 +34,16 @@ const THINNED: usize = MAX_PATH_POINTS * 3 / 4;
 pub const FADE: Duration = Duration::from_millis(1_500);
 /// The alpha a point kept `age` ago is drawn at, 0 to 255: opaque when new, nothing at [`FADE`].
 pub fn alpha(age: Duration) -> u8 {
-    let left = FADE.saturating_sub(age);
-    let alpha = left.as_millis() * 255 / FADE.as_millis();
-    u8::try_from(alpha).expect("at most 255")
+    alpha_ms(u32::try_from(age.as_millis()).unwrap_or(u32::MAX))
+}
+
+/// [`alpha`] for an age in whole milliseconds: the same formula the hold line's fade repeats in
+/// the shader, so the picture and the release agree. Rounded up, so a point shows until it has
+/// fully faded and nothing is lost to whole-millisecond truncation before [`FADE`].
+pub fn alpha_ms(age_ms: u32) -> u8 {
+    let fade = u32::try_from(FADE.as_millis()).expect("the fade in whole milliseconds");
+    let left = fade - age_ms.min(fade);
+    u8::try_from((left * 255).div_ceil(fade)).expect("at most 255")
 }
 
 /// Records a hold's pointer path in physical desktop pixels. It has no `Debug`: where the user
@@ -171,23 +178,15 @@ impl PathRecorder {
         self.end
     }
 
-    /// The path a release carries: empty when the pointer never left the dead zone, and
-    /// otherwise ending at `pointer`, where the pointer itself was at release.
-    pub fn finish(mut self, pointer: PhysicalPoint, now: Instant) -> PointerPath {
+    /// The path a release carries, whole and opaque: empty when the pointer never left the
+    /// dead zone, and otherwise ending at `pointer`, where the pointer itself was at release.
+    /// The GPUI shell draws its line opaque, so this is exactly what it shows.
+    pub fn finish(mut self, pointer: PhysicalPoint) -> PointerPath {
         let ends_elsewhere = self.points.last().is_some_and(|last| *last != pointer);
         if ends_elsewhere && on(self.display, pointer) {
             self.points.push(pointer);
-            self.stamps.push(now);
         }
-        let drawn = self
-            .points
-            .into_iter()
-            .zip(self.stamps)
-            .filter_map(|(at, stamp)| {
-                let alpha = alpha(now.saturating_duration_since(stamp));
-                (alpha > 0).then_some(PathPoint { at, alpha })
-            });
-        PointerPath(drawn.collect())
+        PointerPath(self.points.into_iter().map(PathPoint::opaque).collect())
     }
 }
 
@@ -301,7 +300,7 @@ mod tests {
         }
 
         fn finish(self, pointer: PhysicalPoint) -> PointerPath {
-            self.path.finish(pointer, self.at)
+            self.path.finish(pointer)
         }
     }
 
@@ -553,39 +552,54 @@ mod tests {
     fn a_point_fades_to_nothing_over_a_second_and_a_half() {
         let ms = Duration::from_millis;
         assert_eq!(alpha(Duration::ZERO), 255);
-        assert_eq!(alpha(ms(750)), 127);
+        assert_eq!(alpha(ms(750)), 128);
+        assert_eq!(
+            alpha(ms(1_499)),
+            1,
+            "a point shows until it has fully faded"
+        );
         assert_eq!(alpha(ms(1_500)), 0);
         assert_eq!(alpha(ms(9_000)), 0, "gone stays gone");
     }
 
     #[test]
-    fn a_release_sends_only_the_points_still_drawn() {
-        let start = Instant::now();
-        let released = |millis: u64| {
-            let mut path = PathRecorder::new(ORIGIN, 1.0, DISPLAY);
-            assert!(path.sample(at(100, 0), start));
-            path.finish(at(100, 0), start + Duration::from_millis(millis))
-        };
-        let alphas = |path: PointerPath| -> Vec<u8> {
-            path.0.into_iter().map(|point| point.alpha).collect()
-        };
-        assert_eq!(alphas(released(750)), [127, 127]);
-        assert_eq!(alphas(released(1_500)), Vec::<u8>::new(), "faded out");
+    fn a_release_carries_the_whole_path_opaque() {
+        let mut path = PathRecorder::new(ORIGIN, 1.0, DISPLAY);
+        assert!(path.sample(at(100, 0), Instant::now()));
+        assert_eq!(
+            path.finish(at(104, 0)),
+            PointerPath(vec![
+                PathPoint::opaque(ORIGIN),
+                PathPoint::opaque(at(100, 0)),
+                PathPoint::opaque(at(104, 0)),
+            ]),
+            "the GPUI shell draws the line whole, so its release is the whole path"
+        );
     }
 
     #[test]
     fn thinning_keeps_a_stamp_with_every_point() {
         let mut path = recorder(1.0);
+        let base = path.at;
         for index in 0..3_000 {
             path.sample(at(2 * index, 0));
         }
         assert!(path.points().len() < MAX_PATH_POINTS);
-        let stamps = path.path.stamps();
-        assert_eq!(stamps.len(), path.points().len());
-        assert!(
-            stamps.windows(2).all(|pair| pair[0] <= pair[1]),
-            "oldest first"
-        );
+        // A sample a second apart: the eased point is the sample, so a point at x = 2j was
+        // kept by sample j, at `base` plus j + 1 seconds, and the line's first point by the
+        // first sample past the dead zone, j = 12.
+        for (at, stamp) in path.points().iter().zip(path.path.stamps()) {
+            let expected = if *at == ORIGIN {
+                13
+            } else {
+                u64::try_from((at.0[0] - ORIGIN.0[0]) / 2).expect("small") + 1
+            };
+            assert_eq!(
+                *stamp,
+                base + Duration::from_secs(expected),
+                "the stamp of {at:?}"
+            );
+        }
     }
 
     #[test]
@@ -607,27 +621,27 @@ mod tests {
         let places = |path: PointerPath| -> Vec<PhysicalPoint> {
             path.0.into_iter().map(|point| point.at).collect()
         };
-        let (path, now) = trailing();
+        let (path, _) = trailing();
         assert_eq!(
-            places(path.finish(at(100, 0), now)),
+            places(path.finish(at(100, 0))),
             [ORIGIN, at(63, 0), at(100, 0)]
         );
-        let (path, now) = trailing();
+        let (path, _) = trailing();
         assert_eq!(
-            places(path.finish(at(104, 7), now)),
+            places(path.finish(at(104, 7))),
             [ORIGIN, at(63, 0), at(104, 7)],
             "where the pointer is at release, not where a frame last read it"
         );
-        let (path, now) = trailing();
+        let (path, _) = trailing();
         assert_eq!(
-            places(path.finish(at(63, 0), now)),
+            places(path.finish(at(63, 0))),
             [ORIGIN, at(63, 0)],
             "not twice"
         );
         let [left, _] = DISPLAY.origin;
-        let (path, now) = trailing();
+        let (path, _) = trailing();
         assert_eq!(
-            places(path.finish(PhysicalPoint([left - 1, 0]), now)),
+            places(path.finish(PhysicalPoint([left - 1, 0]))),
             [ORIGIN, at(63, 0)],
             "only what the display shows"
         );

@@ -981,8 +981,8 @@ impl Stage {
         #[cfg(test)]
         step(Step::Line);
         // A line refused leaves the slot empty; a loss fails the present after it.
-        let written = line.get().is_some_and(|(points, alphas, width)| {
-            self.mesh.hold_line(points, alphas, width).is_ok() && gpu.write_line(&self.mesh).is_ok()
+        let written = line.get().is_some_and(|(points, born, _, width)| {
+            self.mesh.hold_line(points, born, width).is_ok() && gpu.write_line(&self.mesh).is_ok()
         });
         if !written {
             gpu.clear_line();

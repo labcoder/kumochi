@@ -375,10 +375,11 @@ was excluded from capture (a frame drawn before it may still show the shell), th
 picks the display, the pointer's path over the hold, and the recognition's `notice`.
 
 - `PointerPath` holds at most 2,048 `PathPoint`s (`MAX_PATH_POINTS`), oldest first, and is
-  empty when the pointer never moved. A `PathPoint` is a `PhysicalPoint` and the alpha, 1 to 255,
-  the overlay drew it at; the release keeps only points still drawn, so nothing faded out is
-  sent. `PointerPath::check` refuses a longer one, and whoever
-  receives a path calls it before using the points.
+  empty when the pointer never moved. A `PathPoint` is a `PhysicalPoint` and the alpha the
+  overlay drew it at; the shell sends 1 to 255, keeping only points still drawn, so nothing
+  faded out is sent. `PointerPath::check` refuses a longer one and reads nothing else, and
+  whoever receives a path calls it before using the points: the brain draws no segment touching
+  an alpha of 0.
 - A point is two varints of up to five bytes each and one alpha byte, so the largest
   `ScreenRelease` is 22,582 payload bytes. It's the largest control, and inside the 64 KiB control cap.
 - Where the user pointed is theirs. `PointerPath`'s `Debug` prints only its count and

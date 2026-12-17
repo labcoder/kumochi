@@ -260,8 +260,9 @@ pub(crate) struct Drawings {
     line: Option<Sampler>,
     /// The line's points as the painter takes them, reserved once.
     points: Vec<[f32; 2]>,
-    /// Each point's fade, in step with `points`, reserved once.
-    alphas: Vec<u8>,
+    /// When each point is, in whole milliseconds from the line's start, in step with `points`,
+    /// reserved once.
+    borns: Vec<u32>,
     /// Where the pointer is, and the primary display the host covers.
     pub(crate) cursor: fn() -> Option<PhysicalPoint>,
     pub(crate) primary: fn() -> Option<(PhysicalRect, f32)>,
@@ -324,7 +325,7 @@ impl Drawings {
             presented: None,
             line: None,
             points: Vec::with_capacity(ROUND_POINTS),
-            alphas: Vec::with_capacity(ROUND_POINTS),
+            borns: Vec::with_capacity(ROUND_POINTS),
             cursor: Os::cursor,
             primary: Os::primary_display,
             relay,
@@ -525,7 +526,7 @@ impl Drawings {
             return;
         };
         let recorder = PathRecorder::new(origin, scale, display);
-        self.line = Some(Sampler::new(gesture, recorder));
+        self.line = Some(Sampler::fading(gesture, recorder));
         self.painter.want_tick();
     }
 
@@ -545,8 +546,10 @@ impl Drawings {
             sampler.sample(point, now);
         }
         // The fade moves with the clock alone, so the painter is handed the line every frame.
-        self.alphas.clear();
-        self.alphas.extend(sampler.faded(now));
+        sampler.frame(now);
+        self.borns.clear();
+        self.borns.extend(sampler.born());
+        let clock = sampler.elapsed(now);
         let line = sampler.line();
         self.points.clear();
         self.points.extend(line.iter().map(|at| [at.x, at.y]));
@@ -554,10 +557,11 @@ impl Drawings {
             self.painter.set_line(None);
         } else {
             let width = 2.0 * EDGE * shrink(sampler.display());
-            let (points, alphas) = (&self.points, &self.alphas);
+            let (points, borns) = (&self.points, &self.borns);
             self.painter.set_line(Some(Line {
                 points,
-                alphas,
+                born: borns,
+                now: clock,
                 width,
             }));
         }

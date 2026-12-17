@@ -222,9 +222,10 @@ impl Painter {
     /// The hold's line as last set; none without one.
     #[must_use]
     pub fn line(&self) -> Option<Line<'_>> {
-        self.line.get().map(|(points, alphas, width)| Line {
+        self.line.get().map(|(points, born, now, width)| Line {
             points,
-            alphas,
+            born,
+            now,
             width,
         })
     }
@@ -295,7 +296,7 @@ impl Painter {
         };
         let swap = frames.swap();
         buf.set_swap(swap.map(swap_of));
-        if buf.line().revision() != self.line.revision() {
+        if buf.line().revision() != self.line.revision() || buf.line().now() != self.line.now() {
             buf.set_line(&self.line);
         }
         let mut batch = self.renderer.input();
