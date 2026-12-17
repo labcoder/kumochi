@@ -481,7 +481,8 @@ mod tests {
     /// needs none.
     #[test]
     #[ignore = "needs a Mac with an input device; run `cargo test -p kumochi-shell-core --lib \
-                platform::macos::microphone::core_audio::tests::inputs_list -- --ignored`"]
+                platform::macos::microphone::core_audio::tests::inputs_list_without_permission_or_a_stream \
+                -- --ignored --exact`"]
     fn inputs_list_without_permission_or_a_stream() {
         let inputs = super::input_devices().expect("the device list reads");
         assert!(!inputs.is_empty(), "this Mac lists an input");

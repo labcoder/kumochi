@@ -71,7 +71,9 @@ Claude Code's own process, which may keep a copy for a while
 you had turned off the earlier setting that shared one window.
 [Voice](voice.md#showing-your-screen) says what is in the screenshot and what is left out.
 In NativeShell it's a switch, and the page goes on to say what stays on this computer, what
-leaves it and that Kumochi does no tracking. If shortcut screenshots are unavailable in this
+leaves it and that Kumochi does no tracking. When the background process still has deleted
+history waiting to be cleaned up, **Your data** says so: the old copies stay on this computer
+until cleanup can run. If shortcut screenshots are unavailable in this
 session, the switch still saves your choice, which may apply after a restart. When available,
 an eligible hold on the default shortcut can include a screenshot if screen sharing is on and
 the selected model supports it.

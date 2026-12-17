@@ -144,6 +144,9 @@ mod erase;
 mod escape;
 #[path = "shell/general.rs"]
 mod general;
+#[path = "shell/grants.rs"]
+mod grants;
+pub(crate) use grants::{GrantPress, Visit};
 #[path = "shell/hold.rs"]
 mod hold;
 pub(crate) use hold::{Join, Listen, MicEvent};
@@ -217,6 +220,8 @@ pub(crate) enum NativeEvent {
     KeyClipboard(Attempt, KeyClipboardResult),
     /// A paste's staged write returned from the blocking pool.
     KeyWritten(KeyWriteResult),
+    /// The permissions backend's report.
+    Grant(crate::platform::GrantReport),
     MicrophoneObserved(u64, voice_settings::Observation),
     MicrophonePrivacy(u64, voice_settings::PrivacyLaunch),
     /// Which of About's documents are there to open.
@@ -319,6 +324,7 @@ impl fmt::Debug for NativeEvent {
             Self::Connections(_, _) => "Connections",
             Self::KeyClipboard(..) => "KeyClipboard",
             Self::KeyWritten(_) => "KeyWritten",
+            Self::Grant(_) => "Grant",
             Self::MicrophoneObserved(..) => "MicrophoneObserved",
             Self::MicrophonePrivacy(..) => "MicrophonePrivacy",
             Self::Documents(_) => "Documents",
@@ -501,6 +507,8 @@ pub(crate) enum SettingsPress {
         generation: u64,
         press: crate::platform::settings_view::PrivacyPress,
     },
+    /// A press on the Shortcut section's permission row.
+    Grant { generation: u64, press: GrantPress },
     /// Settings › Models' chip and picker.
     Pick {
         generation: u64,
@@ -719,6 +727,8 @@ pub(crate) enum Next {
     /// Write the paste's staged chunks off the UI thread.
     WriteKey(connections::WriteKey),
     Microphone(voice_settings::Work),
+    /// Carry out the permissions machine's effect.
+    Grant(kumochi_shell_core::grants::Effect),
     Shortcut(ShortcutSection),
     /// Hold plain Esc for a shown drawing, or give it back.
     Escape(EscapeAsk),
@@ -832,6 +842,10 @@ pub(crate) struct Shell {
     devices: voice_settings::Devices,
     sample: voice_settings::Sample,
     check: check::CheckOwner,
+    /// The permission rows and their one attempt.
+    grants: kumochi_shell_core::grants::Grants,
+    /// The open attempt's press, and the page and section that drew it.
+    pressed: Option<grants::Pressed>,
     /// The link's state as its events last told it.
     linked: LinkState,
     /// Kumo's facts as the root last heard them.
@@ -901,7 +915,9 @@ impl Shell {
 
     fn with_chat(link: LinkHandle, chat: chat::Chat, cuts: CutView) -> Self {
         let prefs = Settings::default();
-        let shortcut = ShortcutSection::project(&prefs.shortcut, KeysState::Armed);
+        let grants = Self::usable_grants(<crate::platform::Os as crate::platform::Host>::REPORT);
+        let shortcut = ShortcutSection::project(&prefs.shortcut, KeysState::Armed)
+            .granting(grants.row(kumochi_shell_core::grants::Grant::Keys));
         Self {
             link,
             pulls: pointer::PullTarget::default(),
@@ -929,6 +945,8 @@ impl Shell {
             devices: voice_settings::Devices::for_host(),
             sample: voice_settings::Sample::default(),
             check: check::CheckOwner::default(),
+            grants,
+            pressed: None,
             linked: Told::UNLINKED.facts.link,
             kumo: Told::UNLINKED,
             heard: None,
@@ -1069,6 +1087,7 @@ impl Shell {
     pub(crate) fn start(&mut self, report: Report, now: Instant) -> Option<Post> {
         if !keys_wired_for(report) {
             self.keys.state = KeysState::Unwired;
+            self.grants = Self::usable_grants(report);
             self.shortcut = ShortcutSection::project(&self.prefs.shortcut, self.keys.state)
                 .voicing(self.voice_over);
         }
@@ -1180,6 +1199,10 @@ impl Shell {
             }
             NativeEvent::Shortcut(event) => {
                 self.shortcut_heard(event);
+                None
+            }
+            NativeEvent::Grant(report) => {
+                self.grant_told(report);
                 None
             }
             NativeEvent::VoiceOver(running) => {
@@ -1746,7 +1769,8 @@ impl Shell {
                 .check_shortcut(serial, Listener::Unavailable, |_, _| false);
         }
         let section = ShortcutSection::project(&self.prefs.shortcut, self.keys.state)
-            .voicing(self.voice_over);
+            .voicing(self.voice_over)
+            .granting(self.grants.row(kumochi_shell_core::grants::Grant::Keys));
         if section != self.shortcut {
             if section.route != self.shortcut.route {
                 ShortcutLease::retire(self.shortcut.route.serial);
@@ -2399,6 +2423,17 @@ impl Shell {
                 self.main_chat_cleared(generation, request, thread, outcome);
                 None
             }
+            // The store's physical cleanup debt, on reconnect and on change: Privacy says the
+            // old copies stay until it can run.
+            LinkEvent::HistoryCleanupPending {
+                generation,
+                pending,
+            } => {
+                self.chat
+                    .runs_mut()
+                    .receive_history_cleanup_pending(generation, pending);
+                None
+            }
             LinkEvent::SpokenRepliesDefaulted { generation, view } => {
                 self.receive_settings(generation, view, Update::SpokenRepliesDefaulted);
                 None
@@ -2501,7 +2536,6 @@ impl Shell {
             | LinkEvent::VoicePreviewReady { .. }
             | LinkEvent::KeyStage { .. }
             | LinkEvent::GitHubError { .. }
-            | LinkEvent::HistoryCleanupPending { .. }
             // `erase_heard` took it.
             | LinkEvent::ProfileErase { .. }
             // `chat_heard` took it.
@@ -2556,6 +2590,12 @@ impl Shell {
         self.voice.quit();
         self.hold_quit();
         self.check_end();
+        let released = self.grants_quit();
+        self.owed.extend(
+            released
+                .into_iter()
+                .map(|effect| Owed::Next(Next::Grant(effect))),
+        );
         self.offer = Offer::None;
         self.attention.disconnected();
         self.prefs.shortcut.disconnected();
@@ -2785,7 +2825,19 @@ pub(crate) async fn run<F: Future<Output = ()>>(
             post(Next::ChatChanged);
         }
     }
-    if let Some(events) = &events {
+    close(shell, events.as_ref(), act, post);
+}
+
+/// The pump's last step once the link ended: the stage's queued events settled, the surfaces,
+/// the watch and the dock retired, and the open permission attempt released, so the backend stops
+/// serving it, before the root hears the shell closed.
+fn close(
+    mut shell: Shell,
+    events: Option<&Events>,
+    mut act: impl FnMut(Act),
+    mut post: impl FnMut(Next),
+) {
+    if let Some(events) = events {
         shell.drain(events);
     }
     for hide in shell.close_surfaces().into_iter().flatten() {
@@ -2797,6 +2849,9 @@ pub(crate) async fn run<F: Future<Output = ()>>(
     }
     if let Some(next) = shell.retire() {
         post(Next::Post(next));
+    }
+    for effect in shell.grants_quit() {
+        post(Next::Grant(effect));
     }
     if let Some(next) = shell.closed() {
         act(next);

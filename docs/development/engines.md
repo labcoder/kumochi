@@ -33,10 +33,10 @@ after their build stops; background jobs keep their separate job-keyed collector
 | Current turn | The user's text, plus their local time to the minute when the run started (its `started_ms` through SQLite's `localtime`, so the system's time zone on every platform), the same in every round of the run. It's never dropped. |
 
 **Stored rounds** (runs.md, "The tool loop") replay per run (D13-M1). A run whose stored items all
-came from this run's route, the same kind under the same sign-in tag, and whose results each
-answer one call of the run made before them, once, replays its rounds natively: each
-round's items in output order, then its results. A `ChatGPT` round's items carry its text, so of
-its text only what was written after its last round, such as a Stop's partial answer, goes as one
+came from this run's route, the same kind under the same sign-in tag, and whose results each answer
+one call of the run made before them, once, with every call answered, replays its rounds natively:
+each round's items in output order, then its results. A `ChatGPT` round's items carry its text, so
+of its text only what was written after its last round, such as a Stop's partial answer, goes as one
 assistant message. Unspoken drawing narration follows its matching native draw call as a local
 assistant message; the provider items, including refusals and final-only text, stay intact.
 Native replay groups all lines for one draw call at its boundary, so it doesn't preserve ordinary
@@ -643,6 +643,13 @@ on:
 | `stream_event` `message_start` | one native request; the first one's usage is kept for the prompt-cache decision. A 9th fails the question with `TurnCap` and marks the version's turn cap broken |
 | `result` | `Usage { whole, first_request }`, then `Completed`, `Failed(TurnCap)` for `error_max_turns` (the cap working, not broken), or `Failed(Provider)`; anything after it is ignored |
 | EOF before a result | `Truncated` |
+
+Content blocks are a series, one at a time: Anthropic's streaming docs give each block its own
+`content_block_start`, deltas and `content_block_stop`, and Claude Code's documented Message flow
+lists a block's stop before the next block's start. The mapper keeps one text block for that
+reason, so a stop closes the block that is open, never another. A stream cut off mid-message can
+miss a stop (Claude Code documents this for an open tool call), which loses nothing: the stream's
+end still closes the question.
 
 Claude Code retries a cut request itself (`system:api_retry`, up to 10 times in 2.1.306) and
 streams only the attempt that finished, so a retry doesn't count as a second native request. No

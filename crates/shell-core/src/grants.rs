@@ -454,6 +454,11 @@ impl Grants {
         })
     }
 
+    /// The open attempt, whichever row it's for.
+    pub fn open(&self) -> Option<AttemptId> {
+        self.attempt.map(|attempt| attempt.id)
+    }
+
     /// What a view draws for `grant`'s row; none for a grant this build has no row for.
     pub fn row(&self, grant: Grant) -> Option<RowState> {
         self.index(grant).map(|index| self.state(index))

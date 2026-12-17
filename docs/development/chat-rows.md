@@ -93,13 +93,16 @@ flowchart LR
   row; they do not change saved order, stored readers' anchors or whether the list follows Latest.
 - While the preview shows, it hides its run's saved text and work alike.
 
-Delivery, cause and the screenshot receipt come from the stored event. `screenshot_left` is a
-held picture the page reads as `Attached` or `Screen`, which it does only once a request carrying
-it may have been written; a picture that wasn't included or was withdrawn is none. The module
-also decides the repeat a message offers from its page alone, and only for the thread's newest
-message read at the newest end, as the store repeats only that one: a NotSent failure is tried
-again whatever its hold held (a repeat carries no screenshot), a broken-off answer, an Unproven
-delivery or a failure with no recorded delivery is asked again, and NotAccepted offers nothing.
+Delivery, cause and the held screen come from the stored event. `Mine::screen` is what a hold
+carried into the turn, as the page reads it: a picture read as `Attached` or `Screen` is the
+receipt that a request carrying it may have been written, which the page shows only once sent;
+`Unsent` says no request carried it; a picture that wasn't included or was withdrawn is its own
+value; and a typed turn has none. The module also decides the repeat a message offers from its
+page alone, and only for the thread's newest message read at the newest end, as the store repeats
+only that one: a NotSent failure is tried again whatever its hold held (a repeat carries no
+screenshot, and one whose hold reads `Unsent` says so in its label), a broken-off answer, an
+Unproven delivery or a failure with no recorded delivery is asked again, and NotAccepted offers
+nothing.
 A `Repeated` original keeps its stored line, offers nothing and sets `asked_below`. The caller
 supplies only what a press is doing (`MineFacts::asking`, from `Runs::asking`), and
 `ChatRows::offered` answers the decision's re-check. This module does not admit a repeat or

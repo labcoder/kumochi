@@ -53,8 +53,8 @@ handshake. There is no queued-to-Legacy fallback.
 The Brain starts each queued pair closed to turns. It sends
 `QueuedAudioRegistered(output)` once, only after a valid `QueuedAudioOutput` installs the
 exact logical output in Queued mode. It opens admission only if that receipt queues.
-Early typed/Ask frames and new hold intent end the pair without buffering for later;
-settings, recovery, and cleanup keep their existing paths. A duplicate registration,
+Early turn frames (typed, repeat or ask) and new hold intent end the pair without buffering for
+later; settings, recovery, and cleanup keep their existing paths. A duplicate registration,
 Legacy announcement, current-output withdrawal, or failed receipt enqueue ends the pair.
 A Legacy session that sends `QueuedAudioOutput` ends too, before anything is installed.
 The receipt isn't proof of playback, silence, or the shell having received it.
@@ -117,7 +117,8 @@ exactly as [Screen release](#screen-release) and [Notice revision](#notice-revis
 the outbox admits `ScreenHoldRecognized` under the voice recognition's rule, and `ScreenRelease`
 only while that gesture is listening, ahead of its `KeyUp`. The picture is taken by the brain's
 worker, so no frame crosses the pipe, and a cancel or consent change before submit discards it.
-AskAbout and conducted Speech are still unsupported on Plain queued pairs.
+AskAbout is a turn on a registered queued pair like `TextSubmit`; conducted Speech is still
+unsupported on Plain queued pairs.
 
 A queued pair prepared as `Conducted` selects a separate internal adapter on the same authenticated
 pair. Each attendance owns a fresh bridge; neither a reconnect nor a new run inherits the
@@ -390,6 +391,12 @@ picks the display, the pointer's path over the hold, and the recognition's `noti
 `HeldScreen::Screen` (tag 3) is appended for a turn that carried the screen's picture. The store
 writes it as `screen` ([store](store.md#tables)), so a turn stored as `attached` still reads as
 the window.
+
+`HeldScreen::Unsent` (tag 4) is appended for history only: a held turn whose picture never left,
+since no request carrying it was written. It replaces the cleared mark, so a page reads it as a
+held turn with no picture icon and no line, and a repeat of it says Try again without the
+screenshot. No `HoldScreen` carries it, and an older reader can't decode the nested tag; the
+build-id handshake keeps those binaries apart.
 
 `SettingsOp::SetShowScreen` (tag 15) is appended and `SettingsView` gains `show_screen`, under
 the same handshake rule as `screen_holds`. It's a separate choice: `DEFAULT_SHOW_SCREEN` is on,
@@ -960,8 +967,9 @@ The pipe tap records only the operation and length. See [Reply mood](reply-mood.
 sends a stored message again as a new turn ([runs](runs.md#repeating-a-message)). It carries
 ids only: the brain reads the words from the store, and no screenshot goes. It's counted and
 answered like `TextSubmit`, with one run state or one `TurnRefused`, in the same FIFO of turns,
-and `working` is `ReplaceTask`'s replacement consent. A queued (audio-registration) pair refuses
-it as it refuses `AskAbout`. `RepeatHow` is `TryAgain` (0) or `AskAgain` (1). A turn the store
+and `working` is `ReplaceTask`'s replacement consent. A queued (audio-registration) pair
+admits it as it admits `TextSubmit`: after its registration, through the same turn queue.
+`RepeatHow` is `TryAgain` (0) or `AskAgain` (1). A turn the store
 can't repeat fails its run with the appended `ErrorKey::NotRepeatable` (tag 59).
 
 History pages append `PageEventKind::Repeated { how, failure, screen }` (tag 12) for a failed
@@ -1562,7 +1570,8 @@ An ask about a clicked part, `DataToBrain::AskAbout { turn, scene, element }`, i
 tag. It carries only its turn count, a `SceneId` and a `Handle`, all varints, so at most 19 bytes
 with the tag. It counts as a turn like `TextSubmit`, shares its 64-turn bound, and is answered by
 `TurnRefused` or the run's first `RunState`, and then a `Focus` (see
-[runs](runs.md#asking-about-a-part)). The tap records only its operation and length.
+[runs](runs.md#asking-about-a-part)). A queued pair admits it once registered, as it admits
+`TextSubmit`. The tap records only its operation and length.
 
 ## Voice wire contract
 

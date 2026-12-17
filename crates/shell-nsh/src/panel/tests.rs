@@ -788,10 +788,11 @@ thread_local! {
 }
 
 /// The shared Settings content on Privacy, in a build that may send a confirmation, recording
-/// what the final button hands on; `OFFLINE` has no connection and no settings view.
-struct OfferedPrivacy<const OFFLINE: bool = false>;
+/// what the final button hands on; `OFFLINE` has no connection and no settings view, and `DEBT`
+/// is the brain's cleanup readout: 0 none, 1 old copies still on disk, 2 the purge is done.
+struct OfferedPrivacy<const OFFLINE: bool = false, const DEBT: u8 = 0>;
 
-impl<const OFFLINE: bool> Component for OfferedPrivacy<OFFLINE> {
+impl<const OFFLINE: bool, const DEBT: u8> Component for OfferedPrivacy<OFFLINE, DEBT> {
     type Props = ();
     type Event = NoEvent;
 
@@ -815,6 +816,11 @@ impl<const OFFLINE: bool> Component for OfferedPrivacy<OFFLINE> {
                     show_screen: Preference {
                         choice: Some(true),
                         ..Preference::default()
+                    },
+                    cleanup_pending: match DEBT {
+                        0 => None,
+                        1 => Some(true),
+                        _ => Some(false),
                     },
                     ..PrivacyDisplay::default()
                 }),
@@ -3365,6 +3371,24 @@ fn an_offline_clear_waits_and_says_to_connect() {
         &items,
         "Connect to the background process to clear the chat.",
     );
+}
+
+/// The cleanup debt is drawn under Your data while the brain reports old copies on disk, and
+/// nothing is said before it reports or once the purge is done.
+#[test]
+fn the_cleanup_debt_is_drawn_on_privacy() {
+    let debt = catalog().get(kumochi_shell_core::strings::Text::HistoryCleanupPending);
+    let drawn = |items: &[MountItem]| {
+        items
+            .iter()
+            .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == debt))
+    };
+    let (_core, items) = mount::<OfferedPrivacy<false, 1>>();
+    items_text(&items, &debt);
+    let (_core, items) = mount::<OfferedPrivacy<false, 2>>();
+    assert!(!drawn(&items), "no debt line once the purge is done");
+    let (_core, items) = mount::<OfferedPrivacy>();
+    assert!(!drawn(&items), "no debt line before any report");
 }
 
 thread_local! {

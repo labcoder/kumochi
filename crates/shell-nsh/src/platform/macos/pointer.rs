@@ -15,7 +15,7 @@ use kumochi_shell_core::presence::geometry::peek::{Press, Visibility};
 use nsh_platform_macos::objc2_foundation::{NSPoint, NSRect};
 
 use super::{binding, dock};
-use crate::platform::shell::pointer::{Dragged, PeekPointer};
+use crate::platform::shell::pointer::{Dragged, Left, PeekPointer};
 use crate::platform::shell::{DockGeometry, KeyEffect, NativeEvent};
 
 /// What the pointer did, at a point in physical pixels.
@@ -102,8 +102,6 @@ struct Pointer {
     action: Weak<kumochi_shell_core::presence::geometry::peek::Action>,
     escape: Rc<EscapeLease>,
     held: Option<DragEscape>,
-    /// The held bar's stamp the last check found its button up for.
-    up: Option<u64>,
 }
 
 impl Default for Pointer {
@@ -121,7 +119,6 @@ impl Default for Pointer {
                 lease
             },
             held: None,
-            up: None,
         }
     }
 }
@@ -324,24 +321,41 @@ impl Pointer {
         }
         let moved = self.rules.cancel();
         self.give_back();
+        if !moved {
+            // A press lost before its preview began leaves the hover as it was: the pointer's
+            // own place now says whether it still hovers.
+            self.hover_again(crate::platform::app::holds_peek);
+        }
         moved
     }
 
-    /// Checks the held bar against the `left` button now. Only a second check in a row that finds
-    /// it up with no release waiting, for the same drag, ends it: a release still on its way, or
-    /// waiting while the main thread is busy, is let arrive.
-    fn watch(&mut self, left: Left) -> Watch {
-        let Some(stamp) = self.rules.held_stamp() else {
-            return Watch::Stop;
+    /// Re-reads the hover at the pointer's own place and tells any change, for a press that
+    /// ended with no pointer event to clear it.
+    fn hover_again(&mut self, holds_peek: fn() -> bool) {
+        let Some(scale) = self.geometry.map(|g| g.scale) else {
+            return;
         };
-        if left != Left::Up {
-            self.up = None;
-            return Watch::Again;
+        let Some(at) = native::pointer_at(scale) else {
+            return;
+        };
+        let inside = self.regions.hovers(at, self.target(at));
+        if let Some(event) = self.rules.hover(inside, holds_peek) {
+            binding::tell(event);
         }
-        if self.up.replace(stamp) != Some(stamp) {
-            return Watch::Again;
+    }
+
+    /// Checks the held bar against the `left` button now. The shared rule gives a release that
+    /// never came one more check to arrive, and one still queued ten, since this watch can run
+    /// ahead of the queue; then it ends the drag.
+    fn watch(&mut self, left: Left) -> Watch {
+        if self.rules.held_stamp().is_none() {
+            return Watch::Stop;
         }
-        Watch::Lost(self.interrupt())
+        if self.rules.lost(left) {
+            Watch::Lost(self.interrupt())
+        } else {
+            Watch::Again
+        }
     }
 
     /// Gives plain Esc back once the bar isn't held.
@@ -422,16 +436,6 @@ enum Watch {
     Again,
     /// The button went up and no release came: the drag ended, and whether its preview did.
     Lost(bool),
-}
-
-/// The left mouse button, as a check of the held bar finds it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Left {
-    Down,
-    /// Up, with its release waiting in the queue.
-    Released,
-    /// Up, and no release waiting.
-    Up,
 }
 
 /// Checks the held bar against the `left` button now, and ends a drag whose release never came,
@@ -741,6 +745,13 @@ mod native {
         (rects, at)
     }
 
+    /// The pointer's place now, in physical pixels, on a display at `scale`.
+    pub(super) fn pointer_at(scale: f32) -> Option<[i32; 2]> {
+        let mtm = MainThreadMarker::new()?;
+        let primary = dock::primary(mtm)?;
+        physical(NSEvent::mouseLocation(), scale, primary)
+    }
+
     /// Holds plain Esc for the bar's drag or a shown drawing, its presses going to the pointer.
     pub(super) fn escape((): ()) -> Result<Escape, EscapeRefused> {
         let mtm = MainThreadMarker::new().ok_or(EscapeRefused::OffMain)?;
@@ -859,6 +870,10 @@ pub(super) mod native {
 
     pub(super) fn show(g: Option<DockGeometry>) -> (Regions, Option<[i32; 2]>) {
         (Regions::requested(g.as_ref()), AT.get())
+    }
+
+    pub(super) fn pointer_at(_: f32) -> Option<[i32; 2]> {
+        AT.get()
     }
 }
 

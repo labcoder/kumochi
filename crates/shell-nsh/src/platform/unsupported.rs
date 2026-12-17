@@ -14,7 +14,7 @@ use super::dormant::{
     DormantAids, DormantDock, DormantKeys, DormantLogin, DormantPanels, DormantSurfaces,
     DormantWatch,
 };
-use super::{Host, Scheme, Timers};
+use super::{Grants, Host, Scheme, Timers};
 use crate::launch::{Launch, LaunchError};
 
 pub(crate) struct Unsupported;
@@ -50,6 +50,8 @@ impl DormantWatch for Unsupported {}
 impl DormantLogin for Unsupported {}
 
 impl DormantAids for Unsupported {}
+
+impl Grants for Unsupported {}
 
 impl Host for Unsupported {
     /// No brain here erases anything.

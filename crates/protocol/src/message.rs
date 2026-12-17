@@ -1059,6 +1059,9 @@ pub enum HeldScreen {
     Withdrawn,
     /// The screen's picture, taken when the hold was released, was attached to the turn. Appended.
     Screen,
+    /// A picture was held for the turn, but no request carrying it was ever written, so it
+    /// never left. History only, like [`HeldScreen::Withdrawn`]. Appended.
+    Unsent,
 }
 
 impl HeldScreen {
@@ -1068,7 +1071,7 @@ impl HeldScreen {
     pub const fn is_picture(self) -> bool {
         match self {
             Self::Attached | Self::Screen => true,
-            Self::NotIncluded(_) | Self::Withdrawn => false,
+            Self::NotIncluded(_) | Self::Withdrawn | Self::Unsent => false,
         }
     }
 }

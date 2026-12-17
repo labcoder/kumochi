@@ -46,16 +46,18 @@ fn actual_quit_revokes_legacy_capture_without_waiting_for_the_outbox(cx: &mut Te
         );
         owner.read_with(cx, |this, _| assert!(this.voice.paused.get()));
         assert!(
-            !pipe.handle.send_data(
-                &session,
-                DataToBrain::MicPcm(kumochi_protocol::message::MicPcm {
-                    gesture,
-                    seq: 0,
-                    rate: 48_000,
-                    last: false,
-                    samples: vec![5; 960],
-                },)
-            ),
+            pipe.handle
+                .send_data(
+                    &session,
+                    DataToBrain::MicPcm(kumochi_protocol::message::MicPcm {
+                        gesture,
+                        seq: 0,
+                        rate: 48_000,
+                        last: false,
+                        samples: vec![5; 960],
+                    },)
+                )
+                .is_err(),
             "stale PCM does not wait for the outbox after Quit"
         );
     });
