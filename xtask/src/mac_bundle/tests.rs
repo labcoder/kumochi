@@ -1512,3 +1512,21 @@ fn only_the_shell_is_staged_with_the_app_icon() {
         .expect("plutil reads it");
     assert!(brain_info.get("CFBundleIconFile").is_none());
 }
+
+#[test]
+fn the_shell_bundle_carries_the_existing_license_and_notices() {
+    let root = crate::scratch::dir("mac-bundle-documents");
+    let exe = root.join("built");
+    std::fs::write(&exe, b"exe").expect("a built binary");
+    let built = [(SHELL_EXE.to_owned(), exe)];
+    let [shell, _] = roles(&AppleIds::DEV, Shell::Nsh, wildcard(), wildcard());
+    let app = root.join("Shell.app");
+    stage(&shell, &app, &built, BUILD).expect("the shell staged");
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    for (source, name) in DOCUMENTS {
+        assert_eq!(
+            std::fs::read(app.join("Contents/Resources").join(name)).expect(name),
+            std::fs::read(workspace.join(source)).expect(source),
+        );
+    }
+}

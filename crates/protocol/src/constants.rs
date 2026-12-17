@@ -28,8 +28,8 @@ pub const ERASE_OLD_GUIDE_URL: &str = "https://github.com/labcoder/kumochi/blob/
 /// The user guide's page on the saved sign-ins Delete everything leaves behind.
 pub const ERASE_CONNECTIONS_GUIDE_URL: &str = "https://github.com/labcoder/kumochi/blob/main/docs/user/accounts.md#if-delete-everything-leaves-connections-behind";
 
-/// Kumochi's own documents: where the repository keeps each, and the name the Windows package
-/// gives it beside the executables. About opens them by that name.
+/// Kumochi's own documents: where the repository keeps each, and the name the package gives
+/// it. About opens them by that name.
 pub const DOCUMENTS: [(&str, &str); 2] = [
     ("LICENSE", "LICENSE.txt"),
     ("assets/licenses/third-party.txt", "third-party.txt"),
