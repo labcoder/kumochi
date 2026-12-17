@@ -884,11 +884,11 @@ fn rule() -> View {
 mod tests {
     use super::*;
     use crate::platform::shortcut::names::TALK;
-    use kumochi_shell_core::strings::Strings;
+    use crate::words::catalog;
 
     #[test]
     fn the_greeting_offers_the_talk_shortcut_only_when_keys_are_wired() {
-        let strings = Strings::english();
+        let strings = catalog();
         let chord = ShortcutChord::new(2 | 64, Some(9)).unwrap();
         assert_eq!(greeting_hint(&strings, None), "Type a message below.");
         let keys = if cfg!(target_os = "macos") {
@@ -918,7 +918,7 @@ mod tests {
             fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
                 crate::platform::shortcut::arm_keys();
                 crate::platform::shortcut::lose_keys_later();
-                greeting_caption(&Strings::english())
+                greeting_caption(&catalog())
             }
         }
 
@@ -946,7 +946,7 @@ mod tests {
 
     #[test]
     fn failed_message_captions_claim_only_the_recorded_delivery() {
-        let strings = Strings::english();
+        let strings = catalog();
         for (receipt, expected) in [
             (Delivery::Sent, None),
             (

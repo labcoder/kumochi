@@ -17,7 +17,6 @@ use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::wanted::{Front, PeekEvent};
 use kumochi_shell_core::runs::{EraseStatus, Maintenance, Models, Notice};
 use kumochi_shell_core::settings::{AppearanceChange, Update};
-use kumochi_shell_core::strings::Strings;
 use nsh_core::element::{Component, IntoElement, NoEvent, Root, Scope};
 use nsh_core::{
     AccessibilityRole, ApproxTextEngine, Core, EventKind, EventPayload, KeyEvent, MountItem,
@@ -33,6 +32,7 @@ use crate::platform::backstop::{Backstop, Ending, Limit};
 use crate::platform::erase::{Page, Press, Screen};
 use crate::platform::settings_view::Settings;
 use crate::platform::welcome_view::WelcomeInput;
+use crate::words::catalog;
 
 fn recording() -> (LinkHandle, Receiver<ControlToBrain>) {
     let mut link = LinkHandle::detached();
@@ -293,7 +293,7 @@ fn the_erase_receipt_belongs_to_the_first_visit_to_language() {
                 format!(
                     "{COMPLETE} Not all provider sign-outs were confirmed. You can check your sessions with your providers."
                 ),
-                Strings::english().erase_others_left(3),
+                catalog().erase_others_left(3),
             ],
         ),
     ] {

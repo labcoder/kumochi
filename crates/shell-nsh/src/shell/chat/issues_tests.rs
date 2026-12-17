@@ -6,12 +6,13 @@ use kumochi_protocol::message::{
     IssueTitle, IssueUnavailableKind, IssueUrl, LookupResult, PageEvent, PageEventKind, PageOf,
     RepoName, StateVersion,
 };
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::Open;
 
 use super::*;
 use crate::platform::shell::chat::issues::{IssueRow, Ticket};
 use crate::platform::shell::chat::{Host, Input, TasksInput, Visit};
+use crate::words::catalog;
 
 const DRAFT: DraftId = DraftId(7);
 const EVENT: EventId = EventId(4);
@@ -157,7 +158,7 @@ fn shown_card(card: IssueCard) -> Shown {
 }
 
 fn row(shell: &Shell) -> IssueRow {
-    shell.chat.issue_row(EVENT, DRAFT, &Strings::english())
+    shell.chat.issue_row(EVENT, DRAFT, &catalog())
 }
 
 fn press(shell: &mut Shell, visit: &Visit, input: Input) {
@@ -184,7 +185,7 @@ fn no_connection_keeps_the_draft_with_a_connect_hint() {
         &heard,
     );
     let row = row(&shell);
-    let strings = Strings::english();
+    let strings = catalog();
     assert_eq!(row.text.status, "Draft");
     assert_eq!(row.text.title, "Issue: Crash on resume");
     assert_eq!(
@@ -520,7 +521,7 @@ fn reviewed(s: &mut Shown, request: u64, version: u64, approval: ApprovalRev) ->
 fn question(s: &Shown) -> Option<(Ticket, String, String)> {
     s.shell
         .chat
-        .issue_question(&s.visit, &Strings::english())
+        .issue_question(&s.visit, &catalog())
         .map(|q| (q.ticket, q.title, q.details))
 }
 
@@ -701,7 +702,7 @@ fn a_saved_sign_in_github_wont_use_offers_connections() {
         told(&mut shell, 1, view, &heard);
         assert_eq!(
             row(&shell).guidance,
-            Some((Strings::english().get(Text::IssueSignInGitHub), true))
+            Some((catalog().get(Text::IssueSignInGitHub), true))
         );
     }
 }

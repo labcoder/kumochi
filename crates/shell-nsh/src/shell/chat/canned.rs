@@ -5,12 +5,13 @@ use kumochi_protocol::message::{EventId, RepeatHow, RunId, ThreadId};
 use kumochi_shell_core::custody::{Offer, Pressed, SlotKey, Ticket};
 use kumochi_shell_core::presence::typing;
 use kumochi_shell_core::runs::{CarryOn, Claimed, Refused, RepeatRefusal, Target, TaskReplacement};
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::strings::Text;
 
 use super::super::Shell;
 use super::Visit;
 use super::boxed::{kept, refusal};
 use super::compose::Question;
+use crate::words::catalog;
 
 /// The control a canned press came from: where its refusal shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,7 +240,7 @@ impl Shell {
             }
         };
         let words = match canned.act {
-            Act::CarryOn(..) => Strings::english().get(Text::TaskCarryOnWords),
+            Act::CarryOn(..) => catalog().get(Text::TaskCarryOnWords),
             Act::Repeat => String::new(),
         };
         match pressed {

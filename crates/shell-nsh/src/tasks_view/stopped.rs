@@ -16,6 +16,7 @@ use crate::platform::shell::chat::tasks::{Opened, Stopped, StoppedBy};
 use crate::ui::button::{Kind, action};
 use crate::ui::text::{body, caption};
 use crate::ui::theme::{Size, length};
+use crate::words::catalog;
 
 /// Mounted under a task's head while its latest run is stopped. Carry on is spent once per
 /// projection, refused or not, and hands the focus to the box, where a question may open; a
@@ -35,7 +36,7 @@ pub(crate) fn stopped_line(
     when(
         move || stopped().is_some(),
         move || {
-            let strings = Rc::new(Strings::english());
+            let strings = catalog();
             let used = signal(None::<RunId>);
             // A new projection (a question closed with its task done, a reconnect) offers it again.
             effect(move || {

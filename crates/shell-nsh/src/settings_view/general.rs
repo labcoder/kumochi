@@ -26,6 +26,7 @@ use crate::ui::setting::{row, title};
 use crate::ui::switch::switch;
 use crate::ui::text::caption;
 use crate::ui::theme::{LiveAppearance, text_input};
+use crate::words::catalog;
 
 /// What General shows, read from the shared settings each time the screen is made.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -187,7 +188,7 @@ pub(super) fn content(
     preference: impl Fn(u64, PreferencePress) + Clone + 'static,
     focus_general: impl Fn() + Clone + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let save = {
         let preference = preference.clone();
         move |change| {
@@ -250,7 +251,7 @@ fn name(
     field: Field,
     press: impl Fn(GeneralPress) + Clone + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let label = strings.get(match field {
         Field::Assistant => Text::SettingsKumoName,
         Field::User => Text::UserName,
@@ -292,7 +293,7 @@ fn name(
 
 /// English is the only language yet, so the list holds it alone and choosing saves nothing.
 fn language() -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let label = strings.get(Text::OnboardingLanguage);
     row(label.clone(), view(), move |_| {
         dropdown(
@@ -307,7 +308,7 @@ fn language() -> impl IntoElement {
 }
 
 fn position(screen: Signal<Screen>, press: impl Fn(GeneralPress) + 'static) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let label = strings.get(Text::SettingsBarPosition);
     let custom = strings.get(Text::SettingsBarPositionCustom);
     let options: Vec<_> = Prefs::dock_position_options().collect();
@@ -325,11 +326,7 @@ fn position(screen: Signal<Screen>, press: impl Fn(GeneralPress) + 'static) -> i
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)
                 .child(super::line(move || {
-                    screen.with(|s| {
-                        s.general
-                            .position_notice
-                            .map(|text| Strings::english().get(text))
-                    })
+                    screen.with(|s| s.general.position_notice.map(|text| catalog().get(text)))
                 })),
         );
     row(label.clone(), notes, move |notes| {
@@ -355,7 +352,7 @@ fn open_at_login(
     screen: Signal<Screen>,
     press: impl Fn(GeneralPress) + 'static,
 ) -> impl IntoElement {
-    let label = Strings::english().get(Text::SettingsOpenAtLogin);
+    let label = catalog().get(Text::SettingsOpenAtLogin);
     let shown = computed(move || screen.with(|s| s.general.login.preference()));
     let unavailable = move || {
         let shown = shown.get();
@@ -387,7 +384,7 @@ fn quit_warning(
     screen: Signal<Screen>,
     press: impl Fn(GeneralPress) + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let label = strings.get(Text::SettingsWorkingQuitWarning);
     let shown = computed(move || screen.with(|s| s.general.quit_warning.clone()));
     let unavailable =

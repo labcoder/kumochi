@@ -11,7 +11,7 @@ use kumochi_shell_core::connections::{Action, ActionKind, Provider, Row, Status}
 use kumochi_shell_core::platform::clipboard::{
     KeyClipboardRead, MAX_KEY_CLIPBOARD_BYTES, key_paste_admitted,
 };
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
 use nsh_core::element::{
     Accessible, Element, ElementRef, Interactive, IntoElement, Memo, Owner, ParentElement, Signal,
@@ -29,6 +29,7 @@ use crate::ui::button::{Kind, action};
 use crate::ui::control::focus_ring;
 use crate::ui::text::{body, muted};
 use crate::ui::theme::{Size, length, text_input};
+use crate::words::catalog;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -553,7 +554,7 @@ pub(super) fn row(
     send: impl Fn(Input) + Clone + 'static,
     press: impl Fn(Provider, Action) + Clone + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let (owner, exposed) = mount;
     let admission = computed(move || projection.with(|p| p.admission.clone()));
     view()
@@ -596,7 +597,7 @@ pub(super) fn row(
                 _ => false,
             });
             view()
-                .children(row.notice.map(|n| muted(Strings::english().get(n))))
+                .children(row.notice.map(|n| muted(catalog().get(n))))
                 .child(actions(row, press.clone()))
         }))
 }
@@ -632,7 +633,7 @@ fn entry(
                 .child(when(
                     move || editor.error.get().is_some(),
                     || {
-                        muted(Strings::english().get(Text::AnthropicTryAgain))
+                        muted(catalog().get(Text::AnthropicTryAgain))
                             .text_color(|| theme().destructive)
                     },
                 )),
@@ -648,7 +649,7 @@ fn controls(
     verified: Memo<bool>,
     filled: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let placeholder = strings.get(Text::AnthropicPlaceholder);
     let disabled = move || !editor.ready.get() || editor.busy.get();
     let field = text_input()
@@ -708,7 +709,7 @@ fn controls(
         )
         .child(when(
             move || verified.get(),
-            || muted(Strings::english().get(Text::AnthropicVerified)),
+            || muted(catalog().get(Text::AnthropicVerified)),
         ))
         .child(
             view()
@@ -716,7 +717,7 @@ fn controls(
                 .style_with(move |s| if verified.get() { s.hidden() } else { s })
                 .child(
                     action(
-                        Strings::english().get(Text::AnthropicSubmit),
+                        catalog().get(Text::AnthropicSubmit),
                         Kind::Primary,
                         move || disabled() || !filled() || editor.reading.get(),
                         move || editor.submit(),

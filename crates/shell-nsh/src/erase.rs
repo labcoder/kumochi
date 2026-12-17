@@ -10,7 +10,7 @@ use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::runs::{EraseStatus, Maintenance, Models, NotSent, Refusal};
 use kumochi_shell_core::settings::AppearanceFields;
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::strings::Text;
 use nsh_base::{checkbox, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
@@ -31,6 +31,7 @@ use crate::ui::control::focus_ring;
 use crate::ui::question::question;
 use crate::ui::text::{body, caption, heading, muted};
 use crate::ui::theme::{Size, length};
+use crate::words::catalog;
 
 /// The app window's page; `Hidden` closes the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -494,7 +495,7 @@ fn confirmation(
     consent: Signal<Option<Pending>>,
     confirm: impl Fn(u64, Models) + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let (assistant, offered) = screen.with(|screen| (screen.assistant.clone(), screen.offered));
     let close = move || consent.set(None);
     let scope = [
@@ -541,7 +542,7 @@ fn confirmation(
 
 /// The brain's refusal of an erase whose Settings host has closed, with the row's own lines.
 fn refused_page(screen: Signal<Screen>, close: impl Fn() + 'static) -> AnyElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let (status, link) = screen.with(|screen| (screen.status, screen.link));
     let gap = || px(length(Size::GapGroupHeader, 8.0));
     let refusal = row(status, link);
@@ -608,7 +609,7 @@ pub(super) fn erase_row(
 
 /// The row's line under its title.
 pub(super) fn status_line(line: Line) -> AnyElement {
-    let strings = Strings::english();
+    let strings = catalog();
     match line {
         Line::Problem(problem) => text(strings.with_app(problem))
             .text_size(|| px(length(Size::TextBody, 14.0)))
@@ -624,7 +625,7 @@ pub(super) fn status_line(line: Line) -> AnyElement {
 /// A link row that opens `guide` in the browser on a press, or on Enter or Space; the label is
 /// the button's own text. Only a press opens anything, and a refusal says so under the link.
 pub(super) fn guide_link(guide: Guide) -> AnyElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let failed = signal(false);
     let url = guide.url();
     let link = action(
@@ -650,7 +651,7 @@ pub(super) fn guide_link(guide: Guide) -> AnyElement {
                 .accessibility_live_region(|| LiveRegion::Polite)
                 .child(when(
                     move || failed.get(),
-                    || caption(Strings::english().get(Text::AboutOpenFailed)),
+                    || caption(catalog().get(Text::AboutOpenFailed)),
                 )),
         )
         .into_element()
@@ -661,7 +662,7 @@ pub(super) fn delete_button(
     disabled: impl Fn() -> bool + Clone + 'static,
     open: impl Fn() + 'static,
 ) -> AnyElement {
-    let strings = Strings::english();
+    let strings = catalog();
     action(
         strings.get(Text::EraseOpen),
         Kind::Destructive,
@@ -681,7 +682,7 @@ fn maintenance_page(
     tell: impl Fn(Press) + 'static,
     retry: impl Fn(u64) + 'static,
 ) -> AnyElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let (status, link, offer) = screen.with(|screen| (screen.status, screen.link, screen.retry));
     let EraseStatus::Maintenance(state) = status else {
         return view().into_element();
@@ -739,7 +740,7 @@ fn maintenance_page(
                 .gap(|| px(length(Size::GapCard, 6.0)))
                 .child(muted(strings.get(Text::EraseGroup)))
                 .child(erase_row(
-                    Strings::english().get(Text::EraseTitle),
+                    catalog().get(Text::EraseTitle),
                     under,
                     Some(control),
                 )),
