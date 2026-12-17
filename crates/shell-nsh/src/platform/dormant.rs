@@ -180,7 +180,7 @@ impl<T: DormantAids> Aids for T {
 }
 
 /// No microphone is listed, and the privacy settings aren't opened.
-pub(super) fn no_microphones(natives: &Sender<NativeEvent>, work: Work) {
+fn no_microphones(natives: &Sender<NativeEvent>, work: Work) {
     drop(natives.try_send(match work {
         Work::Observe(ticket) => NativeEvent::MicrophoneObserved(ticket, Observation::Unavailable),
         Work::Privacy(ticket) => NativeEvent::MicrophonePrivacy(ticket, PrivacyLaunch::Unavailable),
@@ -434,8 +434,8 @@ mod tests {
         let said = Idle::announce_start(None, Owner::detached());
         assert!(said.is_closed(), "every announcement is dropped");
         let (natives, heard) = async_channel::unbounded();
-        Os::microphones(&natives, Work::Observe(1));
-        Os::microphones(&natives, Work::Privacy(2));
+        Idle::microphones(&natives, Work::Observe(1));
+        Idle::microphones(&natives, Work::Privacy(2));
         assert!(matches!(
             heard.try_recv(),
             Ok(NativeEvent::MicrophoneObserved(1, Observation::Unavailable))

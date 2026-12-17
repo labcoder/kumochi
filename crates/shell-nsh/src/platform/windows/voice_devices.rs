@@ -1,13 +1,10 @@
 //! Off-UI Windows microphone metadata and the privacy settings handoff. Never opens a stream.
 
-use std::fmt;
 use std::mem::size_of;
 
 use async_channel::Sender;
-use kumochi_protocol::message::MicrophoneId;
-use kumochi_shell_core::settings::MicrophoneDevice;
 use windows::Security::Authorization::AppCapabilityAccess::{
-    AppCapability, AppCapabilityAccessStatus as Access,
+    AppCapability, AppCapabilityAccessStatus,
 };
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::{
@@ -24,87 +21,43 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{BSTR, HSTRING, PWSTR, w};
 
-use crate::platform::shell::{
-    NativeEvent,
-    voice_settings::{Observation as Report, PrivacyLaunch, Work},
-};
+use crate::platform::microphones::{self, Access, Device};
+use crate::platform::shell::{NativeEvent, voice_settings::Observation, voice_settings::Work};
 
-/// A local capture endpoint. The ID is opaque and tied to the device installation.
-pub(crate) struct Device {
-    pub(crate) id: String,
-    pub(crate) name: String,
+fn access() -> Access {
+    access_of(
+        AppCapability::Create(&HSTRING::from("microphone"))
+            .and_then(|capability| capability.CheckAccess())
+            .ok(),
+    )
 }
 
-impl fmt::Debug for Device {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Device").finish_non_exhaustive()
+/// Only an explicit denial is a refusal: an undeclared or unasked capability, or a failed check,
+/// is undecided.
+fn access_of(status: Option<AppCapabilityAccessStatus>) -> Access {
+    match status {
+        Some(AppCapabilityAccessStatus::Allowed) => Access::Allowed,
+        Some(
+            AppCapabilityAccessStatus::DeniedBySystem | AppCapabilityAccessStatus::DeniedByUser,
+        ) => Access::Denied,
+        _ => Access::Undecided,
     }
-}
-
-/// The result of a read-only microphone observation.
-pub(crate) enum Observation {
-    Unknown,
-    Unavailable,
-    Blocked,
-    Available {
-        devices: Vec<Device>,
-        access_unverified: bool,
-    },
-}
-
-impl fmt::Debug for Observation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unknown => f.write_str("Unknown"),
-            Self::Unavailable => f.write_str("Unavailable"),
-            Self::Blocked => f.write_str("Blocked"),
-            Self::Available { devices, .. } => {
-                f.debug_tuple("Available").field(&devices.len()).finish()
-            }
-        }
-    }
-}
-
-impl Observation {
-    fn from_access(access: Option<Access>, list: impl FnOnce() -> Option<Vec<Device>>) -> Self {
-        if denied(access) {
-            return Self::Blocked;
-        }
-        match list() {
-            Some(devices) if devices.is_empty() => Self::Unavailable,
-            Some(devices) => Self::Available {
-                devices,
-                access_unverified: access != Some(Access::Allowed),
-            },
-            None => Self::Unknown,
-        }
-    }
-}
-
-fn access() -> Option<Access> {
-    AppCapability::Create(&HSTRING::from("microphone"))
-        .and_then(|capability| capability.CheckAccess())
-        .ok()
-}
-
-fn denied(access: Option<Access>) -> bool {
-    matches!(access, Some(Access::DeniedBySystem | Access::DeniedByUser))
 }
 
 /// Checks access without prompting. Endpoint metadata is not proof of permission.
-pub(crate) fn observe() -> Observation {
+fn observe() -> Observation {
     let Ok(_apartment) = Apartment::new() else {
         return Observation::Unknown;
     };
-    Observation::from_access(access(), active_devices)
+    microphones::observation(access(), active_devices)
 }
 
 /// Hands the fixed URI to Windows after the host has freshly observed `Blocked`.
-pub(crate) fn open_privacy() -> bool {
+fn open_privacy() -> bool {
     let Ok(_apartment) = Apartment::new() else {
         return false;
     };
-    if !denied(access()) {
+    if access() != Access::Denied {
         return false;
     }
     let Ok(size) = u32::try_from(size_of::<SHELLEXECUTEINFOW>()) else {
@@ -123,60 +76,7 @@ pub(crate) fn open_privacy() -> bool {
 }
 
 pub(super) fn work(natives: &Sender<NativeEvent>, work: Work) {
-    let report = natives.clone();
-    let started = std::thread::Builder::new()
-        .name("microphone-settings".into())
-        .spawn(move || {
-            let result = match work {
-                Work::Observe(ticket) => {
-                    let observed = match observe() {
-                        Observation::Unknown => Report::Unknown,
-                        Observation::Unavailable => Report::Unavailable,
-                        Observation::Blocked => Report::Blocked,
-                        Observation::Available {
-                            devices,
-                            access_unverified,
-                        } => {
-                            let devices: Vec<_> = devices
-                                .into_iter()
-                                .filter_map(|device| {
-                                    Some(MicrophoneDevice {
-                                        id: MicrophoneId::new(&device.id).ok()?,
-                                        name: device.name,
-                                    })
-                                })
-                                .collect();
-                            if devices.is_empty() {
-                                Report::Unknown
-                            } else {
-                                Report::Available {
-                                    devices: devices.into(),
-                                    access_unverified,
-                                }
-                            }
-                        }
-                    };
-                    NativeEvent::MicrophoneObserved(ticket, observed)
-                }
-                Work::Privacy(ticket) => NativeEvent::MicrophonePrivacy(
-                    ticket,
-                    if open_privacy() {
-                        PrivacyLaunch::Opened
-                    } else {
-                        PrivacyLaunch::Unavailable
-                    },
-                ),
-            };
-            let _closed = report.try_send(result);
-        });
-    if started.is_err() {
-        let _closed = natives.try_send(match work {
-            Work::Observe(ticket) => NativeEvent::MicrophoneObserved(ticket, Report::Unknown),
-            Work::Privacy(ticket) => {
-                NativeEvent::MicrophonePrivacy(ticket, PrivacyLaunch::Unavailable)
-            }
-        });
-    }
+    microphones::run(natives, work, observe, open_privacy);
 }
 
 struct Apartment;
@@ -253,77 +153,30 @@ impl Drop for EndpointId {
 
 #[cfg(test)]
 mod tests {
-    use super::{Access, Device, Observation};
+    use super::{Access, AppCapabilityAccessStatus as Status, access_of};
 
+    /// The shared tests cover the row; this is Windows' own read. Mutation: count an undecided
+    /// check as a refusal, or a denial as undecided.
     #[test]
     fn an_undecided_access_check_can_list_devices_without_claiming_permission() {
-        for access in [
-            None,
-            Some(Access::NotDeclaredByApp),
-            Some(Access::UserPromptRequired),
-        ] {
-            let observation = Observation::from_access(access, || Some(vec![device()]));
-            assert!(
-                matches!(
-                    observation,
-                    Observation::Available { devices, access_unverified: true } if devices.len() == 1
-                ),
-                "an undecided check is not an access refusal"
-            );
-        }
-    }
-
-    #[test]
-    fn explicit_denial_is_distinct_from_failed_and_empty_enumeration() {
-        for access in [Access::DeniedBySystem, Access::DeniedByUser] {
-            let observation =
-                Observation::from_access(Some(access), || panic!("must not enumerate"));
-            assert!(
-                matches!(observation, Observation::Blocked),
-                "an explicit denial offers the host a privacy handoff"
-            );
-        }
-        assert!(
-            matches!(
-                Observation::from_access(Some(Access::Allowed), || None),
-                Observation::Unknown
-            ),
-            "a failed listing is not proof of absence"
-        );
-        assert!(
-            matches!(
-                Observation::from_access(Some(Access::Allowed), || Some(Vec::new())),
-                Observation::Unavailable
-            ),
-            "an empty successful listing is known unavailable"
-        );
-    }
-
-    fn device() -> Device {
-        Device {
-            id: "sentinel-endpoint".into(),
-            name: "sentinel-friendly-name".into(),
-        }
-    }
-
-    #[test]
-    fn device_metadata_does_not_enter_debug_output() {
-        let device = device();
         assert_eq!(
-            format!("{device:?}"),
-            "Device { .. }",
-            "the device carries two private fields"
-        );
-        assert_eq!(
-            format!(
-                "{:?}",
-                Observation::Available {
-                    devices: vec![device],
-                    access_unverified: false
-                }
-            ),
-            "Available(1)",
-            "the observation exposes only a device count"
+            [
+                None,
+                Some(Status::NotDeclaredByApp),
+                Some(Status::UserPromptRequired),
+                Some(Status::Allowed),
+                Some(Status::DeniedBySystem),
+                Some(Status::DeniedByUser),
+            ]
+            .map(access_of),
+            [
+                Access::Undecided,
+                Access::Undecided,
+                Access::Undecided,
+                Access::Allowed,
+                Access::Denied,
+                Access::Denied,
+            ]
         );
     }
 }

@@ -74,6 +74,14 @@ mod listener;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg_attr(
+    not(any(windows, target_os = "macos", test)),
+    expect(
+        dead_code,
+        reason = "only Windows' and the Mac's backends read the microphone row"
+    )
+)]
+mod microphones;
+#[cfg_attr(
     not(windows),
     expect(
         dead_code,

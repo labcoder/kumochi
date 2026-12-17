@@ -619,9 +619,13 @@ host can use OS reachability; it never probes a remote endpoint for this section
 
 The host supplies observations for microphone devices, permission and sample availability.
 Use stable device IDs, not list positions, and pass an action through a fresh section at
-dispatch. Only a blocked Windows microphone offers `OpenMicrophonePrivacy`; the Windows host
-handles it with `ms-settings:privacy-microphone`. Choosing a microphone is a local host
-action. Play requests the single Juniper sample from the host only when Talking back is
+dispatch. Only a blocked microphone offers `OpenMicrophonePrivacy`; the Windows host
+handles it with `ms-settings:privacy-microphone`, the Mac with System Settings' Microphone pane
+(`privacy::open_microphone` in shell-core), each after reading access afresh. Both hosts fill the
+row through shell-nsh's `platform/microphones.rs`, which maps a non-prompting access read and the
+device list onto one `Observation`: only a denial blocks, only an allowed read verifies access,
+and a list that fails is unknown, never absent. The Mac's row stays off (`Aids::MICROPHONES`)
+until its capture can run a check. Choosing a microphone is a local host action. Play requests the single Juniper sample from the host only when Talking back is
 ready and playback is available, independently of Speak answers aloud. These typed host
 actions do not prompt, enumerate devices, open Settings or play audio in `shell-core`.
 The NativeShell mount owns those adapters, including keeping device work and playback off

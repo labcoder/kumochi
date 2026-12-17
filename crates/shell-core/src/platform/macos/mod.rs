@@ -55,17 +55,21 @@ mod logging;
     reason = "Mac capture reads its pin and edge from its own pull request"
 )]
 #[expect(unsafe_code, reason = "reads the Core Audio host clock")]
-pub(super) mod microphone;
+pub mod microphone;
 mod pair;
-#[expect(
-    dead_code,
-    reason = "Mac capture reads the permission from its own pull request"
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Mac capture reads the permission from its own pull request"
+    )
 )]
 #[expect(
     unsafe_code,
     reason = "reads the microphone permission through AVFAudio"
 )]
-pub(crate) mod permission;
+pub mod permission;
+pub mod privacy;
 #[cfg_attr(
     not(test),
     expect(

@@ -334,7 +334,8 @@ through each system's decoder and expects the same decisions.
   `<Os as Keys>::ask` (`keys::ask` in shell-core). It reads the answer with `IOHIDCheckAccess`,
   which never prompts. While the user hasn't answered, it calls `CGRequestListenEventAccess`,
   which prompts once. Once they have, it opens System Settings at Privacy & Security, Input
-  Monitoring, since macOS doesn't prompt again. A grant takes effect when Kumochi is reopened:
+  Monitoring (the fixed links live in shell-core's `platform/macos/privacy.rs`), since macOS
+  doesn't prompt again. A grant takes effect when Kumochi is reopened:
   `KeysLost` stays final for the process.
 - **Common modes.** The tap's source and its one timer run in `kCFRunLoopCommonModes`, so a menu
   being tracked doesn't stall a chord edge or a deadline.

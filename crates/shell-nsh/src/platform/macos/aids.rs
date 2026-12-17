@@ -1,7 +1,8 @@
 //! The Mac's announcements: `NativeShell`'s accessibility announcement, which `VoiceOver` reads at
-//! medium priority, for the confirmed peek's status only. The microphone list stays dormant: the
-//! Mac's capture opens the default input device and no other, so a list would offer a choice it
-//! can't keep.
+//! medium priority, for the confirmed peek's status only. And the microphone row's reads: access
+//! from `AVFAudio` and the inputs from Core Audio, neither of which prompts or opens a stream, with
+//! Privacy's Microphone pane for a denial. The row stays off (`MICROPHONES`) until the Mac's
+//! capture can run a check (G4).
 
 use std::num::NonZeroU64;
 use std::time::Instant;
@@ -12,10 +13,14 @@ use nsh_core::element::{Owner, announce_for_accessibility, blocking, spawn};
 
 use super::Mac;
 use super::dock::{self, PeekOpening};
+use kumochi_shell_core::platform::macos::microphone::input_devices;
+use kumochi_shell_core::platform::macos::permission::{Permission, permission};
+use kumochi_shell_core::platform::macos::privacy;
+
 use crate::platform::Aids;
 use crate::platform::app::ask;
-use crate::platform::dormant::no_microphones;
-use crate::platform::shell::voice_settings::Work;
+use crate::platform::microphones::{self, Access, Device};
+use crate::platform::shell::voice_settings::{Observation, Work};
 use crate::platform::shell::{Announcement, NativeEvent};
 
 impl Aids for Mac {
@@ -59,9 +64,32 @@ impl Aids for Mac {
         send
     }
 
-    // shortcut: no microphone is listed until the Mac's capture opens a chosen device (G4).
     fn microphones(natives: &Sender<NativeEvent>, work: Work) {
-        no_microphones(natives, work);
+        microphones::run(natives, work, observe, privacy::open_microphone);
+    }
+}
+
+fn observe() -> Observation {
+    microphones::observation(access(permission()), || {
+        let inputs = input_devices()?;
+        Some(
+            inputs
+                .into_iter()
+                .map(|input| Device {
+                    id: input.uid,
+                    name: input.name,
+                })
+                .collect(),
+        )
+    })
+}
+
+/// `AVFAudio`'s undetermined is unanswered, not refused.
+fn access(permission: Permission) -> Access {
+    match permission {
+        Permission::Granted => Access::Allowed,
+        Permission::Undetermined => Access::Undecided,
+        Permission::Denied => Access::Denied,
     }
 }
 
@@ -92,6 +120,20 @@ fn speaks(said: &Announcement, link: Option<&LinkHandle>, shown: Option<NonZeroU
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Mutation: read the unanswered prompt as a refusal.
+    #[test]
+    fn only_a_denial_blocks_the_microphone_row() {
+        assert_eq!(
+            [
+                Permission::Granted,
+                Permission::Undetermined,
+                Permission::Denied
+            ]
+            .map(access),
+            [Access::Allowed, Access::Undecided, Access::Denied]
+        );
+    }
 
     /// A closed peek and a missed deadline drop the status silently; only an unanswered read is
     /// a failure. Mutations: count a closed peek or a missed deadline as unread.
