@@ -95,13 +95,14 @@ pub(super) fn adopt_with(
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
         Err(error) => return Err(StoreError::Adopt(error)),
     };
+    // The file is there now, made or found, so SQLite doesn't create it: a dangling link at the
+    // name fails the open rather than having its target made.
     let conn = Connection::open_with_flags(
         &old,
-        OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_CREATE
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     conn.busy_timeout(Duration::ZERO)?;
+    conn.execute_batch("PRAGMA temp_store = MEMORY;")?;
     // The old file keeps its WAL as it was, whatever happens here.
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     // In exclusive locking mode the lock an exclusive transaction takes outlives it, in rollback and

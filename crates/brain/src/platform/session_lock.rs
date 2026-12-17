@@ -73,7 +73,8 @@ impl SessionLock {
 
     /// The credential authority file beside this lock, by the pathname the lock was taken at. A
     /// writable authority opens only here, so nothing resolves the data folder a second time;
-    /// this binds the pathname, not the folder's identity if it is replaced.
+    /// this binds the pathname, not the folder's identity if it is replaced, unless the store is
+    /// held, when the path resolves through the held folder.
     pub(crate) fn authority_path(&self) -> &Path {
         &self.authority
     }
