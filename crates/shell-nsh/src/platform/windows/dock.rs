@@ -1546,6 +1546,9 @@ pub(super) mod tests {
                     tick();
                     dispatch_up();
                 }
+            } else {
+                // The shared rule gives a release that never came one more tick.
+                tick();
             }
             assert_eq!(TIMER.get(), None, "no compositor frame needed to disarm");
             assert_eq!(ui.pointer.preview(), None);
