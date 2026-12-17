@@ -592,6 +592,7 @@ impl StoreThread {
         if matches!(
             op,
             StoreOp::ReadPage { .. }
+                | StoreOp::ReadScenePreview { .. }
                 | StoreOp::ReadModel(_)
                 | StoreOp::ReadCall(_)
                 | StoreOp::ReadHold(_)
@@ -704,6 +705,7 @@ fn serve_op(
             false
         }
         StoreOp::ReadPage { .. }
+        | StoreOp::ReadScenePreview { .. }
         | StoreOp::ReadModel(_)
         | StoreOp::ReadCall(_)
         | StoreOp::ReadHold(_)

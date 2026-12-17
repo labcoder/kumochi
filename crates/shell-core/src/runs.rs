@@ -1885,6 +1885,7 @@ impl Runs {
             | DataToShell::TaskPage { .. }
             | DataToShell::Page { .. }
             | DataToShell::PageFailed { .. }
+            | DataToShell::ScenePreview { .. }
             | DataToShell::SceneSnapshot { .. }
             | DataToShell::ScenesRemoved { .. }
             | DataToShell::ScenesReplaced { .. }
@@ -1981,6 +1982,7 @@ fn run_of(message: &DataToShell) -> Option<RunId> {
         | DataToShell::TaskPage { .. }
         | DataToShell::Page { .. }
         | DataToShell::PageFailed { .. }
+        | DataToShell::ScenePreview { .. }
         | DataToShell::SceneSnapshot { .. }
         | DataToShell::ScenesRemoved { .. }
         | DataToShell::ScenesReplaced { .. }

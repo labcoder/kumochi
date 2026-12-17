@@ -1196,6 +1196,63 @@ stateDiagram-v2
   revision ≤ 64`, a label over 256 bytes, or more steps than `committed` end the connection as
   broken input. Counts are checked before a step is kept, and errors name sizes, never labels.
 
+### A stored scene for history
+
+History can show a drawing again after it left the screen. The shell asks for one scene by the
+id a history row names, and the brain streams that scene's stored log back on its own frames,
+apart from the live scenes and their recovery.
+
+| Message | Pipe | Fields |
+|---|---|---|
+| `ScenePreviewRequest` | Data, shell to brain (tag 13) | `request`, `thread`, `scene` |
+| `ScenePreview` | Data, brain to shell (tag 30) | `request`, `thread`, `part`: `Chunk(SceneSnapshotChunk)` or `Refused` |
+
+```mermaid
+sequenceDiagram
+  participant S as Shell
+  participant R as Data reader
+  participant Q as Data queue
+  participant P as Page reader
+  S->>R: ScenePreviewRequest
+  R->>Q: admit (page pool, lease); refuse any older preview
+  R->>P: read in one snapshot, after the store's earlier ops
+  P->>Q: chunks, or a refusal
+  loop one chunk queued at a time
+    Q->>S: ScenePreview Chunk, against credit
+    S->>R: Credit
+  end
+  Q->>S: last Chunk or Refused, which frees the slot
+```
+
+- **What it shows.** Only a settled overlay or inline scene of a live thread: one a durable
+  `scene_cleared` ended, with a typed begin at the current layout and a whole log that replays,
+  cuts included. Its `SceneSnapshotChunk`s are the ones recovery sends (header in chunk 0,
+  ordinals in order, `last` on the final one), so the shell installs the replayed final still,
+  never the steps a cut discarded. A scene still live, another thread's, a legacy marker, a screen
+  scene (its boxes were never stored) or one whose rows don't read or don't replay is `Refused`.
+  The read never clears or writes anything.
+- **Admission.** The request takes one of the four unanswered-read slots pages use, with the
+  same 2 s [guess] lease from admission to its terminal's write; a fifth, or a request id
+  already outstanding, ends the connection as broken. One preview is outstanding at a time: a
+  newer request ends every older one.
+- **Credit.** Each chunk is its own frame under the ordinary data credit, and the next is queued
+  only once the one before is written, so a preview never fills the queue ahead of live drawing,
+  and a scene larger than the credit window streams as the shell credits each chunk on receipt.
+  A chunk that doesn't fit the actual frame turns the preview into `Refused`.
+- **Exactly one terminal.** Each request ends with its `last` chunk or one `Refused`, and its
+  slot frees only when that frame is written. A newer request, a main chat Clear's commit or a
+  hidden task's delete answer cancels the read, drops the chunks not yet written and queues
+  `Refused`, unless the last chunk is already being written. A shell ignores parts of a request
+  it superseded, so a partial preview never installs.
+- **Refused while owned.** A thread being deleted or cleared, or any thread while Delete
+  everything is fenced, is refused at the request and again when its read finishes. The end of
+  the connection drops every admission, cancelling a read still running, and a read finished for
+  an older connection is dropped.
+- **Privacy.** A preview stays on the data pipe: the tap names the op and never the payload, and
+  its carriers print counts only. It never joins the live scenes, model context or speech.
+- **Old readers.** Both tags are appended; an older build decoding one fails as for the tags
+  above, and the handshake refuses a different build first. No recording format changes.
+
 ## Deleting a thread
 
 Clearing Kumo's chat is a separate, main-only operation: `ClearMainChat` (control to brain,

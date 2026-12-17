@@ -219,7 +219,9 @@ pub(super) fn spawn_reader(
                     at.map(|at| gates.remove(at))
                 };
                 let page = match &op {
-                    StoreOp::ReadPage { key, .. } => Some(answerable(&key.control)),
+                    StoreOp::ReadPage { key, .. } | StoreOp::ReadScenePreview { key, .. } => {
+                        Some(answerable(&key.control))
+                    }
                     _ => None,
                 };
                 let control = match &op {
@@ -229,7 +231,9 @@ pub(super) fn spawn_reader(
                     StoreOp::BuildContext(read) => &read.control,
                     StoreOp::CompactContext(read) => &read.control,
                     StoreOp::ReadJob(read) => &read.control,
-                    StoreOp::ReadPage { key, .. } => page.as_ref().unwrap_or(&key.control),
+                    StoreOp::ReadPage { key, .. } | StoreOp::ReadScenePreview { key, .. } => {
+                        page.as_ref().unwrap_or(&key.control)
+                    }
                     StoreOp::ReadCards { cards } => &cards.key.control,
                     StoreOp::ReadModel(read) => &read.control,
                     _ => unreachable!("only reads reach the reader"),
@@ -343,6 +347,50 @@ pub(super) fn spawn_reader(
                         Input::PageRead {
                             key,
                             reply: reply.unwrap_or(DataToShell::PageFailed { request }),
+                        }
+                    }
+                    StoreOp::ReadScenePreview { key, thread, scene } => {
+                        let read = if open {
+                            side.read_until(&answerable(&key.control), |conn, control| {
+                                control
+                                    .with_handler(conn, |conn, scope| {
+                                        scope
+                                            .query(conn, || {
+                                                #[cfg(test)]
+                                                if let Some(gate) = gate {
+                                                    hold(conn, &gate, hooks.observed.as_ref())?;
+                                                }
+                                                let read =
+                                                    crate::store::context::Snapshot::begin(conn)?;
+                                                let preview = read.scene_preview(thread, scene)?;
+                                                read.end()?;
+                                                Ok(preview)
+                                            })
+                                            .map_err(StoreError::from)
+                                    })
+                                    .map_err(StoreError::from)?
+                            })
+                        } else {
+                            Err(StoreError::Closed)
+                        };
+                        let chunks = match read {
+                            Ok(Some(preview)) => crate::drawing::chunked(
+                                scene,
+                                preview.revision,
+                                preview.header,
+                                &preview.log,
+                            )
+                            .map_err(|_| ()),
+                            Ok(None) => Err(()),
+                            Err(error) => {
+                                tracing::warn!(%error, "a scene preview read failed");
+                                Err(())
+                            }
+                        };
+                        Input::ScenePreviewRead {
+                            key,
+                            thread,
+                            chunks,
                         }
                     }
                     _ => unreachable!("StoreThread::send hands only reads to the reader"),

@@ -9,13 +9,16 @@ use crate::coordinator::{CardRead, Cards, PageKey};
 use crate::recall::control::{CancelOnDrop, Control, READ_TIME};
 use kumochi_protocol::message::{
     DataToShell, DraftId, IssueCardsStatus, MAX_ISSUE_CARDS, MAX_PENDING_PAGES, RunId, SceneId,
-    ThreadId,
+    ScenePreviewPart, SceneSnapshotChunk, ThreadId,
 };
 use kumochi_scene::text::Bounded;
 
 #[cfg(test)]
 #[path = "card_queue_tests.rs"]
 mod card_tests;
+#[cfg(test)]
+#[path = "preview_queue_tests.rs"]
+mod preview_tests;
 
 /// How long the shell may leave the queue blocked on credit before the run ends as
 /// `view_stalled` (architecture v1 §3.2) [guess].
@@ -41,6 +44,10 @@ pub(crate) enum Owner {
     CardsDone(u64),
     /// A draft card or review with a known chat owner.
     IssueDraft(ThreadId),
+    /// A history scene preview's chunk before its last; writing it queues the next.
+    Preview(u64),
+    /// A preview's last chunk or its refusal: only this frame releases the preview.
+    PreviewDone(u64),
     /// A scene's snapshot or v1 live frame: Stop never drops it, but a scene clear does.
     Scene(SceneId),
     /// A durable promise that must accompany its queued announcement through scene retirement.
@@ -87,6 +94,8 @@ struct Admitted {
     queued: bool,
     cards: Option<Arc<Cards>>,
     thread: Option<ThreadId>,
+    /// A history scene preview's chunks not yet queued; `Some` only for a preview.
+    preview: Option<VecDeque<SceneSnapshotChunk>>,
 }
 
 impl DataQueue {
@@ -220,13 +229,127 @@ impl DataQueue {
             queued: false,
             cards: None,
             thread,
+            preview: None,
         });
         Some(key)
+    }
+
+    /// One history scene preview is outstanding at a time: a newer request refuses every older
+    /// one. The preview shares the page pool and lease, and holds its slot until its terminal is
+    /// written.
+    pub(crate) fn admit_preview(
+        &mut self,
+        epoch: u64,
+        request: u32,
+        thread: ThreadId,
+    ) -> Option<PageKey> {
+        self.retire_previews(|_| true);
+        let key = self.admit_thread_page(epoch, request, Some(thread))?;
+        self.pages.last_mut()?.preview = Some(VecDeque::new());
+        Some(key)
+    }
+
+    pub(crate) fn accepts_preview(&self, key: &PageKey) -> bool {
+        self.pages.iter().any(|page| {
+            page.preview.is_some()
+                && page.key == *key
+                && !page.queued
+                && page.key.control.check().is_ok()
+        })
+    }
+
+    /// Queues a preview's first chunk, the next going as each is written, or its refusal.
+    pub(crate) fn push_preview(
+        &mut self,
+        key: &PageKey,
+        chunks: Result<Vec<SceneSnapshotChunk>, ()>,
+    ) {
+        if !self.accepts_preview(key) {
+            return;
+        }
+        let page = self
+            .pages
+            .iter_mut()
+            .find(|page| page.key == *key)
+            .expect("the admitted preview exists");
+        page.queued = true;
+        match chunks {
+            Ok(chunks) if !chunks.is_empty() => {
+                page.preview = Some(chunks.into());
+                self.feed_preview(key.token);
+            }
+            _ => {
+                let thread = page.thread.expect("a preview names its thread");
+                self.push(Owner::PreviewDone(key.token), refused(key.request, thread));
+            }
+        }
+    }
+
+    /// Queues the preview's next chunk under its own owner, or its refusal when a chunk doesn't
+    /// fit the actual frame. A retired preview has nothing left: its terminal is already queued.
+    fn feed_preview(&mut self, token: u64) {
+        let Some(page) = self.pages.iter_mut().find(|page| page.key.token == token) else {
+            return;
+        };
+        let request = page.key.request;
+        let thread = page.thread.expect("a preview names its thread");
+        let Some(chunk) = page.preview.as_mut().and_then(VecDeque::pop_front) else {
+            return;
+        };
+        let owner = if chunk.last {
+            Owner::PreviewDone(token)
+        } else {
+            Owner::Preview(token)
+        };
+        let message = DataToShell::ScenePreview {
+            request,
+            thread,
+            part: ScenePreviewPart::Chunk(chunk),
+        };
+        match kumochi_protocol::frame::encode(&message, kumochi_protocol::frame::Pipe::Data) {
+            Ok(frame) => self.push(owner, frame),
+            Err(_) => {
+                page.preview = Some(VecDeque::new());
+                self.push(Owner::PreviewDone(token), refused(request, thread));
+            }
+        }
+    }
+
+    /// Ends every unfinished preview of a thread `retire` names: its read is cancelled, its
+    /// unwritten chunks leave, and a refusal becomes its terminal, unless that is already being
+    /// written.
+    pub(super) fn retire_previews(&mut self, retire: impl Fn(ThreadId) -> bool) {
+        let mut terminals = Vec::new();
+        for page in self
+            .pages
+            .iter_mut()
+            .filter(|page| page.preview.is_some() && page.thread.is_some_and(&retire))
+        {
+            let token = page.key.token;
+            if self.writing == Some(Owner::PreviewDone(token)) {
+                continue;
+            }
+            let terminal = Control::new(page.key.control.end);
+            page.key.control = terminal.clone();
+            drop(std::mem::replace(&mut page.cancel, CancelOnDrop(terminal)));
+            page.queued = true;
+            page.preview = Some(VecDeque::new());
+            let thread = page.thread.expect("a preview names its thread");
+            terminals.push((token, refused(page.key.request, thread)));
+        }
+        self.retain(|owner| {
+            !matches!(owner, Owner::Preview(token) | Owner::PreviewDone(token)
+                if terminals.iter().any(|(retired, _)| retired == token))
+        });
+        for (token, frame) in terminals {
+            self.push(Owner::PreviewDone(token), frame);
+        }
     }
 
     pub(crate) fn accepts_page(&self, key: &PageKey) -> bool {
         self.pages.iter().any(|page| {
             page.cards.is_none()
+                && page.preview.is_none()
                 && page.key == *key
                 && !page.queued
                 && page.key.control.check().is_ok()
@@ -392,11 +515,12 @@ impl DataQueue {
     }
 
     pub(super) fn revoke_thread_reads(&mut self, thread: ThreadId) -> Result<(), super::Full> {
+        self.retire_previews(|owner| owner == thread);
         let mut terminals = Vec::new();
         for page in self
             .pages
             .iter_mut()
-            .filter(|page| page.thread == Some(thread))
+            .filter(|page| page.thread == Some(thread) && page.preview.is_none())
         {
             let owner = Owner::Page(page.key.token);
             if self.writing == Some(owner) {
@@ -493,8 +617,12 @@ impl DataQueue {
 
     /// The frame from the last [`DataQueue::pop`] reached the pipe: progress.
     pub(crate) fn wrote(&mut self) {
-        if let Some(Owner::Page(token) | Owner::CardsDone(token)) = self.writing.take() {
-            self.pages.retain(|page| page.key.token != token);
+        match self.writing.take() {
+            Some(Owner::Page(token) | Owner::CardsDone(token) | Owner::PreviewDone(token)) => {
+                self.pages.retain(|page| page.key.token != token);
+            }
+            Some(Owner::Preview(token)) => self.feed_preview(token),
+            _ => {}
         }
         self.waiting_since = None;
     }
@@ -504,6 +632,19 @@ impl DataQueue {
         self.waiting_since
             .is_some_and(|since| now.duration_since(since) >= STALL)
     }
+}
+
+/// A preview's fixed refusal, a few bytes that always fit a data frame.
+fn refused(request: u32, thread: ThreadId) -> Vec<u8> {
+    kumochi_protocol::frame::encode(
+        &DataToShell::ScenePreview {
+            request,
+            thread,
+            part: ScenePreviewPart::Refused,
+        },
+        kumochi_protocol::frame::Pipe::Data,
+    )
+    .expect("a refusal is a few bytes and always encodes")
 }
 
 #[cfg(test)]

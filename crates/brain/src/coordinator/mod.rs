@@ -167,6 +167,24 @@ pub enum Input {
         /// The page to read.
         page: PageOf,
     },
+    /// Read one settled scene of `thread` for history, without changing any run.
+    ReadScenePreview {
+        /// The admitted preview.
+        key: PageKey,
+        /// The thread whose history names the scene.
+        thread: ThreadId,
+        /// The scene.
+        scene: SceneId,
+    },
+    /// A history scene read finished.
+    ScenePreviewRead {
+        /// The admitted preview.
+        key: PageKey,
+        /// The thread it was read for.
+        thread: ThreadId,
+        /// The scene's chunks in order, or a fixed refusal.
+        chunks: Result<Vec<kumochi_protocol::message::SceneSnapshotChunk>, ()>,
+    },
     /// Read one admitted batch without changing a run.
     ReadCards {
         /// The admitted batch and bounded source identities.
@@ -656,6 +674,13 @@ pub enum Effect {
         key: PageKey,
         /// Its terminal reply.
         reply: DataToShell,
+    },
+    /// Stream a history scene, or its refusal, under its original admission.
+    ScenePreview {
+        /// The admitted preview.
+        key: PageKey,
+        /// The scene's chunks in order, or a fixed refusal.
+        chunks: Result<Vec<kumochi_protocol::message::SceneSnapshotChunk>, ()>,
     },
     /// Deliver a bounded card result under its original admission.
     Cards {
@@ -1364,6 +1389,31 @@ impl Coordinator {
                 return Ok(vec![Effect::Store(op)]);
             }
             Input::PageRead { key, reply } => return Ok(vec![Effect::Page { key, reply }]),
+            Input::ReadScenePreview { key, thread, scene } => {
+                let effect = if self.refuses_history(thread) {
+                    Effect::ScenePreview {
+                        key,
+                        chunks: Err(()),
+                    }
+                } else {
+                    Effect::Store(StoreOp::ReadScenePreview { key, thread, scene })
+                };
+                return Ok(vec![effect]);
+            }
+            Input::ScenePreviewRead {
+                key,
+                thread,
+                chunks,
+            } => {
+                let chunks = chunks.and_then(|chunks| {
+                    if self.refuses_history(thread) {
+                        Err(())
+                    } else {
+                        Ok(chunks)
+                    }
+                });
+                return Ok(vec![Effect::ScenePreview { key, chunks }]);
+            }
             Input::ReadCards { cards } => {
                 return Ok(vec![Effect::Store(StoreOp::ReadCards { cards })]);
             }

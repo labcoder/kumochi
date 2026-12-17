@@ -1317,8 +1317,8 @@ fn a_screen_scene_has_no_preview() {
         "layout_version":2
     }))
     .expect("screen header");
-    let Reply::Step(scene) = write(&mut store, ids, Target::New(screen), 1, step("marks"))
-        .expect("screen step")
+    let Reply::Step(scene) =
+        write(&mut store, ids, Target::New(screen), 1, step("marks")).expect("screen step")
     else {
         panic!("step reply")
     };
