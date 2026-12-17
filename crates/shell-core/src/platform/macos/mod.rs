@@ -1,10 +1,5 @@
 //! macOS candidates for shell-owned platform resources.
 
-#[expect(
-    unsafe_code,
-    reason = "Darwin process calls are isolated to this platform adapter"
-)]
-mod child;
 #[cfg_attr(
     not(feature = "key-paste-acceptance"),
     expect(
@@ -19,11 +14,6 @@ mod child;
 pub(super) mod clipboard;
 #[expect(
     unsafe_code,
-    reason = "Darwin resource-limit calls are isolated to this platform adapter"
-)]
-mod core_dumps;
-#[expect(
-    unsafe_code,
     reason = "reads Quartz's display list and watches AppKit's display changes"
 )]
 pub mod desktop;
@@ -32,7 +22,6 @@ pub mod desktop;
     reason = "holds plain Esc as a Carbon hot key and hears its presses"
 )]
 pub mod escape;
-mod instance;
 #[cfg_attr(
     not(any(test, feature = "key-paste-acceptance")),
     expect(
@@ -46,9 +35,6 @@ pub(super) mod key_stage;
     reason = "reads the keyboard clock and hears the keyboard through an event tap"
 )]
 pub mod keys;
-mod leg;
-#[cfg(test)]
-mod link_tests;
 mod logging;
 #[expect(
     dead_code,
@@ -56,7 +42,6 @@ mod logging;
 )]
 #[expect(unsafe_code, reason = "reads the Core Audio host clock")]
 pub mod microphone;
-mod pair;
 #[expect(
     unsafe_code,
     reason = "reads the microphone permission through AVFAudio"
@@ -73,18 +58,10 @@ pub mod settings_window;
     reason = "observes the shared workspace's VoiceOver state by key-value observing"
 )]
 pub mod voice_over;
-#[cfg(any(test, feature = "test-support"))]
-mod wipes;
 
-pub(crate) use child::{NotStarted, start_brain};
-pub(crate) use core_dumps::limit_core_dumps;
-pub use instance::profile_folder;
-pub(crate) use instance::{read_instance, try_acquire_existing_lock, try_acquire_instance_lock};
 pub(crate) use keys::{keyboard_ticks, layout_current};
 pub use kumochi_storage::application_support_dir as support_dir;
-pub(crate) use leg::{PipeClient, Secret, initiate, read_ready};
 pub use logging::Admitted;
-pub(crate) use pair::ShellEnds;
 
 /// The shell's session for the link: always 0. The Mac's instance item and lock are per user, not
 /// per login session, so nothing on the pair path is named by it; a second login's brain exits

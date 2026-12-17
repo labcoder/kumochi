@@ -11,7 +11,7 @@ use kumochi_protocol::message::{
 
 use super::*;
 use crate::link::{LinkEvent, credit_fixture::counted_legacy_fixture};
-use crate::platform::macos::{child, pair};
+use crate::platform::unix::pair;
 
 const LOGICAL: usize = 256 * 1024;
 const WINDOW: u32 = 512 * 1024;
@@ -31,9 +31,9 @@ struct Shell {
 impl Shell {
     fn start() -> Self {
         let (ends, inherited) = pair::pairs().expect("socketpairs");
-        child::set_socket_int(inherited.data.as_raw_fd(), libc::SO_SNDBUF, 72 * 1024)
+        pair::set_socket_int(inherited.data.as_raw_fd(), libc::SO_SNDBUF, 72 * 1024)
             .expect("tight data send buffer");
-        child::set_socket_int(ends.data.as_raw_fd(), libc::SO_RCVBUF, 72 * 1024)
+        pair::set_socket_int(ends.data.as_raw_fd(), libc::SO_RCVBUF, 72 * 1024)
             .expect("tight data receive buffer");
         let by = Instant::now() + Duration::from_secs(12);
         let (publish, seed) = mpsc::channel();
