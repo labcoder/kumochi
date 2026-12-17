@@ -166,7 +166,7 @@ pub(crate) mod tray;
 pub(crate) mod voice_settings;
 #[path = "shell/welcome.rs"]
 mod welcome;
-pub(crate) use peek::{DockGeometry, Presentation};
+pub(crate) use peek::{DockGeometry, Presentation, Reopen};
 
 /// What reaches the pump beside the link: the UI thread's answers, their deadlines, the bound
 /// window's end, and the quit.
@@ -217,6 +217,8 @@ pub(crate) enum NativeEvent {
     Noted(&'static str),
     /// The one explicit request to type: the typing panel opens, if it can.
     OpenTyping,
+    /// The last run left the window open and this start brings it back, once it can open.
+    ReopenWindow,
     /// A press in the app window.
     Erase(Press),
     Connections(connections::Host, connections::Input),
@@ -323,6 +325,7 @@ impl fmt::Debug for NativeEvent {
             Self::TrayLost(_) => "TrayLost",
             Self::Noted(_) => "Noted",
             Self::OpenTyping => "OpenTyping",
+            Self::ReopenWindow => "ReopenWindow",
             Self::Erase(_) => "Erase",
             Self::Connections(_, _) => "Connections",
             Self::KeyClipboard(..) => "KeyClipboard",
@@ -532,6 +535,8 @@ pub(crate) enum WindowEvent {
     Back(Generation, Tab),
     Settings(Generation, SettingsPress),
     Escape(Generation),
+    /// The user pressed the window's close; its `Closed` report follows once the hide is proved.
+    Close(Generation),
     Report(Generation, WindowReport),
 }
 
@@ -701,6 +706,11 @@ pub(crate) enum Next {
     /// A request for the typing panel.
     Typing(TypingAsk),
     Window(WindowAsk),
+    /// The start that owns the instance and an open profile reads the window the last run left
+    /// open, once, and answers [`NativeEvent::ReopenWindow`] when the system brings it back.
+    ReadKeptWindow,
+    /// Keep whether the window is open, for the next start to bring back; a quit keeps the last.
+    KeepWindow(bool),
     /// A fixed line to log off the engine thread.
     Note(&'static str),
     /// One of the capture exclusion's asks, with the receipt it carries.
@@ -1377,6 +1387,14 @@ impl Shell {
                 self.surface(SurfaceEvent::DoubleTap, now);
                 None
             }
+            NativeEvent::ReopenWindow => {
+                if let Some(peek) = &mut self.peek
+                    && peek.reopen == Reopen::Asked
+                {
+                    peek.reopen = Reopen::Owed;
+                }
+                None
+            }
             NativeEvent::TrayClicked => {
                 self.surface(SurfaceEvent::TrayClicked, now);
                 None
@@ -1524,6 +1542,7 @@ impl Shell {
         if self.dock.settled() {
             self.quitting = None;
         }
+        self.reopen_window(now);
         let post = next.map(|request| self.post(request));
         self.publish_shortcut();
         self.excluding(now);
@@ -1935,6 +1954,7 @@ impl Shell {
             }
             let now = Instant::now();
             self.sync_welcome(now);
+            self.reopen_window(now);
             if let Some(answer) = self.prefs.take_quit_warning_answer() {
                 self.quit_warning_answered(generation, answer, now);
             }

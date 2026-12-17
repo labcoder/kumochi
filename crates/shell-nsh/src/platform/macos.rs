@@ -114,6 +114,15 @@ impl Scheme for Mac {
     }
 }
 
+/// Whether macOS brings an app's windows back when it opens again: System Settings' "Close
+/// windows when quitting an application" off, which `defaults` keeps as `NSQuitAlwaysKeepsWindows`.
+// shortcut: a relaunch by "Reopen windows when logging back in" reads as any opening, so after a
+// sign-in the window follows this setting, not that one; tell it apart once the quit can learn it
+// was a logout's.
+pub(crate) fn quit_keeps_windows(defaults: &NSUserDefaults) -> bool {
+    defaults.boolForKey(ns_string!("NSQuitAlwaysKeepsWindows"))
+}
+
 impl Host for Mac {
     /// Off until the Mac brain's erase of the Keychain and Kumochi's folders exists; flip it with that.
     const DELETE_EVERYTHING: bool = false;
@@ -458,6 +467,9 @@ impl<T> Slot<T> {
 mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
+
+    use nsh_platform_macos::objc2::AllocAnyThread as _;
+    use nsh_platform_macos::objc2_foundation::NSString;
 
     use nsh_core::desktop::{DesktopCommand, WindowEvent};
     use nsh_core::element::{Component, IntoElement, NoEvent, Scope, view};
@@ -865,5 +877,22 @@ mod tests {
             1,
             "the one quit was asked"
         );
+    }
+
+    /// Each value of "Close windows when quitting an application", in a scratch suite of its
+    /// own, which wins over the user's global setting and is removed after. Mutations: read the
+    /// key inverted; read another key.
+    #[test]
+    fn the_pop_out_reopens_only_when_quitting_keeps_windows() {
+        let name = NSString::from_str(&format!("ai.kumochi.tests.quit-{}", std::process::id()));
+        let defaults = NSUserDefaults::initWithSuiteName(NSUserDefaults::alloc(), Some(&name))
+            .expect("a scratch suite");
+        let key = ns_string!("NSQuitAlwaysKeepsWindows");
+        let read = [true, false].map(|kept| {
+            defaults.setBool_forKey(kept, key);
+            quit_keeps_windows(&defaults)
+        });
+        defaults.removePersistentDomainForName(&name);
+        assert_eq!(read, [true, false]);
     }
 }
