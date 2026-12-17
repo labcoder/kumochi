@@ -1280,7 +1280,7 @@ async fn revoke_task(
             tokio::time::sleep_until(cut).await;
         } else {
             std::future::pending::<()>().await;
-        };
+        }
     };
     let revoke = async {
         match account_http(http, deadline, std::future::pending()).await {

@@ -243,6 +243,9 @@ impl Finalization {
     ) -> Option<Result<u32, Remaining>> {
         let (swept, others) = self.0?;
         let files = EraseFiles(profile);
+        if files.check_session_lock(SESSION_LOCK).is_err() {
+            return Some(Err(left(Category::Other)));
+        }
         if swept == Models::Keep {
             let Ok(_held) = files.hold_folder(files.local()) else {
                 return Some(Err(left(Category::Other)));
@@ -575,7 +578,7 @@ fn sweep_local(files: &EraseFiles<'_>, rules: &Rules<'_>, pass: &mut Pass) {
             continue;
         };
         let path = local.join(&name);
-        match keep_bookkeeping(files, &path, &name, rules.empty_claude_lock) {
+        match keep_bookkeeping(files, &path, &name, rules) {
             Ok(false) => {}
             Ok(true) => continue,
             Err(_) => {
@@ -614,12 +617,12 @@ fn keep_bookkeeping(
     files: &EraseFiles<'_>,
     path: &Path,
     name: &str,
-    empty_claude_lock: bool,
+    rules: &Rules<'_>,
 ) -> Result<bool, Untrusted> {
     for expected in [SESSION_LOCK, REMOTE_CONFIRMED]
         .into_iter()
         .chain(MARKERS)
-        .chain(empty_claude_lock.then_some(CLAUDE_CODE_LOCK))
+        .chain(rules.empty_claude_lock.then_some(CLAUDE_CODE_LOCK))
     {
         if files.bookkeeping_alias(name, expected)? {
             return Ok(true);
