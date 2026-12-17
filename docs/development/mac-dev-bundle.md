@@ -48,7 +48,7 @@ cargo xtask mac-bundle --shell nsh --first-light --key-paste \
 ```mermaid
 flowchart LR
   P[two profiles: development, or Developer ID with --beta] --> C{checked}
-  C --> B[cargo build: Dev shell, GPUI or NativeShell, and brain; both first-light features with --first-light]
+  C --> B[cargo build --profile bundle: Dev shell, GPUI or NativeShell, and brain; both first-light features with --first-light]
   B --> S[stage the bundle]
   S --> SB[sign the brain helper] --> SS[sign the shell app]
   SS --> V[verify signatures]
@@ -76,6 +76,14 @@ flowchart LR
   These checks read the profile's decoded contents without verifying Apple's signature on it, so
   they catch a wrong or stale profile early but aren't the authority: the system is, when it
   launches each app.
+- **The build.** `cargo build --profile bundle`. The workspace's `bundle` profile inherits
+  `dev`, so debug assertions stay on and the bundle is still the Dev edition under the Dev names,
+  and it carries the `[profile.dev.package]` overrides. It differs in `opt-level = 3`, line-table
+  debug info and no incremental cache. A plain dev build ran the shell's frame work unoptimized
+  (OSC-1794): on a 120 Hz MacBook Pro display the largest gap between frames while the peek
+  opened was 66 ms and while the panel opened 36 ms, against 28 ms and 19 ms optimized. A cold
+  build took about 5 minutes there at four jobs, inside the task's 30-minute limit, and its
+  artifacts go to `target/bundle`, beside a dev build's rather than over it.
 - **Layout.** `Kumochi Dev.app/Contents/MacOS/kumochi`, with the brain nested at
   `Contents/Helpers/kumochid.app` as a background-only app (`LSBackgroundOnly`). With
   `--shell nsh` the shell's executable is `kumochi-shell-nsh`'s `kumochi-nsh`, carried under the

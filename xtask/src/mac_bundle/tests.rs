@@ -666,7 +666,7 @@ fn key_paste_adds_its_feature_only_to_a_first_light_build_given_at_most_once() {
             )
         );
         assert_eq!(
-            build_args(parsed.shell, parsed.features())[7..],
+            build_args(parsed.shell, parsed.features())[9..],
             [
                 "--features",
                 "kumochi-brain/first-light,kumochi-shell-nsh/first-light,\
@@ -729,6 +729,8 @@ fn each_shell_builds_its_own_package_and_first_light_adds_both_features() {
         [
             "build",
             "--locked",
+            "--profile",
+            "bundle",
             "--message-format=json-render-diagnostics",
             "-p",
             shell,
@@ -748,6 +750,21 @@ fn each_shell_builds_its_own_package_and_first_light_adds_both_features() {
             ]
         ]
         .concat()
+    );
+}
+
+#[test]
+fn the_bundles_profile_is_the_dev_edition_optimized() {
+    let manifest: toml::Table =
+        toml::from_str(include_str!("../../../Cargo.toml")).expect("a manifest");
+    let profile = manifest["profile"][PROFILE]
+        .as_table()
+        .expect("its profile");
+    assert_eq!(profile["inherits"].as_str(), Some("dev"));
+    assert_eq!(profile["opt-level"].as_integer(), Some(3));
+    assert!(
+        !profile.contains_key("debug-assertions"),
+        "the Dev names key on debug assertions"
     );
 }
 
