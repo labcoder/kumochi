@@ -2,8 +2,8 @@
 
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource};
 use kumochi_protocol::message::{
-    ConnectionKind, DockPosition, ErrorArg, ErrorKey, HeldScreen, ScreenClass, ScreenHolds,
-    ShortcutChord, UserError,
+    ConnectionKind, DockPosition, ErrorArg, ErrorKey, HeldScreen, HelpError, MAX_HELP_CHARS,
+    ScreenClass, ScreenHolds, ShortcutChord, UserError,
 };
 use unic_langid::LanguageIdentifier;
 
@@ -120,6 +120,9 @@ texts! {
     PeekSpeakingEscape => "peek-speaking-escape",
     PeekStoreFull => "peek-store-full",
     PeekBusy => "peek-busy",
+    PeekFailedFolder => "peek-failed-folder",
+    PeekFailedStoreRetired => "peek-failed-store-retired",
+    PeekFailedEraseOwed => "peek-failed-erase-owed",
     PeekReplyFailed => "peek-reply-failed",
     PeekChatGptSignedOut => "peek-chatgpt-signed-out",
     PeekChatGptLimit => "peek-chatgpt-limit",
@@ -152,11 +155,15 @@ texts! {
     ChatOlderFailed => "chat-older-failed",
     ChatNewerFailed => "chat-newer-failed",
     ChatTryAgain => "chat-try-again",
+    ChatTryAgainWithoutScreenshot => "chat-try-again-without-screenshot",
     ChatAskAgain => "chat-ask-again",
     ChatSending => "chat-sending",
     ChatAskedAgainBelow => "chat-asked-again-below",
+    ChatRepeatBusy => "chat-repeat-busy",
+    ChatRepeatTaskWorking => "chat-repeat-task-working",
     ChatRepeatSuperseded => "chat-repeat-superseded",
     ChatRepeatRefused => "chat-repeat-refused",
+    ChatRepeatModelUnavailable => "chat-repeat-model-unavailable",
     ChatUnavailable => "chat-unavailable",
     ChatLatest => "chat-latest",
     ChatAnsweringLatest => "chat-answering-latest",
@@ -199,6 +206,7 @@ texts! {
     ChatCauseChatGptSignedOut => "chat-cause-chatgpt-signed-out",
     ChatCauseAnthropicCredit => "chat-cause-anthropic-credit",
     ChatCauseClaudeSignedOut => "chat-cause-claude-signed-out",
+    ChatCauseLiveBudgetSpent => "chat-cause-live-budget-spent",
     ChatOpenConnections => "chat-open-connections",
     ChatNoModelTitle => "chat-no-model-title",
     ChatNoModelBody => "chat-no-model-body",
@@ -207,6 +215,9 @@ texts! {
     ChatPickAnotherModel => "chat-pick-another-model",
     ChatOpenLink => "chat-open-link",
     ChatCopyLink => "chat-copy-link",
+    ChatLoadPreview => "chat-load-preview",
+    ChatLoadingPreview => "chat-loading-preview",
+    ChatPreviewUnavailable => "chat-preview-unavailable",
     ChatLinkRefused => "chat-link-refused",
     ChatOpenFailed => "chat-open-failed",
     ChatPicture => "chat-picture",
@@ -482,6 +493,8 @@ texts! {
     VoiceMicrophoneSelectedUnavailable => "voice-microphone-selected-unavailable",
     VoiceMicrophoneActionFailed => "voice-microphone-action-failed",
     VoiceMicrophoneOpenWindowsSettings => "voice-microphone-open-windows-settings",
+    VoiceMicrophoneOpenSystemSettings => "voice-microphone-open-system-settings",
+    VoiceMicrophoneUnasked => "voice-microphone-unasked",
     VoiceKumo => "voice-kumo",
     VoiceJuniper => "voice-juniper",
     VoicePlay => "voice-play",
@@ -568,6 +581,12 @@ texts! {
     AssistantName => "settings-assistant-name",
     SettingsKumoName => "settings-kumo-name",
     SettingsUserNameHint => "settings-user-name-hint",
+    SettingsHelpInstructions => "settings-help-instructions",
+    SettingsHelpInstructionsHint => "settings-help-instructions-hint",
+    SettingsHelpCount => "settings-help-count",
+    SettingsHelpEmpty => "settings-help-empty",
+    SettingsHelpTooLong => "settings-help-too-long",
+    SettingsHelpControl => "settings-help-control",
     SettingsBarPosition => "settings-bar-position",
     SettingsBarPositionHelp => "settings-bar-position-help",
     SettingsBarPositionCustom => "settings-bar-position-custom",
@@ -576,10 +595,14 @@ texts! {
     SettingsSaving => "settings-saving",
     SettingsWorkingQuitWarning => "settings-working-quit-warning",
     SettingsWorkingQuitWarningHelp => "settings-working-quit-warning-help",
-    SettingsOpenAtLogin => "settings-open-at-login",
-    SettingsLoginRefused => "settings-login-refused",
+    SettingsOpenAtLoginWindows => "settings-open-at-login-windows",
+    SettingsOpenAtLoginMacos => "settings-open-at-login-macos",
+    SettingsLoginRefusedWindows => "settings-login-refused-windows",
+    SettingsLoginRefusedMacos => "settings-login-refused-macos",
     SettingsLoginStartupApps => "settings-login-startup-apps",
-    SettingsLoginUnread => "settings-login-unread",
+    SettingsLoginItems => "settings-login-items",
+    SettingsLoginUnreadWindows => "settings-login-unread-windows",
+    SettingsLoginUnreadMacos => "settings-login-unread-macos",
     SettingsCancelQuit => "settings-cancel-quit",
     SettingsChoose => "settings-choose",
     SettingsOffline => "settings-offline",
@@ -655,6 +678,26 @@ texts! {
     ShortcutRightCommand => "shortcut-right-command",
     ShortcutNotGranted => "shortcut-not-granted",
     ShortcutAllow => "shortcut-allow",
+    ShortcutShowSettings => "shortcut-show-settings",
+    ShortcutNotNow => "shortcut-not-now",
+    // Permission rows
+    GrantKeys => "grant-keys",
+    GrantKeysPurpose => "grant-keys-purpose",
+    GrantKeysPath => "grant-keys-path",
+    GrantKeysAllowed => "grant-keys-allowed",
+    GrantUnchecked => "grant-unchecked",
+    GrantOff => "grant-off",
+    GrantQuestion => "grant-question",
+    GrantFinish => "grant-finish",
+    GrantAllowed => "grant-allowed",
+    GrantReopen => "grant-reopen",
+    GrantAllow => "grant-allow",
+    GrantOpenSettings => "grant-open-settings",
+    GrantCheckAgain => "grant-check-again",
+    GrantAskMacos => "grant-ask-macos",
+    GrantHelperList => "grant-helper-list",
+    GrantHelperSwitch => "grant-helper-switch",
+    GrantHelperPassword => "grant-helper-password",
     // Delete everything
     EraseTooOld => "erase-too-old",
     EraseOthersLeft => "erase-others-left",
@@ -711,6 +754,8 @@ texts! {
     ClearChatConfirm => "clear-chat-confirm",
     ClearChatClearing => "clear-chat-clearing",
     ClearChatDone => "clear-chat-done",
+    ClearChatRemnantsStay => "clear-chat-remnants-stay",
+    HistoryCleanupPending => "history-cleanup-pending",
     ClearChatBusy => "clear-chat-busy",
     ClearChatFailed => "clear-chat-failed",
     ClearChatOffline => "clear-chat-offline",
@@ -926,7 +971,7 @@ impl Text {
             HeldScreen::NotIncluded(ScreenClass::Changed) => Self::ScreenHistoryChanged,
             HeldScreen::NotIncluded(class) => Self::screen_not_included(class),
             HeldScreen::Withdrawn => Self::ScreenNotIncludedTurnedOff,
-            HeldScreen::Attached | HeldScreen::Screen => return None,
+            HeldScreen::Attached | HeldScreen::Screen | HeldScreen::Unsent => return None,
         })
     }
 }
@@ -986,7 +1031,9 @@ impl Strings {
         let text = match screen {
             HeldScreen::Attached => Text::ScreenHistoryAttached,
             HeldScreen::Screen => Text::ShowScreenHistory,
-            HeldScreen::NotIncluded(_) | HeldScreen::Withdrawn => return None,
+            HeldScreen::NotIncluded(_) | HeldScreen::Withdrawn | HeldScreen::Unsent => {
+                return None;
+            }
         };
         let mut args = FluentArgs::new();
         args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
@@ -1006,6 +1053,36 @@ impl Strings {
         let mut args = FluentArgs::new();
         args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
         self.format(help.id(), Some(&args))
+    }
+
+    /// Why the help box's text was refused, its bound from the protocol.
+    pub fn help_error(&self, error: HelpError) -> String {
+        match error {
+            HelpError::Empty => self.get(Text::SettingsHelpEmpty),
+            HelpError::TooLong => {
+                let mut args = FluentArgs::new();
+                args.set(
+                    "max",
+                    u64::try_from(MAX_HELP_CHARS).expect("the help bound fits u64"),
+                );
+                self.format(Text::SettingsHelpTooLong.id(), Some(&args))
+            }
+            HelpError::Control => self.get(Text::SettingsHelpControl),
+        }
+    }
+
+    /// The help box's live count of `count` characters out of `max`.
+    pub fn help_count(&self, count: usize, max: usize) -> String {
+        let mut args = FluentArgs::new();
+        args.set(
+            "count",
+            u64::try_from(count).expect("a character count fits u64"),
+        );
+        args.set(
+            "max",
+            u64::try_from(max).expect("a character count fits u64"),
+        );
+        self.format(Text::SettingsHelpCount.id(), Some(&args))
     }
 
     pub fn onboarding_progress(&self, current: u8, total: u8) -> String {
@@ -1372,6 +1449,7 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::LocalRefused => "error-local-refused",
         ErrorKey::LocalIncomplete => "error-local-incomplete",
         ErrorKey::LocalUnreadable => "error-local-unreadable",
+        ErrorKey::LocalMoved => "error-local-moved",
         ErrorKey::NotRepeatable => "error-not-repeatable",
         ErrorKey::RenewalUnconfirmed => "error-renewal-unconfirmed",
 
@@ -1419,8 +1497,8 @@ mod tests {
     use super::{Strings, Text, error_id};
     use fluent_bundle::{FluentBundle, FluentResource};
     use kumochi_protocol::message::{
-        ConnectionKind, ErrorArg, ErrorKey, ModelName, ModelSlug, NoticeRevision, ScreenHolds,
-        ScreenOff, ShortcutChord, UserError,
+        ConnectionKind, ErrorArg, ErrorKey, HelpError, MAX_HELP_CHARS, ModelName, ModelSlug,
+        NoticeRevision, ScreenHolds, ScreenOff, ShortcutChord, UserError,
     };
 
     /// Every hold notice and speech input status has a peek ending, so a new one can't fall to
@@ -1739,6 +1817,31 @@ mod tests {
     }
 
     #[test]
+    fn help_strings_name_the_assistant_and_the_bound() {
+        let strings = Strings::english();
+        assert_eq!(
+            strings.with_names(Text::SettingsHelpInstructions, "Momo"),
+            "How Momo should help"
+        );
+        assert_eq!(
+            strings.with_names(Text::SettingsHelpInstructionsHint, "Momo"),
+            "Anything you want Momo to keep in mind, like a language or a tone. Chat requests only."
+        );
+        assert_eq!(
+            strings.help_count(3, MAX_HELP_CHARS),
+            format!("3 of {MAX_HELP_CHARS} characters")
+        );
+        assert_eq!(
+            strings.help_error(HelpError::TooLong),
+            format!("Use {MAX_HELP_CHARS} characters or fewer.")
+        );
+        assert_eq!(
+            strings.help_error(HelpError::Control),
+            "Use plain text, without control characters."
+        );
+    }
+
+    #[test]
     fn each_text_has_a_distinct_catalog_id() {
         let mut entries = std::collections::HashMap::new();
         for text in Text::ALL {
@@ -1931,6 +2034,8 @@ mod tests {
                 Some("Screen not included: you turned screen sharing off"),
                 None,
             ),
+            // No request carried it, so there is no picture to speak of.
+            (HeldScreen::Unsent, None, None),
         ] {
             let shown = Text::held_screen(screen).map(|text| strings.get(text));
             assert_eq!(shown.as_deref(), line, "{screen:?}");
@@ -1994,10 +2099,20 @@ mod tests {
         assert_eq!(strings.get(Text::ThreadDeleted), "You deleted a task.");
         assert_eq!(
             strings.delete_body("Cloud"),
-            "This removes the task and its drawings from this PC. It can't remove issues you \
-             already filed on GitHub, or what your model provider keeps under its own terms. \
-             Cloud keeps a note that a task was deleted. Anything already in Cloud's \
-             conversation stays, including names it used."
+            "This removes the task and its drawings from Kumochi. Old copies may stay on this \
+             computer until cleanup can run. It can't remove issues you already filed on GitHub, \
+             or what your model provider keeps under its own terms. Cloud keeps a note that a \
+             task was deleted. Anything already in Cloud's conversation stays, including names \
+             it used."
+        );
+    }
+
+    #[test]
+    fn the_clear_confirmation_says_old_copies_may_stay() {
+        assert_eq!(
+            Strings::english().with_names(Text::ClearChatHelp, "Kumo"),
+            "Deletes every message in Kumo’s chat. Tasks stay. Old copies may stay on this \
+             computer until cleanup can run."
         );
     }
 

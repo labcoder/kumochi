@@ -28,6 +28,7 @@ fn view(assistant: &str, user: Option<&str>) -> SettingsView {
         appearance: kumochi_protocol::message::AppearanceSettings::default(),
         microphone: None,
         warn_on_working_quit: true,
+        help_instructions: None,
     }
 }
 
@@ -68,6 +69,131 @@ fn only_the_shortcut_slots_paired_answer_can_activate_its_write() {
     assert_eq!(settings.shortcut.route().target, Target::Off);
     assert!(settings.receive(Some(5), 5, after, Update::Answer));
     assert_eq!(settings.shortcut.route().target, Target::Default);
+}
+
+#[test]
+fn help_saves_its_draft_once_bounded_and_completes_on_its_answer() {
+    use kumochi_protocol::message::{HelpInstructions, MAX_HELP_CHARS};
+
+    let mut state = connected();
+    let strings = crate::strings::Strings::english();
+    let mut ops = Vec::new();
+    state.change_help("  Answer in Spanish.  ");
+    assert!(state.help_editing());
+    assert!(state.save_help(|op| {
+        ops.push(op);
+        true
+    }));
+    assert_eq!(
+        ops,
+        [SettingsOp::SetHelpInstructions(Some(
+            HelpInstructions::new("Answer in Spanish.").expect("valid")
+        ))]
+    );
+    assert!(state.help_saving());
+    assert!(
+        !state.save_help(|op| {
+            ops.push(op);
+            true
+        }),
+        "one save at a time"
+    );
+
+    // A view arriving before the answer keeps the draft; the answer takes the saved text.
+    state.set_view(state.view().unwrap().clone(), Update::Unsolicited);
+    assert_eq!(
+        state.help_value(),
+        "  Answer in Spanish.  ",
+        "the draft stays"
+    );
+    let mut saved = state.view().unwrap().clone();
+    saved.help_instructions = Some(HelpInstructions::new("Answer in Spanish.").expect("valid"));
+    state.set_view(saved.clone(), Update::Answer);
+    assert!(!state.help_saving());
+    assert_eq!(state.help_value(), "Answer in Spanish.");
+
+    // An empty draft clears the instructions, and a draft over the bound sends nothing.
+    state.change_help("   ");
+    assert!(state.save_help(|op| {
+        ops.push(op);
+        true
+    }));
+    assert_eq!(ops.last(), Some(&SettingsOp::SetHelpInstructions(None)));
+    let mut cleared = saved.clone();
+    cleared.help_instructions = None;
+    state.set_view(cleared, Update::Answer);
+    assert_eq!(state.help_value(), "");
+    // Nothing saved and nothing typed sends nothing.
+    assert!(!state.save_help(|_| panic!("nothing to save")));
+    state.set_view(saved, Update::Unsolicited);
+
+    // A draft of only a forbidden control is refused, never read as an empty box that clears.
+    state.change_help("\u{c}");
+    assert!(!state.save_help(|_| panic!("nothing to send")));
+    assert_eq!(state.help_value(), "\u{c}", "the draft stays");
+    assert_eq!(
+        state.help_status(&strings).1.as_deref(),
+        Some("Use plain text, without control characters.")
+    );
+    state.cancel_help();
+
+    state.change_help(&"é".repeat(MAX_HELP_CHARS + 1));
+    assert!(!state.save_help(|op| {
+        ops.push(op);
+        true
+    }));
+    assert_eq!(
+        state.help_status(&strings).1.as_deref(),
+        Some("Use 2000 characters or fewer.")
+    );
+    state.cancel_help();
+    assert_eq!(state.help_value(), "Answer in Spanish.");
+    assert!(!state.help_editing());
+}
+
+#[test]
+fn a_refused_help_save_keeps_the_draft_for_a_retry_and_esc_restores_it() {
+    use kumochi_protocol::message::HelpInstructions;
+
+    let mut state = connected();
+    let mut saved = state.view().unwrap().clone();
+    saved.help_instructions = Some(HelpInstructions::new("Answer in Spanish.").expect("valid"));
+    state.set_view(saved.clone(), Update::Unsolicited);
+
+    state.change_help("Hola");
+    let mut ops = Vec::new();
+    assert!(state.save_help(|op| {
+        ops.push(op);
+        true
+    }));
+    state.error(ErrorKey::SettingsRefused.into());
+    state.set_view(saved.clone(), Update::Answer);
+    assert!(!state.help_saving());
+    assert_eq!(state.help_value(), "Hola", "a refused draft stays to retry");
+    assert!(
+        state.save_help(|op| {
+            ops.push(op);
+            true
+        }),
+        "the same draft is sent again"
+    );
+    assert_eq!(
+        ops,
+        [
+            SettingsOp::SetHelpInstructions(Some(HelpInstructions::new("Hola").expect("valid"))),
+            SettingsOp::SetHelpInstructions(Some(HelpInstructions::new("Hola").expect("valid"))),
+        ]
+    );
+    state.error(ErrorKey::SettingsRefused.into());
+    state.set_view(saved, Update::Answer);
+    assert_eq!(state.help_value(), "Hola");
+    state.cancel_help();
+    assert_eq!(
+        state.help_value(),
+        "Answer in Spanish.",
+        "Esc restores the saved text"
+    );
+    assert!(!state.help_editing());
 }
 
 #[test]
@@ -309,11 +435,33 @@ fn controller_saves_keep_their_wire_operations_and_only_the_dock_move_replays_af
     assert_eq!(state.voice_setup_intent(SpeechInput), None);
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one save's lifecycle: refusal, disconnect, rejection and retry"
+)]
 #[test]
 fn a_failed_privacy_save_still_retires_the_screen_offer_and_marks() {
     use super::{AfterSave, BeforeSave, Save, SaveOutcome};
+    use crate::link::{LinkHandle, Session};
+    use kumochi_protocol::message::{ControlToBrain, Incarnation, UserError};
 
-    let mut state = connected();
+    let mut link = LinkHandle::detached();
+    let controls = link.record_controls();
+    let pair = Session::detached(7, Incarnation(1));
+    let mut state = Settings::default();
+    assert!(state.receive(Some(7), 7, view("Kumo", Some("Oscar")), Update::Unsolicited));
+    let saved = state.view().expect("a view").clone();
+    assert!(saved.show_screen);
+
+    // Pressing the choice already saved attempts nothing, so it claims no failure.
+    assert_eq!(
+        state.apply_save(Save::ShowScreen(true), None).result,
+        Ok(false)
+    );
+    assert_eq!(state.show_screen_send_error(), None);
+
+    // A refused send is an actual failed attempt: the offer and marks still retire, the
+    // failure shows, and the saved choice stays.
     let nope = Save::ShowScreen(false);
     assert_eq!(nope.before(), Some(BeforeSave::RevokeScreenOffer));
     assert_eq!(
@@ -329,6 +477,86 @@ fn a_failed_privacy_save_still_retires_the_screen_offer_and_marks() {
         Some(true),
         "the save didn't land"
     );
+    assert_eq!(
+        state.show_screen_send_error(),
+        Some(Text::SettingsUnavailable)
+    );
+    assert!(!state.show_screen_pending());
+
+    // A retry goes; the brain's refusal settles it back to the saved choice with the reason.
+    assert_eq!(
+        state.apply_save(Save::ShowScreen(false), Some((&link, &pair))),
+        SaveOutcome {
+            result: Ok(true),
+            notify: true,
+            after: Some(AfterSave::RefreshScreenOffer { clear_marks: true }),
+        }
+    );
+    assert_eq!(
+        controls.try_recv(),
+        Ok(ControlToBrain::Settings(SettingsOp::SetShowScreen(false)))
+    );
+    assert_eq!(state.show_screen_choice(), Some(false), "in flight");
+    assert_eq!(state.show_screen_send_error(), None);
+    state.error(ErrorKey::SettingsRefused.into());
+    state.set_view(saved.clone(), Update::Answer);
+    assert!(!state.show_screen_pending());
+    assert_eq!(
+        state.show_screen_choice(),
+        Some(true),
+        "back to the saved choice"
+    );
+    assert_eq!(
+        state.show_screen_error().map(UserError::key),
+        Some(ErrorKey::SettingsRefused)
+    );
+
+    // A newer attempt replaces the old refusal, and a disconnect forgets both and the save.
+    assert_eq!(
+        state.apply_save(Save::ShowScreen(false), None).result,
+        Ok(false)
+    );
+    assert_eq!(
+        state.show_screen_error(),
+        None,
+        "the newer attempt replaced it"
+    );
+    assert_eq!(
+        state.show_screen_send_error(),
+        Some(Text::SettingsUnavailable)
+    );
+    assert_eq!(
+        state
+            .apply_save(Save::ShowScreen(false), Some((&link, &pair)))
+            .result,
+        Ok(true)
+    );
+    state.error(ErrorKey::SettingsRefused.into());
+    assert_eq!(
+        state.show_screen_error().map(UserError::key),
+        Some(ErrorKey::SettingsRefused)
+    );
+    state.disconnected();
+    assert_eq!(state.show_screen_error(), None);
+    assert_eq!(state.show_screen_send_error(), None);
+    assert_eq!(state.show_screen_choice(), None);
+    assert!(!state.show_screen_pending());
+
+    // The next connection's successful retry saves Off and shows no failure.
+    let second = Session::detached(8, Incarnation(1));
+    assert!(state.receive(Some(8), 8, saved.clone(), Update::Unsolicited));
+    assert_eq!(
+        state
+            .apply_save(Save::ShowScreen(false), Some((&link, &second)))
+            .result,
+        Ok(true)
+    );
+    let mut off = saved;
+    off.show_screen = false;
+    state.set_view(off, Update::Answer);
+    assert_eq!(state.show_screen_choice(), Some(false));
+    assert_eq!(state.show_screen_error(), None);
+    assert_eq!(state.show_screen_send_error(), None);
 }
 
 #[test]

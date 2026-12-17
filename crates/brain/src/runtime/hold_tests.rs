@@ -1555,6 +1555,7 @@ async fn cancellation_and_new_explicit_input_fence_an_already_running_decode() {
                     Some(ControlToShell::TurnRefused {
                         turn: 1,
                         thread: None,
+                        reason: None,
                     }),
                     "a refused input does not cancel the hold",
                 );

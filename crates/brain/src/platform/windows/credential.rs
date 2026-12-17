@@ -8,7 +8,7 @@ use std::slice;
 
 use keyring::Entry;
 use kumochi_protocol::Secret;
-use kumochi_protocol::constants::{INSTANCE_SERVICE, instance_entry};
+use kumochi_protocol::constants::INSTANCE_SERVICE;
 use kumochi_protocol::message::Capability;
 use windows_sys::Win32::Foundation::ERROR_NOT_FOUND;
 use windows_sys::Win32::Security::Credentials::{
@@ -42,9 +42,10 @@ pub fn delete_instance(session: u32) -> Result<(), CredentialError> {
     }
 }
 
-/// One entry per session, because each session runs its own brain.
+/// One entry per session, or per run for a Gate harness run, because each session runs its own
+/// brain.
 fn entry(session: u32) -> keyring::Result<Entry> {
-    let account = kumochi_storage::GateRun::name(instance_entry(session))
+    let account = kumochi_storage::GateRun::instance(session)
         .map_err(|error| keyring::Error::PlatformFailure(Box::new(error)))?;
     Entry::new(INSTANCE_SERVICE, &account)
 }

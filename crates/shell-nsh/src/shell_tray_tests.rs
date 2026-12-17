@@ -15,6 +15,7 @@ use super::{
 };
 use crate::platform::erase::Page;
 use crate::platform::settings_view::GeneralPress;
+use crate::words::catalog;
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::wanted::Tab;
 
@@ -789,7 +790,7 @@ fn mounted_general_button(shell: &mut Shell, label: &str) -> SettingsPress {
 
 #[test]
 fn general_cancels_only_the_quit_ticket_its_current_host_showed() {
-    use kumochi_shell_core::strings::{Strings, Text};
+    use kumochi_shell_core::strings::Text;
 
     let now = Instant::now();
     let (mut shell, heard) = active_panel(now);
@@ -800,7 +801,7 @@ fn general_cancels_only_the_quit_ticket_its_current_host_showed() {
             now,
         );
     };
-    let quit = mounted_general_button(&mut shell, &Strings::english().with_app(Text::QuitApp));
+    let quit = mounted_general_button(&mut shell, &catalog().with_app(Text::QuitApp));
     send(&mut shell, 1, quit);
     let [Ask::Question(old)] = asks(&mut shell)[..] else {
         panic!("General asks the question");
@@ -888,7 +889,7 @@ fn a_general_cancel_delivered_after_the_save_won_cannot_undo_quit() {
 
 #[test]
 fn mounted_general_offers_cancel_only_until_the_question_starts_closing() {
-    use kumochi_shell_core::strings::{Strings, Text};
+    use kumochi_shell_core::strings::Text;
     use nsh_core::{EventKind, MountItem};
 
     let now = Instant::now();
@@ -921,7 +922,7 @@ fn mounted_general_offers_cancel_only_until_the_question_starts_closing() {
         assert!(updated, "the pump must publish the changed General screen");
         requests
     };
-    let quit = Strings::english().with_app(Text::QuitApp);
+    let quit = catalog().with_app(Text::QuitApp);
     let (_, press) = press_general_button(&mut core, &items, &quit);
     let [Ask::Question(ticket)] = deliver(&mut shell, press)[..] else {
         panic!("General opens one question");
@@ -946,7 +947,7 @@ fn mounted_general_offers_cancel_only_until_the_question_starts_closing() {
 
 #[test]
 fn general_quit_actions_hand_keyboard_focus_to_the_selected_section_only_on_activation() {
-    use kumochi_shell_core::strings::{Strings, Text};
+    use kumochi_shell_core::strings::Text;
     use nsh_core::desktop::WindowState;
     use nsh_core::element::Environment;
     use nsh_core::platform::{InputModality, Os};
@@ -962,7 +963,7 @@ fn general_quit_actions_hand_keyboard_focus_to_the_selected_section_only_on_acti
     }
 
     let now = Instant::now();
-    let quit = Strings::english().with_app(Text::QuitApp);
+    let quit = catalog().with_app(Text::QuitApp);
     for (window_focused, order, handoff) in [
         (true, Focus::SameTurn, true),
         (true, Focus::Committed, true),
@@ -1146,6 +1147,7 @@ fn a_tray_pick_gives_the_foreground_back_unless_it_opens_a_window() {
     };
     let settings = Some(Pick::Window(Tab::Settings));
     let (mut ready, _) = connected(now);
+    assert!(ready.apply(settings_at(1, DockPosition::Center)).is_none());
     assert_eq!(
         pick(&mut ready, settings),
         (false, true),

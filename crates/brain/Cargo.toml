@@ -17,7 +17,10 @@ fluent-bundle.workspace = true
 kumochi-audio.workspace = true
 kumochi-protocol.workspace = true
 kumochi-scene.workspace = true
+kumochi-storage = { path = "../storage" }
 getrandom.workspace = true
+# A real tokenizer for a page's metadata: total and linear over a bounded prefix.
+html5ever = "0.27"
 httparse = "1.10"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 intl = { version = "0.6.5", default-features = false, features = ["spellout"] }
@@ -56,7 +59,8 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.191"
-rustix = { version = "1", features = ["fs", "process"] }
+kumochi-session = { path = "../session" }
+rustix = { version = "1", features = ["fs", "net", "process"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 rustls-native-certs = "0.8"
@@ -64,8 +68,6 @@ rustls-native-certs = "0.8"
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
 kumochi-logging = { path = "../logging" }
-kumochi-session = { path = "../session" }
-kumochi-storage = { path = "../storage" }
 block2 = "=0.6.2"
 objc2 = "=0.6.5"
 security-framework = "3.7"
@@ -103,7 +105,6 @@ objc2-core-graphics = { version = "=0.3.2", default-features = false, features =
 
 [target.'cfg(windows)'.dependencies]
 keyring.workspace = true
-kumochi-storage = { path = "../storage" }
 windows = { version = "0.62", features = [
     "Foundation",
     "Media_Ocr",

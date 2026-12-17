@@ -47,7 +47,7 @@ const LIGHT: [f32; 3] = [0.08, 0.62, 0.59];
 /// The presenter's pose as `kumo.wgsl`'s words.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Words {
-    /// Stretch across and up, lift off the floor, and brightness.
+    /// Stretch across and up, lift off the floor, and opacity: how far it stands out of the ground.
     pub(crate) pose: [f32; 4],
     /// Each eye's centre, half width and half height, left then right.
     pub(crate) eyes: [[f32; 4]; 2],
@@ -154,8 +154,9 @@ impl Place {
 /// Kumo on the foot of the dock's square for it (`Shapes::kumo`), as wide as the square or a
 /// preset's `width` points, with three still puffs from its crown, or from the card's side
 /// nearest the bar, to where the bar was. Where the window leaves less room above the card than
-/// the tallest pose needs, Kumo sits deeper in the card, so nothing is cut. `None` unless the
-/// dock's picture has left the bar. `header` blends the peek perch into the panel header.
+/// the tallest pose needs, Kumo sits deeper in the card, so nothing is cut. At no `travel` he is
+/// on the bar, where an opening mounts him before it moves; whether a resting dock has one is
+/// its caller's. `header` blends the peek perch into the panel header.
 pub(crate) fn place(
     geometry: DockGeometry,
     width: Option<f32>,
@@ -165,7 +166,7 @@ pub(crate) fn place(
     let local = |rect| geometry.local_shape(RoundedRect { rect, radius: 0.0 });
     let [square_left, _, square_width, ..] = local(geometry.shapes.kumo());
     let width = width.unwrap_or(square_width);
-    if travel <= 0.0 || !width.is_finite() || width <= 0.0 {
+    if !width.is_finite() || width <= 0.0 {
         return None;
     }
     let [left, top, card_width, card_height, _] = geometry.local_shape(geometry.shapes.card());

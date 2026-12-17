@@ -11,7 +11,6 @@ use kumochi_render::{Report as StageReport, fixture as stage};
 use kumochi_shell_core::custody::{Pane, SlotKey, Source};
 use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
 use kumochi_shell_core::runs::Target;
-use kumochi_shell_core::strings::Strings;
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::Open;
 use kumochi_shell_core::voice::barge::{RECHECK, WAIT};
@@ -23,10 +22,14 @@ use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose::{Asking, Composer, Input, Told, Trailing};
 use crate::platform::shell::chat::pick::{ChipShown, ModelShown};
 use crate::platform::shell::chat::{self, Host, Visit};
+use crate::words::catalog;
 use kumochi_shell_core::escape::SpeechEscapeOwner;
 
 #[path = "boxed_tests.rs"]
 mod boxed;
+
+#[path = "stop_tests.rs"]
+mod stop;
 
 struct Opened {
     shell: Shell,
@@ -136,7 +139,7 @@ impl Opened {
         let mut told = Vec::new();
         for owed in self.shell.owed.drain(..) {
             match owed {
-                Owed::Next(Next::Composer(shown)) => composer = Some(shown),
+                Owed::Next(Next::Composer(shown)) => composer = Some(*shown),
                 Owed::Next(Next::Compose(answer)) => told.push(answer),
                 _ => {}
             }
@@ -304,7 +307,7 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
     );
     shell.chat_settle(Instant::now());
     let shown = shell.owed.drain(..).find_map(|owed| match owed {
-        Owed::Next(Next::Composer(shown)) => Some(shown),
+        Owed::Next(Next::Composer(shown)) => Some(*shown),
         _ => None,
     });
     assert_eq!(
@@ -312,6 +315,7 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
         Some(Composer {
             online: true,
             working: false,
+            stop: None,
             stops: false,
             asking: None,
             chip: kumo_checking(),
@@ -385,7 +389,9 @@ fn offline_the_box_stays_and_a_send_goes_nowhere() {
 }
 
 #[test]
-fn a_repeat_that_would_stop_a_task_asks_first_and_send_and_stop_it_sends_the_event() {
+fn a_repeat_that_would_stop_a_task_is_refused_without_asking() {
+    use kumochi_shell_core::runs::{Asking as RunsAsking, RepeatRefusal};
+
     let mut chat = chat_open();
     let _ = chat.field();
     chat.stored(PageEventKind::FailedUser);
@@ -394,38 +400,50 @@ fn a_repeat_that_would_stop_a_task_asks_first_and_send_and_stop_it_sends_the_eve
         .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
     chat.repeat();
     let (composer, _) = chat.step();
-    assert_eq!(composer.and_then(|c| c.asking).map(|a| a.task), Some(None));
-    assert_eq!(chat.repeats(), []);
-    chat.not_now();
-    chat.step();
-    chat.confirm("");
-    assert_eq!(chat.repeats(), [], "Not now spends the press");
+    assert_eq!(composer.and_then(|c| c.asking), None, "it asks nothing");
+    assert_eq!(chat.repeats(), [], "and sends nothing");
+    assert_eq!(
+        chat.shell.chat.runs_mut().asking(EventId(1)),
+        RunsAsking::Refused(RepeatRefusal::TaskWorking)
+    );
 
     chat.repeat();
     let (composer, _) = chat.step();
-    assert!(
-        composer.and_then(|c| c.asking).is_some(),
-        "pressed again, it asks again"
-    );
-    chat.confirm("");
-    chat.step();
     assert_eq!(
-        chat.repeats(),
-        [DataToBrain::Repeat {
-            turn: 1,
-            thread: ThreadId(1),
-            event: EventId(1),
-            how: RepeatHow::AskAgain,
-            working: Some(TASK),
-        }]
+        composer.and_then(|c| c.asking),
+        None,
+        "pressed again, it still asks nothing"
+    );
+    assert_eq!(chat.repeats(), []);
+}
+
+#[test]
+fn a_refused_repeat_leaves_the_box_free_for_the_next_draft() {
+    let mut chat = chat_open();
+    let _ = chat.field();
+    chat.stored(PageEventKind::FailedUser);
+    chat.repeat();
+    drop(chat.step());
+    let _ = chat.shell.apply(LinkEvent::TurnRefused {
+        generation: 1,
+        turn: 1,
+        thread: Some(ThreadId(1)),
+        reason: None,
+    });
+    drop(chat.step());
+    chat.press("draft");
+    assert_eq!(
+        chat.turns().len(),
+        1,
+        "a refused repeat puts no empty unsent item in the slot"
     );
 }
 
 /// A send's question asked about the box's words, so an edit closes it and stops nothing; a
-/// repeat's and a Carry on's ask about a stopped conversation, so typing leaves them open and a
-/// repeat still goes on Send and stop it. Mutation: close any question on `Edited`.
+/// Carry on's asks about a stopped conversation, so typing leaves it open and its answer goes.
+/// Mutation: close any question on `Edited`.
 #[test]
-fn editing_the_box_closes_a_sends_question_and_leaves_a_repeat_or_carry_on_open() {
+fn editing_the_box_closes_a_sends_question_and_leaves_a_carry_ons_open() {
     let mut chat = chat_open();
     chat.asked("my words");
     chat.ask(Input::Edited);
@@ -435,23 +453,6 @@ fn editing_the_box_closes_a_sends_question_and_leaves_a_repeat_or_carry_on_open(
     assert_eq!(chat.turns(), []);
     chat.confirm("my words");
     assert_eq!(chat.turns(), [], "an answer after the edit is spent");
-
-    let mut chat = chat_open();
-    let _ = chat.field();
-    chat.stored(PageEventKind::FailedUser);
-    let _ = chat
-        .shell
-        .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
-    chat.repeat();
-    chat.step();
-    chat.ask(Input::Edited);
-    chat.confirm("");
-    chat.step();
-    assert_eq!(
-        chat.repeats().len(),
-        1,
-        "a repeat's question stays and its press goes"
-    );
 
     let mut chat = chat_open();
     let _ = chat.field();
@@ -575,6 +576,7 @@ fn a_replacement_the_brain_refuses_gives_its_words_back() {
         generation: 1,
         turn: 1,
         thread: Some(ThreadId(1)),
+        reason: None,
     });
     let told = chat.box_told();
     let [BoxTold::Write(write)] = told.as_slice() else {
@@ -591,12 +593,12 @@ fn a_replacement_the_brain_refuses_gives_its_words_back() {
 #[test]
 fn stop_stops_the_moving_run_and_the_box_shows_it_working_until_then() {
     let mut chat = chat_open();
-    chat.ask(Input::Stop);
+    chat.ask(chat.shell.stop_for_tests());
     assert_eq!(controls_of(&chat.controls), [], "nothing works yet");
     let _ = chat.shell.apply(run_state(1, 5, Phase::Answering));
     let (composer, _) = chat.step();
     assert_eq!(composer.map(|c| c.working), Some(true));
-    chat.ask(Input::Stop);
+    chat.ask(chat.shell.stop_for_tests());
     assert!(matches!(
         controls_of(&chat.controls).as_slice(),
         [ControlToBrain::Stop { run: RunId(5), .. }]
@@ -656,6 +658,7 @@ fn another_tasks_run_keeps_send_so_a_send_can_ask() {
         Some(Composer {
             online: true,
             working: false,
+            stop: None,
             stops: true,
             asking: None,
             chip: kumo_checking(),
@@ -701,9 +704,10 @@ fn esc_before_a_sent_turns_run_starts_stops_that_run_when_it_arrives() {
 #[test]
 fn what_the_box_is_told_never_prints_its_words() {
     const MARK: &str = "sentinel-7f3a";
-    let carried = [Next::Composer(Composer {
+    let carried = [Next::Composer(Box::new(Composer {
         online: true,
         working: false,
+        stop: None,
         stops: false,
         asking: Some(Asking {
             task: Some(MARK.into()),
@@ -711,7 +715,7 @@ fn what_the_box_is_told_never_prints_its_words() {
         chip: ChipShown::default(),
         slot: None,
         held: None,
-    })];
+    }))];
     for next in carried {
         let shown = format!("{next:?}");
         assert!(!shown.contains(MARK), "{shown}");
@@ -1985,13 +1989,13 @@ impl Opened {
 
     /// The note as the conversation reads it now: its line, and whether Carry on shows.
     fn note(&self) -> (String, bool) {
-        let row = self.shell.chat.stopped_row(EventId(1), &Strings::english());
+        let row = self.shell.chat.stopped_row(EventId(1), &catalog());
         (row.line, row.waiting)
     }
 
     /// Why the note's last Carry on wasn't sent, as the note reads it.
     fn note_refused(&self) -> Option<String> {
-        (self.shell.chat.stopped_row(EventId(1), &Strings::english())).refused
+        (self.shell.chat.stopped_row(EventId(1), &catalog())).refused
     }
 
     /// Presses the note's Carry on, then settles the pump.

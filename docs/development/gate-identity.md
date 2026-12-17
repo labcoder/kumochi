@@ -4,7 +4,8 @@ The gate tools (`cold-start`, `gate-session`, `hover-gate`, `measure-gate`, `hol
 `draw-timing`, `bench idle`, `slice2-gate` and `live anthropic-key`) start real
 Kumochi processes on the developer's machine. Separate folders isolate files only: anything named
 by the product identity (the pipes, the instance capability and Credential Manager names) follows
-the build, not the environment.
+the build, not the environment. A harness run additionally qualifies its instance account with
+its run id, so it can never meet the desk package's entry.
 So these tools run a third identity, `Kumochi Gate`, chosen when the binaries are built, and
 never the installed `Kumochi` or the developer's `Kumochi Dev`.
 
@@ -59,9 +60,10 @@ exactly that parent's empty `local` and `roaming` folders, respectively. Stage n
 there. The only shell flag is the required `--quit-after-ms=<1..=120000>`. Do not set
 fixture, recording or live-check overrides, `NSH_FPS` or `NSH_RESTART_AFTER`.
 
-The shell claims its product folder and a private `local\window-state` exclusively.
-NativeShell restores and saves window placement there. Both pipe names, the session
-capability account and the Windows app ID for toast activation append `-run-<id>-<shell PID>`.
+The shell claims its product folder and a private `window-state` inside it exclusively.
+NativeShell restores and saves window placement there, and an erase takes it with the folder.
+Both pipe names, the session capability account and the Windows app ID for toast activation
+append `-run-<id>-<shell PID>`.
 The child checks the initiating shell's process and held lock before claiming the
 run-local anchor folder. The held process guards startup, publication and connection.
 The brain checks it again as it accepts `Quitting`: buffered bytes from a departed
@@ -103,8 +105,11 @@ cargo run --release --package xtask --features kumochi-protocol/gate-identity --
 `slice2-gate` builds a debug brain whatever xtask's profile, since only a debug brain plays
 fixture scripts.
 
-Without `--prebuilt`, a tool builds its own images in `<target>/gate/{debug,release}`.
-`bench idle --baseline <checkout>` builds older Gate source in `<target>/gate-baseline`.
+Without `--prebuilt`, a tool builds its own images in `<target>/gate-<checkout id>/{debug,release}`,
+one folder per checkout (a 16-digit hash of its canonical path) so a target directory shared
+between checkouts can't reuse another checkout's artifacts. `bench idle --baseline <checkout>`
+builds older Gate source in that checkout's own folder. These folders are only a cache: delete
+one when you finish with its checkout.
 `bench idle` builds and measures NativeShell.
 Every image a gate tool launches, built or prebuilt, must carry its startup marker, the Gate
 edition and both override names, `KUMOCHI_GATE_LOCALAPPDATA` and `KUMOCHI_GATE_APPDATA`. The
@@ -142,8 +147,12 @@ brain pins in that order, not hashes taken from a different build for this invoc
 For NativeShell's idle, build `--package kumochi-shell-nsh` in place of the GPUI shell, without
 the recorder, and copy `kumochi-nsh.exe` as `kumochi.exe` into a new folder beside that build's
 `kumochid.exe` and `xtask.exe`, the names the shell and the brain admit each other by. Run
-`bench idle --prebuilt` from that folder. A drawing-replay build (`gate-draw-replay`) can't stand
-in: its brain refuses any start but the replay's.
+`bench idle --prebuilt <shell-sha> <brain-sha> --nsh` from that folder: `--nsh` says the pinned
+pair is NativeShell's, which takes only the quit deadline, so `--panel` and `--paint-check`
+refuse instead of passing flags it rejects. `hold-gate <transcript> --nsh --prebuilt
+<shell-sha> <brain-sha>` is refused too: its Layouts and Listening trials need GPUI's observer
+and input diagnostics, so those modes are GPUI-only and GPUI is frozen. A drawing-replay build
+(`gate-draw-replay`) can't stand in: its brain refuses any start but the replay's.
 
 For `hold-gate --speech`, add `kumochi-brain/gate-fixture` to the build's features. It reads
 `ChatGPT` ready with no account, so a hold is admitted and its microphone opens, and it fails
@@ -198,7 +207,11 @@ renamed to `kumochi.exe` into one folder, pin that copy, and run the copied driv
 
 Gate commands that build their own images strip `CARGO_MANIFEST_*`
 and `CARGO_PKG_*` so the parent's `cargo run` environment doesn't invalidate ring's cache.
-Real input changes still rebuild: in particular, the build ID follows HEAD's reflog.
+Real input changes still rebuild: in particular, the build ID follows HEAD's reflog, and
+`KUMOCHI_CHECKOUT` names the checkout being built: `.cargo/config.toml` sets it for a build
+run from its own checkout, and a gate build sets it for the checkout it builds, `--baseline`
+included. A shared target directory then reruns the stamp instead of reusing another
+checkout's cached one.
 
 ## What a run does
 
@@ -237,18 +250,22 @@ flowchart TD
    them to exit. A product process outside the job, such as the owner's own Kumochi, is never
    touched. If one of the run's processes still runs after that, the run deletes nothing and says
    so, naming the processes; they end with the job when xtask exits, and the next gate run deletes
-   what they left. Otherwise the run:
-   - deletes the gate's staged and saved Anthropic key names, `anthropic-key-staged.Kumochi Gate`
-     and `anthropic-key.Kumochi Gate`. A failure on one doesn't skip the other; it's named, and
-     the run's folder stays so the next run tries again;
+   the generation entries they left. Otherwise the run:
+   - deletes the run's own instance entry by its exact run-qualified name,
+     `capability-run-<run id>.Kumochi Gate instance`, which the run's marker records; recovery
+     of an interrupted run deletes the entry of the run its lock line names, the same way. A
+     forced kill thus leaves that entry, and a later run can remove it as its own. It deletes no
+     fixed Gate name: the desk package's `capability-<session>.Kumochi Gate instance` belongs
+     to the desk package, and a normal brain retracts its own entry when it settles. An image
+     built before the run-qualified name keeps writing the session account, so its forced kill's
+     entry stays its owner's to clean up;
    - reads each launch's own `credentials.db`. For a legacy authority it deletes the recorded
      `Kumochi Gate/gen/<kind>/<generation>/<n>` names (chunks 0 to 63), never by prefix or wildcard.
      For a v6 authority it deletes no generation targets: this tool can't prove the original
      authority's custody. An unreadable authority or a v6 authority with cleanup still owed keeps
      its files and generation inventory, and the run fails naming the launch. A fresh v6 launch
      or one with only settled records can be removed normally. A failed run keeps its folders
-     with the product logs for recovery;
-   - deletes `capability-<session>.Kumochi Gate instance` by its exact name.
+     with the product logs for recovery.
 
    No files outside the run's root are deleted. Claude Code's lock and the speech staging folder
    land in each launch's `local` folder, so a run makes no `Kumochi Gate` profile folder in the
@@ -262,12 +279,12 @@ created owner-only and exclusively, so a folder already there is refused. The ru
 handles until it ends, and its per-run files are under that root. A run that keeps a
 transcript (`cold-start`, `gate-session`, `hover-gate`, `measure-gate`, `hold-gate`, `draw-timing`) keeps its evidence in the
 transcript's own new folder, and only the launches' data under the root. The run writes a new
-random run id into the root's
-`gate-run` file, and names both in the lock file, as one line ending in a newline, until it has
-cleaned up. If a run is interrupted (Ctrl-C, a killed xtask, a panic, or one of its processes
-still running after cleanup ended it), the next gate run attempts the same cleanup before it starts.
-If custody can't be proved, the kept launch still needs attention. The instance entry goes at the end of that next
-run. Recovery starts only when the lock's line is whole, the folder it names sits directly in
+random run id into the root's `gate-run` file, then names the id and folder in the lock file, as
+one line ending in a newline, until it has cleaned up. If a run is interrupted (Ctrl-C, a killed
+xtask, a panic, or one of its processes still running after cleanup ended it), the next gate run
+attempts the same cleanup before it starts.
+If custody can't be proved, the kept launch still needs attention.
+Recovery starts only when the lock's line is whole, the folder it names sits directly in
 `kumochi-gate-runs` and passes the same checks, opened without following a link, and only then
 the folder's `gate-run` holds the same id; nothing is read at a folder before it passes. Anything else, such as a lock cut short, a folder without that id, or one
 outside `kumochi-gate-runs` or behind a link, is refused with a message naming the lock and the folder, and then nothing is deleted. A
@@ -278,14 +295,17 @@ owns; do not delete entries based on the shared `Kumochi Gate/gen/...` prefix. D
 refusal that names a folder no gate run made, or one outside `kumochi-gate-runs` or behind a link;
 that folder is kept for you to check.
 
-The gate identity never signs in: the `live` checks refuse anything but the dev identity, and no
-gate tool has a path that stores a credential.
+The gate identity never signs in to an account: the `live` checks refuse anything but the dev
+identity. `live anthropic-key` is the one gate tool that handles a key, under the gate's own
+names only.
 
 ## What it still shares
 
-- The pipes and the instance capability are named by identity and Windows session and ignore the
-  environment. A gate brain can't meet a dev or release brain there, but two gate runs would, which
-  is why one runs at a time.
+- The pipes are named by identity and Windows session and ignore the environment. A gate brain
+  can't meet a dev or release brain there, but two gate runs would, which is why one runs at a
+  time. A harness run's instance capability is run-qualified
+  (`capability-run-<run id>.Kumochi Gate instance`), so it never meets the desk package's
+  `capability-<session>` entry; a desk Gate package, Release and Dev keep the session account.
 - `kumochi-gate-runs` and the run lock in the system's Local AppData, which hold only gate runs.
 - The Gate host anchor in non-roaming Local AppData, independently of each launch's profile.
 - Credential Manager as a store, under the gate's own names only.

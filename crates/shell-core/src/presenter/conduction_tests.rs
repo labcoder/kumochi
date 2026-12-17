@@ -228,7 +228,7 @@ fn authenticated_narration(case: NarratedCase) {
             _ => {}
         }
     }
-    assert!(!submit(1));
+    assert!(submit(1).is_err());
     assert!(pipe.playback.try_recv().is_err());
     if matches!(case, NarratedCase::StoppedReplacement) {
         producer.hold_after_scene_prefix();
@@ -247,7 +247,7 @@ fn authenticated_narration(case: NarratedCase) {
     wait("exact registration", &mut || {
         pipe.handle.admits_text(Some(&session))
     });
-    assert!(submit(1));
+    assert!(submit(1).is_ok());
     if matches!(case, NarratedCase::StoppedReplacement) {
         use kumochi_protocol::message::{ControlToBrain, DATA_WINDOW, Phase, RunOrigin};
         use kumochi_scene::display::Prim;
@@ -386,7 +386,7 @@ fn authenticated_narration(case: NarratedCase) {
         assert_eq!(producer.data_credits(), (prefix_bytes, 0));
         assert_eq!(picture(&presenter), prefix);
 
-        assert!(submit(2));
+        assert!(submit(2).is_ok());
         let next = loop {
             match fixture::next(&events) {
                 LinkEvent::RunState {

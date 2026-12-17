@@ -14,8 +14,8 @@ use super::{
 use crate::escape::stop_drawing;
 use crate::presence::frame_rate::FrameLoop;
 use crate::presenter::fixture::{
-    GENERATION, LIVE, RUN, Shaper, begin, commit, commit_as, live, only_job, preparing, presenter,
-    rect, step,
+    GENERATION, LIVE, RUN, Shaper, begin, commit, commit_as, live, logged, only_job, preparing,
+    presenter, rect, step,
 };
 use crate::presenter::{Completion, Effect, Presenter, Sample};
 
@@ -387,6 +387,40 @@ fn every_path_that_clears_stops_or_fails_a_shown_scene_cuts_once() {
         run(&mut fake, now);
         assert_eq!(fake.count(&Event::Cut), 1, "{case}: {:?}", fake.log);
     }
+}
+
+#[test]
+fn a_step_or_scene_the_shell_fails_logs_its_reason_and_no_content() {
+    let (presenter, now) = shown();
+    let mut fake = Fake::new(presenter);
+    let log = logged(|| {
+        let failing = step(concat!(
+            r#"{"step":{"id":"f","put":[{"text":"#,
+            r#"{"id":"f","at":[0,0],"text":"unshapeable"}}]}}"#,
+        ));
+        let job = commit_as(&mut fake.presenter, RUN, LIVE, 1, failing, now).expect("a step");
+        assert_eq!(completed(&mut fake, only_job(job).run(&mut Shaper)), Ok(()));
+        let failed = ControlToBrain::SceneFailed { scene: LIVE };
+        scene_effects_at(&mut fake, Ok(vec![Effect::Control(failed)]), now);
+    });
+    let lines: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("presenter::owner"))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "WARN kumochi_shell_core::presenter::owner: a step couldn't be prepared reason=TextMeasure",
+            "WARN kumochi_shell_core::presenter::owner: a scene failed",
+        ]
+    );
+    let marker = "unshapeable";
+    let bytes = format!("{:?}", marker.as_bytes());
+    assert!(
+        !log.contains(marker) && !log.contains(&bytes[1..bytes.len() - 1]),
+        "{log}"
+    );
 }
 
 #[test]

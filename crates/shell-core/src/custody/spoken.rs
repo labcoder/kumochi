@@ -154,6 +154,11 @@ impl Custody {
         }
     }
 
+    /// The live hold, by its gesture and pair.
+    pub fn holding(&self) -> Option<(GestureId, u64)> {
+        self.hold.map(|hold| (hold.gesture, hold.pair))
+    }
+
     /// The recognition was enqueued.
     pub fn opened(&mut self, gesture: GestureId, pair: u64) {
         self.step(gesture, pair, Stage::Staged, Stage::Open);

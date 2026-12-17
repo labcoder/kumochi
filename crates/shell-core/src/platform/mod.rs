@@ -35,7 +35,7 @@ pub mod screen_watch;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub mod speaker_cpal;
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 mod unix;
 #[cfg(not(windows))]
 mod unsupported;
@@ -63,9 +63,11 @@ pub(crate) use connect::{detached::open, handshake_pair};
 #[cfg(windows)]
 pub use kumochi_storage::GateRun;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::PipeClient;
-#[cfg(target_os = "macos")]
 pub use macos::session_id;
+#[cfg(target_os = "macos")]
+pub(crate) use unix::instance::{try_acquire_existing_lock, try_acquire_instance_lock};
+#[cfg(target_os = "macos")]
+pub(crate) use unix::leg::PipeClient;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) use unsupported::PipeClient;
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -87,13 +89,17 @@ pub use windows::presence;
 pub use windows::{data_dir, keyboard_ticks, session_id};
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::keyboard_ticks;
+pub(crate) use macos::{keyboard_ticks, layout_current};
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) use unsupported::layout_current;
+#[cfg(windows)]
+pub(crate) use windows::keys::raw::layout_current;
 
 /// The profile's folder, for the system's file manager to open: this edition's product folder in
 /// the per-user data root, only while it's there and admitted, held as [`ProfileFolder`]. Reads
 /// the file system, so never on the UI thread.
 #[cfg(target_os = "macos")]
-pub use macos::profile_folder;
+pub use unix::instance::profile_folder;
 
 /// The profile's folder, for the system's file manager to open: this edition's product folder in
 /// the per-user data root, only while it's there and admitted, held as [`ProfileFolder`]. Reads
@@ -160,9 +166,9 @@ pub(crate) fn brain_path(exe: &std::path::Path) -> std::io::Result<std::path::Pa
     }
 }
 
-/// Whether first light may run as `identity`: only the macOS pair runs first touch at READY, and
-/// only the Dev edition's names keep it away from another edition's data.
-pub(crate) fn admits_first_light(identity: kumochi_protocol::constants::ProductIdentity) -> bool {
+/// Whether a link may own its brain as a child as `identity`: only the macOS pair runs first touch
+/// at READY, and only the Dev edition's names keep it away from another edition's data.
+pub(crate) fn admits_owned(identity: kumochi_protocol::constants::ProductIdentity) -> bool {
     cfg!(target_os = "macos") && identity == kumochi_protocol::constants::ProductIdentity::DEV
 }
 

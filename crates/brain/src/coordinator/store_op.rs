@@ -1,8 +1,8 @@
 //! What the core loop asks of the store thread, and the answer a failed write gets.
 
 use kumochi_protocol::message::{
-    ClearChatOutcome, Content, DataToShell, Deleted, EventId, HeldScreen, ModelChoice, PageOf,
-    RunId, SceneId, Step, ThreadId, ThreadTitle,
+    Content, DataToShell, Deleted, EventId, HeldScreen, ModelChoice, PageOf, RunId, SceneId, Step,
+    ThreadId, ThreadTitle, WorkingTask,
 };
 
 use std::{fmt, ops::Deref};
@@ -285,7 +285,7 @@ fn unspoken_chat_debug_redacts_text_and_bytes() {
     crate::test_support::assert_no_preview(&printed, MARKER);
 }
 
-use super::Input;
+use super::{Input, MainChatStored};
 use crate::store::{Generation, RunEnd, SceneTarget, TitleSource};
 
 /// The local server a turn arrived under.
@@ -323,6 +323,19 @@ pub enum StoreOp {
         key: super::PageKey,
         /// The page to read.
         page: PageOf,
+        /// The task the core admits as working when it asks, for a task page. The reader
+        /// reports it only while the store names this exact pair as that task's latest run and
+        /// that run is active.
+        working: Option<WorkingTask>,
+    },
+    /// Read one settled scene for history on the page reader, in one snapshot.
+    ReadScenePreview {
+        /// The admitted preview.
+        key: super::PageKey,
+        /// The thread whose history names the scene.
+        thread: ThreadId,
+        /// The scene.
+        scene: SceneId,
     },
     /// Read authoritative cards on the page reader, in one snapshot.
     ReadCards {
@@ -573,6 +586,7 @@ impl StoreOp {
             Self::Issue { .. }
             | Self::Drawing { .. }
             | Self::ReadPage { .. }
+            | Self::ReadScenePreview { .. }
             | Self::ReadCards { .. }
             | Self::BuildContext(_)
             | Self::ReadJob(_)
@@ -640,6 +654,11 @@ impl StoreOp {
                     request: key.request,
                 },
             },
+            Self::ReadScenePreview { key, thread, .. } => Input::ScenePreviewRead {
+                key: key.clone(),
+                thread: *thread,
+                chunks: Err(()),
+            },
             Self::BuildContext(build) => Input::ContextBuilt(super::ContextBuilt {
                 key: build.key,
                 snapshot: build.snapshot.clone(),
@@ -681,7 +700,7 @@ impl StoreOp {
             },
             Self::ClearMain { key, .. } => Input::MainChatStored {
                 key: *key,
-                outcome: ClearChatOutcome::Failed,
+                outcome: MainChatStored::Failed,
             },
             Self::EraseAdmits { key } => Input::EraseChecked {
                 key: *key,

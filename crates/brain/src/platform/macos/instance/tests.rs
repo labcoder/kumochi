@@ -51,7 +51,8 @@ pub(crate) fn support(label: &str) -> PathBuf {
     support
 }
 
-/// Removes what a fixture made, by exact name, and nothing else.
+/// Removes what a fixture made, by exact name, and the edition's helpers lock a start made beside
+/// it, and nothing else.
 pub(crate) fn clean(support: &Path, names: &[&str]) {
     let product = support.join(DATA_DIR);
     for name in names {
@@ -59,6 +60,12 @@ pub(crate) fn clean(support: &Path, names: &[&str]) {
     }
     if product.exists() {
         std::fs::remove_dir(&product).expect("remove the fixture product folder");
+    }
+    match std::fs::remove_file(support.join(format!("{DATA_DIR}.helpers.lock"))) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            panic!("remove the helpers lock: {error}")
+        }
+        _ => {}
     }
     std::fs::remove_dir(support).expect("remove the fixture anchor");
 }

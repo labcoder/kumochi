@@ -99,6 +99,7 @@ impl Shell {
                 for field in NAMES {
                     self.prefs.cancel(field);
                 }
+                self.prefs.cancel_help();
             }
             Escape::CancelPull | Escape::Ignore => {}
         }
@@ -118,6 +119,7 @@ impl Shell {
         } else if NAMES
             .into_iter()
             .any(|field| self.prefs.editing(field) && !self.prefs.field(field).saving)
+            || (self.prefs.help_editing() && !self.prefs.help_saving())
         {
             // An unsaved name in either Settings host is the host's edit, which Esc's order
             // cancels before it dismisses anything; one already saving can't be cancelled.
@@ -347,7 +349,8 @@ impl Shell {
         };
         match stop {
             SpeechStop::Speaker => {
-                self.hold.stops.push(session, press.run, Told::SpeakerOnly);
+                self.hold
+                    .stop_speaker(session, press.run, Told::SpeakerOnly);
                 Stopped::Speaker
             }
             SpeechStop::Run if self.fence_spoken(press.run, session, now) => Stopped::Run,

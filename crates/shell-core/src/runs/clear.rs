@@ -30,6 +30,8 @@ pub enum ClearChatUpdate {
     },
     /// The brain finished cleaning up. The host should not clear its caches again.
     Complete,
+    /// The chat is gone, but old copies can't be removed on this host. Say so; they stay.
+    CleanupUnsupported,
 }
 
 impl Clear {
@@ -121,12 +123,23 @@ impl Runs {
             return None;
         }
         let receipt = Some(Receipt { request, thread });
-        if outcome == ClearChatOutcome::Complete {
+        if matches!(
+            outcome,
+            ClearChatOutcome::Complete | ClearChatOutcome::CleanupUnsupported
+        ) {
             if self.clear.cleanup != receipt {
                 return None;
             }
             self.clear.cleanup = None;
-            return Some(ClearChatUpdate::Complete);
+            // A newer attempt owns the status line, so an older disk reply only retires its
+            // receipt.
+            if self.clear.request != request {
+                return None;
+            }
+            return Some(match outcome {
+                ClearChatOutcome::Complete => ClearChatUpdate::Complete,
+                _ => ClearChatUpdate::CleanupUnsupported,
+            });
         }
         if self.clear.pending != receipt {
             return None;
@@ -139,7 +152,7 @@ impl Runs {
                 let credit = self.invalidate_main_runs(thread, last_run);
                 ClearChatUpdate::CleanupPending { thread, credit }
             }
-            ClearChatOutcome::Complete => return None,
+            ClearChatOutcome::Complete | ClearChatOutcome::CleanupUnsupported => return None,
         };
         self.clear.pending = None;
         Some(update)

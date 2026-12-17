@@ -36,7 +36,7 @@ pub(super) fn connected_on(
     let mut shell = Shell::with_chat(link, chat::Chat::default(), cuts);
     shell.delete_everything = true;
     shell.voice_models = VoiceModels::BOTH;
-    shell.devices = voice_settings::Devices::default();
+    shell.devices = voice_settings::Devices::with::<true, true>();
     let wired = Report::wired(&[Role::Surfaces, Role::Keys, Role::Pointer]);
     let bind = shell.start(wired, now).expect("wired");
     let done = |post: &Post| NativeEvent::Receipt(post.request.answer(Outcome::Done));
@@ -613,7 +613,7 @@ fn a_published_lease_tells_its_lapse_once_and_its_capture_s_end_tells_nothing() 
 }
 
 #[test]
-fn the_pump_wakes_once_at_the_bound_then_at_the_deadline_and_again_after_an_early_tick() {
+fn the_pump_wakes_once_at_the_bound_then_at_the_deadline() {
     let now = Instant::now();
     let (mut shell, heard) = connected(now);
     assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
@@ -624,24 +624,98 @@ fn the_pump_wakes_once_at_the_bound_then_at_the_deadline_and_again_after_an_earl
     assert!(wakes.is_empty(), "each instant once");
     land(&mut shell, excludes, now);
     assert_eq!(owed(&mut shell), (vec![], vec![now + LIFETIME]));
-    let early = (now + LIFETIME)
-        .checked_sub(Duration::from_nanos(1))
-        .expect("the instant before the deadline");
-    tick(&mut shell, early);
-    assert_eq!(shell.capture.stand(), Stand::Granted);
-    assert_eq!(
-        owed(&mut shell),
-        (vec![], vec![now + LIFETIME]),
-        "an early tick is woken again"
-    );
-    let other = CaptureFor::Gesture(GestureId(8));
-    assert!(shell.apply(done(1, other)).is_none());
-    assert_eq!(owed(&mut shell), (vec![], vec![]), "and only once");
-    tick(&mut shell, now + LIFETIME);
+    shell.native(NativeEvent::Woke(now + LIFETIME), now + LIFETIME);
     assert_eq!(shell.capture.stand(), Stand::Restoring);
     let (restores, wakes) = owed(&mut shell);
     assert_eq!(ops(&restores), each(Op::Restore, &COVERED));
     assert_eq!(wakes.len(), 0);
+    assert_eq!(sent(&heard).len(), 0);
+}
+
+/// The acquire's bound timer can still be out when the granted lease arms its later deadline:
+/// its delivery is not the lease's wake, so it arms nothing again.
+#[test]
+fn a_wake_earlier_than_the_lease_deadline_does_not_arm_it_again() {
+    let now = Instant::now();
+    let (mut shell, heard) = connected(now);
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
+    let (snapshots, wakes) = owed(&mut shell);
+    assert_eq!(wakes, [now + BOUND]);
+    read(&mut shell, snapshots, 0, now);
+    let (excludes, _) = owed(&mut shell);
+    land(&mut shell, excludes, now);
+    assert_eq!(owed(&mut shell), (vec![], vec![now + LIFETIME]));
+    shell.native(NativeEvent::Woke(now + BOUND), now + BOUND);
+    assert_eq!(
+        owed(&mut shell),
+        (vec![], vec![]),
+        "the bound's timer is spent"
+    );
+    assert_eq!(shell.capture.stand(), Stand::Granted);
+    assert_eq!(sent(&heard).len(), 0);
+}
+
+/// The lease's own wake delivered before its instant is armed again exactly once; an
+/// unrelated tick after it is not.
+#[test]
+fn the_lease_wake_delivered_early_is_armed_again_once() {
+    let now = Instant::now();
+    let (mut shell, heard) = connected(now);
+    granted(&mut shell, 0, now);
+    let deadline = now + LIFETIME;
+    assert_eq!(owed(&mut shell), (vec![], vec![deadline]));
+    let early = deadline
+        .checked_sub(Duration::from_nanos(2))
+        .expect("before the deadline");
+    shell.native(NativeEvent::Woke(deadline), early);
+    assert_eq!(owed(&mut shell), (vec![], vec![deadline]), "armed again");
+    tick(&mut shell, early + Duration::from_nanos(1));
+    assert_eq!(owed(&mut shell), (vec![], vec![]), "and only once");
+    assert_eq!(shell.capture.stand(), Stand::Granted);
+    assert_eq!(sent(&heard).len(), 0);
+}
+
+/// A capture ended before its deadline arms no wake for it again, even while its restores are
+/// still out.
+#[test]
+fn an_aborted_lease_is_not_armed_again() {
+    let now = Instant::now();
+    let (mut shell, heard) = connected(now);
+    granted(&mut shell, 0, now);
+    let deadline = now + LIFETIME;
+    assert_eq!(owed(&mut shell), (vec![], vec![deadline]));
+    assert!(shell.apply(done(1, HOLD)).is_none());
+    let (restores, wakes) = owed(&mut shell);
+    assert_eq!(ops(&restores), each(Op::Restore, &COVERED));
+    assert_eq!(wakes, Vec::<Instant>::new());
+    tick(&mut shell, now + Duration::from_millis(1));
+    assert_eq!(owed(&mut shell), (vec![], vec![]), "its deadline is spent");
+    land(&mut shell, restores, now);
+    assert_eq!(shell.capture.stand(), Stand::Idle);
+    shell.native(NativeEvent::Woke(deadline), deadline);
+    assert_eq!(owed(&mut shell), (vec![], vec![]));
+    assert_eq!(sent(&heard).len(), 0);
+}
+
+/// One deadline arms one wake: shared pump ticks, even before the lease's instant, ask for
+/// nothing more. One 250 ms acquire bound plus ticks at +1..+4 ms used to request it five times.
+#[test]
+fn unrelated_ticks_do_not_arm_the_lease_wake_again() {
+    let now = Instant::now();
+    let (mut shell, heard) = connected(now);
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
+    assert_eq!(owed(&mut shell).1, [now + BOUND]);
+    for ms in [1, 2, 3, 4] {
+        tick(&mut shell, now + Duration::from_millis(ms));
+        assert!(owed(&mut shell).1.is_empty(), "{ms} ms");
+    }
+    assert_eq!(shell.capture.stand(), Stand::Acquiring);
+    shell.native(NativeEvent::Woke(now + BOUND), now + BOUND);
+    assert!(
+        owed(&mut shell).1.is_empty(),
+        "the bound's own wake arms nothing"
+    );
+    assert_eq!(shell.capture.stand(), Stand::Idle);
     assert_eq!(sent(&heard).len(), 0);
 }
 
@@ -696,6 +770,8 @@ fn a_failed_snapshot_or_a_shown_panel_s_missing_window_grants_nothing() {
 fn capture_fails_closed_while_the_popout_exists_or_its_binding_is_missing() {
     let now = Instant::now();
     let (mut shell, heard) = connected(now);
+    tests::profile(&mut shell, 1);
+    drop(sent(&heard));
     shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
     let generation = shell.popout().expect("window requested").generation;
     assert_eq!(
@@ -739,6 +815,8 @@ fn capture_fails_closed_while_the_popout_exists_or_its_binding_is_missing() {
 fn a_lapsed_capture_must_end_before_it_can_show_a_new_window() {
     let now = Instant::now();
     let (mut shell, heard) = connected(now);
+    tests::profile(&mut shell, 1);
+    drop(sent(&heard));
     granted(&mut shell, 0, now);
     shell.capture.publish(LeaseGeneration(1), 1, HOLD);
     shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
@@ -1012,10 +1090,17 @@ fn a_saved_opt_out_does_not_cancel_a_quit_question_already_waiting_for_capture()
 fn reconnect_waits_for_the_old_captures_deadline_without_restoring_early() {
     let now = Instant::now();
     let (mut shell, heard) = connected(now);
+    tests::profile(&mut shell, 1);
+    drop(sent(&heard));
     granted(&mut shell, 0, now);
     shell.capture.publish(LeaseGeneration(1), 1, HOLD);
     shell.apply(LinkEvent::State(LinkState::Reconnecting));
     shell.apply(LinkEvent::Connected(Session::detached(2, Incarnation(1))));
+    assert!(
+        shell
+            .apply(tests::settings_at(2, DockPosition::Center))
+            .is_none()
+    );
     shell.apply(done(2, HOLD));
     assert_eq!(shell.capture.stand(), Stand::Granted);
     assert_eq!(asks(&mut shell), []);

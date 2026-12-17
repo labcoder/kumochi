@@ -294,7 +294,7 @@ impl Coordinator {
     /// granted send has carried yet is recorded as withdrawn; once one has, the turn keeps what it
     /// carried, unless that send wrote none of it.
     pub(super) fn pictures_off(&mut self, effects: &mut Vec<Effect>) {
-        for run in self.ending.iter_mut().chain(self.current.as_mut()) {
+        for run in self.ending.iter_mut().chain(self.current.owned_mut()) {
             let Some(screen) = run
                 .screen
                 .as_mut()
@@ -316,7 +316,7 @@ impl Coordinator {
         }
         self.revoke_pictures();
         // A Claude Code launch resends its written digest on every native turn, so it ends too.
-        if let Some(run) = self.current.as_ref().filter(|run| {
+        if let Some(run) = self.current.live().filter(|run| {
             (matches!(run.screen(), Some(Screen::Withdrawn))
                 && (run.key_granted || self.code_picture_grants(run.id).next().is_some()))
                 || self.code_digest_grant(run.id)
@@ -438,7 +438,7 @@ impl Coordinator {
         run: kumochi_protocol::message::RunId,
         effects: &mut Vec<Effect>,
     ) -> bool {
-        let Some(current) = self.current.as_mut().filter(|current| current.id == run) else {
+        let Some(current) = self.current.live_mut().filter(|current| current.id == run) else {
             return false;
         };
         if current.unsent_typed_picture() {
@@ -458,7 +458,7 @@ impl Coordinator {
         epoch: u64,
         through: u32,
     ) -> Option<kumochi_protocol::message::RunId> {
-        let run = self.current.as_ref()?;
+        let run = self.current.live()?;
         matches!(
             run.screen.as_ref()?.origin,
             PictureOrigin::Typed(key) if key.epoch == epoch && key.turn <= through
@@ -469,7 +469,7 @@ impl Coordinator {
     /// The current run's screen, for tests outside the coordinator.
     #[cfg(test)]
     pub(crate) fn current_screen(&self) -> Option<&crate::context::Screen> {
-        self.current.as_ref().and_then(super::Run::screen)
+        self.current.live().and_then(super::Run::screen)
     }
 
     /// Starts typed turn `turn` carrying `screen` for `recipient`, as a typed screen turn will.
@@ -496,13 +496,30 @@ impl Coordinator {
         effects
     }
 
+    /// Whether the choice a pending hold was pinned to moved under it: a repeat is admitting
+    /// (which refuses the hold anyway) or another run took the slot it would replace. A run
+    /// that merely ends leaves the pin empty, and `submit_hold` answers that case itself.
+    pub(crate) fn hold_pin_moved(&self, snapshot: Option<&HoldSnapshot>) -> bool {
+        if self.current.repeat().is_some() {
+            return true;
+        }
+        let Some(snapshot) = snapshot else {
+            return false;
+        };
+        matches!(
+            self.replacement_for(snapshot.thread),
+            Some(working) if Some(working) != snapshot.working
+        )
+    }
+
     pub(crate) fn admits_hold(&self, snapshot: &HoldSnapshot) -> bool {
         !(snapshot.cancel.load(Ordering::SeqCst)
             || snapshot.thread.is_some() != snapshot.generation.is_some()
             || snapshot
                 .thread
                 .is_some_and(|thread| self.deleting_thread(thread))
-            || !self.answers(snapshot))
+            || !self.answers(snapshot)
+            || self.current.repeat().is_some())
     }
 
     /// Whether `hold` can still answer: its kind's sign-in from when it began is still ready, and
@@ -524,7 +541,7 @@ impl Coordinator {
     pub(crate) fn cancel_current_hold(&mut self) -> Vec<Effect> {
         let key = self
             .current
-            .as_ref()
+            .live()
             .and_then(|run| run.hold.as_ref())
             .map(|hold| hold.key);
         key.map_or_else(Vec::new, |key| self.cancel_hold(key))
@@ -546,7 +563,7 @@ impl Coordinator {
     pub(crate) fn cancel_hold(&mut self, key: HoldKey) -> Vec<Effect> {
         let Some(current) = self
             .current
-            .as_ref()
+            .live()
             .filter(|run| run.hold.as_ref().is_some_and(|hold| hold.key == key))
         else {
             return Vec::new();
@@ -565,7 +582,7 @@ impl Coordinator {
     }
 
     pub(super) fn hold_valid(&self) -> bool {
-        self.current.as_ref().is_none_or(|run| {
+        self.current.live().is_none_or(|run| {
             run.hold.as_ref().is_none_or(|hold| {
                 !hold.cancel.load(Ordering::SeqCst)
                     && !self.deleting_thread(run.thread)
@@ -576,7 +593,9 @@ impl Coordinator {
     }
 
     pub(super) fn fence_hold_input(&self, input: &Input) {
-        let Some(run) = &self.current else { return };
+        let Some(run) = self.current.live() else {
+            return;
+        };
         let Some(hold) = &run.hold else { return };
         let invalid = match input {
             Input::Delete { thread, .. }

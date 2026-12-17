@@ -3203,7 +3203,13 @@ async fn a_sign_out_from_the_shell_sends_the_gate_it_moved_at_once() {
     );
     let sign_out = ControlToBrain::AccountOp(AccountOp::SignOut);
     assert!(matches!(
-        brain.control_frame(sign_out, 0, &mut link, &mut None),
+        brain.control_frame(
+            sign_out,
+            0,
+            &mut link,
+            &mut None,
+            &mut crate::runtime::preview::PreviewWork::default()
+        ),
         Ok(None)
     ));
     assert_eq!(gates(&mut output), [ScreenHolds::Off(ScreenOff::NotReady)]);

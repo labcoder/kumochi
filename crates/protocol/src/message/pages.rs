@@ -109,6 +109,17 @@ pub struct TaskTotals {
     pub earlier: u32,
     /// Tasks with no real activity for over [`TaskFact::QUIET_MS`].
     pub sleeping: u32,
+    /// The one admitted working task, when this list holds it. It stays in its saved bucket
+    /// above; a reader that shows it as Working moves it there. A reader reads the page again
+    /// only when this names a different run than its newest announcement, or when a committed
+    /// change invalidates the list; `None` is not evidence that the task stopped, since a list
+    /// that excludes it reports none too.
+    ///
+    /// The payload is positional, so this field's place between `sleeping` and `as_of_ms` is part
+    /// of the wire: a later field goes after `as_of_ms`, never between existing ones, unless the
+    /// payload is versioned on purpose. An optional field is not a compatibility story, since an
+    /// old reader doesn't skip what it doesn't know; the task-page fixture pins both layouts.
+    pub working: Option<TaskWorking>,
     /// Unix milliseconds the states were read at, which a page's task facts share.
     pub as_of_ms: i64,
 }
@@ -161,6 +172,15 @@ pub struct ThreadRow {
 
 /// The most bytes of [`ThreadRow::last_line`].
 pub const MAX_LAST_LINE_BYTES: usize = 200;
+
+/// The working task as one task list holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskWorking {
+    /// The admitted task and run.
+    pub task: WorkingTask,
+    /// The state it's saved in, which the list's totals still count it in.
+    pub saved: TaskState,
+}
 
 /// How many awake tasks need you and how many sleep, over every live task.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,6 +284,8 @@ pub enum HistoryFailureCause {
     AnthropicCredit,
     /// Claude Code confirmed it was signed out.
     ClaudeCodeSignedOut,
+    /// The session's model request budget ran out.
+    LiveBudgetSpent,
 }
 
 /// What is known about a saved failure's delivery.
@@ -480,6 +502,12 @@ mod tests {
                 &[8, 3],
             ),
             (
+                PageEventKind::FailedHeldTurn {
+                    screen: HeldScreen::Unsent,
+                },
+                &[8, 4],
+            ),
+            (
                 PageEventKind::ConnectionFailed {
                     failure: HistoryFailure {
                         cause: HistoryFailureCause::ChatGptSignIn,
@@ -508,6 +536,16 @@ mod tests {
                     screen: None,
                 },
                 &[9, 4, 2, 0],
+            ),
+            (
+                PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::LiveBudgetSpent,
+                        delivery: DeliveryProof::Unproven,
+                    },
+                    screen: None,
+                },
+                &[9, 5, 3, 0],
             ),
         ];
         let events = kinds
@@ -598,19 +636,30 @@ mod tests {
             assert!(!shown.contains("needle"), "{shown}");
             assert!(!shown.contains(&format!("{:?}", b"needle")), "{shown}");
         }
-        let window = DataToShell::TaskPage {
+        let working = TaskWorking {
+            task: WorkingTask {
+                thread: ThreadId(7),
+                run: RunId(9),
+            },
+            saved: TaskState::Earlier,
+        };
+        // The totals are positional, so both layouts are pinned: an absent `working` is no bytes
+        // where a present one is four, and the timestamp after it stays nonzero either way.
+        let totals = |working| TaskTotals {
+            needs_you: 1,
+            done: 2,
+            earlier: 3,
+            sleeping: 4,
+            working,
+            as_of_ms: 5,
+        };
+        let window = |working| DataToShell::TaskPage {
             request: 9,
             result: TaskResult::Window {
                 tasks: Vec::new(),
                 previous: None,
                 next: Some(edge),
-                totals: TaskTotals {
-                    needs_you: 1,
-                    done: 2,
-                    earlier: 3,
-                    sleeping: 4,
-                    as_of_ms: 5,
-                },
+                totals: totals(working),
             },
         };
         let changed = DataToShell::TaskPage {
@@ -623,8 +672,14 @@ mod tests {
         };
         for (page, bytes) in [
             (
-                window,
-                &[29, 9, 0, 0, 0, 1, 10, 7, 0, 0xac, 2, 1, 2, 3, 4, 10][..],
+                window(None),
+                &[29, 9, 0, 0, 0, 1, 10, 7, 0, 0xac, 2, 1, 2, 3, 4, 0, 10][..],
+            ),
+            (
+                window(Some(working)),
+                &[
+                    29, 9, 0, 0, 0, 1, 10, 7, 0, 0xac, 2, 1, 2, 3, 4, 1, 7, 9, 0, 10,
+                ][..],
             ),
             (changed, &[29, 9, 1]),
             (narrow, &[29, 9, 2]),

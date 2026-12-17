@@ -8,10 +8,11 @@ use nsh_core::element::{Runtime, computed, create_root};
 
 use super::{Conversation, DEFAULT_ASSISTANT_NAME, RowKey};
 use crate::platform::shell::Shell;
+use crate::words::catalog;
 
 #[test]
 fn day_labels_use_the_events_offset_and_local_calendar_midnight() {
-    use super::{Day, Strings, date_label_on, day_at, local_day};
+    use super::{Day, date_label_on, day_at, local_day};
     use time::{Month, UtcDateTime, UtcOffset};
 
     let date_at = |utc: UtcDateTime| {
@@ -31,7 +32,7 @@ fn day_labels_use_the_events_offset_and_local_calendar_midnight() {
     assert_eq!(day_at(-1, |_| None), Day(-1));
     assert_eq!(local_day(i64::MIN), Day(-106_751_991_168));
 
-    let strings = Strings::english();
+    let strings = catalog();
     assert_eq!(date_label_on(Day(0), Day(0), &strings), "Today");
     assert_eq!(date_label_on(Day(-1), Day(0), &strings), "Yesterday");
     assert_eq!(date_label_on(Day(60), Day(0), &strings), "Mar 2, 1970");
@@ -60,6 +61,7 @@ fn settings(generation: u64, alias: &str) -> LinkEvent {
             shortcut: ShortcutView::Default,
             appearance: kumochi_protocol::message::AppearanceSettings::default(),
             warn_on_working_quit: true,
+            help_instructions: None,
         },
         answer: false,
     }
@@ -186,6 +188,7 @@ fn a_coalesced_replacement_retires_stored_text_even_when_the_row_key_is_reused()
 }
 
 fn assert_replacement_before_a_frame() {
+    use crate::platform::shell::chat::PreviewShown;
     use kumochi_protocol::message::{DataToBrain, EventId, PageEvent, PageEventKind, PageOf};
     use kumochi_shell_core::link::PageSend;
 
@@ -235,10 +238,24 @@ fn assert_replacement_before_a_frame() {
     });
     view.page.with(|p| assert_eq!(p.assistant, "PrivateAlias"));
     body.with(|(s, cut)| assert_eq!((s.as_str(), *cut), ("private stored answer", false)));
+    shell.chat.fixture_preview(
+        RowKey::Event(key),
+        "https://example.com/page",
+        PreviewShown::Loaded(kumochi_protocol::preview::PreviewText {
+            title: Some("an old card".into()),
+            ..Default::default()
+        }),
+    );
+    assert_eq!(view.previews(RowKey::Event(key)).len(), 1);
 
     replace(&mut shell, 2, "AnotherAlias", "another stored answer");
     root.run(|| view.changed());
     view.page.with(|p| assert_eq!(p.assistant, "AnotherAlias"));
     body.with(|(s, cut)| assert_eq!((s.as_str(), *cut), ("another stored answer", false)));
+    assert_eq!(
+        view.previews(RowKey::Event(key)),
+        Vec::new(),
+        "a replaced history shows no old card under a reused key"
+    );
     root.dispose();
 }

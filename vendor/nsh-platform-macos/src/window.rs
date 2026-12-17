@@ -58,8 +58,9 @@ use objc2_app_kit::{
     NSColor, NSEvent, NSEventType, NSFloatingWindowLevel, NSNormalWindowLevel, NSPanel,
     NSProgressIndicator, NSProgressIndicatorStyle, NSRequestUserAttentionType, NSResponder,
     NSScreen, NSStatusWindowLevel, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton, NSWindowCollectionBehavior,
-    NSWindowDelegate, NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask,
+    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowAnimationBehavior, NSWindowButton,
+    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOcclusionState, NSWindowOrderingMode,
+    NSWindowStyleMask,
 };
 use objc2_core_graphics::kCGDesktopIconWindowLevel;
 use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
@@ -301,7 +302,9 @@ fn make_window(
                 defer: false
             ]
         };
-        Retained::into_super(Retained::into_super(panel))
+        let panel: Retained<NSWindow> = Retained::into_super(Retained::into_super(panel));
+        own_ordering(&panel);
+        panel
     } else {
         new_window(mtm, rect, style, focusable, false, in_background(mtm))
     };
@@ -333,7 +336,16 @@ pub(crate) fn new_window(
             defer: false
         ]
     };
-    Retained::into_super(window)
+    let window: Retained<NSWindow> = Retained::into_super(window);
+    own_ordering(&window);
+    window
+}
+
+/// Turns AppKit's own animation of `window` coming and going off: the app draws that itself, and
+/// while AppKit's runs too, the window server holds this thread's layer commits back, 65 to 100 ms
+/// at a time on a 120 Hz display.
+fn own_ordering(window: &NSWindow) {
+    window.setAnimationBehavior(NSWindowAnimationBehavior::None);
 }
 
 /// Sets whether `window` may become key, when it is one of NSH's.

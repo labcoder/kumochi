@@ -2,13 +2,11 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use async_channel::{Receiver, Sender};
-use kumochi_shell_core::strings::Strings;
 use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
 use nsh_core::element::{
     Component, Environment, IntoElement, NoEvent, Root, Scope, SharedString, computed, signal,
@@ -24,8 +22,11 @@ use nsh_core::{
 };
 use nsh_platform_windows::DWriteTextEngine;
 
+use super::Conversation;
 use super::answer::{document, rich};
 use crate::platform::app::app_capabilities;
+use crate::platform::shell::chat::Chat;
+use crate::words::catalog;
 
 thread_local! {
     static BODY: RefCell<Option<(String, Receiver<String>)>> = const { RefCell::new(None) };
@@ -47,7 +48,10 @@ impl Component for App {
         });
         rich(
             document(computed(move || (body.get(), false))),
-            &Rc::new(Strings::english()),
+            &catalog(),
+            Conversation::new(Chat::default()),
+            kumochi_shell_core::threads::chat::RowKey::Answer(kumochi_protocol::message::RunId(0)),
+            |_| {},
         )
     }
 }

@@ -3,14 +3,15 @@
 use std::time::Duration;
 
 use kumochi_protocol::message::{
-    DeliveryProof, DraftId, EventId, HistoryFailureCause, RunId, ShortcutChord, ThreadId,
+    DeliveryProof, DraftId, EventId, HeldScreen, HistoryFailureCause, RepeatHow, RunId,
+    ShortcutChord, ThreadId,
 };
 use kumochi_shell_core::input::shortcut;
 use kumochi_shell_core::runs::Shown;
 use kumochi_shell_core::runs::{Asking, RepeatRefusal};
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::HistoryEdge;
-use kumochi_shell_core::threads::chat::{Answer, Delivery, Mine, Notice, Repeat, Row, RowKey};
+use kumochi_shell_core::threads::chat::{Answer, Delivery, Mine, Notice, Row, RowKey};
 use nsh_base::text_view::Document;
 use nsh_base::theme;
 use nsh_core::canvas::{LineCap, LineJoin};
@@ -165,7 +166,8 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
     };
     let body = writing.is_none().then(|| words(c, key));
     let current = computed(move || list.cursor.get() == Some(key));
-    let rich = body.filter(|_| !mine).map(answer::document);
+    let source = body.filter(|_| !mine);
+    let rich = source.map(answer::document);
     let focus = signal(0_u64);
     let name = names(&strings, speaker, writing, rich, body, focus, current);
     let target = element_ref();
@@ -188,7 +190,9 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
                 selected: current.get(),
                 ..Default::default()
             })
-            .child(answer::rich(document, &strings))
+            .child(answer::rich(document, &strings, c, key, move |input| {
+                list.send(input);
+            }))
             .into_element()
     } else {
         message_text(writing, body, name, focus, current, target, row)
@@ -344,9 +348,11 @@ fn delivery_line(
     let reason = match mine.asking {
         Asking::Refused(why) => Some(strings.get(match why {
             RepeatRefusal::Offline => Text::TurnOffline,
-            RepeatRefusal::Busy => Text::TurnBusy,
+            RepeatRefusal::Busy => Text::ChatRepeatBusy,
+            RepeatRefusal::TaskWorking => Text::ChatRepeatTaskWorking,
             RepeatRefusal::Superseded => Text::ChatRepeatSuperseded,
             RepeatRefusal::Unrepeatable => Text::ChatRepeatRefused,
+            RepeatRefusal::ModelUnavailable => Text::ChatRepeatModelUnavailable,
         })),
         _ => None,
     };
@@ -355,13 +361,16 @@ fn delivery_line(
             .accessibility_live_region(|| LiveRegion::Polite)
             .child(caption(reason))
     });
-    let Some(how) = mine.repeat.how() else {
+    let Some(how) = mine.repeat else {
         return line.children(reason);
     };
     let sending = mine.asking == Asking::Sending;
     let label = strings.get(match mine.repeat {
         _ if sending => Text::ChatSending,
-        Repeat::AskAgain => Text::ChatAskAgain,
+        Some(RepeatHow::TryAgain) if mine.screen == Some(HeldScreen::Unsent) => {
+            Text::ChatTryAgainWithoutScreenshot
+        }
+        Some(RepeatHow::AskAgain) => Text::ChatAskAgain,
         _ => Text::ChatTryAgain,
     });
     let name = body.map_or_else(
@@ -403,6 +412,7 @@ fn cause(cause: HistoryFailureCause) -> (Text, Option<Text>) {
             Text::ChatCauseClaudeSignedOut,
             Some(Text::AccountSignInAgain),
         ),
+        HistoryFailureCause::LiveBudgetSpent => (Text::ChatCauseLiveBudgetSpent, None),
     }
 }
 
@@ -476,10 +486,10 @@ fn issue(list: List, event: EventId, draft: DraftId) -> View {
         )
     };
     let visit = list.visit.get();
-    let press = move |input| {
+    let press = move |input: Input| {
         move || {
             if list.accepts(visit) {
-                list.send(input);
+                list.send(input.clone());
             }
         }
     };
@@ -653,14 +663,11 @@ fn actions(
     current: Memo<bool>,
     row: Row,
 ) -> View {
-    let Row::Mine(Mine {
-        screenshot_left, ..
-    }) = row
-    else {
+    let Row::Mine(Mine { screen, .. }) = row else {
         return copy(strings, body, Some(assistant), current);
     };
     let copy = copy(strings, body, None, current);
-    if !screenshot_left {
+    if !screen.is_some_and(HeldScreen::is_picture) {
         return copy;
     }
     view()
@@ -884,11 +891,11 @@ fn rule() -> View {
 mod tests {
     use super::*;
     use crate::platform::shortcut::names::TALK;
-    use kumochi_shell_core::strings::Strings;
+    use crate::words::catalog;
 
     #[test]
     fn the_greeting_offers_the_talk_shortcut_only_when_keys_are_wired() {
-        let strings = Strings::english();
+        let strings = catalog();
         let chord = ShortcutChord::new(2 | 64, Some(9)).unwrap();
         assert_eq!(greeting_hint(&strings, None), "Type a message below.");
         let keys = if cfg!(target_os = "macos") {
@@ -902,8 +909,8 @@ mod tests {
         );
     }
 
-    /// A greeting already shown stops naming the talk keys once they're lost. Mutations: read the
-    /// build's report; read the keys' state once.
+    /// A greeting already shown stops naming the talk keys once they're lost, on a host that
+    /// had them. Mutations: read the build's report; read the keys' state once.
     #[test]
     fn a_shown_greeting_drops_the_talk_keys_once_the_keys_are_lost() {
         use nsh_core::element::{Component, NoEvent, Root, Scope};
@@ -916,8 +923,9 @@ mod tests {
             type Event = NoEvent;
 
             fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+                crate::platform::shortcut::arm_keys();
                 crate::platform::shortcut::lose_keys_later();
-                greeting_caption(&Strings::english())
+                greeting_caption(&catalog())
             }
         }
 
@@ -945,7 +953,7 @@ mod tests {
 
     #[test]
     fn failed_message_captions_claim_only_the_recorded_delivery() {
-        let strings = Strings::english();
+        let strings = catalog();
         for (receipt, expected) in [
             (Delivery::Sent, None),
             (

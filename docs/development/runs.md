@@ -229,6 +229,12 @@ request.
 
 `StepShown`, `StepReady` and `StepFailed` validate lifetime indices and the run that committed
 the step.
+Both sides log why a drawing stopped, content-free: the shell's presenter logs each `StepFailed`
+with its `SceneFailure` reason and each `SceneFailed` as it sends them (and NativeShell a scene it
+refuses because it draws nothing), and the brain logs the reason it takes for a committed step,
+a live scene's `SceneFailed`, and its own preparation's error code when a step fails to lay out
+there. When one of these ends an open call, the brain also logs `draw call stopped` with the code
+the model hears. The shell's line is written before the send, so it doesn't prove delivery.
 Bad observations or held-scene cuts break the connection; removed scenes are stale. Pending
 thread deletion holds late drawing frames until the outcome: a refusal releases them in
 order, while a hide or removal discards them and retires the canonical scenes. A run's owed
@@ -292,26 +298,36 @@ was already enqueued.
 
 `DataToBrain::Repeat` sends a stored message again ([ipc](ipc.md#repeating-a-message)). The
 coordinator counts and admits it as a typed turn (`coordinator/delete.rs`): a delete pending or
-fenced, the preview, or replacement consent that doesn't match the working task answers
-`TurnRefused` before it gets a run, and so does a run already current in the thread, since
-replacing it could lose a repeat that's answering. Otherwise it starts a run in the message's thread with no
-words of its own. Its first store op is `StoreOp::BeginRepeat`, so the store decides whether
-the event can be repeated and copies its words ([store](store.md#repeats)). A refusal there
-fails the run with `NotRepeatable`, as a local turn the store refuses fails. A repeat carries no
-screenshot. Like a typed turn, a repeat replaces another thread's current run when it starts, so
-a repeat the store then refuses has still ended that run.
+fenced, the preview, replacement consent that doesn't match the working task, a repeat already
+waiting, or a live run in the message's own thread answers `TurnRefused` before it gets a run.
+Otherwise its first store op is `StoreOp::BeginRepeat`, so the store decides whether the event
+can be repeated and copies its words ([store](store.md#repeats)). While another run is live,
+that begin is written first and the run keeps running: the store's answer decides, so a refused
+repeat stops nothing. Once the store accepts it, the live run ends `Interrupted(Replaced)` and
+the repeat is built and named after it, its engine starting only once that outcome is queued.
+A refusal of that written begin answers the turn as a refusal with nothing current
+does: the row reads `NotRepeatable` for a message that can't be repeated. A repeat that
+starts with nothing current is an ordinary turn, so the store's refusal fails its run
+instead. A repeat carries no screenshot.
+
+A hold can't start while a repeat is admitting (`HoldFailure::Busy`), and a pending hold is
+cancelled when a turn takes the owner or the run it would replace moves to another; a run
+that merely ends leaves it pending, and its submit answers a pin that moved. A typed turn is
+refused while a repeat is admitting. A `Stop`
+of the live run ends it, and the admitted repeat still starts; the shell's cancel of its sent
+repeat stops it once it's named.
 
 The shell's half is `Runs::ask_repeat` and `Runs::decide_repeat` (`runs/repeat.rs`). A press asks
 once; a second press while it's asked or sent does nothing. In NativeShell, input custody decides
-the press first (a canned press: it waits for its pair or asks about a working task), and its
-`Send` goes as `Claimed::Repeat`, which decides with the working task custody confirmed. The
-decision uses the ask up unless it waits for its pair or asks about a working task, and right before it sends it re-checks that
+the press first: a repeat is a canned press that waits for its pair and never asks about a
+working task, since it can't stop one. Its `Send` goes as `Claimed::Repeat`, and the decision
+refuses with `TaskWorking` while a task works, and uses the ask up otherwise. Right before it sends it re-checks that
 the pair it was pressed on is up, that no turn was sent since (a message typed meanwhile goes
 first: `Superseded`), that the selection hasn't moved and that the page still offers it that way
 (`Unrepeatable`). That last check narrows the case above to a page read before its message was
 repeated. The repeat goes on the submitted turns with no words, so a refusal gives nothing back
 to the box; its run's first state settles it, and a `TurnRefused` leaves its reason on the
-message's row. The store's `NotRepeatable` fails the run, which shows as any other failure does.
+message's row.
 The live `Runs::retry` of a failed run's typed text is separate and unchanged.
 
 ## Ids and staleness
@@ -360,9 +376,11 @@ sequenceDiagram
   whitespace only) starts nothing.
 - **A thread's events stay in run order.** A new turn's write waits until every older run's
   outcome is queued, so a replaced run's last text lands before the new turn and the new engine
-  starts only after its predecessor is stored. The shell still hears the old run's `Interrupted`
-  and the new run's `Thinking` at once. A held turn that is stopped or replaced in turn is
-  still stored, then its outcome, in order.
+  starts only after its predecessor is stored. A repeat admitted behind a live run is the one
+  exception: its begin is written first, so the store can refuse it before that run is stopped,
+  and its build waits until the run it replaces has its outcome queued. The shell still hears
+  the old run's `Interrupted` and the new run's `Thinking` at once. A held turn that is stopped
+  or replaced in turn is still stored, then its outcome, in order.
 - **A step is sent only after it's committed.** When the engine's round completes while a step is
   still in the store, the run ends right after that step is stored and sent.
 - **Data keeps the engine's order.** Text the engine produces after a pending step waits behind
@@ -418,6 +436,19 @@ never lost:
 | A store write failed | `failed(store)` | at once |
 
 `revealed` keeps only indices of steps already sent to the shell, each once, in order.
+
+A run's first turn to failure logs one warning, `run failed`, with the run id, the failure's kind
+and the source line that chose it (`#[track_caller]` through `Coordinator::fail` and `end`), so a
+generic `failed(engine)`, which the store keeps as `engine` alone, still names its site. When the
+engine's ending failed it, the line also names that ending's kind and sub-kind, any HTTP status
+the provider or local server gave, and a provider's code and parameter as this build's fixed
+names, as `finish=failed/provider status=400 code=InvalidRequest param=Reasoning` or
+`finish=failed/stream/truncated`; the provider's body never appears. That
+includes an ending whose last write fails after `done`, a Stop or a replacement, logged once as
+`Store` however often the write is retried. The line names the file from the crate's `src` folder
+on, `/`-separated, so no build path reaches the log, and carries no text, tool arguments or
+model ids. Runs that a crash left active and the next start marks `failed(crash)` are the one
+exception: startup logs only how many there were (`crashed_runs`), not a line per run.
 
 ### Draining a spoken run
 
@@ -505,7 +536,10 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   so a later sign-in never answers it: `SignInNeeded` for `ChatGPT`, and `ModelUnavailable` with
   Open Settings for another kind, since a notice's Sign in starts `ChatGPT`'s. Before the
   binding, a change to a kind takes that kind out of the arrival, and the run fails once no kind
-  is left; after it, only a change to the route's own kind matters. A catalog-only change keeps
+  is left. The local kind's arrival tag stays, since only the first build's choice says whether
+  the run was local: a local choice whose server is gone or replaced fails `LocalMoved`, and a
+  run pinned elsewhere is never told it was local. After the binding, only a change to the
+  route's own kind matters. A catalog-only change keeps
   the run. Any other change, a sign-out the account accepted included, cancels the engine and
   fails the run with the reason. Another sign-in on the kind is `SignInNeeded` for `ChatGPT` and
   `ModelUnavailable` with Open Settings for another kind (`Coordinator::refusal`). A held ask for

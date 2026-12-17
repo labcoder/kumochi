@@ -128,13 +128,16 @@ pub struct DisplayWatch {
 
 impl DisplayWatch {
     #[must_use]
-    pub fn new(changed: impl Fn() + 'static, _mtm: MainThreadMarker) -> Self {
+    pub fn new(changed: impl Fn() + 'static, mtm: MainThreadMarker) -> Self {
         // SAFETY: a constant AppKit exports.
         let name = unsafe { NSApplicationDidChangeScreenParametersNotification };
         Self {
-            _observer: Observer::new(&NSNotificationCenter::defaultCenter(), name, move |_| {
-                changed();
-            }),
+            _observer: Observer::new(
+                &NSNotificationCenter::defaultCenter(),
+                name,
+                move |_| changed(),
+                mtm,
+            ),
         }
     }
 }
@@ -169,7 +172,7 @@ pub struct TransparencyWatch {
 
 impl TransparencyWatch {
     #[must_use]
-    pub fn new(reduced: impl Fn(bool) + 'static, _mtm: MainThreadMarker) -> Self {
+    pub fn new(reduced: impl Fn(bool) + 'static, mtm: MainThreadMarker) -> Self {
         let workspace = NSWorkspace::sharedWorkspace();
         // SAFETY: a constant AppKit exports.
         let name = unsafe { NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification };
@@ -177,9 +180,16 @@ impl TransparencyWatch {
         let heard = Rc::clone(&reduced);
         // Subscribed before the first read, so no change falls between the two; both run on the
         // main thread, so the change's read comes after this one.
-        let observer = Observer::new(&workspace.notificationCenter(), name, move |_| {
-            heard(NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency());
-        });
+        let observer = Observer::new(
+            &workspace.notificationCenter(),
+            name,
+            move |_| {
+                heard(
+                    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency(),
+                );
+            },
+            mtm,
+        );
         reduced(workspace.accessibilityDisplayShouldReduceTransparency());
         Self {
             _observer: observer,
@@ -202,7 +212,7 @@ pub struct KeyWatch {
 
 impl KeyWatch {
     #[must_use]
-    pub fn new(keyed: impl Fn(Keyed) + 'static, _mtm: MainThreadMarker) -> Self {
+    pub fn new(keyed: impl Fn(Keyed) + 'static, mtm: MainThreadMarker) -> Self {
         let keyed = Rc::new(keyed);
         let resigned = Rc::clone(&keyed);
         // SAFETY: constants AppKit exports.
@@ -222,6 +232,7 @@ impl KeyWatch {
                             keyed(Keyed::Became(number));
                         }
                     },
+                    mtm,
                 ),
                 Observer::new(
                     &NSNotificationCenter::defaultCenter(),
@@ -231,6 +242,7 @@ impl KeyWatch {
                             resigned(Keyed::Resigned(number));
                         }
                     },
+                    mtm,
                 ),
             ],
         }
@@ -254,13 +266,14 @@ impl Observer {
         center: &NSNotificationCenter,
         name: &NSNotificationName,
         heard: impl Fn(&NSNotification) + 'static,
+        _mtm: MainThreadMarker,
     ) -> Self {
         // SAFETY: the center hands the block a notification that lives for the call.
         let block =
             RcBlock::new(move |note: NonNull<NSNotification>| heard(unsafe { note.as_ref() }));
         let queue = NSOperationQueue::mainQueue();
-        // SAFETY: the block runs on the main queue, on the main thread where it was made, so it
-        // needn't be sendable.
+        // SAFETY: the block runs on the main queue, on the main thread where `_mtm` proves it was
+        // made, so it needn't be sendable.
         let token = unsafe {
             center.addObserverForName_object_queue_usingBlock(
                 Some(name),

@@ -112,7 +112,8 @@ fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
         postcard::to_allocvec(&ErrorKey::NotRepeatable).unwrap(),
         [59]
     );
-    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::NotRepeatable));
+    assert_eq!(postcard::to_allocvec(&ErrorKey::LocalMoved).unwrap(), [60]);
+    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::LocalMoved));
 }
 
 #[test]
@@ -284,11 +285,12 @@ fn spoken_replies_default_appends_a_redacted_settings_snapshot() {
         appearance: crate::message::AppearanceSettings::default(),
         microphone: None,
         warn_on_working_quit: true,
+        help_instructions: None,
     });
     let bytes = postcard::to_allocvec(&message).unwrap();
     assert_eq!(bytes[0], 37);
-    round_trip(&message, Pipe::Control, 38);
-    redacted(&message, Direction::ToShell, "SpokenRepliesDefaulted", 38);
+    round_trip(&message, Pipe::Control, 39);
+    redacted(&message, Direction::ToShell, "SpokenRepliesDefaulted", 39);
     let debug = format!("{message:?}");
     assert!(!debug.contains(name));
     assert!(!debug.contains(&format!("{:?}", name.as_bytes())));
@@ -369,6 +371,8 @@ fn a_held_screens_outcome_appends_a_redacted_control_tag() {
         (HeldScreen::NotIncluded(ScreenClass::NotReady), 1),
         (HeldScreen::Withdrawn, 2),
         (HeldScreen::Screen, 3),
+        // History only: no HoldScreen carries it, so it's pinned by its tag alone.
+        (HeldScreen::Unsent, 4),
     ] {
         assert_eq!(postcard::to_allocvec(&outcome).expect("encodes")[0], tag);
     }
@@ -578,6 +582,7 @@ fn run_origins_screen_choices_and_refusals_round_trip() {
         &ControlToShell::TurnRefused {
             turn: u32::MAX,
             thread: Some(ThreadId(u64::MAX)),
+            reason: Some(crate::message::ErrorKey::NotRepeatable.into()),
         },
         Pipe::Control,
     );

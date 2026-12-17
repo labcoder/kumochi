@@ -1,4 +1,4 @@
-use kumochi_shell_core::presence::navigation::Section;
+use kumochi_shell_core::presence::navigation::{Row, Section};
 use kumochi_shell_core::presence::wanted::{Effect, Event, Surfaces};
 use nsh_core::element::{Runtime, create_root};
 use std::time::Instant;
@@ -13,20 +13,28 @@ fn a_settings_section_follows_the_selected_tab_to_each_host() {
     let admitted = |navigation| Header {
         navigation: signal(navigation),
         admitted: signal(true),
+        row: signal(None),
         targets: None,
     };
     admitted(Navigation::default()).navigate(None, state, |n| {
         n.settings(Some(SettingsTarget::Section(Section::Privacy)))
     });
-    let window = state.selected(Tab::Settings);
+    let window = state.selected(Landing::Tab(Tab::Settings));
     assert_eq!(window.tab(), Tab::Settings);
     assert_eq!(window.section(), Section::Privacy);
     admitted(window).navigate(None, state, |n| {
         n.settings(Some(SettingsTarget::Section(Section::Connections)))
     });
-    let panel = state.selected(Tab::Settings);
+    let panel = state.selected(Landing::Tab(Tab::Settings));
     assert_eq!(panel.tab(), Tab::Settings);
     assert_eq!(panel.section(), Section::Connections);
+    let row = state.selected(Landing::Settings(SettingsTarget::Row(Row::ShowScreen)));
+    assert_eq!(row.tab(), Tab::Settings);
+    assert_eq!(
+        row.section(),
+        Section::Privacy,
+        "the row implies its section"
+    );
 }
 
 #[test]
@@ -40,10 +48,11 @@ fn a_chat_visit_retires_when_the_other_host_takes_the_shared_draft() {
         panic!("the window was asked");
     };
     let conversation = Conversation::new(chat::Chat::default());
-    let state = ViewState::with_chat(conversation);
+    let state = ViewState::with_chat(conversation, None);
     let [panel, window] = [(); 2].map(|()| Header {
         navigation: signal(Navigation::default()),
         admitted: signal(false),
+        row: signal(None),
         targets: None,
     });
     let panel_stamp = state.claim();
@@ -53,6 +62,7 @@ fn a_chat_visit_retires_when_the_other_host_takes_the_shared_draft() {
         state.tasks(),
         move || state.owns(panel_stamp).then_some(chat::Host::Panel(1)),
         natives.clone(),
+        state.fence(),
     );
     let (root, b) = create_root(|| {
         window.chat_mount(
@@ -64,6 +74,7 @@ fn a_chat_visit_retires_when_the_other_host_takes_the_shared_draft() {
                     .then_some(chat::Host::Window(generation))
             },
             natives,
+            state.fence(),
         )
     });
     assert!(reports.is_empty());
@@ -124,10 +135,11 @@ fn a_panel_activated_after_its_mount_enters_chat_and_tasks_as_that_opening() {
     let _entered = runtime.enter();
     let (natives, reports) = async_channel::unbounded();
     let conversation = Conversation::new(chat::Chat::default());
-    let state = ViewState::with_chat(conversation);
+    let state = ViewState::with_chat(conversation, None);
     let header = Header {
         navigation: signal(Navigation::default()),
         admitted: signal(false),
+        row: signal(None),
         targets: None,
     };
     let opening = std::rc::Rc::new(std::cell::Cell::new(None::<u64>));
@@ -145,6 +157,7 @@ fn a_panel_activated_after_its_mount_enters_chat_and_tasks_as_that_opening() {
             }
         },
         natives,
+        state.fence(),
     );
     for id in [1, 2] {
         opening.set(Some(id));
@@ -195,6 +208,46 @@ fn the_conversation_waits_for_the_page_of_what_the_box_addresses() {
     assert!(caught_up(on_task, &open, None), "offline, nothing comes");
 }
 
+/// A row target reaches the Settings content as the row it lands on. Mutation: drop it in
+/// `Header::navigate`.
+#[test]
+fn a_row_target_reaches_the_view_state() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let state = ViewState::new();
+    let admitted = |navigation| Header {
+        navigation: signal(navigation),
+        admitted: signal(true),
+        row: signal(None),
+        targets: None,
+    };
+    let header = admitted(Navigation::default());
+    header.navigate(None, state, |n| {
+        n.settings(Some(SettingsTarget::Row(Row::ShowScreen)))
+    });
+    assert_eq!(header.row.get(), Some(Row::ShowScreen));
+}
+
+/// A landing changes only where the view points: the box keeps the turn it runs.
+/// Mutation: rebuild the view's state when it selects a tab.
+#[test]
+fn a_row_landing_leaves_the_box_alone() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let state = ViewState::new();
+    let working = Composer {
+        working: true,
+        ..Composer::default()
+    };
+    state.composer.set(working.clone());
+    let _ = state.selected(Landing::Settings(SettingsTarget::Row(Row::ShowScreen)));
+    assert_eq!(
+        state.composer.get_untracked(),
+        working,
+        "the turn still runs"
+    );
+}
+
 #[test]
 fn a_task_named_before_browse_lists_it_reads_as_a_new_one() {
     let runtime = Runtime::default();
@@ -213,11 +266,11 @@ fn a_task_named_before_browse_lists_it_reads_as_a_new_one() {
         });
     };
     open("");
-    let _ = state.selected(Tab::Tasks);
+    let _ = state.selected(Landing::Tab(Tab::Tasks));
     assert_eq!(hint.get_untracked(), "Start a task");
     open("Clouds deck");
     assert_eq!(hint.get_untracked(), "Message Clouds deck");
-    let _ = state.selected(Tab::Chat);
+    let _ = state.selected(Landing::Tab(Tab::Chat));
     assert_eq!(hint.get_untracked(), "Message Kumo");
 }
 
@@ -246,11 +299,11 @@ fn each_address_gets_its_own_box_and_a_named_new_task_keeps_its() {
     let seat = move || seat.get_untracked();
     assert_eq!(seat(), 0);
     open(task(4));
-    let _ = state.selected(Tab::Tasks);
+    let _ = state.selected(Landing::Tab(Tab::Tasks));
     assert_eq!(seat(), 1);
-    let _ = state.selected(Tab::Chat);
+    let _ = state.selected(Landing::Tab(Tab::Chat));
     assert_eq!(seat(), 2);
-    let _ = state.selected(Tab::Tasks);
+    let _ = state.selected(Landing::Tab(Tab::Tasks));
     assert_eq!(seat(), 3);
     open(Opened::Overview);
     assert_eq!(seat(), 3, "the overview shows no field");
@@ -279,7 +332,7 @@ fn each_address_gets_its_own_box_and_a_named_new_task_keeps_its() {
     assert_eq!(seat(), 7, "named, the same field");
     named(Opened::New);
     assert_eq!(seat(), 7, "refused back, the same field");
-    let _ = state.selected(Tab::Chat);
+    let _ = state.selected(Landing::Tab(Tab::Chat));
     assert_eq!(seat(), 8);
 }
 
@@ -360,10 +413,11 @@ fn the_boxs_route_answers_every_entry_and_outlives_its_content() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();
     let (natives, reports) = async_channel::unbounded();
-    let state = ViewState::with_chat(Conversation::new(chat::Chat::default()));
+    let state = ViewState::with_chat(Conversation::new(chat::Chat::default()), None);
     let header = Header {
         navigation: signal(Navigation::default()),
         admitted: signal(false),
+        row: signal(None),
         targets: None,
     };
     let stamp = state.claim();
@@ -373,6 +427,7 @@ fn the_boxs_route_answers_every_entry_and_outlives_its_content() {
             state.tasks(),
             move || state.owns(stamp).then_some(chat::Host::Panel(1)),
             natives,
+            state.fence(),
         );
         let editor = BoxEditor::new(state.editors());
         editor.connect(ChatMount::composing(Some(&mount), state.editors()));
@@ -440,10 +495,11 @@ fn a_cards_route_answers_every_entry_and_outlives_its_content() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();
     let (natives, reports) = async_channel::unbounded();
-    let state = ViewState::with_chat(Conversation::new(chat::Chat::default()));
+    let state = ViewState::with_chat(Conversation::new(chat::Chat::default()), None);
     let header = Header {
-        navigation: signal(state.selected(Tab::Tasks)),
+        navigation: signal(state.selected(Landing::Tab(Tab::Tasks))),
         admitted: signal(false),
+        row: signal(None),
         targets: None,
     };
     let stamp = state.claim();
@@ -453,6 +509,7 @@ fn a_cards_route_answers_every_entry_and_outlives_its_content() {
             state.tasks(),
             move || state.owns(stamp).then_some(chat::Host::Panel(1)),
             natives,
+            state.fence(),
         );
         let editor = BoxEditor::card(state.editors());
         let reply = ChatMount::replying(Some(&mount), state.editors());
@@ -513,4 +570,182 @@ fn a_cards_route_answers_every_entry_and_outlives_its_content() {
         Ok(NativeEvent::Tasks(left, chat::TasksInput::Card(ThreadId(3), BoxInput::Leave { .. })))
             if left == visit
     ));
+}
+
+/// H1: the box's Stop resolves its route first. With no visit to go with it does nothing: its
+/// hold keeps its input and nothing is posted. Control: once a visit shows, the same press revokes
+/// the hold's input and is posted with that visit. Mutation: revoke before the route is resolved.
+#[test]
+fn a_stop_with_no_visit_revokes_nothing_and_posts_nothing() {
+    use kumochi_protocol::message::GestureId;
+    use kumochi_shell_core::link::LinkHandle;
+
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (natives, reports) = async_channel::unbounded();
+    let (link, _data) = LinkHandle::recording();
+    let held = GestureId(1);
+    link.track_input(held);
+    let chat = Conversation::new(chat::Chat::default());
+    let state = ViewState::with_chat(chat, Some(link.input_fence()));
+    let header = Header {
+        navigation: signal(Navigation::default()),
+        admitted: signal(false),
+        row: signal(None),
+        targets: None,
+    };
+    let stamp = state.claim();
+    let (_content, mount) = create_root(|| {
+        header.chat_mount(
+            state.chat.expect("a chat"),
+            state.tasks(),
+            move || state.owns(stamp).then_some(chat::Host::Panel(1)),
+            natives,
+            state.fence(),
+        )
+    });
+    let post = ChatMount::composing(Some(&mount), state.editors());
+    let stop = compose::StopFor {
+        pair: 1,
+        hold: Some(held),
+        waiting_hold: None,
+        run: None,
+        newest: 0,
+        waiting: None,
+        drain: None,
+        cover: None,
+    };
+    post(compose::Input::Stop(stop));
+    assert!(link.input_is(held), "the hold keeps its input");
+    assert!(reports.is_empty(), "nothing is posted");
+
+    header.admitted.set(true);
+    let Ok(NativeEvent::Chat(visit, chat::Input::Enter)) = reports.try_recv() else {
+        panic!("the admitted host entered Chat");
+    };
+    post(compose::Input::Stop(stop));
+    assert!(!link.input_is(held), "the press revokes its hold's input");
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Compose(asked, compose::Input::Stop(posted))) if asked == visit && posted == stop
+    ));
+}
+
+/// The header with a status, in the pop-out when `WINDOW`, else in the panel.
+struct Worded<const WINDOW: bool>;
+
+const STATUS: &str = "Waiting for your answer";
+
+impl<const WINDOW: bool> nsh_core::element::Component for Worded<WINDOW> {
+    type Props = ();
+    type Event = nsh_core::element::NoEvent;
+
+    fn view((): (), _: nsh_core::element::Scope<Self::Event>) -> impl IntoElement {
+        let host = if WINDOW {
+            HostKind::Window
+        } else {
+            HostKind::Panel
+        };
+        let header = Header {
+            navigation: signal(Navigation::default()),
+            admitted: signal(true),
+            row: signal(None),
+            targets: None,
+        };
+        typing_view::header(
+            header.navigation,
+            header.admitted,
+            std::array::from_fn(|_| nsh_core::element::element_ref()),
+            || Some(STATUS.into()),
+            (|| false, || 0),
+            |_, _| {},
+            host_controls(host, header, ViewState::new(), |_| {}, None),
+        )
+    }
+}
+
+fn parent(items: &[nsh_core::MountItem], node: nsh_core::NodeId) -> Option<nsh_core::NodeId> {
+    items.iter().find_map(|item| match item {
+        nsh_core::MountItem::Insert { parent, child, .. } if *child == node => Some(*parent),
+        _ => None,
+    })
+}
+
+/// Where `node` sits in the root, left and right: its frame moved by every parent's origin. Only
+/// the root, which has no parent, may be without a frame.
+fn placed(items: &[nsh_core::MountItem], node: nsh_core::NodeId) -> (f32, f32) {
+    let frame = |id| {
+        items.iter().rev().find_map(|item| match item {
+            nsh_core::MountItem::Frame { id: laid, frame } if *laid == id => Some(*frame),
+            _ => None,
+        })
+    };
+    let own = frame(node).unwrap_or_else(|| panic!("{node:?} was laid out"));
+    let (mut left, mut id) = (own.origin.x.0, node);
+    while let Some(outer) = parent(items, id) {
+        match frame(outer) {
+            Some(laid) => left += laid.origin.x.0,
+            None => assert!(
+                parent(items, outer).is_none(),
+                "{outer:?}, a parent of {node:?}, was laid out"
+            ),
+        }
+        id = outer;
+    }
+    (left, left + own.size.width.0)
+}
+
+/// OSC-1775: a long status gives way, cut to one line but still showing, and never pushes the
+/// host's button past the panel's edge, in the panel and in the pop-out at the panel's width.
+/// Mutations: let the status keep its width, wrap or vanish, or let the host's controls shrink
+/// below the button.
+#[test]
+fn a_long_status_is_cut_to_one_line_and_the_host_button_stays_inside() {
+    use nsh_core::{Core, MountItem, Points, Size as Extent};
+    let tokens = crate::ui::theme::tokens().expect("the product theme");
+    let width = tokens
+        .number(crate::ui::theme::Size::PanelWidth.token())
+        .expect("the panel's width");
+    for (window, label) in [(false, "Open as window"), (true, "Back to the dock")] {
+        let mut core = Core::new(
+            crate::platform::TextEngine::default(),
+            Extent::new(Points(width), Points(60.0)),
+        );
+        core.set_tokens(tokens.clone());
+        core.mount_root(&if window {
+            nsh_core::element::Root::new::<Worded<true>>(|| ())
+        } else {
+            nsh_core::element::Root::new::<Worded<false>>(|| ())
+        });
+        let items = core.commit().expect("the header").items;
+        let text_of = |words: &str| {
+            items
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::Text { id, text, .. } if text.text == words => {
+                        Some((*id, text.max_lines, text.ellipsize))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no text reads {words:?}"))
+        };
+        let (status, lines, cut) = text_of(STATUS);
+        let (status_left, status_right) = placed(&items, status);
+        let button = parent(&items, text_of(label).0).expect("the label's button");
+        let (button_left, button_right) = placed(&items, button);
+        assert!(
+            button_right <= width,
+            "{label}: the button ends at {button_right} of {width}"
+        );
+        assert!(
+            status_right <= button_left,
+            "{label}: the status ends at {status_right}, the button starts at {button_left}"
+        );
+        assert!(
+            status_right - status_left >= 20.0,
+            "{label}: the status keeps {} points",
+            status_right - status_left
+        );
+        assert_eq!((lines, cut), (1, nsh_core::EllipsizeMode::Tail), "{label}");
+    }
 }

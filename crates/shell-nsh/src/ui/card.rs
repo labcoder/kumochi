@@ -6,7 +6,7 @@ use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
 use kumochi_shell_core::presence::geometry::peek::{
     ACTION_HEIGHT, ACTION_TOP, ACTION_WIDTH, Action,
 };
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
 use nsh_core::element::{
     Accessible, AnyElement, BoxShadow, FontWeight, Interactive, IntoElement, Memo, ParentElement,
@@ -21,6 +21,7 @@ use crate::platform::shell::{DockGeometry, Hint, PeekCopy};
 use crate::ui::keycap::keycap;
 use crate::ui::motion::Reveal;
 use crate::ui::theme::{Backdrop, Size, Tone, length};
+use crate::words::catalog;
 
 /// `layer` placed on the reveal's bounds, with the system's glass behind it while `glass` says so:
 /// one bound style part, so a moving reveal resolves one refinement a frame, glass or not.
@@ -311,7 +312,7 @@ pub(crate) fn lines(
     reveal: Reveal,
     publish: fn(Weak<Action>),
 ) -> View {
-    let strings = Strings::english();
+    let strings = catalog();
     let open = strings.with_app(Text::OpenApp);
     let [keyboard, menu] = [Text::PeekKeyboardOpen, Text::PeekMenuOpen]
         .map(|hint| SharedString::from(strings.with_app(hint)));
@@ -325,19 +326,33 @@ pub(crate) fn lines(
     };
     let hints = [Text::PeekKeyboardRetry, Text::PeekKeyboardEscape]
         .map(|hint| SharedString::from(strings.get(hint)));
+    // Mounted when the peek is asked for, not as the words fade in: a mount inside the motion
+    // drops its frames. A panel asked for from the bar shows no peek words and mounts none.
     let first = when(
+        move || reveal.open() || reveal.words() > 0.0,
         move || {
-            let Some([x, y, width]) = card.get() else {
-                return false;
-            };
-            let Some([left, top, across, down, _]) = reveal.bounds.get() else {
-                return false;
-            };
-            reveal.words() > 0.0
-                && (left..left + across).contains(&(x + width * 0.5))
-                && (top..top + down).contains(&(y + 37.0))
+            // Drawn, and found by a reader, only once the words show and the card's clip has
+            // passed the line's centre: a card growing up from the bar uncovers it from below.
+            let shown = computed(move || {
+                let Some([x, y, width]) = card.get() else {
+                    return false;
+                };
+                let Some([left, top, across, down, _]) = reveal.bounds.get() else {
+                    return false;
+                };
+                reveal.words() > 0.0
+                    && (left..left + across).contains(&(x + width * 0.5))
+                    && (top..top + down).contains(&(y + 37.0))
+            });
+            view()
+                .absolute()
+                .top(px(0.0))
+                .left(px(0.0))
+                .size_full()
+                .opacity(move || f32::from(shown.get()))
+                .accessibility_elements_hidden(move || !shown.get())
+                .child(first_line(copy))
         },
-        move || first_line(copy),
     );
     let action = computed(move || {
         let action = copy.with(|c| (!c.second.is_empty()).then_some(c.action).flatten())?;
@@ -385,7 +400,8 @@ pub(crate) fn lines(
         .overflow_hidden()
         .role(AccessibilityRole::Group)
         .label(DEFAULT_ASSISTANT_NAME)
-        .accessibility_elements_hidden(move || !reveal.open())
+        // Laid out from the ask; a reader finds the words only while they show.
+        .accessibility_elements_hidden(move || !reveal.open() || reveal.words() <= 0.0)
         .opacity(move || reveal.words())
         .child(canvas)
 }

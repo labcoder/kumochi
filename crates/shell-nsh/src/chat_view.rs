@@ -26,13 +26,14 @@ use nsh_core::{
 use time::{Date, UtcDateTime, macros::format_description};
 
 use super::shell::chat::{
-    Chat, Input, StoppedRow, Visit,
+    Chat, Input, PreviewShown, StoppedRow, Visit,
     issues::{IssueQuestion, IssueRow},
 };
 use crate::ui::button::{FLOATING_HEIGHT, Kind, compact, floating};
 use crate::ui::control::focus_ring;
 use crate::ui::question::question;
 use crate::ui::text::{body, muted};
+use crate::words::catalog;
 
 #[path = "chat_view/answer.rs"]
 mod answer;
@@ -175,9 +176,15 @@ impl Conversation {
             opened: stored(HashMap::new()),
             scheduled: stored(false),
             visits: stored(0),
-            strings: stored(Rc::new(Strings::english())),
+            strings: stored(catalog()),
             today,
         }
+    }
+
+    /// The previews `key`'s answer shows, by URL: read again when the chat's version moves.
+    pub(crate) fn previews(self, key: RowKey) -> Vec<(String, PreviewShown)> {
+        self.version.get();
+        self.chat.with(|chat| chat.previews(key))
     }
 
     /// The thread the conversation reads now, if any.

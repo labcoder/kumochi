@@ -1,7 +1,7 @@
 //! The brain's instance item, whose calls storage makes, and the session custody lock in this
 //! edition's admitted product folder.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::TryLockError;
 use std::path::{Path, PathBuf};
 
@@ -12,6 +12,7 @@ use kumochi_storage::{
     ProductFolder, ShellStorage, admit_support, application_support_dir, instance_edition,
 };
 
+use super::held_store::{self, BindError};
 use crate::platform::Untrusted;
 use crate::startup::custody::CustodyError;
 use crate::startup::instance::{Added, InstanceStore};
@@ -69,9 +70,20 @@ impl InstanceLock {
 
     /// Whether the held chain still passes: every folder the same object, named by its name in
     /// its parent with no link, the private ones still private. A same-user rename after this
-    /// check stays possible: the store opens by pathname.
+    /// check stays possible; a held store keeps its files in the held folder regardless.
     pub(crate) fn intact(&self) -> bool {
         self.lock.check().is_ok()
+    }
+
+    /// The edition's helpers lock file, `<DATA_DIR>.helpers.lock` in the Support folder above the
+    /// held product folder, opened through the held chain and not locked.
+    ///
+    /// # Errors
+    /// A chain that no longer passes, as `PermissionDenied`, or an unsafe object at the name.
+    pub(crate) fn helpers_lock(&self) -> std::io::Result<std::fs::File> {
+        self.lock
+            .open_edition_lock(&format!("{DATA_DIR}.helpers.lock"))
+            .map_err(|_| std::io::ErrorKind::PermissionDenied.into())
     }
 
     /// The length of the erase marker `name` in the held product folder, or `None` when nothing
@@ -80,9 +92,36 @@ impl InstanceLock {
         self.lock
             .marker_len(OsStr::new(name))
             .map_err(|error| match error {
-                AcquisitionError::Admission(error) => error.into(),
+                AcquisitionError::Admission(error) => error,
                 AcquisitionError::Open(_) => Untrusted::Io,
             })
+    }
+
+    /// Binds this process's store to the held product folder, through a duplicate of custody's
+    /// descriptor, before its first SQLite call. `names` are the leaf names a store path may end
+    /// in. False, logged, when the binding refused; nothing is bound then.
+    #[must_use]
+    pub(crate) fn hold_store(&self, names: &[OsString]) -> bool {
+        let bound = self
+            .lock
+            .lend_product()
+            .map_err(|_| BindError::Lend)
+            .and_then(|product| held_store::bind(product, &self.product, names));
+        match bound {
+            Ok(()) => tracing::info!("the store is held in custody's folder"),
+            Err(error) => tracing::warn!(?error, "the store couldn't be held"),
+        }
+        bound.is_ok()
+    }
+
+    /// Whether the store's open of `main` went through the held folder's `open` hook; only that
+    /// open, and no other operation.
+    #[expect(
+        clippy::unused_self,
+        reason = "the binding is the process's; only a held lock's owner asks"
+    )]
+    pub(crate) fn store_observed(&self, main: &Path) -> bool {
+        held_store::observed(main)
     }
 
     /// `logs` under the held product folder, made or admitted through the held chain.

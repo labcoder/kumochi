@@ -1,14 +1,13 @@
 //! The Tasks tab's half of the pump. The overview reads `Attention`, which the Shell owns, beside
 //! Browse and `Runs`, so the pump projects it once per change and posts an owned copy.
 
-use std::collections::HashMap;
 use std::fmt;
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
 use kumochi_protocol::message::{
-    ControlToBrain, Deleted, Phase, RunId, TaskCounts, TaskRunOutcome, ThreadId, ThreadOp,
-    ThreadRow,
+    ControlToBrain, Deleted, Phase, RunId, TaskCounts, TaskRunOutcome, TaskSeek, ThreadId,
+    ThreadOp, ThreadRow,
 };
 use kumochi_shell_core::custody::{EditorId, Offer, Pane, Source};
 use kumochi_shell_core::link::{LinkEvent, Session};
@@ -18,7 +17,7 @@ use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::{
     self, Group, Line, List, Open, Overview, Pending, Sleeping, Tally,
 };
-use kumochi_shell_core::threads::Paging;
+use kumochi_shell_core::threads::{Paging, Turn};
 
 use super::super::{Next, Owed, Shell};
 use super::Visit;
@@ -48,6 +47,29 @@ pub(crate) struct Pager {
     pub(crate) paging: Paging,
     /// A read is queued or in flight, so every turn waits.
     pub(crate) loading: bool,
+    /// The reader's turn this page was sent for, until its read lands or ends.
+    pub(crate) turned: Option<Turned>,
+}
+
+/// A reader's turn as the view reads it: the page that lands is revealed from the edge it
+/// continued, once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Turned {
+    pub(crate) turn: Turn,
+    /// Whether the turn's own read landed: the reveal waits for it, never for another page.
+    pub(crate) landed: bool,
+    /// The placement the turn was offered in, so only that list reveals it.
+    pub(crate) open: Open,
+}
+
+/// The reader's turn whose read is out: what it turns, where it was offered, and the seek its
+/// read takes.
+#[derive(Clone, Copy)]
+struct Sent {
+    turn: Turn,
+    offered: Paging,
+    seek: TaskSeek,
+    open: Open,
 }
 
 /// What the Tasks tab shows, as the pump last projected it. Its Debug prints no task's words.
@@ -246,6 +268,28 @@ pub(crate) enum CardLine {
     Said(String),
 }
 
+/// One queued Done acknowledgment, remembered only to suppress its own repeats. The store
+/// matches thread and run exactly and idempotently, so trying again after a loss is harmless.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Acknowledged {
+    /// The session it was sent on.
+    session: u64,
+    /// The open pane it was for; each change of the open makes a new one.
+    pane: u64,
+    thread: ThreadId,
+    run: RunId,
+}
+
+impl Acknowledged {
+    /// Whether `next` repeats this one, or names an older run of it: a refresh, not a retry.
+    fn covers(self, next: Self) -> bool {
+        self.session == next.session
+            && self.pane == next.pane
+            && self.thread == next.thread
+            && self.run >= next.run
+    }
+}
+
 /// The pump's state for the Tasks tab.
 #[derive(Default)]
 pub(super) struct Pump {
@@ -266,9 +310,10 @@ pub(super) struct Pump {
     pane: u64,
     /// The intent was applied on the Tasks tab, so an open Done task is acknowledged.
     pub(super) acknowledge: bool,
-    /// Each task's latest run acknowledged. Run ids only grow, so an older row is stale and each
-    /// completed run is acknowledged once.
-    acknowledged: HashMap<ThreadId, RunId>,
+    /// The Done acknowledgment last queued, and what it was for. A refresh of the same visit,
+    /// pane and pair sends nothing; a new visit, a reopened task or a reconnected pair may try
+    /// again, since a queued write can be lost before the store applies it.
+    acknowledged: Option<Acknowledged>,
     /// The pump moved the open between New and its task, until the intent is applied again.
     pub(super) named: bool,
     /// The task whose delete the brain refused, until the next confirmed delete.
@@ -280,6 +325,8 @@ pub(super) struct Pump {
     /// The connection the unanswered deletes were last sent on, and when Browse's list stops
     /// waiting for their answers; none until a confirmed delete is sent.
     pub(super) held_until: Option<(u64, Instant)>,
+    /// The reader's turn whose read is out, until it lands or ends.
+    turned: Option<Sent>,
 }
 
 impl Pump {
@@ -336,9 +383,26 @@ impl Pump {
         }
     }
 
+    /// The tab is left: a turn still out is dropped, so a return never reveals it.
+    pub(super) fn left(&mut self) {
+        self.turned = None;
+    }
+
+    /// The reader turned to `seek` from `offered`: the page that lands is revealed, once.
+    pub(super) fn turning(&mut self, turn: Turn, offered: Paging, seek: TaskSeek, open: Open) {
+        self.turned = Some(Sent {
+            turn,
+            offered,
+            seek,
+            open,
+        });
+    }
+
     /// A visit shows the overview again, so its times are read now even if nothing else changed.
+    /// A new visit may try a Done acknowledgment again, since the last one may have been lost.
     pub(super) fn entered(&mut self) {
         self.told = Cards::default();
+        self.acknowledged = None;
         self.dirty = true;
     }
 }
@@ -373,6 +437,7 @@ impl Shell {
         {
             m.compose.carried = None;
         }
+        let pager = m.pager();
         let overview = tasks::overview(
             &m.browse,
             &self.attention,
@@ -381,12 +446,14 @@ impl Shell {
             (generation, SystemTime::now()),
             m.overview.sleeping,
         );
-        let cards = Cards {
-            pager: m.pager(),
+        // The candidate carries the time last told, so an unchanged page compares equal without a
+        // copy; only a change or a visit stamps the current time.
+        let mut cards = Cards {
+            pager,
             searched: m.browse.query().map(str::to_owned),
             too_long: m.browse.search_error.is_some(),
             sleeping: m.overview.sleeping,
-            shown_ms: super::now_ms(),
+            shown_ms: m.overview.told.shown_ms,
             open: match m.overview.open {
                 Open::Overview => Opened::Overview,
                 Open::New => Opened::New,
@@ -419,13 +486,8 @@ impl Shell {
             ..project(&overview)
         };
         // A later time alone posts nothing: the times are read again only with a change or visit.
-        let told = &m.overview.told;
-        if *told
-            != (Cards {
-                shown_ms: told.shown_ms,
-                ..cards.clone()
-            })
-        {
+        if m.overview.told != cards {
+            cards.shown_ms = super::now_ms();
             m.overview.told = cards.clone();
             self.owed.push(Owed::Next(Next::Tasks(cards)));
         }
@@ -442,15 +504,42 @@ impl super::Model {
     }
 
     /// No turn while a typed search waits to be read: the page it would turn is going.
-    pub(super) fn pager(&self) -> Option<Box<Pager>> {
+    pub(super) fn pager(&mut self) -> Option<Box<Pager>> {
         if self.overview.search_at.is_some() {
             return None;
         }
+        let paging = self.browse.task_paging()?;
+        let turned = self.turned();
         Some(Box::new(Pager {
-            paging: self.browse.task_paging()?,
+            paging,
             open: self.overview.open,
             loading: self.browse.listing() || self.browse.tasks_held(),
+            turned,
         }))
+    }
+
+    /// The reader's turn as the view reads it: out until its own read lands, then revealed once;
+    /// dropped when it fails, another page lands, or its page goes.
+    fn turned(&mut self) -> Option<Turned> {
+        let sent = self.overview.turned?;
+        let now = self.browse.task_paging();
+        if self.browse.task_shown() == Some(sent.seek) {
+            self.overview.turned = None;
+            return Some(Turned {
+                turn: sent.turn,
+                landed: true,
+                open: sent.open,
+            });
+        }
+        if now.is_none_or(|now| now.landed_since(sent.offered) || now.retry) {
+            self.overview.turned = None;
+            return None;
+        }
+        Some(Turned {
+            turn: sent.turn,
+            landed: false,
+            open: sent.open,
+        })
     }
 
     /// The open task's stopped line, from Browse's row and the replacement `Runs` recorded.
@@ -526,7 +615,8 @@ impl super::Model {
         }
         match self.overview.open {
             // Kept while the task shows, so a list read after a return can still acknowledge a
-            // completion the cached row predates; `acknowledged` sends each run once.
+            // completion the cached row predates; `Acknowledged` suppresses only a repeat on
+            // the same pane and pair.
             Open::Task(thread) if self.overview.acknowledge && self.overview.dirty => {
                 self.browse.row(thread).cloned()
             }
@@ -601,7 +691,9 @@ impl Shell {
         }
     }
 
-    /// Acknowledges an open task's completion, when the row is Done and current.
+    /// Acknowledges an open task's completion, when the row is Done and current. Only the same
+    /// pane and session suppress a repeat: a reopened task or a reconnected pair tries again,
+    /// because the earlier write may never have reached the store.
     fn acknowledge(&mut self, row: &ThreadRow) {
         let Some(session) = self.open_session() else {
             return;
@@ -615,27 +707,27 @@ impl Shell {
         let ThreadOp::AcknowledgeDone { thread, run } = op else {
             return;
         };
-        let acknowledged = self
+        let next = Acknowledged {
+            session: session.generation(),
+            pane: self.chat.0.borrow().overview.pane,
+            thread,
+            run,
+        };
+        if self
             .chat
             .0
             .borrow()
             .overview
             .acknowledged
-            .get(&thread)
-            .copied();
-        if acknowledged.is_some_and(|last| last >= run) {
+            .is_some_and(|last| last.covers(next))
+        {
             return;
         }
         if self
             .link
             .send_control(&session, ControlToBrain::ThreadOp(op))
         {
-            self.chat
-                .0
-                .borrow_mut()
-                .overview
-                .acknowledged
-                .insert(thread, run);
+            self.chat.0.borrow_mut().overview.acknowledged = Some(next);
         } else {
             tracing::warn!("couldn't acknowledge an open task's completion");
         }

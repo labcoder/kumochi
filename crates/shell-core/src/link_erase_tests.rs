@@ -77,7 +77,7 @@ fn an_unanswered_erase_fences_every_write_and_a_restart_is_no_lost_brain() {
         thread: Some(ThreadId(1)),
         text: "after the erase".into(),
     };
-    assert!(!link.handle.send_data(&session, turn));
+    assert!(link.handle.send_data(&session, turn).is_err());
     let (_, mut history) = crate::threads::Threads::bounded_pair();
     history.connected();
     history.show_for(Some(ThreadId(1)));
@@ -414,7 +414,7 @@ fn a_link_that_never_relaunches_ends_lost_instead_of_restarting() {
     assert_eq!(read(&control), erase(1));
     drop((control, data));
     assert!(matches!(next(&states), LinkEvent::State(LinkState::Failed)));
-    assert_eq!(link.refusal(), Some(Refusal::Lost));
+    assert_eq!(link.reason(), Some(Refusal::Lost));
     assert!(!link.restarting());
     assert!(!link.retries(), "nothing offers Retry for it");
     assert!(!link.retry(), "and no attempt is asked");
@@ -438,7 +438,7 @@ fn a_link_that_never_relaunches_ends_lost_instead_of_restarting() {
         "an answered Restarting doesn't restart a link that never relaunches"
     );
     assert!(matches!(next(&states), LinkEvent::State(LinkState::Failed)));
-    assert_eq!(link.refusal(), Some(Refusal::Lost));
+    assert_eq!(link.reason(), Some(Refusal::Lost));
     assert!(!link.restarting());
 }
 

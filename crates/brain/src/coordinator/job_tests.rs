@@ -50,7 +50,7 @@ fn lifecycle_job_reader_is_canceled_by_new_runs_and_sign_out() {
             }
         };
         core.handle(input).unwrap();
-        assert_eq!(read.check(), Err(crate::recall::Error::Ended));
+        assert_eq!(read.check(), Err(crate::recall::Error::Cancelled));
     }
 }
 
@@ -1004,6 +1004,7 @@ fn run_done_on(
             user: None,
             choice: Some(choice),
             connection: ConnectionTag(7),
+            help_instructions: None,
         }),
         result: Ok(Built {
             request: request(),
@@ -1082,6 +1083,7 @@ fn an_oversized_local_turn_fails_its_budget_and_compacts_nothing() {
                         ..haiku()
                     }),
                     connection: ConnectionTag(7),
+                    help_instructions: None,
                 }),
                 result: Err(crate::coordinator::Unbuilt::TooLarge { room: Some(64) }),
             }))
@@ -1211,6 +1213,7 @@ fn chatgpt_title_and_summary_grant_separately_resolved_efforts() {
             user: None,
             choice: Some(chatgpt_choice(Effort::XHigh)),
             connection: ConnectionTag(0),
+            help_instructions: None,
         },
         "Plan a trip",
     );

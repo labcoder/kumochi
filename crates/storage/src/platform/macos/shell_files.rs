@@ -3,7 +3,7 @@ use std::fmt;
 use std::fs::{File, TryLockError};
 use std::io::{self, Write};
 use std::mem::{MaybeUninit, offset_of};
-use std::os::fd::{AsRawFd as _, IntoRawFd as _};
+use std::os::fd::{AsRawFd as _, IntoRawFd as _, OwnedFd};
 use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use crate::platform::unix::{
     self, AcquisitionError, DIRECTORY_FLAGS, basename, entry_stat, named, open_at,
     private_directory, same_object,
 };
-use crate::unlock::UnlockOnDrop;
+use crate::platform::unlock::UnlockOnDrop;
 
 const SCAN_LIMIT: usize = 256;
 const DIRENT_NAME_OFFSET: usize = offset_of!(libc::dirent, d_name);
@@ -216,6 +216,42 @@ impl AdmittedLock {
         let len = held_marker_len(product, &name, held.user)?;
         held.check()?;
         Ok(len)
+    }
+
+    /// Opens or creates the private `.lock` basename `name` in the Support folder that holds this
+    /// lock's product folder, through the held chain, checked before and after, following no link.
+    /// It's a plain `File` that closes on drop: nothing here locks or unlocks it. Moving,
+    /// replacing or recreating the product folder leaves it where it is, so every product folder
+    /// of the edition under that Support folder meets the same file.
+    ///
+    /// # Errors
+    /// A name that isn't one `.lock` component, a chain that no longer passes, a moved product
+    /// folder included, a link or unsafe object at the name, and creation or open failure.
+    pub fn open_edition_lock(&self, name: &str) -> Result<File, AcquisitionError> {
+        let name = basename(name)?;
+        if !name.to_bytes().ends_with(b".lock") {
+            return Err(Untrusted::Unsafe.into());
+        }
+        let held = &self.directories;
+        let support = held.private_start.checked_sub(1).ok_or(Untrusted::Io)?;
+        held.open_private(support, &name, libc::O_RDWR, true)
+    }
+
+    /// A close-on-exec duplicate of the held product folder's descriptor, once the chain passes
+    /// its check: the narrow loan a held store binds its files to.
+    ///
+    /// # Errors
+    /// A chain that no longer passes, as `PermissionDenied`, or a failed duplicate.
+    pub fn lend_product(&self) -> io::Result<OwnedFd> {
+        let held = &self.directories;
+        held.check()
+            .map_err(|_| io::Error::from(io::ErrorKind::PermissionDenied))?;
+        let product = &held
+            .held
+            .get(held.private_start)
+            .ok_or(io::ErrorKind::NotFound)?
+            .file;
+        product.try_clone().map(OwnedFd::from)
     }
 }
 

@@ -214,7 +214,10 @@ impl Runs {
         hold.screen = match outcome {
             HeldScreen::NotIncluded(class) => Some(ScreenLine::NotIncluded(class)),
             // History carries these.
-            HeldScreen::Attached | HeldScreen::Withdrawn | HeldScreen::Screen => None,
+            HeldScreen::Attached
+            | HeldScreen::Withdrawn
+            | HeldScreen::Screen
+            | HeldScreen::Unsent => None,
         };
         true
     }
@@ -418,6 +421,20 @@ impl Runs {
             self.hold_cancel = Some(hold.gesture);
             self.fence = self.fence.max(hold.run.unwrap_or_default());
         }
+    }
+
+    /// [`Self::cancel_hold`] only while the hold is `gesture`'s.
+    pub fn cancel_hold_of(&mut self, gesture: GestureId) {
+        if self.hold.is_some_and(|hold| hold.gesture == gesture) {
+            self.cancel_hold();
+        }
+    }
+
+    /// The cancel `gesture`'s hold owes, and no other hold's.
+    pub fn take_hold_cancel_of(&mut self, gesture: GestureId) -> Option<ControlToBrain> {
+        self.hold_cancel
+            .take_if(|owed| *owed == gesture)
+            .map(|gesture| ControlToBrain::GestureCancel { gesture })
     }
 
     pub fn take_hold_cancel(&mut self) -> Option<ControlToBrain> {

@@ -7,18 +7,21 @@ use objc2_avf_audio::{AVAudioApplication, AVAudioApplicationRecordPermission};
 use crate::platform::microphone::MicError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Permission {
+pub enum Permission {
     Granted,
     Undetermined,
     Denied,
 }
 
-/// The current permission. Before macOS 14 `AVAudioApplication` doesn't exist, so it reads as
-/// denied rather than guessed.
-pub(crate) fn permission() -> Permission {
-    if AnyClass::get(c"AVAudioApplication").is_none() {
-        return Permission::Denied;
-    }
+/// The current permission for capture, which fails closed: what `read` can't tell is denied.
+pub fn permission() -> Permission {
+    read().unwrap_or(Permission::Denied)
+}
+
+/// The current permission; none when macOS can't say: before macOS 14 `AVAudioApplication`
+/// doesn't exist, and a value Apple hasn't documented isn't guessed at.
+pub fn read() -> Option<Permission> {
+    AnyClass::get(c"AVAudioApplication")?;
     // SAFETY: the class exists (macOS 14 and later); this getter takes nothing and returns the
     // retained shared instance.
     let application = unsafe { AVAudioApplication::sharedInstance() };
@@ -26,12 +29,13 @@ pub(crate) fn permission() -> Permission {
     from_raw(unsafe { application.recordPermission() })
 }
 
-/// Any value but the two documented non-denials reads as denied.
-fn from_raw(raw: AVAudioApplicationRecordPermission) -> Permission {
+/// Only the three documented values are read.
+fn from_raw(raw: AVAudioApplicationRecordPermission) -> Option<Permission> {
     match raw {
-        AVAudioApplicationRecordPermission::Granted => Permission::Granted,
-        AVAudioApplicationRecordPermission::Undetermined => Permission::Undetermined,
-        _ => Permission::Denied,
+        AVAudioApplicationRecordPermission::Granted => Some(Permission::Granted),
+        AVAudioApplicationRecordPermission::Undetermined => Some(Permission::Undetermined),
+        AVAudioApplicationRecordPermission::Denied => Some(Permission::Denied),
+        _ => None,
     }
 }
 
@@ -53,13 +57,14 @@ mod tests {
 
     use super::{MicError, Permission, admit, from_raw};
 
+    /// Mutation: read an undocumented value as denied, which a settings row would show as a block.
     #[test]
-    fn only_the_documented_granted_code_reads_as_granted() {
-        assert_eq!(from_raw(Raw(0x6772_6e74)), Permission::Granted);
-        assert_eq!(from_raw(Raw(0x756e_6474)), Permission::Undetermined);
-        assert_eq!(from_raw(Raw(0x6465_6e79)), Permission::Denied);
-        assert_eq!(from_raw(Raw(0)), Permission::Denied);
-        assert_eq!(from_raw(Raw(0x7273_7472)), Permission::Denied);
+    fn only_the_documented_codes_are_read() {
+        assert_eq!(from_raw(Raw(0x6772_6e74)), Some(Permission::Granted));
+        assert_eq!(from_raw(Raw(0x756e_6474)), Some(Permission::Undetermined));
+        assert_eq!(from_raw(Raw(0x6465_6e79)), Some(Permission::Denied));
+        assert_eq!(from_raw(Raw(0)), None);
+        assert_eq!(from_raw(Raw(0x7273_7472)), None);
     }
 
     #[test]

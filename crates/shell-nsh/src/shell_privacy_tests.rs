@@ -7,7 +7,7 @@ use kumochi_protocol::message::{
     ClearChatOutcome, ControlToBrain, DockPosition, ErrorKey, RunId, SettingsOp, ThreadId,
     UserError,
 };
-use kumochi_shell_core::link::{LinkEvent, Session};
+use kumochi_shell_core::link::{LinkEvent, LinkState, Session};
 use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::strings::Text;
 
@@ -41,7 +41,9 @@ fn clear(request: u32) -> ControlToBrain {
 }
 
 /// The screen switch saves only from the settings view it was pressed on, takes no second press
-/// while its save is in flight, and a refusal returns it to the saved choice with the reason.
+/// while its save is in flight, and a refusal returns it to the saved choice with the reason. A
+/// send the link can't take says so and keeps the saved choice; a disconnect forgets the attempt
+/// and the choice, and a retry after reconnecting saves Off.
 #[test]
 fn privacy_s_screen_switch_saves_once_and_a_refusal_returns_it() {
     let now = Instant::now();
@@ -55,6 +57,24 @@ fn privacy_s_screen_switch_saves_once_and_a_refusal_returns_it() {
     assert_eq!(sent(&heard), [], "an older or newer settings view");
     assert_eq!(shell.screen.privacy.show_screen.choice, Some(true));
 
+    // The link can't take the save: an actual failed attempt, so the row says so, and the
+    // switch stays on the saved choice rather than the one pressed.
+    shell.session.as_ref().expect("connected").close();
+    switch(&mut shell, 1, false);
+    assert_eq!(sent(&heard), []);
+    let shown = &shell.screen.privacy.show_screen;
+    assert_eq!((shown.choice, shown.pending), (Some(true), false));
+    assert_eq!(shown.send_error, Some(Text::SettingsUnavailable));
+
+    // A disconnect drops the failed attempt and the saved choice with the view.
+    shell.apply(LinkEvent::State(LinkState::Connecting));
+    shell.erase_screen();
+    let shown = &shell.screen.privacy.show_screen;
+    assert_eq!((shown.choice, shown.send_error), (None, None));
+
+    // Reconnected: the save goes, and only one at a time.
+    shell.session = Some(Session::detached(1, Incarnation(1)));
+    shell.apply(settings_at(1, DockPosition::Center));
     switch(&mut shell, 1, false);
     assert_eq!(
         sent(&heard),
@@ -90,6 +110,29 @@ fn privacy_s_screen_switch_saves_once_and_a_refusal_returns_it() {
         Some(UserError::from(ErrorKey::SettingsRefused)),
         "with the reason"
     );
+
+    // A retry the brain saves clears the reason and shows Off.
+    switch(&mut shell, 1, false);
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetShowScreen(false))]
+    );
+    let LinkEvent::Settings { mut view, .. } = settings_at(1, DockPosition::Center) else {
+        unreachable!("settings_at makes a settings event")
+    };
+    view.show_screen = false;
+    shell.apply(LinkEvent::Settings {
+        generation: 1,
+        view,
+        answer: true,
+    });
+    shell.erase_screen();
+    let shown = &shell.screen.privacy.show_screen;
+    assert_eq!(
+        (shown.choice, shown.pending, shown.send_error),
+        (Some(false), false, None)
+    );
+    assert_eq!(shown.error, None);
 }
 
 /// Clear sends once, only under the opening its question was asked in, and reads Clearing… until
@@ -155,6 +198,95 @@ fn clear_sends_under_its_opening_and_says_what_it_came_to() {
     shell.issue_opening();
     shell.erase_screen();
     assert_eq!(shell.screen.privacy.clear_said, None, "a new visit");
+}
+
+/// A host without a purge commits the clear, then says the old copies can't be removed. A
+/// later completion has nothing left to claim.
+#[test]
+fn an_unsupported_cleanup_says_the_old_copies_stay() {
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    let opening = shell.opening.expect("the visit's opening");
+    press(&mut shell, 1, PrivacyPress::ClearChat { opening }, now);
+    assert_eq!(sent(&heard), [clear(1)]);
+    cleared(
+        &mut shell,
+        1,
+        1,
+        ClearChatOutcome::CleanupPending {
+            last_run: Some(RunId(1)),
+        },
+    );
+    assert_eq!(shell.screen.privacy.clear_said, Some(Text::ClearChatDone));
+    cleared(&mut shell, 1, 1, ClearChatOutcome::CleanupUnsupported);
+    assert_eq!(
+        shell.screen.privacy.clear_said,
+        Some(Text::ClearChatRemnantsStay)
+    );
+    cleared(&mut shell, 1, 1, ClearChatOutcome::Complete);
+    assert_eq!(
+        shell.screen.privacy.clear_said,
+        Some(Text::ClearChatRemnantsStay),
+        "a late completion doesn't undo the answer that cleanup couldn't run"
+    );
+}
+
+/// A clear that committed but still owed cleanup doesn't overwrite a newer refusal's line when
+/// its disk answer arrives late.
+#[test]
+fn an_old_cleanup_answer_doesnt_overwrite_a_newer_refusal() {
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    let opening = shell.opening.expect("the visit's opening");
+    press(&mut shell, 1, PrivacyPress::ClearChat { opening }, now);
+    assert_eq!(sent(&heard), [clear(1)]);
+    cleared(
+        &mut shell,
+        1,
+        1,
+        ClearChatOutcome::CleanupPending { last_run: None },
+    );
+    assert_eq!(shell.screen.privacy.clear_said, Some(Text::ClearChatDone));
+
+    shell.issue_opening();
+    let opening = shell.opening.expect("a new opening");
+    press(&mut shell, 1, PrivacyPress::ClearChat { opening }, now);
+    assert_eq!(sent(&heard), [clear(2)]);
+    cleared(&mut shell, 1, 2, ClearChatOutcome::Busy);
+    assert_eq!(shell.screen.privacy.clear_said, Some(Text::ClearChatBusy));
+    cleared(&mut shell, 1, 1, ClearChatOutcome::CleanupUnsupported);
+    assert_eq!(
+        shell.screen.privacy.clear_said,
+        Some(Text::ClearChatBusy),
+        "the older cleanup doesn't overwrite the newer refusal"
+    );
+}
+
+/// The brain's purge debt shows on Privacy, follows its updates, and another connection's
+/// readout is refused.
+#[test]
+fn history_cleanup_debt_is_shown_until_cleanup_runs() {
+    let now = Instant::now();
+    let (mut shell, _) = active_panel(now);
+    let heard = |shell: &mut Shell, generation, pending| {
+        shell.apply(LinkEvent::HistoryCleanupPending {
+            generation,
+            pending,
+        });
+        shell.erase_screen();
+        shell.screen.privacy.cleanup_pending
+    };
+    assert_eq!(
+        shell.screen.privacy.cleanup_pending, None,
+        "before any report"
+    );
+    assert_eq!(heard(&mut shell, 1, true), Some(true));
+    assert_eq!(heard(&mut shell, 1, false), Some(false));
+    assert_eq!(
+        heard(&mut shell, 2, true),
+        Some(false),
+        "another connection's readout"
+    );
 }
 
 /// A Clear the brain turns down, or one with no connection to go to, deletes nothing and says why;

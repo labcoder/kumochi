@@ -76,7 +76,7 @@ fn confirmed_replacement() -> Runs {
     runs.apply_state(RunId(8), ThreadId(2), Phase::Thinking, None);
     assert!(runs.select_thread(Some(ThreadId(3))));
     let offer = runs.offer_task_replacement(MARKER).unwrap().unwrap();
-    runs.confirm_task_replacement(offer, MARKER, AudioSession::Legacy, |_| true)
+    runs.confirm_task_replacement(offer, MARKER, AudioSession::Legacy, |_| Ok(()))
         .unwrap();
     runs
 }
@@ -87,12 +87,14 @@ fn a_confirmed_refusal_returns_its_exact_draft_once_without_stopping_the_working
 
     let mut runs = confirmed_replacement();
     let target = Some(ThreadId(3));
-    assert_eq!(runs.refused(1, Some(ThreadId(2))), None);
-    assert_eq!(runs.refused(2, target), None);
-    let draft = runs.refused(1, target).expect("the exact rejected draft");
+    assert_eq!(runs.refused(1, Some(ThreadId(2)), None), None);
+    assert_eq!(runs.refused(2, target, None), None);
+    let draft = runs
+        .refused(1, target, None)
+        .expect("the exact rejected draft");
     assert_eq!(restore("new draft", draft.clone()), None);
     assert_eq!(restore("", draft), Some(MARKER.into()));
-    assert_eq!(runs.refused(1, target), None);
+    assert_eq!(runs.refused(1, target, None), None);
     assert_eq!(runs.stoppable(), Some(RunId(8)));
 }
 
@@ -117,14 +119,14 @@ fn a_replacement_refusal_cannot_restore_after_draft_ownership_is_lost() {
             "deletion" => assert!(runs.confirm_delete(ThreadId(3))),
             "newer send" => {
                 let offer = runs.offer_task_replacement("newer").unwrap().unwrap();
-                runs.confirm_task_replacement(offer, "newer", AudioSession::Legacy, |_| true)
+                runs.confirm_task_replacement(offer, "newer", AudioSession::Legacy, |_| Ok(()))
                     .unwrap();
             }
             "stop" => assert!(runs.stop().run.is_some()),
             "owned stop" => assert!(runs.fence_run(RunId(8)).is_some()),
             _ => unreachable!(),
         }
-        assert_eq!(runs.refused(1, target), None, "{change}");
+        assert_eq!(runs.refused(1, target, None), None, "{change}");
     }
 }
 
@@ -176,7 +178,11 @@ fn a_failed_queued_enqueue_preserves_the_older_recovery_until_a_turn_is_accepted
                 frame,
                 kumochi_protocol::message::DataToBrain::TextSubmit { turn: 2, .. }
             ));
-            accepted
+            if accepted {
+                Ok(())
+            } else {
+                Err(crate::link::SendDenied::Offline)
+            }
         });
         assert_eq!(
             attempt,
@@ -450,7 +456,7 @@ fn any_other_ending_uses_the_text_up_and_a_later_valid_failure_cannot_revive_it(
     // An ordinary turn the brain refused before naming a run takes its text with it.
     let mut runs = ready();
     submit(&mut runs, "x");
-    assert_eq!(runs.refused(1, Some(ThreadId(1))), None);
+    assert_eq!(runs.refused(1, Some(ThreadId(1)), None), None);
     assert_eq!(runs.kept(), Vec::<usize>::new());
     assert_eq!(failed(&mut runs, 1, 1, ErrorKey::SessionEnded, None), None);
 }

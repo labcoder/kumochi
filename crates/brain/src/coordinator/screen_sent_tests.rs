@@ -66,7 +66,7 @@ fn awaiting_grant() -> (Coordinator, LeaseId) {
     };
     assert_eq!(lease, timer);
     assert!(core.leases.is_empty());
-    assert_eq!(core.current.as_ref().unwrap().progress.first_grant, None);
+    assert_eq!(core.current.live().unwrap().progress.first_grant, None);
     (core, *lease)
 }
 
@@ -101,7 +101,7 @@ fn a_granted_send_that_wrote_nothing_clears_the_mark_with_the_terminal_write() {
     assert!(effects.iter().any(|effect| matches!(
         effect,
         Effect::Store(StoreOp::EndRun {
-            screen: Some(UnsentScreen::Clear),
+            screen: Some(UnsentScreen::Unsent),
             ..
         })
     )));
@@ -148,7 +148,7 @@ fn a_connection_lost_before_authorization_ack_is_not_sent_and_cannot_be_regrante
         matches!(
             effect,
             Effect::Store(StoreOp::EndRun {
-                screen: Some(UnsentScreen::Clear),
+                screen: Some(UnsentScreen::Unsent),
                 end: RunEnd::Failed(Failure::Connection(HistoryFailure {
                     cause: HistoryFailureCause::ChatGptSignIn,
                     delivery: DeliveryProof::NotSent,
@@ -212,7 +212,7 @@ fn a_picture_capability_lost_and_restored_while_authorizing_still_withholds_the_
     assert!(effects.contains(&Effect::Rebuild(lease.key)));
     assert!(effects.contains(&Effect::Store(StoreOp::CantSeeScreen { run: R })));
     assert!(core.leases.is_empty());
-    assert_eq!(core.current.as_ref().unwrap().progress.first_grant, None);
+    assert_eq!(core.current.live().unwrap().progress.first_grant, None);
 }
 
 #[test]
@@ -337,7 +337,7 @@ fn a_failed_lease_s_late_settlement_settles_its_picture_once_and_nothing_else() 
             vec![
                 Effect::Store(StoreOp::RepairScreen {
                     run: R,
-                    correction: UnsentScreen::Clear,
+                    correction: UnsentScreen::Unsent,
                 }),
                 refreshed(),
             ]
@@ -396,7 +396,7 @@ fn an_old_send_that_wrote_nothing_clears_only_its_own_stopped_run() {
         [
             Effect::Store(StoreOp::RepairScreen {
                 run: R,
-                correction: UnsentScreen::Clear
+                correction: UnsentScreen::Unsent
             }),
             refreshed()
         ]

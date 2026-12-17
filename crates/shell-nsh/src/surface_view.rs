@@ -6,19 +6,20 @@ use std::rc::Rc;
 use async_channel::Sender;
 use kumochi_protocol::message::ThreadId;
 use kumochi_shell_core::custody::Field;
+use kumochi_shell_core::link::InputFence;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::navigation::{
-    Focus, Intent, Navigation, Section, SettingsTarget,
+    Focus, Intent, Navigation, Row, Section, SettingsTarget,
 };
-use kumochi_shell_core::presence::wanted::Tab;
+use kumochi_shell_core::presence::wanted::{Landing, Tab};
 use kumochi_shell_core::runs::{Models, Target};
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::{self, Open};
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::element::{
-    Accessible, ElementRef, Interactive, IntoElement, Memo, Owner, ParentElement, Signal, Styled,
-    View, cleanup, computed, effect, element_ref, on_key, provide_context, px,
-    request_animation_frame, signal, untracked, view, when,
+    Accessible, ElementRef, Interactive, IntoElement, Memo, Owner, ParentElement, Signal, Stored,
+    Styled, View, cleanup, computed, effect, element_ref, on_key, provide_context, px,
+    request_animation_frame, signal, stored, untracked, view, when,
 };
 
 use super::tasks_view::{self, TasksState};
@@ -33,6 +34,7 @@ use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
 use crate::ui::button::{Kind, compact};
 use crate::ui::focus;
 use crate::ui::kumo::view::{HeaderKumo, header_face};
+use crate::words::catalog;
 
 #[derive(Clone, Copy)]
 pub(super) struct ViewState {
@@ -43,20 +45,23 @@ pub(super) struct ViewState {
     composer: Signal<Composer>,
     refusal: Signal<Option<Text>>,
     tasks: TasksState,
+    /// Revokes the hold a box's Stop was pressed for, as it is pressed.
+    fence: Stored<Option<InputFence>>,
 }
 
 impl ViewState {
     #[cfg(test)]
     pub(super) fn new() -> Self {
-        Self::make(None)
+        Self::make(None, None)
     }
 
-    pub(super) fn with_chat(chat: Conversation) -> Self {
-        Self::make(Some(chat))
+    pub(super) fn with_chat(chat: Conversation, fence: Option<InputFence>) -> Self {
+        Self::make(Some(chat), fence)
     }
 
-    fn make(chat: Option<Conversation>) -> Self {
+    fn make(chat: Option<Conversation>, fence: Option<InputFence>) -> Self {
         Self {
+            fence: stored(fence),
             navigation: signal(Navigation::default()),
             writer: signal(0),
             chat,
@@ -69,6 +74,11 @@ impl ViewState {
     /// Each host's box and each card's reply field, as custody's editors.
     pub(super) fn editors(self) -> Editors {
         self.tasks.editors
+    }
+
+    /// The view's fence on held input.
+    pub(super) fn fence(self) -> Stored<Option<InputFence>> {
+        self.fence
     }
 
     /// The Tasks tab's state, which both hosts share.
@@ -86,7 +96,7 @@ impl ViewState {
 
     fn box_state(self, admitted: Signal<bool>) -> typing_view::BoxState {
         let (navigation, cards) = (self.navigation, self.tasks.cards);
-        let strings = Strings::english();
+        let strings = catalog();
         typing_view::BoxState {
             editor: BoxEditor::new(self.tasks.editors),
             admitted,
@@ -139,9 +149,17 @@ impl ViewState {
         }
     }
 
-    pub(super) fn selected(self, tab: Tab) -> Navigation {
+    /// Selects `landing` for the next show.
+    pub(super) fn selected(self, landing: Landing) -> Navigation {
         let mut navigation = self.navigation.get_untracked();
-        navigation.choose(tab, Intent::Roved);
+        match landing {
+            Landing::Settings(target) => {
+                navigation.settings(Some(target));
+            }
+            Landing::Tab(tab) => {
+                navigation.choose(tab, Intent::Roved);
+            }
+        }
         self.navigation.set(navigation);
         navigation
     }
@@ -161,6 +179,8 @@ impl ViewState {
 pub(super) struct Header {
     pub(super) navigation: Signal<Navigation>,
     pub(super) admitted: Signal<bool>,
+    /// A Settings row a link landed on, until the view reveals and focuses it.
+    pub(super) row: Signal<Option<Row>>,
     pub(super) targets: Option<HeaderTargets>,
 }
 
@@ -175,6 +195,7 @@ impl Header {
         Self {
             navigation: signal(navigation),
             admitted: signal(false),
+            row: signal(None),
             targets: Some(HeaderTargets {
                 tabs: std::array::from_fn(|_| element_ref()),
                 sections: settings_view::section_refs(),
@@ -207,6 +228,7 @@ impl Header {
                     settings_view::focus_section(targets.sections, section);
                 }
             }
+            Focus::Row(row) => self.row.set(Some(row)),
         }
     }
 }
@@ -234,6 +256,7 @@ pub(super) struct ChatMount {
     visit: Signal<Option<chat::Visit>>,
     tasks: Signal<Option<chat::Visit>>,
     natives: Sender<NativeEvent>,
+    fence: Stored<Option<InputFence>>,
     /// The conversation shows: on Chat, or on Tasks with a task or a new one open.
     converses: Memo<bool>,
     /// A new task's conversation, which shows what it's for until it has one.
@@ -271,7 +294,19 @@ impl ChatMount {
                 _ => None,
             }
         }
-        Self::editing(mount, |m| m.visit, editors, boxed, NativeEvent::Compose)
+        let route = Self::editing(mount, |m| m.visit, editors, boxed, NativeEvent::Compose);
+        let stops = mount.map(|m| (m.visit, m.fence));
+        move |input| match input {
+            compose::Input::Stop(stop) => {
+                // With no visit to go with, a Stop does nothing, its hold's input included.
+                if let Some((visit, fence)) = stops
+                    && visit.get_untracked().is_some()
+                {
+                    fence.with(|fence| compose::press_stop(stop, fence.as_ref(), &route));
+                }
+            }
+            input => route(input),
+        }
     }
 
     /// A Needs you card's reply field's asks for the Tasks visit, as `editing` routes them.
@@ -374,6 +409,7 @@ impl Header {
         tasks: TasksState,
         host: impl Fn() -> Option<chat::Host> + 'static,
         natives: Sender<NativeEvent>,
+        fence: Stored<Option<InputFence>>,
     ) -> ChatMount {
         let navigation = self.navigation;
         let converses = computed(move || {
@@ -442,6 +478,7 @@ impl Header {
             visit,
             tasks,
             natives,
+            fence,
             converses,
             fresh,
             caught_up,
@@ -548,7 +585,7 @@ fn host_controls(
         ..
     } = header;
     let action = compact(
-        Strings::english().get(if floating {
+        catalog().get(if floating {
             Text::BackToDock
         } else {
             Text::OpenAsWindow
@@ -570,8 +607,9 @@ fn host_controls(
                 move || header_face(kumo.clone(), settings.appearance.saved, settings.heard),
             )
         })),
+        // Grows into the room left but never shrinks below the button; the status gives way.
         view()
-            .flex_1()
+            .flex_grow(1.0)
             .h_full()
             .flex_row()
             .items_center()
@@ -604,6 +642,7 @@ impl Mount {
         let Header {
             navigation,
             admitted,
+            row,
             targets,
         } = header;
         let targets = targets.expect("a mounted header has its focus targets");
@@ -616,7 +655,7 @@ impl Mount {
         let cards = state.tasks.cards;
         let shown = move || cards.with(|c| addressed(navigation.get().tab(), &c.open));
         let task_open = move || !inactive(Tab::Tasks) && shown().is_some();
-        let named = Rc::new(Strings::english());
+        let named = catalog();
         let word = move || {
             let word = mood
                 .map(|m| m.get())
@@ -702,6 +741,7 @@ impl Mount {
                 .child(settings_view::content(
                     settings,
                     move || navigation.get().section(),
+                    row,
                     (
                         move || if wide() { px(190.0) } else { px(136.0) },
                         targets.sections,
@@ -822,6 +862,7 @@ fn preference(generation: u64, press: settings_view::PreferencePress) -> ViewPre
         settings_view::PreferencePress::Privacy(press) => {
             SettingsPress::Privacy { generation, press }
         }
+        settings_view::PreferencePress::Grant(press) => SettingsPress::Grant { generation, press },
         settings_view::PreferencePress::Pick(input) => SettingsPress::Pick { generation, input },
         settings_view::PreferencePress::Open(document) => SettingsPress::OpenDocument {
             generation,

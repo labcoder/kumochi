@@ -415,6 +415,7 @@ pub(super) fn settings_view() -> kumochi_protocol::message::SettingsView {
         appearance: kumochi_protocol::message::AppearanceSettings::default(),
         microphone: None,
         warn_on_working_quit: true,
+        help_instructions: None,
     }
 }
 
@@ -535,7 +536,7 @@ pub(super) fn queued_named_run_as(
     acknowledge_queued(&link.control, output);
     let text = queued_text(1, "old owner");
     assert!(
-        link.handle.send_data(&session, text.clone()),
+        link.handle.send_data(&session, text.clone()).is_ok(),
         "the old pair admits its first turn"
     );
     assert_eq!(

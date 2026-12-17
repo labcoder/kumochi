@@ -98,6 +98,7 @@ fn refused(chat: &mut Opened, turn: u32, thread: u64) {
         generation: 1,
         turn,
         thread: Some(ThreadId(thread)),
+        reason: None,
     });
 }
 
@@ -164,7 +165,7 @@ fn esc_ends_the_claim_so_a_later_refusal_brings_nothing_home() {
     let mut chat = chat_open();
     let (field, _) = chat.mount(1);
     let _ = chat.sent(field, "stopped");
-    chat.ask(Input::Stop);
+    chat.ask(chat.shell.stop_for_tests());
     drop(chat.step());
     refused(&mut chat, 1, 1);
     let (composer, told) = chat.step();
@@ -616,7 +617,7 @@ fn a_press_while_a_question_stands_waits_for_it() {
 }
 
 #[test]
-fn a_box_press_leaves_a_repeats_question_to_the_repeat() {
+fn a_repeat_refused_for_a_working_task_leaves_the_box_its_own() {
     let mut chat = chat_open();
     chat.stored(PageEventKind::FailedUser);
     let (field, _) = chat.mount(1);
@@ -625,7 +626,7 @@ fn a_box_press_leaves_a_repeats_question_to_the_repeat() {
         .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
     chat.repeat();
     drop(chat.step());
-    assert!(chat.shell.asking(), "the repeat asks");
+    assert!(!chat.shell.asking(), "the repeat asks nothing");
     assert!(
         chat.boxed(BoxInput::Press {
             source: Source { edits: 1, ..field },
@@ -633,16 +634,19 @@ fn a_box_press_leaves_a_repeats_question_to_the_repeat() {
         })
         .is_empty()
     );
+    assert!(
+        chat.shell.asking(),
+        "the box's own press asks about the task"
+    );
     chat.ask(Input::Box(BoxInput::Confirm {
         source: Source { edits: 1, ..field },
         words: "hello".into(),
     }));
     drop(chat.step());
-    assert_eq!(
-        chat.repeats().len(),
-        1,
-        "the repeat's own answer still goes"
-    );
+    assert!(matches!(
+        &chat.turns()[..],
+        [DataToBrain::ReplaceTask { text, .. }] if text.as_str() == "hello"
+    ));
 }
 
 #[test]
@@ -763,7 +767,7 @@ fn esc_on_a_drawing_shell_ends_the_claim_too() {
     assert!(matches!(chat.shell.scenes, Scenes::Drawn(_)));
     let (field, _) = chat.mount(1);
     let _ = chat.sent(field, "stopped");
-    chat.ask(Input::Stop);
+    chat.ask(chat.shell.stop_for_tests());
     drop(chat.step());
     refused(&mut chat, 1, 1);
     let (composer, told) = chat.step();
@@ -962,7 +966,7 @@ fn a_waiting_canned_press_is_taken_back() {
                     let closed = kumochi_shell_core::escape::Panel::Closed;
                     let _ = chat.shell.escape(closed, Instant::now());
                 }
-                Back::Stop => chat.ask(Input::Stop),
+                Back::Stop => chat.ask(chat.shell.stop_for_tests()),
                 Back::Clear => {
                     let asked = (chat.shell.chat.runs_mut()).confirm_clear_main_chat(|message| {
                         matches!(message, ControlToBrain::ClearMainChat { .. })
@@ -1136,7 +1140,7 @@ fn the_boxs_stop_takes_back_a_drained_press() {
     let t0 = Instant::now();
     let (mut chat, typed) = pressed_over_speech(t0);
     drop(chat.box_told());
-    chat.ask(Input::Stop);
+    chat.ask(chat.shell.stop_for_tests());
     taken_back(&mut chat, typed, t0);
 }
 
@@ -1590,4 +1594,41 @@ fn a_repeat_whose_wait_lost_its_pair_does_not_swallow_the_next_repeat() {
     );
     assert_eq!(run(true, false), (0, offline));
     assert_eq!(run(true, true), (1, Asking::Sending));
+}
+
+/// A Stop delivered twice, pressed for a send waiting on the drain, leaves that same
+/// send pressed again from the same unchanged field: each press waits by its own permit.
+/// Mutation: match the waiting send by its pair alone.
+#[test]
+fn a_duplicate_stop_leaves_a_send_pressed_again_on_the_drain() {
+    let t0 = Instant::now();
+    let (mut chat, typed) = pressed_over_speech(t0);
+    drop(chat.box_told());
+    let Input::Stop(first) = chat.shell.stop_for_tests() else {
+        unreachable!("a Stop");
+    };
+    assert!(first.drain.is_some(), "the press waits on the drain");
+    chat.ask_at(Input::Stop(first), t0);
+    drop(chat.box_told());
+    chat.ask_at(
+        Input::Box(BoxInput::Press {
+            source: typed,
+            words: "over speech".into(),
+        }),
+        t0,
+    );
+    assert!(
+        chat.box_told().is_empty(),
+        "the words wait in the field again"
+    );
+    assert_eq!(chat.turns(), []);
+
+    chat.ask_at(Input::Stop(first), t0);
+    pair_reads(&chat, TurnBlock::Open, None);
+    tick(&mut chat.shell, t0 + RECHECK);
+    assert_eq!(
+        texts(&chat.turns()),
+        [(1, "over speech")],
+        "the second press goes"
+    );
 }

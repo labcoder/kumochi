@@ -1,10 +1,8 @@
-//! The gesture dispatch contract; only the Windows callback can attach a native layout.
+//! The gesture dispatch contract; only the platform's key reader can attach a keyboard layout.
 
 use std::time::Instant;
 
 use crate::input::{Event, TalkHeld};
-#[cfg(windows)]
-use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
 
 /// Which check refused to re-arm a blocked shortcut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,19 +35,12 @@ impl Refusal {
 
 #[cfg(not(windows))]
 #[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static DETACHED_LAYOUT: std::cell::Cell<Option<fn() -> bool>> =
-        const { std::cell::Cell::new(None) };
-}
+pub use super::unsupported::detached_layout;
 
-/// Off Windows, lets a test fixture say whether this thread has a current keyboard layout, which
-/// [`EventTime::layout_current`] then reports; on the Mac, whose layout is always current, it
-/// changes nothing.
-#[cfg(not(windows))]
-#[cfg(any(test, feature = "test-support"))]
-pub fn detached_layout(current: fn() -> bool) {
-    DETACHED_LAYOUT.set(Some(current));
-}
+/// The keyboard layout an event was read in: a token only the platform's key reader makes, and
+/// only its layout check compares.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct KeyLayout(pub(super) usize);
 
 /// When the native callback that carried an event began, for gesture timing.
 #[derive(Clone, Copy)]
@@ -69,9 +60,8 @@ pub struct EventTime {
     pub speech_escape_owner: crate::escape::SpeechEscapeOwner,
     /// The exact key-state read a re-arm runs, when the event came with one.
     pub(crate) read_chord: Option<fn(Instant) -> Result<Instant, Refusal>>,
-    /// The keyboard layout the event was read in.
-    #[cfg(windows)]
-    pub(crate) layout: Option<HKL>,
+    /// The keyboard layout the event was read in, when the platform reads one.
+    pub(crate) layout: Option<KeyLayout>,
 }
 
 // The layout's low word is the language and the press tick is input timing, so neither is shown.
@@ -92,40 +82,13 @@ impl EventTime {
             queued_press: None,
             speech_escape_owner: crate::escape::SpeechEscapeOwner::Outside,
             read_chord: None,
-            #[cfg(windows)]
             layout: None,
         }
     }
 
-    /// Whether the layout the event was read in is still the foreground's; an event read in no
-    /// layout passes.
-    #[cfg(windows)]
+    /// Whether the layout the event was read in is still current, as the platform judges it.
     pub fn layout_current(self) -> bool {
-        self.layout
-            .is_none_or(|layout| super::keys::raw::foreground_layout() == Some(layout))
-    }
-
-    /// On the Mac a key code is a physical position and no layout synthesizes a chord key, as
-    /// Windows' right-Alt layouts do with a left Ctrl, so the event's layout is always current. A
-    /// hold's end can then be continuous, which matters only once the Mac holds the screen; today
-    /// it doesn't.
-    #[cfg(target_os = "macos")]
-    pub fn layout_current(self) -> bool {
-        let _ = self;
-        true
-    }
-
-    /// Elsewhere there's no layout to check, so this is false, unless a test fixture stands in for
-    /// one.
-    #[cfg(not(any(windows, target_os = "macos")))]
-    pub fn layout_current(self) -> bool {
-        let _ = self;
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            DETACHED_LAYOUT.get().is_some_and(|current| current())
-        }
-        #[cfg(not(any(test, feature = "test-support")))]
-        false
+        super::layout_current(self.layout)
     }
 
     /// The time an exact key-state read re-arms at.
@@ -165,7 +128,12 @@ pub type Deliver = Box<dyn Fn(Event, EventTime) -> Option<Instant>>;
 mod tests {
     use std::time::Instant;
 
-    use super::{EventTime, HKL, Refusal};
+    use super::{EventTime, KeyLayout, Refusal};
+
+    #[test]
+    fn an_event_read_in_no_layout_is_current() {
+        assert!(EventTime::new(Instant::now()).layout_current());
+    }
 
     #[test]
     fn a_refused_rearm_names_the_check_that_refused() {
@@ -178,8 +146,26 @@ mod tests {
         );
         let mut read = at.with_keyboard_read(Ok);
         assert_eq!(read.recovery_time(), Ok(at.instant));
-        read.layout = Some(HKL(std::ptr::without_provenance_mut(usize::MAX)));
+        read.layout = Some(KeyLayout(usize::MAX));
         assert_eq!(read.recovery_time(), Err(Refusal::Layout));
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod layout_tests {
+    use std::time::Instant;
+
+    use super::{EventTime, detached_layout};
+
+    #[test]
+    fn an_event_read_in_no_layout_is_current_only_on_the_mac_or_under_a_fixture() {
+        const MAC: bool = cfg!(target_os = "macos");
+        let at = EventTime::new(Instant::now());
+        assert_eq!(at.layout_current(), MAC);
+        detached_layout(|| true);
+        assert!(at.layout_current());
+        detached_layout(|| false);
+        assert_eq!(at.layout_current(), MAC);
     }
 }
 
@@ -187,16 +173,14 @@ mod tests {
 mod debug_tests {
     use std::time::Instant;
 
-    use super::EventTime;
+    use super::{EventTime, KeyLayout};
 
     #[test]
     fn debug_shows_no_layout_or_press_tick() {
         const PRESS: u64 = 0x5EC4_E7D0_0D1E_A51D;
-        let at = EventTime::new(Instant::now()).with_queued_press(PRESS);
-        #[cfg(windows)]
         let at = EventTime {
-            layout: Some(super::HKL(std::ptr::without_provenance_mut(0x5EC4_E7D1))),
-            ..at
+            layout: Some(KeyLayout(0x5EC4_E7D1)),
+            ..EventTime::new(Instant::now()).with_queued_press(PRESS)
         };
         let shown = format!("{at:?}");
         assert_eq!(shown, "EventTime { .. }", "only the type name");

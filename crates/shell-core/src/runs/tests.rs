@@ -78,7 +78,7 @@ fn task_replacement_consent_is_exact_and_one_use() {
                 text: text.into(),
             }
         );
-        true
+        Ok(())
     })
     .unwrap();
     assert_eq!(runs.stoppable(), Some(RunId(3)), "only the brain stops it");
@@ -105,18 +105,20 @@ fn a_replacement_records_where_it_went_once_its_run_is_named_until_the_pair_goes
     assert!(runs.select_thread(Some(other)));
     let unsent = runs.offer_task_replacement("go").unwrap().unwrap();
     assert_eq!(
-        runs.confirm_task_replacement(unsent, "go", AudioSession::Legacy, |_| false),
+        runs.confirm_task_replacement(unsent, "go", AudioSession::Legacy, |_| Err(
+            crate::link::SendDenied::Offline,
+        )),
         Err(Refused::Offline),
     );
     assert_eq!(runs.stopped_by(working.run), None);
     let refused = runs.offer_task_replacement("go").unwrap().unwrap();
-    runs.confirm_task_replacement(refused, "go", AudioSession::Legacy, |_| true)
+    runs.confirm_task_replacement(refused, "go", AudioSession::Legacy, |_| Ok(()))
         .unwrap();
     assert_eq!(runs.stopped_by(working.run), None, "sent, not admitted");
-    assert!(runs.refused(1, Some(other)).is_some());
+    assert!(runs.refused(1, Some(other), None).is_some());
     assert_eq!(runs.stopped_by(working.run), None);
     let offer = runs.offer_task_replacement("go").unwrap().unwrap();
-    runs.confirm_task_replacement(offer, "go", AudioSession::Legacy, |_| true)
+    runs.confirm_task_replacement(offer, "go", AudioSession::Legacy, |_| Ok(()))
         .unwrap();
     runs.apply_state(
         RunId(3),
@@ -183,7 +185,7 @@ fn carry_on_uses_the_displayed_interruption_and_needs_current_replacement_consen
                 text: text.into(),
             }
         );
-        true
+        Ok(())
     })
     .unwrap();
 
@@ -304,11 +306,11 @@ fn interleaved_origins_bind_only_their_turn_and_restore_that_text_once() {
         Phase::Thinking,
         Some(RunOrigin::Typed { turn: 1 }),
     );
-    runs.refused(1, None);
-    runs.refused(99, Some(ThreadId(1)));
+    runs.refused(1, None, None);
+    runs.refused(99, Some(ThreadId(1)), None);
     assert_eq!(runs.submitted.len(), 1);
-    runs.refused(1, Some(ThreadId(1)));
-    runs.refused(1, Some(ThreadId(1)));
+    runs.refused(1, Some(ThreadId(1)), None);
+    runs.refused(1, Some(ThreadId(1)), None);
     assert!(runs.submitted.is_empty());
     assert_eq!(runs.kept(), [13]);
 
@@ -522,7 +524,7 @@ fn newer_keyed_answers_never_borrow_older_cancelled_or_deleted_prefixes() {
         assert_eq!(runs.deleted(ThreadId(9), Deleted::Removed, None), 0);
         submit(&mut runs, "newer turn");
         if refusal {
-            runs.refused(2, Some(ThreadId(1)));
+            runs.refused(2, Some(ThreadId(1)), None);
         } else {
             let applied = runs.apply_state(
                 RunId(20),
@@ -538,8 +540,8 @@ fn newer_keyed_answers_never_borrow_older_cancelled_or_deleted_prefixes() {
         assert_eq!(runs.submitted[0].thread, Some(ThreadId(1)));
         assert_eq!(runs.cancelled, 1);
         assert_eq!(runs.gone, [(ThreadId(9), 1)]);
-        runs.refused(2, Some(ThreadId(1)));
-        runs.refused(1, Some(ThreadId(9)));
+        runs.refused(2, Some(ThreadId(1)), None);
+        runs.refused(1, Some(ThreadId(9)), None);
         assert_eq!(runs.cancelled, 1);
         assert!(runs.holds(ThreadId(9)));
 
@@ -1330,7 +1332,7 @@ fn a_turn_is_owed_only_to_the_selection_it_was_typed_to_until_answered() {
     assert!(runs.select_thread(Some(ThreadId(8))));
     submit(&mut runs, "the dates");
     assert!(runs.turn_owed());
-    assert_eq!(runs.refused(1, Some(ThreadId(8))), None);
+    assert_eq!(runs.refused(1, Some(ThreadId(8)), None), None);
     assert!(!runs.turn_owed(), "a refusal answers it");
 
     submit(&mut runs, "a window seat");

@@ -271,7 +271,7 @@ impl Side {
                 | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.busy_timeout(Duration::ZERO)?;
-        conn.execute_batch("PRAGMA synchronous = FULL;")?;
+        conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY;")?;
         Ok(conn)
     }
 }

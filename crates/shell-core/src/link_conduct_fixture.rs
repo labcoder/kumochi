@@ -434,7 +434,12 @@ impl Pair {
             screen: ScreenChoice::None,
             text: "next".into(),
         };
-        assert!(self.link.handle.send_data(&self.session, text.clone()));
+        assert!(
+            self.link
+                .handle
+                .send_data(&self.session, text.clone())
+                .is_ok()
+        );
         assert_eq!(self.data(), Some(text));
         self.run = RunId(self.run.0 + 1);
         self.reply(&ControlToShell::RunState {

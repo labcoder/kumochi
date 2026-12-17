@@ -425,14 +425,21 @@ impl PrepareJob {
                 shortened,
             },
             Ok(None) => Prepared::VerifiedUncounted,
-            Err(error) => match Prepared::from(error) {
-                Prepared::Refused(error)
-                    if failed_prefix && error.code != ErrorCode::OutOfRange =>
-                {
-                    Prepared::Failed
+            Err(error) => {
+                let failed = match &error {
+                    PrepareError::Layout(step) => {
+                        failed_prefix && step.code != ErrorCode::OutOfRange
+                    }
+                    PrepareError::OverPaintWork | PrepareError::Cancelled => false,
+                    _ => true,
+                };
+                if failed {
+                    // Codes and sanitized field paths only, as a refused draw logs them.
+                    tracing::warn!(%error, "the brain couldn't lay out a step");
+                    return Prepared::Failed;
                 }
-                outcome => outcome,
-            },
+                Prepared::from(error)
+            }
         }
     }
 }
@@ -525,3 +532,7 @@ impl<T> fmt::Debug for Shared<T> {
         f.write_str("Shared")
     }
 }
+
+#[cfg(test)]
+#[path = "prepare_tests.rs"]
+mod tests;

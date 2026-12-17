@@ -8,7 +8,7 @@ use std::future::Future;
 use std::pin::pin;
 use std::process::ExitCode;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,7 @@ use kumochi_protocol::constants;
 use kumochi_render::limits::RETIRE_DEADLINE;
 use kumochi_render::system_family;
 use kumochi_scene::theme::Theme;
+use kumochi_shell_core::grants::Effect;
 use kumochi_shell_core::input::shortcut::binding::Action;
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::clipboard::KeyClipboardRead;
@@ -39,6 +40,7 @@ use nsh_core::element::{
     Scope, Signal, blocking, computed, dark, effect, element_ref, global, native, open_path, px,
     run_on_main_thread, signal, spawn, timer, timer_until,
 };
+use nsh_core::storage::Storage;
 
 use crate::drawing::{Drawings, text_profiles};
 use crate::launch::Launch;
@@ -46,15 +48,18 @@ use crate::platform::backstop::{Backstop, Order};
 use crate::platform::capture::{Answer, Ask, Held, Op, Reply};
 use crate::platform::chat_view::LINK_SCHEMES;
 use crate::platform::erase::{self as erase_view, Page, Press, Screen};
+use crate::platform::grant_helper::Helper as GrantHelper;
+use crate::platform::grants_view;
 use crate::platform::quit_question;
 use crate::platform::settings_view::{Document, Settings};
 use crate::platform::shell::{
-    self, ANSWER, Act, Begun, DockGeometry, NativeEvent, Next, Pick, Post, Quit, Verdict, before,
+    self, ANSWER, Act, Begun, DockGeometry, GrantPress, NativeEvent, Next, Pick, Post, Quit,
+    Verdict, before,
 };
 use crate::platform::shortcut::{self, Section as ShortcutSection};
 use crate::platform::{
-    Aids as _, DOCK_MARKER, Dock, Host as _, Keys, Log as _, Login as _, Os, Scheme as _, Surfaces,
-    Watch as _,
+    Aids as _, DOCK_MARKER, Dock, Grants as _, Host as _, Keys, Log as _, Login as _, Os,
+    Scheme as _, Surfaces, Watch as _,
 };
 use crate::platform::{
     check_source, clipboard, dock_view, hold_source, panel, popout, surface_view,
@@ -62,8 +67,7 @@ use crate::platform::{
 use crate::ui::kumo::Preset;
 use crate::ui::kumo::view::{HeaderKumo, displayed_facts};
 use crate::ui::theme;
-
-static NEXT_OPENING: AtomicU64 = AtomicU64::new(0);
+use crate::words::catalog;
 
 /// The app window's frame: a normal, resizable window with a taskbar entry, whose close press the
 /// pump decides.
@@ -140,7 +144,7 @@ pub(crate) fn app_capabilities() -> Capabilities {
     let mut windows = WindowsGrant::default();
     windows.overlay = true;
     windows.kinds = vec![WindowKind::Normal, WindowKind::Panel, WindowKind::Dialog];
-    windows.max = Some(5);
+    windows.max = Some(6);
     let mut capabilities = Capabilities::default();
     capabilities.application = true;
     capabilities.clipboard = true;
@@ -152,16 +156,18 @@ pub(crate) fn app_capabilities() -> Capabilities {
     capabilities
 }
 
-/// Each mounted section owns an opening, including a revisit in the same window.
-pub(crate) fn shortcut_section() -> AnyElement {
-    let opening = NEXT_OPENING.fetch_add(1, Ordering::Relaxed) + 1;
+/// Each mounted section owns an opening, including a revisit in the same window, and its
+/// permission row's presses go to `ask` under the opening's visit (`grants_view::visit`).
+pub(crate) fn shortcut_section(ask: Rc<dyn Fn(GrantPress)>) -> AnyElement {
+    let opening = grants_view::opening();
+    let (visit, ask) = grants_view::visit(opening, ask);
     let model = global::<ShortcutSection>();
     let window = nsh_core::element::desktop::current_window();
     let area = element_ref();
     let current = Rc::new(RefCell::new(None::<Arc<AtomicBool>>));
     shortcut::section(
         model,
-        area,
+        (area, visit),
         move |serial, action| {
             if action != Action::Leave && !window.state().is_some_and(|state| state.focused) {
                 return;
@@ -187,9 +193,25 @@ pub(crate) fn shortcut_section() -> AnyElement {
                 Os::press(opening, node, serial, action, live);
             }));
         },
-        || drop(run_on_main_thread(<Os as Keys>::ask)),
+        move |press| ask(press),
     )
     .into_element()
+}
+
+/// Carries out the permissions machine's `effect`; the backend tells `natives`.
+fn grant(effect: Effect, natives: &Sender<NativeEvent>, helper: &GrantHelper) {
+    let natives = natives.clone();
+    let tell = move |report| drop(natives.try_send(NativeEvent::Grant(report)));
+    match effect {
+        Effect::Read(grant, id) => Os::read(tell, grant, id),
+        Effect::Ask(id, grant, how) => Os::ask(tell, id, grant, how),
+        Effect::Follow(id) => Os::follow(tell, id),
+        Effect::Show(id) => Os::show(id),
+        Effect::Release(id, _) => Os::retire(id),
+        Effect::Helper(shown) => helper.set(shown),
+        // The pump keeps `Say` for the rows view that shows the row.
+        Effect::Say(..) => {}
+    }
 }
 
 /// The backstop's handle for the root, since props take only values the engine can decode.
@@ -204,6 +226,9 @@ static KUMO: OnceLock<Preset> = OnceLock::new();
 
 /// Set when an admitted launch asked to time a drawing ([`Launch::draw_timing`]).
 static DRAW_TIMING: OnceLock<()> = OnceLock::new();
+
+/// The pop-out's key in `NativeShell`'s storage, beside its placement: there while it's open.
+const WINDOW_OPEN: &str = "kumochi/window-open";
 
 /// Whether this launch asks the brain's offline replay: `Draw` only for a `--draw-timing` the
 /// shell's drawing admission took. The live presenter is the platform's (`drawing::draws`).
@@ -314,7 +339,10 @@ impl Component for EmptyApp {
         shown_palette(natives.clone());
         let chat = shell::chat::Chat::new(super::chat_view::local_day);
         let conversation = super::chat_view::Conversation::new(chat.clone());
-        let shared_view = surface_view::ViewState::with_chat(conversation);
+        let shared_view = surface_view::ViewState::with_chat(
+            conversation,
+            link.as_ref().map(LinkHandle::input_fence),
+        );
         let panel = panel::Panel::new_with_reveal(
             natives.clone(),
             root,
@@ -338,6 +366,7 @@ impl Component for EmptyApp {
             },
         );
         let quit_question = quit_question::QuitQuestion::new(root, natives.clone());
+        let grant_helper = GrantHelper::new(root, natives.clone(), Os::helper_shown);
         let owner = Rc::new(Quit::new(backstop.clone(), link.clone()));
         let asker = |owner: &Rc<Quit>| {
             let owner = Rc::clone(owner);
@@ -420,7 +449,7 @@ impl Component for EmptyApp {
                 Next::Tasks(cards) => shared_view.show_tasks(cards),
                 Next::Renamed(thread, notice) => shared_view.renamed(thread, notice),
                 Next::Compose(told) => shared_view.told(told),
-                Next::Composer(composer) => shared_view.composer(composer),
+                Next::Composer(composer) => shared_view.composer(*composer),
                 Next::DockPlaced(placed) => {
                     geometry.set(placed);
                     panel.placed(placed);
@@ -478,7 +507,15 @@ impl Component for EmptyApp {
                         route.try_send(NativeEvent::KeyWritten(job.run())).ok();
                     }));
                 }
-                Next::Microphone(work) => Os::microphones(&poster, work),
+                Next::Microphone(work) if Os::MICROPHONES => Os::microphones(&poster, work),
+                Next::Microphone(_) => {}
+                Next::Grant(effect) => grant(effect, &poster, &grant_helper),
+                Next::GrantAnchor(id, anchor) => grant_helper.anchor(id, anchor),
+                Next::GrantPoll(id, grant, read) => {
+                    let natives = poster.clone();
+                    let tell = move |report| drop(natives.try_send(NativeEvent::Grant(report)));
+                    Os::poll(tell, id, grant, read);
+                }
                 Next::Document(document) => open_document(root, document, &poster),
                 Next::Login(change) => {
                     let route = poster.clone();
@@ -517,6 +554,9 @@ impl Component for EmptyApp {
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
                 Next::Window(ask) => popout.ask(ask),
+                Next::ReadKeptWindow => reopen_left_window(&poster),
+                Next::KeepWindow(true) => keep_window(),
+                Next::KeepWindow(false) => Storage::remove_item(WINDOW_OPEN),
                 Next::Tray(shell::tray::Ask::Menu(ticket, at, escape)) => {
                     Os::tray_menu(ticket, at, escape, root, &poster);
                 }
@@ -818,6 +858,30 @@ fn exclude(asked: Ask, held: Option<Held>, natives: &Sender<NativeEvent>, root: 
     );
 }
 
+/// Brings back the window the last run left open where the system brings an app's windows back.
+/// The record is spent here; the window's next open writes it again.
+fn reopen_left_window(natives: &Sender<NativeEvent>) {
+    if Storage::get_item(WINDOW_OPEN).is_none() {
+        return;
+    }
+    Storage::remove_item(WINDOW_OPEN);
+    let natives = natives.clone();
+    drop(blocking(move || {
+        if <Os as crate::platform::Panels>::popout_reopens() {
+            natives.try_send(NativeEvent::ReopenWindow).ok();
+        }
+    }));
+}
+
+/// Keeps that the window is open, for the next start.
+fn keep_window() {
+    if Storage::set_item(WINDOW_OPEN, "open").is_err() {
+        drop(blocking(|| {
+            tracing::warn!("the open window wasn't kept for the next start");
+        }));
+    }
+}
+
 fn scheduled_typing(natives: &Sender<NativeEvent>) {
     if let Some(&after) = OPEN_TYPING.get() {
         let natives = natives.clone();
@@ -837,7 +901,7 @@ fn bar_status(
     let mood = dock_view::mood(facts, preset, move || {
         tick.try_send(NativeEvent::Tick).ok();
     });
-    let strings = kumochi_shell_core::strings::Strings::english();
+    let strings = catalog();
     effect(move || {
         Os::tooltip(strings.dock_tooltip(mood.get().word()), &route);
     });
@@ -886,13 +950,13 @@ fn playback_wakes(link: Option<&LinkHandle>, natives: &Sender<NativeEvent>, root
     });
 }
 
-/// Tells the pump `Tick` at `at`, from a task `root` owns.
+/// Sends `NativeEvent::Woke` for `at` when its timer comes, from a task `root` owns.
 fn wake(at: Instant, natives: &Sender<NativeEvent>, root: Owner) {
     let natives = natives.clone();
     root.run(|| {
         spawn(async move {
             timer_until(at).await;
-            natives.try_send(NativeEvent::Tick).ok();
+            natives.try_send(NativeEvent::Woke(at)).ok();
         })
     });
 }

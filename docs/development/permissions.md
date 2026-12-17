@@ -1,0 +1,271 @@
+# Permissions
+
+Some features need the system's permission first: Input Monitoring for the talk shortcut on the
+Mac, and later the microphone and Screen Recording. One machine in shell-core,
+`grants.rs`, owns every ask. It is plain state with no I/O, no text and no timers. The pump owns
+the one instance and carries out its effects, and a platform backend, `platform::Grants`, does
+the reads and asks.
+
+## Three facts per permission
+
+| Fact | Question | Owner |
+| --- | --- | --- |
+| Capability | Can this build use the permission at all? | The feature's own build fact, which decides whether a row exists |
+| Access | What does the system say for this process now? | The system, read without prompting; the machine keeps the last answer |
+| Consumer | Is the feature switched on and working? | The feature's owner (the keys role, the microphone gate, the screen policy) |
+
+None stands in for another. The machine knows only access. It never says whether a feature may
+run, and a row never turns a feature on.
+
+## The machine
+
+`Grants::new` takes the grants this build can use, once each. A row keeps the last accepted read
+(`Seen`: `Access` and the `Offer` the backend last saw), whether the last read failed, whether
+this launch has used the system's prompt, and a revision. `RowState` is what a view draws, and
+its revision rises whenever any of it changes.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Checking: press, at the row's revision
+    Checking --> Idle: the read says on (Allowed)
+    Checking --> Idle: the page or session went (Invalid)
+    Checking --> Launching: the read says off or fails, Ask
+    Launching --> Question: asked Prompt
+    Launching --> Idle: asked Handed, or refused
+    Launching --> Idle: a read says on or the dialog answers first
+    Launching --> Settings: asked Settings, Follow and Helper
+    Question --> Idle: answered (Allowed or Answered)
+    Settings --> Settings: a read says off, a drop, Show, Ask macOS instead
+    Settings --> Idle: a read says on (Allowed)
+    Checking --> Idle: end
+    Launching --> Idle: end
+    Question --> Idle: end
+    Settings --> Idle: end (Not now, Dismissed, Invalid, Gone, Quit)
+```
+
+The rules, each held by a test in `grants/tests.rs`:
+
+- **Only a press asks.** `refresh` reads every row and nothing else.
+- **One attempt across all rows.** While one is open, the only presses taken are its own row's
+  Show System Settings and Ask macOS instead, once System Settings is open. A press carries the
+  revision it was drawn at, and one from an older drawing is dropped.
+- **One read in flight per row, accepted by id.** A read wanted meanwhile reads once more when the
+  one in flight lands, so a drop, a focus change and a refresh collapse into one more read. A press
+  takes a new id, which retires the read before it, and the dialog's answer retires any read
+  started before it. A late answer can't overwrite a newer one or finish another attempt.
+- **Valid until dispatch.** The pump checks the pressing page and session at the press, and again
+  as `Page` when the check read lands. Once `Ask` is out, the handoff stands.
+- **Every attempt ends by name.** `Effect::Release` carries the `End`: Allowed, Answered,
+  Handed, Refused (with why), Not now, Dismissed, Invalid, Gone or Quit. A read that says off
+  never ends a handoff. A gone Settings window is never success: the row is read once more.
+- **An early answer counts.** A read that says on, or the dialog's answer, may arrive before the
+  backend reports where the ask led. The late report is dropped.
+- **The last truth stays.** A failed read keeps the last `Seen` and sets `failed`. A failed
+  check still asks.
+- **The prompt budget isn't status.** An ask that could prompt uses this launch's prompt as it
+  goes out, so no order of reports, endings and reads can lose it. Only a live report that nothing
+  prompted gives it back: System Settings opened, or the ask was refused as unopened, unprepared or
+  inactive, Ask macOS instead during a handoff included. A report with no ask out, before the ask
+  or after its report, does nothing. A `Spent` refusal keeps it used, and no read or refresh gives it back. Once it's used,
+  a main press goes out as `How::Settings` and Ask macOS instead is refused.
+- **Cancel is state first.** `RowState::open` carries the attempt's `AttemptId` from the press
+  on, so Not now can end it while its check is still out. `end` clears the attempt and retires
+  its row's read and any read wanted meanwhile, then releases it. A late read for that row and
+  every callback for the dead id do nothing, so they can't change the row, read again, ask, show a
+  helper or announce. Gone then reads the row afresh.
+- **The microphone is never guided to the list.** Its pane has no Add button, so a `List` guide
+  becomes `Switch`.
+
+The machine has no timers and no deadlines on the person. Not now is drawn in the row whenever
+`RowState::open` is set, helper or not, and ends the attempt by the ticket drawn with it. A press
+raises the revision, so a press carrying the revision drawn before it is refused; the check read
+is admitted against the pressing page, not a revision.
+
+## The backend
+
+`platform::Grants` in shell-nsh is the system's side. `GATED` names the grants a backend can read
+and ask for; with none, as on Windows, whose microphone stays in the Voice section, the pump has
+no rows and never calls it. Each call returns at once:
+
+- `read` reads one grant without prompting and tells `Read` once for the newest read of that
+  grant, with none when it failed; a read a newer one replaced tells nothing;
+- `ask` carries out one press the pump admitted, reading the system afresh first, and tells
+  `Asked` once with the route or why nothing was asked, unless the attempt was retired first;
+- `follow` follows the System Settings window the attempt opened and tells `Anchor` when where
+  the helper can show changes, `Gone` once when the window or System Settings is gone, and `Due`
+  when the grant is due a read while the helper shows;
+- `helper_shown` hears from the helper window whether it shows, for the attempt still followed, and `poll`
+  runs the read `Due` asked for only if the helper still shows as the read starts, else tells
+  `Unread`, which leaves the row as it was;
+- `show` opens the attempt's fixed link again, and `retire` marks the attempt dead and ends its
+  follow. Neither tells anything.
+
+The Mac gates Input Monitoring. Its reads and asks run on one worker thread, so a hung system call
+holds that thread and never multiplies them; each job drains its own Objective-C temporaries. The
+backend serves one attempt at a time, and each system call claims it just before it's made, after
+the fresh read: an attempt retired before then, even while its read was blocked, asks nothing and
+tells nothing. Show presses behind a busy worker queue one reopen of the link, not one each. A
+read is `CGPreflightListenEventAccess` for the access and `IOHIDCheckAccess` for whether macOS
+can still show its alert. A press asks:
+
+| Pressed | macOS can still ask | It does | It reports |
+| --- | --- | --- | --- |
+| Allow, or Ask macOS instead | Yes | `CGRequestListenEventAccess` | `Handed` |
+| Allow, or Open or Show System Settings | No, or any for Settings | Input Monitoring's link | `Settings(List)`, or `Refused(Unopened)` when it didn't open |
+| Ask macOS instead | No | Nothing | `Refused(Spent)` |
+
+The links are constants in shell-core's `platform/macos/privacy.rs`; Chat's link allowlist isn't
+widened. A link that opened means a handler took it, not that the pane showed. The microphone's
+and Screen Recording's arms come with their consumers.
+
+The Mac's follow runs `Follow` on a thread of its own, one per attempt, which sleeps until the
+follow's next look or a wake. Its samples come from shell-core's `platform/macos/settings_window.rs`:
+`CGWindowListCopyWindowInfo`, read for the windows of one process, which needs no permission. The
+follow keeps the System Settings process it first found, so one launched later is never taken for
+it. Each entry's owner is read first and another app's entry is dropped there, so only System
+Settings' windows are decoded, for their id, layer, bounds and on-screen flag. Its wakes are the
+workspace's notices, observed on the main thread, which `watch` takes a `MainThreadMarker` to
+prove: an app activated, hid or came back, which hides or returns the helper only when System
+Settings' place in front changed; a Space change or a wake, which looks afresh; sleep, which hides
+it. The follow reads the front app itself as it takes each of these and each Show, and `Follow`
+alone keeps whether it was in front, so a notice and a Show arriving in either order agree; System Settings quitting, read from the notice's application by bundle and process, which
+ends the follow if it was the process followed, or any System Settings before one was seen, in
+front or not (another app's quit says nothing); and Reduce Motion changing. The follow starts from
+where System Settings is seen, not where the link was expected to bring it: behind another app, it
+looks at nothing until it comes forward. A Show System Settings whose link opened wakes it to look
+again at once, which brings back a window minimized while System Settings stayed in front, and,
+unless the helper already shows, takes the window up afresh, so a place refused or out of room is
+offered once more. The helper window tells it whether it shows.
+
+One `Mutex` holds the follow from the engine's `follow` until `retire`: its attempt, its
+thread's sender once started, and whether its helper shows. Every hop checks the attempt there
+first, from wherever it runs: the start NativeShell queues on the main thread, the main thread's
+notices, the helper on the engine thread, Show on the worker, and a due read. `retire` clears it on
+the engine at once, which disconnects the thread, and a start that runs after finds its attempt
+gone and does nothing, so a retired follow never samples or waits. The notices' observers live and
+drop on the main thread, the drop queued by `retire`.
+
+## The pump
+
+`shell/grants.rs` keeps the machine for the rows `Os::GATED` names whose feature is wired: Input
+Monitoring's only while the build has keys. It owes each `Read`, `Ask`, `Show` and `Release` to the
+root, which hands it to the backend, and the backend's `GrantReport` comes back as a native
+event. A press comes from a section that draws rows, the shortcut editor or Privacy, as
+`GrantPress`, only from a focused window, with the page that drew it: Settings' host and settings view, as Voice's presses carry them, or
+Welcome's window and view. It carries what the row drew: the revision for Allow and Show System
+Settings, the attempt for Not now, and a claim on the section's `Visit`, one per mount. The section
+revokes its visit itself when it unmounts or its window loses focus, so a host that drops the
+section's end, as the pop-out does once Settings isn't selected, can't leave a claim alive.
+The pump takes a press only while its claim holds and its page is still shown and active, under
+the same settings view and session, with the shell neither quitting nor erasing. An attempt keeps
+its page and claim until its ask goes out, and its check read is admitted against both again just
+before anything is asked: a revoked claim, a page that closed, or Welcome's Shortcut page being
+left ends it `Invalid`. The section's `Left`, when its host passes it on, ends the check at once.
+Once the ask is out, the handoff outlives the page losing the keyboard, since System Settings or
+macOS's alert takes the focus, but not the page itself: Welcome's Shortcut page left by Continue,
+Back or closing Welcome, or the pressing Settings host dismissed by Esc, Back to the dock, its
+window's close or any change of its section, by the sidebar or a link such as Chat's Open
+Connections (sent as `GrantPress::Dismissed`), ends it
+`Dismissed`. A new or lost session, and an erase once it's asked, end it
+`Invalid`. The quit ends the open attempt as it begins, before the link closes, and so does the
+link's end, whose release goes straight to the root, so the backend stops serving it. The section draws Input Monitoring's row for keys
+lost as `NotGranted`: **Allow Input Monitoring…** while no attempt is open and the row doesn't read
+on, disabled while one checks or launches, then **Show System Settings** once System Settings was
+opened, and **Not now** whenever an attempt is open. The keys' own line says where the switch is and that Kumochi needs a
+reopen. The root carries out `Follow` through the backend and `Helper` with the helper window.
+The follow's `Anchor` reaches the root only for the open attempt, `Gone` ends the attempt as
+`Gone`, which reads the row once more, and `Due` polls the attempt's own row while that attempt
+is open: the machine's `due` reads it only when no read is in flight and queues none behind it.
+
+## The rows
+
+`grants_view.rs` draws every row the pump keeps, in Settings › Privacy (the Welcome page will reuse
+it). The pump puts them on the screen as `GrantsDisplay`: each row's `RowState`, and for Input
+Monitoring whether the keys were lost for want of the grant. A row shows the grant's name, what
+it's for, and a line and buttons for its state:
+
+| The row | It says | Buttons |
+| --- | --- | --- |
+| No read yet | Name and purpose only | None |
+| The read failed | Kumochi couldn't check this, and the path | **Open Settings**, **Check again** |
+| Off, macOS can still ask | Off | **Allow** |
+| Off, macOS won't ask | Off, and the path | **Open Settings** |
+| Checking or launching | Name and purpose | **Allow**, disabled, and **Not now** |
+| macOS's own question is up | Answer macOS's question | **Not now** |
+| System Settings was opened | Dashed: finish in System Settings, and the path | **Show System Settings**, **Ask macOS instead** while macOS can still ask, **Not now** |
+| On | Allowed | None |
+| On, the keys lost for want of it | Allowed. Quit and reopen Kumochi to use it | None |
+
+Every section that draws rows holds a `Visit` from `grants_view::visit`, the shortcut editor
+too. Showing it, or its window taking focus again, sends `Check`, and the pump reads every row
+with `refresh`; nothing else reads, and a read never asks. Privacy mounts its rows only while
+Settings shows, so leaving it ends the visit. Privacy's other parts each redraw from the screen
+on their own, so a screen that changes something else leaves the rows mounted and reads
+nothing. Their presses go out as the settings view's grant presses, which both Settings hosts
+gate as they gate every preference press. While there's no settings view, as while the link
+reconnects, the rows have no route and every button is disabled, as **Clear Kumo's chat** is.
+
+The machine's `Say` stays in the pump: an attempt that ends allowed raises the display's count.
+A rows view announces a rise it sees while its window is shown and not minimized, once across
+both Settings hosts: they share the last count announced, so the panel handing Settings to the
+pop-out says it once. Each view spends every rise it sees, shown or not, so a view mounted
+later, or a window shown again, doesn't repeat it.
+
+## The helper's place
+
+During a handoff, a small helper sits beside System Settings' window. `grants::place` decides
+where, in desktop points (origin at the primary display's top left, y growing down), as
+NativeShell's `displays()` and the system's window list give them:
+
+- the display is the one whose visible area holds the **most of the window's area**;
+- that area is inset by 8 points, then the helper goes 8 points **under** the window with right
+  edges aligned, else 8 points **over** it, else nowhere, so it never covers the pane;
+- the position is clamped on both axes after the inset.
+
+A window on no display, an area smaller than the helper, or bounds or a size that aren't numbers
+give no helper, and a display whose bounds aren't numbers is never chosen. The row has every control, so no helper loses nothing.
+
+## Following the window
+
+`grants::follow::Follow` holds the rules for following that window, as pure code over samples a
+platform takes. The platform reads only the process id, window id, layer, bounds and on-screen flag,
+never a title, an owner name or pixels. Times come in as `Instant`s, so the tests need no sleeps.
+
+| Stage | Looks | Ends |
+| --- | --- | --- |
+| Finding, after the pane opens | A scan every 100 ms, at most 30 | The largest ordered-in normal-layer window, or nothing after the 30th scan |
+| Tracking one window id | That window, 30 a second while its frame changed in the last 300 ms, else 5 a second | Lost from the list |
+| Replacing a lost window | A scan every 500 ms, at most 3 | A replacement, tracked by its own id, or `Gone`, told once |
+| Behind, minimized or another Space | One look at the followed window, then none, except a lost window's bounded scans; a window found then is kept, not shown | `front`, or Show System Settings, which look at once |
+| Told, but the helper can't show there (no room, a refused open) | None | `front`, Show System Settings, or the helper's word that it shows |
+| System Settings quit | None | `Gone`, told once, from any stage |
+
+The helper first shows once the frame has been still for 120 ms, and again after every return to
+the front. After that, each change of frame is told as it happens; with Reduce Motion the helper
+hides at the first change and returns once the frame is still for 120 ms again. Only changes are told, because
+the pump's channel is unbounded. A red-button close leaves System Settings running, so the follow
+ends on the window, not the process. A window whose bounds aren't numbers is never picked and
+counts as lost. A window never found stays quiet; Show System Settings starts a
+new follow.
+While the helper shows, the grant is due a read at most twice a second, so the row turns allowed
+soon after the switch does. Showing is the helper's own word: an anchor with no room beside it,
+or a refused open, reads nothing.
+
+## The helper
+
+`grant_helper.rs` is the helper's window, kept by the root. The machine's `Helper` says which
+attempt it's for and its guide; the follow's `Anchor` says where System Settings' window is.
+While both are there and `place` finds room, the helper shows there, 340 by 116 points: what to
+do in the pane (turn Kumochi on in the list, and for a list pane, add it with + if it isn't
+there), that macOS may ask for Touch ID or a password, and **Not now**, which ends the attempt it
+shows for. Without an anchor, or without room, it hides; when the handoff ends, it closes. The
+displays changing places it again. It tells the backend it doesn't show at once when it hides, has
+no room or its open is refused, and that it shows only once placed and the system reports its
+window on screen (`WindowRef::state`: visible, not minimized), so a window still waiting for its
+first frame, or one the system keeps hidden, reads nothing.
+
+It's a NativeShell panel, set explicitly to never take the keyboard (`focusable` off; NativeShell's
+panels are focusable by default) or bring Kumochi forward (`activate` off), at the floating level
+on the Space it opened on. It takes the app's sixth window slot. A refused open means no helper:
+the row has every control.

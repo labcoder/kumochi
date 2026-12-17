@@ -10,7 +10,6 @@
 //! is finished only once none is left.
 
 use std::ffi::OsString;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -223,7 +222,7 @@ impl Store {
     /// owed. Should the reopen fail, whichever file it was, the store is unavailable until
     /// [`Store::reconnect`] succeeds, and operations fail rather than write anywhere else.
     pub fn swap(&mut self, copied: &Copied) -> Result<Swap, StoreError> {
-        self.swap_with(copied, |db, old| fs::hard_link(db, old))
+        self.swap_with(copied, platform::link_file)
     }
 
     /// [`Store::swap`], keeping the old file's data under `.purge-old` with `link`.
@@ -272,8 +271,8 @@ impl Store {
     pub(crate) fn swap_failing_reopen(&mut self, copied: &Copied) -> PathBuf {
         let wal = sidecar(&self.path, "-wal");
         let swapped = self.swap_with(copied, |db, old| {
-            fs::hard_link(db, old)?;
-            fs::create_dir(&wal)
+            platform::link_file(db, old)?;
+            std::fs::create_dir(&wal)
         });
         assert!(swapped.is_err(), "the move worked but the reopen failed");
         wal
@@ -296,7 +295,7 @@ impl Store {
         // Cheap: the store's own name still holds the data.
         if moved.is_err()
             && linked
-            && let Err(error) = fs::remove_file(&old)
+            && let Err(error) = platform::remove_file(&old)
         {
             tracing::warn!(kind = ?error.kind(), code = ?error.raw_os_error(), "the old store's second name stays until the purge removes it");
         }
@@ -374,7 +373,7 @@ impl Leftovers {
     /// removal succeeded: another process holding it with delete sharing can keep a deleted
     /// file's name until it closes the file.
     pub fn remove(&self) -> io::Result<()> {
-        self.remove_with(|path| fs::remove_file(path))
+        self.remove_with(platform::remove_file)
     }
 
     /// [`Leftovers::remove`], removing each file with `unlink`.
@@ -434,6 +433,20 @@ pub(crate) fn files(db: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     purged(db).chain(adopted)
 }
 
+/// The leaf names a held store binds for the store at `db` and the authority at `authority`: each
+/// file, and every file a purge may leave beside it, each with the `DATABASE` suffixes.
+pub(crate) fn held_names(db: &Path, authority: &Path) -> Vec<OsString> {
+    let mut names: Vec<OsString> = [db, authority]
+        .into_iter()
+        .flat_map(|main| std::iter::once(main.to_path_buf()).chain(files(main)))
+        .flat_map(|file| DATABASE.map(|suffix| sidecar(&file, suffix)))
+        .filter_map(|file| file.file_name().map(OsString::from))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
 /// The files a purge of `db` may leave, the old store first.
 fn purged(db: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     [sidecar(db, OLD)]
@@ -445,10 +458,7 @@ fn purged(db: &Path) -> impl Iterator<Item = PathBuf> + '_ {
         }))
 }
 
-/// Whether `path` is known not to exist; one that can't be checked may exist.
-pub(super) fn missing(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
-}
+pub(super) use platform::missing;
 
 /// The old store a swap left beside `db`.
 pub(super) fn old(db: &Path) -> PathBuf {
@@ -482,6 +492,7 @@ fn snapshot(db: &Path, cancel: &Arc<Cancel>) -> Result<bool, StoreError> {
         return Ok(false);
     }
     let mut reader = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    reader.execute_batch("PRAGMA temp_store = MEMORY;")?;
     #[cfg(test)]
     cancel.pauses.reach(Point::Snapshot);
     stoppable(&mut reader, cancel)?;
@@ -502,7 +513,7 @@ fn held_inside(
         1000,
         Some(move || {
             if cancel.pauses.armed(Point::InSnapshot)
-                && fs::metadata(&output).is_ok_and(|meta| meta.len() > 0)
+                && platform::len(&output).is_ok_and(|len| len > 0)
             {
                 cancel.pauses.reach(Point::InSnapshot);
             }
@@ -523,7 +534,7 @@ fn clean(db: &Path, cancel: &Arc<Cancel>) -> Result<bool, StoreError> {
     let mut conn = Connection::open(sidecar(db, SNAPSHOT))?;
     // A scratch file: a crash throws it away, so it needs no journal.
     conn.query_row("PRAGMA journal_mode = OFF", [], |_| Ok(()))?;
-    conn.execute_batch("PRAGMA synchronous = OFF;")?;
+    conn.execute_batch("PRAGMA synchronous = OFF; PRAGMA temp_store = MEMORY;")?;
     stoppable(&mut conn, cancel)?;
     finished(conn.execute_batch(
         "DELETE FROM purge_pending;
@@ -540,19 +551,16 @@ fn compact(db: &Path, cancel: &Arc<Cancel>) -> Result<bool, StoreError> {
         return Ok(false);
     }
     let mut conn = Connection::open(sidecar(db, SNAPSHOT))?;
+    conn.execute_batch("PRAGMA temp_store = MEMORY;")?;
     stoppable(&mut conn, cancel)?;
     let clean = sidecar(db, CLEAN);
     if !finished(conn.execute("VACUUM INTO ?1", [utf8(&clean)?]))? {
         return Ok(false);
     }
     conn.close().map_err(|(_, error)| error)?;
-    fs::remove_file(sidecar(db, SNAPSHOT)).map_err(StoreError::Purge)?;
+    platform::remove_file(&sidecar(db, SNAPSHOT)).map_err(StoreError::Purge)?;
     // VACUUM INTO doesn't sync its output, and the swap moves it over the store.
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&clean)
-        .and_then(|file| file.sync_all())
-        .map_err(StoreError::Purge)?;
+    platform::flush_file(&clean).map_err(StoreError::Purge)?;
     Ok(true)
 }
 
@@ -577,7 +585,7 @@ pub(super) fn finished<T>(result: rusqlite::Result<T>) -> Result<bool, StoreErro
 
 /// Fails unless the store's WAL is gone.
 fn no_wal(db: &Path) -> io::Result<()> {
-    match fs::metadata(sidecar(db, "-wal")) {
+    match platform::entry_is_file(&sidecar(db, "-wal")) {
         Ok(_) => Err(io::Error::other("the WAL outlived the close")),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),

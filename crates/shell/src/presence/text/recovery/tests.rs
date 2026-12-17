@@ -138,6 +138,7 @@ fn old_connection_keys_cannot_touch_reused_turns_after_either_reconnect(cx: &mut
                     generation: 1,
                     turn: 1,
                     thread: None,
+                    reason: None,
                 },
                 LinkEvent::RunState {
                     generation: 1,
@@ -192,6 +193,7 @@ fn old_connection_keys_cannot_touch_reused_turns_after_either_reconnect(cx: &mut
                 generation: 2,
                 turn: 99,
                 thread: None,
+                reason: None,
             }],
             cx,
         );
@@ -1300,6 +1302,7 @@ fn recovery_settings(main_thread: ThreadId) -> kumochi_protocol::message::Settin
         appearance: kumochi_protocol::message::AppearanceSettings::default(),
         microphone: None,
         warn_on_working_quit: true,
+        help_instructions: None,
     }
 }
 

@@ -2,11 +2,13 @@
 
 use kumochi_protocol::message::DockPosition;
 use kumochi_shell_core::escape::Escape;
+use kumochi_shell_core::presence::navigation::{Row, SettingsTarget};
 use kumochi_shell_core::presence::tray::{TrayMenu, TrayPick};
 use kumochi_shell_core::presence::wanted::Tab;
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::strings::Text;
 
 use crate::platform::shell::Pick;
+use crate::words::catalog;
 
 pub(crate) struct Labels {
     open: String,
@@ -22,7 +24,7 @@ pub(crate) struct Labels {
 
 impl Labels {
     pub(crate) fn english() -> Self {
-        let strings = Strings::english();
+        let strings = catalog();
         Self {
             open: strings.with_app(Text::OpenApp),
             open_window: strings.get(Text::OpenAsWindow),
@@ -69,7 +71,7 @@ pub(crate) fn picked(pick: TrayPick, offer: Option<u64>, escape: Option<Escape>)
     Some(match pick {
         TrayPick::Open => Pick::Open,
         TrayPick::OpenWindow => Pick::Window(Tab::Chat),
-        TrayPick::Settings => Pick::Window(Tab::Settings),
+        TrayPick::Settings => Pick::Settings(SettingsTarget::Row(Row::ShowScreen)),
         TrayPick::Position(index) => Pick::Position(*DockPosition::ALL.get(index)?),
         TrayPick::Escape => Pick::Escape(escape?),
         TrayPick::Retry => Pick::Retry(offer?),
@@ -152,7 +154,7 @@ mod tests {
         ));
         assert!(matches!(
             picked(TrayPick::Settings, None, None),
-            Some(Pick::Window(Tab::Settings))
+            Some(Pick::Settings(SettingsTarget::Row(Row::ShowScreen)))
         ));
         assert!(matches!(
             picked(TrayPick::OpenWindow, None, None),

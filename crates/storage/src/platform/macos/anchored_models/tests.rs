@@ -436,7 +436,7 @@ fn native_a_bad_final_and_a_bad_partial_are_discarded_by_name_and_identity() {
             -- --ignored --exact --test-threads=1`"]
 fn native_conformance_one_owner_at_a_time() {
     let anchor = Anchor::new();
-    crate::partial::conformance::one_owner_at_a_time(&anchor.part());
+    crate::platform::partial::conformance::one_owner_at_a_time(&anchor.part());
     anchor.finish();
 }
 
@@ -449,7 +449,7 @@ fn native_conformance_one_owner_at_a_time() {
             -- --ignored --exact --test-threads=1`"]
 fn native_conformance_publish_keeps_an_arrival() {
     let anchor = Anchor::new();
-    crate::partial::conformance::publish_keeps_an_arrival(&anchor.part());
+    crate::platform::partial::conformance::publish_keeps_an_arrival(&anchor.part());
     anchor.finish();
 }
 
@@ -462,7 +462,7 @@ fn native_conformance_publish_keeps_an_arrival() {
             -- --ignored --exact --test-threads=1`"]
 fn native_conformance_resume_keeps_the_one_owner() {
     let anchor = Anchor::new();
-    crate::partial::conformance::resume_keeps_the_one_owner(&anchor.part());
+    crate::platform::partial::conformance::resume_keeps_the_one_owner(&anchor.part());
     anchor.finish();
 }
 
@@ -475,6 +475,6 @@ fn native_conformance_resume_keeps_the_one_owner() {
             -- --ignored --exact --test-threads=1`"]
 fn native_conformance_publish_returns_the_final() {
     let anchor = Anchor::new();
-    crate::partial::conformance::publish_returns_the_final(&anchor.part());
+    crate::platform::partial::conformance::publish_returns_the_final(&anchor.part());
     anchor.finish();
 }

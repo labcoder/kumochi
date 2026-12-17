@@ -11,7 +11,7 @@ use kumochi_shell_core::onboarding::{Leave, NameAdvance, Welcome};
 use kumochi_shell_core::runs::{EraseStatus, EraseUpdate, Models};
 use kumochi_shell_core::settings::{AppearanceChange, Field, Save, VoiceHost};
 
-use super::{Act, Next, Offer, Owed, Scenes, Shell, copy};
+use super::{Act, Next, Offer, Owed, Scenes, Shell};
 use crate::platform::erase::{Page, Press, Screen};
 use crate::platform::settings_view::{GeneralDisplay, PrivacyDisplay, VoiceDisplay, VoicePress};
 use crate::platform::welcome_view::Detail;
@@ -144,6 +144,9 @@ impl Shell {
             if self.page == Page::Welcome(Welcome::Connect) {
                 self.connections_welcome(Leave::HandOverSignIns);
             }
+            if self.page == Page::Welcome(Welcome::Shortcut) {
+                self.grant_welcome_left();
+            }
         }
         if page != Page::Hidden
             && (self.page == Page::Hidden
@@ -244,6 +247,9 @@ impl Shell {
         let _refused = chat
             .runs_mut()
             .confirm_erase(models, connections.key_paste(), send);
+        if self.inert() {
+            self.grant_end_open(kumochi_shell_core::grants::End::Invalid);
+        }
         self.issue_opening();
     }
 
@@ -305,7 +311,7 @@ impl Shell {
         let appearance_error = self.prefs.appearance_not_saved();
         let voice = self.voice_display();
         let general = self.general_display();
-        let privacy = self.privacy_display();
+        let (privacy, grants) = (self.privacy_display(), self.grants_display());
         let old = &self.screen;
         if old.page == self.page
             && old.status == status
@@ -321,7 +327,7 @@ impl Shell {
             && old.voice.as_deref() == Some(&voice)
             && *old.general == general
             && *old.models == models
-            && *old.privacy == privacy
+            && (&*old.privacy, &*old.grants) == (&privacy, &grants)
             && old.about == self.about
         {
             return;
@@ -344,6 +350,7 @@ impl Shell {
             general: std::sync::Arc::new(general),
             models: std::sync::Arc::new(models),
             privacy: std::sync::Arc::new(privacy),
+            grants: std::sync::Arc::new(grants),
             about: self.about,
         };
         self.screen = screen.clone();
@@ -351,7 +358,7 @@ impl Shell {
     }
 
     fn general_display(&self) -> GeneralDisplay {
-        copy::WORDS.with(|words| GeneralDisplay {
+        crate::words::with_catalog(|words| GeneralDisplay {
             login: self.login,
             ..GeneralDisplay::new(&self.prefs, words, self.tray.quit_action())
         })

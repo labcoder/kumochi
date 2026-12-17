@@ -40,6 +40,7 @@ use kumochi_protocol::message::{
 #[cfg(any(test, feature = "test-support"))]
 use crate::drawing::Scene;
 use crate::drawing::{Broken, Chunk, Drawing, Effect};
+use crate::link::SendDenied;
 use crate::speaker::Frontier;
 
 /// The most streamed answer text kept until history replaces it, from the end [guess].
@@ -127,6 +128,15 @@ pub enum Refused {
     Busy,
     /// No brain to send it to.
     Offline,
+}
+
+impl From<SendDenied> for Refused {
+    fn from(denied: SendDenied) -> Self {
+        match denied {
+            SendDenied::Busy => Self::Busy,
+            SendDenied::Offline => Self::Offline,
+        }
+    }
 }
 
 /// What the first Esc tells the brain.
@@ -258,7 +268,8 @@ pub struct Applied {
     pub registration: Registration,
     pub input_ended: bool,
     pub hold: Option<HoldState>,
-    /// A `Stop` for a run Esc cancelled before it was named.
+    /// A `Stop` for a run cancelled before it was named, a retired hold's or a turn Esc or Stop
+    /// cancelled: it names that run alone, whose later commits are stopped.
     pub stop: Option<ControlToBrain>,
     /// Credit for held data frames this state classified.
     pub credit: u32,
@@ -326,8 +337,9 @@ struct Live {
     thread: ThreadId,
     /// The turn number and selection of the submission it answered, when it answered one.
     typed: Option<(u32, u64)>,
-    /// A hold's run: the screen watch may be showing its marks, or expecting them.
-    held: bool,
+    /// A hold's run, by its gesture: the screen watch may be showing its marks, or expecting them,
+    /// and a Stop pressed for that hold stops it.
+    held: Option<GestureId>,
     state_ended: bool,
     data_ended: bool,
 }
@@ -748,7 +760,7 @@ impl Runs {
         offer: TaskReplacement,
         draft: &str,
         audio: AudioSession,
-        send: impl FnOnce(DataToBrain) -> bool,
+        send: impl FnOnce(DataToBrain) -> Result<(), SendDenied>,
     ) -> Result<(), Refused> {
         if !self.replacement_matches(&offer)
             || offer.draft.as_str() != draft
@@ -811,7 +823,7 @@ impl Runs {
         text: &str,
         consent: Option<TaskReplacement>,
         audio: AudioSession,
-        send: impl FnOnce(DataToBrain) -> bool,
+        send: impl FnOnce(DataToBrain) -> Result<(), SendDenied>,
     ) -> Result<(), Refused> {
         let CarryOn {
             connection,
@@ -983,6 +995,37 @@ impl Runs {
         }
     }
 
+    /// The stoppable run, only with proof it is the work a Stop pressed for `shown`, with turns
+    /// through `newest` sent and `hold` live, was pressed for: it is the shown run, it answers a
+    /// turn sent by then, or it is that hold's.
+    pub fn stoppable_for(
+        &self,
+        shown: Option<RunId>,
+        newest: u32,
+        hold: Option<GestureId>,
+    ) -> Option<RunId> {
+        let live = self
+            .live
+            .filter(|live| self.stoppable() == Some(live.run))?;
+        let pressed = shown == Some(live.run)
+            || live.typed.is_some_and(|(turn, _)| turn <= newest)
+            || live.held.is_some_and(|held| hold == Some(held));
+        pressed.then_some(live.run)
+    }
+
+    /// Cancels the turns sent through `newest` that no run answered yet; a later turn keeps
+    /// going. The `CancelPictured` to tell when a newly cancelled one carried a picture.
+    pub fn cancel_through(&mut self, newest: u32) -> Option<ControlToBrain> {
+        let through = (self.submitted.iter())
+            .take_while(|submitted| submitted.turn <= newest)
+            .count();
+        let pictured = (self.submitted.iter().take(through))
+            .skip(self.cancelled)
+            .any(|submitted| submitted.pictured);
+        self.cancelled = self.cancelled.max(through);
+        pictured.then_some(ControlToBrain::CancelPictured { through: newest })
+    }
+
     /// The moving run, unless Esc has stopped it.
     pub fn stoppable(&self) -> Option<RunId> {
         self.live
@@ -1149,7 +1192,13 @@ impl Runs {
         text: &str,
         send: impl FnOnce(DataToBrain) -> bool,
     ) -> Result<(), Refused> {
-        self.submit_with_audio(text, AudioSession::Legacy, send)
+        self.submit_with_audio(text, AudioSession::Legacy, |message| {
+            if send(message) {
+                Ok(())
+            } else {
+                Err(SendDenied::Offline)
+            }
+        })
     }
 
     /// Whether `text` would be accepted as the next turn now, without sending or changing
@@ -1185,7 +1234,7 @@ impl Runs {
         &mut self,
         text: &str,
         audio: AudioSession,
-        send: impl FnOnce(DataToBrain) -> bool,
+        send: impl FnOnce(DataToBrain) -> Result<(), SendDenied>,
     ) -> Result<(), Refused> {
         self.submit_typed(text, audio, ScreenChoice::None, send)
     }
@@ -1195,7 +1244,7 @@ impl Runs {
         text: &str,
         audio: AudioSession,
         screen: ScreenChoice,
-        send: impl FnOnce(DataToBrain) -> bool,
+        send: impl FnOnce(DataToBrain) -> Result<(), SendDenied>,
     ) -> Result<(), Refused> {
         if self.write_blocked() {
             return Err(Refused::Busy);
@@ -1213,7 +1262,7 @@ impl Runs {
         audio: AudioSession,
         working: Option<WorkingTask>,
         screen: ScreenChoice,
-        send: impl FnOnce(DataToBrain) -> bool,
+        send: impl FnOnce(DataToBrain) -> Result<(), SendDenied>,
     ) -> Result<(), Refused> {
         if working.is_none() && audio == AudioSession::Legacy {
             if self.hold.is_some_and(|hold| hold.run.is_none()) {
@@ -1239,9 +1288,7 @@ impl Runs {
                 text: text.into(),
             }
         };
-        if !send(message) {
-            return Err(Refused::Offline);
-        }
+        send(message)?;
         if working.is_some() || audio == AudioSession::QueuedRequired {
             self.forget_texts(|_| true);
         }
@@ -1386,8 +1433,13 @@ impl Runs {
 
     /// Settles a refusal before a run was named. The latest confirmed input may give its
     /// still-owned text back once, for an empty composer. No run or target changes.
-    pub fn refused(&mut self, turn: u32, thread: Option<ThreadId>) -> Option<Content> {
-        self.refused_turn(turn, thread)
+    pub fn refused(
+        &mut self,
+        turn: u32,
+        thread: Option<ThreadId>,
+        reason: Option<&UserError>,
+    ) -> Option<Content> {
+        self.refused_turn(turn, thread, reason)
             .filter(|submitted| {
                 !submitted.claimed && (submitted.replaces.is_some() || submitted.pictured)
             })?
@@ -1395,13 +1447,23 @@ impl Runs {
     }
 
     /// Settles a refusal, returning its submission only while it still owns the input.
-    fn refused_turn(&mut self, turn: u32, thread: Option<ThreadId>) -> Option<Submitted> {
+    fn refused_turn(
+        &mut self,
+        turn: u32,
+        thread: Option<ThreadId>,
+        reason: Option<&UserError>,
+    ) -> Option<Submitted> {
         let at = self
             .submitted
             .iter()
             .position(|submitted| submitted.turn == turn && submitted.thread == thread)?;
         let submitted = self.submitted.remove(at)?;
-        self.repeat_answered(turn, Some(RepeatRefusal::Busy));
+        let refusal = match reason.map(UserError::key) {
+            Some(ErrorKey::NotRepeatable) => RepeatRefusal::Unrepeatable,
+            Some(ErrorKey::ModelUnavailable) => RepeatRefusal::ModelUnavailable,
+            _ => RepeatRefusal::Busy,
+        };
+        self.repeat_answered(turn, Some(refusal));
         let owned = at >= self.cancelled
             && turn == self.turns_sent
             && submitted.revision == self.revision
@@ -1600,12 +1662,15 @@ impl Runs {
                     run,
                     thread,
                     typed,
-                    held: matches!(origin, Some(RunOrigin::Hold { .. })),
+                    held: match origin {
+                        Some(RunOrigin::Hold { gesture }) => Some(gesture),
+                        _ => None,
+                    },
                     state_ended: false,
                     data_ended: false,
                 };
                 if let Some(old) = self.live.replace(live) {
-                    if old.held {
+                    if old.held.is_some() {
                         self.replaced = Some(old);
                     } else {
                         self.superseded = Some(old);
@@ -1835,6 +1900,7 @@ impl Runs {
             | DataToShell::TaskPage { .. }
             | DataToShell::Page { .. }
             | DataToShell::PageFailed { .. }
+            | DataToShell::ScenePreview { .. }
             | DataToShell::SceneSnapshot { .. }
             | DataToShell::ScenesRemoved { .. }
             | DataToShell::ScenesReplaced { .. }
@@ -1931,6 +1997,7 @@ fn run_of(message: &DataToShell) -> Option<RunId> {
         | DataToShell::TaskPage { .. }
         | DataToShell::Page { .. }
         | DataToShell::PageFailed { .. }
+        | DataToShell::ScenePreview { .. }
         | DataToShell::SceneSnapshot { .. }
         | DataToShell::ScenesRemoved { .. }
         | DataToShell::ScenesReplaced { .. }

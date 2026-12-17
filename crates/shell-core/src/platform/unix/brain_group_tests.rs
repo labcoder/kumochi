@@ -4,6 +4,7 @@ use std::os::unix::net::UnixStream;
 
 use super::*;
 use crate::platform::child::Settled;
+use crate::platform::unix::pair::set_socket_int;
 
 const BOUND: Duration = Duration::from_secs(12);
 
@@ -12,7 +13,7 @@ const BOUND: Duration = Duration::from_secs(12);
 mod parent;
 
 fn timed(socket: &UnixStream) {
-    no_sigpipe(socket.as_raw_fd()).expect("suppress fixture SIGPIPE");
+    set_socket_int(socket.as_raw_fd(), libc::SO_NOSIGPIPE, 1).expect("suppress fixture SIGPIPE");
     socket.set_read_timeout(Some(BOUND)).expect("read deadline");
     socket
         .set_write_timeout(Some(BOUND))

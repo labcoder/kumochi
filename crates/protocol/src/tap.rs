@@ -17,7 +17,7 @@ use crate::message::{
 };
 
 /// The start of every recording, with the format's version.
-pub const MAGIC: [u8; 5] = *b"KTAP\x02";
+pub const MAGIC: [u8; 5] = *b"KTAP\x03";
 
 /// The longest op name.
 const MAX_OP: usize = 32;
@@ -101,6 +101,8 @@ impl Tapped for ControlToBrain {
             Self::VoicePreview { .. } => "VoicePreview",
             Self::CancelPictured { .. } => "CancelPictured",
             Self::ScreenOfferFor(_) => "ScreenOfferFor",
+            Self::LinkPreview { .. } => "LinkPreview",
+            Self::CancelLinkPreview { .. } => "CancelLinkPreview",
         }
     }
 
@@ -144,6 +146,7 @@ impl Tapped for ControlToBrain {
                     thread: _
                 }
                 | Self::CancelPictured { through: _ }
+                | Self::CancelLinkPreview { request: _ }
         )
     }
 }
@@ -189,6 +192,7 @@ impl Tapped for ControlToShell {
             Self::VoicePreview { .. } => "VoicePreview",
             Self::TaskCounts(_) => "TaskCounts",
             Self::AnthropicKeyCheck { .. } => "AnthropicKeyCheck",
+            Self::LinkPreview { .. } => "LinkPreview",
             Self::Voice(_) => "Voice",
             Self::GitHubError(_) => "GitHubError",
             Self::DrawingReplacementFailed { .. } => "DrawingReplacementFailed",
@@ -222,7 +226,11 @@ impl Tapped for ControlToShell {
                     outcome: _,
                     last_run: _
                 }
-                | Self::TurnRefused { thread: _, turn: _ }
+                | Self::TurnRefused {
+                    thread: _,
+                    turn: _,
+                    reason: _
+                }
                 | Self::Error(_)
                 | Self::GitHubError(_)
                 | Self::ThreadsChanged
@@ -262,6 +270,7 @@ impl Tapped for DataToBrain {
             Self::IssueCardsRequest { .. } => "IssueCardsRequest",
             Self::AskAbout { .. } => "AskAbout",
             Self::Repeat { .. } => "Repeat",
+            Self::ScenePreviewRequest { .. } => "ScenePreviewRequest",
         }
     }
 
@@ -304,6 +313,7 @@ impl Tapped for DataToShell {
             Self::ReplySegment { .. } => "ReplySegment",
             Self::ReplyMood { .. } => "ReplyMood",
             Self::TaskPage { .. } => "TaskPage",
+            Self::ScenePreview { .. } => "ScenePreview",
         }
     }
 

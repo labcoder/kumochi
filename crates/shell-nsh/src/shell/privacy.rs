@@ -77,6 +77,7 @@ impl Shell {
             None | Some(ClearChatUpdate::Complete) => return,
             Some(ClearChatUpdate::Busy) => Some(Text::ClearChatBusy),
             Some(ClearChatUpdate::Failed) => Some(Text::ClearChatFailed),
+            Some(ClearChatUpdate::CleanupUnsupported) => Some(Text::ClearChatRemnantsStay),
             Some(ClearChatUpdate::CleanupPending { thread, credit }) => {
                 if credit != 0
                     && let Some(session) = &self.session
@@ -84,6 +85,7 @@ impl Shell {
                     session.grant(credit);
                 }
                 self.chat.main_cleared(thread);
+                self.send_preview_cancels();
                 self.typed_gave_way(Instant::now());
                 Some(Text::ClearChatDone)
             }

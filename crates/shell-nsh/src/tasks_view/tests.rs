@@ -5,6 +5,7 @@ use kumochi_shell_core::custody::{
     Answer, Custody, EditorId, Entered, Facts, Field, Host, Kind, Pressed, Shown, Source,
 };
 use kumochi_shell_core::presence::typing::{Admission, Submission};
+use kumochi_shell_core::presence::wanted::Landing;
 use kumochi_shell_core::tasks::Tally;
 use nsh_core::element::{Component, NoEvent, Root, Runtime, Scope};
 use nsh_core::{Core, EventKind, EventPayload, LiveRegion, MountItem, Points, Size as Extent};
@@ -15,6 +16,7 @@ use crate::platform::shell::chat::boxed::BoxInput;
 use crate::platform::shell::chat::compose::Asking;
 use crate::platform::shell::chat::tasks::{Stopped, StoppedBy};
 use crate::ui::theme as palette;
+use crate::words::catalog;
 
 fn card(id: u64, title: &str, line: Option<CardLine>) -> Card {
     Card {
@@ -60,7 +62,7 @@ fn ready(groups: Vec<(Group, Vec<Card>)>, sleeping: u32) -> Cards {
 }
 
 fn said(cards: &Cards) -> (String, String) {
-    status(cards, &Strings::english())
+    status(cards, &catalog())
 }
 
 #[test]
@@ -1512,12 +1514,12 @@ mod detail {
             let (natives, events) = async_channel::unbounded();
             let (posts, updates) = async_channel::unbounded();
             let conversation = Conversation::new(shell.chat.clone());
-            let state = ViewState::with_chat(conversation);
+            let state = ViewState::with_chat(conversation, None);
             let writer = state.claim();
             shell
                 .chat
                 .park_for_tests(kumochi_shell_core::custody::SlotKey::Kumo, "Kumo words");
-            let header = Header::mounted(state.selected(Tab::Tasks));
+            let header = Header::mounted(state.selected(Landing::Tab(Tab::Tasks)));
             let tasks = state.tasks();
             tasks.toggle(CARD);
             let chat = header.chat_mount(
@@ -1525,6 +1527,7 @@ mod detail {
                 tasks,
                 move || state.owns(writer).then_some(chat::Host::Panel(1)),
                 natives,
+                state.fence(),
             );
             header.admitted.set(true);
             effect(move || {
@@ -1536,7 +1539,7 @@ mod detail {
                     match next {
                         Next::ChatChanged => conversation.changed(),
                         Next::Tasks(cards) => state.show_tasks(cards),
-                        Next::Composer(composer) => state.composer(composer),
+                        Next::Composer(composer) => state.composer(*composer),
                         Next::Compose(told) => {
                             if let Told::Box(told) = &told
                                 && state.editors().field(told) == Field::Card

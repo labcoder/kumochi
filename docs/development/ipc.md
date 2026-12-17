@@ -53,8 +53,8 @@ handshake. There is no queued-to-Legacy fallback.
 The Brain starts each queued pair closed to turns. It sends
 `QueuedAudioRegistered(output)` once, only after a valid `QueuedAudioOutput` installs the
 exact logical output in Queued mode. It opens admission only if that receipt queues.
-Early typed/Ask frames and new hold intent end the pair without buffering for later;
-settings, recovery, and cleanup keep their existing paths. A duplicate registration,
+Early turn frames (typed, repeat or ask) and new hold intent end the pair without buffering for
+later; settings, recovery, and cleanup keep their existing paths. A duplicate registration,
 Legacy announcement, current-output withdrawal, or failed receipt enqueue ends the pair.
 A Legacy session that sends `QueuedAudioOutput` ends too, before anything is installed.
 The receipt isn't proof of playback, silence, or the shell having received it.
@@ -117,7 +117,8 @@ exactly as [Screen release](#screen-release) and [Notice revision](#notice-revis
 the outbox admits `ScreenHoldRecognized` under the voice recognition's rule, and `ScreenRelease`
 only while that gesture is listening, ahead of its `KeyUp`. The picture is taken by the brain's
 worker, so no frame crosses the pipe, and a cancel or consent change before submit discards it.
-AskAbout and conducted Speech are still unsupported on Plain queued pairs.
+AskAbout is a turn on a registered queued pair like `TextSubmit`; conducted Speech is still
+unsupported on Plain queued pairs.
 
 A queued pair prepared as `Conducted` selects a separate internal adapter on the same authenticated
 pair. Each attendance owns a fresh bridge; neither a reconnect nor a new run inherits the
@@ -391,6 +392,12 @@ picks the display, the pointer's path over the hold, and the recognition's `noti
 writes it as `screen` ([store](store.md#tables)), so a turn stored as `attached` still reads as
 the window.
 
+`HeldScreen::Unsent` (tag 4) is appended for history only: a held turn whose picture never left,
+since no request carrying it was written. It replaces the cleared mark, so a page reads it as a
+held turn with no picture icon and no line, and a Try again repeat of it says Try again without
+the screenshot. No `HoldScreen` carries it, and an older reader can't decode the nested tag; the
+build-id handshake keeps those binaries apart.
+
 `SettingsOp::SetShowScreen` (tag 15) is appended and `SettingsView` gains `show_screen`, under
 the same handshake rule as `screen_holds`. It's a separate choice: `DEFAULT_SHOW_SCREEN` is on,
 a settings file without the key reads as that default unless it stores a refusal of
@@ -500,17 +507,18 @@ transport.
 
 On macOS a parent-bound brain uses two connected Unix stream pairs instead of the pipes. Only
 the debug Dev NativeShell build with the `first-light` feature starts one, through
-`prepare_first_light` ([shell-nsh.md](shell-nsh.md), "The Mac (first light)"); every other Mac
+`prepare_owned` ([shell-nsh.md](shell-nsh.md), "The Mac (first light)"); every other Mac
 build exits before it links. The shell makes both pairs, sets `SO_NOSIGPIPE` on all four
 ends, keeps one end of each and starts the brain with `--parent-bound` and the other ends on
 its descriptors 3 (control) and 4 (data); see [processes.md](processes.md), "The shell's brain
 child". The sockets prove only that the two ends are connected; the session handshake on top of
 them authenticates.
 
-The brain's side lives in `platform/macos/pair.rs`, reached only by first light. `adopt` takes the two
+The brain's side lives in `platform/unix/pair.rs`, reached only by first light. `adopt` takes the two
 inherited descriptors and needs no runtime. It refuses unless each is a connected `AF_UNIX`
-stream with `SO_NOSIGPIPE` set and a stable identity: two `fstat` samples that agree and have a
-nonzero inode, because Darwin numbers a socket's inode lazily from zero. The two identities must
+stream with a stable identity: two `fstat` samples that agree and have a nonzero inode, because
+Darwin numbers a socket's inode lazily from zero. On macOS it also refuses an end without
+`SO_NOSIGPIPE`. The two identities must
 differ, so one socket can't pose as both legs. Darwin doesn't answer `SO_ACCEPTCONN` for a Unix
 socket, so a listener is refused because it has no peer, and a TCP stream because its peer isn't
 `AF_UNIX`. `adopt` then sets close-on-exec and non-blocking. Inside the runtime, `keyed` hands
@@ -560,7 +568,7 @@ then `into_legs` hands the same advanced readers and writers to `serve_split`. T
 text metrics go on as a value; a frame the shell sent right after them stays in the data
 reader, and a replayed TextMetrics would end serving as Broken.
 
-The shell's side lives in `shell-core`'s `platform/macos/leg.rs` and `connect_pair`
+The shell's side lives in `shell-core`'s `platform/unix/leg.rs` and `connect_pair`
 (`platform/connect/pair.rs`). The link reaches them through `platform::connect`, and only first
 light's link runs on the Mac. On macOS `session_id` is 0, since the instance item and lock are per user,
 and the named-pipe connector isn't built. On macOS the
@@ -574,14 +582,21 @@ touch the Keychain. After READY the shell turns off its core dumps (K-7, session
 is `Harden`, with no read and no byte written. First light's link then runs its first touch (`AtReady`),
 checked against the clock and custody on each side, so an answer past either doesn't count: the
 shell takes its lock in the product folder the brain made, never creating that folder, and makes
-`logs` only once the lock is held (`InstanceLock::try_acquire_existing`). When `logs` fails the
-lock stays held, with no storage, so its owner keeps it through settlement. A refusal is
+`logs` only once the lock is held (`InstanceLock::try_acquire_existing`). When `logs` fails,
+`Admitted::start` hands the lock back with the error; NativeShell's first touch drops it at once,
+before the attempt settles. A refusal is
 `FirstTouch`, with no read and no byte written, and a busy exit from the child doesn't replace it.
-That link never relaunches: its first failed attempt or loss offers Failed without waiting, ends
-the link thread and keeps the kind as `LinkHandle::refusal` (a child's busy exit is `BrainBusy`,
-a timeout at the deadline `Expired`), and a Quit after a refused first touch keeps that refusal
-beside its own receipt. `prepare_first_light` takes the audio session from its caller, and
-refuses as `Unsupported`, before any worker, outside the macOS Dev edition. After first touch
+Each failed attempt or loss replaces `LinkHandle::reason` with its kind (a child's busy exit is
+`BrainBusy`, a timeout at the deadline `Expired`), the attempts after it keep it, and a connect
+clears it. A Quit keeps only a definitive refusal (a refused first touch, 75, 78, 79 or 80,
+decided by `LinkError::definitive` before it reads as a `Refusal`, so a busy Windows pipe isn't 75)
+beside its own receipt, never its own teardown, and a loss seen before the Quit stays `Lost`.
+`prepare_owned` takes the audio session from its caller and refuses as `Unsupported`, before any
+worker and whatever the policy, outside the macOS Dev edition. Draw never relaunches; Normal
+runs `NORMAL_OWNED`, which is `Never` for now, so the link's first failed attempt or loss offers
+Failed without waiting and ends the link thread. Ordinary owned links (tests only, until the
+spend change turns them on) reconnect after a first loss and wait for Retry as the Windows link
+does, running first touch again at every READY. After first touch
 the shell reads the instance item, admitted as
 `Role::Shell`, into a `Secret`: a boxed buffer, allocated before first touch's closing checks, that wipes itself when
 dropped, so a move copies only the pointer. The clock is checked before the read and again after
@@ -597,7 +612,8 @@ Attendance asks once more as Connected goes out: the event is enqueued without w
 lock that publishes custody's outcome, and refused once there is one. The legacy start retries a
 full UI queue outside that lock and asks again each time; the queued start refuses a full queue,
 and also counts an ended custody as cancelled while it waits for the microphone to retire. Either
-way the link shows Failed and waits for Retry, with no Connected and no generation recorded.
+way the link shows Failed, and an Ordinary one waits for Retry, with no Connected and no generation
+recorded.
 A failed attempt shuts its ends down before it settles, so a child that exits on EOF is reaped,
 not killed. A child in Quit's grace is still owned and may finish connecting. A live child that
 closes only one leg holds the attempt until its deadline, then is settled. `initiate` takes the
@@ -732,7 +748,7 @@ flowchart LR
 |---|---|---|
 | `PageRequest` | Shell to brain, data | `request`, `PageOf::Threads { search, after }`, `PageOf::Events { thread, before }`, `PageOf::EventsAfter { thread, after }` or `PageOf::Tasks { search, seek }` |
 | `ThreadList` | Brain to shell, data | `request`, thread rows (`id`, `title`, `updated_ms`, `kind`, optional `choice`, optional `task`, `last_line`), `next` |
-| `TaskPage` | Brain to shell, data | `request` and a `TaskResult`: `Window` (task rows as in `ThreadList`, `previous` and `next` as `TaskEdge`s, `TaskTotals` with `needs_you`, `done`, `earlier`, `sleeping`, `as_of_ms`), `Changed` or `Narrow` |
+| `TaskPage` | Brain to shell, data | `request` and a `TaskResult`: `Window` (task rows as in `ThreadList`, `previous` and `next` as `TaskEdge`s, `TaskTotals` with `needs_you`, `done`, `earlier`, `sleeping`, `working`, `as_of_ms`), `Changed` or `Narrow` |
 | `Page` | Brain to shell, data | `request`, `thread`, events (`id`, `created_ms`, optional `run`, `kind`, `text`, `cut`), `next` |
 | `PageFailed` | Brain to shell, data | `request`; the read failed and the brain logged its kind |
 
@@ -755,12 +771,20 @@ A task page reads the Tasks list in both directions. `PageOf::Tasks` (tag 3) see
 tag 29) lists up to 50 tasks in list order, never Kumo's chat, with each edge set only when a
 task lies beyond it. The same statement counts every task the list holds into `TaskTotals`, so
 the totals and rows come from one snapshot at `as_of_ms`; a search counts only its matching
-tasks. A search ranks as the threads search does, and its words never print in `Debug`. When
-the frame is too big, the rows farthest from the seek go first and that edge moves in. Both
-tags are appended, so every existing frame's bytes are unchanged. A search materializes at most
-`SEARCH_HITS + 1` ranked hits for the join and grouping. The extra hit yields `Narrow` (result
-tag 2, appended after `Changed`) with no rows, edges or totals, so a broad search never claims a
-prefix as its whole result. FTS5 can still scan all phrase matches to compute BM25 weights
+tasks. `working` names the one admitted working task and the saved state it's counted in, but
+only while its run is the task's latest active one in that same snapshot, so a stale
+announcement reports nothing. Its saved bucket keeps counting it; a reader that shows it as
+Working moves it there. It reads the page again only when `working` names a different run than
+its newest announcement, or when a committed change invalidates the list: `None` also means
+the list doesn't hold the task, as a search excluding it does, so it never starts a reread.
+A search ranks as the threads search does, and its words never
+print in `Debug`. When the frame is too big, the rows farthest from the seek go first and that
+edge moves in. Both tags are appended, so frames older than them are unchanged; `Window` gained
+`working`, which only a matched build reads, since pairs refuse each other otherwise. A search
+materializes at most `SEARCH_HITS + 1` ranked hits for the join and grouping. The extra hit
+yields `Narrow` (result tag 2, appended after `Changed`) with no rows, edges or totals, so a
+broad search never claims a prefix as its whole result. FTS5 can still scan all phrase
+matches to compute BM25 weights
 ([store](store.md#page-reads-and-checkpoints) has the budget's measurements).
 
 ```mermaid
@@ -827,7 +851,10 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   Appearance in both settings snapshots and never enters the tap payload or diagnostics.
   `SettingsOp::SetWarnOnWorkingQuit` appends tag 22. The confirmed preference follows the saved
   microphone choice in `SettingsView`, before the existing `Settings.answer` bit in that envelope.
-  The settings exchanges still carry only name and length in KTAP v2.
+  `SettingsOp::SetHelpInstructions` appends tag 23, and `SettingsView.help_instructions` follows
+  the working-quit warning in both settings snapshots. An older brain ends the connection on the
+  unknown tag instead of reading it as another setting, and the existing build check refuses a
+  mixed pair first. The settings exchanges still carry only name and length in KTAP v3.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
   Greeting at 4–6, then Voice at 7. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.
@@ -839,6 +866,23 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   connection. The shell sends no text; the brain only accepts Play for Ready spoken replies and
   a registered idle output. The transient ID then uses the same queued speech, `RunEnd`, and
   quiet receipts, without a `RunState`, thread, or provider request.
+- **Link previews** append `ControlToBrain::LinkPreview` (46), its cancel
+  `ControlToBrain::CancelLinkPreview` (47), and the answer `ControlToShell::LinkPreview` (48).
+  The shell sends one only when the user clicks "Load preview" on a link, numbered per
+  connection, and the brain answers once on that connection with the page's Open Graph title
+  and description and the host (with a non-default port) it was finally read from after any
+  redirects, or a closed failure. It sends no answer when the shell cancels the request
+  first or the connection ends, and answers `Refused` when the erase fence refuses the work.
+  A cancel aborts the fetch if it still runs; the shell has already dropped what it would show.
+  The URL and the page's text are the user's content: the tap records only the op and length,
+  and neither is logged. The brain requests only public http(s) addresses, checked after DNS
+  resolution and again on every redirect, follows at most 5 redirects, and reads at most
+  256 KiB, keeping the prefix of a larger page.
+  **Old readers.** Both new messages are appended after every existing tag, so no existing tag
+  moves. An older build decoding one hits an unknown variant index, which postcard refuses: the
+  frame fails to decode and that side's reader stops, ending the connection. Mixed builds are
+  refused by the build-id handshake first, and data traffic between builds isn't promised
+  ([CONTRIBUTING](../../CONTRIBUTING.md)).
 - **Errors** the user should see travel as `Error(UserError)`: a closed `ErrorKey` into the
   shell's Fluent catalog, at most 4 typed arguments (`Seconds`, `Count`; never text) and at most
   3 actions. Both limits are checked when one is built and when it's decoded, so a frame over
@@ -854,7 +898,8 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   A failed submit leaves that error intact. Local submission refusals are separate, shown only
   in the typing panel in preference to the retained brain error. Reconnecting or accepting a
   `SettingsView` clears the local refusal; a successful submit clears both. A new key goes at
-  the end of `ErrorKey`, and also in its feature's group in the catalog list,
+  the end of `ErrorKey` (the newest is `LocalMoved`, tag 60 after `NotRepeatable`'s 59), and
+  also in its feature's group in the catalog list,
   `error_id` in `shell-core`'s `strings.rs` (or `Text::id` for shell-only text), and
   `locales/en/shell.ftl`.
   Non-wire text entries go in their feature's section, never at the file's tail:
@@ -949,10 +994,14 @@ The pipe tap records only the operation and length. See [Reply mood](reply-mood.
 `DataToBrain::Repeat { turn, thread, event, how, working }` appends data-to-brain tag 12. It
 sends a stored message again as a new turn ([runs](runs.md#repeating-a-message)). It carries
 ids only: the brain reads the words from the store, and no screenshot goes. It's counted and
-answered like `TextSubmit`, with one run state or one `TurnRefused`, in the same FIFO of turns,
-and `working` is `ReplaceTask`'s replacement consent. A queued (audio-registration) pair refuses
-it as it refuses `AskAbout`. `RepeatHow` is `TryAgain` (0) or `AskAgain` (1). A turn the store
-can't repeat fails its run with the appended `ErrorKey::NotRepeatable` (tag 59).
+answered like `TextSubmit`, with one run state or one `TurnRefused`, in the same FIFO of turns.
+`working` is the task the shell says is working. While another run is live, the brain admits the
+repeat behind it and stops that run only when the store accepts the repeat; a refused repeat
+stops nothing. The shell still sends `None` and refuses a press while a task works as
+`TaskWorking`. A queued (audio-registration) pair
+admits it as it admits `TextSubmit`: after its registration, through the same turn queue.
+`RepeatHow` is `TryAgain` (0) or `AskAgain` (1). A turn the store
+can't repeat is answered with the appended `ErrorKey::NotRepeatable` (tag 59).
 
 History pages append `PageEventKind::Repeated { how, failure, screen }` (tag 12) for a failed
 user turn that a later turn repeated. It carries the failure and screen the turn was stored
@@ -965,7 +1014,7 @@ side's data reader stops, which ends the connection (the brain's `data pipe fail
 `link/reader.rs`). Nothing reads it as a neighbouring kind. Mixed builds don't get that
 far anyway, because the handshake refuses a different build id first, and data traffic between
 builds isn't promised ([CONTRIBUTING](../../CONTRIBUTING.md)). The pipe tap names `Repeat` but
-records no fields, and it never records pages, so no recording format changes.
+records no fields, and it never records pages, so these messages add nothing to a recording.
 
 `DeliveryProof::Unproven` (tag 3) is appended for a saved failure whose cause is known but whose
 delivery nothing proves: any usage limit nothing ties to delivery, such as one refused before the
@@ -1175,6 +1224,69 @@ stateDiagram-v2
   revision ≤ 64`, a label over 256 bytes, or more steps than `committed` end the connection as
   broken input. Counts are checked before a step is kept, and errors name sizes, never labels.
 
+### A stored scene for history
+
+History can show a drawing again after it left the screen. The shell asks for one scene by the
+id a history row names, and the brain streams that scene's stored log back on its own frames,
+apart from the live scenes and their recovery.
+
+| Message | Pipe | Fields |
+|---|---|---|
+| `ScenePreviewRequest` | Data, shell to brain (tag 13) | `request`, `thread`, `scene` |
+| `ScenePreview` | Data, brain to shell (tag 30) | `request`, `thread`, `part`: `Chunk(ScenePreviewChunk)` or `Refused` |
+
+```mermaid
+sequenceDiagram
+  participant S as Shell
+  participant R as Data reader
+  participant Q as Data queue
+  participant P as Page reader
+  S->>R: ScenePreviewRequest
+  R->>Q: admit (page pool, lease); refuse any older preview
+  R->>P: read in one snapshot, after the store's earlier ops
+  P->>Q: chunks, or a refusal
+  loop one chunk queued at a time
+    Q->>S: ScenePreview Chunk, against credit
+    S->>R: Credit
+  end
+  Q->>S: last Chunk or Refused, which frees the slot
+```
+
+- **What it shows.** Only a settled overlay scene of a live thread: one a durable
+  `scene_cleared` ended, with a typed begin at the current layout and a whole log that replays
+  under recovery's final budgets, cuts included, and leaves something to show. Each
+  `ScenePreviewChunk` carries a `SceneSnapshotChunk` as recovery sends it (header in chunk 0,
+  ordinals in order, `last` on the final one), and chunk 0 also carries the scene's
+  `SceneDescriptorV1`, so the shell checks the lifetime revision, retained count and log length
+  as recovery does, then installs the replayed final still, never the steps a cut discarded. A
+  scene still live, another thread's, a legacy marker, an inline or screen scene (a screen's boxes
+  were never stored), one cut to nothing, or one whose rows don't read, name an impossible scene
+  or don't replay is `Refused`. The read never clears or writes anything.
+- **Admission.** The request takes one of the four unanswered-read slots pages use, with the
+  same 2 s [guess] lease from admission to its terminal's write; a fifth, or a request id
+  already outstanding, ends the connection as broken. One preview is outstanding at a time: a
+  newer request ends every older one.
+- **Credit.** Each chunk is its own frame under the ordinary data credit. The next is owed once
+  the one before is written, and the core queues it after live engine work, only while the queue
+  is under the data watermark, so a preview never fills the queue ahead of live drawing, and a
+  scene larger than the credit window streams as the shell credits each chunk on receipt.
+  A chunk that doesn't fit the actual frame turns the preview into `Refused`.
+- **Exactly one terminal.** Each request ends with its `last` chunk or one `Refused`, and its
+  slot frees only when that frame is written. A newer request, a main chat Clear once accepted,
+  Delete everything once fenced, or a hidden task's delete answer cancels the read, drops the
+  chunks not yet written and queues `Refused`, unless the last chunk is already being written.
+  A request ended before the core took its input gets its `Refused` when the core takes it, so
+  its slot stays held while the input still waits in the four-place admission channel. A shell
+  ignores parts of a request it superseded, so a partial preview never installs.
+- **Refused while owned.** A thread being deleted or cleared, or any thread while Delete
+  everything is fenced, is refused at the request and again when its read finishes. The end of
+  the connection drops every admission, cancelling a read still running, and a read finished for
+  an older connection is dropped.
+- **Privacy.** A preview stays on the data pipe: the tap names the op and never the payload, and
+  its carriers print counts only. It never joins the live scenes, model context or speech.
+- **Old readers.** Both tags are appended; an older build decoding one fails as for the tags
+  above, and the handshake refuses a different build first. No recording format changes.
+
 ## Deleting a thread
 
 Clearing Kumo's chat is a separate, main-only operation: `ClearMainChat` (control to brain,
@@ -1184,6 +1296,10 @@ deletion, the shell never resends a Clear after reconnect: a replay could erase 
 `Busy` and `Failed` leave the old chat intact. `CleanupPending` is the commit: invalidate
 old pages and run frames now, without waiting for a clean copy. `Complete` follows on the
 requesting connection only after disk cleanup; it does not invalidate the new chat.
+`CleanupUnsupported` is appended for a host whose purge can't run, as it can't on the macOS
+release build until the Mac store swap: the chat's rows are gone, but its old copies stay on disk
+until a build that can purge removes them. It closes the request in place of `Complete`, so
+nothing waits for a cleanup that can't happen here.
 `HistoryCleanupPending` (control to shell, tag 42) reports the store’s physical cleanup
 debt, including task deletion, on reconnect and on change. It is never a Clear receipt.
 The tap records only the operation name and length for these messages, so old and new recording
@@ -1193,7 +1309,7 @@ readers can skip their fields. Neither bootstrap messages nor existing recorded 
 |---|---|---|
 | `DeleteThread` | Control, shell to brain | `thread`, `after_turns` (the `TextSubmit`s this connection queued before it), `resend` |
 | `ThreadDeleted` | Control, brain to shell | `thread`, `outcome` (`NotHidden`, `Hidden` or `Removed`), `last_run` |
-| `TurnRefused` | Control, brain to shell | `turn` and the `thread` the refused submit named |
+| `TurnRefused` | Control, brain to shell | `turn`, the `thread` the refused submit named, and the store's `reason` when it refused the turn (absent otherwise) |
 | `ScenesRemoved` | Data, brain to shell | the deleted thread's visible scenes |
 
 ```mermaid
@@ -1548,7 +1664,8 @@ An ask about a clicked part, `DataToBrain::AskAbout { turn, scene, element }`, i
 tag. It carries only its turn count, a `SceneId` and a `Handle`, all varints, so at most 19 bytes
 with the tag. It counts as a turn like `TextSubmit`, shares its 64-turn bound, and is answered by
 `TurnRefused` or the run's first `RunState`, and then a `Focus` (see
-[runs](runs.md#asking-about-a-part)). The tap records only its operation and length.
+[runs](runs.md#asking-about-a-part)). A queued pair admits it once registered, as it admits
+`TextSubmit`. The tap records only its operation and length.
 
 ## Voice wire contract
 
@@ -1748,8 +1865,8 @@ closed kind to diagnostics. Neither changes the first-step commit as the replace
 History does not reconstruct typed visuals. A stored step with usable bounded scene metadata
 is returned in its ordinary `Page` as `PageEventKind::NoVisual { scene }`, with its original
 event/run identity, text and cursor. Missing or unusable visual metadata stays an ungrouped
-legacy `SceneStep`; either kind gets a **Drawing step** label, not a claim that the step
-appeared on screen. The body-size guard runs before JSON inspection; no geometry
+legacy `SceneStep`; either kind gets the “I made a drawing here” label, not a claim that the
+step appeared on screen. The body-size guard runs before JSON inspection; no geometry
 or scene log is loaded. Only actual query/read failures and unknown event kinds fail the page.
 Raw 50-row/32 KiB page limits, continuation and credit accounting are unchanged.
 

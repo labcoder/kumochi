@@ -42,6 +42,8 @@ const SIGN_WAIT: Duration = Duration::from_secs(120);
 const TOOL_WAIT: Duration = Duration::from_secs(30);
 /// The longest the Dev build may take, so a hung build fails packaging instead of stalling it.
 const BUILD_WAIT: Duration = Duration::from_mins(30);
+/// The workspace profile the bundle's binaries build with: the Dev edition, optimized.
+const PROFILE: &str = "bundle";
 /// More development certificates than any profile carries.
 const MAX_CERTIFICATES: usize = 64;
 /// The default-off features that admit a Dev brain and the `NativeShell` shell for first light.
@@ -211,13 +213,14 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
 
     std::fs::create_dir(&args.out).context("creating the output folder, which must not exist")?;
     let features = args.features();
+    let version = build_version()?;
     let built = build(args.shell, features)?;
     let shell_app = args
         .out
         .join(format!("{}.app", ProductIdentity::DEV.data_dir));
     let brain_app = shell_app.join(format!("Contents/Helpers/{BRAIN_EXE}.app"));
     for (role, app) in [(&shell, &shell_app), (&brain, &brain_app)] {
-        stage(role, app, &built).with_context(|| format!("staging the {}", role.name))?;
+        stage(role, app, &built, version).with_context(|| format!("staging the {}", role.name))?;
     }
     // The build can be long, so a profile that expired meanwhile is refused before signing.
     checked(&utc_now()?)?;
@@ -724,12 +727,22 @@ fn entitlements(prefix: &str, team: &str, id: &str, group: &str, microphone: Mic
     signed
 }
 
-fn info(role: &Role<'_>) -> Result<Value> {
+/// `CFBundleVersion` for a bundle built now: the Unix time in seconds, so `LaunchServices`, which
+/// resolves a bundle identifier to its highest-versioned copy, picks the newest build over stale
+/// ones that share the Dev identifier. The marketing version stays the crate's.
+fn build_version() -> Result<u64> {
+    Ok(std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .context("reading the time failed")?
+        .as_secs())
+}
+
+fn info(role: &Role<'_>, version: u64) -> Result<Value> {
     let mut info = json!({
         "CFBundleIdentifier": role.id,
         "CFBundleExecutable": role.exe,
         "CFBundlePackageType": "APPL",
-        "CFBundleVersion": env!("CARGO_PKG_VERSION"),
+        "CFBundleVersion": version.to_string(),
         "CFBundleShortVersionString": env!("CARGO_PKG_VERSION"),
     });
     match role.ui {
@@ -749,11 +762,14 @@ fn info(role: &Role<'_>) -> Result<Value> {
     Ok(info)
 }
 
-/// The Cargo arguments of the Dev build of `shell` and the brain, with `features` when given.
+/// The Cargo arguments of the optimized Dev build of `shell` and the brain, with `features` when
+/// given.
 fn build_args(shell: Shell, features: Option<&'static str>) -> Vec<&'static str> {
     let mut args = vec![
         "build",
         "--locked",
+        "--profile",
+        PROFILE,
         "--message-format=json-render-diagnostics",
         "-p",
         shell.package().0,
@@ -785,7 +801,7 @@ fn build(shell: Shell, features: Option<&'static str>) -> Result<Vec<(String, Pa
     // Cargo's diagnostics name local paths, so `bounded` withholds them.
     let stdout = bounded("cargo build", &mut command, None, BUILD_WAIT).with_context(|| {
         format!(
-            "the Dev build failed; `cargo build -p {package} -p kumochi-brain{shown}` shows why"
+            "the Dev build failed; `cargo build --profile {PROFILE} -p {package} -p kumochi-brain{shown}` shows why"
         )
     })?;
     artifacts(&stdout, &members(&metadata)?, shell)
@@ -849,7 +865,7 @@ fn artifacts(
     Ok(built)
 }
 
-fn stage(role: &Role<'_>, app: &Path, built: &[(String, PathBuf)]) -> Result<()> {
+fn stage(role: &Role<'_>, app: &Path, built: &[(String, PathBuf)], version: u64) -> Result<()> {
     let exe = built
         .iter()
         .find(|(name, _)| name == role.exe)
@@ -862,7 +878,7 @@ fn stage(role: &Role<'_>, app: &Path, built: &[(String, PathBuf)]) -> Result<()>
         contents.join("embedded.provisionprofile"),
         &role.profile.bytes,
     )?;
-    std::fs::write(contents.join("Info.plist"), plist(&info(role)?)?)?;
+    std::fs::write(contents.join("Info.plist"), plist(&info(role, version)?)?)?;
     if role.ui != Ui::Background {
         std::fs::create_dir(contents.join("Resources"))?;
         std::fs::write(

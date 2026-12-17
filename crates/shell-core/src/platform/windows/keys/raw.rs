@@ -16,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::super::presence::struct_size;
 use crate::input::hold::{InputReason, InputStage};
 use crate::input::{Edge, Event, Key, PhysicalKey};
+use crate::platform::delivery::KeyLayout;
 
 /// Esc's make code.
 const ESCAPE_MAKE_CODE: u16 = 0x01;
@@ -188,6 +189,18 @@ pub fn foreground_layout() -> Option<HKL> {
     // SAFETY: looks up a layout by thread ID without writing to either process.
     let layout = unsafe { GetKeyboardLayout(thread) };
     (!layout.is_invalid()).then_some(layout)
+}
+
+impl From<HKL> for KeyLayout {
+    fn from(layout: HKL) -> Self {
+        Self(layout.0.addr())
+    }
+}
+
+/// Whether the layout an event was read in is still the foreground's; an event read in no layout
+/// passes.
+pub(crate) fn layout_current(read_in: Option<KeyLayout>) -> bool {
+    read_in.is_none_or(|layout| foreground_layout().map(KeyLayout::from) == Some(layout))
 }
 
 #[cfg(test)]

@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use block2::{Block, RcBlock};
 use objc2_core_audio_types::{AudioBufferList, AudioTimeStamp, AudioTimeStampFlags};
 
-use crate::platform::macos::ring::{Produced, Ring, Stamp};
 use crate::platform::microphone::{Generation, MicError, copy_batch};
+use crate::platform::unix::ring::{Produced, Ring, Stamp};
 
 const NO_FAULT: u8 = 0;
 const FORMAT: u8 = 1;
@@ -202,8 +202,8 @@ mod tests {
     };
 
     use super::{Context, IoBlock, on_io};
-    use crate::platform::macos::ring::Stamp;
     use crate::platform::microphone::{CollectionGate, Generation, MicError};
+    use crate::platform::unix::ring::Stamp;
 
     /// 50 Hz mono, four-frame cycles: two 16-byte slots.
     fn context() -> (CollectionGate, Arc<Context>) {

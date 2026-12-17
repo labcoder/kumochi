@@ -219,7 +219,7 @@ const _: () = assert!(
     "scoped-gate requires a Windows release build with explicit gate-identity"
 );
 
-/// The one-shot launch's public ID.
+/// A Gate run's public ID: a scoped pair's, or a harness run's for its instance credential.
 pub const GATE_RUN_ENV: &str = "KUMOCHI_GATE_RUN";
 /// Private run parents below Known Local `AppData`, outside the ordinary gate tools' recovery.
 pub const SCOPED_GATE_DIR: &str = "kumochi-gate-scoped";
@@ -231,6 +231,10 @@ pub use draw_admission::{DrawRefusal, Side, StartMode, draw_admission};
 
 /// The log folder, in the [`DATA_DIR`] folder in the local application data root.
 pub const LOGS_DIR: &str = "logs";
+
+/// `NativeShell`'s own storage folder (window placement and web storage), in the [`DATA_DIR`]
+/// folder so a throwaway profile isolates it and an erase removes it.
+pub const WINDOW_STATE_DIR: &str = "window-state";
 
 /// The brain's SQLite store, in the [`DATA_DIR`] folder in the local application data root.
 pub const STORE_FILE: &str = "history.db";
@@ -337,8 +341,9 @@ pub const SHELL_APP_ID: &str = ProductIdentity::ACTIVE.shell_app_id;
 pub const VOICE_CONTAINER: &str = ProductIdentity::ACTIVE.voice_container;
 
 /// The credential store account under [`INSTANCE_SERVICE`] holding the capability. Windows
-/// appends the session id ([`instance_entry`]), since each session runs its own brain; macOS
-/// uses it as is.
+/// appends the session id ([`instance_entry`]), since each session runs its own brain; a Gate
+/// harness run appends its run id instead ([`run_instance_entry`]), so its item can never be a
+/// desk package's; macOS uses it as is.
 pub const INSTANCE_ACCOUNT: &str = "capability";
 
 /// The vault's maximum number of chunks in one record slot.
@@ -381,6 +386,31 @@ pub fn instance_entry(session: u32) -> String {
 pub fn instance_target(service: &str, session: u32) -> String {
     // keyring's Windows backend joins the account and service with a dot, not a slash.
     format!("{}.{service}", instance_entry(session))
+}
+
+/// The keyring account for a Gate harness run's capability: the run id alone scopes it, since
+/// one gate run runs at a time per user. A desk Gate package, Release and Dev use
+/// [`instance_entry`].
+#[must_use]
+pub fn run_instance_entry(run: &str) -> String {
+    format!("{INSTANCE_ACCOUNT}-run-{run}")
+}
+
+/// The Windows Credential Manager target used by keyring for a Gate harness run's capability.
+#[must_use]
+pub fn run_instance_target(service: &str, run: &str) -> String {
+    // keyring's Windows backend joins the account and service with a dot, not a slash.
+    format!("{}.{service}", run_instance_entry(run))
+}
+
+/// Whether `run` is a Gate run id: 32 lowercase hexadecimal digits. One rule for the run's
+/// marker, its lock line and the variable its images read.
+#[must_use]
+pub fn is_run_id(run: &str) -> bool {
+    run.len() == 32
+        && run
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// The `dwExtraInfo` the approved input-session harness puts on every input it injects, so the

@@ -48,6 +48,7 @@ fn main_chat_clear_appends_wire_tags_without_adding_recorded_payloads() {
             &[2, 1, 9],
         ),
         (ClearChatOutcome::Complete, &[3]),
+        (ClearChatOutcome::CleanupUnsupported, &[4]),
     ] {
         let reply = ControlToShell::MainChatCleared {
             request: 7,
@@ -92,6 +93,36 @@ fn drawing_failure_controls_record_only_their_closed_kinds() {
         (nothing.op.as_str(), nothing.payload),
         ("DrawingNotReturned", None)
     );
+}
+
+#[test]
+fn a_refusal_with_an_appended_key_reads_whole_and_an_older_reader_shows_it_undecoded() {
+    use crate::message::ErrorKey;
+
+    let moved = ControlToShell::Error(ErrorKey::LocalMoved.into());
+    let record = record(Direction::ToShell, &moved);
+    let payload = record.payload.clone().expect("a refusal keeps its fields");
+    assert_eq!(payload[1], 60);
+    assert!(record.describe().contains("LocalMoved"));
+
+    // A catalog that ends before this tag refuses it the same way as any later one, so the
+    // record is still read and only its fields are lost.
+    let mut unread = payload;
+    unread[1] = 61;
+    let unread = Record {
+        payload: Some(unread),
+        ..record.clone()
+    };
+    assert_eq!(
+        unread.describe(),
+        format!("undecodable {} bytes: malformed message", unread.len)
+    );
+
+    let mut file = std::io::Cursor::new(recording(&[record.clone(), unread.clone()]));
+    read_header(&mut file).expect("header");
+    assert_eq!(read(&mut file).expect("reads"), Some(record));
+    assert_eq!(read(&mut file).expect("reads"), Some(unread));
+    assert_eq!(read(&mut file).expect("clean end"), None);
 }
 
 #[test]
@@ -171,6 +202,7 @@ fn view() -> ControlToShell {
             appearance: crate::message::AppearanceSettings::default(),
             microphone: None,
             warn_on_working_quit: true,
+            help_instructions: None,
         },
         answer: true,
     }
@@ -637,7 +669,7 @@ fn quit_warning_changes_do_not_add_a_settings_payload_to_the_tap() {
 fn headers_must_be_this_version() {
     use super::DumpError;
 
-    read_header(&mut &b"KTAP\x02"[..]).expect("version 2");
+    read_header(&mut &b"KTAP\x03"[..]).expect("version 3");
     assert!(matches!(
         read_header(&mut &b"KTA"[..]),
         Err(FrameError::Truncated)
@@ -650,7 +682,7 @@ fn headers_must_be_this_version() {
     }
     let mut out = Vec::new();
     assert!(matches!(
-        dump(&mut &b"KTAP\x01"[..], &mut out),
+        dump(&mut &b"KTAP\x02"[..], &mut out),
         Err(DumpError::Record {
             seq: 0,
             source: FrameError::Malformed(_)

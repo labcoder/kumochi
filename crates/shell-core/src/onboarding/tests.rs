@@ -30,6 +30,7 @@ fn view(assistant: &str, user: Option<&str>, onboarded: bool) -> SettingsView {
         appearance: kumochi_protocol::message::AppearanceSettings::default(),
         microphone: None,
         warn_on_working_quit: true,
+        help_instructions: None,
     }
 }
 

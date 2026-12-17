@@ -304,7 +304,7 @@ fn a_closed_provider_step_is_durable_before_ready_but_an_open_object_has_no_effe
         ready(&mut core, "early", &format!("{PREFIX}{END}")),
         Vec::new()
     );
-    assert_eq!(core.current.as_ref().expect("run").answered.len(), 0);
+    assert_eq!(core.current.live().expect("run").answered.len(), 0);
 }
 
 #[test]
@@ -358,7 +358,7 @@ fn semantic_failure_identity_is_independent_of_ready_timing_and_early_ack_keeps_
         assert!(
             !core
                 .current
-                .as_ref()
+                .live()
                 .expect("provider still streaming")
                 .finishing
         );
@@ -637,7 +637,7 @@ fn replacement_admission_does_not_turn_an_unverified_same_id_into_an_old_result_
                 .any(|effect| matches!(effect, Effect::Store(StoreOp::RoundItems(_))))
         );
         assert!(
-            core.current.as_ref().expect("B2").answered.is_empty(),
+            core.current.live().expect("B2").answered.is_empty(),
             "old model delivery cannot fall into the direct/MCP sink"
         );
         if !verify_before_ack {
@@ -770,7 +770,7 @@ fn mapper_changed_final_item_and_failure_after_valid_ready_never_complete_a_pref
                 .any(|effect| matches!(effect, Effect::Store(StoreOp::RoundItems(_))))
         );
         assert_prefix(&store, &["s1"]);
-        assert!(core.current.is_none());
+        assert!(core.current.live().is_none());
     }
 }
 
@@ -1260,7 +1260,7 @@ fn stop_settles_the_submitted_step_without_resurrecting_queued_records_or_conten
         .expect("durable outcome");
     core.handle(Input::RunStored { run: R })
         .expect("retire settled run");
-    assert!(core.current.is_none());
+    assert!(core.current.live().is_none());
     assert!(core.ending.is_empty());
 }
 
@@ -1456,7 +1456,7 @@ fn replacing_a_reserved_draw_before_its_first_record_settles_an_empty_interrupte
         assert_eq!(ready(&mut core, "empty", &bytes), Vec::new());
         assert!(
             core.current
-                .as_ref()
+                .live()
                 .expect("B2")
                 .tools
                 .provider_registered(&id("empty"), Some(key))
@@ -1465,8 +1465,8 @@ fn replacing_a_reserved_draw_before_its_first_record_settles_an_empty_interrupte
             send(&mut core, TurnEvent::Finished(Finish::Completed)),
             Vec::new()
         );
-        assert!(core.current.as_ref().expect("B2").tools.waiting("empty"));
-        assert_eq!(core.current.as_ref().expect("B2").answered.len(), 0);
+        assert!(core.current.live().expect("B2").tools.waiting("empty"));
+        assert_eq!(core.current.live().expect("B2").answered.len(), 0);
         let acked = commit_result(&mut core, &mut store, &scratch, &result);
         let rounds: Vec<_> = acked
             .iter()
@@ -1483,7 +1483,7 @@ fn replacing_a_reserved_draw_before_its_first_record_settles_an_empty_interrupte
         assert!(
             !core
                 .current
-                .as_ref()
+                .live()
                 .expect("B2")
                 .tools
                 .provider_registered(&id("empty"), Some(key))
@@ -1564,7 +1564,7 @@ fn replacing_a_reserved_draw_before_its_first_record_settles_an_empty_interrupte
             .expect("durable outcome");
         core.handle(Input::RunStored { run: R })
             .expect("retired run");
-        assert!(core.current.is_none());
+        assert!(core.current.live().is_none());
         assert!(core.ending.is_empty());
         let db = rusqlite::Connection::open(scratch.db()).expect("retired row counts");
         let rows: (u32, u32) = db
@@ -1710,7 +1710,7 @@ fn invalid_replacement_streams_join_only_noncanonical_fixed_results_before_or_af
         }
         assert!(
             core.current
-                .as_ref()
+                .live()
                 .expect("B2")
                 .tools
                 .provider_registered(&id("fixed"), Some(key))
@@ -1727,13 +1727,13 @@ fn invalid_replacement_streams_join_only_noncanonical_fixed_results_before_or_af
                 Vec::new(),
                 "Joined is a durable wait, not Reused"
             );
-            assert!(core.current.as_ref().expect("B2").tools.waiting("fixed"));
+            assert!(core.current.live().expect("B2").tools.waiting("fixed"));
         }
         settled.extend(completed);
         if !ack_first {
             settled.extend(commit_result(&mut core, &mut store, &scratch, &result));
         }
-        assert_eq!(core.current.as_ref().expect("B2").answered.len(), 0);
+        assert_eq!(core.current.live().expect("B2").answered.len(), 0);
         assert!(!settled.iter().any(|effect| matches!(
             effect,
             Effect::Store(StoreOp::CommitCall(_) | StoreOp::Drawing { .. })
@@ -1800,19 +1800,19 @@ fn unavailable_provider_draw_verifies_before_a_durable_refusal_and_preserves_exi
                 Vec::new()
             );
         }
-        let answered = core.current.as_ref().expect("run").answered.len();
+        let answered = core.current.live().expect("run").answered.len();
         start(&mut core, "unavailable");
         assert_eq!(delta(&mut core, "unavailable", &bytes), Vec::new());
         let key = super::super::engine_key(&core, R);
         assert!(
             !core
                 .current
-                .as_ref()
+                .live()
                 .expect("run")
                 .tools
                 .provider_registered(&id("unavailable"), Some(key))
         );
-        assert_eq!(core.current.as_ref().expect("run").answered.len(), answered);
+        assert_eq!(core.current.live().expect("run").answered.len(), answered);
         let mut effects = Vec::new();
         let expected = if existing {
             let mismatched = String::from_utf8(args(None)).expect("different valid JSON");
@@ -1834,12 +1834,12 @@ fn unavailable_provider_draw_verifies_before_a_durable_refusal_and_preserves_exi
             );
             assert!(
                 core.current
-                    .as_ref()
+                    .live()
                     .expect("run")
                     .tools
                     .waiting("unavailable")
             );
-            assert_eq!(core.current.as_ref().expect("run").answered.len(), answered);
+            assert_eq!(core.current.live().expect("run").answered.len(), answered);
             effects.extend(commit_result(&mut core, &mut store, &scratch, &result));
             assert_eq!(
                 core.handle_without_work(Input::CallCommitted {
@@ -1877,7 +1877,7 @@ fn unavailable_provider_draw_verifies_before_a_durable_refusal_and_preserves_exi
                 .len(),
             0
         );
-        assert!(core.current.as_ref().expect("run").draw_calls.is_empty());
+        assert!(core.current.live().expect("run").draw_calls.is_empty());
         core.drawing = crate::drawing::Drawing::default();
         assert_eq!(
             call(&mut core, "unavailable", bytes.as_bytes()),
@@ -2044,6 +2044,7 @@ fn offered_on(kind: kumochi_protocol::message::ConnectionKind, model: &str) -> C
                 effort: Effort::Low,
             }),
             connection: ConnectionTag(41),
+            help_instructions: None,
         }),
     );
     assert!(
@@ -2793,7 +2794,7 @@ fn end_pictured_key_run(core: &mut Coordinator, store: &mut Store, snapshot: &Ru
         .end_run(T, R, &[], RunEnd::Interrupted(Interruption::Stop))
         .unwrap();
     core.handle(Input::RunStored { run: R }).unwrap();
-    assert!(core.current.is_none());
+    assert!(core.current.live().is_none());
 }
 
 /// Starts typed turn `next` and returns its first build's key.
@@ -3038,7 +3039,7 @@ fn a_key_continuation_stops_when_its_first_round_screen_digest_is_cleared() {
         if !after_grant {
             assert!(ready.contains(&Effect::Rebuild(SendKey::Build(build.key))));
             assert!(
-                core.current.is_none(),
+                core.current.live().is_none(),
                 "round 2 fails instead of rebuilding"
             );
             continue;
@@ -3062,7 +3063,7 @@ fn a_key_continuation_stops_when_its_first_round_screen_digest_is_cleared() {
                 .any(|effect| matches!(effect, Effect::Store(StoreOp::BuildContext(_)))),
             "round 2 never attempts a doomed rebuild"
         );
-        assert!(core.current.is_none(), "round 2 fails cleanly");
+        assert!(core.current.live().is_none(), "round 2 fails cleanly");
     }
 }
 
@@ -3748,7 +3749,7 @@ fn a_key_continuation_validates_round_one_scenes_and_latched_authority() {
                 "{case}: round 2 must be refused"
             );
             assert!(
-                core.current.is_none(),
+                core.current.live().is_none(),
                 "{case}: revoked Key continuation fails instead of rebuilding"
             );
         }
@@ -4055,7 +4056,7 @@ fn a_drawing_change_rebuilds_an_unwritten_claude_code_digest_and_spares_a_writte
             .any(|effect| matches!(effect, Effect::Store(StoreOp::BuildContext(_))));
         assert_eq!(rebuilt, !written, "written: {written}");
         assert_eq!(failure_of(&effects, next), None, "written: {written}");
-        assert!(core.current.is_some(), "written: {written}");
+        assert!(core.current.live().is_some(), "written: {written}");
     }
 }
 
@@ -4388,7 +4389,7 @@ fn a_standalone_key_inline_rewrite_succeeds_and_keeps_continuation_guard() {
         if revoke_before_inline {
             assert!(ready.contains(&Effect::Rebuild(SendKey::Build(cont_build.key))));
             assert!(
-                core.current.is_none(),
+                core.current.live().is_none(),
                 "retained key_digest guard fails the true continuation"
             );
         } else {
@@ -5263,7 +5264,12 @@ fn a_failed_local_draw_round_leaves_what_a_failed_key_round_leaves() {
             .iter()
             .any(|effect| matches!(effect, Effect::Store(StoreOp::RoundItems(_))));
         assert_prefix(&store, &["s1"]);
-        (shown, ends(&failed), stored_round, core.current.is_none())
+        (
+            shown,
+            ends(&failed),
+            stored_round,
+            core.current.live().is_none(),
+        )
     };
     let key = outcome(
         ConnectionKind::AnthropicKey,
@@ -5277,4 +5283,90 @@ fn a_failed_local_draw_round_leaves_what_a_failed_key_round_leaves() {
     );
     assert_eq!(key, (vec!["s1".to_owned()], vec![false], false, true));
     assert_eq!(local, key);
+}
+
+/// A streamed call's scene that the shell couldn't prepare stops the call and logs the shell's
+/// reason, and its round still ends with the stopped result for the model, whether the shell's
+/// failure lands before or after the provider finishes the arguments.
+#[test]
+fn a_shell_preparation_failure_mid_stream_logs_its_reason_and_keeps_the_run() {
+    use kumochi_protocol::message::SceneFailure;
+
+    for failed_first in [true, false] {
+        let logs = crate::test_support::Captured::default();
+        let _logging = logs.install();
+        let scratch = Scratch::new("provider-draw-shell-prepare-failed");
+        let mut store = store(&scratch);
+        let mut core = offered(vec![T]);
+        start(&mut core, "sketch");
+        let lookup = delta(&mut core, "sketch", PREFIX);
+        let mut effects = drain(&mut core, &mut store, lookup);
+        let scene = store.drawing_scenes().expect("scene").scenes[0].scene;
+        let fail = |core: &mut Coordinator, store: &mut Store| {
+            let failed = core
+                .handle(Input::Drawing(crate::drawing::Input::StepFailed {
+                    run: R,
+                    scene,
+                    index: 0,
+                    reason: SceneFailure::TextMeasure,
+                    cut: kumochi_scene::StopCut {
+                        activated: 0,
+                        revealed: kumochi_scene::text::Bounded::new(Vec::new()).expect("none"),
+                    },
+                }))
+                .expect("a committed step");
+            drain(core, store, failed)
+        };
+        if failed_first {
+            effects.extend(fail(&mut core, &mut store));
+        }
+        effects.extend(delta(&mut core, "sketch", END));
+        effects.extend(ready(&mut core, "sketch", &format!("{PREFIX}{END}")));
+        if !failed_first {
+            effects.extend(fail(&mut core, &mut store));
+        }
+        assert_eq!(failure_of(&effects, R), None, "failed_first={failed_first}");
+        let result = result(&effects);
+        assert_eq!(
+            result.output,
+            ToolOutput::Text("drawn: [s1]; stopped: drawing.PreparationFailed".into()),
+            "failed_first={failed_first}"
+        );
+        let acked = commit_result(&mut core, &mut store, &scratch, &result);
+        assert_eq!(failure_of(&acked, R), None, "failed_first={failed_first}");
+        let finished = send(&mut core, TurnEvent::Finished(Finish::Completed));
+        assert_eq!(
+            failure_of(&finished, R),
+            None,
+            "failed_first={failed_first}"
+        );
+        let rounds: Vec<_> = finished
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Store(StoreOp::RoundItems(round)) => Some(round),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rounds.len(), 1, "failed_first={failed_first}");
+        assert_eq!(
+            rounds[0].calls,
+            [(id("sketch"), result.output.clone())],
+            "failed_first={failed_first}"
+        );
+        let text = logs.text();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains(" WARN "))
+            .filter_map(|line| line.split_once(' '))
+            .map(|(_, line)| line.trim_start())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "WARN kumochi_brain::drawing: the shell couldn't prepare a step reason=TextMeasure",
+                "WARN kumochi_brain::coordinator::drawing: draw call stopped code=drawing.PreparationFailed",
+            ],
+            "failed_first={failed_first}"
+        );
+    }
 }

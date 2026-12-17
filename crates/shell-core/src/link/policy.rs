@@ -37,6 +37,7 @@ impl LinkEvent {
             | Self::DrawingNotice { generation, .. }
             | Self::ModelChoice { generation, .. }
             | Self::MainChatCleared { generation, .. }
+            | Self::LinkPreview { generation, .. }
             | Self::HistoryCleanupPending { generation, .. }
             | Self::ProfileErase { generation, .. }
             | Self::VoicePreview { generation, .. }
@@ -573,6 +574,7 @@ mod tests {
             generation: 1,
             turn: 2,
             thread: None,
+            reason: None,
         };
         assert!(!refused.stale(Some(1)));
         assert!(refused.stale(Some(2)));

@@ -22,7 +22,7 @@ impl From<Error> for ToolError {
             Error::Invalid => Self::Invalid,
             Error::NotHere => Self::NotHere,
             Error::NoTask => Self::NoTask,
-            Error::Read | Error::Handler | Error::Ended => Self::Ended,
+            Error::Read | Error::Handler | Error::Ended | Error::Cancelled => Self::Ended,
             Error::Timeout => Self::Timeout,
         }
     }

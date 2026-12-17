@@ -181,7 +181,7 @@ fn call(core: &mut Coordinator, caller: Caller) -> (Dispatch, bool) {
 }
 
 fn answered(core: &Coordinator) -> &[(Caller, ToolOutput)] {
-    &core.current.as_ref().expect("a current run").answered
+    &core.current.live().expect("a current run").answered
 }
 
 fn ack(caller: &Caller) -> Input {
@@ -312,9 +312,9 @@ fn an_mcp_call_needs_the_launch_authorized_now() {
         (refused.clone(), false),
         "none bound"
     );
-    core.current.as_mut().expect("current").mcp = Some(L2);
+    core.current.live_mut().expect("current").mcp = Some(L2);
     assert_eq!(call(&mut core, mcp(L1)), (refused, false), "another launch");
-    core.current.as_mut().expect("current").mcp = Some(L1);
+    core.current.live_mut().expect("current").mcp = Some(L1);
     assert_eq!(call(&mut core, mcp(L1)), (Dispatch::Committing, true));
 }
 
@@ -322,9 +322,9 @@ fn an_mcp_call_needs_the_launch_authorized_now() {
 fn a_write_accepted_before_revocation_lands_but_answers_nobody() {
     let mut core = fresh();
     running(&mut core, R, None);
-    core.current.as_mut().expect("current").mcp = Some(L1);
+    core.current.live_mut().expect("current").mcp = Some(L1);
     assert_eq!(call(&mut core, mcp(L1)), (Dispatch::Committing, true));
-    core.current.as_mut().expect("current").mcp = None;
+    core.current.live_mut().expect("current").mcp = None;
     assert_eq!(core.handle(ack(&mcp(L1))), Ok(Vec::new()));
     assert_eq!(answered(&core), []);
 }

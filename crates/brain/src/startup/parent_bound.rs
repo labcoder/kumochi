@@ -20,7 +20,7 @@ use crate::config::tuning::{OAuthTuning, TokenTuning};
 use crate::connections::authority::BoundOpen;
 use crate::connections::model::budget::Budget;
 use crate::platform::credential::CredentialStoreError;
-use crate::platform::{self, Job, Mode, SessionLock};
+use crate::platform::{self, ContainmentTier, Mode, SessionLock, native_workers};
 use crate::runtime::{Brain, Ended, Quit, Selected, Shutdown, Stage, Terminal, account::Accounts};
 use crate::shell_process::{Committed, ShellProcess};
 use crate::store::StoreError;
@@ -29,6 +29,14 @@ use crate::{BrainError, ParentBoundError, StartMode};
 /// How long admission and the stages have, from before the first bootstrap action. Settlement
 /// has no admission deadline.
 pub(crate) const ADMISSION: Duration = Duration::from_secs(10);
+
+/// How long helper retirement waits for its reaps from teardown's start, beside the runtime's
+/// drains: half a second inside the shell's 3 s grace [guess]. It bounds no runtime wait.
+pub const HELPER_TARGET: Duration = Duration::from_millis(2500);
+
+pub(crate) mod gate;
+use gate::GATE_RETRY;
+pub(crate) use gate::HelpersGate;
 
 /// This build doesn't start parent-bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -68,8 +76,12 @@ pub(in crate::startup) trait Prerequisites {
         profile: Arc<SessionLock>,
         bound: Option<BoundOpen>,
     ) -> Result<(Accounts, VaultHeld), BrainError>;
-    /// The helpers' containment, or None where there's none; workers that need it don't start.
-    fn containment(&mut self) -> Result<Option<Arc<Job>>, BrainError>;
+    /// The helpers' gate on the edition's helpers lock beside `custody`'s product folder, or None
+    /// where the mode's tier doesn't hold Group; workers that need it don't start.
+    ///
+    /// # Errors
+    /// When the lock file can't be opened or the gate can't start. A busy lock isn't one.
+    fn containment(&mut self, custody: &SessionCustody) -> Result<Option<HelpersGate>, BrainError>;
 }
 
 /// The log's start: production's blocking work, which the root runs off the dispatcher, or a
@@ -106,7 +118,7 @@ impl ProcessInit {
 /// First light's prerequisites: ready only where parent-bound is supported, the macOS
 /// `first-light` Dev build. No name an earlier build wrote may be in the Keychain. The root is the
 /// one custody holds, an earlier run's or a new one; the store, the authority and the settings
-/// judge what's in it. The log is in its `logs`; there are no helpers and one model request.
+/// judge what's in it. The log is in its `logs`; there are no helpers.
 pub(in crate::startup) struct FirstLight {
     /// The run's model requests; OAuth and catalog traffic never draw on it.
     budget: Budget,
@@ -132,16 +144,18 @@ impl FirstLight {
         super::open_state_held(profile, replay, self.budget.clone(), acquired)
     }
 
-    /// A first-light start in `mode` as production runs it: one model request.
+    /// A first-light start in `mode` as production runs it: no request cap. The macOS shell
+    /// starts this brain with an empty environment, so the live-budget variable never reaches it.
     pub(in crate::startup) fn production(mode: StartMode) -> Self {
         Self {
             mode,
-            ..Self::new(Budget::limited(Some(1)))
+            ..Self::new(Budget::default())
         }
     }
 
-    /// A normal start whose model requests draw on `budget`.
-    pub(in crate::startup) fn new(budget: Budget) -> Self {
+    /// A normal start whose model requests draw on `budget`; production reaches it only through
+    /// [`FirstLight::production`].
+    fn new(budget: Budget) -> Self {
         Self {
             budget,
             mode: StartMode::Normal,
@@ -235,11 +249,25 @@ impl Prerequisites for FirstLight {
             return Err(root_refusal());
         }
         let profile = custody.lend().ok_or_else(no_lock)?;
-        // The store opens by pathname, so a root moved from custody's held chain opens nothing.
+        let lock = custody.lock().ok_or_else(no_lock)?;
+        // A root moved from custody's held chain opens nothing, and the store is held in the folder
+        // custody holds before SQLite's first call, so a later move or a new folder at its name
+        // can't redirect it.
         if !custody.intact() {
             return Err(root_refusal());
         }
-        self.open_lent(profile, acquired)
+        let store = profile.data_dir().join(STORE_FILE);
+        if !lock.hold_store(&crate::store::held_names(&store, profile.authority_path())) {
+            return Err(root_refusal());
+        }
+        let opened = self.open_lent(profile, acquired)?;
+        // The hooks must be seen serving the store's first open; on refusal that open closes.
+        if !lock.store_observed(&store) {
+            tracing::warn!("the store's first open didn't go through custody's folder");
+            return Err(root_refusal());
+        }
+        tracing::info!("the store's first open went through custody's folder");
+        Ok(opened)
     }
 
     fn accounts(
@@ -266,8 +294,19 @@ impl Prerequisites for FirstLight {
         .map_err(BrainError::Accounts)
     }
 
-    fn containment(&mut self) -> Result<Option<Arc<Job>>, BrainError> {
-        Ok(None)
+    fn containment(&mut self, custody: &SessionCustody) -> Result<Option<HelpersGate>, BrainError> {
+        if native_workers::contained(Mode::ParentBound, ContainmentTier::Group).is_err() {
+            return Ok(None);
+        }
+        let file = custody
+            .lock()
+            .ok_or_else(no_lock)?
+            .helpers_lock()
+            .map_err(BrainError::Helpers)?;
+        let image = std::env::current_exe().map_err(BrainError::Helpers)?;
+        HelpersGate::open(gate::admitting(file, image), GATE_RETRY)
+            .map(Some)
+            .map_err(BrainError::Helpers)
     }
 }
 
@@ -292,6 +331,9 @@ pub(crate) fn replay(mode: StartMode) -> Result<Option<Selected>, BrainError> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Settled {
     pub(in crate::startup) runtime: Shutdown,
+    /// Confirmed when, at the join, every helper the gate's job registered was seen reaped, or
+    /// there was no job; Failed otherwise.
+    pub(crate) helpers: Stage,
     /// The instance attempt's settlement, Failed once the root its custody holds stops passing;
     /// Confirmed when there was none.
     pub(crate) item: Stage,
@@ -310,6 +352,10 @@ pub(crate) trait AdmissionPair {
         by: Instant,
         reserve: impl FnOnce() -> IssueSession,
     ) -> impl Future<Output = Option<Self::Greeted>>;
+    /// Whether the shell closed either leg of the pair, seen without reading it.
+    fn closed(pair: &Self) -> bool;
+    /// The same once greeted, when the legs are served through their record adapters.
+    fn closed_greeted(greeted: &Self::Greeted) -> bool;
     /// The greeted pair's cell, set once either leg refuses.
     fn cell(greeted: &Self::Greeted) -> watch::Receiver<bool>;
     /// `ShellTuning` by `by`, written only while the parent and the clock both still pass, then
@@ -375,9 +421,16 @@ fn exit(
         claude,
         account,
     } = settled.runtime;
-    let confirmed = [store, settings, claude, account, settled.item]
-        .iter()
-        .all(|stage| *stage == Stage::Confirmed);
+    let confirmed = [
+        store,
+        settings,
+        claude,
+        account,
+        settled.helpers,
+        settled.item,
+    ]
+    .iter()
+    .all(|stage| *stage == Stage::Confirmed);
     if !confirmed || quit == Some(Quit::Incomplete) {
         return Err(ParentBoundError::Incomplete);
     }
@@ -395,6 +448,8 @@ pub(crate) struct Root<S: InstanceStore> {
     stages: Stages,
     /// The attempt and the custody it holds, set before its first publish.
     instance: Option<InstanceAttempt<S>>,
+    /// The helpers' gate, from the stages until teardown.
+    helpers: Option<HelpersGate>,
     init: Option<ProcessInit>,
 }
 
@@ -404,6 +459,7 @@ impl<S: InstanceStore> Root<S> {
             admitting: false,
             stages: Stages::default(),
             instance: None,
+            helpers: None,
             init: None,
         }
     }
@@ -458,6 +514,9 @@ impl<S: InstanceStore> Root<S> {
             Ok(())
         };
         fence()?;
+        if P::closed(&pair) {
+            return Err(ParentBoundError::Refused);
+        }
         let custody = custody().map_err(|error| match error {
             CustodyError::Busy => ParentBoundError::Busy,
             CustodyError::Untrusted => ParentBoundError::Untrusted,
@@ -480,6 +539,9 @@ impl<S: InstanceStore> Root<S> {
             .ok_or(ParentBoundError::Refused)?;
         // No await from here to the claim, so a loss either lands before it or loses to it.
         fence()?;
+        if P::closed_greeted(&greeted) {
+            return Err(ParentBoundError::Refused);
+        }
         #[cfg(test)]
         if let Some(hook) = BEFORE_CLAIM.take() {
             hook();
@@ -505,7 +567,14 @@ impl<S: InstanceStore> Root<S> {
             Err(refused) => return (Err(refused), None),
         };
         if let Err(refused) = self
-            .stage(pre, shell, by, &P::cell(&greeted), &committed)
+            .stage(
+                pre,
+                shell,
+                by,
+                &P::cell(&greeted),
+                || P::closed_greeted(&greeted),
+                &committed,
+            )
             .await
         {
             return (Err(refused), Some(greeted));
@@ -540,13 +609,14 @@ impl<S: InstanceStore> Root<S> {
         shell: &ShellProcess,
         by: Instant,
         cell: &watch::Receiver<bool>,
+        closed: impl Fn() -> bool + Copy,
         _: &Committed,
     ) -> Result<(), ParentBoundError> {
         let fence = || -> Result<(), BrainError> {
             let refused =
                 || BrainError::NativeRuntime(std::io::ErrorKind::ConnectionAborted.into());
             shell.fence().map_err(|_| refused())?;
-            if Instant::now() >= by {
+            if Instant::now() >= by || closed() {
                 return Err(refused());
             }
             Ok(())
@@ -572,6 +642,7 @@ impl<S: InstanceStore> Root<S> {
             .expect("admission holds the attempt before any stage starts")
             .custody();
         pre.clear(custody).map_err(refusal)?;
+        fence().map_err(|_| ParentBoundError::Refused)?;
         let init = match pre.log(custody).map_err(refusal)? {
             LogStart::Done(init) => init,
             LogStart::Run(start) => ProcessInit::logged(started(start).await.map_err(refusal)?),
@@ -579,28 +650,50 @@ impl<S: InstanceStore> Root<S> {
         self.init = Some(init);
         fence().map_err(|_| ParentBoundError::Refused)?;
         self.start(pre, |_, _| fence()).map_err(refusal)?;
-        self.stages.jobs = pre.containment().map_err(|_| ParentBoundError::Refused)?;
+        let custody = self
+            .instance
+            .as_ref()
+            .expect("admission holds the attempt before any stage starts")
+            .custody();
+        self.helpers = pre
+            .containment(custody)
+            .map_err(|_| ParentBoundError::Refused)?;
         fence().map_err(|_| ParentBoundError::Refused)
     }
 
-    /// Quits the Brain by `quit` after an accepted Quit, closes it otherwise, or closes whatever
-    /// started without one; drops the helpers, then `pair`, so the shell sees EOF only after
-    /// those; then settles the instance attempt under custody, checks again that the root custody
-    /// holds is still the one it took, drops custody, and only then the process services: the
-    /// logger off the dispatcher, since its close joins a thread, and a test's subscriber here.
+    /// Stops the helpers' gate and starts retiring its job's helpers off the dispatcher, until
+    /// [`HELPER_TARGET`] from now; meanwhile quits the Brain by `quit` after an accepted Quit,
+    /// closes it otherwise, or closes whatever started without one. Joins both, then drops
+    /// `pair`, so the shell sees EOF only after those; then settles the instance attempt under
+    /// custody, checks again that the root custody holds is still the one it took, drops custody,
+    /// and only then the process services: the logger off the dispatcher, since its close joins a
+    /// thread, and a test's subscriber here.
     pub(crate) async fn settle(self, quit: Option<Instant>, pair: impl Sized) -> Settled {
         let Self {
             admitting: _,
             mut stages,
             mut instance,
+            helpers,
             mut init,
         } = self;
+        let by = std::time::Instant::now() + HELPER_TARGET;
+        let retiring = helpers.and_then(HelpersGate::stop).map(|job| {
+            let retire = Arc::clone(&job);
+            (
+                job,
+                tokio::task::spawn_blocking(move || retire.retire_by(by)),
+            )
+        });
         let runtime = match (stages.brain.take(), quit) {
             (Some(brain), Some(deadline)) => brain.quit(deadline).await,
             (Some(brain), None) => brain.close().await,
             (None, _) => stages.close_unbuilt().await,
         };
         drop(stages);
+        let helpers = match retiring {
+            Some((job, retire)) => joined(job, retire).await,
+            None => Stage::Confirmed,
+        };
         drop(pair);
         let item = match instance.as_mut() {
             Some(attempt) => {
@@ -618,7 +711,26 @@ impl<S: InstanceStore> Root<S> {
             drop(tokio::task::spawn_blocking(move || drop(log)).await);
         }
         drop(init);
-        Settled { runtime, item }
+        Settled {
+            runtime,
+            helpers,
+            item,
+        }
+    }
+}
+
+/// The helpers' join: their retirement has ended, and one look decides: Confirmed only once every
+/// child the job registered has been seen reaped, a late reap included.
+pub(crate) async fn joined(
+    job: Arc<platform::HelpersJob>,
+    retire: tokio::task::JoinHandle<io::Result<()>>,
+) -> Stage {
+    if let Ok(Err(error)) = retire.await {
+        tracing::warn!(kind = ?error.kind(), "the helpers' retirement ended short");
+    }
+    match tokio::task::spawn_blocking(move || job.all_reaped()).await {
+        Ok(Ok(())) => Stage::Confirmed,
+        _ => Stage::Failed,
     }
 }
 

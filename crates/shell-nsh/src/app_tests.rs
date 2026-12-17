@@ -70,12 +70,20 @@ mod mac_switcher {
                     }
                 }
             });
-            let [Some(Effect::ShowWindow { generation, tab }), ..] =
-                Surfaces::default().step(Instant::now(), Event::OpenWindow(Tab::Settings))
+            let [
+                Some(Effect::ShowWindow {
+                    generation,
+                    landing,
+                }),
+                ..,
+            ] = Surfaces::default().step(Instant::now(), Event::OpenWindow(Tab::Settings))
             else {
                 panic!("Settings requested a pop-out");
             };
-            popout.ask(shell::WindowAsk::Show { generation, tab });
+            popout.ask(shell::WindowAsk::Show {
+                generation,
+                landing,
+            });
             view()
         }
     }
@@ -233,8 +241,8 @@ mod mac_switcher {
 
 /// The replay follows each system's shell rows: a Windows Gate shell and Mac first light's Dev
 /// debug shell replay only with the flag, and a Windows release shell never. The live presenter
-/// follows a stage that hosts, so a release shell's normal app draws too, and Mac first light's
-/// dormant host draws only for the replay.
+/// follows a stage that hosts, so a release shell's normal app draws too, and a stage that
+/// doesn't host draws only for the replay.
 #[test]
 fn the_launch_s_mode_follows_each_system_s_shell_rows() {
     use constants::{ProductIdentity, Side, StartMode, draw_admission};
@@ -292,7 +300,7 @@ fn the_launch_s_mode_follows_each_system_s_shell_rows() {
     );
     assert!(
         !crate::drawing::draws(mac, false, mode_for(None, mac_first_light)),
-        "normal first light's dormant host gets none"
+        "a stage that doesn't host gets none"
     );
     assert!(
         crate::drawing::draws(mac, false, mode_for(Some(&()), mac_first_light)),
@@ -600,6 +608,95 @@ fn restoring_welcome_connect_remounts_only_a_fresh_empty_editor() {
     assert!(!core.listens(old, EventKind::SubmitEditing));
 }
 
+thread_local! {
+    static SHORTCUT_SCREENS: std::cell::RefCell<Option<async_channel::Receiver<Screen>>> = const { std::cell::RefCell::new(None) };
+    static SHORTCUT_MOUNTS: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// A stand-in shortcut section that counts its mounts and unmounts.
+fn counted_section(_: Rc<dyn Fn(GrantPress)>) -> AnyElement {
+    let (mounted, ended) = SHORTCUT_MOUNTS.get();
+    SHORTCUT_MOUNTS.set((mounted + 1, ended));
+    nsh_core::element::cleanup(|| {
+        let (mounted, ended) = SHORTCUT_MOUNTS.get();
+        SHORTCUT_MOUNTS.set((mounted, ended + 1));
+    });
+    view().into_element()
+}
+
+fn shortcut_screen(generation: u64, assistant: &str) -> Screen {
+    Screen {
+        page: Page::Welcome(kumochi_shell_core::onboarding::Welcome::Shortcut),
+        assistant: assistant.to_owned(),
+        welcome: super::super::welcome_view::Detail {
+            generation: Some(generation),
+            ..Default::default()
+        },
+        ..Screen::default()
+    }
+}
+
+struct ShortcutPage;
+
+impl Component for ShortcutPage {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use kumochi_shell_core::onboarding::Welcome;
+
+        let screen = signal(shortcut_screen(1, ""));
+        if let Some(screens) = SHORTCUT_SCREENS.take() {
+            nsh_core::element::spawn(async move {
+                while let Ok(next) = screens.recv().await {
+                    screen.set(next);
+                }
+            });
+        }
+        super::super::welcome_view::welcome(
+            Welcome::Shortcut,
+            0,
+            Settings {
+                screen,
+                ..Settings::new(counted_section)
+            },
+            |_| {},
+            |_, _, _, _| {},
+            Rc::default(),
+        )
+    }
+}
+
+/// Welcome's shortcut section stays mounted through a screen change that keeps the page's
+/// generation, so a capture, practice or check in progress isn't ended, and mounts afresh for a new
+/// generation, whose presses it then carries. Mutation: read the generation inside the section's
+/// dynamic, which tracks the whole screen.
+#[test]
+fn welcome_s_shortcut_section_remounts_only_for_a_new_generation() {
+    let mut core = Core::new(
+        crate::platform::TextEngine::default(),
+        Size::new(Points(440.0), Points(620.0)),
+    );
+    core.set_tokens(theme::tokens().expect("the product theme"));
+    let (post, screens) = async_channel::bounded(1);
+    SHORTCUT_SCREENS.set(Some(screens));
+    core.mount_root(&Root::new::<ShortcutPage>(|| ()));
+    drop(core.commit().expect("the page mounted"));
+    assert_eq!(SHORTCUT_MOUNTS.get(), (1, 0));
+    let mut show = |screen| {
+        post.try_send(screen).expect("room for one screen");
+        core.run_component_tasks();
+        drop(core.commit());
+        SHORTCUT_MOUNTS.get()
+    };
+    assert_eq!(
+        show(shortcut_screen(1, "Kumo")),
+        (1, 0),
+        "the same generation"
+    );
+    assert_eq!(show(shortcut_screen(2, "Kumo")), (2, 1), "a new generation");
+}
+
 struct Greeting;
 
 impl Component for Greeting {
@@ -689,7 +786,7 @@ fn quit_waits_for_the_last_cleanup_write_even_after_it_left_the_queue() {
 }
 
 #[test]
-fn the_window_grant_admits_the_dock_its_panel_both_app_windows_and_the_quit_question() {
+fn the_window_grant_admits_the_dock_its_panel_both_app_windows_the_helper_and_the_quit_question() {
     let access = nsh_core::access::Access {
         declared: app_capabilities(),
         granted: None,
@@ -713,7 +810,16 @@ fn the_window_grant_admits_the_dock_its_panel_both_app_windows_and_the_quit_ques
         "the pop-out has a separate normal window slot"
     );
     assert_eq!(
-        access.check_window(WindowKind::Dialog, &quit_question::attributes(), 4),
+        access.check_window(
+            WindowKind::Panel,
+            &crate::platform::grant_helper::attributes(),
+            4
+        ),
+        Ok(()),
+        "the helper beside System Settings has its own slot"
+    );
+    assert_eq!(
+        access.check_window(WindowKind::Dialog, &quit_question::attributes(), 5),
         Ok(()),
         "the quit question opens over every other window"
     );

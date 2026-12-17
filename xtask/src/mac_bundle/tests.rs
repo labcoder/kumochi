@@ -7,6 +7,7 @@ const NOW: &str = "2026-11-26T06:00:00Z";
 const BRAIN: &str = "ai.kumochi.dev.brain";
 const GROUP: &str = "ai.kumochi.dev.instance";
 const SHA1: &str = "0123456789ABCDEF0123456789ABCDEF01234567";
+const BUILD: u64 = 1_765_920_000;
 
 fn args(list: &[&str]) -> Result<Args> {
     parse(list.iter().map(|&arg| arg.to_owned()))
@@ -223,25 +224,28 @@ fn only_the_brain_is_a_background_app_and_both_plists_read_back() {
             "CFBundleIdentifier": id,
             "CFBundleExecutable": exe,
             "CFBundlePackageType": "APPL",
-            "CFBundleVersion": version,
+            "CFBundleVersion": "1765920000",
             "CFBundleShortVersionString": version,
         })
     };
     let mut background = base(BRAIN, "kumochid");
     background["LSBackgroundOnly"] = json!(true);
-    assert_eq!(info(&brain).expect("info"), background);
+    assert_eq!(info(&brain, BUILD).expect("info"), background);
     let mut regular = base("ai.kumochi.dev.shell", "kumochi");
     regular["CFBundleIconFile"] = json!("AppIcon");
-    assert_eq!(info(&shell).expect("info"), regular);
+    assert_eq!(info(&shell, BUILD).expect("info"), regular);
     for value in [
-        info(&brain).expect("info"),
-        info(&shell).expect("info"),
+        info(&brain, BUILD).expect("info"),
+        info(&shell, BUILD).expect("info"),
         entitlements(TEAM, TEAM, BRAIN, "a&b<c>", Microphone::Unused),
         entitlements(TEAM, TEAM, BRAIN, GROUP, Microphone::Reads),
-        info(&Role {
-            microphone: Microphone::Reads,
-            ..role("ai.kumochi.dev.shell", SHELL_EXE)
-        })
+        info(
+            &Role {
+                microphone: Microphone::Reads,
+                ..role("ai.kumochi.dev.shell", SHELL_EXE)
+            },
+            BUILD,
+        )
         .expect("info"),
     ] {
         let text = plist(&value).expect("a plist");
@@ -662,7 +666,7 @@ fn key_paste_adds_its_feature_only_to_a_first_light_build_given_at_most_once() {
             )
         );
         assert_eq!(
-            build_args(parsed.shell, parsed.features())[7..],
+            build_args(parsed.shell, parsed.features())[9..],
             [
                 "--features",
                 "kumochi-brain/first-light,kumochi-shell-nsh/first-light,\
@@ -725,6 +729,8 @@ fn each_shell_builds_its_own_package_and_first_light_adds_both_features() {
         [
             "build",
             "--locked",
+            "--profile",
+            "bundle",
             "--message-format=json-render-diagnostics",
             "-p",
             shell,
@@ -748,6 +754,22 @@ fn each_shell_builds_its_own_package_and_first_light_adds_both_features() {
 }
 
 #[test]
+fn the_bundles_profile_is_the_dev_edition_optimized() {
+    let manifest: toml::Table =
+        toml::from_str(include_str!("../../../Cargo.toml")).expect("a manifest");
+    let profile = manifest["profile"][PROFILE]
+        .as_table()
+        .expect("its profile");
+    assert_eq!(profile["inherits"].as_str(), Some("dev"));
+    assert_eq!(profile["opt-level"].as_integer(), Some(3));
+    assert_eq!(
+        profile["debug-assertions"].as_bool(),
+        Some(true),
+        "the Dev names key on debug assertions"
+    );
+}
+
+#[test]
 fn the_nativeshell_shells_binary_is_the_one_its_manifest_declares() {
     let manifest: toml::Table =
         toml::from_str(include_str!("../../../crates/shell-nsh/Cargo.toml")).expect("a manifest");
@@ -764,7 +786,7 @@ fn the_nativeshell_shell_is_a_menu_bar_app_and_its_plist_reads_back() {
         (shell.exe, shell.ui, shell.microphone, brain.ui),
         (SHELL_EXE, Ui::MenuBar, Microphone::Reads, Ui::Background)
     );
-    let info = info(&shell).expect("info");
+    let info = info(&shell, BUILD).expect("info");
     assert_eq!(info["LSUIElement"], json!(true));
     assert_eq!(info["CFBundleIconFile"], json!("AppIcon"));
     assert!(info.get("LSBackgroundOnly").is_none());
@@ -1250,11 +1272,11 @@ fn only_a_microphone_role_carries_the_audio_input_exception_and_the_catalogs_pro
         ..role(shell, SHELL_EXE)
     };
     assert_eq!(
-        info(&listening).expect("info")["NSMicrophoneUsageDescription"],
+        info(&listening, BUILD).expect("info")["NSMicrophoneUsageDescription"],
         "Kumo hears you through the microphone while you hold to talk."
     );
     assert!(
-        info(&role(shell, SHELL_EXE))
+        info(&role(shell, SHELL_EXE), BUILD)
             .expect("info")
             .get("NSMicrophoneUsageDescription")
             .is_none()
@@ -1351,11 +1373,11 @@ fn the_shell_alone_reads_the_microphone_and_asks_for_it_in_its_plist() {
         (BRAIN_EXE, Ui::Background, Microphone::Unused)
     );
     assert_eq!(
-        info(&shell).expect("info")["NSMicrophoneUsageDescription"],
+        info(&shell, BUILD).expect("info")["NSMicrophoneUsageDescription"],
         "Kumo hears you through the microphone while you hold to talk."
     );
     assert!(
-        info(&brain)
+        info(&brain, BUILD)
             .expect("info")
             .get("NSMicrophoneUsageDescription")
             .is_none()
@@ -1429,8 +1451,8 @@ fn only_the_shell_is_staged_with_the_app_icon() {
     let [shell, brain] = roles(&AppleIds::DEV, Shell::Nsh, wildcard(), wildcard());
     let shell_app = root.join("Shell.app");
     let brain_app = shell_app.join("Contents/Helpers/Brain.app");
-    stage(&shell, &shell_app, &built).expect("the shell staged");
-    stage(&brain, &brain_app, &built).expect("the brain staged");
+    stage(&shell, &shell_app, &built, BUILD).expect("the shell staged");
+    stage(&brain, &brain_app, &built, BUILD).expect("the brain staged");
     assert_eq!(
         std::fs::read(shell_app.join("Contents/Resources/AppIcon.icns")).expect("the icon"),
         icon::app_icon().expect("the app icon")

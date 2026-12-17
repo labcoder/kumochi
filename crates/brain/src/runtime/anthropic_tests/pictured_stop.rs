@@ -171,6 +171,7 @@ async fn escape_retires_the_key_before_a_partial_picture_upload_can_write_again(
             0,
             &mut link,
             &mut None,
+            &mut crate::runtime::preview::PreviewWork::default(),
         )
         .expect("connected Esc")
         .expect("Stop input");

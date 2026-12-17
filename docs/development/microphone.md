@@ -216,7 +216,8 @@ yet.
 ## macOS capture ring
 
 On macOS, CoreAudio hands each input cycle to an IO block on its real-time thread.
-`platform::macos::ring` is where that block copies it: slots preallocated from the
+`platform::unix::ring` is where that block copies it, the ring being POSIX code shared by the
+Unix targets while only the CoreAudio block is Mac-specific: slots preallocated from the
 pinned configuration (140 ms of cycles, at most 256 slots and 256 KiB), filled in
 place by the shared `copy_batch` and drained in order by the one capture worker,
 which zeroizes each slot as it frees it. A fill or read that unwinds still
@@ -287,8 +288,14 @@ proc, and any status but `noErr` becomes a fixed error kind that is never
 logged. The block is registered with no dispatch queue, so it runs on the IO
 thread. Core Audio keeps its own copy of the block until the proc is destroyed.
 The proc's stream usage turns every output stream off and the one input stream
-on, then is read back. Only device ids, rates, formats and flags are read: no
-device names or UIDs.
+on, then is read back. Capture reads only device ids, rates, formats and flags:
+no device names or UIDs.
+
+`input_devices` is the Voice settings row's inventory, also over Core Audio:
+every live device that isn't hidden and has an input stream, by UID and name.
+It needs no permission, opens no stream and logs nothing; `InputDevice`'s Debug
+prints neither field. A device that can't be read, such as one unplugged
+mid-list, is left out, and a system list that can't be read is `None`.
 
 Nothing builds a `Source` in product builds yet: `MicOwner::start_reserved`
 still refuses on macOS.
@@ -353,7 +360,10 @@ the microphone permission before it creates any audio object.
 granted; undetermined, denied and any unknown value end the hold as
 `MicError::Permission`, and on macOS 13 and older the class is absent and capture
 refuses the same way. The voice reducer shows that as the existing microphone
-unavailable text. Nothing calls it yet: Mac capture adopts it in its own change.
+unavailable text. Capture doesn't call it yet: Mac capture adopts it in its own change.
+`permission::read` is the same read without that fallback: none when the class is absent or
+the value undocumented. The Voice settings' microphone row shows that as unsupported, and
+System Settings' Microphone pane opens only for a real denial.
 
 Compilation, native permissions/device/rate/stop behavior and hot-path allocation,
 latency and memory measurements still require their separately approved checks.

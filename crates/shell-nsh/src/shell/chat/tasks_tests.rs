@@ -17,9 +17,10 @@ use super::*;
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose::{self, Told};
 use crate::platform::shell::chat::tasks::{
-    Card, CardLine, Cards, Opened, Pager, SEARCH_DELAY, Stopped, StoppedBy,
+    Card, CardLine, Cards, Opened, Pager, SEARCH_DELAY, Stopped, StoppedBy, Turned,
 };
 use crate::platform::shell::chat::{self, Host, TasksInput, Visit};
+use crate::words::catalog;
 
 pub(super) fn reads(sent: &Receiver<DataToBrain>) -> Vec<DataToBrain> {
     std::iter::from_fn(|| sent.try_recv().ok()).collect()
@@ -475,6 +476,51 @@ fn a_return_to_the_tab_posts_the_overview_again_so_its_times_are_read_then() {
     assert!(again[0].shown_ms >= first[0].shown_ms);
 }
 
+#[cfg(windows)]
+#[test]
+fn an_unchanged_page_is_compared_without_copying_it() {
+    use crate::platform::counting;
+    let (mut shell, _visit, _sent) = tasks_shown();
+    let now = wall_ms();
+    let rows: Vec<ThreadRow> = (2..10)
+        .map(|id| task(id, TaskState::Done, now - 10))
+        .collect();
+    listed(&mut shell, 1, rows.clone());
+    let posted = cards_posted(&mut shell, Instant::now());
+    assert_eq!(posted.len(), 1, "the visit posts the page");
+    let before = counting::made();
+    std::hint::black_box(posted[0].clone());
+    let copy = counting::made() - before;
+
+    // The same page read again: nothing changed, so nothing posts and nothing is copied. The
+    // projection costs a little over one copy, so a second copy would push it past two.
+    let _ = shell.apply(LinkEvent::ThreadsChanged);
+    shell.chat_settle(Instant::now());
+    listed(&mut shell, 2, rows.clone());
+    let before = counting::made();
+    assert_eq!(
+        cards_posted(&mut shell, Instant::now()),
+        [],
+        "nothing changed"
+    );
+    let unchanged = counting::made() - before;
+    assert!(
+        unchanged < copy * 2,
+        "an unchanged page skips the whole-page copy: unchanged {unchanged}, one copy {copy}"
+    );
+
+    // One card moves: the page posts, stamped now rather than with the time last told.
+    let _ = shell.apply(LinkEvent::ThreadsChanged);
+    shell.chat_settle(Instant::now());
+    let mut moved = rows;
+    moved[0] = task(2, TaskState::Done, now - 1000);
+    listed(&mut shell, 3, moved);
+    let at = wall_ms();
+    let posted = cards_posted(&mut shell, Instant::now());
+    assert_eq!(posted.len(), 1, "a change posts");
+    assert!(posted[0].shown_ms >= at, "a changed page is stamped now");
+}
+
 #[test]
 fn show_sleeping_counts_the_sleeping_tasks_this_page_holds() {
     let (mut shell, _visit, _sent) = tasks_shown();
@@ -583,6 +629,7 @@ fn a_refused_or_blank_reply_returns_input_to_kumo() {
         generation: 1,
         turn: 1,
         thread: Some(ThreadId(3)),
+        reason: None,
     });
     assert_eq!(card_told(&mut shell, &visit, Does::Settle).0, [unsent()]);
     assert_eq!(target(&shell), Target::Kumo);
@@ -640,6 +687,7 @@ fn a_peer_refusal_keeps_the_cards_exact_words_without_resending() {
         generation: 1,
         turn: 2,
         thread: Some(ThreadId(3)),
+        reason: None,
     });
     assert_eq!(
         card_told(&mut shell, &visit, Does::Settle).0,
@@ -693,6 +741,7 @@ fn a_refused_card_turn_whose_field_closed_comes_home_through_custody() {
         generation: 1,
         turn: 1,
         thread: Some(ThreadId(3)),
+        reason: None,
     });
     assert_eq!(card_told(&mut shell, &visit, Does::Settle).0, [unsent()]);
     assert_eq!(target(&shell), Target::Kumo);
@@ -1565,7 +1614,11 @@ fn a_completion_while_the_tab_is_away_is_acknowledged_once_its_list_returns() {
     shell.chat_settle(Instant::now());
     let back = Visit::new(Host::Panel(1));
     let _ = intend(&mut shell, &back, TasksInput::Enter(String::new()));
-    assert_eq!(acknowledged(&heard), [], "the cached row predates it");
+    assert_eq!(
+        acknowledged(&heard),
+        [(4, 4)],
+        "the return tries the cached row again"
+    );
     let request = reads(&sent)
         .into_iter()
         .find_map(|frame| match frame {
@@ -1587,6 +1640,92 @@ fn a_completion_while_the_tab_is_away_is_acknowledged_once_its_list_returns() {
     shell.chat.tasks_changed();
     drop(cards_posted(&mut shell, Instant::now()));
     assert_eq!(acknowledged(&heard), [], "each run once");
+}
+
+/// A queued acknowledgment can be lost before the store applies it, so only the same visit,
+/// pane and session suppress a repeat; a refresh doesn't, and a newer run still goes.
+#[test]
+fn a_lost_acknowledgment_is_tried_again_on_a_new_session_or_reopen_but_not_a_refresh() {
+    use kumochi_shell_core::link::LinkState;
+
+    let (mut shell, visit, _sent, heard) = openable();
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    assert_eq!(acknowledged(&heard), [(4, 4)]);
+
+    // Queued, then the pair dropped before the brain applied it.
+    let _ = shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let _ = shell.apply(LinkEvent::Connected(session(2)));
+    shell.chat.tasks_changed();
+    drop(cards_posted(&mut shell, Instant::now()));
+    assert_eq!(acknowledged(&heard), [(4, 4)], "the new pair tries again");
+
+    // The same visit and pair showing it again is a refresh, not a retry.
+    shell.chat.tasks_changed();
+    drop(cards_posted(&mut shell, Instant::now()));
+    assert_eq!(acknowledged(&heard), []);
+
+    // Reopening the task independently tries the exact pair again; the store matches it
+    // idempotently.
+    let _ = intend(&mut shell, &visit, TasksInput::Open(Open::Overview));
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    assert_eq!(acknowledged(&heard), [(4, 4)], "a fresh open tries again");
+
+    // Leaving the tab and coming back is a new visit, which tries again too.
+    let _ = intend(&mut shell, &visit, TasksInput::Leave);
+    let back = Visit::new(Host::Panel(1));
+    let _ = intend(&mut shell, &back, TasksInput::Enter(String::new()));
+    assert_eq!(acknowledged(&heard), [(4, 4)], "a new visit tries again");
+
+    // A newer run is acknowledged after the older one, and an older one after that sends nothing.
+    let _ = shell.apply(completed(40));
+    shell.chat_settle(Instant::now());
+    assert_eq!(acknowledged(&heard), [(4, 40)]);
+    let _ = shell.apply(completed(4));
+    shell.chat_settle(Instant::now());
+    assert_eq!(acknowledged(&heard), []);
+}
+
+/// A refused send isn't remembered, so the next attempt on the same pane still tries.
+#[test]
+fn a_refused_acknowledgment_is_not_remembered() {
+    use kumochi_protocol::message::{ControlToBrain, ThreadOp, ThreadTitle};
+
+    let (mut link, sent) = LinkHandle::recording();
+    let heard = link.record_controls_bounded();
+    let (mut shell, visit, _sent) = shown_on((link, sent));
+    listed(
+        &mut shell,
+        1,
+        vec![task(4, TaskState::Done, wall_ms() - 30)],
+    );
+    drop(cards_posted(&mut shell, Instant::now()));
+    let pair = shell.session.clone().expect("connected");
+    let filler = || {
+        ControlToBrain::ThreadOp(ThreadOp::Rename {
+            thread: ThreadId(99),
+            title: ThreadTitle::new("filler").expect("a valid title"),
+        })
+    };
+    while shell.link.send_control(&pair, filler()) {}
+
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    assert_eq!(acknowledged(&heard), [], "the full queue refused it");
+    while heard.try_recv().is_ok() {}
+    shell.chat.tasks_changed();
+    drop(cards_posted(&mut shell, Instant::now()));
+    assert_eq!(acknowledged(&heard), [(4, 4)], "a refusal isn't remembered");
 }
 
 #[test]
@@ -2367,6 +2506,7 @@ fn a_refused_carry_on_gives_nothing_back_and_records_no_stop() {
         generation: 1,
         turn: 1,
         thread: Some(ThreadId(3)),
+        reason: None,
     });
     assert_eq!(carry_on_told(&mut shell), (Some(Text::TurnNotSent), 0));
     // StoppedBy carries a title, so it has no Debug to compare with.
@@ -2495,7 +2635,6 @@ fn a_task_card_reply_is_applied_and_frees_its_slot() {
         ActionState, ContentHash, DraftId, EventId, IssueBody, IssueCard, IssueCardsStatus,
         IssueTitle, PageEvent, PageEventKind, StateVersion,
     };
-    use kumochi_shell_core::strings::Strings;
 
     let (mut shell, visit, sent, _) = openable();
     let _ = intend(
@@ -2563,7 +2702,7 @@ fn a_task_card_reply_is_applied_and_frees_its_slot() {
         request: cards,
         status: IssueCardsStatus::Complete,
     }));
-    let strings = Strings::english();
+    let strings = catalog();
     let row = shell.chat.issue_row(EventId(1), DraftId(7), &strings);
     assert_eq!(row.text.title, "Issue: Read title");
     assert_eq!(row.text.status, "Draft");
@@ -2737,6 +2876,7 @@ fn a_reply_custody_keeps_lends_nothing() {
         generation: 1,
         turn: 1,
         thread: Some(ThreadId(3)),
+        reason: None,
     });
     assert_eq!(card_told(&mut shell, &visit, Does::Settle).0, [unsent()]);
     assert_eq!(card_words(3), "more", "the newer edit stays");
@@ -2791,6 +2931,7 @@ fn esc_or_a_delete_ends_an_unnamed_card_turn_and_its_lend() {
             generation: 1,
             turn: 1,
             thread: Some(ThreadId(3)),
+            reason: None,
         });
         assert_eq!(
             card_told(&mut shell, &visit, Does::Settle).0,
@@ -2927,6 +3068,13 @@ fn turn(shell: &mut Shell, visit: &Visit, pager: &Pager, turn: Turn) {
     shell.chat_settle(Instant::now());
 }
 
+/// The reader's own turn, as its scroll sends it.
+fn scrolled(shell: &mut Shell, visit: &Visit, pager: &Pager, turn: Turn) {
+    let input = TasksInput::Scrolled(Box::new(pager.clone()), turn);
+    let _ = shell.native(NativeEvent::Tasks(visit.clone(), input), Instant::now());
+    shell.chat_settle(Instant::now());
+}
+
 fn seek(request: u32, seek: TaskSeek) -> DataToBrain {
     DataToBrain::PageRequest {
         request,
@@ -3026,6 +3174,119 @@ fn a_turn_reads_once_and_only_from_the_page_and_visit_it_was_offered_on() {
             },
         }]
     );
+}
+
+/// Mutation: keep a landed turn forever, or reveal it before it lands.
+#[test]
+fn a_readers_turn_is_revealed_once_its_own_read_lands() {
+    let (mut shell, visit, sent) = tasks_shown();
+    paged(&mut shell, 1, 4, (None, Some(edge(4))));
+    let first = offered(&mut shell).expect("More tasks on the first page");
+    scrolled(&mut shell, &visit, &first, Turn::More);
+    assert_eq!(reads(&sent), [seek(2, TaskSeek::After(edge(4)))]);
+    let out = offered(&mut shell).expect("the turns wait");
+    assert_eq!(
+        out.turned,
+        Some(Turned {
+            turn: Turn::More,
+            landed: false,
+            open: Open::Overview,
+        })
+    );
+    paged(&mut shell, 2, 3, (Some(edge(3)), None));
+    let landed = offered(&mut shell).expect("the second page");
+    assert_eq!(
+        landed.turned,
+        Some(Turned {
+            turn: Turn::More,
+            landed: true,
+            open: Open::Overview,
+        })
+    );
+    // A turn from a page that is gone reads nothing, so it records nothing.
+    scrolled(&mut shell, &visit, &first, Turn::More);
+    assert_eq!(reads(&sent), []);
+    // The reveal is spent: the next turn starts with no token of its own yet.
+    scrolled(&mut shell, &visit, &landed, Turn::Previous);
+    let next = offered(&mut shell).expect("the turns wait");
+    assert_eq!(
+        next.turned,
+        Some(Turned {
+            turn: Turn::Previous,
+            landed: false,
+            open: Open::Overview,
+        })
+    );
+}
+
+/// A turn still out when the tab is left is never revealed on return: neither the away page
+/// landing after it nor the return's own read projects it as landed.
+#[test]
+fn leaving_the_tab_keeps_no_readers_turn_to_reveal() {
+    let (mut shell, visit, _sent) = tasks_shown();
+    paged(&mut shell, 1, 4, (None, Some(edge(4))));
+    let first = offered(&mut shell).expect("More tasks on the first page");
+    scrolled(&mut shell, &visit, &first, Turn::More);
+    let out = offered(&mut shell).expect("the turns wait");
+    assert!(out.turned.is_some());
+    let at = Instant::now();
+    let _ = shell.native(NativeEvent::Tasks(visit.clone(), TasksInput::Leave), at);
+    shell.chat_settle(at);
+    let _ = shell.native(
+        NativeEvent::Tasks(visit, TasksInput::Enter(String::new())),
+        at,
+    );
+    shell.chat_settle(at);
+    // The turn's read lands after the return, at the seek the turn asked for.
+    paged(&mut shell, 2, 3, (Some(edge(3)), None));
+    paged(&mut shell, 3, 4, (None, Some(edge(4))));
+    let landed: Vec<_> = cards_posted(&mut shell, at)
+        .into_iter()
+        .filter_map(|cards| cards.pager)
+        .filter_map(|pager| pager.turned)
+        .filter(|turned| turned.landed)
+        .collect();
+    assert_eq!(landed, [], "a turn left behind is not revealed on return");
+}
+
+/// Mutation: reveal a page another read landed, or keep the reader's turn after its read failed.
+#[test]
+fn a_readers_failed_turn_is_dropped_and_another_pages_landing_reveals_nothing() {
+    let (mut shell, visit, sent) = tasks_shown();
+    paged(&mut shell, 1, 4, (None, Some(edge(4))));
+    let first = offered(&mut shell).expect("More tasks on the first page");
+    scrolled(&mut shell, &visit, &first, Turn::More);
+    assert_eq!(reads(&sent), [seek(2, TaskSeek::After(edge(4)))]);
+    let out = offered(&mut shell).expect("the turns wait");
+    assert_eq!(
+        out.turned,
+        Some(Turned {
+            turn: Turn::More,
+            landed: false,
+            open: Open::Overview,
+        })
+    );
+    let _ = shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::PageFailed { request: 2 },
+        bytes: 10,
+    });
+    let failed = cards_posted(&mut shell, Instant::now())
+        .pop()
+        .expect("the failure shows")
+        .pager
+        .expect("Retry");
+    assert_eq!(
+        failed.turned, None,
+        "a failed turn is dropped, not revealed"
+    );
+    assert!(failed.paging.retry);
+    turn(&mut shell, &visit, &failed, Turn::Retry);
+    // The retry reads the failed turn's seek: a landing there is still not the reader's turn.
+    assert_eq!(reads(&sent), [seek(3, TaskSeek::After(edge(4)))]);
+    paged(&mut shell, 3, 4, (None, Some(edge(4))));
+    let retried = offered(&mut shell).expect("the retried page");
+    assert_eq!(retried.turned, None);
 }
 
 /// A confirmed delete retires only a hold for the deleted task: deleting another task leaves a

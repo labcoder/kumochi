@@ -4,12 +4,14 @@ use std::fmt;
 use std::sync::Arc;
 
 use kumochi_protocol::message::{
-    ControlToBrain, MicrophoneId, VoicePreviewAction, VoicePreviewState,
+    ControlToBrain, MicrophoneId, RunId, VoicePreviewAction, VoicePreviewState,
 };
 use kumochi_shell_core::onboarding::Welcome;
+use kumochi_shell_core::platform::microphone::MicOwner;
 use kumochi_shell_core::presence::wanted::Generation;
 use kumochi_shell_core::settings::{
-    Microphone, MicrophoneDevice, Save, VoiceAction, VoiceHost, VoicePlatformAction,
+    Microphone, MicrophoneAccess, MicrophoneDevice, Save, VoiceAction, VoiceHost,
+    VoicePlatformAction,
 };
 
 use super::{Act, Next, Owed, Shell};
@@ -26,7 +28,7 @@ pub(crate) enum Observation {
     Blocked,
     Available {
         devices: Arc<[MicrophoneDevice]>,
-        access_unverified: bool,
+        access: MicrophoneAccess,
     },
 }
 
@@ -51,11 +53,13 @@ pub(crate) struct MicrophoneView {
     pub(crate) selected: Option<MicrophoneId>,
     pub(crate) busy: bool,
     pub(crate) failed: bool,
+    /// This system's capture can run a check; listing a microphone doesn't prove it.
+    pub(crate) captures: bool,
 }
 
 impl MicrophoneView {
     pub(crate) fn can_check(&self) -> bool {
-        matches!(self.observed, Observation::Available { .. })
+        self.captures && matches!(self.observed, Observation::Available { .. })
     }
 
     pub(crate) fn current(&self) -> Microphone<'_> {
@@ -64,15 +68,12 @@ impl MicrophoneView {
             Observation::Unsupported => Microphone::Unsupported,
             Observation::Unavailable => Microphone::Unavailable,
             Observation::Blocked => Microphone::Blocked {
-                windows_settings_available: true,
+                settings_available: true,
             },
-            Observation::Available {
-                devices,
-                access_unverified,
-            } => Microphone::Available {
+            Observation::Available { devices, access } => Microphone::Available {
                 devices,
                 selected: self.selected.as_ref(),
-                access_unverified: *access_unverified,
+                access: *access,
             },
         }
     }
@@ -142,20 +143,22 @@ pub(super) struct Devices {
     refresh: Option<Admission>,
     launching: Option<(u64, Admission)>,
     failed: bool,
+    captures: bool,
 }
 
 impl Devices {
     pub(super) fn for_host() -> Self {
-        Self::with_microphones::<{ Os::MICROPHONES }>()
+        Self::with::<{ Os::MICROPHONES }, { MicOwner::CAPTURES }>()
     }
 
-    fn with_microphones<const AVAILABLE: bool>() -> Self {
+    pub(super) fn with<const AVAILABLE: bool, const CAPTURES: bool>() -> Self {
         Self {
             observed: if AVAILABLE {
                 Observation::Unknown
             } else {
                 Observation::Unsupported
             },
+            captures: CAPTURES,
             ..Self::default()
         }
     }
@@ -171,8 +174,21 @@ pub(crate) struct SampleView {
 #[derive(Debug, Default)]
 pub(super) struct Sample {
     request: u32,
+    /// Samples name their speech here instead of in `RunState`.
+    last_started: Option<(u32, RunId)>,
     submitting: Option<VoicePreviewAction>,
     view: SampleView,
+}
+
+impl Sample {
+    pub(super) fn last_run(&self) -> RunId {
+        self.last_started.map_or_default(|(_, run)| run)
+    }
+
+    pub(super) fn active_run(&self) -> Option<RunId> {
+        let (request, run) = self.last_started?;
+        (self.view.active && self.request == request).then_some(run)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,6 +230,20 @@ impl fmt::Debug for Devices {
 }
 
 impl Shell {
+    /// The first Spoken Replies install ended its snapshot: a pair opened Off takes the checkbox's
+    /// switch through the shared rule, once. A refusal stays refused, with no retry of its own.
+    pub(super) fn offer_deferred_talk_back(&mut self, generation: u64) {
+        let Some(session) = self
+            .session
+            .as_ref()
+            .filter(|session| session.generation() == generation)
+        else {
+            return;
+        };
+        let Self { prefs, link, .. } = self;
+        let _offered = prefs.send_deferred_talk_back(|| link.send_talk_back(session, true));
+    }
+
     pub(super) fn voice_host(&self) -> VoiceHost<'static> {
         VoiceHost {
             models: self.voice_models,
@@ -361,7 +391,7 @@ impl Shell {
     pub(super) fn sample_heard(&mut self, request: u32, state: VoicePreviewState) {
         if self.sample.view.active && self.sample.request == request {
             match state {
-                VoicePreviewState::Started(_) => {}
+                VoicePreviewState::Started(run) => self.sample.last_started = Some((request, run)),
                 VoicePreviewState::Finished | VoicePreviewState::Unavailable => {
                     self.sample.submitting = None;
                     self.sample.view = SampleView {
@@ -374,6 +404,7 @@ impl Shell {
     }
 
     pub(super) fn sample_disconnected(&mut self) {
+        self.sample.last_started = None;
         self.sample.submitting = None;
         self.sample.view = SampleView::default();
     }
@@ -385,6 +416,7 @@ impl Shell {
             selected: self.prefs.view().and_then(|view| view.microphone.clone()),
             busy: self.microphone_busy(),
             failed: self.devices.failed || self.prefs.microphone_not_saved(),
+            captures: self.devices.captures,
         }
     }
 
@@ -527,15 +559,95 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use kumochi_protocol::message::{DockPosition, Incarnation, PartState, VoiceView};
+    use kumochi_protocol::message::{DockPosition, Incarnation, PartState, SettingsOp, VoiceView};
     use kumochi_shell_core::link::LinkEvent;
 
     use super::*;
 
+    /// Mutation: let a listed microphone alone offer the check.
+    #[test]
+    fn a_listed_microphone_offers_a_check_only_where_capture_runs() {
+        let mut shell = Shell::new(LinkHandle::detached());
+        let listed = |shell: &mut Shell, devices: Devices| {
+            shell.devices = devices;
+            shell.devices.observed = Observation::Available {
+                devices: Arc::new([]),
+                access: MicrophoneAccess::Allowed,
+            };
+            shell.microphone_view().can_check()
+        };
+        assert!(!listed(&mut shell, Devices::with::<true, false>()));
+        assert!(listed(&mut shell, Devices::with::<true, true>()));
+    }
+
+    #[test]
+    fn the_first_install_asks_for_talk_back_once_and_never_retries_it() {
+        let (link, heard) = super::super::tests::recording();
+        let mut shell = Shell::new(link);
+        shell.apply(LinkEvent::Connected(Session::detached(7, Incarnation(1))));
+        let LinkEvent::Settings {
+            view: mut saved, ..
+        } = super::super::tests::settings_at(7, DockPosition::Center)
+        else {
+            unreachable!()
+        };
+        let ready = || LinkEvent::Voice {
+            generation: 7,
+            view: VoiceView {
+                speech_input: PartState::Ready,
+                spoken_replies: PartState::Ready,
+            },
+        };
+        shell.apply(LinkEvent::Settings {
+            generation: 7,
+            view: saved.clone(),
+            answer: false,
+        });
+        shell.apply(ready());
+        let talk_back = ControlToBrain::Settings(SettingsOp::SetTalkBack(true));
+        assert!(
+            !super::super::tests::controls(&heard).contains(&talk_back),
+            "an Off pair without the default asks for nothing"
+        );
+
+        saved.talk_back = true;
+        shell.apply(LinkEvent::SpokenRepliesDefaulted {
+            generation: 7,
+            view: saved.clone(),
+        });
+        assert_eq!(
+            super::super::tests::controls(&heard)
+                .iter()
+                .filter(|sent| **sent == talk_back)
+                .count(),
+            1,
+            "the idle pair saves On so its answer reconnects it speaking"
+        );
+        assert!(shell.prefs.talk_back_pending());
+
+        shell.apply(LinkEvent::Settings {
+            generation: 7,
+            view: saved.clone(),
+            answer: true,
+        });
+        assert!(!shell.prefs.talk_back_pending(), "the save is settled");
+        shell.apply(ready());
+        shell.apply(LinkEvent::Settings {
+            generation: 7,
+            view: saved,
+            answer: false,
+        });
+        shell.apply(ready());
+        assert!(
+            !super::super::tests::controls(&heard).contains(&talk_back),
+            "only the default's snapshot asks"
+        );
+    }
+
     #[test]
     fn scoped_gate_voice_settings_cannot_probe_or_open_system_settings() {
         let mut shell = Shell::new(LinkHandle::detached());
-        shell.devices = Devices::with_microphones::<false>();
+        shell.devices = Devices::with::<false, true>();
         let admission = Admission {
             host: SettingsHost::Panel(1),
             generation: 1,

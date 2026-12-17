@@ -25,7 +25,7 @@ use objc2_core_graphics::{
     CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType,
     CGPreflightListenEventAccess, CGRequestListenEventAccess,
 };
-use objc2_foundation::{NSNotificationCenter, NSString, NSURL};
+use objc2_foundation::NSNotificationCenter;
 
 use super::desktop::Observer;
 use crate::input::shortcut;
@@ -54,43 +54,33 @@ unsafe extern "C" {
 const LISTEN_EVENT: u32 = 1;
 /// `kIOHIDAccessTypeUnknown`: the user hasn't answered Input Monitoring's prompt.
 const UNANSWERED: u32 = 2;
-/// Privacy & Security's Input Monitoring list in System Settings.
-const INPUT_MONITORING: &str =
-    "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent";
 
-/// What a user's press asks of the system for Input Monitoring.
+/// Input Monitoring for this process, read without prompting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ask {
-    /// The system's own prompt.
-    Prompt,
-    /// Input Monitoring's list, where only the user can turn it on.
-    OpenSettings,
+pub struct ListenAccess {
+    pub granted: bool,
+    /// The user hasn't answered macOS's alert, which it shows once.
+    pub unanswered: bool,
 }
 
-/// The prompt while the user hasn't answered it, since macOS shows it once; else the list.
-fn ask_for(access: u32) -> Ask {
-    if access == UNANSWERED {
-        Ask::Prompt
-    } else {
-        Ask::OpenSettings
+/// Reads Input Monitoring now; any thread, never prompts.
+pub fn listen_access() -> ListenAccess {
+    ListenAccess {
+        granted: CGPreflightListenEventAccess(),
+        // SAFETY: a plain query that takes a request type and never prompts.
+        unanswered: unanswered(unsafe { IOHIDCheckAccess(LISTEN_EVENT) }),
     }
 }
 
-/// Asks for Input Monitoring. Only a user's press calls this: the tap only ever reads the grant.
-pub fn ask() {
-    // SAFETY: a plain query that takes a request type and never prompts.
-    match ask_for(unsafe { IOHIDCheckAccess(LISTEN_EVENT) }) {
-        Ask::Prompt => {
-            CGRequestListenEventAccess();
-        }
-        Ask::OpenSettings => {
-            let opened = NSURL::URLWithString(&NSString::from_str(INPUT_MONITORING))
-                .is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url));
-            if !opened {
-                tracing::warn!("Input Monitoring's settings didn't open");
-            }
-        }
-    }
+/// Whether IO Kit's `access` says macOS can still show its alert: only an unanswered one.
+fn unanswered(access: u32) -> bool {
+    access == UNANSWERED
+}
+
+/// Shows macOS's own Input Monitoring alert. Only a user's press calls this: the tap only ever
+/// reads the grant.
+pub fn request_listen() {
+    CGRequestListenEventAccess();
 }
 
 /// The tap's event mask: key down, key up and flags changed.
@@ -98,6 +88,13 @@ const LISTENED: u64 =
     1 << CGEventType::KeyDown.0 | 1 << CGEventType::KeyUp.0 | 1 << CGEventType::FlagsChanged.0;
 /// A fire date past any the timer is set to: it sleeps until it is.
 const NEVER: f64 = 1.0e10;
+
+/// A Mac key code is a physical position and no layout synthesizes a chord key, as Windows'
+/// right-Alt layouts do with a left Ctrl, so an event's layout is always current. A hold's end can
+/// then be continuous, which matters only once the Mac holds the screen; today it doesn't.
+pub(crate) const fn layout_current(_: Option<crate::platform::delivery::KeyLayout>) -> bool {
+    true
+}
 
 /// Nanoseconds since boot, not counting sleep: `CLOCK_UPTIME_RAW`, the clock `Instant` reads
 /// here. A key event's `CGEventTimestamp` is taken to count the same nanoseconds, as
@@ -221,12 +218,12 @@ impl MacKeys {
     /// `NotGranted` without the grant, before anything is made; `Tap` when the tap or its run loop
     /// source or timer can't be made.
     pub fn arm(
-        _mtm: MainThreadMarker,
+        mtm: MainThreadMarker,
         deliver: Deliver,
         lost: Box<dyn Fn(KeysRefused)>,
     ) -> Result<Self, KeysRefused> {
         admit(granted, || {
-            Self::make(deliver, lost).map_err(|why| blame(why, granted))
+            Self::make(deliver, lost, mtm).map_err(|why| blame(why, granted))
         })
     }
 
@@ -238,7 +235,11 @@ impl MacKeys {
         }
     }
 
-    fn make(deliver: Deliver, lost: Box<dyn Fn(KeysRefused)>) -> Result<Self, KeysRefused> {
+    fn make(
+        deliver: Deliver,
+        lost: Box<dyn Fn(KeysRefused)>,
+        mtm: MainThreadMarker,
+    ) -> Result<Self, KeysRefused> {
         let flags = CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState);
         let keys = Self {
             tap: Tap::new(deliver, lost, Flags(flags.0), Box::new(granted)),
@@ -283,7 +284,7 @@ impl MacKeys {
         let modes = unsafe { kCFRunLoopCommonModes };
         main.add_source(Some(source), modes);
         main.add_timer(Some(timer), modes);
-        keys.tap.observe();
+        keys.tap.observe(mtm);
         Ok(keys)
     }
 
@@ -387,7 +388,7 @@ impl Tap {
 
     /// Watches sleep and the session resigning, which hide key-ups, and the app becoming active,
     /// when a silently revoked grant or a disabled tap is noticed.
-    fn observe(self: &Rc<Self>) {
+    fn observe(self: &Rc<Self>, mtm: MainThreadMarker) {
         let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
         let mut observers = self.observers.borrow_mut();
         // SAFETY: constants AppKit exports.
@@ -399,19 +400,27 @@ impl Tap {
         };
         for name in resets {
             let tap = Rc::downgrade(self);
-            observers.push(Observer::new(&workspace, name, move |_| {
-                with(&tap, |tap| tap.hear(Raw::Lifecycle, None));
-            }));
+            observers.push(Observer::new(
+                &workspace,
+                name,
+                move |_| with(&tap, |tap| tap.hear(Raw::Lifecycle, None)),
+                mtm,
+            ));
         }
         let tap = Rc::downgrade(self);
         // SAFETY: a constant AppKit exports.
         let active = unsafe { NSApplicationDidBecomeActiveNotification };
         let center = NSNotificationCenter::defaultCenter();
-        observers.push(Observer::new(&center, active, move |_| {
-            with(&tap, |tap| {
-                tap.check();
-            });
-        }));
+        observers.push(Observer::new(
+            &center,
+            active,
+            move |_| {
+                with(&tap, |tap| {
+                    tap.check();
+                });
+            },
+            mtm,
+        ));
     }
 
     /// One event from the tap, whose fields are read only for a kind the tap listens for.

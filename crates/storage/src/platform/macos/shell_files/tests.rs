@@ -555,9 +555,79 @@ fn native_a_held_lock_opens_logs_on_a_chain_the_lock_does_not_check() {
 }
 
 #[test]
+#[ignore = "requires a fixture parent: STORAGE_ADMISSION_FIXTURE_PARENT=<dir> cargo test -p kumochi-storage --lib native_an_edition_lock -- --ignored"]
+fn native_an_edition_lock_is_one_private_file_beside_every_product_folder() {
+    use crate::platform::macos::protected::tests::Scratch;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+    const NAME: &str = "edition.helpers.lock";
+    let mut scratch = Scratch::new();
+    let (support, product, lock) = held_product(&mut scratch, c"product");
+    let root = scratch.root.try_clone().expect("the root");
+    let first = lock.open_edition_lock(NAME).expect("made in Support");
+    scratch
+        .record(&root, c"edition.helpers.lock")
+        .expect("record the edition lock");
+    let held = first.try_lock().map_err(|error| error.to_string());
+    let metadata = std::fs::symlink_metadata(support.join(NAME)).expect("by name");
+    let in_product = std::fs::symlink_metadata(support.join("product").join(NAME))
+        .map(drop)
+        .map_err(|e| e.kind());
+
+    // Another product folder under the same Support folder stands for one made at the moved
+    // folder's name: the edition lock is keyed to Support, not to the product folder.
+    fixture_rename(&scratch.root, c"product", c"moved");
+    let moved = lock.open_edition_lock(NAME).map(drop);
+    let (_, replaced, replaced_lock) = held_product(&mut scratch, c"other");
+    let second = replaced_lock
+        .open_edition_lock(NAME)
+        .expect("the same name from another product folder");
+    let busy = matches!(second.try_lock(), Err(std::fs::TryLockError::WouldBlock));
+    let same = (
+        second.metadata().expect("second").ino(),
+        first.metadata().expect("first").ino(),
+    );
+    drop(first);
+    let freed = second.try_lock().map_err(|error| error.to_string());
+
+    fixture_link(&mut scratch, &root, c"linked.lock", c"edition.helpers.lock");
+    let linked = replaced_lock.open_edition_lock("linked.lock").map(drop);
+    // An ordinary private file at the name, so only the suffix rule can refuse it.
+    fixture_file(&mut scratch, &root, c"edition.helpers", b"");
+    let unsuffixed = replaced_lock.open_edition_lock("edition.helpers").map(drop);
+    let nested = replaced_lock.open_edition_lock("product/x.lock").map(drop);
+
+    drop((second, replaced_lock, replaced, lock, product, root));
+    fixture_rename(&scratch.root, c"moved", c"product");
+    scratch.cleanup().expect("remove recorded fixture objects");
+    assert_eq!(held, Ok(()), "the first holder takes it");
+    assert!(metadata.is_file(), "a plain file");
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o600, "private");
+    assert_eq!(metadata.len(), 0, "it holds no bytes");
+    assert_eq!(
+        in_product,
+        Err(io::ErrorKind::NotFound),
+        "not in the product folder"
+    );
+    assert_eq!(
+        moved,
+        Err(AcquisitionError::Admission(Untrusted::Io)),
+        "a moved product folder opens nothing"
+    );
+    assert!(busy, "a replaced product folder meets the held lock");
+    assert_eq!(same.0, same.1, "one file for both product folders");
+    assert_eq!(freed, Ok(()), "the last close frees it");
+    let unsafe_name = Err(AcquisitionError::Admission(Untrusted::Unsafe));
+    assert_eq!(linked, unsafe_name, "a link at the name refuses");
+    assert_eq!(unsuffixed, unsafe_name, "only a .lock name");
+    assert_eq!(nested, unsafe_name, "only one component");
+}
+
+#[test]
 #[ignore = "requires a fixture parent: STORAGE_ADMISSION_FIXTURE_PARENT=<dir> cargo test -p kumochi-storage --lib native_a_link_or_a_moved_product -- --ignored"]
 fn native_a_link_or_a_moved_product_gets_no_logs() {
     use crate::platform::macos::protected::tests::Scratch;
+    use std::os::unix::fs::MetadataExt as _;
 
     let mut scratch = Scratch::new();
     let (support, linked, linked_lock) = held_product(&mut scratch, c"linked");
@@ -567,9 +637,12 @@ fn native_a_link_or_a_moved_product_gets_no_logs() {
     let followed = std::fs::read_dir(support.join("elsewhere")).map(Iterator::count);
 
     let (_, moving, moving_lock) = held_product(&mut scratch, c"moving");
+    let lent = moving_lock.lend_product().map(std::fs::File::from);
+    let named = std::fs::symlink_metadata(support.join("moving"));
     fixture_rename(&scratch.root, c"moving", c"moved");
     let moved_logs = moving_lock.open_logs().map(drop);
     let moved_marker = moving_lock.marker_len(OsStr::new("marker"));
+    let moved_loan = moving_lock.lend_product().map(drop).map_err(|e| e.kind());
     let made_in_moved = std::fs::symlink_metadata(support.join("moved").join("logs"))
         .map(drop)
         .map_err(|e| e.kind());
@@ -593,6 +666,21 @@ fn native_a_link_or_a_moved_product_gets_no_logs() {
         moved_marker,
         Err(moved),
         "a moved product refuses its markers"
+    );
+    let (lent, named) = (
+        lent.and_then(|lent| lent.metadata())
+            .expect("the lent product"),
+        named.expect("the product by name"),
+    );
+    assert_eq!(
+        (lent.dev(), lent.ino()),
+        (named.dev(), named.ino()),
+        "the loan is the held product folder"
+    );
+    assert_eq!(
+        moved_loan,
+        Err(io::ErrorKind::PermissionDenied),
+        "a moved product lends nothing"
     );
     assert_eq!(
         made_in_moved,

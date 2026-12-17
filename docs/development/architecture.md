@@ -173,9 +173,10 @@ the loan and takes no lock of its own, which would be Busy against custody's. Th
 settings and the authority all come from that path, with Detached's existing-or-create store
 handling, a missing authority created, and the same conservative `acquired` marking. The stages
 and their workers hold loans, and the instance attempt holds custody itself, so the lock releases
-only after the stages have dropped and the item has settled. This binds the pathname, not the
-folder's identity if it's replaced. A fixture's token custody lends nothing, so its fixture opens
-a scratch profile instead.
+only after the stages have dropped and the item has settled. On macOS `open` first holds the
+store in that folder ("The held store", below), so the store follows the folder custody holds,
+not its pathname, if the folder is moved or replaced. A fixture's token custody lends nothing, so
+its fixture opens a scratch profile instead.
 
 Normal custody reopens any product folder of this edition that storage admits, an earlier run's or
 one it creates, as Windows does (OSC-1639, reversing r3's fresh-only rule). Admission is the
@@ -199,8 +200,50 @@ A same-user writer between runs isn't detected, as on Windows. Custody's held ch
 of the root for the run: `open` and settlement inspect each held folder again by its descriptor,
 the way the acquisition's walk did (the same object, named by its name in its parent with no link,
 the private ones still private), whichever run made it. A same-user window stays between `mkdirat`
-and the `openat` that holds the new folder, as it does for a rename before SQLite's pathname open:
-the held descriptor is what's checked from then on.
+and the `openat` that holds the new folder: the held descriptor is what's checked from then on,
+and what the store opens through.
+
+### The held store
+
+On macOS a parent-bound brain's store lives in the folder whose lock custody holds, for the life of
+the process, even if that folder is moved or another is made at its name
+(`brain/src/platform/macos/held_store.rs`). Storage lends the brain a duplicate of the product
+folder's descriptor (`AdmittedLock::lend_product`), and `open` binds it before SQLite's first call.
+One resolver serves two funnels:
+
+- **SQLite's call table.** The bundled SQLite (3.54.1) reaches files through a process-wide table
+  of replaceable calls. The binding replaces `open`, `access`, `stat`, `lstat`, `unlink`,
+  `openDirectory`, `readlink`, `mkdir` and `rmdir`, and makes `unix-posix` the default VFS, which
+  picks its locks without a pathname `statfs`. So every connection that names no VFS is held,
+  side connections and the authority's included, and so are `-journal`, `-wal` and `-shm`. A folder
+  sync after a create or delete gets a duplicate of the held folder.
+- **The store's own file operations**, the `platform` functions the store calls for presence,
+  length, removal (the background leftover sweep included), adoption's exclusive create,
+  publish, flush and confirm, and the purge's link, flush, removal and WAL check. The purge's
+  move is a held rename in tests; outside them macOS has none, so no purge swaps there yet.
+
+Both resolve a path only if its folder is exactly the product path custody walked and its last
+name is one the store or the authority uses (`store::held_names`, built from the purge's own
+list): then they act on that name in the held folder and follow no link. Any other path refuses
+and makes nothing; `/dev/urandom` and `/dev/null` pass through. There's no pathname fallback.
+SQLite `lstat`s the folders above the product folder as it canonicalizes a path; those pass
+through read-only, and a link among them makes the path refuse. The store makes no folder under
+a hold, and the authority's custody requires its folder to be the held one. SQLite's temp files
+refuse too, so every connection keeps its temp store in memory, and a statement that would spill
+works there instead of failing.
+
+The install is all or nothing: a different SQLite version or call table, a call that doesn't set
+or read back, or a default that isn't `unix-posix` puts back the prior calls and default VFS, and
+the start refuses. After the store's first open, `open` checks that the `open` hook served the
+store's file and that it is still the held folder's: that shows the hold is live for that open,
+not for every operation, which each have their own test. A process binds once: a second binding
+refuses, and only tests, which start twice on one folder, may bind the same folder again. None
+of the store's own operations opens and closes a file a connection has open, since on macOS that
+drops every lock the process holds on it; a test keeps another process locked out after them.
+Each bound test runs in its own process.
+On Windows the purge's routing changes two things: its clean copy is flushed with `flush_file`,
+which waits out a scanner's hold for up to about a second, and its WAL check reads the entry
+itself, so a link at the WAL name, even a dangling one, blocks the swap.
 
 ```mermaid
 flowchart TD
@@ -288,8 +331,8 @@ support table refuses before that anyway. On first light:
   line written. On a normal start the store, authority and settings open
   what an earlier run left. Authority admission precedes `Store::recover`. Recovery can mark a purge
   pending; first light has no native free-space or store-swap support to finish one.
-  A same-user rename between the check and SQLite's pathname open stays possible; this isn't a
-  held store. A possible pending erase (`EraseOwed`) or a missing or zero-byte store whose old copy may remain
+  Before SQLite's first call it holds the store in custody's folder (below); a store that can't be
+  held, or whose first open didn't go through the hold, refuses as 76. A possible pending erase (`EraseOwed`) or a missing or zero-byte store whose old copy may remain
   (`Retired`) stops the start before SQLite, so neither leaves a store to confirm at settlement.
 - `--draw-replay` refuses an existing product folder, even one raced in before exclusive creation.
   Before opening the replay or the store it also checks for both databases, their sidecars, purge
@@ -306,11 +349,12 @@ support table refuses before that anyway. On first light:
   preflight's latched answer. A valid legacy authority admits history only, not a vault.
 - `containment` is none: no Job and no helpers, so voice, Claude Code, the screen worker and
   speech stay unavailable. Worker assembly needs Kernel containment, so it can't run here.
-- The engine sends within the budget the prerequisites are given. Production passes one model
-  request (`FirstLight::production`): OAuth and catalog traffic don't draw on it, and a second round
-  fails as spent. Tests inject their own budget and read its shared count. The fixtures that
-  assert no request was sent hold one that counts every request, so the check doesn't depend on
-  production's cap. The draw replay's single run comes from its own receipt, not from this budget.
+- The engine sends within the budget the prerequisites are given. Production passes no cap
+  (`FirstLight::production`): the macOS shell starts this brain with an empty environment, so
+  `KUMOCHI_LIVE_BUDGET` never reaches it, and a bounded Mac live session is bounded by its brief.
+  OAuth and catalog traffic don't draw on it. Tests inject their own budget and read its shared
+  count. The fixtures that assert no request was sent hold one that counts every request. The
+  draw replay's single run comes from its own receipt, not from this budget.
 
 ## Crates
 
@@ -396,7 +440,23 @@ killable worker, so a codec abort or a memory bomb takes down only that worker. 
 helpers the macOS adapter shares: descriptor-relative opens and looks that never follow links,
 and the owner, mode and link-count checks. `platform/macos/` keeps what only Darwin has (ACLs,
 the APFS volume policy, dataless files, `sysdir` and the Keychain) and the policy built on both.
-The crate builds only for Windows and macOS.
+Its operations build only for Windows and macOS; other systems get just its refusal,
+`Untrusted`, which every target shares.
+
+The brain groups its own platform code the same way. `platform/unix/` holds the POSIX code
+that needs no Darwin call: ordinary file operations (publication, durability, free space),
+`posix_spawn` process custody, the inherited pair's descriptors and hardening, and the socket
+pair with its record stream (Darwin's SIGPIPE socket option is the one call behind a
+`target_os` check). `platform/macos/` keeps what only Darwin has: kqueue's parent watch, the
+held store's SQLite call table, ScreenCaptureKit capture, Mach-O install checks, the Keychain,
+Security-framework credentials and TLS, `os_log`, the Mach clock and `sysdir` folders. Process
+custody and the entry stay compiled only on the Mac: the shared `unsupported` stubs serve the
+other Unix targets until a non-Mac adapter exists.
+
+`kumochi-shell-core` groups its platform code the same way: `platform/unix/` builds on every
+Unix target and holds the POSIX pieces (the capture ring, the core-dump limit and the socket pair so far), with Darwin-only modules such
+as process custody gated inside it, while `platform/macos/` keeps what only Darwin has (the
+event tap, CoreAudio capture, privacy links and VoiceOver).
 
 The brain reaches every shared protected operation through one facade, `platform/protected.rs`,
 with one signature per operation on every target; Windows-only operations such as `hold_file` stay
@@ -405,7 +465,9 @@ direct calls into `kumochi-storage`. On Windows the facade forwards to `kumochi-
 already private, and the model operations forward to storage's anchored ones (OSC-1509);
 markers, plain holds and generic deletion return `Unsupported` until the erase's native adapters
 are activated, except that an absent marker reads as none, so a profile that never owed anything
-opens. A marker is a
+opens. Every target refuses with storage's one `Untrusted`. Its `Unsupported` variant exists
+only off Windows, for an operation with no admitted adapter, and `Untrusted::is_unsupported` asks
+for it, so shared code needs no OS branch. A marker is a
 `Marker` on both systems, read with `len` and deleted with `unmark`. Deletion and marker
 durability still differ: macOS flushes the folder after an unmark or a deleted tree, checks the
 tree's own parent chain, and stops 32 folders deep, while Windows relies on the caller's held
@@ -653,8 +715,10 @@ It runs with an allowlisted environment, telemetry opt-outs, and a working folde
 
 ## Rules that protect you
 
-- Kumochi itself sends no telemetry. Network calls are limited to the accounts you set up and
-  model downloads you authorize. During those HTTPS handshakes, including setup, macOS trust
+- Kumochi itself sends no telemetry. Network calls are limited to the accounts you set up,
+  model downloads you authorize, and a link preview you ask for by clicking "Load preview" on a
+  link, which fetches only that page's Open Graph title and description from a public http(s)
+  address. During those HTTPS handshakes, including setup, macOS trust
   services may fetch certificate status or missing certificates. An OS trust evaluation admitted
   before refusal or cancellation may still make those lookups without receiving credentials
   or application data from Kumochi. See [Checked HTTP and roots](accounts.md#checked-http-and-roots).
@@ -664,4 +728,4 @@ It runs with an allowlisted environment, telemetry opt-outs, and a working folde
 
 ## Where to read next
 
-`processes.md`, `ipc.md`, `settings.md`, [frame-rate.md](frame-rate.md), `scene.md`, [engines.md](engines.md), `store.md`, [accounts.md](accounts.md), [voice.md](voice.md), `screen.md`, [claude-code.md](claude-code.md), [onboarding.md](onboarding.md), [buttons.md](buttons.md), each added with its module.
+`processes.md`, `ipc.md`, `settings.md`, [frame-rate.md](frame-rate.md), `scene.md`, [engines.md](engines.md), `store.md`, [accounts.md](accounts.md), [voice.md](voice.md), `screen.md`, [claude-code.md](claude-code.md), [onboarding.md](onboarding.md), [buttons.md](buttons.md), [permissions.md](permissions.md), each added with its module.

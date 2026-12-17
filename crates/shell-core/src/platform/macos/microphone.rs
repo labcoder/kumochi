@@ -31,6 +31,25 @@ const STALL_SLACK: Duration = Duration::from_millis(100);
 /// Sample times convert to whole frames exactly only up to 2^53.
 const EXACT_FRAMES: f64 = 9_007_199_254_740_992.0;
 
+/// An input device as Core Audio lists it: its UID, stable across launches and reconnects, and the
+/// name the system shows. Debug prints neither.
+pub struct InputDevice {
+    pub uid: String,
+    pub name: String,
+}
+
+impl std::fmt::Debug for InputDevice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InputDevice").finish_non_exhaustive()
+    }
+}
+
+/// This Mac's input devices, read off the UI thread; see `core_audio::input_devices`.
+#[must_use]
+pub fn input_devices() -> Option<Vec<InputDevice>> {
+    core_audio::input_devices()
+}
+
 /// One hold on this Mac's default input, run by the worker a `MicOwner` starts.
 pub(in crate::platform) fn capture(
     token: &Generation,

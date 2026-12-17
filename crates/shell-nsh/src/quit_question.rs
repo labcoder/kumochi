@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use async_channel::Sender;
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::strings::Text;
 use nsh_base::{checkbox, theme};
 use nsh_core::JsonValue;
 use nsh_core::desktop::{WindowAttributes, WindowKind, WindowPosition};
@@ -24,6 +24,7 @@ use crate::ui::button::{Kind, action_button};
 use crate::ui::control::focus_ring;
 use crate::ui::text::{body, heading, muted};
 use crate::ui::theme::Size;
+use crate::words::catalog;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Status {
@@ -37,7 +38,7 @@ enum Status {
 /// The question's frame: fixed in size, its close press and Escape answered as Cancel.
 pub(super) fn attributes() -> WindowAttributes {
     let mut attributes = WindowAttributes::default();
-    attributes.title = Some(Strings::english().with_app(Text::QuitQuestion));
+    attributes.title = Some(catalog().with_app(Text::QuitQuestion));
     attributes.resizable = Some(false);
     attributes.minimizable = Some(false);
     attributes.close_on_press = Some(false);
@@ -238,7 +239,7 @@ impl QuitQuestion {
     }
 
     fn content(self: &Rc<Self>, ticket: Ticket) -> impl IntoElement + use<> {
-        let strings = Strings::english();
+        let strings = catalog();
         let window = current_window();
         let adopted = window.clone();
         let cancel = element_ref();
@@ -299,7 +300,7 @@ impl QuitQuestion {
             )
             .child(when(
                 move || state.get() == Some((ticket, Status::SaveFailed)),
-                || muted(Strings::english().get(Text::QuitSaveFailed)),
+                || muted(catalog().get(Text::QuitSaveFailed)),
             ))
             .child(
                 view()

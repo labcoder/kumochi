@@ -51,6 +51,10 @@ pub(crate) mod dock_view;
 mod dormant;
 #[path = "../erase.rs"]
 pub(crate) mod erase;
+#[path = "../grant_helper.rs"]
+pub(crate) mod grant_helper;
+#[path = "../grants_view.rs"]
+pub(crate) mod grants_view;
 #[path = "../hold_source.rs"]
 mod hold_source;
 #[cfg_attr(
@@ -73,6 +77,14 @@ mod keys;
 mod listener;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    expect(
+        dead_code,
+        reason = "only Windows' and the Mac's backends read the microphone row"
+    )
+)]
+mod microphones;
 #[cfg_attr(
     not(windows),
     expect(
@@ -124,6 +136,8 @@ pub(crate) use windows::Windows as Os;
 #[cfg(all(test, windows))]
 pub(crate) use windows::fine_held;
 
+#[cfg(any(windows, target_os = "macos"))]
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -133,12 +147,17 @@ use std::sync::{Arc, Weak};
 use async_channel::Sender;
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use kumochi_protocol::message::{GestureId, ModelChoice};
+use kumochi_shell_core::grants::place::Area;
+use kumochi_shell_core::grants::{
+    AttemptId, Grant, How, ReadId, Refused, Route as GrantRoute, Seen,
+};
 use kumochi_shell_core::input::shortcut::binding::{Action, Route};
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart};
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::role::Report;
 use kumochi_shell_core::presence::surface::{Receipt, Request};
+use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::gates::CutView;
 use nsh_core::NodeId;
 use nsh_core::desktop::{QuitRequestOptions, WindowAttributes, WindowPointerEvents, WindowState};
@@ -253,10 +272,6 @@ pub(crate) trait Keys {
         action: Action,
         live: Option<Arc<AtomicBool>>,
     );
-
-    /// Asks the system for the permission keys lost as `KeysLoss::NotGranted` need, on the UI
-    /// thread, only from the user's press. Keys that need none are never lost for one.
-    fn ask() {}
 }
 
 /// Something a backend reports from the UI thread, which writes no log: the root writes it from
@@ -284,28 +299,25 @@ pub(crate) trait Surfaces {
     fn exclude(slot: Slot, op: Op, held: Option<Held>) -> Reply;
 }
 
-#[cfg(target_os = "macos")]
-pub(crate) use nsh_core::desktop::TrayAnchor;
-#[cfg(not(target_os = "macos"))]
-pub(crate) type TrayAnchor = [i32; 2];
+/// Where this system's tray item was clicked.
+pub(crate) type TrayAnchor = <Os as Dock>::TrayAnchor;
 
 #[cfg(test)]
 pub(crate) fn test_tray_anchor(point: [i32; 2]) -> TrayAnchor {
-    #[cfg(target_os = "macos")]
-    {
-        TrayAnchor {
-            center: nsh_core::Point::new(point[0], point[1]),
-            binding: 7,
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    point
+    Os::test_tray_anchor(point)
 }
 
 /// The dock's presentation and its tray, on the UI thread unless a function says otherwise.
 pub(crate) trait Dock {
     /// A dock resource that couldn't be released, reported as it happens.
     type CleanupFailure: Log;
+
+    /// Where the tray item was clicked, as this system's tray reports it.
+    type TrayAnchor: Copy + std::fmt::Debug + Eq;
+
+    /// An anchor at `point`, for a test's tray click.
+    #[cfg(test)]
+    fn test_tray_anchor(point: [i32; 2]) -> Self::TrayAnchor;
 
     /// Shows the dock as the pump wants it.
     fn present(want: Presentation);
@@ -334,7 +346,7 @@ pub(crate) trait Dock {
     /// thread, from a task `root` owns, telling `natives` if it never opens.
     fn tray_menu(
         ticket: Ticket,
-        at: TrayAnchor,
+        at: Self::TrayAnchor,
         escape: Option<kumochi_shell_core::escape::Escape>,
         root: Owner,
         natives: &Sender<NativeEvent>,
@@ -411,6 +423,9 @@ pub(crate) trait Scheme {
 pub(crate) trait Aids {
     const MICROPHONES: bool = false;
 
+    /// The blocked microphone's button, named for the settings it opens.
+    const MICROPHONE_SETTINGS: kumochi_shell_core::strings::Text;
+
     /// Whether this system's package places Kumochi's own documents beside the executable, for
     /// About to look for and open.
     const DOCUMENTS: bool;
@@ -421,6 +436,80 @@ pub(crate) trait Aids {
 
     /// Carries out microphone settings `work` off the UI and engine threads, telling `natives`.
     fn microphones(natives: &Sender<NativeEvent>, work: Work);
+}
+
+/// What a permissions backend tells the pump, once per call.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    all(not(target_os = "macos"), not(test)),
+    expect(
+        dead_code,
+        reason = "only the Mac's backend reads or asks for a permission"
+    )
+)]
+pub(crate) enum GrantReport {
+    /// The newest read's answer for its grant, none when it failed.
+    Read(Grant, ReadId, Option<Seen>),
+    /// Where a press led, or why nothing was asked.
+    Asked(AttemptId, Result<GrantRoute, Refused>),
+    /// Where System Settings' window is now, or that the helper has nowhere to show.
+    Anchor(AttemptId, Option<Area>),
+    /// System Settings' window is gone, told once.
+    Gone(AttemptId),
+    /// The helper shows, and the grant is due a read.
+    Due(AttemptId),
+    /// A periodic read that didn't run: the helper it was for no longer showed.
+    Unread(Grant, ReadId),
+}
+
+/// The system's permissions, read and asked for by a backend that has any. Each call returns at
+/// once and does its work on the backend's own thread, never the UI or engine thread.
+pub(crate) trait Grants {
+    /// What this system puts behind a permission it can read and ask for. With none the pump has
+    /// no rows, so nothing below is ever called.
+    const GATED: &'static [Grant] = &[];
+
+    /// Reads `grant` without prompting, and tells `Read` for the newest read of that grant; one
+    /// a newer read replaced tells nothing.
+    fn read(_tell: impl Fn(GrantReport) + Clone + Send + 'static, _grant: Grant, _id: ReadId) {}
+
+    /// Carries out one press the pump admitted, reading the system afresh first, and tells
+    /// `Asked`. It refuses rather than guesses.
+    fn ask(
+        _tell: impl Fn(GrantReport) + Clone + Send + 'static,
+        _id: AttemptId,
+        _grant: Grant,
+        _how: How,
+    ) {
+    }
+
+    /// Follows the System Settings window the attempt opened, telling `Anchor`, `Gone` and `Due`
+    /// within the follow's bounds. Called on the UI thread.
+    fn follow(_tell: impl Fn(GrantReport) + Clone + Send + 'static, _id: AttemptId) {}
+
+    /// The read `Due` asked for, as `read` does, but only while attempt `id`'s helper still shows
+    /// as it starts; else it tells `Unread`.
+    fn poll(
+        tell: impl Fn(GrantReport) + Clone + Send + 'static,
+        _id: AttemptId,
+        grant: Grant,
+        read: ReadId,
+    ) {
+        Self::read(tell, grant, read);
+    }
+
+    /// Whether attempt `id`'s helper shows where it was last told. Called on the UI thread.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "what the helper says is one yes or no"
+    )]
+    fn helper_shown(_id: AttemptId, _shows: bool) {}
+
+    /// Opens the attempt's fixed link again.
+    fn show(_id: AttemptId) {}
+
+    /// Marks `id` dead and returns: nothing queued for it reaches the system or tells.
+    fn retire(_id: AttemptId) {}
 }
 
 /// Whether Kumochi opens when the user signs in, as the system's own entry says. The entry is the
@@ -442,11 +531,28 @@ pub(crate) enum LoginChange {
     Off,
 }
 
-/// The system's entry that opens Kumochi at sign-in: the Run value on Windows; on the Mac, later,
-/// `SMAppService`'s main app status, whose contract is the same.
+/// What General's sign-in row says. Each system has its own name for the setting and for the
+/// place its own switch for it lives, so the backend that keeps the entry names them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LoginWords {
+    /// The row's label.
+    pub(crate) label: Text,
+    /// The system refused a change.
+    pub(crate) refused: Text,
+    /// The user's choice in the system's startup settings holds the entry off, and where that is.
+    pub(crate) held: Text,
+    /// The entry couldn't be read.
+    pub(crate) unread: Text,
+}
+
+/// The system's entry that opens Kumochi at sign-in: the Run value on Windows, and on the Mac
+/// `SMAppService`'s main app item, whose contract is the same.
 pub(crate) trait Login {
     /// Whether this backend keeps the entry; General shows its row only where it does.
     const LOGIN: bool;
+
+    /// The row's words on this system.
+    const WORDS: LoginWords;
 
     /// The entry as the system holds it now, or `None` when it can't be read. Blocks, so never
     /// on the UI thread.
@@ -512,6 +618,13 @@ pub(crate) trait Panels {
     /// Whether the pop-out's window is confirmed hidden; `false` leaves the hide unconfirmed.
     fn popout_hidden() -> bool;
 
+    /// Whether the system brings an app's windows back when it starts again, so a pop-out the
+    /// last run left open reopens. Windows doesn't for an app that registers no restart; the Mac
+    /// says so in System Settings. Any thread.
+    fn popout_reopens() -> bool {
+        false
+    }
+
     /// Restores and activates the pop-out's window while `current` holds; `true` only once it is
     /// confirmed shown and in front.
     fn popout_restore(current: impl Fn() -> bool) -> bool;
@@ -568,6 +681,13 @@ pub(crate) trait Panels {
 
     /// Brings the shown quit question `ticket` to the front; whether one was there to ask.
     fn quit_activate(ticket: u64) -> bool;
+}
+
+/// `NativeShell`'s storage folder inside the profile's product folder `product`: the window
+/// placements and web storage that a throwaway profile must isolate and an erase must remove.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn window_state_dir(product: &Path) -> PathBuf {
+    product.join(kumochi_protocol::constants::WINDOW_STATE_DIR)
 }
 
 /// The text engine the platform's views lay out with, for headless tests.

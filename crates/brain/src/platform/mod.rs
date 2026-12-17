@@ -3,19 +3,19 @@
 pub mod credential;
 pub(crate) mod host_machine;
 
-/// A greeting read by its own authenticated pair. Only macOS has such a pair.
-#[cfg(not(target_os = "macos"))]
+/// A greeting read by its own authenticated pair. Only Unix has such a pair.
+#[cfg(not(unix))]
 pub(crate) enum BoundHello {}
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(unix))]
 impl BoundHello {
     pub(crate) fn into_greeting(self) -> kumochi_protocol::message::Hello {
         match self {}
     }
 }
 
-#[cfg(target_os = "macos")]
-pub(crate) use macos::pair::BoundHello;
+#[cfg(unix)]
+pub(crate) use unix::pair::BoundHello;
 
 /// Authorization selected by the local transport, not by the greeting's contents. It lives here
 /// because only macOS has a transport that authenticates the greeting itself.
@@ -25,7 +25,7 @@ pub(crate) enum PeerAuth<'a> {
         expected: &'a kumochi_protocol::message::Capability,
     },
     #[cfg_attr(
-        not(target_os = "macos"),
+        not(unix),
         expect(
             dead_code,
             reason = "only an authenticated pair reader can produce this greeting"
@@ -40,7 +40,7 @@ pub(crate) enum PeerAuth<'a> {
 pub enum InheritedFds {}
 
 #[cfg(target_os = "macos")]
-pub use macos::entry::InheritedFds;
+pub use unix::entry::InheritedFds;
 
 /// The inherited pair, adopted; only macOS starts a brain on one. Its field is private, so the
 /// shared entry type-checks as reachable while nothing here can make one.
@@ -76,6 +76,14 @@ impl crate::startup::parent_bound::AdmissionPair for InheritedPair {
         async move { match keyed.0 {} }
     }
 
+    fn closed(pair: &Self) -> bool {
+        match pair.0 {}
+    }
+
+    fn closed_greeted(greeted: &Self) -> bool {
+        match greeted.0 {}
+    }
+
     fn cell(greeted: &Self) -> tokio::sync::watch::Receiver<bool> {
         match greeted.0 {}
     }
@@ -96,7 +104,11 @@ impl crate::startup::parent_bound::AdmissionPair for InheritedPair {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::pair::InheritedPair;
+pub(crate) use unix::pair::InheritedPair;
+
+/// Tests drive the real inherited pair, SIGPIPE suppression included, without the Mac's entry.
+#[cfg(all(test, unix))]
+pub(crate) use unix::pair::inherited;
 
 /// Readies a parent-bound process before admission; only macOS starts one.
 #[cfg(not(target_os = "macos"))]
@@ -105,7 +117,7 @@ pub(crate) fn harden() -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::entry::harden;
+pub(crate) use unix::entry::harden;
 
 /// Why custody wasn't taken. It carries no path. Only macOS takes custody, so elsewhere only
 /// `NotAdmitted` is made.
@@ -160,6 +172,18 @@ impl InstanceLock {
     }
 
     pub(crate) fn marker_len(&self, _: &str) -> Result<Option<u64>, Untrusted> {
+        match *self {}
+    }
+
+    pub(crate) fn hold_store(&self, _: &[std::ffi::OsString]) -> bool {
+        match *self {}
+    }
+
+    pub(crate) fn store_observed(&self, _: &std::path::Path) -> bool {
+        match *self {}
+    }
+
+    pub(crate) fn helpers_lock(&self) -> std::io::Result<std::fs::File> {
         match *self {}
     }
 }
@@ -265,8 +289,6 @@ pub use windows::{WindowProbe, WindowSample, WindowSession};
 mod connected_shell;
 #[cfg(any(windows, target_os = "macos", test))]
 mod counter;
-#[cfg(not(windows))]
-mod fs;
 #[cfg_attr(
     all(not(windows), not(test)),
     expect(
@@ -329,6 +351,8 @@ pub(crate) enum SettingsWrite {
     Unconfirmed,
 }
 
+#[cfg(all(test, unix))]
+pub(crate) use std::os::unix::fs::symlink as test_symlink_file;
 #[cfg(all(test, windows))]
 pub(crate) use std::os::windows::fs::{
     symlink_dir as test_symlink_dir, symlink_file as test_symlink_file,
@@ -355,16 +379,43 @@ pub(super) use connected_shell::{Registration, register_shell};
 pub(crate) const DATA_ROOT_ERROR: &str = "the local application data folder is unavailable";
 #[cfg(target_os = "macos")]
 pub(crate) const DATA_ROOT_ERROR: &str = "macOS Application Support folder is unavailable";
-#[cfg(not(any(windows, target_os = "macos")))]
-pub use fs::{config_dir, data_dir};
 #[cfg(unix)]
-pub(crate) use fs::{confirm_file, flush_file, publish_file};
-#[cfg(not(windows))]
-pub use fs::{free_space, links_unsupported, model_free_space, replace_file};
+pub use unix::fs::{STORE_SWAP, free_space, links_unsupported, model_free_space, replace_file};
+#[cfg(all(unix, not(any(windows, target_os = "macos"))))]
+pub use unix::fs::{config_dir, data_dir};
+#[cfg(unix)]
+pub(crate) use unix::fs::{
+    confirm_file, create_new_file, entry_is_file, flush_file, len, link_file, publish_file,
+    remove_file,
+};
 #[cfg(unix)]
 pub use unix::product_folder;
 #[cfg(windows)]
-pub(crate) use windows::{confirm_file, flush_file, publish_file};
+pub(crate) use windows::{
+    confirm_file, create_new_file, entry_is_file, flush_file, len, link_file, publish_file,
+    remove_file,
+};
+
+/// Whether this process's store is held in custody's folder, which custody made.
+#[cfg(target_os = "macos")]
+pub(crate) use macos::held_store::bound as store_held;
+
+/// Puts back SQLite's own `open` under a held store, so a test can open around its hook.
+#[cfg(all(test, target_os = "macos", feature = "first-light"))]
+pub(crate) use macos::held_store::unhook_open as unhook_store_open;
+
+/// Whether this process's store is held in custody's folder; only macOS holds one.
+#[cfg(not(target_os = "macos"))]
+pub(crate) const fn store_held() -> bool {
+    false
+}
+
+/// Whether nothing is named `path`, not following a link there; an entry that can't be checked
+/// may be there.
+#[cfg(any(unix, windows))]
+pub(crate) fn missing(path: &std::path::Path) -> bool {
+    entry_is_file(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
 #[cfg(target_os = "macos")]
 #[path = "macos/folders.rs"]
 mod folders;
@@ -419,6 +470,8 @@ pub(crate) use pipe::{BridgeConnectError, ClientRefused};
 pub(crate) use pipe::{PipeClient, bridge_peer, client_image, open_bridge, shell_connection};
 #[cfg(not(windows))]
 pub use pipe::{PipeServer, create_owner_only, session_id};
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use process::KillRefused;
 #[cfg(all(target_os = "macos", debug_assertions, feature = "test-support"))]
 pub use process::group_parent_fixture;
 pub(crate) use process::spawn_if;
@@ -426,12 +479,13 @@ pub use process::{
     ChildPipes, Container, Containment, ContainmentTier, Helper, Job, Launch, Spawned, Stdio,
     containment, launch_detached, spawn, system_env,
 };
+pub(crate) use process::{HelpersJob, admit_helpers};
 pub(crate) use protected::{
     Left, PartialFile, Untrusted, check_model_final, create_model_dir, create_model_write,
     discard_model, discard_model_partial, hold_chain, hold_model_chain, hold_model_creation,
-    hold_or_create_plain, hold_plain, is_unsupported, keep_model_final, mark, mark_len, marker,
-    model_file, model_final, open_model_write, owner_only_dir, private_dir, publish_model,
-    remove_model_entry, remove_tree, resume_model_write, unmark, validate_model_path,
+    hold_or_create_plain, hold_plain, keep_model_final, mark, mark_len, marker, model_file,
+    model_final, open_model_write, owner_only_dir, private_dir, publish_model, remove_model_entry,
+    remove_tree, resume_model_write, unmark, validate_model_path,
 };
 pub use runtime_admission::{Mode, admits_parent_bound, supports};
 #[cfg(windows)]
@@ -455,6 +509,8 @@ fn no_launch_mode_has_an_adapter_elsewhere() {
 pub(crate) use runtime_admission::{require_mode, serve_speech, serve_voice};
 pub(crate) use session_lock::UnlockOnDrop;
 pub use session_lock::{SessionLock, SessionLockError};
+#[cfg(test)]
+pub(crate) use tls_control::in_connect_scope;
 pub(crate) use tls_control::{
     ConnectCut, connect_owned_scope, connect_scope, connect_timeout_at, connect_with_cut,
 };
@@ -577,7 +633,7 @@ pub(crate) use windows::{
 pub(crate) use windows::{DaclEntry, dacl_entries, dacl_sddl, set_dacl, this_user};
 #[cfg(windows)]
 pub use windows::{
-    PipeServer, client_image, client_process, config_dir, create_owner_only, data_dir,
+    PipeServer, STORE_SWAP, client_image, client_process, config_dir, create_owner_only, data_dir,
     detached_command, exit_code, free_space, has_exited, links_unsupported, model_free_space,
     process_image, product_folder, quiet_failures, replace_file, server_image, session_id,
     session_lock_path, trust_roots,

@@ -788,53 +788,54 @@ fn delivery_cause_receipt_and_repeat_are_projected_independently_without_text() 
         }),
         None
     );
-    let mine = |id, delivery, cause, screenshot_left, asking| {
+    let mine = |id, delivery, cause, screen, asking| {
         (
             RowKey::Event(EventId(id)),
             Row::Mine(Mine {
                 delivery,
                 cause,
-                screenshot_left,
-                repeat: Repeat::None,
+                screen,
+                repeat: None,
                 asking,
                 asked_below: false,
             }),
         )
     };
+    let attached = Some(HeldScreen::Attached);
     assert_eq!(
         chat.rows(),
         [
             (RowKey::Day(Day(1)), Row::Day),
-            mine(1, Delivery::Failed(None), None, false, Asking::Idle),
+            mine(1, Delivery::Failed(None), None, None, Asking::Idle),
             mine(
                 2,
                 Delivery::Failed(Some(DeliveryProof::NotSent)),
                 Some(cause),
-                false,
+                Some(HeldScreen::NotIncluded(ScreenClass::NotReady)),
                 Asking::Sending
             ),
             mine(
                 3,
                 Delivery::Failed(Some(DeliveryProof::NotAccepted)),
                 Some(cause),
-                false,
+                None,
                 Asking::Idle
             ),
             mine(
                 4,
                 Delivery::Failed(Some(DeliveryProof::NotAccepted)),
                 Some(cause),
-                true,
+                attached,
                 Asking::Idle
             ),
             mine(
                 5,
                 Delivery::Failed(Some(DeliveryProof::PartialAnswer)),
                 Some(cause),
-                true,
+                Some(HeldScreen::Screen),
                 Asking::Refused(crate::runs::RepeatRefusal::Superseded)
             ),
-            mine(6, Delivery::Sent, None, true, Asking::Idle),
+            mine(6, Delivery::Sent, None, attached, Asking::Idle),
         ]
     );
     let debug = format!("{chat:?}");
@@ -871,41 +872,37 @@ fn only_the_newest_message_offers_the_repeat_its_delivery_allows() {
     .map(|screen| {
         (
             failed(DeliveryProof::NotSent, screen),
-            Repeat::TryAgain,
+            Some(RepeatHow::TryAgain),
             false,
         )
     });
     let cases = [
-        (
-            failed(DeliveryProof::NotAccepted, None),
-            Repeat::None,
-            false,
-        ),
+        (failed(DeliveryProof::NotAccepted, None), None, false),
         (
             failed(DeliveryProof::PartialAnswer, changed),
-            Repeat::AskAgain,
+            Some(RepeatHow::AskAgain),
             false,
         ),
-        (unproven, Repeat::AskAgain, false),
-        (PageEventKind::FailedUser, Repeat::AskAgain, false),
+        (unproven, Some(RepeatHow::AskAgain), false),
+        (PageEventKind::FailedUser, Some(RepeatHow::AskAgain), false),
         (
             PageEventKind::FailedHeldTurn {
                 screen: HeldScreen::Withdrawn,
             },
-            Repeat::AskAgain,
+            Some(RepeatHow::AskAgain),
             false,
         ),
         (
             repeated(RepeatHow::AskAgain, DeliveryProof::PartialAnswer),
-            Repeat::None,
+            None,
             true,
         ),
         (
             repeated(RepeatHow::TryAgain, DeliveryProof::NotSent),
-            Repeat::None,
+            None,
             true,
         ),
-        (PageEventKind::User, Repeat::None, false),
+        (PageEventKind::User, None, false),
     ];
     for (kind, offered, asked_below) in not_sent.into_iter().chain(cases) {
         let mut threads = open();
@@ -938,10 +935,10 @@ fn only_the_newest_message_offers_the_repeat_its_delivery_allows() {
             .collect();
         assert_eq!(
             mine,
-            [(1, Repeat::None, false), (2, offered, asked_below)],
+            [(1, None, false), (2, offered, asked_below)],
             "{kind:?}"
         );
-        assert_eq!(chat.offered(EventId(2)), offered.how(), "{kind:?}");
+        assert_eq!(chat.offered(EventId(2)), offered, "{kind:?}");
         assert_eq!(chat.offered(EventId(1)), None);
     }
 }
@@ -1036,7 +1033,9 @@ fn only_a_picture_the_page_reads_as_sent_marks_a_message_and_a_reload_keeps_it()
         chat.rows()
             .iter()
             .filter_map(|row| match row {
-                (RowKey::Event(id), Row::Mine(mine)) => Some((id.0, mine.screenshot_left)),
+                (RowKey::Event(id), Row::Mine(mine)) => {
+                    Some((id.0, mine.screen.is_some_and(HeldScreen::is_picture)))
+                }
                 _ => None,
             })
             .collect::<Vec<_>>()

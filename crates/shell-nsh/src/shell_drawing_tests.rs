@@ -23,6 +23,7 @@ use super::tests::{WIRED, active, controls, open, owed, place, place_with, recor
 use super::*;
 use crate::drawing::tests::{Jobs, queued, staged, system_dark, system_turns_light};
 use crate::drawing::{Sink, route};
+use crate::words::catalog;
 
 const A: SceneId = SceneId(1);
 const B: SceneId = SceneId(2);
@@ -493,11 +494,11 @@ fn a_root_whose_preparations_did_not_start_links_nothing_and_quits() {
     assert_eq!(acts.into_inner(), ["Quit"]);
 }
 
-/// Normal Mac first light: its stage hosts nothing yet, so it starts no presenter, and the refuser
-/// credits a retained drawing's snapshot and leaves it alone. A presenter would open the dormant
-/// host for it, refuse it, and so end its stored copy.
+/// A normal launch on a stage that doesn't host: it starts no presenter, and the refuser credits
+/// a retained drawing's snapshot and leaves it alone. A presenter would open the dormant host
+/// for it, refuse it, and so end its stored copy.
 #[test]
-fn a_normal_launch_on_a_dormant_host_credits_a_retained_drawing_and_never_fails_it() {
+fn a_normal_launch_on_a_non_hosting_stage_credits_a_retained_drawing_and_never_fails_it() {
     use kumochi_shell_core::presenter::fixture::snapshot;
 
     let mac = Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing]);
@@ -1150,6 +1151,7 @@ fn from_the_popout_esc_stops_then_clears_a_drawing_and_never_closes_it() {
         shell.stage(event);
         shell.drawn();
     }
+    super::tests::profile(&mut shell, 1);
     shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
     let generation = shell.popout().expect("window requested").generation;
     shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
@@ -1391,7 +1393,7 @@ fn submitted_drawing(
     shell
         .chat
         .runs_mut()
-        .submit("turn", |turn| shell.link.send_data(&pair, turn))
+        .submit("turn", |turn| shell.link.send_data(&pair, turn).is_ok())
         .expect("accepted");
     assert_eq!(
         std::iter::from_fn(|| sent.try_recv().ok())
@@ -1416,7 +1418,7 @@ fn stopping_a_named_turn_before_its_first_scene_still_cancels_its_commit() {
     let pair = shell.session.clone().expect("connected");
     let before = pair.granted();
     shell.apply(typed_state(RUN, 1, Phase::Thinking));
-    shell.native(NativeEvent::Compose(visit, chat::compose::Input::Stop), now);
+    shell.native(NativeEvent::Compose(visit, shell.stop_for_tests()), now);
     shell.chat_settle(now);
     assert_eq!(
         controls(&heard),
@@ -1488,7 +1490,7 @@ fn a_stopped_turn_never_opens_its_scene_whichever_pipe_arrives_first() {
         if order == "commit first" {
             commit(&mut shell);
         }
-        shell.native(NativeEvent::Compose(visit, chat::compose::Input::Stop), now);
+        shell.native(NativeEvent::Compose(visit, shell.stop_for_tests()), now);
         shell.chat_settle(now);
         assert!(!shell.chat.runs().working());
         if matches!(order, "stop first" | "data ended") {
@@ -1551,12 +1553,12 @@ fn the_next_turns_drawing_waits_for_its_own_name_not_the_stopped_turns() {
     let (mut shell, heard, stage, visit, sent) = submitted_drawing(&jobs, now);
     let pair = shell.session.clone().expect("connected");
     let before = pair.granted();
-    shell.native(NativeEvent::Compose(visit, chat::compose::Input::Stop), now);
+    shell.native(NativeEvent::Compose(visit, shell.stop_for_tests()), now);
     shell.chat_settle(now);
     shell
         .chat
         .runs_mut()
-        .submit("next", |turn| shell.link.send_data(&pair, turn))
+        .submit("next", |turn| shell.link.send_data(&pair, turn).is_ok())
         .expect("accepted");
     assert!(matches!(
         sent.try_recv(),
@@ -2346,6 +2348,7 @@ fn refused_with_voice(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>) {
         "the peek offers the drawing's stop"
     );
     shell.link.output().begin_quiet(1);
+    shell.voice_models = kumochi_shell_core::settings::VoiceModels::BOTH;
     let ready = kumochi_protocol::message::PartState::Ready;
     let view = kumochi_protocol::message::VoiceView {
         speech_input: ready,
@@ -2413,8 +2416,7 @@ fn keys_that_cannot_hold_escape_put_esc_on_the_peek_too() {
     assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
     shell.native(NativeEvent::KeysLost(KeysLoss::Failed), Instant::now());
     let copy = peek_copy(&mut shell).expect("the lost keys' copy");
-    let failed = kumochi_shell_core::strings::Strings::english()
-        .with_app(kumochi_shell_core::strings::Text::PeekShortcutFailed);
+    let failed = catalog().with_app(kumochi_shell_core::strings::Text::PeekShortcutFailed);
     assert_eq!(
         (copy.first, copy.destructive),
         (failed, true),
@@ -2558,6 +2560,7 @@ fn a_drawing_shell_wakes_its_stage_when_the_chat_window_is_shown() {
     let jobs = Jobs::default();
     let (mut shell, _heard, stage) = escapable(&jobs);
     let now = Instant::now();
+    super::tests::profile(&mut shell, 1);
     shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
     let generation = shell.popout().expect("window requested").generation;
     let asked = stage.warm();

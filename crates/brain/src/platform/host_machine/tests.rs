@@ -342,4 +342,50 @@ mod publication {
             "substitution invalidates cleanup"
         );
     }
+
+    /// A held store's authority is admitted only in the bound product folder: never another
+    /// profile's, and never a folder made at the bound one's name after it moved.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_held_store_admits_only_the_bound_products_authority() {
+        if crate::test_support::ran_in_child(
+            "platform::host_machine::tests::publication::a_held_store_admits_only_the_bound_products_authority",
+        ) {
+            return;
+        }
+        let scratch = scratch();
+        let root = &scratch.path().canonicalize().expect("plain scratch path");
+        let session = profile_lock(root, "profile");
+        let other = profile_lock(root, "other");
+        open_inline_profile(&other, root);
+        let product = session.data_dir();
+        let names = crate::store::held_names(
+            &product.join(kumochi_protocol::constants::STORE_FILE),
+            session.authority_path(),
+        );
+        let held = File::open(product).expect("the product folder");
+        crate::platform::macos::held_store::bind(held.into(), product, &names).expect("bound");
+
+        open_inline_profile(&session, root);
+        assert!(
+            in_root(session.authority_path(), root, Access::Maintenance).is_some(),
+            "the bound product's authority is admitted"
+        );
+        assert!(
+            in_root(other.authority_path(), root, Access::Maintenance).is_none(),
+            "another profile's authority is refused"
+        );
+        fs::rename(product, root.join("aside")).expect("move the bound product aside");
+        kumochi_storage::create_private_dir(root, product).expect("a new folder at its name");
+        assert!(
+            admitted_leaf(session.authority_path()),
+            "the authority is still admitted in the held folder, not looked up at its name"
+        );
+        fs::copy(other.authority_path(), session.authority_path())
+            .expect("an authority in the new folder");
+        assert!(
+            in_root(session.authority_path(), root, Access::Maintenance).is_none(),
+            "a folder made at the bound product's name is refused"
+        );
+    }
 }

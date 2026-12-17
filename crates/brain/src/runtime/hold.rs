@@ -499,6 +499,36 @@ impl Brain {
         }
     }
 
+    /// Handles `input`, then cancels a pending hold if a turn took the owner since `owner`
+    /// (even one later refused) or if the choice it was pinned to moved to another run. A run
+    /// that merely ends, a deadline, a stall or a Stop leaves it pending, and `submit_hold`
+    /// answers a pin that moved before it can start. Returns the effects, and whether the
+    /// hold's answer couldn't be queued.
+    pub(super) fn handle_held(
+        &mut self,
+        input: Input,
+        owner: u64,
+        link: &mut Link<'_, '_>,
+    ) -> (Option<Vec<Effect>>, bool) {
+        let direct = matches!(
+            input,
+            Input::Turn { .. }
+                | Input::TypedPicture(_)
+                | Input::ReplaceTask { .. }
+                | Input::Repeat { .. }
+                | Input::Ask { .. }
+        );
+        let handled = self.handle(input);
+        let moved = self
+            .holds
+            .pending
+            .as_ref()
+            .is_some_and(|hold| self.coordinator.hold_pin_moved(hold.snapshot.as_ref()));
+        let took_owner = direct && self.coordinator.owner_generation() != owner;
+        let failed = (moved || took_owner) && self.hold_end(HoldStatus::Cancelled, link).is_err();
+        (handled, failed)
+    }
+
     #[expect(clippy::too_many_lines, reason = "one bounded hold control router")]
     pub(super) fn hold_control(
         &mut self,
@@ -667,7 +697,7 @@ impl Brain {
                 return Ok(false);
             }
             ControlToBrain::Settings(op)
-                if link.registration.is_some() && super::settings::changes_hold_consent(op) =>
+                if link.registration.is_some() && op.changes_hold_consent() =>
             {
                 self.hold_end(HoldStatus::Failed(HoldFailure::ChoiceChanged), link)?;
                 return Ok(false);
@@ -709,6 +739,10 @@ impl Brain {
             return Ok(false);
         }
         self.holds.high = key.gesture.0;
+        if self.coordinator.owner_admitting() {
+            Self::hold_status(key, HoldStatus::Failed(HoldFailure::Busy), link)?;
+            return Ok(false);
+        }
         if !self.hold_pair_supported(link) || self.coordinator.replacement_for(thread) != working {
             Self::hold_status(key, HoldStatus::Failed(HoldFailure::ChoiceChanged), link)?;
             return Ok(false);
@@ -1086,13 +1120,15 @@ impl Brain {
             return Ok(());
         };
         let snapshot = hold.snapshot.take().expect("decode has a pinned snapshot");
-        match self.coordinator.submit_hold(snapshot, text.into(), screen) {
-            Ok(effects) => self.apply(effects, Some(link)).map_err(|_| Full),
-            Err(()) => Self::hold_status(
-                hold.key,
-                HoldStatus::Failed(HoldFailure::ChoiceChanged),
-                link,
-            ),
+        if let Ok(effects) = self.coordinator.submit_hold(snapshot, text.into(), screen) {
+            self.apply(effects, Some(link)).map_err(|_| Full)
+        } else {
+            let failure = if self.coordinator.owner_admitting() {
+                HoldFailure::Busy
+            } else {
+                HoldFailure::ChoiceChanged
+            };
+            Self::hold_status(hold.key, HoldStatus::Failed(failure), link)
         }
     }
 

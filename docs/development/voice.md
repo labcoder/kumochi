@@ -614,8 +614,8 @@ not its name, so the Mac guarantee comes from somewhere else:
   flushes. It unlocks before closing so an inherited copy can't prolong the lock on normal
   release. If unlocking fails, the failure is logged by its kind and release depends on the last
   close. Storage's `UnlockOnDrop` is this rule's one owner for the partial and the Mac's admitted
-  locks; the brain's session and Claude Code locks share its own copy, since storage builds only
-  for the Mac and Windows.
+  locks; the brain's session and Claude Code locks share its own copy, since storage's locks build
+  only for the Mac and Windows.
 - **Sealed finals.** `seal_and_publish` seals the partial (0400 for a model, 0500 for a staged native
   library) and flushes it, so its bytes and seal are durable before it's visible, then renames it
   with `RENAME_EXCL`, so an arrival at the final name is kept. It then flushes the folder and the
@@ -658,9 +658,9 @@ its bytes unchanged.
 ### One partial owner
 
 Both adapters hand out a partial as `kumochi_storage::PartialFile`, one type in
-`crates/storage/src/partial.rs`. It takes the lock once and releases it before its close. It
+`crates/storage/src/platform/partial.rs`. It takes the lock once and releases it before its close. It
 exposes `Read`, `Seek`, `Write`, `len`, `set_len` and `sync_all`, never the raw descriptor, so
-nothing can copy it. `crates/storage/src/partial/conformance.rs` checks each row below, and for
+nothing can copy it. `crates/storage/src/platform/partial/conformance.rs` checks each row below, and for
 discards that the held partial is deleted. Windows runs it in CI. On the Mac, the operations case
 runs on a temporary file and the rest are native. That a Mac discard refuses a replaced name is
 `native_discard_deletes_only_the_object_it_holds`; Windows can't replace a held partial's name.
@@ -1500,6 +1500,10 @@ still owed. The pair's own blockers, its consent among them, are the exact `hold
 so no wake takes the outbox's blocking lock. An Enter held for a pair still starting never cuts
 speech.
 
+A settings change that can end an active hold's consent, the four
+`SettingsOp::changes_hold_consent` names, is classified once in the protocol: the shell's queue
+and the brain's admission read the same rule, so a new such operation lands on both sides at once.
+
 The stop is decided once, from the queue's exact active run (`SpeechPress::interrupt`): a live
 run is fenced and its `Stop` or `StopScenes` queued before its speaker stops; a run whose
 control ended stops at its speaker only; a run whose state hasn't reached the UI waits for it.
@@ -1665,7 +1669,8 @@ session or deadline ends quietly, a closed or missing microphone shows
 
 In NativeShell the pump (`shell/check.rs`) holds the check, its `MicOwner` until the running
 receipt is decided, and the `CheckView` the Voice rows show. **Check microphone** appears only
-while the Voice rows report a microphone available, so the Mac shows none until capture lands. A
+while the Voice rows list a microphone and this system's capture can run (`MicOwner::CAPTURES`),
+so the Mac, which lists its microphones, shows none until its capture lands. A
 press stops the sample and opens the check; Play ends it. The root (`check_source.rs`) watches
 the running receipt, then runs `hear` off the engine and tells the pump `Heard` once and the
 receipt. A check whose start deadline passed before it listened shows

@@ -71,6 +71,7 @@ const SETTLED: Settled = Settled {
         claude: Stage::Confirmed,
         account: Stage::Confirmed,
     },
+    helpers: Stage::Confirmed,
     item: Stage::Confirmed,
 };
 
@@ -407,6 +408,93 @@ async fn a_loss_during_a_slow_log_start_opens_nothing_and_closes_the_logger() {
     );
 }
 
+/// The pair's legs close as the log starts: the stage fence refuses before the start, so no jobs
+/// open. Mutation: check the legs only at admission.
+#[tokio::test]
+async fn a_pair_closed_during_the_log_start_refuses_before_the_start() {
+    let scratch = Scratch::new("root-leg-closed");
+    let shell = live();
+    let (mut pre, _holding) = Scripted::new(&scratch, Start::Held);
+    let pair = FakePair::default();
+    let closed = Arc::clone(&pair.closed);
+    pre.log_start = Some(Box::new(move || {
+        closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        let started: Box<dyn Send> = Box::new(());
+        Ok(started)
+    }));
+    let ran = Box::pin(run(
+        pair.clone(),
+        &shell,
+        later(),
+        &mut pre,
+        || Ok(SessionCustody::fixture(Arc::new(()))),
+        || Ok(Slot::default()),
+    ))
+    .await;
+    assert_eq!(ran, Err(ParentBoundError::Refused));
+    assert_eq!(pre.calls, ["clear", "log"], "the start never ran");
+    assert_eq!(pair.reached(), 2, "admitted, never served");
+}
+
+/// The pair's legs close during the erase check: the fence after the clear refuses before the
+/// log, so nothing starts. Mutation: start the log with no fence after the clear.
+#[tokio::test]
+async fn a_pair_closed_during_the_erase_check_refuses_before_the_log() {
+    let scratch = Scratch::new("root-leg-closed-clear");
+    let shell = live();
+    let (mut pre, _holding) = Scripted::new(&scratch, Start::Held);
+    let pair = FakePair::default();
+    let closed = Arc::clone(&pair.closed);
+    pre.clear_run = Some(Box::new(move || {
+        closed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }));
+    let ran = Box::pin(run(
+        pair.clone(),
+        &shell,
+        later(),
+        &mut pre,
+        || Ok(SessionCustody::fixture(Arc::new(()))),
+        || Ok(Slot::default()),
+    ))
+    .await;
+    assert_eq!(ran, Err(ParentBoundError::Refused));
+    assert_eq!(pre.calls, ["clear"], "the log never ran");
+    assert_eq!(pair.reached(), 2, "admitted, never served");
+}
+
+/// A raw leg close while the parent still lives refuses before custody or the store opens. The
+/// fixture is the shell's own pair, SIGPIPE suppression included.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_closed_pair_refuses_before_custody() {
+    let scratch = Scratch::new("root-pair-closed");
+    let shell = live();
+    let (mut pre, _holding) = Scripted::new(&scratch, Start::Held);
+    let (pair, [control, data]) = crate::platform::inherited();
+    drop(control);
+    drop(data);
+    let opened = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let witnessed = Arc::clone(&opened);
+    let ran = Box::pin(run(
+        pair,
+        &shell,
+        later(),
+        &mut pre,
+        move || {
+            witnessed.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(SessionCustody::fixture(Arc::new(())))
+        },
+        || Ok(Slot::default()),
+    ))
+    .await;
+    assert_eq!(ran, Err(ParentBoundError::Refused));
+    assert!(
+        !opened.load(std::sync::atomic::Ordering::SeqCst),
+        "custody never ran"
+    );
+    assert!(pre.calls.is_empty(), "no stage ran");
+}
+
 /// A start whose await is dropped before its logger is ready still closes that logger, on the
 /// blocking thread. Mutation: run the start on the dispatcher.
 #[tokio::test]
@@ -531,13 +619,15 @@ fn first_light_is_ready_only_where_parent_bound_is_supported() {
 }
 
 #[test]
-fn first_light_allows_one_model_request_and_refuses_the_second() {
+fn an_ordinary_start_allows_every_model_request_of_one_run() {
     let first_light = FirstLight::production(StartMode::Normal);
     let shared = first_light.budget.clone();
-    assert!(first_light.budget.reserve());
-    assert!(!first_light.budget.reserve(), "a second round is spent");
-    assert!(!shared.reserve(), "a clone shares the count");
-    assert_eq!(shared.spent(), 1);
+    // OSC-1795's shape: the drawing round, then the round carrying its tool result.
+    assert!(first_light.budget.reserve(), "the drawing round");
+    assert!(shared.reserve(), "the round carrying the tool result");
+    for round in 3..=10 {
+        assert!(shared.reserve(), "round {round}");
+    }
 }
 
 /// A pair that records how far it was driven: 1 once keyed, 2 once greeted, 3 once served, when
@@ -547,6 +637,8 @@ struct FakePair {
     reached: Arc<std::sync::atomic::AtomicU8>,
     ends: Ended,
     cell: Arc<watch::Sender<bool>>,
+    /// Whether the pair's legs are closed, as the stage test sets it.
+    closed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Default for FakePair {
@@ -561,6 +653,7 @@ impl FakePair {
             reached: Arc::default(),
             ends,
             cell: Arc::new(watch::channel(false).0),
+            closed: Arc::default(),
         }
     }
 
@@ -596,6 +689,15 @@ impl AdmissionPair for FakePair {
         reserve();
         keyed.reach(2);
         std::future::ready(Some(keyed))
+    }
+
+    /// This fake's inherited pair is always open; only the greeted one can close.
+    fn closed(_: &Self) -> bool {
+        false
+    }
+
+    fn closed_greeted(greeted: &Self) -> bool {
+        greeted.closed.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn cell(greeted: &Self) -> watch::Receiver<bool> {
@@ -874,7 +976,7 @@ impl Prerequisites for Unready {
         panic!("accounts start only once ready")
     }
 
-    fn containment(&mut self) -> Result<Option<Arc<Job>>, BrainError> {
+    fn containment(&mut self, _: &SessionCustody) -> Result<Option<HelpersGate>, BrainError> {
         panic!("containment is asked only once ready")
     }
 }
@@ -950,7 +1052,7 @@ impl<F: FnMut()> Prerequisites for Checking<F> {
         panic!("no accounts start once the erase gate refused")
     }
 
-    fn containment(&mut self) -> Result<Option<Arc<Job>>, BrainError> {
+    fn containment(&mut self, _: &SessionCustody) -> Result<Option<HelpersGate>, BrainError> {
         panic!("no containment once the erase gate refused")
     }
 }
@@ -1056,11 +1158,101 @@ async fn the_stage_driver_fences_on_entry_before_asking_whether_its_ready() {
         let (_session, cell) = watch::channel(false);
         let mut root = Root::<NoItem>::new();
         assert_eq!(
-            Box::pin(root.stage(&mut Unready { ask: false }, &shell, by, &cell, &committed)).await,
+            Box::pin(root.stage(
+                &mut Unready { ask: false },
+                &shell,
+                by,
+                &cell,
+                || false,
+                &committed
+            ))
+            .await,
             Err(ParentBoundError::Refused),
             "lost: {lost}"
         );
     }
+}
+
+/// Records which thread drops it.
+struct DroppedOn(mpsc::Sender<std::thread::ThreadId>);
+
+impl Drop for DroppedOn {
+    fn drop(&mut self) {
+        self.0.send(std::thread::current().id()).ok();
+    }
+}
+
+/// Teardown leaves an unclaimed start's captures to the gate's thread, so a slow destructor can't
+/// hold up the dispatcher. Mutation: stop drops the unclaimed starts itself.
+#[test]
+fn a_stop_drops_no_unclaimed_start_on_its_own_thread() {
+    let admit: gate::Admit = Box::new(|| None);
+    let gate = HelpersGate::open(admit, Duration::from_millis(5)).expect("the gate");
+    let (sent, dropped) = mpsc::channel();
+    let capture = DroppedOn(sent);
+    gate.when_open(Box::new(move |_| drop(capture)));
+    assert!(gate.stop().is_none(), "no job was made");
+    let here = std::thread::current().id();
+    let on = dropped.recv_timeout(Duration::from_secs(10));
+    assert!(
+        matches!(on, Ok(thread) if thread != here),
+        "dropped unrun on the gate's thread: {on:?}"
+    );
+}
+
+/// A job that can't be made ends the gate for this start: starts already registered are dropped
+/// unrun, and a later one is refused. Mutation: a failed admission leaves the gate open.
+#[test]
+fn a_failed_admission_drops_every_start_and_takes_no_more() {
+    let (release, released) = mpsc::channel::<()>();
+    let admit: gate::Admit = Box::new(move || {
+        released.recv_timeout(Duration::from_secs(10)).ok();
+        Some(Err(io::ErrorKind::PermissionDenied.into()))
+    });
+    let gate = HelpersGate::open(admit, Duration::from_millis(5)).expect("the gate");
+    let (sent, first) = mpsc::channel::<()>();
+    gate.when_open(Box::new(move |_| sent.send(()).expect("sent")));
+    release.send(()).expect("the admission waits");
+    assert_eq!(
+        first.recv_timeout(Duration::from_secs(10)),
+        Err(mpsc::RecvTimeoutError::Disconnected),
+        "a registered start is dropped unrun"
+    );
+    let (sent, later) = mpsc::channel::<()>();
+    gate.when_open(Box::new(move |_| sent.send(()).expect("sent")));
+    assert_eq!(
+        later.try_recv(),
+        Err(mpsc::TryRecvError::Disconnected),
+        "a later start is refused at once"
+    );
+    assert!(gate.stop().is_none(), "no job was made");
+}
+
+/// A gate whose lock stays busy keeps retrying, runs no start, and stops retrying at teardown with
+/// no job. Mutations: a busy gate never retries; stop leaves the retries running.
+#[test]
+fn a_busy_gate_retries_until_teardown_and_runs_no_start() {
+    let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&tries);
+    let admit: gate::Admit = Box::new(move || {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        None
+    });
+    let count = || tries.load(std::sync::atomic::Ordering::SeqCst);
+    let gate = HelpersGate::open(admit, Duration::from_millis(5)).expect("the gate");
+    let (sent, ran) = mpsc::channel();
+    gate.when_open(Box::new(move |_| sent.send(()).expect("sent")));
+    let by = std::time::Instant::now() + Duration::from_secs(10);
+    while count() < 3 && std::time::Instant::now() < by {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(count() >= 3, "a busy lock is tried again");
+    assert!(gate.stop().is_none(), "no job was made");
+    std::thread::sleep(Duration::from_millis(50));
+    let stopped = count();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(count(), stopped, "no try after teardown");
+    assert!(ran.try_recv().is_err(), "no start ran");
 }
 
 #[test]
@@ -1073,6 +1265,7 @@ fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
             claude: Stage::Confirmed,
             account: Stage::Confirmed,
         },
+        helpers: Stage::Confirmed,
         item: Stage::Confirmed,
     };
     let quit = |quit| Settled {
@@ -1095,6 +1288,15 @@ fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
     assert_eq!(
         exit(&quitting, unconfirmed),
         Err(ParentBoundError::Incomplete)
+    );
+    let unreaped = Settled {
+        helpers: Stage::Failed,
+        ..quit(Quit::Complete)
+    };
+    assert_eq!(
+        exit(&quitting, unreaped),
+        Err(ParentBoundError::Incomplete),
+        "a helper unreaped at the join keeps a Quit from exiting 0"
     );
     for ended in [
         Ended::Lost,
@@ -1253,8 +1455,11 @@ mod first_light {
             Ok((held_accounts_until(profile, (), bound), Arc::default()))
         }
 
-        fn containment(&mut self) -> Result<Option<Arc<Job>>, BrainError> {
-            self.inner.containment()
+        fn containment(
+            &mut self,
+            custody: &SessionCustody,
+        ) -> Result<Option<HelpersGate>, BrainError> {
+            self.inner.containment(custody)
         }
     }
 
@@ -1411,6 +1616,11 @@ mod first_light {
     #[tokio::test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn a_root_serves_a_quit_cleanly_and_a_second_run_reopens_it() {
+        if crate::test_support::ran_in_child(
+            "startup::parent_bound::tests::first_light::a_root_serves_a_quit_cleanly_and_a_second_run_reopens_it",
+        ) {
+            return;
+        }
         let support = offline_fixture("fl-reopen");
         let product = support.join(DATA_DIR);
         let mut first = Offline::new();
@@ -1425,6 +1635,13 @@ mod first_light {
             "the open created the authority"
         );
         assert_eq!(entries(&product), sorted(&RAN), "no file log, nothing else");
+        let mut beside = vec![DATA_DIR.to_owned(), format!("{DATA_DIR}.helpers.lock")];
+        beside.sort();
+        assert_eq!(
+            entries(&support),
+            beside,
+            "the helpers gate opened the edition's lock beside the product folder"
+        );
         assert_eq!(
             budget.spent(),
             0,
@@ -1447,6 +1664,11 @@ mod first_light {
     #[tokio::test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn an_existing_empty_root_opens() {
+        if crate::test_support::ran_in_child(
+            "startup::parent_bound::tests::first_light::an_existing_empty_root_opens",
+        ) {
+            return;
+        }
         let support = offline_fixture("fl-existing");
         drop(SessionCustody::bootstrap_at(&support).expect("an earlier custody made the root"));
         std::fs::remove_file(support.join(DATA_DIR).join(SESSION_LOCK)).unwrap();
@@ -1464,6 +1686,11 @@ mod first_light {
     async fn a_moved_in_root_keeps_its_thread_but_quarantines_the_foreign_key() {
         use std::os::unix::fs::DirBuilderExt as _;
 
+        if crate::test_support::ran_in_child(
+            "startup::parent_bound::tests::first_light::a_moved_in_root_keeps_its_thread_but_quarantines_the_foreign_key",
+        ) {
+            return;
+        }
         let support = offline_fixture("fl-stale");
         let stale = support.join("stale");
         std::fs::DirBuilder::new()
@@ -1518,7 +1745,13 @@ mod first_light {
     #[tokio::test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn a_root_replaced_during_the_run_does_not_settle_clean() {
-        for reopened in [false, true] {
+        for (case, reopened) in [false, true].into_iter().enumerate() {
+            if crate::test_support::ran_case_in_child(
+                "startup::parent_bound::tests::first_light::a_root_replaced_during_the_run_does_not_settle_clean",
+                case,
+            ) {
+                continue;
+            }
             let support = offline_fixture("fl-swapped");
             let (product, moved) = (support.join(DATA_DIR), support.join("moved"));
             if reopened {
@@ -1606,6 +1839,11 @@ mod first_light {
     #[tokio::test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn a_legacy_refusal_leaves_only_custodys_lock_and_the_next_run_opens_it() {
+        if crate::test_support::ran_in_child(
+            "startup::parent_bound::tests::first_light::a_legacy_refusal_leaves_only_custodys_lock_and_the_next_run_opens_it",
+        ) {
+            return;
+        }
         let support = offline_fixture("fl-legacy");
         let mut pre = Offline::with(present);
         assert_eq!(
@@ -1640,9 +1878,15 @@ mod first_light {
             ("settings empty", &[(CONFIG_FILE, "")], true),
             ("store garbage", &[(STORE_FILE, SENTINEL)], false),
         ];
-        for (row, planted, opens) in rows {
+        for (case, (row, planted, opens)) in rows.into_iter().enumerate() {
             use std::os::unix::fs::PermissionsExt as _;
 
+            if crate::test_support::ran_case_in_child(
+                "startup::parent_bound::tests::first_light::a_leftover_root_opens_or_refuses_by_what_its_files_say",
+                case,
+            ) {
+                continue;
+            }
             let support = instance_fixture("fl-leftover");
             drop(SessionCustody::bootstrap_at(&support).expect("an earlier run's root"));
             let product = support.join(DATA_DIR);
@@ -1727,6 +1971,35 @@ mod first_light {
         std::fs::remove_dir(&product).expect("remove the stand-in");
         std::fs::rename(&moved, &product).expect("restore the root");
         clean(&support, &[SESSION_LOCK]);
+    }
+
+    /// A store whose first open went around the held folder's hook refuses the start, after the
+    /// open. Mutation: `open` skips the first-open observation.
+    #[test]
+    #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+    fn a_store_opened_around_the_hook_refuses_the_start() {
+        if crate::test_support::ran_in_child(
+            "startup::parent_bound::tests::first_light::a_store_opened_around_the_hook_refuses_the_start",
+        ) {
+            return;
+        }
+        let support = instance_fixture("fl-around");
+        let custody = custody_at(&support).expect("custody");
+        let product = support.join(DATA_DIR);
+        let names =
+            crate::store::held_names(&product.join(STORE_FILE), &product.join(AUTHORITY_FILE));
+        assert!(custody.lock().expect("real custody").hold_store(&names));
+        platform::unhook_store_open();
+        let mut acquired = false;
+        let opened = FirstLight::new(counted()).open(&custody, &mut acquired);
+        assert!(refused_root(&opened), "{:?}", opened.err());
+        assert!(acquired, "the store had opened");
+        drop(custody);
+        let left = entries(&product);
+        instance_fixture_clean(
+            &support,
+            &left.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
     }
 
     #[test]
@@ -2021,31 +2294,8 @@ mod first_light {
                 assert_eq!(std::fs::read(&target).unwrap(), before);
                 assert_eq!(
                     entries(&dir),
-                    sorted(&[
-                        SESSION_LOCK,
-                        STORE_FILE,
-                        LEGACY_STORE_FILE,
-                        AUTHORITY_FILE,
-                        "target"
-                    ])
-                );
-                let legacy = dir.join(LEGACY_STORE_FILE);
-                assert!(std::fs::symlink_metadata(&legacy).unwrap().is_file());
-                let (version, entries): (i64, i64) = rusqlite::Connection::open_with_flags(
-                    legacy,
-                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-                )
-                .unwrap()
-                .query_row(
-                    "SELECT (SELECT user_version FROM pragma_user_version), count(*) FROM sqlite_schema",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .unwrap();
-                assert_eq!(
-                    (version, entries),
-                    (0, 0),
-                    "adoption locked an empty database; refusal preceded the store thread's sweep"
+                    sorted(&[SESSION_LOCK, STORE_FILE, AUTHORITY_FILE, "target"]),
+                    "adoption removed the empty old file it made"
                 );
                 std::fs::remove_file(path).unwrap();
             }
@@ -2154,6 +2404,11 @@ mod first_light {
     async fn an_interrupted_root_recovers_both_commits() {
         use rusqlite::{Connection, OpenFlags};
 
+        if crate::test_support::ran_in_child(
+            "startup::parent_bound::tests::first_light::an_interrupted_root_recovers_both_commits",
+        ) {
+            return;
+        }
         let support = offline_fixture("fl-interrupted");
         assert_eq!(
             fixture_exit(&support, "interrupted_child"),

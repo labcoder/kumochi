@@ -34,7 +34,7 @@ fn a_real_read_call_ends_its_stamp_wait_on_cancellation_and_deadline() {
             crate::recall::Error::Timeout
         } else {
             control.cancel();
-            crate::recall::Error::Ended
+            crate::recall::Error::Cancelled
         };
         let reply = running.ack();
         let Input::ReadFinished(done) = reply else {
@@ -174,6 +174,7 @@ fn active_on(
         user: None,
         choice: None,
         connection: ConnectionTag(0),
+        help_instructions: None,
     });
     assert!(running.thread.send(StoreOp::BuildContext(build)));
     let reply = running.ack();

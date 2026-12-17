@@ -25,6 +25,8 @@ pub enum Code {
     InvalidUser,
     /// `chatpass_v2_scope_not_authorized` or `chatpass_v2_invalid_authorization_context`.
     NotAuthorized,
+    /// `invalid_request_error`: the request's shape was refused; `param` names the part.
+    InvalidRequest,
     /// Any other code; its text isn't kept.
     Other,
 }
@@ -43,6 +45,7 @@ impl Code {
             "chatpass_v2_scope_not_authorized" | "chatpass_v2_invalid_authorization_context" => {
                 Self::NotAuthorized
             }
+            "invalid_request_error" => Self::InvalidRequest,
             _ => Self::Other,
         }
     }

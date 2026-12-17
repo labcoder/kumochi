@@ -1,4 +1,4 @@
-use kumochi_protocol::message::ControlToBrain;
+use kumochi_protocol::message::{ControlToBrain, GestureId};
 
 use crate::custody::Enqueued;
 use crate::link::{InputCancel, LinkHandle, Session};
@@ -29,7 +29,27 @@ pub fn enqueue_hold_cancel<'a>(
     runs: &mut Runs,
     covered: impl IntoIterator<Item = &'a InputCancel>,
 ) -> Enqueued {
-    let Some(message) = runs.take_hold_cancel() else {
+    send_hold_cancel(link, session, runs.take_hold_cancel(), covered)
+}
+
+/// [`enqueue_hold_cancel`] of `gesture`'s debt alone: another hold's stays owed.
+pub fn enqueue_hold_cancel_of<'a>(
+    link: &LinkHandle,
+    session: Option<&Session>,
+    runs: &mut Runs,
+    gesture: GestureId,
+    covered: impl IntoIterator<Item = &'a InputCancel>,
+) -> Enqueued {
+    send_hold_cancel(link, session, runs.take_hold_cancel_of(gesture), covered)
+}
+
+fn send_hold_cancel<'a>(
+    link: &LinkHandle,
+    session: Option<&Session>,
+    owed: Option<ControlToBrain>,
+    covered: impl IntoIterator<Item = &'a InputCancel>,
+) -> Enqueued {
+    let Some(message) = owed else {
         return Enqueued::Covered;
     };
     let Some(session) = session else {

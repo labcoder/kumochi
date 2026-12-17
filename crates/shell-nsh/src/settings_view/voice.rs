@@ -4,11 +4,11 @@ use kumochi_protocol::message::{PartState, SttUnload, UserError};
 use kumochi_shell_core::settings::{
     STT_UNLOAD_OPTIONS, VoiceAction, VoiceIntent, VoiceModel, VoicePreference, VoiceSection,
 };
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::strings::Text;
 use nsh_base::{progress, theme};
 use nsh_core::element::{
-    Accessible as _, ElementRef, ElementTarget, IntoElement, ParentElement, Signal, Styled,
-    computed, dynamic, font_scale, px, view, when,
+    Accessible as _, Element, ElementRef, ElementTarget, IntoElement, ParentElement, Signal,
+    Styled, computed, dynamic, element_ref, font_scale, px, view, when,
 };
 
 use super::super::erase::Screen;
@@ -17,11 +17,13 @@ use super::super::shell::voice_settings::{
     MicrophoneView, Observation, SampleView, welcome_offers,
 };
 use super::{Mode, line};
+use crate::platform::{Aids as _, Os};
 use crate::ui::button::{Kind, action, action_button, compact};
 use crate::ui::dropdown::dropdown;
 use crate::ui::setting::{action_strip, row, title};
 use crate::ui::switch::switch;
 use crate::ui::text::caption;
+use crate::words::catalog;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VoicePress {
@@ -213,12 +215,13 @@ impl VoiceDisplay {
                         id: MicrophoneId::new("usb").expect("a valid id"),
                         name: "USB".to_owned(),
                     }]),
-                    access_unverified: false,
+                    access: kumochi_shell_core::settings::MicrophoneAccess::Allowed,
                 },
                 revision: 1,
                 selected: None,
                 busy: false,
                 failed: false,
+                captures: true,
             },
             speak_answers: on(),
             speak_restart_needed: false,
@@ -239,7 +242,7 @@ pub(super) fn content(
     press: impl Fn(VoicePress) + Clone + 'static,
     mode: Mode,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let listen = press.clone();
     let speak = press.clone();
     let hearing = press.clone();
@@ -269,6 +272,7 @@ pub(super) fn content(
         .child(toggle(
             local(Text::VoiceUse),
             line(move || (!use_voice().read_only).then(|| local(Text::VoiceUseHelp))),
+            element_ref(),
             use_voice,
             move |on| listen(VoicePress::UseVoice(on)),
         ))
@@ -297,6 +301,7 @@ pub(super) fn content(
                             .then(|| local(Text::SpokenRepliesRestartToHear))
                     })
                 })),
+            element_ref(),
             speak_answers,
             move |on| speak(VoicePress::SpeakAnswers(on)),
         ))
@@ -421,7 +426,7 @@ fn microphone_check(
                 check.notice.map(local).or_else(|| {
                     check.heard.then(|| {
                         screen.with(|s| {
-                            Strings::english().with_names(Text::OnboardingVoiceHeard, &s.assistant)
+                            catalog().with_names(Text::OnboardingVoiceHeard, &s.assistant)
                         })
                     })
                 })
@@ -485,7 +490,7 @@ fn microphone(
             Some((revision, Observation::Blocked)) => {
                 let press = press.clone();
                 action(
-                    local(Text::VoiceMicrophoneOpenWindowsSettings),
+                    local(Os::MICROPHONE_SETTINGS),
                     Kind::Secondary,
                     disabled,
                     move || press(VoicePress::MicrophonePrivacy(revision)),
@@ -516,14 +521,14 @@ fn microphone_item(place: usize) -> Option<usize> {
 }
 
 fn local(text: Text) -> String {
-    Strings::english().get(text)
+    catalog().get(text)
 }
 
 pub(super) fn feedback<T>(value: &Preference<T>) -> Option<String> {
     if value.pending {
         Some(local(Text::SettingsSaving))
     } else if let Some(error) = &value.error {
-        Some(Strings::english().error(error))
+        Some(catalog().error(error))
     } else {
         value.send_error.map(local)
     }
@@ -532,6 +537,7 @@ pub(super) fn feedback<T>(value: &Preference<T>) -> Option<String> {
 pub(super) fn toggle(
     label: String,
     note: impl IntoElement,
+    control: ElementRef,
     read: impl Fn() -> Preference<bool> + Copy + 'static,
     set: impl Fn(bool) + 'static,
 ) -> impl IntoElement {
@@ -548,6 +554,7 @@ pub(super) fn toggle(
                 },
                 set,
             )
+            .element_ref(&control)
             .accessibility_described_by(move || Option::<ElementTarget>::from(notes))
         },
     )
@@ -577,7 +584,7 @@ fn model(
     let summary = computed(move || {
         read_model().map(|m| {
             if m.supported {
-                Strings::english().voice_model_line(does, m.status, m.bytes)
+                catalog().voice_model_line(does, m.status, m.bytes)
             } else {
                 local(m.status)
             }
@@ -611,7 +618,7 @@ fn model(
                 m.request_error
                     .as_ref()
                     .or(m.failure.as_ref())
-                    .map(|error| Strings::english().error(error))
+                    .map(|error| catalog().error(error))
                     .or_else(|| m.notice.map(local))
             })
         }));
@@ -710,7 +717,7 @@ fn idle(screen: Signal<Screen>, press: impl Fn(VoicePress) + Clone + 'static) ->
 
 #[cfg(test)]
 mod tests {
-    use nsh_core::element::{Component, NoEvent, Root, Scope, signal};
+    use nsh_core::element::{Component, NoEvent, Root, Scope, element_ref, signal};
     use nsh_core::tailwind::state;
     use nsh_core::{AccessibilityRole, ApproxTextEngine, Core, MountItem, Points, Size};
 
@@ -749,12 +756,13 @@ mod tests {
                             id: id("usb"),
                             name: "USB".to_owned(),
                         }]),
-                        access_unverified: false,
+                        access: kumochi_shell_core::settings::MicrophoneAccess::Allowed,
                     },
                     revision: 1,
                     selected: Some(id("gone")),
                     busy: false,
                     failed: false,
+                    captures: true,
                 },
                 speak_answers: Preference::default(),
                 speak_restart_needed: false,
@@ -797,6 +805,7 @@ mod tests {
                 .child(toggle(
                     local(Text::SpeakAnswersAloud),
                     caption(local(Text::SpokenRepliesRestartToHear)),
+                    element_ref(),
                     saving,
                     |_| {},
                 ))
@@ -1054,10 +1063,15 @@ mod tests {
             for words in [
                 "Speech input isn’t available in this build.",
                 "Spoken replies aren’t available in this build.",
-                "Microphone access isn’t available in this build.",
             ] {
                 text_id(&items, words);
             }
+            // The Mac's microphone row is on: before its first read, it hasn't been checked.
+            text_id(&items, "Microphone access could not be checked.");
+            assert!(!items.iter().any(|item| matches!(
+                item,
+                MountItem::Text { text, .. } if &*text.text == "Microphone access isn’t available in this build."
+            )));
             for key in [Text::VoiceUse, Text::SpeakAnswersAloud] {
                 let (_, switch) = control(&items, &local(key));
                 assert_eq!(switch.state.checked, Some(Checked::True));

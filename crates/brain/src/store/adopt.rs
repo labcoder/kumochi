@@ -12,7 +12,6 @@
 //!
 //! Only the profile's store, a file named [`STORE_FILE`], has an old name.
 
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -38,7 +37,13 @@ pub(super) fn staged(db: &Path) -> PathBuf {
 /// Confirms a published copy while the old file remains, and copies the old file to a missing
 /// `db` when `create` is `OpenFlags::SQLITE_OPEN_CREATE`; see the module.
 pub(super) fn adopt(db: &Path, create: OpenFlags) -> Result<(), StoreError> {
-    adopt_with(db, create, vacuum, platform::confirm_file)
+    adopt_with(
+        db,
+        create,
+        platform::create_new_file,
+        vacuum,
+        platform::confirm_file,
+    )
 }
 
 /// Writes the locked old file's copy to `staged`.
@@ -46,11 +51,13 @@ pub(super) fn vacuum(old: &Connection, staged: &str) -> rusqlite::Result<()> {
     old.execute("VACUUM INTO ?1", [staged]).map(drop)
 }
 
-/// [`adopt`], writing the locked old file's copy to the staged name with `copy` and making a
-/// published file durable with `confirm`.
+/// [`adopt`], making a missing old file with `new_file`, which never replaces one, writing the locked
+/// old file's copy to the staged name with `copy` and making a published file durable with
+/// `confirm`.
 pub(super) fn adopt_with(
     db: &Path,
     create: OpenFlags,
+    new_file: impl FnOnce(&Path) -> io::Result<()>,
     copy: impl FnOnce(&Connection, &str) -> rusqlite::Result<()>,
     confirm: impl Fn(&Path) -> io::Result<()>,
 ) -> Result<(), StoreError> {
@@ -81,13 +88,21 @@ pub(super) fn adopt_with(
     // A missing old file is created empty and locked like a found one, so a build from before the
     // lock can't create and commit to it between this check and the publication: whatever it
     // wrote first is copied, and anything later finds the file busy until the store is published.
+    // Only a file this start's own exclusive create made is removed after the copy; one that
+    // another process made first is a found file.
+    let made = match new_file(&old) {
+        Ok(()) => true,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
+        Err(error) => return Err(StoreError::Adopt(error)),
+    };
+    // The file is there now, made or found, so SQLite doesn't create it: a dangling link at the
+    // name fails the open rather than having its target made.
     let conn = Connection::open_with_flags(
         &old,
-        OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_CREATE
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     conn.busy_timeout(Duration::ZERO)?;
+    conn.execute_batch("PRAGMA temp_store = MEMORY;")?;
     // The old file keeps its WAL as it was, whatever happens here.
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     // In exclusive locking mode the lock an exclusive transaction takes outlives it, in rollback and
@@ -114,6 +129,15 @@ pub(super) fn adopt_with(
             "the store's unfinished copy stays until the next start"
         );
     }
+    drop(conn);
+    // The file this start made has served its purpose once the copy is confirmed, so it goes now
+    // rather than waiting for the store thread's sweep, which a quick exit can beat.
+    if made
+        && copied.is_ok()
+        && let Err(error) = discard(&old, &DATABASE)
+    {
+        tracing::warn!(?error, "the old name stays until the store thread's sweep");
+    }
     copied
 }
 
@@ -128,7 +152,7 @@ fn failed(error: io::Error) -> StoreError {
 /// Removes the files named `main` with each of `suffixes`.
 fn discard(main: &Path, suffixes: &[&str]) -> Result<(), StoreError> {
     for suffix in suffixes {
-        match fs::remove_file(sidecar(main, suffix)) {
+        match platform::remove_file(&sidecar(main, suffix)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 return Err(StoreError::Adopt(error));
             }

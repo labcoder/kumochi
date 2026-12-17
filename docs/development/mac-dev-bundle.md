@@ -38,8 +38,7 @@ cargo xtask mac-bundle --shell nsh --first-light --key-paste \
    The [Keychain adapter](accounts.md#anthropic-api-key)
    requests no UI: stop on a runtime Keychain prompt. A build-time signing prompt is separate.
 3. Quit and relaunch the same bundle and profile. Verify the key is accepted without pasting
-   again. To check inference, select an Anthropic model and send one approved typed turn
-   (first light allows one model request per launch).
+   again. To check inference, select an Anthropic model and send one approved typed turn.
 4. Choose **Remove key… → Remove key**. Confirm **No key saved** now and after a second
    relaunch. This disconnects the key locally, not at the provider.
 
@@ -48,7 +47,7 @@ cargo xtask mac-bundle --shell nsh --first-light --key-paste \
 ```mermaid
 flowchart LR
   P[two profiles: development, or Developer ID with --beta] --> C{checked}
-  C --> B[cargo build: Dev shell, GPUI or NativeShell, and brain; both first-light features with --first-light]
+  C --> B[cargo build --profile bundle: Dev shell, GPUI or NativeShell, and brain; both first-light features with --first-light]
   B --> S[stage the bundle]
   S --> SB[sign the brain helper] --> SS[sign the shell app]
   SS --> V[verify signatures]
@@ -76,6 +75,14 @@ flowchart LR
   These checks read the profile's decoded contents without verifying Apple's signature on it, so
   they catch a wrong or stale profile early but aren't the authority: the system is, when it
   launches each app.
+- **The build.** `cargo build --profile bundle`. The workspace's `bundle` profile inherits
+  `dev` and pins debug assertions on, so the bundle is the Dev edition under the Dev names
+  whatever `dev` itself sets, and it carries the `[profile.dev.package]` overrides. It differs
+  in `opt-level = 3`, line-table debug info and no incremental cache. A plain dev build ran the shell's frame work unoptimized
+  (OSC-1794): on a 120 Hz MacBook Pro display the largest gap between frames while the peek
+  opened was 66 ms and while the panel opened 36 ms, against 28 ms and 19 ms optimized. A cold
+  build took about 5 minutes there at four jobs, inside the task's 30-minute limit, and its
+  artifacts go to `target/bundle`, beside a dev build's rather than over it.
 - **Layout.** `Kumochi Dev.app/Contents/MacOS/kumochi`, with the brain nested at
   `Contents/Helpers/kumochid.app` as a background-only app (`LSBackgroundOnly`). With
   `--shell nsh` the shell's executable is `kumochi-shell-nsh`'s `kumochi-nsh`, carried under the
@@ -89,6 +96,12 @@ flowchart LR
   so 256 pt at 2x and 512 pt are left for macOS to scale up. The shell's `Info.plist` carries
   `NSMicrophoneUsageDescription`, the text macOS shows when Kumochi first asks for microphone
   access: `mac-microphone-usage` from `locales/en/shell.ftl`, which must stay one plain line.
+- **Version.** Both `Info.plist`s carry the crate version as `CFBundleShortVersionString` and the
+  build's Unix time in seconds as `CFBundleVersion`. Every bundle shares the Dev identifier, and
+  LaunchServices opens the highest `CFBundleVersion` it has registered for it, so the newest
+  build wins over older copies left in other folders. Before this, every copy carried the same
+  version and LaunchServices could open a stale one (OSC-1741). A build time is used rather than
+  a git count, because two builds of one commit must still differ.
 - **Signing.** The brain helper is signed first, then the shell, each with hardened runtime, no
   timestamp (a beta being notarized gets Apple's secure timestamp), and exactly three entitlements: its App ID, its team, and two keychain groups (its
   App ID and the instance group). The App ID and both groups start with the profile's prefix; the
@@ -172,9 +185,10 @@ flowchart LR
   requirement (the bundle identifier and the signing certificate chain) and the TCC grants and
   keychain items that match it are unchanged; the icon only adds a sealed resource.
 - **After the launch check** the shell app, with the brain nested in it, is zipped with `ditto`
-  into the output folder and submitted with `xcrun notarytool submit --keychain-profile
-  kumochi-notary --wait --output-format json`, bounded at one hour. The zip is removed whatever
-  the verdict. It must be `Accepted` from a notarytool that exited 0; otherwise the task fails
-  with the submission id and the `notarytool log` command that shows why. The log can quote
-  paths, so the task doesn't fetch it. Then `xcrun stapler staple` attaches the ticket and
-  `xcrun stapler validate` checks it, so the app opens on another Mac without a network check.
+  (bounded at five minutes) into the output folder and submitted with `xcrun notarytool submit
+  --keychain-profile kumochi-notary --wait --output-format json`, bounded at one hour. The zip
+  is removed whatever the verdict. It must be `Accepted` from a notarytool that exited 0;
+  otherwise the task fails with the `notarytool log` command that shows why, naming the
+  submission id when notarytool gave one. The log can quote paths, so the task doesn't fetch it.
+  Then `xcrun stapler staple` attaches the ticket and `xcrun stapler validate` checks it, so the
+  app opens on another Mac without a network check.

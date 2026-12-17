@@ -2,8 +2,8 @@
 //! runs under an exact bound, and nothing raw in `Debug`.
 
 use kumochi_protocol::message::{
-    AssistantName, Effort, EventId, ModelChoice, ModelSlug, PageEventKind, RunId, ThreadId,
-    UserName,
+    AssistantName, Effort, EventId, HelpInstructions, MAX_HELP_CHARS, ModelChoice, ModelSlug,
+    PageEventKind, RunId, ThreadId, UserName,
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -172,7 +172,14 @@ fn snapshot(origin: Origin, user: Option<&str>) -> RunSnapshot {
             connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
         }),
         connection: ConnectionTag(7),
+        help_instructions: None,
     }
+}
+
+/// `snapshot` with the person's help instructions.
+fn with_help(mut snapshot: RunSnapshot, help: &str) -> RunSnapshot {
+    snapshot.help_instructions = Some(HelpInstructions::new(help).expect("valid help"));
+    snapshot
 }
 
 fn call(id: &str) -> CallId {
@@ -442,6 +449,110 @@ fn the_names_in_settings_win_over_names_in_earlier_turns() {
             "user: {instructions}"
         );
     }
+}
+
+#[test]
+fn the_help_box_joins_the_instructions_whole_and_an_empty_one_adds_nothing() {
+    use kumochi_protocol::message::ConnectionKind;
+
+    let mut world = world("ctx-help");
+    let main = world.main;
+    let (_, current) = world.run(Some(main), "ask", None);
+    // The Claude Code route adds no repair notes, so the two builds differ only by the help text.
+    let run = || {
+        let mut run = snapshot(Origin::Kumo, None);
+        run.choice.as_mut().expect("choice").connection = ConnectionKind::ClaudeCode;
+        run
+    };
+    let plain = world
+        .build(&run(), (main, current), Supplied::default(), BOUND)
+        .expect("built");
+    // Empty is no change: with none saved, the instructions carry no help at all.
+    assert!(
+        !plain.request.instructions.contains("keep this in mind"),
+        "no help framing without help"
+    );
+
+    let longest = "é".repeat(MAX_HELP_CHARS);
+    let helped = world
+        .build(
+            &with_help(run(), &longest),
+            (main, current),
+            Supplied::default(),
+            BOUND,
+        )
+        .expect("built");
+    let base = &plain.request.instructions;
+    let added = helped
+        .request
+        .instructions
+        .strip_prefix(base)
+        .expect("the app's instructions are unchanged and first");
+    let template = include_str!("../../prompts/help.md");
+    let (lead, end) = template.split_once("{help}").expect("one placeholder");
+    let (lead, end) = (lead.trim(), end.trim());
+    let lead_at = added.find(lead).expect("the app introduces the note");
+    let text_at = added.find(&longest).expect("the note");
+    let end_at = added.find(end).expect("the note closes");
+    assert_eq!(added.matches(&longest).count(), 1, "the whole text, once");
+    assert!(
+        lead_at < text_at && text_at < end_at,
+        "framed whole and closed"
+    );
+    assert!(!added.contains('{'), "no placeholder is read as one");
+
+    // A task's role gets it too, from the same builder.
+    let (task, task_run) = world.run(None, "task ask", None);
+    let tasked = world
+        .build(
+            &with_help(snapshot(Origin::Task(task), None), "Answer in Spanish."),
+            (task, task_run),
+            Supplied::default(),
+            BOUND,
+        )
+        .expect("built");
+    assert!(tasked.request.instructions.contains("Answer in Spanish."));
+    assert!(
+        tasked
+            .request
+            .instructions
+            .contains("This conversation is a task")
+    );
+}
+
+/// The app's own rules appended after the instructions stay outside the person's closed note.
+#[test]
+fn the_help_note_closes_before_the_rules_appended_after_it() {
+    use kumochi_protocol::message::ConnectionKind;
+
+    let mut world = world("ctx-help-frame");
+    let main = world.main;
+    let (_, current) = world.run(Some(main), "ask", None);
+    let mut run = snapshot(Origin::Kumo, None);
+    run.choice.as_mut().expect("choice").connection = ConnectionKind::ChatGpt;
+    let built = world
+        .build(
+            &with_help(run, "Answer in Spanish."),
+            (main, current),
+            Supplied::default(),
+            BOUND,
+        )
+        .expect("built");
+    let text = &built.request.instructions;
+    let template = include_str!("../../prompts/help.md");
+    let (lead, end) = template.split_once("{help}").expect("one placeholder");
+    let (lead, end) = (lead.trim(), end.trim());
+    let repair = include_str!("../../prompts/repair-notes.md").trim_end();
+    let lead_at = text.find(lead).expect("the app introduces the note");
+    let help_at = text.find("Answer in Spanish.").expect("the note");
+    let end_at = text.find(end).expect("the note closes");
+    let repair_at = text
+        .find(repair)
+        .expect("ChatGPT is sent repair notes when tools are offered");
+    assert!(
+        lead_at < help_at && help_at < end_at && end_at < repair_at,
+        "the note closes before the app's later rules"
+    );
 }
 
 #[test]
@@ -2822,6 +2933,56 @@ fn a_screenshot_arrives_before_its_purpose_on_each_route() {
     }
 }
 
+#[test]
+fn every_engine_carries_the_help_instructions() {
+    use crate::engines::{anthropic, chat, claude_code, responses};
+    use kumochi_protocol::message::ConnectionKind;
+
+    const FIRST: &str = "Answer in Spanish, briefly.";
+    const SECOND: &str = "Keep code in English.";
+    let request = |connection| {
+        let mut choice = snapshot(Origin::Kumo, None).choice.expect("choice");
+        choice.connection = connection;
+        ModelRequest {
+            choice: Some(choice),
+            instructions: format!("The app's rules.\n\n{FIRST}\n{SECOND}"),
+            input: vec![message(Role::User, "hola")],
+            tools: Vec::new(),
+        }
+    };
+    for connection in [
+        ConnectionKind::ChatGpt,
+        ConnectionKind::AnthropicKey,
+        ConnectionKind::ClaudeCode,
+        ConnectionKind::LocalChat,
+    ] {
+        let request = request(connection);
+        let wire = match connection {
+            ConnectionKind::ChatGpt => responses::body(&request)
+                .expect("Responses body")
+                .to_string(),
+            ConnectionKind::AnthropicKey => {
+                let (body, _) =
+                    anthropic::encode::body(&request, ConnectionTag(7)).expect("Messages body");
+                String::from_utf8(body.sent().to_vec()).expect("utf-8")
+            }
+            ConnectionKind::ClaudeCode => {
+                String::from_utf8(claude_code::seed::encode(&request)).expect("utf-8")
+            }
+            ConnectionKind::LocalChat => String::from_utf8(
+                chat::encode(&ModelSlug::new("local-model").expect("slug"), &request)
+                    .expect("chat body")
+                    .json()
+                    .to_vec(),
+            )
+            .expect("utf-8"),
+        };
+        for line in [FIRST, SECOND] {
+            assert_eq!(wire.matches(line).count(), 1, "{connection:?}: {line}");
+        }
+    }
+}
+
 /// What each route is sent of the drawing line, read from the bytes it sends: the Responses
 /// request's line, Claude Code's seed and the Anthropic key's Messages body.
 #[test]
@@ -3026,4 +3187,43 @@ fn a_call_answered_only_in_a_later_run_is_a_bad_cut() {
         super::build::runs(&snapshot, across, RunId(2)),
         Err(BuildError::InvalidCut)
     ));
+}
+
+#[test]
+fn an_unpaired_chatgpt_call_replays_as_text() {
+    let mut world = world("ctx-unpaired-call");
+    let main = world.main;
+    let (_, high) = world.store.high_water().expect("ids");
+    let at = (main, RunId(high.0 + 1));
+    world
+        .store
+        .begin_turn(main, None, at.1, "ask")
+        .expect("turn");
+    let reasoning = json!({ "type": "reasoning", "encrypted_content": "sealed" });
+    round(
+        &mut world,
+        at,
+        "Looking.",
+        &[
+            reasoning,
+            said("assistant", "Looking."),
+            call_item("c1"),
+            call_item("c2"),
+        ],
+        &["c2"],
+    );
+    world
+        .store
+        .end_run(at.0, at.1, &[], RunEnd::Done)
+        .expect("ended");
+    let (_, next) = world.run(Some(main), "next", None);
+    assert_eq!(
+        next_input(&world, next, 7),
+        [
+            said("user", "ask"),
+            said("assistant", "Looking."),
+            next_ask()
+        ],
+        "one unanswered call makes the run text, so no call or result travels"
+    );
 }

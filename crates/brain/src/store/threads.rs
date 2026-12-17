@@ -222,9 +222,9 @@ impl Store {
     /// Stores a local task's turn bound to the local server `tag` names, with what its screen
     /// carried as [`Store::begin_held_turn`] keeps it, in one transaction: a task with no binding
     /// takes `tag` only while it has no runs or events beyond model-change lines, and a bound one
-    /// only under the same tag. Answers false, with nothing written, for anything else: a thread
-    /// that isn't a live task with a valid saved local choice, an unbound task with history, or
-    /// another server's tag.
+    /// only under the same tag. Answers [`LocalBind::Bound`] once the turn is written; otherwise
+    /// nothing is written and it says why: a thread that isn't a live task with a valid saved local
+    /// choice, an unbound task with history, or another server's tag.
     ///
     /// # Errors
     /// As [`Store::begin_turn`].
@@ -235,7 +235,7 @@ impl Store {
         run: RunId,
         text: &str,
         screen: Option<kumochi_protocol::message::HeldScreen>,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<LocalBind, StoreError> {
         let (thread, run) = (
             sql_id(thread.0, StoreError::NoThread)?,
             sql_id(run.0, StoreError::NoRun)?,
@@ -243,22 +243,36 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if !bind_local(&tx, thread, tag)? {
-            return Ok(false);
+        let bind = bind_local(&tx, thread, tag)?;
+        if bind != LocalBind::Bound {
+            return Ok(bind);
         }
         insert_turn(&tx, (thread, run, None), text, screen, now_ms())?;
         tx.commit()?;
-        Ok(true)
+        Ok(LocalBind::Bound)
     }
 }
 
+/// What binding a local turn to its server came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LocalBind {
+    /// The task is bound to this server; the turn may be written.
+    Bound,
+    /// The task is bound to another server. A task never moves, so this refuses.
+    Moved,
+    /// The thread can't take this server at all: another route, a zero tag, or an unbound task
+    /// with history.
+    Refused,
+}
+
 /// Binds `thread` to the local server `tag` names, as [`Store::begin_local_turn`] says, before
-/// its turn is written in the same transaction; false, with nothing written, where it refuses.
+/// its turn is written in the same transaction; what it came to, with nothing written unless
+/// [`LocalBind::Bound`].
 pub(super) fn bind_local(
     tx: &rusqlite::Connection,
     thread: i64,
     tag: ConnectionTag,
-) -> Result<bool, StoreError> {
+) -> Result<LocalBind, StoreError> {
     let row: Option<LocalRow> = tx
         .query_row(
             "SELECT model, effort, connection, local_tag,
@@ -289,22 +303,22 @@ pub(super) fn bind_local(
             }
         )
     }) else {
-        return Ok(false);
+        return Ok(LocalBind::Refused);
     };
     let wanted = local_tag(tag);
     match (row.bound, wanted) {
-        (_, None) => return Ok(false),
-        (Some(bound), Some(wanted)) if bound != wanted => return Ok(false),
-        (Some(_), Some(_)) => {}
-        (None, Some(_)) if row.used => return Ok(false),
+        (_, None) => Ok(LocalBind::Refused),
+        (Some(bound), Some(wanted)) if bound != wanted => Ok(LocalBind::Moved),
+        (Some(_), Some(_)) => Ok(LocalBind::Bound),
+        (None, Some(_)) if row.used => Ok(LocalBind::Refused),
         (None, Some(wanted)) => {
             tx.execute(
                 "UPDATE threads SET local_tag = ?2 WHERE id = ?1",
                 params![thread, wanted],
             )?;
+            Ok(LocalBind::Bound)
         }
     }
-    Ok(true)
 }
 
 /// What a local turn's write reads of its thread first.

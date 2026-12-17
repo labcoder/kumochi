@@ -10,21 +10,26 @@ use objc2_core_audio::{
     AudioDeviceStart, AudioDeviceStop, AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize,
     AudioObjectHasProperty, AudioObjectID, AudioObjectPropertyAddress, AudioObjectSetPropertyData,
     kAudioDevicePropertyBufferFrameSize, kAudioDevicePropertyDeviceIsAlive,
-    kAudioDevicePropertyHogMode, kAudioDevicePropertyIOProcStreamUsage,
+    kAudioDevicePropertyDeviceUID, kAudioDevicePropertyHogMode,
+    kAudioDevicePropertyIOProcStreamUsage, kAudioDevicePropertyIsHidden,
     kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyStreams,
     kAudioDevicePropertyUsesVariableBufferFrameSizes, kAudioHardwarePropertyDefaultInputDevice,
-    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
-    kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
-    kAudioObjectUnknown, kAudioStreamPropertyIsActive, kAudioStreamPropertyVirtualFormat,
+    kAudioHardwarePropertyDevices, kAudioObjectPropertyElementMain, kAudioObjectPropertyName,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
+    kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject, kAudioObjectUnknown,
+    kAudioStreamPropertyIsActive, kAudioStreamPropertyVirtualFormat,
 };
 use objc2_core_audio_types::AudioStreamBasicDescription;
+use objc2_core_foundation::{CFRetained, CFString};
 
+use super::InputDevice;
 use super::block::IoBlock;
 use super::source::{Device, Hal, Input};
 use crate::platform::macos::permission::{self, Permission};
 use crate::platform::microphone::MicError;
 
-/// The most streams in one scope whose usage this adapter sets; a device with more refuses.
+/// The most streams in one scope whose usage this adapter sets; a device with more refuses. The
+/// device list is held to it too.
 const MAX_STREAMS: usize = 64;
 /// A stream's usage flag: off, or on for the IO proc.
 const OFF: u32 = 0;
@@ -98,12 +103,17 @@ fn has(object: AudioObjectID, selector: u32, scope: u32) -> bool {
 /// The device's streams in `scope`. A list that changes size between its two reads is
 /// `Unavailable`; more than `MAX_STREAMS` is `Format`.
 fn streams(device: AudioObjectID, scope: u32) -> Result<Vec<AudioObjectID>, MicError> {
-    let address = address(kAudioDevicePropertyStreams, scope);
+    ids(device, kAudioDevicePropertyStreams, scope)
+}
+
+/// The object ids `object`'s `selector` lists in `scope`, as `streams` reads them.
+fn ids(object: AudioObjectID, selector: u32, scope: u32) -> Result<Vec<AudioObjectID>, MicError> {
+    let address = address(selector, scope);
     let mut size = 0_u32;
     // SAFETY: the address and size outlive the call.
     ok(unsafe {
         AudioObjectGetPropertyDataSize(
-            device,
+            object,
             NonNull::from(&address),
             0,
             ptr::null(),
@@ -119,7 +129,7 @@ fn streams(device: AudioObjectID, scope: u32) -> Result<Vec<AudioObjectID>, MicE
     // SAFETY: `ids` has `size` writable bytes, and the address and size outlive the call.
     ok(unsafe {
         AudioObjectGetPropertyData(
-            device,
+            object,
             NonNull::from(&address),
             0,
             ptr::null(),
@@ -337,6 +347,63 @@ impl Hal for CoreAudio {
     }
 }
 
+/// Every live, visible device with an input stream, by UID and name. Reading them needs no
+/// permission and opens nothing. None when the system's list can't be read; a device that can't
+/// be read, as one unplugged meanwhile, is left out.
+pub(super) fn input_devices() -> Option<Vec<InputDevice>> {
+    let system = AudioObjectID::try_from(kAudioObjectSystemObject).ok()?;
+    let devices = ids(
+        system,
+        kAudioHardwarePropertyDevices,
+        kAudioObjectPropertyScopeGlobal,
+    )
+    .ok()?;
+    Some(devices.into_iter().filter_map(input_device).collect())
+}
+
+fn input_device(device: AudioObjectID) -> Option<InputDevice> {
+    let global = kAudioObjectPropertyScopeGlobal;
+    let alive = read::<u32>(device, kAudioDevicePropertyDeviceIsAlive, global).ok()? != 0;
+    let hidden = has(device, kAudioDevicePropertyIsHidden, global)
+        && read::<u32>(device, kAudioDevicePropertyIsHidden, global).ok()? != 0;
+    if !alive
+        || hidden
+        || streams(device, kAudioObjectPropertyScopeInput)
+            .ok()?
+            .is_empty()
+    {
+        return None;
+    }
+    Some(InputDevice {
+        uid: string(device, kAudioDevicePropertyDeviceUID)?,
+        name: string(device, kAudioObjectPropertyName)?,
+    })
+}
+
+/// A `CFString` property, which Core Audio hands over retained.
+fn string(object: AudioObjectID, selector: u32) -> Option<String> {
+    let address = address(selector, kAudioObjectPropertyScopeGlobal);
+    let expected = u32::try_from(size_of::<*const CFString>()).ok()?;
+    let mut size = expected;
+    let mut value: *const CFString = ptr::null();
+    // SAFETY: the address and size outlive the call, and `value` has room for one pointer.
+    ok(unsafe {
+        AudioObjectGetPropertyData(
+            object,
+            NonNull::from(&address),
+            0,
+            ptr::null(),
+            NonNull::from(&mut size),
+            NonNull::from(&mut value).cast(),
+        )
+    })
+    .ok()?;
+    let value = NonNull::new(value.cast_mut())?;
+    // SAFETY: Core Audio returned this string with a +1 retain count, which this takes over.
+    let value = unsafe { CFRetained::from_raw(value) };
+    (size == expected).then(|| value.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::c_void;
@@ -407,6 +474,20 @@ mod tests {
             }
             assert!(Instant::now() < until, "native capture must make progress");
             thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// A plain test binary has no microphone permission, so a full list here shows the listing
+    /// needs none.
+    #[test]
+    #[ignore = "needs a Mac with an input device; run `cargo test -p kumochi-shell-core --lib \
+                platform::macos::microphone::core_audio::tests::inputs_list_without_permission_or_a_stream \
+                -- --ignored --exact`"]
+    fn inputs_list_without_permission_or_a_stream() {
+        let inputs = super::input_devices().expect("the device list reads");
+        assert!(!inputs.is_empty(), "this Mac lists an input");
+        for input in &inputs {
+            assert!(!input.uid.is_empty() && !input.name.trim().is_empty());
         }
     }
 

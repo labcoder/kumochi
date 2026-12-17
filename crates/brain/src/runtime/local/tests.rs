@@ -517,6 +517,45 @@ fn serve_text(listener: TcpListener) -> tokio::task::JoinHandle<Vec<u8>> {
     })
 }
 
+/// An engine for a tag whose server is gone refuses as moved, and one for no tag keeps the
+/// dormant reason: neither reaches whatever server runs now.
+#[tokio::test]
+async fn an_engine_for_a_tag_with_no_server_is_moved_and_no_tag_stays_dormant() {
+    use crate::engines::{EngineFailure, Finish, TurnEvent};
+
+    let scratch = Scratch::new("local-engine-gone");
+    let mut brain = test_support::brain(&scratch, "");
+    let model = ModelSlug::new("local-model").expect("slug");
+    let (listener, server) = bound().await;
+    brain
+        .set_local_server(Some((server, model.clone(), ConnectionTag(5))))
+        .expect("set");
+    brain.set_local_server(None).expect("removed");
+    let picture = crate::context::Jpeg::sealed(
+        zeroize::Zeroizing::new(vec![0xFF, 0xD8, 0xFF, 0xD9]),
+        [8, 8],
+        None,
+    );
+    for (tag, reason) in [
+        (Some(ConnectionTag(5)), ErrorKey::LocalMoved.into()),
+        (None, crate::coordinator::model_unavailable()),
+    ] {
+        let events = pictured_round(&*brain.local_engine_on(tag), &model, picture.clone()).await;
+        assert_eq!(
+            events.last(),
+            Some(&TurnEvent::Finished(Finish::Failed(EngineFailure::Access(
+                Some(reason)
+            )))),
+            "{tag:?}"
+        );
+    }
+    assert!(
+        timeout(QUIET, listener.accept()).await.is_err(),
+        "the engine connected"
+    );
+    brain.close().await;
+}
+
 /// A planted picture reaches only the server its run was admitted under, while that server is
 /// still the tag's, though the server it replaced still listens: an engine built for the replaced
 /// server, or asked for under its tag, connects to neither, even under a picture grant, and the

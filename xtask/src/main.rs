@@ -17,6 +17,9 @@ mod check_core;
 mod check_platform_cfg;
 #[cfg(windows)]
 mod gate;
+// The gate build is Windows-only; its folder rule is tested everywhere.
+#[cfg(any(windows, test))]
+mod gate_target;
 #[cfg(windows)]
 mod hermetic;
 #[cfg(windows)]
@@ -91,8 +94,10 @@ tasks:
   measure-gate <path-session.txt>
                     gate-session's measured phases with hover-gate's opener;
                     no Ready and no feel verdicts
-  hold-gate <path-session.txt> [--prebuilt <shell-sha256> <brain-sha256>] [--speech <models-dir> <natives-dir>]
-                    hover-gate's opener; AltGr row, --speech adds Listening with the microphone
+  hold-gate <path-session.txt> [--nsh] [--prebuilt <shell-sha256> <brain-sha256>] [--speech <models-dir> <natives-dir>]
+                    hover-gate's opener; AltGr row, --speech adds Listening with the microphone;
+                    --nsh marks the pinned pair as NativeShell's and is refused: these trials
+                    need GPUI's observer and input diagnostics
   draw-timing <path-session.txt> [--narrated <fps> <models-dir> | --nsh] [--prebuilt] <shell-sha256> <brain-sha256>
                     one offline paint timing trial (90 s plus teardown); --narrated speaks it at a
                     frame cap into skew.txt, and draw-timing summarize <skew.txt>... adds trials up;
@@ -103,19 +108,22 @@ tasks:
   input-quiet <seconds>
                     observe raw input on a hidden window for 1..120 seconds;
                     class, motion and marker only; no keys/text or injected input
-  bench idle [--duration 1..60] [--baseline <checkout> | --prebuilt <shell-sha256> <brain-sha256>]
+  bench idle [--duration 1..60] [--baseline <checkout> | --prebuilt <shell-sha256> <brain-sha256> [--nsh]]
              [--panel | --onboarding] [--paint-check]
                     release idle CPU/private bytes on the reference machine (default 60s)
                     refuses existing product processes; normal-priority launch,
                     30s settle, GetProcessTimes + private bytes, bounded autoquit;
-                    --paint-check runs a separate instrumented dock check, current shell only;
+                    --panel adds GPUI's --smoke and opens its panel; --paint-check
+                    adds GPUI's --input-diagnostics and --settle-after-ms and
+                    requires no dock frame from the settle to Quit; both refuse on
+                    a NativeShell (--nsh) pair;
                     CPU is percent of one core, not the whole machine;
                     three 2s saturated-thread trials calibrate the highest cycle rate
                     before launch; cycles CPU is the gate, GetProcessTimes stays beside it
                     baseline builds that checkout's images and closes its own shell window
                     prebuilt verifies sibling release Gate images and never starts Cargo
-                    panel opens the current shell's panel before settling, without input
-                    the current shell must paint no dock frame from the settle to Quit
+                    --nsh: the pinned pair is NativeShell's, which takes only the quit
+                    deadline
   bench render      the renderer's hand-over measurement in release on the default adapter:
                     direct present, thread-less turn and stage thread, paced at the refresh
   bench painter     the painter's owner-thread measurement in release: recording alone

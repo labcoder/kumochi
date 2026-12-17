@@ -166,7 +166,7 @@ impl Coordinator {
             let unborn: Vec<ThreadId> = self
                 .ending
                 .iter()
-                .chain(self.current.as_ref())
+                .chain(self.current.owned())
                 .filter_map(|run| match &run.begin {
                     Some(StoreOp::BeginTurn {
                         thread,
@@ -188,7 +188,7 @@ impl Coordinator {
                     request: slot.request,
                     thread: slot.thread,
                     control: Control::new(slot.deadline.into_std())
-                        .observe(Arc::clone(&slot.cancel)),
+                        .owned_by(Arc::clone(&slot.cancel)),
                 })));
             }
         }
@@ -224,7 +224,6 @@ impl Coordinator {
                 return true;
             }
             slot.expired = true;
-            slot.cancel.store(true, Ordering::SeqCst);
             if slot.session == choices.session {
                 effects.push(Effect::Control(ControlToShell::ThreadModelRead {
                     request: slot.request,

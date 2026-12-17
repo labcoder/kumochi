@@ -203,6 +203,8 @@ pub struct Connections {
     paste: PasteAdmission,
     github: GitHubConnections,
     github_admitted: GitHubAdmission,
+    /// A visible host shows the GitHub row, so the automatic listing may run.
+    github_shown: bool,
     /// The plan sign-ins Welcome asked for, by provider index.
     welcome: [SignInMark; 2],
 }
@@ -226,19 +228,28 @@ impl Connections {
         }
     }
 
-    /// Enter the section and request the saved GitHub account's repositories if unlisted.
-    pub fn open(&mut self, send: impl FnOnce(ControlToBrain) -> bool) {
-        if !self.open {
-            self.open = true;
+    /// Enter the section from one host. Only a Settings host shows the GitHub row, so only it
+    /// starts the automatic listing of the saved account's repositories.
+    pub fn open(&mut self, surface: Surface, send: impl FnOnce(ControlToBrain) -> bool) {
+        self.open = true;
+        if surface == Surface::Settings && !self.github_shown {
+            self.github_shown = true;
             self.github.open_accounts_visit(self.session);
             self.list_repositories(send);
         }
     }
 
-    /// End the visit and retire controls from the closed view.
+    /// End the last host's visit and retire controls from the closed view.
     pub fn close(&mut self) {
         self.open = false;
         self.origins = Default::default();
+        self.github_hidden();
+    }
+
+    /// No visible host shows the GitHub row: drop the unsent listing intent. A listing
+    /// already sent keeps running.
+    pub fn github_hidden(&mut self) {
+        self.github_shown = false;
         self.github.close_accounts_visit();
     }
 

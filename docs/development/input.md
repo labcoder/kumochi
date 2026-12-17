@@ -84,6 +84,11 @@ its own device's break, and stale known makes cannot be passed as new presses. T
 also owns the bounded active-coverage watchdog: it must report expiry as uncertainty before
 accepting another edge. The reducer's gesture deadline only governs hold and tap timing.
 
+A gesture event (`EventTime`) carries the layout it was read in only as an opaque `KeyLayout`
+token, which the platform's `layout_current` judges: Windows compares it with the foreground
+thread's layout, the Mac counts every event current because a keycode is a physical position, and
+a system with no key reader counts none current.
+
 Right Alt and Esc are never participants. AltGr arrives as a synthetic left Ctrl followed by
 right Alt, so with Win held it can briefly complete left Ctrl+Win. The right Alt edge, reported
 as another key or as uncertainty, cancels that candidate when it arrives. Nothing guarantees
@@ -325,11 +330,12 @@ through each system's decoder and expects the same decisions.
 
 - **No prompt but the user's.** `arm` reads Input Monitoring with `CGPreflightListenEventAccess`
   and, without the grant, returns `NotGranted` before anything is made. Only the shortcut
-  section's **Allow Input Monitoring…**, shown for `NotGranted` alone, asks, through
-  `<Os as Keys>::ask` (`keys::ask` in shell-core). It reads the answer with `IOHIDCheckAccess`,
-  which never prompts. While the user hasn't answered, it calls `CGRequestListenEventAccess`,
-  which prompts once. Once they have, it opens System Settings at Privacy & Security, Input
-  Monitoring, since macOS doesn't prompt again. A grant takes effect when Kumochi is reopened:
+  section's **Allow Input Monitoring…**, shown for `NotGranted` alone, asks, through the
+  permissions machine and the Mac's permissions backend (permissions.md, "The pump" and "The
+  backend"). It reads the answer with `IOHIDCheckAccess`, which never prompts. While the user hasn't answered,
+  it calls `CGRequestListenEventAccess`, which prompts once. Once they have, it opens System
+  Settings at Privacy & Security, Input Monitoring (the fixed links live in shell-core's
+  `platform/macos/privacy.rs`), since macOS doesn't prompt again. A grant takes effect when Kumochi is reopened:
   `KeysLost` stays final for the process.
 - **Common modes.** The tap's source and its one timer run in `kCFRunLoopCommonModes`, so a menu
   being tracked doesn't stall a chord edge or a deadline.
