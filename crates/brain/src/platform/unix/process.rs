@@ -105,6 +105,8 @@ struct Shared {
 #[derive(Debug)]
 struct JobState {
     dropped: bool,
+    /// Spawns between their check and their registration, made with this lock free.
+    launching: usize,
     /// Strong until reaped, so no handle's drop gives up a reap.
     children: Vec<Arc<Child>>,
 }
@@ -170,6 +172,7 @@ impl Job {
         let shared = Arc::new(Shared {
             state: Mutex::new(JobState {
                 dropped: false,
+                launching: 0,
                 children: Vec::new(),
             }),
             dropped: Condvar::new(),
@@ -197,14 +200,16 @@ impl Job {
     }
 
     /// Refuses new workers from now on, waiting for no lock, so teardown can call it on the
-    /// dispatcher. A spawn reads the refusal under the job's state lock and registers its child
-    /// before letting go of it, and a retirement after this takes that lock to list the children,
-    /// so each spawn is either refused or listed.
+    /// dispatcher. A spawn reads the refusal under the job's state lock before it makes the
+    /// process and again when it registers the child: one refused before is never made, and one
+    /// made across the refusal is ended at its registration.
     pub(crate) fn refuse(&self) {
         self.shared.refusing.store(true, Ordering::SeqCst);
     }
 
     /// Kills every registered child that's still running, then waits for their reaps until `by`.
+    /// It waits on no spawn: one still being made is ended at its registration if the job refuses
+    /// workers by then.
     ///
     /// # Errors
     /// Fails when a child can't be signalled or its custody is lost, or a killed child isn't
@@ -229,9 +234,18 @@ impl Job {
     /// now included.
     ///
     /// # Errors
-    /// `TimedOut` while one still runs, `NotFound` when one's custody is lost.
+    /// `WouldBlock` while a worker is still being made, `TimedOut` while one still runs,
+    /// `NotFound` when one's custody is lost.
     pub(crate) fn all_reaped(&self) -> io::Result<()> {
-        let children = lock(&self.shared.state).children.clone();
+        let state = lock(&self.shared.state);
+        if state.launching > 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "a worker is still being made",
+            ));
+        }
+        let children = state.children.clone();
+        drop(state);
         settle(children, Some(Instant::now()), |child| child.observe())
     }
 
@@ -284,41 +298,68 @@ impl Job {
         let program = CString::new(exe.as_os_str().as_bytes())?;
         let argument = CString::new(arg)?;
         let _spawning = crate::platform::spawn_lock();
+        {
+            let mut state = lock(&job.shared.state);
+            if job.shared.refusing.load(Ordering::SeqCst) {
+                return Err(io::Error::other("the job was shut down"));
+            }
+            if auto_reaps() {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            // Before the spawn, so zombies of dropped helpers can't keep a retry from a free slot.
+            state
+                .children
+                .retain(|child| !matches!(child.observe(), Custody::Reaped(_)));
+            state.launching += 1;
+        }
+        // Made with the job's lock free, so no retirement or join waits on a slow spawn.
+        let made = launch(&program, &argument, inherited);
         let mut state = lock(&job.shared.state);
-        if job.shared.refusing.load(Ordering::SeqCst) {
-            return Err(io::Error::other("the job was shut down"));
-        }
-        if auto_reaps() {
-            return Err(io::ErrorKind::Unsupported.into());
-        }
-        // Before the spawn, so zombies of dropped helpers can't keep a retry from a free slot.
-        state
-            .children
-            .retain(|child| !matches!(child.observe(), Custody::Reaped(_)));
-        let (stdin, child_stdin) = {
-            let (read, write) = io::pipe()?;
-            (OwnedFd::from(write), OwnedFd::from(read))
-        };
-        let (stdout, child_stdout) = {
-            let (read, write) = io::pipe()?;
-            (OwnedFd::from(read), OwnedFd::from(write))
-        };
-        let pid = spawn(&program, &argument, &child_stdin, &child_stdout, inherited)?;
+        state.launching -= 1;
+        let (pid, pipes) = made?;
         let child = Arc::new(Child {
             pid,
             status: Mutex::new(Custody::Running),
         });
         state.children.push(Arc::clone(&child));
+        let refused = job.shared.refusing.load(Ordering::SeqCst);
+        drop(state);
+        if refused {
+            // A retirement may have listed the children before this one: it ends here, and stays
+            // registered for the join and the reaper.
+            child.kill().ok();
+            return Err(io::Error::other("the job was shut down"));
+        }
         let helper = Helper {
             pid: u32::try_from(pid).map_err(|_| io::ErrorKind::InvalidData)?,
             child,
         };
-        let pipes = ChildPipes {
-            stdin: File::from(stdin),
-            stdout: File::from(stdout),
-        };
         Ok((helper, pipes))
     }
+}
+
+/// Makes the two pipes and the process for one worker.
+fn launch(
+    program: &CString,
+    argument: &CString,
+    inherited: Option<&OwnedFd>,
+) -> io::Result<(libc::pid_t, ChildPipes)> {
+    #[cfg(test)]
+    faults::pause_spawn();
+    let (stdin, child_stdin) = {
+        let (read, write) = io::pipe()?;
+        (OwnedFd::from(write), OwnedFd::from(read))
+    };
+    let (stdout, child_stdout) = {
+        let (read, write) = io::pipe()?;
+        (OwnedFd::from(read), OwnedFd::from(write))
+    };
+    let pid = spawn(program, argument, &child_stdin, &child_stdout, inherited)?;
+    let pipes = ChildPipes {
+        stdin: File::from(stdin),
+        stdout: File::from(stdout),
+    };
+    Ok((pid, pipes))
 }
 
 fn reaper_thread(reaper: Box<dyn FnOnce() + Send>) -> io::Result<()> {
@@ -670,14 +711,25 @@ impl Drop for KillRefused {
 
 #[cfg(test)]
 mod faults {
-    use std::cell::Cell;
-    use std::sync::Mutex;
+    use std::cell::{Cell, RefCell};
+    use std::sync::{Mutex, mpsc};
 
     thread_local! {
         /// Seen only on the thread that sets it; the reaper never sees it.
         pub(super) static REAPS_ITSELF: Cell<bool> = const { Cell::new(false) };
         /// A held helpers lock's duplicate fails, on the thread that sets it.
         pub(super) static DUP_FAILS: Cell<bool> = const { Cell::new(false) };
+        /// The next spawn on this thread says it entered, then waits for its release.
+        pub(super) static SPAWN_PAUSE: RefCell<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> =
+            const { RefCell::new(None) };
+    }
+
+    /// Pauses this thread's spawn once, if a test asked for it, before anything is made.
+    pub(super) fn pause_spawn() {
+        if let Some((entered, release)) = SPAWN_PAUSE.with(RefCell::take) {
+            entered.send(()).ok();
+            release.recv().ok();
+        }
     }
 
     /// Pids whose kill is refused on every thread, the reaper's included.

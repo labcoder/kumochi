@@ -77,7 +77,7 @@ impl HelpersGate {
     }
 
     /// Runs `start` with the job on the gate's thread: at once if the gate is open, when it
-    /// opens if the lock is busy, never once teardown has begun.
+    /// opens if the lock is busy. Dropped unrun once teardown has begun or the job couldn't be made.
     #[cfg_attr(
         not(test),
         expect(
@@ -93,21 +93,20 @@ impl HelpersGate {
         }
     }
 
-    /// Teardown's start, which waits for no lock but the gate's own: no start is claimed from now
-    /// on, those not yet claimed are dropped unrun, and the job, if the gate made one, refuses new
-    /// workers. A start claimed before this may still be running; its job refuses it from here on,
-    /// and any worker it started before is retired with the job, which comes back for that.
+    /// Teardown's start, which waits for no lock but the gate's own: the job, if the gate made
+    /// one, refuses new workers, and no new start is claimed from now on. Those not yet claimed
+    /// are dropped unrun on the gate's thread, not here. A start claimed before this may still be
+    /// running; its job refuses it from here on, and any worker it started before is retired with
+    /// the job, which comes back for that.
     pub(crate) fn stop(self) -> Option<Arc<Job>> {
         let mut state = lock(&self.0.state);
         state.stopped = true;
-        let unclaimed = std::mem::take(&mut state.starts);
         let job = state.job.clone();
-        drop(state);
-        self.0.wake.notify_one();
-        drop(unclaimed);
         if let Some(job) = &job {
             job.refuse();
         }
+        drop(state);
+        self.0.wake.notify_one();
         job
     }
 }
@@ -118,6 +117,9 @@ impl Shared {
         let mut state = lock(&self.state);
         loop {
             if state.stopped {
+                let unclaimed = std::mem::take(&mut state.starts);
+                drop(state);
+                drop(unclaimed);
                 return;
             }
             let Some(job) = state.job.clone() else {
@@ -129,10 +131,10 @@ impl Shared {
                         tracing::info!("the helpers' job started");
                         state.job = Some(Arc::new(job));
                     }
-                    Some(Ok(_)) => return,
+                    Some(Ok(_)) => {}
                     Some(Err(error)) => {
                         tracing::warn!(kind = ?error.kind(), "the helpers' job didn't start; helpers stay unavailable");
-                        return;
+                        state.stopped = true;
                     }
                     None => {
                         if !std::mem::replace(&mut said, true) {

@@ -199,7 +199,8 @@ const RUNNING: &str = "i=0\nwhile [ ! -e \"${0%/*}/stop\" ] && [ $i -lt 600 ]; d
 const STOPPING: &str = "read line\nkill -STOP $$\n";
 
 /// A leaf whose brain is gone, running or stopped, keeps the edition's helpers lock, so a second
-/// root's gate stays shut; once the leaf ends the lock frees. The running leaf ends itself; the
+/// root's gate stays shut; once the leaf ends the lock frees. The running leaf ends itself, so no
+/// signal makes that row pass, and the group guard's cleanup after it finds the group empty; the
 /// stopped one ends with the stand-in's group, which the test still holds. Mutation: no lock on 4
 /// in the leaf.
 #[test]
@@ -246,7 +247,11 @@ fn a_lock_that_cant_be_kept_fails_and_frees_at_once() {
         Err(busy) => panic!("read as busy, with the lock still taken: {busy:?}"),
     };
     assert_eq!(code, Some(libc::EMFILE));
-    assert!(!busy(&path), "the lock is free at once");
+    assert_eq!(
+        open(&path).try_lock().map_err(|error| error.to_string()),
+        Ok(()),
+        "the lock is free at once"
+    );
 }
 
 /// A gate on a busy lock runs no start until the lock frees, then runs each with a live job, at once
@@ -404,6 +409,55 @@ fn a_retirement_short_of_its_target_still_confirms_a_reaped_join() {
         joined(job, retiring).await
     });
     assert_eq!(stage, Stage::Confirmed);
+}
+
+/// A spawn still being made holds no lock a retirement or its join needs: both finish while it's
+/// paused, the join reports it in flight, and the leaf made across the refusal is ended at its
+/// registration. Mutations: the native spawn holds the job's lock; the join counts a spawn in
+/// flight as settled; a leaf registered after the refusal is left running.
+#[test]
+fn a_spawn_in_flight_holds_up_no_retirement_and_fails_the_join() {
+    let (_scratch, path, image) = fixture("helpers-in-flight", "exec /bin/sleep 30\n");
+    let job = Arc::new(Job::admitted(held(&path), image.clone()).expect("the job"));
+    let (entered_tx, entered) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let spawning = Arc::clone(&job);
+    let maker = std::thread::spawn(move || {
+        faults::SPAWN_PAUSE.set(Some((entered_tx, released)));
+        Job::spawn_piped(&image, SPEECH, &[&spawning])
+            .map(|(helper, _)| helper.pid())
+            .map_err(|error| error.to_string())
+    });
+    entered.recv_timeout(BOUND).expect("the spawn is in flight");
+    job.refuse();
+    let (sent, looked) = mpsc::channel();
+    let retiring = Arc::clone(&job);
+    std::thread::spawn(move || {
+        let retired = retiring
+            .retire_by(Instant::now() + Duration::from_millis(100))
+            .map_err(|error| error.kind());
+        let joined = retiring.all_reaped().map_err(|error| error.kind());
+        sent.send((retired, joined)).ok();
+    });
+    let looked = looked.recv_timeout(Duration::from_secs(2));
+    release.send(()).expect("the spawn waits");
+    let spawned = maker.join().expect("the spawning thread");
+    let by = Instant::now() + BOUND;
+    while job.all_reaped().is_err() && Instant::now() < by {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let settled = job.all_reaped().map_err(|error| error.kind());
+    assert_eq!(
+        looked,
+        Ok((Ok(()), Err(ErrorKind::WouldBlock))),
+        "the retirement and its join finish while the spawn is paused"
+    );
+    assert_eq!(spawned, Err("the job was shut down".to_owned()));
+    assert_eq!(
+        settled,
+        Ok(()),
+        "the leaf made across the refusal was ended"
+    );
 }
 
 /// A reap that lands after the retirement's target is seen at the next look: the first look

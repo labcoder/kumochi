@@ -1064,6 +1064,61 @@ async fn the_stage_driver_fences_on_entry_before_asking_whether_its_ready() {
     }
 }
 
+/// Records which thread drops it.
+struct DroppedOn(mpsc::Sender<std::thread::ThreadId>);
+
+impl Drop for DroppedOn {
+    fn drop(&mut self) {
+        self.0.send(std::thread::current().id()).ok();
+    }
+}
+
+/// Teardown leaves an unclaimed start's captures to the gate's thread, so a slow destructor can't
+/// hold up the dispatcher. Mutation: stop drops the unclaimed starts itself.
+#[test]
+fn a_stop_drops_no_unclaimed_start_on_its_own_thread() {
+    let admit: gate::Admit = Box::new(|| None);
+    let gate = HelpersGate::open(admit, Duration::from_millis(5)).expect("the gate");
+    let (sent, dropped) = mpsc::channel();
+    let capture = DroppedOn(sent);
+    gate.when_open(Box::new(move |_| drop(capture)));
+    assert!(gate.stop().is_none(), "no job was made");
+    let here = std::thread::current().id();
+    let on = dropped.recv_timeout(Duration::from_secs(10));
+    assert!(
+        matches!(on, Ok(thread) if thread != here),
+        "dropped unrun on the gate's thread: {on:?}"
+    );
+}
+
+/// A job that can't be made ends the gate for this start: starts already registered are dropped
+/// unrun, and a later one is refused. Mutation: a failed admission leaves the gate open.
+#[test]
+fn a_failed_admission_drops_every_start_and_takes_no_more() {
+    let (release, released) = mpsc::channel::<()>();
+    let admit: gate::Admit = Box::new(move || {
+        released.recv_timeout(Duration::from_secs(10)).ok();
+        Some(Err(io::ErrorKind::PermissionDenied.into()))
+    });
+    let gate = HelpersGate::open(admit, Duration::from_millis(5)).expect("the gate");
+    let (sent, first) = mpsc::channel::<()>();
+    gate.when_open(Box::new(move |_| sent.send(()).expect("sent")));
+    release.send(()).expect("the admission waits");
+    assert_eq!(
+        first.recv_timeout(Duration::from_secs(10)),
+        Err(mpsc::RecvTimeoutError::Disconnected),
+        "a registered start is dropped unrun"
+    );
+    let (sent, later) = mpsc::channel::<()>();
+    gate.when_open(Box::new(move |_| sent.send(()).expect("sent")));
+    assert_eq!(
+        later.try_recv(),
+        Err(mpsc::TryRecvError::Disconnected),
+        "a later start is refused at once"
+    );
+    assert!(gate.stop().is_none(), "no job was made");
+}
+
 /// A gate whose lock stays busy keeps retrying, runs no start, and stops retrying at teardown with
 /// no job. Mutations: a busy gate never retries; stop leaves the retries running.
 #[test]

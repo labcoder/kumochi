@@ -133,11 +133,13 @@ spawn takes `platform::spawn_lock` and the job's lock, refuses once the job refu
 unless SIGCHLD has its default disposition without `SA_NOCLDWAIT`, then `posix_spawn`s
 `[exe, arg]`. The worker gets the two pipes on 0 and 1, `/dev/null` on 2, an empty
 environment, `/` as its folder and the brain's process group. A test's job passes no other
-descriptor; the helpers' job also passes the helpers lock on 4, and nothing else. The child is
-registered before the job's lock is released. `refuse` sets a flag without taking either lock,
-so teardown can call it on the dispatcher while a launch holds the spawn lock; a spawn reads the
-flag under the job's lock, and a retirement lists the children under that lock after the flag
-is set, so each spawn is either refused or retired.
+descriptor; the helpers' job also passes the helpers lock on 4, and nothing else. The process is
+made with the job's lock free, so a retirement or a join never waits on a slow spawn; the job
+counts spawns in flight, and `all_reaped` answers `WouldBlock` while one is. `refuse` sets a
+flag without taking either lock, so teardown can call it on the dispatcher while a launch holds
+the spawn lock. A spawn reads the flag under the job's lock before it makes the process and again
+when it registers the child: one refused before is never made, and one made across the refusal
+is ended at its registration and stays registered for the join and the reaper.
 
 The job holds each child by its exact pid until a `waitpid` sees an exit or a fatal signal. A
 stop isn't a reap, and a failed wait latches `Lost`, which is never signalled and never counts
@@ -181,7 +183,7 @@ unavailable, not that a leaf is alive.
 - **What it binds.** A held lock binds the file's inode, not its name. Something outside
   Kumochi that unlinks or replaces the file in the same Support folder splits the edition onto
   two inodes, each lockable; nothing in Kumochi removes it, and any later removal (G11) waits
-  for every holder to be gone.
+  until no holder is left and no brain is still trying to take it.
 - **How it's held.** An exclusive, non-blocking `flock`. The held descriptor (`HelpersLock`)
   sits above 4 and every leaf inherits it on 4; a duplicated descriptor is another reference to
   the same lock, so it frees only when the last holder closes it. Nothing ever unlocks it, since
@@ -193,11 +195,11 @@ unavailable, not that a leaf is alive.
   busy, and once it holds it makes the job and runs each start registered with `when_open`,
   claiming one at a time. A busy lock doesn't stop the brain: chat works, helpers are
   unavailable, and the log says the lock is held. Only a busy lock is retried: any other failure
-  to take or keep it closes the file, which frees the lock, and leaves helpers unavailable for
-  this start. No feature registers a start yet.
-- **Teardown.** Settlement stops the gate, waiting for no lock but the gate's own: starts not yet
-  claimed are dropped unrun, and the job refuses new workers, so a start already running can
-  start none. It then retires the leaves off the dispatcher beside the runtime's drains, until
+  to take or keep it closes the file, which frees the lock, leaves helpers unavailable for this
+  start, and drops every registered start unrun. No feature registers a start yet.
+- **Teardown.** Settlement stops the gate, waiting for no lock but the gate's own: the job
+  refuses new workers, so a start already running can start none, and no new start is claimed.
+  Those not yet claimed are dropped unrun on the gate's thread, never on the dispatcher. It then retires the leaves off the dispatcher beside the runtime's drains, until
   `HELPER_TARGET` (2.5 s, inside the shell's 3 s quit grace) from teardown's start. The join
   looks once with `all_reaped`: Confirmed when every leaf was seen reaped, even after the
   target, and Failed otherwise, which makes the exit Incomplete.
