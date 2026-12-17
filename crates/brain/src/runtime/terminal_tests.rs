@@ -163,7 +163,7 @@ async fn scoped_gate_quit_checks_the_peer_between_watcher_polls() {
             tokio::select! {
                 biased;
                 () = ipc::ended(Some(&peer)) => Ended::Lost,
-                ended = super::controls::read_control_from::<false>(&mut input, &frames, &quit, None, Some(&peer)) => ended,
+                ended = super::controls::read_control_from::<false>(&mut input, &frames, &quit, None, Some(&peer), None) => ended,
             }
         });
         assert_eq!(poll_once(read.as_mut()), Poll::Pending);
@@ -200,7 +200,8 @@ async fn fatal_refuses_quit_on_first_and_resumed_reads() {
             &mut input,
             &frames,
             &quit,
-            Some(&fence)
+            Some(&fence),
+            None,
         ));
         if resumed {
             assert_eq!(poll_once(reader.as_mut()), Poll::Pending);
@@ -232,7 +233,8 @@ async fn fatal_refuses_delete_with_room_or_after_waiting_for_room() {
             &mut input,
             &frames,
             &quit,
-            Some(&fence)
+            Some(&fence),
+            None,
         ));
         if !full {
             pair.send_replace(true);
@@ -268,7 +270,7 @@ async fn a_quit_latches_without_waiting_for_room_and_keeps_only_its_prefix() {
     assert_eq!(
         timeout(
             LIMIT,
-            read_control::<true>(&mut input, &frames, &quit, Some(&fence))
+            read_control::<true>(&mut input, &frames, &quit, Some(&fence), None)
         )
         .await
         .unwrap(),
@@ -302,7 +304,7 @@ async fn a_key_submission_marker_ends_the_pair_before_its_frame_is_read() {
     assert_eq!(
         timeout(
             LIMIT,
-            read_control::<false>(&mut input, &frames, &quit, None)
+            read_control::<false>(&mut input, &frames, &quit, None, None)
         )
         .await
         .unwrap(),
@@ -383,7 +385,8 @@ async fn both_readers_prioritize_refusal_at_eof() {
             &mut tokio::io::empty(),
             &frames,
             &Cell::new(None),
-            Some(&fence)
+            Some(&fence),
+            None,
         )
         .await,
         Ended::Fatal(Fatal::Refused)

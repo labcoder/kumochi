@@ -286,6 +286,258 @@ async fn a_brain_without_key_entry_refuses_a_check_and_ends_the_pair_on_its_mark
 }
 
 #[tokio::test]
+async fn only_a_verified_pair_with_an_opener_binds_the_key_slot() {
+    use kumochi_protocol::message::{
+        ConnectionOp, Incarnation, KeyCheckFailure, KeyCheckOutcome, KeyRecoveryRead,
+    };
+
+    use crate::runtime::connections::replacement::KeyEntryMode;
+    use crate::runtime::key_intercept::KeyOpener;
+
+    let unavailable = KeyCheckOutcome::Failed(KeyCheckFailure::Unavailable);
+    for (mode, opener, begun, again) in [
+        (KeyEntryMode::Legacy, true, unavailable, Some(unavailable)),
+        (
+            KeyEntryMode::Verified,
+            false,
+            KeyCheckOutcome::PairUnsupported,
+            Some(KeyCheckOutcome::PairUnsupported),
+        ),
+        (
+            KeyEntryMode::Verified,
+            true,
+            KeyCheckOutcome::Unverified,
+            None,
+        ),
+    ] {
+        let scratch = Scratch::new("key-entry-mode");
+        let mut brain = test_support::brain(&scratch, "");
+        brain.account.connections.replacement.mode = mode;
+        brain.prepare_issue_session(Incarnation(5));
+        brain.key_opener = opener.then_some(KeyOpener::Plain);
+        let ((control, data), mut shell) = duplex();
+        let mut tap = Tap::from_env();
+        let client = async {
+            // Steps for no attempt are answered by nothing, so the first answer is Begin's.
+            for op in [
+                ConnectionOp::CommitAnthropicKey { request: 9 },
+                ConnectionOp::CancelAnthropicKeyCheck { request: 9 },
+                ConnectionOp::BeginAnthropicKeyCheck {
+                    request: 1,
+                    target: None,
+                },
+                ConnectionOp::ReconcileAnthropicKey { request: 2 },
+            ] {
+                shell.send(&ControlToBrain::Connection(op)).await;
+            }
+            let mut answers = Vec::new();
+            let expected = if again.is_some() { 3 } else { 2 };
+            let mut asked = false;
+            while answers.len() < expected {
+                if answers.len() == 2 && !asked {
+                    asked = true;
+                    // A Reconcile that allocated the slot doesn't let a pair without an opener in.
+                    shell
+                        .send(&ControlToBrain::Connection(
+                            ConnectionOp::BeginAnthropicKeyCheck {
+                                request: 3,
+                                target: None,
+                            },
+                        ))
+                        .await;
+                }
+                match shell.frame().await {
+                    ControlToShell::AnthropicKeyCheck { request, outcome } => {
+                        answers.push(format!("{request} {outcome:?}"));
+                    }
+                    ControlToShell::AnthropicKeyReconciled { request, read } => {
+                        answers.push(format!("{request} {read:?}"));
+                    }
+                    _ => {}
+                }
+            }
+            drop(shell);
+            answers
+        };
+        let (ended, answers) = tokio::join!(brain.serve(control, data, &mut tap), client);
+        assert_eq!(ended, Ended::Lost);
+        let mut expected = vec![
+            format!("1 {begun:?}"),
+            format!("2 {:?}", Some(KeyRecoveryRead::Missing)),
+        ];
+        expected.extend(again.map(|outcome| format!("3 {outcome:?}")));
+        assert_eq!(answers, expected, "{mode:?} {opener}");
+        let verified = mode == KeyEntryMode::Verified;
+        assert_eq!(
+            brain.account.connections.replacement.local_recovery(),
+            verified
+        );
+        brain.close().await;
+    }
+}
+
+/// The private frame a shell sends for `key`, typed for request 1 against revision 1 on `wire`.
+fn typed_frame(
+    wire: kumochi_protocol::message::IssueSession,
+    key: &[u8],
+) -> [u8; kumochi_protocol::key_submission::FRAME_LEN] {
+    use kumochi_protocol::key_submission::{Binding, FRAME_LEN, draft_region};
+
+    let mut frame = [0; FRAME_LEN];
+    draft_region(&mut frame)[..key.len()].copy_from_slice(key);
+    Binding::new(wire, 1, Some(1))
+        .unwrap()
+        .pack_draft(&mut frame, key.len())
+        .unwrap();
+    frame
+}
+
+/// The Anthropic key's model lists the shell hears, in order, through the first that is `last`
+/// alone.
+async fn key_models_until(
+    shell: &mut Shell<tokio::io::DuplexStream>,
+    last: &str,
+) -> Vec<Vec<String>> {
+    let mut lists: Vec<Vec<String>> = Vec::new();
+    while lists.last().is_none_or(|list| list != &[last]) {
+        if let DataToShell::Models {
+            connection: kumochi_protocol::message::ConnectionKind::AnthropicKey,
+            models,
+        } = shell.data().await
+        {
+            lists.push(
+                models
+                    .into_iter()
+                    .map(|model| model.slug.as_str().to_owned())
+                    .collect(),
+            );
+        }
+    }
+    lists
+}
+
+/// The coordinator's route for the Anthropic key: its connection and model slugs.
+fn anthropic_route(brain: &crate::runtime::Brain) -> (ConnectionTag, Vec<String>) {
+    match brain
+        .coordinator
+        .availability(kumochi_protocol::message::ConnectionKind::AnthropicKey)
+    {
+        Availability::Ready(ready) => (
+            ready.connection,
+            ready
+                .models
+                .iter()
+                .map(|model| model.slug.as_str().to_owned())
+                .collect(),
+        ),
+        other => panic!("the coordinator routes no key: {other:?}"),
+    }
+}
+
+/// The whole verified path through `serve`, with no manual arming: `ReadyToSubmit` reaches the
+/// shell only once its receiver is armed, so the marker and frame sent straight after it are
+/// taken, checked and saved once, and the saved key's route and models reach the coordinator
+/// and the shell.
+#[tokio::test]
+async fn a_typed_key_sent_after_ready_is_checked_saved_and_published() {
+    use kumochi_protocol::message::{ConnectionOp, Incarnation, KeyCheckOutcome, KeyView};
+
+    use tokio::io::AsyncWriteExt as _;
+
+    use crate::runtime::connections::{TYPED_KEY, verified_accounts};
+    use crate::runtime::key_intercept::KeyOpener;
+
+    let scratch = Scratch::new("key-entry-serve");
+    let (accounts, private, _script) = verified_accounts(&scratch).await;
+    let mut brain = test_support::brain_with(&scratch, "", accounts);
+    let wire = brain.prepare_issue_session(Incarnation(5));
+    brain.key_opener = Some(KeyOpener::Plain);
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        let key = |op| ControlToBrain::Connection(op);
+        shell
+            .send(&key(ConnectionOp::BeginAnthropicKeyCheck {
+                request: 1,
+                target: Some(1),
+            }))
+            .await;
+        let mut outcomes = Vec::new();
+        let mut view = None;
+        while view.is_none() {
+            match timeout(PATIENCE, shell.next_control())
+                .await
+                .expect("in time")
+                .expect("readable")
+                .expect("open")
+            {
+                ControlToShell::Ping => shell.send(&ControlToBrain::Pong).await,
+                ControlToShell::Connections(now) if outcomes.len() == 3 => view = Some(now),
+                ControlToShell::AnthropicKeyCheck { request, outcome } => {
+                    outcomes.push((request, outcome));
+                    match outcome {
+                        KeyCheckOutcome::ReadyToSubmit => {
+                            let frame = typed_frame(wire, TYPED_KEY);
+                            shell
+                                .send(&key(ConnectionOp::SubmitAnthropicKey { request: 1 }))
+                                .await;
+                            shell.control_out.write_all(&frame).await.unwrap();
+                        }
+                        KeyCheckOutcome::Checked => {
+                            shell
+                                .send(&key(ConnectionOp::CommitAnthropicKey { request: 1 }))
+                                .await;
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        let lists = key_models_until(&mut shell, "claude-sonnet-5-5").await;
+        drop(shell);
+        (outcomes, view, lists)
+    };
+    let (ended, (outcomes, view, lists)) =
+        tokio::join!(brain.serve(control, data, &mut tap), client);
+    assert_eq!(ended, Ended::Lost);
+    assert_eq!(
+        outcomes,
+        [
+            (1, KeyCheckOutcome::ReadyToSubmit),
+            (1, KeyCheckOutcome::Checked),
+            (1, KeyCheckOutcome::Committed(2)),
+        ]
+    );
+    let view = view.expect("the saved key's view");
+    assert_eq!(
+        (view.anthropic, view.anthropic_revision),
+        (KeyView::Ready, Some(2))
+    );
+    // The kept key's list from the pair start, the cleared one at Commit, then the checked key's.
+    let (start, [cleared, saved]) = lists.split_last_chunk().expect("two lists after Commit");
+    assert!(!start.is_empty() && start.iter().all(|list| list == &["claude-haiku-5-5"]));
+    assert_eq!(
+        (cleared.as_slice(), saved.as_slice()),
+        (&[][..], &["claude-sonnet-5-5".to_owned()][..])
+    );
+    assert!(
+        private
+            .snapshot()
+            .values()
+            .any(|raw| raw.expose().as_slice() == TYPED_KEY)
+    );
+    assert_eq!(
+        anthropic_route(&brain),
+        (
+            brain.account.connections.tag().expect("saved"),
+            vec!["claude-sonnet-5-5".to_owned()]
+        )
+    );
+    brain.close().await;
+}
+
+#[tokio::test]
 async fn a_lock_busy_at_startup_is_retried_when_a_shell_connects() {
     let scratch = Scratch::new("account-busy-runtime");
     let held = SessionLock::try_acquire(&scratch.db().with_file_name(SESSION_LOCK)).expect("lock");

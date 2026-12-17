@@ -55,10 +55,6 @@ mod proof;
 mod task_tests;
 
 pub(super) enum Work {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no live replacement ingress yet")
-    )]
     Replacement(super::connections::replacement::Job),
     Stage(super::connections::StageWork),
     Account(Job),
@@ -112,6 +108,14 @@ pub(crate) enum Event {
         reply: crate::connections::github::lane::Reply,
     },
     Connection(ConnectionEvent),
+    /// The key slot's attempt or save moved on, with the beginning pair's receipt: none when
+    /// a save it began settled after that pair was gone.
+    Replacement(
+        Option<(
+            super::connections::replacement::Attempt,
+            super::connections::replacement::Outcome,
+        )>,
+    ),
     Machine(Input),
     AudioRepaired,
     /// The read started under `epoch` ended: the models, or what to tell the user, if anything.
@@ -392,12 +396,24 @@ impl Accounts {
 
     /// The next report from the credential thread or a task.
     pub(crate) async fn next(&mut self) -> Event {
+        let connections = &mut self.connections;
+        let stopped = Self::stopped(&mut self.released, &mut self.released_at, &mut self.jobs);
+        // Boxed only while the key slot has something to report, so an idle loop doesn't
+        // allocate and the brain's futures stay small.
+        let replacement = async move {
+            if connections.replacement.waiting() {
+                Box::pin(connections.next_replacement(stopped)).await
+            } else {
+                std::future::pending().await
+            }
+        };
         tokio::select! {
             input = self.events.recv() => {
                 Event::Machine(input.expect("the account system holds a sender"))
             }
             Some(read) = self.reads.recv() => read,
             verified = self.github.next_verification() => Event::Verification(verified),
+            receipt = replacement => Event::Replacement(receipt),
         }
     }
 
@@ -415,16 +431,28 @@ impl Accounts {
         &self.state.gate
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no live replacement ingress yet")
-    )]
-    pub(super) async fn worker_stopped(&mut self) {
-        if let Some(released) = &mut self.released {
-            self.released_at = released.await.ok().map(|()| Instant::now());
-            self.released = None;
-            self.jobs = None;
+    async fn stopped(
+        released: &mut Option<oneshot::Receiver<()>>,
+        released_at: &mut Option<Instant>,
+        jobs: &mut Option<std_mpsc::Sender<Work>>,
+    ) {
+        if let Some(receiver) = released {
+            *released_at = receiver.await.ok().map(|()| Instant::now());
+            *released = None;
+            *jobs = None;
         }
+    }
+
+    /// The next outcome of the key slot's attempt or save.
+    #[cfg(test)]
+    pub(super) async fn next_replacement(
+        &mut self,
+    ) -> Option<(
+        super::connections::replacement::Attempt,
+        super::connections::replacement::Outcome,
+    )> {
+        let stopped = Self::stopped(&mut self.released, &mut self.released_at, &mut self.jobs);
+        self.connections.next_replacement(stopped).await
     }
 
     /// The erase let go: the gate hands out permits again and `GitHub`'s held work resumes.
@@ -490,7 +518,7 @@ impl Accounts {
             }
             Event::Connection(event) => return self.connection_event(event),
             // The brain takes these first; one drained here, at shutdown, counts for nothing.
-            Event::LocalChecked { .. } => return Vec::new(),
+            Event::LocalChecked { .. } | Event::Replacement(..) => return Vec::new(),
             Event::Machine(input) => input,
             Event::AudioRepaired => {
                 self.catalog.unsent |= self.catalog.listing.is_some();
@@ -1020,6 +1048,9 @@ impl Brain {
         mut link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
         let event = input.into();
+        if let Event::Replacement(receipt) = event {
+            return self.key_progress(receipt, link);
+        }
         if let Event::LocalChecked { generation, result } = event {
             return self.local_checked(generation, result, link);
         }
@@ -1062,16 +1093,7 @@ impl Brain {
         }
         self.availability_changed(link.as_deref_mut())
             .map_err(|_| Full)?;
-        // The run sending on a refused key hears why before its route change ends it as unavailable.
-        if let Some(effects) = self
-            .account
-            .connections
-            .take_refused()
-            .and_then(|refused| self.handle(CoreInput::KeyRefused(refused)))
-        {
-            self.apply(effects, link.as_deref_mut()).map_err(|_| Full)?;
-        }
-        self.key_route_changed(link.as_deref_mut())?;
+        self.key_changed(link.as_deref_mut())?;
         if read {
             self.repair_default(link.as_deref_mut())?;
         }
@@ -1081,9 +1103,7 @@ impl Brain {
         frames
             .iter()
             .try_for_each(|frame| link.control(&self.composed(frame)))?;
-        if let Some(models) = self.account.connections.models_unsent() {
-            link.data(&models)?;
-        }
+        self.key_models(link)?;
         match self.account.models_unsent() {
             Some(models) => link.data(&DataToShell::Models {
                 connection: kumochi_protocol::message::ConnectionKind::ChatGpt,

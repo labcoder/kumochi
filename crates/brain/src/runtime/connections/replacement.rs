@@ -6,8 +6,11 @@ use crate::connections::account::Worker;
 use crate::connections::issuing::Permit;
 use crate::connections::vault::replacement::{Base, CheckedKey, Failure, Saved, Target};
 use crate::platform::credential::{CredentialStore, SecretBytes};
+use kumochi_protocol::constants::VERIFIED_KEY_ENTRY;
 use kumochi_protocol::key_submission::{Binding, Error as BodyError};
-use kumochi_protocol::message::{IssueSession, KeyRejection};
+use kumochi_protocol::message::{
+    ConnectionOp, ControlToShell, IssueSession, KeyCheckFailure, KeyCheckOutcome, KeyRejection,
+};
 use std::num::NonZeroU64;
 use std::pin::Pin;
 use std::time::Duration;
@@ -18,13 +21,13 @@ pub(in crate::runtime) mod delivery;
 use delivery::Inbox;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::runtime) struct Attempt {
+pub(crate) struct Attempt {
     pub(in crate::runtime) epoch: u64,
     pub(in crate::runtime) request: u64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(in crate::runtime) enum Outcome {
+pub(crate) enum Outcome {
     ReadyToSubmit,
     Checked,
     Rejected(KeyRejection),
@@ -130,11 +133,50 @@ enum State {
     ReadInterrupted(Attempt),
 }
 
-#[derive(Default)]
+/// Whether a typed key is checked before it is saved, read once from the build
+/// ([`VERIFIED_KEY_ENTRY`]) and held as a value so tests cover both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::runtime) enum KeyEntryMode {
+    /// Keys arrive by staged paste; nothing here runs.
+    Legacy,
+    /// Keys arrive in a pair's private frame and are checked before they are saved.
+    Verified,
+}
+
+impl KeyEntryMode {
+    fn from_build() -> Self {
+        if VERIFIED_KEY_ENTRY {
+            Self::Verified
+        } else {
+            Self::Legacy
+        }
+    }
+}
+
 pub(in crate::runtime) struct Replacement {
+    pub(in crate::runtime) mode: KeyEntryMode,
+    /// This pair has an opener, so a key check can run on it.
+    opener: bool,
     epoch: Option<u64>,
     last: u64,
     slot: Option<Box<Slot>>,
+    /// A test drives the slot itself through `next_replacement`, so `next` leaves it alone.
+    #[cfg(test)]
+    pub(in crate::runtime) by_hand: bool,
+}
+
+impl Default for Replacement {
+    fn default() -> Self {
+        Self {
+            mode: KeyEntryMode::from_build(),
+            opener: false,
+            epoch: None,
+            last: 0,
+            slot: None,
+            #[cfg(test)]
+            by_hand: false,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -145,6 +187,32 @@ struct Slot {
 }
 
 impl Replacement {
+    /// A pair starts. `keyed` is its wire session when its admission minted an opener: under
+    /// `Verified` that binds the slot to it. Every other pair leaves the slot alone and refuses
+    /// key checks. True when it bound.
+    pub(in crate::runtime) fn open_pair(
+        &mut self,
+        epoch: u64,
+        keyed: Option<IssueSession>,
+    ) -> bool {
+        self.opener = self.mode == KeyEntryMode::Verified
+            && keyed.is_some_and(|wire| self.bind(epoch, wire).is_ok());
+        self.opener
+    }
+
+    /// Under `Verified`, the slot has an attempt, save, read or notice still to report. A legacy
+    /// brain never polls the slot, so its key entry stays dormant.
+    pub(in crate::runtime) fn waiting(&self) -> bool {
+        #[cfg(test)]
+        if self.by_hand {
+            return false;
+        }
+        self.mode == KeyEntryMode::Verified
+            && self.slot.as_ref().is_some_and(|slot| {
+                slot.superseded.is_some() || !matches!(slot.state, State::Idle | State::Unknown)
+            })
+    }
+
     pub(in crate::runtime) fn bind(
         &mut self,
         epoch: u64,
@@ -192,8 +260,8 @@ impl Replacement {
         Ok(())
     }
 
-    pub(super) fn local_recovery(&self) -> bool {
-        self.slot.is_some()
+    pub(in crate::runtime) fn local_recovery(&self) -> bool {
+        self.mode == KeyEntryMode::Verified
     }
 
     fn enter(&mut self, state: State) {
@@ -315,7 +383,13 @@ impl Accounts {
         Ok(())
     }
 
+    /// A body handed in directly, without a receiver's inbox; only fixtures reach this.
+    #[cfg(test)]
     pub(super) fn deliver_key(&mut self, id: Attempt, body: SecretBytes) -> Result<(), Outcome> {
+        self.deliver(id, body)
+    }
+
+    fn deliver(&mut self, id: Attempt, body: SecretBytes) -> Result<(), Outcome> {
         let c = &mut self.connections;
         let slot = c
             .replacement
@@ -369,6 +443,8 @@ impl Accounts {
         Ok(())
     }
 
+    /// Saves the checked attempt `id`. `Failed(Changed)` means `id` isn't the checked attempt and
+    /// nothing was taken; any other refusal ends the attempt.
     pub(in crate::runtime) fn commit_key(&mut self, id: Attempt) -> Result<(), Outcome> {
         let replacement = &mut self.connections.replacement;
         let slot = replacement
@@ -459,9 +535,16 @@ impl Accounts {
         self.connections.replacement.enter(State::Reading(id, read));
         Ok(())
     }
+}
 
-    pub(in crate::runtime) async fn next_replacement(&mut self) -> Option<(Attempt, Outcome)> {
-        let Some(slot) = &mut self.connections.replacement.slot else {
+impl Connections {
+    /// The next outcome of the slot's attempt or save. `stopped` resolves once the credential
+    /// worker is gone; it is awaited only for a save whose receipt was lost.
+    pub(in crate::runtime) async fn next_replacement(
+        &mut self,
+        stopped: impl Future<Output = ()>,
+    ) -> Option<(Attempt, Outcome)> {
+        let Some(slot) = &mut self.replacement.slot else {
             return std::future::pending().await;
         };
         if let Some(id) = slot.superseded.take() {
@@ -496,12 +579,12 @@ impl Accounts {
             State::Saving(job) => {
                 if let Some(reply) = &mut job.reply {
                     if let Ok(result) = reply.await {
-                        return self.connections.settled(result);
+                        return self.settled(result);
                     }
                     job.reply = None;
                 }
-                self.worker_stopped().await;
-                self.connections.settled(Err(Failure::Unknown))
+                stopped.await;
+                self.settled(Err(Failure::Unknown))
             }
             State::ReadInterrupted(id) => {
                 let id = *id;
@@ -517,12 +600,101 @@ impl Accounts {
                     State::Unknown
                 };
                 if let Some(read) = read {
-                    self.connections.reconciled(read);
+                    self.reconciled(read);
                 }
                 Some((id, Outcome::Reconciled(read)))
             }
         }
     }
+}
+
+impl Accounts {
+    /// A key check's control from the shell on pair `epoch`, answered by these frames. Each
+    /// request hears one terminal outcome: a step that can't apply to it is refused silently.
+    pub(in crate::runtime) fn key_check(
+        &mut self,
+        epoch: u64,
+        op: ConnectionOp,
+    ) -> Vec<ControlToShell> {
+        let (mode, opener) = (
+            self.connections.replacement.mode,
+            self.connections.replacement.opener,
+        );
+        let (request, result) = match op {
+            // A legacy brain refuses a check and hears no other step, as before key entry.
+            ConnectionOp::BeginAnthropicKeyCheck { request, .. }
+                if mode == KeyEntryMode::Legacy =>
+            {
+                (request, Err(Outcome::Failed(Failure::Unavailable)))
+            }
+            _ if mode == KeyEntryMode::Legacy => return Vec::new(),
+            ConnectionOp::BeginAnthropicKeyCheck { request, .. } if !opener => {
+                return vec![ControlToShell::AnthropicKeyCheck {
+                    request,
+                    outcome: KeyCheckOutcome::PairUnsupported,
+                }];
+            }
+            ConnectionOp::BeginAnthropicKeyCheck { request, target } => {
+                let target = target.map_or(Target::Missing, Target::Revision);
+                let id = Attempt { epoch, request };
+                (request, self.begin_key(id, Instant::now(), target))
+            }
+            // A marker whose attempt has already ended (its deadline passed between the reader
+            // and here) was answered when it ended.
+            ConnectionOp::SubmitAnthropicKey { request }
+                if self
+                    .connections
+                    .replacement
+                    .ready(Attempt { epoch, request })
+                    .is_none() =>
+            {
+                return Vec::new();
+            }
+            ConnectionOp::SubmitAnthropicKey { request } => {
+                (request, self.consume_key(Attempt { epoch, request }))
+            }
+            ConnectionOp::CommitAnthropicKey { request } => {
+                match self.commit_key(Attempt { epoch, request }) {
+                    Ok(()) => return vec![self.connections.frame()],
+                    // Not the checked attempt: its one outcome came, or comes, from its progress.
+                    Err(Outcome::Failed(Failure::Changed)) => return Vec::new(),
+                    refused => (request, refused),
+                }
+            }
+            ConnectionOp::CancelAnthropicKeyCheck { request } => {
+                self.connections
+                    .replacement
+                    .cancel(Attempt { epoch, request });
+                return Vec::new();
+            }
+            _ => return Vec::new(),
+        };
+        result
+            .err()
+            .map(|outcome| key_check_reply(request, outcome))
+            .into_iter()
+            .collect()
+    }
+}
+
+/// The shell's frame for one attempt's outcome.
+pub(in crate::runtime) fn key_check_reply(request: u64, outcome: Outcome) -> ControlToShell {
+    let outcome = match outcome {
+        Outcome::ReadyToSubmit => KeyCheckOutcome::ReadyToSubmit,
+        Outcome::Checked => KeyCheckOutcome::Checked,
+        Outcome::Rejected(reason) => KeyCheckOutcome::Rejected(reason),
+        Outcome::Unverified => KeyCheckOutcome::Unverified,
+        Outcome::Committed(revision) => KeyCheckOutcome::Committed(revision),
+        Outcome::Failed(failure) => KeyCheckOutcome::Failed(match failure {
+            Failure::Changed => KeyCheckFailure::Changed,
+            Failure::Unavailable => KeyCheckFailure::Unavailable,
+            Failure::Unknown => KeyCheckFailure::Unknown,
+        }),
+        Outcome::Reconciled(read) => {
+            return ControlToShell::AnthropicKeyReconciled { request, read };
+        }
+    };
+    ControlToShell::AnthropicKeyCheck { request, outcome }
 }
 
 impl Connections {

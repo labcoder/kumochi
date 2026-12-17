@@ -1293,6 +1293,11 @@ impl Coordinator {
         core
     }
 
+    #[cfg(test)]
+    pub(crate) fn availability(&self, kind: ConnectionKind) -> &Availability {
+        &self.availability[kind]
+    }
+
     /// How many owner changes happened, so a watcher can notice one.
     /// Whether a repeat is waiting for the store, so no hold may start.
     pub(crate) fn owner_admitting(&self) -> bool {

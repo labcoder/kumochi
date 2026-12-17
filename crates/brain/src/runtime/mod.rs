@@ -17,6 +17,7 @@ mod draw_stream_tests;
 mod erase;
 mod hold;
 mod issues;
+pub(crate) mod key_intercept;
 mod local;
 mod preview;
 mod recovery;
@@ -313,9 +314,12 @@ pub(crate) struct Brain {
     settings_ops: VecDeque<settings::Queued>,
     /// The settings write in flight, off the core loop: a durable replace can take any time.
     config_write: Option<settings::Write>,
-    /// The account system; its credential work runs on its own thread.
-    account: Accounts,
+    /// The account system; its credential work runs on its own thread. Boxed, so a future that
+    /// owns the brain stays under clippy's `large_futures` limit.
+    account: Box<Accounts>,
     issue_epochs: IssueEpochs,
+    /// The next pair's key opener, minted at its admission and taken when it starts.
+    key_opener: Option<key_intercept::KeyOpener>,
     filing: issues::Filing,
     /// Delete everything: the one request each connection gets, the exit a recorded one began, and
     /// a finished one's report. Boxed: `quit` moves the brain into its future.
@@ -533,8 +537,9 @@ impl Brain {
             settings_owed: None,
             settings_ops: VecDeque::new(),
             config_write: None,
-            account,
+            account: Box::new(account),
             issue_epochs,
+            key_opener: None,
             filing: issues::Filing::new(),
             erase,
             claude: claude::Claude::default(),
@@ -1197,6 +1202,13 @@ impl Brain {
             return Ended::Fatal(cause);
         }
         self.begin_pair();
+        let opener = self.key_opener.take();
+        let keyed = self.account.connections.replacement.open_pair(
+            self.epoch,
+            self.issue_session().filter(|_| opener.is_some()),
+        );
+        let intercept = opener.filter(|_| keyed).map(key_intercept::Intercept::new);
+        let intercept = intercept.as_ref();
         let (mut control_in, mut control_out) = control;
         let (mut data_in, mut data_out) = data;
         let (controls_tx, mut controls) = mpsc::channel(64);
@@ -1213,7 +1225,8 @@ impl Brain {
         let registration = registration.as_ref();
 
         let control_reader = async {
-            let read = read_control::<WATCH_FATAL>(&mut control_in, &controls_tx, &quit, fence);
+            let read =
+                read_control::<WATCH_FATAL>(&mut control_in, &controls_tx, &quit, fence, intercept);
             if kumochi_protocol::constants::SCOPED_GATE {
                 tokio::select! {
                     biased;
@@ -1253,6 +1266,7 @@ impl Brain {
                 .send(Seen::TextMetrics(link.text_metrics))
                 .ok();
             link.start = start;
+            link.intercept = intercept;
             let core = self.core::<WATCH_FATAL>(
                 &mut controls,
                 &mut turns,
@@ -2743,6 +2757,8 @@ struct Link<'a, 't> {
     recovery: Option<Recovery>,
     /// Page replies waiting for room in the data queue.
     held_pages: VecDeque<Input>,
+    /// Where this pair's private key frame is armed, when it can carry one.
+    intercept: Option<&'a key_intercept::Intercept>,
 }
 
 impl<'a, 't> Link<'a, 't> {
@@ -2763,6 +2779,7 @@ impl<'a, 't> Link<'a, 't> {
             text_metrics: None,
             recovery: None,
             held_pages: VecDeque::new(),
+            intercept: None,
         }
     }
 

@@ -16,6 +16,8 @@ use zeroize::Zeroizing;
 mod replacement;
 mod staging;
 
+pub(in crate::runtime) use replacement::{NEW as TYPED_KEY, verified_accounts};
+
 #[tokio::test]
 async fn production_composition_serves_the_key_route_and_refuses_unadmitted_sends_unasked() {
     let scratch = Scratch::new("dormant-key-transport");
