@@ -22,10 +22,6 @@ pub(super) mod core_dumps;
 #[cfg(target_os = "macos")]
 pub(super) mod instance;
 #[cfg(target_os = "macos")]
-#[expect(
-    unsafe_code,
-    reason = "the pair's descriptors and Darwin socket options are raw"
-)]
 pub(super) mod leg;
 #[cfg(all(target_os = "macos", test))]
 mod link_tests;

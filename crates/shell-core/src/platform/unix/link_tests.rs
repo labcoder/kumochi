@@ -15,8 +15,9 @@ use kumochi_protocol::constants::{BRAIN_EXIT_BUSY, SESSION_READY};
 use kumochi_protocol::message::{AudioSession, ControlToBrain};
 use kumochi_session::Channel;
 
+use super::child::NotStarted;
 use super::leg::tests::{Commit, SECRET, ends, respond, scripted};
-use super::{NotStarted, ShellEnds};
+use super::pair::ShellEnds;
 use crate::instance::FirstTouchError;
 use crate::link::{
     DrawingText, LinkEvent, LinkHandle, LinkState, QuitEnd, QuitEnding, QuitOutcome,
@@ -454,12 +455,12 @@ fn a_hold_pressed_after_the_link_connected_finds_the_voice_ready() {
         }
     };
     let child = Child::default();
-    let early = super::keyboard_ticks();
+    let early = crate::platform::macos::keyboard_ticks();
     let (link, states) = link(&child, Then::QuitExits(0), refused);
     until(&states, connected);
     let (mut before, mut after) = (HoldPresses::default(), HoldPresses::default());
     pressed(&mut before, early);
-    pressed(&mut after, super::keyboard_ticks());
+    pressed(&mut after, crate::platform::macos::keyboard_ticks());
     assert!(
         !before.ready(|press| link.voice_ready_before(press)),
         "a press queued before the voice was ready doesn't count"

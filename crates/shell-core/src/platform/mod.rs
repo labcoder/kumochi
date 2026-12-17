@@ -36,7 +36,7 @@ pub mod screen_watch;
 pub mod speaker_cpal;
 
 #[cfg(unix)]
-pub(crate) mod unix;
+mod unix;
 #[cfg(not(windows))]
 mod unsupported;
 
@@ -64,6 +64,8 @@ pub(crate) use connect::{detached::open, handshake_pair};
 pub use kumochi_storage::GateRun;
 #[cfg(target_os = "macos")]
 pub use macos::session_id;
+#[cfg(target_os = "macos")]
+pub(crate) use unix::instance::{try_acquire_existing_lock, try_acquire_instance_lock};
 #[cfg(target_os = "macos")]
 pub(crate) use unix::leg::PipeClient;
 #[cfg(not(any(windows, target_os = "macos")))]
