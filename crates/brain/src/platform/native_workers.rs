@@ -226,7 +226,7 @@ fn only_job_containment_admits_native_workers() {
             let admitted = match super::containment(mode) {
                 Containment::RuntimeEnabled(Kernel) => true,
                 Containment::RuntimeEnabled(Group) => need == Group,
-                Containment::Staged(_) | Containment::Unsupported => false,
+                Containment::Unsupported => false,
             };
             let result = contained(mode, need);
             assert_eq!(result.is_ok(), admitted, "{mode:?} needing {need:?}");
