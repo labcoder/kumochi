@@ -472,7 +472,7 @@ pub(crate) trait Grants {
     fn show(_id: AttemptId) {}
 
     /// Marks `id` dead and returns: nothing queued for it reaches the system or tells.
-    fn release(_id: AttemptId) {}
+    fn retire(_id: AttemptId) {}
 }
 
 /// Whether Kumochi opens when the user signs in, as the system's own entry says. The entry is the

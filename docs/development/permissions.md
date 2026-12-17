@@ -86,17 +86,21 @@ press.
 
 `platform::Grants` in shell-nsh is the system's side. `GATED` names the grants a backend can read
 and ask for; with none, as on Windows, whose microphone stays in the Voice section, the pump has
-no rows and never calls it. Each call returns at once and tells a `GrantReport` once:
+no rows and never calls it. Each call returns at once:
 
-- `read` reads one grant without prompting and tells `Read`, with none when it failed;
+- `read` reads one grant without prompting and tells `Read` once, with none when it failed;
 - `ask` carries out one press the pump admitted, reading the system afresh first, and tells
-  `Asked` with the route or why nothing was asked;
-- `show` opens the attempt's fixed link again, and `release` marks the attempt dead.
+  `Asked` once with the route or why nothing was asked, unless the attempt was retired first;
+- `show` opens the attempt's fixed link again, and `retire` marks the attempt dead. Neither
+  tells anything.
 
 The Mac gates Input Monitoring. Its reads and asks run on one worker thread, so a hung system call
-holds that thread and never multiplies them, and a queued ask or link for a released attempt is
-dropped before it reaches the system. A read is `CGPreflightListenEventAccess` for the access and
-`IOHIDCheckAccess` for whether macOS can still show its alert. A press asks:
+holds that thread and never multiplies them; each job drains its own Objective-C temporaries. The
+backend serves one attempt at a time, and each system call claims it just before it's made, after
+the fresh read: an attempt retired before then, even while its read was blocked, asks nothing and
+tells nothing. Show presses behind a busy worker queue one reopen of the link, not one each. A
+read is `CGPreflightListenEventAccess` for the access and `IOHIDCheckAccess` for whether macOS
+can still show its alert. A press asks:
 
 | Pressed | macOS can still ask | It does | It reports |
 | --- | --- | --- | --- |
@@ -105,7 +109,7 @@ dropped before it reaches the system. A read is `CGPreflightListenEventAccess` f
 | Ask macOS instead | No | Nothing | `Refused(Spent)` |
 
 The links are constants in shell-core's `platform/macos/privacy.rs`; Chat's link allowlist isn't
-widened. The window follower and the microphone's and Screen Recording's arms come with their
+widened. A link that opened means a handler took it, not that the pane showed. The window follower and the microphone's and Screen Recording's arms come with their
 consumers.
 
 ## The helper's place

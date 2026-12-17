@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::GestureId;
 
-use super::{Flags, KeysRefused, MacKeys, Port, Raw, Tap, admit, exact, keyboard_ticks};
+use super::{
+    Flags, KeysRefused, MacKeys, Port, Raw, Tap, admit, exact, keyboard_ticks, unanswered,
+};
 use crate::input::hold::{Fence, Intent};
 use crate::input::{Edge, Event, Gesture, Key};
 use crate::platform::delivery::{EventTime, Refusal};
@@ -346,4 +348,19 @@ fn a_tick_loses_keys_without_the_grant_and_re_enables_a_disabled_tap() {
         1,
         "an enabled tap with the grant is left alone"
     );
+}
+
+/// Only an unanswered grant lets macOS show its alert: granted, denied and any value IO Kit adds
+/// later go to the list. Mutation: read anything but granted as unanswered.
+#[test]
+fn only_an_unanswered_read_can_show_the_alert() {
+    for (access, can) in [
+        (0, false),
+        (1, false),
+        (2, true),
+        (3, false),
+        (u32::MAX, false),
+    ] {
+        assert_eq!(unanswered(access), can, "{access}");
+    }
 }

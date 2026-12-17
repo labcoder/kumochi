@@ -16,7 +16,6 @@ use async_channel::Sender;
 use kumochi_protocol::constants::{self, ProductIdentity, StartMode};
 use kumochi_protocol::message::{ConnectionKind, Effort, GestureId, ModelChoice, ModelSlug};
 use kumochi_shell_core::escape::EscapeAsk;
-use kumochi_shell_core::grants::{Grant, How};
 use kumochi_shell_core::input::shortcut::binding::{Action, Route};
 use kumochi_shell_core::instance::FirstTouchError;
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart, Refusal};
@@ -98,7 +97,7 @@ impl Keys for Mac {
 
     /// The system's Input Monitoring alert, or its list once the alert was answered.
     fn ask() {
-        if grants::carry_out(Grant::Keys, How::Main).is_err() {
+        if grants::press_keys().is_err() {
             tracing::warn!("Input Monitoring's settings didn't open");
         }
     }
