@@ -1349,6 +1349,7 @@ impl Threads {
             | DataToShell::SceneBegin { .. }
             | DataToShell::SceneStepCommit { .. }
             | DataToShell::SceneSnapshotV1 { .. }
+            | DataToShell::ScenePreview { .. }
             | DataToShell::SceneCutApplied { .. }
             | DataToShell::SceneEnd { .. }
             | DataToShell::Models { .. }

@@ -306,12 +306,13 @@ impl DataQueue {
             thread,
             part: ScenePreviewPart::Chunk(chunk),
         };
-        match kumochi_protocol::frame::encode(&message, kumochi_protocol::frame::Pipe::Data) {
-            Ok(frame) => self.push(owner, frame),
-            Err(_) => {
-                page.preview = Some(VecDeque::new());
-                self.push(Owner::PreviewDone(token), refused(request, thread));
-            }
+        if let Ok(frame) =
+            kumochi_protocol::frame::encode(&message, kumochi_protocol::frame::Pipe::Data)
+        {
+            self.push(owner, frame);
+        } else {
+            page.preview = Some(VecDeque::new());
+            self.push(Owner::PreviewDone(token), refused(request, thread));
         }
     }
 

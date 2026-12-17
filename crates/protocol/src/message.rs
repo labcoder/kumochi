@@ -1950,7 +1950,7 @@ mod tests {
         );
     }
 
-    /// Appended after AskAbout and after TaskPage, so the older tags keep theirs.
+    /// Appended after `AskAbout` and after `TaskPage`, so the older tags keep theirs.
     #[test]
     fn the_scene_preview_pair_appends_to_both_data_tags() {
         use std::sync::Arc;

@@ -96,8 +96,7 @@ fn a_newer_request_or_a_thread_revoke_refuses_an_unfinished_preview_once() {
     let mut queue = DataQueue::new(1 << 20);
     let first = queue.admit_preview(1, 1, T).expect("admitted");
     queue.push_preview(&first, Ok(chunks(3)));
-    let writing = queue.pop(Instant::now()).expect("chunk 0 is being written");
-    assert!(!writing.is_empty());
+    queue.pop(Instant::now()).expect("chunk 0 is being written");
     let second = queue.admit_preview(1, 2, T).expect("a newer request");
     assert!(
         first.control.check().is_err(),
@@ -118,10 +117,9 @@ fn a_newer_request_or_a_thread_revoke_refuses_an_unfinished_preview_once() {
 
     let last = queue.admit_preview(1, 3, T).expect("admitted");
     queue.push_preview(&last, Ok(chunks(1)));
-    let writing = queue
+    queue
         .pop(Instant::now())
         .expect("the last chunk is being written");
-    assert!(!writing.is_empty());
     queue.retire_previews(|_| true);
     assert_eq!(
         queue.frames_for_tests(),

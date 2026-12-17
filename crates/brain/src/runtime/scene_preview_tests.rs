@@ -198,6 +198,10 @@ fn preview_carriers_never_print_drawing_content() {
 /// Mutations: no refusal for a superseded preview; no next chunk after a chunk's write; release
 /// the slot on the first chunk's write; no refusal when the task is deleted.
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one link through a stream, a supersede and a delete"
+)]
 async fn a_settled_scene_streams_against_credit_and_a_newer_request_refuses_the_older() {
     let scratch = Scratch::new("scene-preview");
     let steps: Vec<_> = (0..10).map(dense).collect();
