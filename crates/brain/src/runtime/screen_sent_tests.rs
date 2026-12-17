@@ -383,7 +383,7 @@ async fn play(
     if wire == Wire::GrantCancelled {
         file.execute_batch(
             "CREATE TRIGGER refuse_nonatomic_clear BEFORE UPDATE OF screen ON runs
-             WHEN old.screen = 'granted_screen' AND new.screen IS NULL AND old.state = new.state
+             WHEN old.screen = 'granted_screen' AND new.screen = 'unsent' AND old.state = new.state
              BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
         )
         .unwrap();
@@ -393,7 +393,7 @@ async fn play(
         file.execute_batch(
             "CREATE TABLE correction_fault (hits INTEGER NOT NULL, fail_count INTEGER NOT NULL);
              CREATE TRIGGER disrupt_late_clear BEFORE UPDATE OF screen ON runs
-             WHEN old.state = 'interrupted' AND old.screen = 'granted_screen' AND new.screen IS NULL
+             WHEN old.state = 'interrupted' AND old.screen = 'granted_screen' AND new.screen = 'unsent'
              AND (SELECT hits < fail_count FROM correction_fault)
              BEGIN UPDATE correction_fault SET hits = hits + 1; SELECT RAISE(FAIL, 'fixture'); END;",
         )
@@ -673,7 +673,7 @@ async fn a_hold_whose_send_wrote_nothing_stores_and_tells_no_picture() {
     for wire in [Wire::Refused, Wire::Spent] {
         assert_eq!(
             Box::pin(played(wire)).await,
-            (Vec::new(), vec![None]),
+            (Vec::new(), vec![Some("unsent".to_owned())]),
             "{wire:?}"
         );
     }
@@ -703,12 +703,22 @@ async fn disk_authorization_fences_the_first_picture_write_and_the_rejection_kee
 #[tokio::test]
 async fn cancelling_or_failing_the_disk_authorization_never_releases_the_picture() {
     for (wire, kind) in [
-        (Wire::GrantCancelled, PageEventKind::User),
-        (Wire::GrantFailed, PageEventKind::FailedUser),
+        (
+            Wire::GrantCancelled,
+            PageEventKind::HeldTurn {
+                screen: HeldScreen::Unsent,
+            },
+        ),
+        (
+            Wire::GrantFailed,
+            PageEventKind::FailedHeldTurn {
+                screen: HeldScreen::Unsent,
+            },
+        ),
     ] {
         assert_eq!(
             Box::pin(play(wire)).await,
-            (Vec::new(), vec![None], Some(kind))
+            (Vec::new(), vec![Some("unsent".to_owned())], Some(kind))
         );
     }
 }
@@ -717,7 +727,13 @@ async fn cancelling_or_failing_the_disk_authorization_never_releases_the_picture
 async fn a_proven_unsent_picture_repairs_terminal_history_after_a_transient_write_failure() {
     assert_eq!(
         Box::pin(play(Wire::KeptUnsent)).await,
-        (Vec::new(), vec![None], Some(PageEventKind::User))
+        (
+            Vec::new(),
+            vec![Some("unsent".to_owned())],
+            Some(PageEventKind::HeldTurn {
+                screen: HeldScreen::Unsent
+            })
+        )
     );
 }
 
@@ -726,7 +742,13 @@ async fn a_proven_unsent_picture_repairs_terminal_history_on_the_next_write_afte
 {
     assert_eq!(
         Box::pin(play(Wire::KeptUnsentRecovered)).await,
-        (Vec::new(), vec![None], Some(PageEventKind::User))
+        (
+            Vec::new(),
+            vec![Some("unsent".to_owned())],
+            Some(PageEventKind::HeldTurn {
+                screen: HeldScreen::Unsent
+            })
+        )
     );
 }
 
