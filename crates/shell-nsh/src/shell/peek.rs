@@ -402,6 +402,7 @@ impl Shell {
                 Event::OpenWindow(tab)
             }
             WindowEvent::Back(generation, tab) if self.window_admitted(generation) => {
+                self.grant_host_dismissed(SettingsHost::Window(generation));
                 Event::BackToDock(tab)
             }
             WindowEvent::Settings(generation, press) if self.window_admitted(generation) => {
@@ -422,6 +423,9 @@ impl Shell {
                 return None;
             }
             WindowEvent::Report(generation, report) => {
+                if report == WindowReport::Closed {
+                    self.grant_host_dismissed(SettingsHost::Window(generation));
+                }
                 if report == WindowReport::Closed
                     && let Some(peek) = &mut self.peek
                     && peek.window_hiding == Some(generation)
@@ -613,6 +617,7 @@ impl Shell {
                 {
                     return None;
                 }
+                self.grant_host_dismissed(SettingsHost::Panel(id));
                 (id, PanelReport::Dismissed)
             }
             TypingEvent::Settings(id, press) => {

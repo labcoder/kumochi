@@ -18,6 +18,7 @@ mod erase;
 mod hold;
 mod issues;
 mod local;
+mod preview;
 mod recovery;
 mod screen_gate;
 #[cfg(test)]
@@ -1442,6 +1443,7 @@ impl Brain {
     ) -> Ended {
         let mut ticks = tokio::time::interval(PING_EVERY);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut previews = preview::PreviewWork::default();
         let mut ping_sent: Option<Instant> = None;
         let mut barrier = recovery::Barrier {
             deadline: Instant::now() + scenes_wait(),
@@ -1497,7 +1499,13 @@ impl Brain {
             ],
                 () = tokio::time::sleep_until(barrier.deadline), if !described => continue,
                 Some((message, len)) = controls.recv() => {
-                    match self.control_frame(message, len, &mut link, &mut ping_sent) {
+                    match self.control_frame(
+                        message,
+                        len,
+                        &mut link,
+                        &mut ping_sent,
+                        &mut previews,
+                    ) {
                         Ok(Some(input)) => input,
                         Ok(None) => continue,
                         Err(ended) => return ended,
@@ -1532,6 +1540,15 @@ impl Brain {
                     let effects = self.issue_event(event);
                     if let Err(ended) = self.apply(effects, Some(&mut link)) {
                         return ended;
+                    }
+                    continue;
+                }
+                Some((request, result)) = previews.next() => {
+                    if link
+                        .control(&ControlToShell::LinkPreview { request, result })
+                        .is_err()
+                    {
+                        return Ended::Lost;
                     }
                     continue;
                 }

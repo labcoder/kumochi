@@ -438,6 +438,38 @@ impl Grants {
         })
     }
 
+    /// The helper shows for handoff `id` and its row is due a read: read unless one is in flight,
+    /// and nothing waits behind it, so no periodic read outlives the helper showing.
+    pub fn due(&mut self, id: AttemptId) -> Vec<Effect> {
+        self.changing(|grants, effects| {
+            if let Some(index) = grants
+                .live(id)
+                .filter(|a| matches!(a.phase, Phase::Out(Some(Route::Settings(_)))))
+                .and_then(|a| grants.index(a.grant))
+                .filter(|&index| grants.rows[index].reading.is_none())
+            {
+                grants.want_read(index, effects);
+            }
+        })
+    }
+
+    /// Read `id` didn't run: what admitted it had gone when it would have started. The row keeps
+    /// what it showed, and a read wanted meanwhile goes out now.
+    pub fn unread(&mut self, grant: Grant, id: ReadId) -> Vec<Effect> {
+        self.changing(|grants, effects| {
+            let Some(index) = grants.index(grant) else {
+                return;
+            };
+            if grants.rows[index].reading != Some(id) {
+                return;
+            }
+            grants.rows[index].reading = None;
+            if std::mem::take(&mut grants.rows[index].again) {
+                grants.want_read(index, effects);
+            }
+        })
+    }
+
     /// Ends attempt `id` for `why`: Not now, a dismissed page, a dead page or session, a Settings
     /// window that's gone, quit. A gone window is read once more, never taken as success.
     pub fn end(&mut self, id: AttemptId, why: End) -> Vec<Effect> {

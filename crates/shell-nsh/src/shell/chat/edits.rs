@@ -151,6 +151,7 @@ impl Shell {
             m.overview.dirty = true;
             m.refresh();
         }
+        self.send_preview_cancels();
         self.link.settle_delete(thread);
         if outcome != Deleted::NotHidden {
             #[expect(

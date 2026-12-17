@@ -65,6 +65,11 @@ pub mod permission;
 pub mod privacy;
 #[expect(
     unsafe_code,
+    reason = "reads the window list and the workspace's exported names"
+)]
+pub mod settings_window;
+#[expect(
+    unsafe_code,
     reason = "observes the shared workspace's VoiceOver state by key-value observing"
 )]
 pub mod voice_over;

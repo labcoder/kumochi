@@ -481,6 +481,7 @@ pub(crate) fn welcome(control: &mut impl Read) -> Result<IssueSession, LinkError
             | ControlToShell::FixtureEngineActive
             | ControlToShell::ShellTuning { .. }
             | ControlToShell::HoldScreen { .. }
+            | ControlToShell::LinkPreview { .. }
             | ControlToShell::Voice(_),
         ) => Err(LinkError::Rejected),
         Some(ControlToShell::BuildMismatch { .. }) => {
