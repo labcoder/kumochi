@@ -611,7 +611,7 @@ The Messages 401 keeps the post's exact send key as it retires the credential. C
 sign-out is only a confirmed Status result after the seed.
 
 A dev build caps its requests with `KUMOCHI_LIVE_BUDGET` (`Budget::from_env`), except the macOS
-first-light start, whose brain has an empty environment and so no cap; a release build has none
+parent-bound start, whose brain has an empty environment and so no cap; a release build has none
 either. A round refused for a spent budget is saved with the `LiveBudgetSpent` cause on every
 route, and inline compaction records every failure's real cause, never a delivery the run can't
 prove. Each round is one start; the coordinator's tool loop starts the next, unless a clean

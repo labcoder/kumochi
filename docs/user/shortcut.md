@@ -7,7 +7,7 @@ VoiceOver commands. Kumochi listens from any app without taking those keys from 
 If you choose Control + Option on a Mac while VoiceOver is running, the Shortcut section says the
 two clash and points you to **Restore default**. Kumochi never changes your shortcut by itself.
 
-On a Mac, the first-light build listens only once you allow it: turn Kumochi on in **System
+On a Mac, Kumochi listens only once you allow it: turn Kumochi on in **System
 Settings → Privacy & Security → Input Monitoring**, then quit Kumochi and open it again; opening
 its window isn't enough. Until you allow it, Kumochi says it needs Input Monitoring, and the
 Shortcut section in Settings and Welcome offers **Allow Input Monitoring…**. If macOS hasn't

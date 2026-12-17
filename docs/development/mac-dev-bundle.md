@@ -7,9 +7,10 @@ provisioned. With `--beta` it signs the same Dev edition with a Developer ID ide
 Developer ID profiles instead, for beta artifacts, and notarizes it once this Mac has the notary
 credentials ([Notarization](#notarization)).
 It carries the GPUI shell unless `--shell nsh` asks for the NativeShell shell
-([shell-nsh.md](shell-nsh.md)). With `--first-light` it builds the Dev bundle with the brain's and
-the NativeShell shell's default-off `first-light` features; that flag is for first light only,
-needs `--shell nsh`, and is refused with `--beta`. `--key-paste`, only with `--first-light`, also
+([shell-nsh.md](shell-nsh.md)). A NativeShell bundle starts its brain as the
+Dev edition. With `--first-light` it also builds the brain's and the NativeShell shell's
+default-off `first-light` features, which add the offline drawing replay; that flag needs
+`--shell nsh` and is refused with `--beta`. `--key-paste`, only with `--first-light`, also
 turns on the NativeShell shell's `key-paste-acceptance`.
 
 ```text
@@ -19,7 +20,7 @@ cargo xtask mac-bundle [--beta | --first-light [--key-paste]] [--shell nsh] --id
 ## First-light Anthropic API key check
 
 **Use all three flags.** Without `--key-paste` you can't add or replace a key. On a fresh
-profile that leaves no way to connect Claude: first light has no [Claude Code subscription
+profile that leaves no way to connect Claude: the Mac has no [Claude Code subscription
 host](claude-code.md). The flag doesn't control other accounts or checks of an already saved key.
 
 ```sh
@@ -87,7 +88,7 @@ flowchart LR
   `Contents/Helpers/kumochid.app` as a background-only app (`LSBackgroundOnly`). With
   `--shell nsh` the shell's executable is `kumochi-shell-nsh`'s `kumochi-nsh`, carried under the
   same name `kumochi`, and its `Info.plist` sets `LSUIElement`: it launches as a menu bar app,
-  then [joins the Dock](shell-nsh.md#the-mac-first-light) only while a normal window is open. Each app embeds
+  then [joins the Dock](shell-nsh.md#the-mac) only while a normal window is open. Each app embeds
   its own profile at `Contents/embedded.provisionprofile`. The shell carries the app icon at
   `Contents/Resources/AppIcon.icns`, named by `CFBundleIconFile`; the background-only brain has
   none. The task writes the `.icns` itself from `assets/icon/app-{16,32,64,128,256}.png`, as PNG
@@ -121,15 +122,15 @@ flowchart LR
   so a Dev bundle is held to the same rule.
 - **Launch check.** A bare launch is detached, which no Mac build supports, so the signed brain
   is run once with no arguments and must exit 69 within 10 s, with or without `--first-light`
-  (first light admits only the parent-bound entry); it's killed and reaped if it doesn't. The system
+  (a Mac brain admits only the parent-bound entry); it's killed and reaped if it doesn't. The system
   kills a binary whose signature or entitlements its profile doesn't authorize before `main`, so a
   69 shows the brain's were accepted. The shell isn't launched, so its signature is only checked
   statically.
 - **First-light mode.** `--first-light` changes only the build: `cargo build` gets
   `--features kumochi-brain/first-light,kumochi-shell-nsh/first-light`, and the profiles,
-  signing, K-8 checks and launch check are the Dev mode's. It's for first light only, never a
-  beta, and only with `--shell nsh`: the GPUI shell has no first-light link. Without the feature,
-  the NativeShell shell exits 69 on the Mac. `--key-paste` adds
+  signing, K-8 checks and launch check are the Dev mode's. It adds the debug-only drawing replay
+  and the draw timing flag, never in a beta, and only with `--shell nsh`: the GPUI shell has no
+  owned link. `--key-paste` adds
   `kumochi-shell-nsh/key-paste-acceptance` to that list and changes nothing else; it is refused
   without `--first-light` or when given twice. First-light success output says whether API-key
   Paste was enabled by the selected build features; it doesn't check Paste.

@@ -56,7 +56,7 @@ target table, with matching dev-dependencies because the same code compiles for 
 admitted file operations are storage's, tested there. The shell's
 `a_logger_that_fails_after_its_file_opens_hands_the_held_lock_back` (ignored; it needs a
 commissioned fixture parent) checks that a failed install hands the lock back. The brain's
-`first_light_logs_to_custodys_folder_through_the_admitted_logger` runs first light's log in a
+`ordinary_logs_to_custodys_folder_through_the_admitted_logger` runs the parent-bound log in a
 child process and checks the first line, and
 `the_brain_log_names_no_prompt_path_or_token` serves a fixture turn under real custody with the
 production log, in a child, and checks that a marker planted in the prompt, the Support path and

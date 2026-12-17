@@ -505,15 +505,15 @@ can use in-memory streams, but those streams don't authenticate clients or serve
 transport.
 
 On macOS a parent-bound brain uses two connected Unix stream pairs instead of the pipes. Only
-the debug Dev NativeShell build with the `first-light` feature starts one, through
-`prepare_owned` ([shell-nsh.md](shell-nsh.md), "The Mac (first light)"); every other Mac
+the Dev NativeShell build starts one, through
+`prepare_owned` ([shell-nsh.md](shell-nsh.md), "The Mac"); every other Mac
 build exits before it links. The shell makes both pairs, sets `SO_NOSIGPIPE` on all four
 ends, keeps one end of each and starts the brain with `--parent-bound` and the other ends on
 its descriptors 3 (control) and 4 (data); see [processes.md](processes.md), "The shell's brain
 child". The sockets prove only that the two ends are connected; the session handshake on top of
 them authenticates.
 
-The brain's side lives in `platform/unix/pair.rs`, reached only by first light. `adopt` takes the two
+The brain's side lives in `platform/unix/pair.rs`, reached only parent-bound. `adopt` takes the two
 inherited descriptors and needs no runtime. It refuses unless each is a connected `AF_UNIX`
 stream with a stable identity: two `fstat` samples that agree and have a nonzero inode, because
 Darwin numbers a socket's inode lazily from zero. On macOS it also refuses an end without
@@ -535,7 +535,7 @@ these sets the pair cell, so the whole pair stays refused: a read out of order, 
 frame that isn't the greeting, a data greeting in the other mode, a missed deadline (checked
 again after ready I/O completes), or a greeting read that's dropped part way.
 
-`PairLegs` (`pair_legs.rs`, reached only by first light) runs the shared `greet` over an authenticated pair, with the
+`PairLegs` (`pair_legs.rs`, reached only parent-bound) runs the shared `greet` over an authenticated pair, with the
 same checks in the same order as the pipes. The control greeting is authorized as `SessionBound`
 (the zero placeholder) before a build mismatch is disclosed, Welcome goes out through the
 control sealer, and the data greeting and text metrics come through the pair's own reader.
@@ -578,7 +578,7 @@ keep the sibling `BRAIN_EXE`. After the spawn, `after_ready` reads exactly one b
 what's left of the attempt's deadline, before the shell writes anything. A byte other than
 READY, or the stream ending, is `Rejected`, and the deadline is `ConnectExpired`; none of them
 touch the Keychain. After READY the shell turns off its core dumps (K-7, session.md); a failure
-is `Harden`, with no read and no byte written. First light's link then runs its first touch (`AtReady`),
+is `Harden`, with no read and no byte written. The owned link then runs its first touch (`AtReady`),
 checked against the clock and custody on each side, so an answer past either doesn't count: the
 shell takes its lock in the product folder the brain made, never creating that folder, and makes
 `logs` only once the lock is held (`InstanceLock::try_acquire_existing`). When `logs` fails,
@@ -591,11 +591,10 @@ clears it. A Quit keeps only a definitive refusal (a refused first touch, 75, 78
 decided by `LinkError::definitive` before it reads as a `Refusal`, so a busy Windows pipe isn't 75)
 beside its own receipt, never its own teardown, and a loss seen before the Quit stays `Lost`.
 `prepare_owned` takes the audio session from its caller and refuses as `Unsupported`, before any
-worker and whatever the policy, outside the macOS Dev edition. Draw never relaunches; Normal
-runs `NORMAL_OWNED`, which is `Never` for now, so the link's first failed attempt or loss offers
-Failed without waiting and ends the link thread. Ordinary owned links (tests only, until the
-spend change turns them on) reconnect after a first loss and wait for Retry as the Windows link
-does, running first touch again at every READY. After first touch
+worker and whatever the policy, outside the macOS Dev edition. Draw never relaunches: its first failed attempt or loss
+offers Failed without waiting and ends the link thread. Normal runs `NORMAL_OWNED`, which is
+`Ordinary`: it reconnects after a first loss and waits for Retry as the Windows link does,
+running first touch again at every READY. After first touch
 the shell reads the instance item, admitted as
 `Role::Shell`, into a `Secret`: a boxed buffer, allocated before first touch's closing checks, that wipes itself when
 dropped, so a move copies only the pointer. The clock is checked before the read and again after
@@ -1473,7 +1472,7 @@ nothing, and the unasked `Complete` an ordinary connection may get first is only
 its request lets the next Try again go out. `Restarting`, or that connection ending
 unanswered, ends the link: the shell exits with `SHELL_EXIT_RESTART` without sending `Quitting`,
 and the brain starts a fresh shell, so no state of the old profile outlives the erase. A link that
-never relaunches (first light) ends lost instead, and a maintenance connection's Try again never
+never relaunches (the drawing replay's) ends lost instead, and a maintenance connection's Try again never
 restarts the shell. A `Complete` is only a notice.
 
 `Runs` (`runs/erase.rs`) holds the shell's side and gives every view one `EraseStatus`.

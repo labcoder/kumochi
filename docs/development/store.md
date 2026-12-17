@@ -192,7 +192,7 @@ a name no such build knows, and the old names are never read again:
   with it any owed purge is retried later. A database file that can't be removed keeps its
   journal and WAL until a later sweep removes it first, so an old build can never reopen it
   without its newest commits, such as a purge's deletion. Erase counts all three names as history,
-  and the first-light untouched check refuses a folder with any of them.
+  and the drawing replay's untouched check refuses a folder with any of them.
 - **Builds from before the move** find a `kumochi.db` that's empty or gone and start with empty
   history once the sweep has run; whatever they write there is removed by the next start of this
   build and never read. Until the sweep succeeds, after a crash or while another process holds the
