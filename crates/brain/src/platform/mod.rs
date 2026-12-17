@@ -2,6 +2,8 @@
 
 pub mod credential;
 pub(crate) mod host_machine;
+#[cfg(speech_leaf_fixture)]
+pub use macos::speech_fixture;
 
 /// A greeting read by its own authenticated pair. Only Unix has such a pair.
 #[cfg(not(unix))]

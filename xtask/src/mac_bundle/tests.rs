@@ -89,6 +89,7 @@ fn every_input_is_named_once_and_the_identity_is_an_exact_hash() {
             shell: Shell::Gpui,
             first_light: false,
             key_paste: false,
+            speech_leaf_fixture: false,
             live_budget: None,
             identity: SHA1.to_owned(),
             shell_profile: "s".into(),
@@ -929,6 +930,47 @@ fn key_paste_adds_its_feature_only_to_a_first_light_build_given_at_most_once() {
         refused(&[&["--first-light", "--key-paste", "--key-paste"][..], &full].concat()),
         "--key-paste given twice"
     );
+}
+
+#[test]
+fn speech_leaf_fixture_build_selects_only_its_feature_and_excludes_other_modes() {
+    let required = [
+        "--identity",
+        "0123456789abcdef0123456789abcdef01234567",
+        "--shell-profile",
+        "shell.provisionprofile",
+        "--brain-profile",
+        "brain.provisionprofile",
+        "--out",
+        "out",
+    ];
+    let selected = ["--speech-leaf-fixture", "--shell", "nsh"];
+    let parsed = args(&[required.as_slice(), selected.as_slice()].concat()).unwrap();
+    assert_eq!(parsed.mode, Mode::Dev);
+    assert_eq!(parsed.features(), Some("kumochi-brain/speech-leaf-fixture"));
+    assert!(
+        build_args(parsed.shell, parsed.features(), parsed.mode)
+            .windows(2)
+            .any(|args| args == ["--features", "kumochi-brain/speech-leaf-fixture"])
+    );
+    for incompatible in ["--beta", "--first-light", "--key-paste", "--live-budget=1"] {
+        let error = args(&[required.as_slice(), selected.as_slice(), &[incompatible]].concat())
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "--speech-leaf-fixture excludes --beta, --first-light, --key-paste and --live-budget"
+        );
+    }
+    let repeated = args(
+        &[
+            required.as_slice(),
+            selected.as_slice(),
+            &["--speech-leaf-fixture"],
+        ]
+        .concat(),
+    )
+    .unwrap_err();
+    assert_eq!(repeated.to_string(), "--speech-leaf-fixture given twice");
 }
 
 #[test]

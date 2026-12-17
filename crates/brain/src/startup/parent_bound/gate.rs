@@ -11,7 +11,7 @@ use crate::platform::{HelpersJob as Job, LeafLaunch};
 
 /// How often a gate whose lock was busy tries it again [guess]. A retry on a timer checks the
 /// lock again; the lock stays the only evidence.
-pub(in crate::startup) const GATE_RETRY: Duration = Duration::from_secs(2);
+pub(crate) const GATE_RETRY: Duration = Duration::from_secs(2);
 
 /// A feature's start for its supervisor, run with the helpers' job once the gate opens.
 pub(crate) type Start = Box<dyn FnOnce(Arc<Job>) + Send>;
@@ -83,7 +83,7 @@ impl HelpersGate {
     /// Runs `start` with the job on the gate's thread: at once if the gate is open, when it
     /// opens if the lock is busy. Dropped unrun once teardown has begun or the job couldn't be made.
     #[cfg_attr(
-        not(test),
+        not(any(test, speech_leaf_fixture)),
         expect(
             dead_code,
             reason = "no leaf route opens until the speech worker's row"

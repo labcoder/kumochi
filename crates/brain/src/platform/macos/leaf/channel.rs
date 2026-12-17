@@ -58,7 +58,7 @@ impl Channel {
                 // Darwin can refuse a timeout change after peer close but still has data or EOF.
                 Err(error) if error.raw_os_error() == Some(libc::EINVAL) => {
                     recv(&self.socket, &mut *tail, RecvFlags::DONTWAIT)
-                        .map(|(_, count)| count)
+                        .map(|(count, _)| count)
                         .map_err(io::Error::from)
                 }
                 Err(error) => return Err(error),
@@ -88,16 +88,34 @@ impl Channel {
     }
 
     pub(in crate::platform) fn admit(self, role: LeafRole, launch: u64) -> io::Result<()> {
-        let [tag, nonce @ ..] = self.read::<NONCE_END>()?;
-        if tag != HELLO {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        self.write(&grant(nonce, role, launch))?;
+        self.introduce(role, launch)?;
         if self.read::<1>()? != [ADMITTED] {
             return Err(io::ErrorKind::InvalidData.into());
         }
         self.close();
         Ok(())
+    }
+
+    fn introduce(&self, role: LeafRole, launch: u64) -> io::Result<()> {
+        let [tag, nonce @ ..] = self.read::<NONCE_END>()?;
+        if tag != HELLO {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.write(&grant(nonce, role, launch))
+    }
+
+    #[cfg(all(speech_leaf_fixture, feature = "test-support"))]
+    pub(in crate::platform) fn refuses_after_grant(
+        self,
+        role: LeafRole,
+        launch: u64,
+    ) -> io::Result<bool> {
+        self.introduce(role, launch)?;
+        match self.read::<1>() {
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(true),
+            Err(error) => Err(error),
+            Ok(_) => Ok(false),
+        }
     }
 
     pub(super) fn challenge(&self, nonce: Nonce) -> io::Result<Grant> {

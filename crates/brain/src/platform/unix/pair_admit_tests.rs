@@ -473,7 +473,19 @@ async fn admission_publishes_before_ready_and_claims_after_the_greeting() {
         )
     })
     .await;
-    let (greeted, _committed) = admitted.expect("admitted");
+    let (greeted, launch) = admitted.expect("admitted");
+    #[cfg(target_os = "macos")]
+    let ControlToShell::Welcome { incarnation, .. } = welcome.0 else {
+        panic!("the pair must publish the reserved incarnation");
+    };
+    #[cfg(target_os = "macos")]
+    assert_eq!(
+        launch.id(),
+        incarnation.0,
+        "the launch carries the greeted incarnation"
+    );
+    #[cfg(not(target_os = "macos"))]
+    let _ = launch;
     assert!(matches!(
         welcome.0,
         ControlToShell::Welcome { issue_epoch: 1, .. }

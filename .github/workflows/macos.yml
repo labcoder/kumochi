@@ -113,6 +113,19 @@ jobs:
           grep -q '1 passed; 0 failed' "$RUNNER_TEMP/fixture-erase-logs.log"
       - name: Brain entry tests
         run: cargo test --locked --offline --no-fail-fast -p kumochi-brain --test entry
+      - name: Dormant speech leaf lint and offline tests
+        run: |
+          set -o pipefail
+          cargo clippy --locked --offline -p kumochi-brain --all-targets \
+            --features speech-leaf-fixture,test-support -- -D warnings
+          cargo test --locked --offline --no-fail-fast -p kumochi-brain \
+            --features speech-leaf-fixture,test-support --lib --bins --test entry -- \
+            speech_fixture native_executable_modes_refuse_without_touching_app_data \
+            only_the_first_flag_selects_a_route non_unicode_arguments_follow_the_same_position_rules \
+            admission_publishes_before_ready_and_claims_after_the_greeting 2>&1 \
+            | tee "$RUNNER_TEMP/speech-leaf.log"
+          grep -q 'speech_fixture_refuses_the_real_leaf_under_a_foreign_parent \.\.\. ok' \
+            "$RUNNER_TEMP/speech-leaf.log"
       - name: macOS worker custody tests
         run: |
           set -o pipefail

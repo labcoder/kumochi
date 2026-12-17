@@ -494,6 +494,16 @@ impl Helper {
         }
     }
 
+    #[cfg(all(speech_leaf_fixture, feature = "test-support"))]
+    pub(in crate::platform) fn refuses_after_grant(&mut self) -> io::Result<bool> {
+        match std::mem::replace(&mut self.admission, Admission::Spent) {
+            Admission::Pending((channel, role, launch)) => {
+                channel.refuses_after_grant(role, launch.id())
+            }
+            _ => Err(io::ErrorKind::InvalidInput.into()),
+        }
+    }
+
     /// The worker's process id.
     #[must_use]
     pub const fn pid(&self) -> u32 {
