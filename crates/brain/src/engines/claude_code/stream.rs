@@ -491,6 +491,7 @@ impl StreamMapper {
                 }
             },
             // A text block that ended on a held prefix never opened an envelope.
+            // Agent SDK "Message flow": one block at a time, so no other block's stop reaches here.
             StreamEvent::ContentBlockStop if self.held.passed || !self.held.text.is_empty() => {
                 self.held.passed = false;
                 let tail = std::mem::take(&mut self.held.text);
