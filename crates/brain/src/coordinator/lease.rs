@@ -917,7 +917,7 @@ impl Coordinator {
             let correction = if withdrawn {
                 UnsentScreen::Withdrawn
             } else {
-                UnsentScreen::Clear
+                UnsentScreen::Unsent
             };
             if let Some(ended) = self.ending.iter_mut().find(|ended| ended.id == run) {
                 ended.progress.unsent_screen = Some(correction);

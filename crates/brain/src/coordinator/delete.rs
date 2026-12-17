@@ -10,7 +10,7 @@ use kumochi_protocol::message::{
     EventId, MAX_PENDING_DELETES, RepeatHow, RunId, RunOrigin, SceneId, ThreadId, WorkingTask,
 };
 
-use super::{Coordinator, Effect, Ending, Input, Notify, Stale, StoreOp};
+use super::{Coordinator, Effect, Ending, Input, MainChatStored, Notify, Stale, StoreOp};
 use crate::store::{Failure, Interruption, RunEnd};
 
 /// Deletes in flight before another is refused: those that outlived earlier connections, whose
@@ -352,32 +352,38 @@ impl Coordinator {
     pub(super) fn main_chat_stored(
         &mut self,
         key: ClearMainKey,
-        outcome: ClearChatOutcome,
+        outcome: MainChatStored,
         effects: &mut Vec<Effect>,
     ) -> Result<(), Stale> {
-        if outcome == ClearChatOutcome::Complete {
-            return Err(Stale);
-        }
         let clear = self
             .clearing_main
             .take_if(|clear| clear.key == key)
             .ok_or(Stale)?;
         let thread = self.main_thread;
-        if matches!(outcome, ClearChatOutcome::CleanupPending { .. }) {
-            self.drawing_deleted(thread, effects);
-            let removed = self.remove_thread_scenes(thread);
-            Self::revoke_thread_scenes(removed, effects);
-            if let Some(before) = clear.watermark {
-                self.fence_turns(thread, before, effects);
-                effects.push(Effect::RevokeMainReads { thread });
-            } else {
-                effects.push(Effect::Data(DataToShell::EventsChanged { thread }));
+        let answer = match outcome {
+            MainChatStored::Committed { last_run } => {
+                self.drawing_deleted(thread, effects);
+                let removed = self.remove_thread_scenes(thread);
+                Self::revoke_thread_scenes(removed, effects);
+                if let Some(before) = clear.watermark {
+                    self.fence_turns(thread, before, effects);
+                    effects.push(Effect::RevokeMainReads { thread });
+                } else {
+                    effects.push(Effect::Data(DataToShell::EventsChanged { thread }));
+                }
+                ClearChatOutcome::CleanupPending { last_run }
             }
-        } else {
-            self.drawing_not_deleted(thread, effects);
-        }
+            MainChatStored::Busy => {
+                self.drawing_not_deleted(thread, effects);
+                ClearChatOutcome::Busy
+            }
+            MainChatStored::Failed => {
+                self.drawing_not_deleted(thread, effects);
+                ClearChatOutcome::Failed
+            }
+        };
         if clear.watermark.is_some() {
-            effects.push(main_chat_answer(key, thread, outcome));
+            effects.push(main_chat_answer(key, thread, answer));
         }
         self.unblock(effects);
         Ok(())

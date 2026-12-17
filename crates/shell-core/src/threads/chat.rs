@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use kumochi_protocol::message::{
-    DeliveryProof, DraftId, EventId, HistoryFailure, HistoryFailureCause, PageEvent, PageEventKind,
-    RepeatHow, RunId, ThreadId, Tool,
+    DeliveryProof, DraftId, EventId, HeldScreen, HistoryFailure, HistoryFailureCause, PageEvent,
+    PageEventKind, RepeatHow, RunId, ThreadId, Tool,
 };
 
 use super::{HistoryAnchor, HistoryEdge, Read, Threads, WindowReading};
@@ -63,9 +63,10 @@ pub enum Row {
 pub struct Mine {
     pub delivery: Delivery,
     pub cause: Option<HistoryFailureCause>,
-    /// The page's receipt that a request carrying the turn's screenshot may have left the
-    /// machine: its picture read as `Attached` or `Screen`, which a page shows only once sent.
-    pub screenshot_left: bool,
+    /// What a hold carried into the turn, as the page reads it: its picture read as `Attached`
+    /// or `Screen` is the receipt that a request carrying the screenshot may have left the
+    /// machine, which a page shows only once sent; `Unsent` says no request carried it.
+    pub screen: Option<HeldScreen>,
     /// What the page offers: only the thread's newest message, read at the newest end, failed
     /// in a way its delivery allows repeating.
     pub repeat: Option<RepeatHow>,
@@ -714,21 +715,22 @@ fn project_event(
         | PageEventKind::SceneStep
         | PageEventKind::NoVisual { .. } => return None,
     };
-    let screenshot_left = matches!(
-        event.kind,
-        PageEventKind::HeldTurn { screen }
-            | PageEventKind::FailedHeldTurn { screen }
-            | PageEventKind::ConnectionFailed { screen: Some(screen), .. }
-            | PageEventKind::Repeated { screen: Some(screen), .. }
-            if screen.is_picture()
-    );
+    let screen = match &event.kind {
+        PageEventKind::HeldTurn { screen } | PageEventKind::FailedHeldTurn { screen } => {
+            Some(*screen)
+        }
+        PageEventKind::ConnectionFailed { screen, .. } | PageEventKind::Repeated { screen, .. } => {
+            *screen
+        }
+        _ => None,
+    };
     let MineFacts { asking } = facts(event.id);
     Some((
         RowKey::Event(event.id),
         Row::Mine(Mine {
             delivery,
             cause,
-            screenshot_left,
+            screen,
             repeat: if newest == Some(event.id) {
                 repeat(&event.kind)
             } else {

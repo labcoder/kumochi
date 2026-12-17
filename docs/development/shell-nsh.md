@@ -97,7 +97,7 @@ Retry: its `Failed` quits, and so does an erase, which ends it `Lost`; the owner
 again (a `shortcut:` until a relaunch owner is chosen).
 
 `Mac::run` starts `run_app` on the main thread as an accessory app (no Dock icon or app menu),
-with NativeShell's image cache off and the dock's and the typing panel's markers as its native components.
+with NativeShell's image cache off and the dock's, the typing panel's and the pop-out's markers as its native components.
 The shared root supplies the app window (including Welcome) and the Chat/Settings pop-out to the
 Mac switcher. NativeShell's `taskbar` attribute alone doesn't put the app in the macOS Dock:
 the switcher asks AppKit for regular activation policy while either window is open, and accessory
@@ -256,10 +256,13 @@ A press that beats the notice still takes the panel's route. A placed dock tells
 pump `Anchored` with its window number, which the drawing host sits behind. An unregister that
 answers `eventHotKeyInvalidErr` (-9879) counts as given back; any other failure is logged. Every end of the
 drag gives Esc back, including a release the panels never hear (the screen locked mid-drag, for
-one): while the bar is held, the panel checks `AppKit`'s pressed mouse buttons every 0.1 s, and a
-second check in a row that finds the left one up for the same drag, with no release waiting in the
-event queue (peeked, not taken), ends it. A release still on its way, or waiting while the main
-thread is busy, arrives and drops as usual. When the system refuses Esc (another app holds it), the drag goes on without
+one): while the bar is held, the panel checks `AppKit`'s pressed mouse buttons every 0.1 s, and the
+shared rule in `shell/pointer.rs` ends the drag on the second check in a row that finds the left
+one up with no release waiting, or on the tenth that finds one still waiting in the event queue
+(peeked, not taken), so a real release has about a second to be dispatched. A check is not a
+deadline: the watch is a default-mode timer, so a modal or tracking loop that doesn't run it holds
+the drag until it returns. Once lost, the press is dropped rather than replayed. When the system
+refuses Esc (another app holds it), the drag goes on without
 it, unlike on Windows, whose drag is a capture that needs the hot key. Registering, the refusal
 while another process holds Esc, and registering again after a release are measured in a
 command-line process on macOS 26.5; the same in the app, and a press reaching it, wait for first
@@ -297,7 +300,7 @@ shows that it does.
 - **Hide** stops serving the opening. The keyboard goes back to the app in front as the panel orders
   out after its fade; until then keys reach the blurred panel.
 
-The pop-out and the quit question still answer dormant.
+The pop-out's shortcut restore and the quit question still answer dormant.
 
 **The menu bar item.** `macos/tray.rs` shows the tray through NativeShell's `set_tray`. It's set by
 `Dock::tooltip`, which the root's status effect calls on the engine thread, so the item exists
@@ -415,9 +418,12 @@ the [pop-out](#open-as-window), the setup and maintenance host
 ([Delete everything](#delete-everything)), and the working-task quit question, a dialog.
 The dock starts hidden, with no taskbar entry,
 under the app id `SHELL_APP_ID` (`ai.kumochi.dev.shell`, `ai.kumochi.gate.shell`; release's
-`ai.kumochi.shell` stays unused while it's refused) and the title `DISPLAY_NAME`. NativeShell's
-image cache is off. The root runs on NativeShell's engine thread and does everything below in its
-own tasks there, and hands anything that waits to the blocking pool. If the dock fails to open,
+`ai.kumochi.shell` stays unused while it's refused) and the title `DISPLAY_NAME`. NativeShell
+keeps its own storage (window placement and web storage) in `WINDOW_STATE_DIR` inside the product
+folder in the local application data root, so a throwaway profile isolates it and
+[Delete everything](#delete-everything) removes it. NativeShell's image cache is off. The root
+runs on NativeShell's engine thread and does everything below in its own tasks there, and hands
+anything that waits to the blocking pool. If the dock fails to open,
 its bind refuses rather than treating the hidden host as the dock. Mounting alone doesn't disarm
 the backstop: only an open connection does.
 
@@ -1267,10 +1273,19 @@ loss of capture is never a release. A press on the card cannot move the dock.
 On Windows a nonactivating proxy can miss an up outside its window. Before taking capture,
 it checks whether the physical primary button is down, respecting swapped buttons. If it reads
 up or cannot be read, the press stays an ordinary click: it cannot start a drag or save.
-Once a drag is admitted, a timer on the proxy checks the button independently of drawing
-and lets a queued button-up dispatch first. An up or unreadable state from the timer cancels;
-it cannot save, since Windows also returns zero when the foreground thread is inaccessible.
-Only the proxy's matching button-up is evidence for a drop. The watch ends with the press.
+Once a drag is admitted, a timer on the proxy (16 ms) and the Mac's watch (a tenth of a second)
+check the button independently of drawing. Both feed one rule in `shell/pointer.rs`: the check
+after the button first reads up gives a late release time to arrive, and the next one in a row
+with nothing queued ends the press. A release still queued is real and only waits to be
+dispatched, which the Mac's default-mode watch can run ahead of, so it is given ten checks (about
+a second on the Mac, 160 ms on Windows) before it counts as lost. These are two consecutive
+observations, not a wall-clock deadline: a run loop that doesn't run the check holds the drag
+until it does. So a release still queued after ten checks counts as lost: a stalled run loop
+cancels the drag instead of dropping it. A check that finds the button down starts the count
+again. An unreadable state on
+Windows cancels at once; it cannot save, since Windows also returns zero when the foreground
+thread is inaccessible. Only the proxy's matching button-up is evidence for a drop. The watch
+ends with the press.
 If the watchdog cannot disarm, the proxy still owns capture after a refused release, or Escape
 unregistration is uncertain, the bound proxy retires without saving. Capture transferred to
 another window is an ordinary cancellation. A confirmed preview clears the proxy's hover latch
@@ -1591,9 +1606,17 @@ An OS restore keeps its current tab and shows its contents even without foregrou
 
 The pop-out (`popout.rs`) is shared code. It reaches the system only through `platform::Panels`.
 `popout_hidden` confirms a hide, and `popout_restore` confirms a shortcut restore that is shown and
-in front. On Windows both read the window that `WINDOW_MARKER` binds. Where no backend runs, both
-answer `false`. A hide that's never confirmed takes the close path, and a restore that's never
-confirmed grants no tab.
+in front. On Windows both read the window that `WINDOW_MARKER` binds. On the Mac `popout_hidden`
+reads the window its `WINDOW_MARKER` sits in (`platform::macos::binding::popout`, never the
+host's, the dock's or the typing panel's): hidden is neither visible nor minimized, since AppKit
+calls a minimized window not visible. The Mac's `popout_restore` still answers `false`. Where no
+backend runs, both answer `false`. A hide that's never confirmed takes the close path, and a
+restore that's never confirmed grants no tab.
+
+A confirmed hide keeps the window and its mounted content, and the next Open as window shows that
+window again instead of opening a new one, so only the first open of a run mounts the content.
+The kept window is ordered out. It has no part in the Mac's switcher, Dock or Reopen, which read
+`Popout::switchable`: a pop-out that isn't `Shown` or `Minimized` isn't offered.
 
 The normal opaque window starts with a 920 × 720-point content area and a 520 × 480-point
 minimum. Under 720 points (`shell-core::tasks::wide`) it uses the panel's margins, 136-point Settings
@@ -1647,18 +1670,19 @@ recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, wit
 one mends it here: Sign in again (ChatGPT, Claude Code) or Open Connections (an Anthropic key
 refused or out of credit). Both open Settings › Connections through the header's navigation.
 A plan used up says so, and its moves are on the card below; no recorded cause adds nothing. The cause never offers a resend. A message whose screenshot left
-the machine (`Mine::screenshot_left`) has a small monitor mark after its Copy, in a 24-point
-square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
+the machine (`Mine::screen`, a picture the page reads as `Attached` or `Screen`) has a small
+monitor mark after its Copy, in a 24-point square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
 this message. Kumochi keeps no copy.", is its accessible name and its tooltip, which shows while the
 pointer rests on it or, on Windows, the keyboard focuses it (macOS tooltips follow only the
 pointer); like Copy it's a Tab stop only under the message cursor. A turn whose picture wasn't
-included, was withdrawn or wasn't sent yet when history was read has none, and the next read adds
-it.
+included, was withdrawn, never went (`Unsent`) or wasn't sent yet when history was read has none,
+and the next read adds it.
 
 The thread's newest message, when its page says it failed in a way that allows it, offers a
 repeat on its delivery line: Try again for one that was never sent, whatever its hold held (a
-repeat carries no screenshot), and Ask again for one that may have been read (a broken-off
-answer, an unproven delivery, or no recorded delivery). Not delivered offers none: its cause's
+repeat carries no screenshot, and one whose hold reads `Unsent` is labelled Try again without the
+screenshot), and Ask again for one that may have been read (a broken-off answer, an unproven
+delivery, or no recorded delivery). Not delivered offers none: its cause's
 move mends it. The button's name is its label and the message's words. A press goes to the pump as
 `chat::Input::Repeat`, which asks `Runs` and presses it through custody as a canned press
 (`Custody::press_canned`, sent as `Claimed::Repeat`): it waits for its pair's `TextReady`, and

@@ -3027,3 +3027,42 @@ fn a_call_answered_only_in_a_later_run_is_a_bad_cut() {
         Err(BuildError::InvalidCut)
     ));
 }
+
+#[test]
+fn an_unpaired_chatgpt_call_replays_as_text() {
+    let mut world = world("ctx-unpaired-call");
+    let main = world.main;
+    let (_, high) = world.store.high_water().expect("ids");
+    let at = (main, RunId(high.0 + 1));
+    world
+        .store
+        .begin_turn(main, None, at.1, "ask")
+        .expect("turn");
+    let reasoning = json!({ "type": "reasoning", "encrypted_content": "sealed" });
+    round(
+        &mut world,
+        at,
+        "Looking.",
+        &[
+            reasoning,
+            said("assistant", "Looking."),
+            call_item("c1"),
+            call_item("c2"),
+        ],
+        &["c2"],
+    );
+    world
+        .store
+        .end_run(at.0, at.1, &[], RunEnd::Done)
+        .expect("ended");
+    let (_, next) = world.run(Some(main), "next", None);
+    assert_eq!(
+        next_input(&world, next, 7),
+        [
+            said("user", "ask"),
+            said("assistant", "Looking."),
+            next_ask()
+        ],
+        "one unanswered call makes the run text, so no call or result travels"
+    );
+}
