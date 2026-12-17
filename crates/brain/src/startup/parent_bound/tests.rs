@@ -615,7 +615,10 @@ fn ordinary_is_ready_only_where_parent_bound_is_supported() {
     } else {
         Err(NotReady)
     };
-    assert_eq!(Ordinary::production(StartMode::Normal).ready(), expected);
+    assert_eq!(
+        Ordinary::production(StartMode::Normal.into()).ready(),
+        expected
+    );
 }
 
 /// Production's budget with no live-budget variable, as the Mac shell starts the brain: run in a
@@ -628,7 +631,7 @@ fn an_ordinary_start_allows_every_model_request_of_one_run() {
     ) {
         return;
     }
-    let ordinary = Ordinary::production(StartMode::Normal);
+    let ordinary = Ordinary::production(StartMode::Normal.into());
     let shared = ordinary.budget.clone();
     // OSC-1795's shape: the drawing round, then the round carrying its tool result.
     assert!(ordinary.budget.reserve(), "the drawing round");
@@ -1380,7 +1383,7 @@ fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
 #[test]
 fn normal_production_keeps_the_erase_owed_refusal_until_custody_is_bound() {
     assert!(
-        Ordinary::production(StartMode::Normal)
+        Ordinary::production(StartMode::Normal.into())
             .erase_profile()
             .is_none()
     );
@@ -1519,7 +1522,7 @@ mod ordinary {
         fn log(&mut self, custody: &SessionCustody) -> Result<LogStart, BrainError> {
             if self.logs {
                 let lock = custody.lock().expect("real custody");
-                drop(platform::brain_log(lock)?);
+                drop(platform::brain_log(lock, None)?);
             }
             Ok(LogStart::Done(ProcessInit::default()))
         }
@@ -2226,13 +2229,36 @@ mod ordinary {
         let opened = Ordinary::new(injected.clone())
             .open_lent(profile, &mut false)
             .expect("a lent profile opens");
-        assert!(opened.budget.reserve());
-        assert!(opened.budget.reserve());
+        assert!(opened.budgets.responses.reserve());
+        assert!(opened.budgets.responses.reserve());
         assert!(
-            !opened.budget.reserve(),
+            !opened.budgets.responses.reserve(),
             "the third request is past the cap"
         );
         assert_eq!(injected.spent(), 2);
+    }
+
+    #[test]
+    fn a_parent_bound_launch_uses_only_its_explicit_request_cap() {
+        for (live_budget, expected) in [(None, [true; 3]), (Some(2), [true, true, false])] {
+            let scratch = Scratch::new("parent-bound-launch-budget");
+            let profile = crate::profile_lock(&private_root(&scratch).join(SESSION_LOCK)).unwrap();
+            let opened = Ordinary::production(ParentBoundStart {
+                mode: StartMode::Normal,
+                live_budget,
+            })
+            .open_lent(profile, &mut false)
+            .expect("a lent profile opens");
+            let budgets = opened.budgets;
+            assert_eq!(
+                [
+                    budgets.responses.reserve(),
+                    budgets.messages.reserve(),
+                    budgets.responses.reserve(),
+                ],
+                expected
+            );
+        }
     }
 
     /// The draw replay's own receipt allows one run, whether the injected budget is unlimited or
@@ -2553,7 +2579,10 @@ mod ordinary {
         }
         let support = std::env::current_dir().unwrap();
         let custody = custody_at(&support).unwrap();
-        let mut pre = Ordinary::new(counted());
+        let mut pre = Ordinary::production(ParentBoundStart {
+            mode: StartMode::Normal,
+            live_budget: Some(2),
+        });
         let cleared = pre.clear(&custody).is_ok();
         let Ok(LogStart::Run(start)) = pre.log(&custody) else {
             std::process::exit(1);
@@ -2652,7 +2681,7 @@ mod ordinary {
     }
 
     /// The ordinary log runs the admitted logger in custody's `logs`: one `kumochi-brain` file
-    /// whose first line is the fixed start line, and no line names the Support folder.
+    /// whose first line includes the explicit cap, and no line names the Support folder.
     /// Mutation: the start writes no first line.
     #[test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
@@ -2670,7 +2699,7 @@ mod ordinary {
         let text = String::from_utf8(bytes).expect("text lines");
         let first = text.lines().next().unwrap_or_default();
         let fields = format!(
-            " INFO {BRAIN_EXE}: brain started build={:?} identity={DATA_DIR:?} edition={EDITION:?}",
+            " INFO {BRAIN_EXE}: brain started build={:?} identity={DATA_DIR:?} edition={EDITION:?} live_budget=2",
             kumochi_protocol::BUILD_ID
         );
         assert!(first.ends_with(&fields), "{first}");

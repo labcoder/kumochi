@@ -142,6 +142,7 @@ pub(crate) fn brain_counting(
         engine,
         config,
         accounts,
+        crate::connections::model::budget::Budget::messages_from_env(),
         epochs,
     )
     .expect("brain")

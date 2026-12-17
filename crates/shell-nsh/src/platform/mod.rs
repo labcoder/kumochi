@@ -198,7 +198,10 @@ pub(crate) trait Host {
     fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, Self::Held), ExitCode>;
 
     /// Prepares the root's link, which reports on `events`.
-    fn link(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)>;
+    fn link(
+        events: Sender<LinkEvent>,
+        live_budget: Option<u32>,
+    ) -> std::io::Result<(LinkHandle, LinkStart)>;
 
     /// The default model the shell sends on each open connection, for a brain this backend starts
     /// on the drawing replay with no settings file to name it; none where the launcher names it.

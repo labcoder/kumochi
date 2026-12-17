@@ -120,7 +120,10 @@ impl super::Host for Windows {
     }
 
     /// The ordinary link, which relaunches its detached brain and offers Retry.
-    fn link(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)> {
+    fn link(
+        events: Sender<LinkEvent>,
+        _live_budget: Option<u32>,
+    ) -> std::io::Result<(LinkHandle, LinkStart)> {
         link::prepare(events, AudioSession::QueuedRequired, Narration::Plain)
     }
 

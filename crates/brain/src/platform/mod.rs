@@ -193,7 +193,10 @@ impl InstanceLock {
 pub(crate) type LogInstall = Box<dyn FnOnce() -> Result<Box<dyn Send>, crate::BrainError> + Send>;
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn brain_log(lock: &InstanceLock) -> Result<LogInstall, crate::BrainError> {
+pub(crate) fn brain_log(
+    lock: &InstanceLock,
+    _live_budget: Option<u32>,
+) -> Result<LogInstall, crate::BrainError> {
     match *lock {}
 }
 

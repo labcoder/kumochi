@@ -12,7 +12,9 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::constants::{DRAW_REPLAY_ARG, PARENT_BOUND, StartMode};
+use kumochi_protocol::constants::{
+    DRAW_REPLAY_ARG, PARENT_BOUND, ParentBoundStart, StartMode, live_budget_arg,
+};
 
 use super::pair::{self, Action, ChildEnds, ShellEnds};
 use crate::platform::child::{
@@ -37,7 +39,7 @@ pub(crate) enum NotStarted {
     Pending,
 }
 
-/// Starts a parent-bound brain serving `mode` as the shell's child, with the control leg on its
+/// Starts a parent-bound brain as the shell's child, with the control leg on its
 /// descriptor 3 and the data leg on 4, and hands out the shell's ends only once the child exists.
 /// Retirement waits the link's Quit timeout before the kill, and again after. Blocks until the
 /// owner reports its one spawn attempt, until `by` or for `SPAWN_REPORT`, whichever ends first.
@@ -49,16 +51,17 @@ pub(crate) enum NotStarted {
 pub(crate) fn start_brain(
     brain: &Path,
     word: Arc<SpawnWord>,
-    mode: StartMode,
+    start: ParentBoundStart,
     by: Instant,
 ) -> Result<(ChildOwner, ShellEnds), NotStarted> {
     let (shell, child) = pair::pairs().map_err(Refusal::Spawn)?;
-    let arguments: &[&OsStr] = if mode == StartMode::Draw {
-        &[OsStr::new(PARENT_BOUND), OsStr::new(DRAW_REPLAY_ARG)]
-    } else {
-        &[OsStr::new(PARENT_BOUND)]
-    };
-    let os = Darwin::new(brain, arguments, child).map_err(Refusal::Spawn)?;
+    let budget = start.live_budget.map(live_budget_arg);
+    let mut arguments = vec![OsStr::new(PARENT_BOUND)];
+    if start.mode == StartMode::Draw {
+        arguments.push(OsStr::new(DRAW_REPLAY_ARG));
+    }
+    arguments.extend(budget.as_deref().map(OsStr::new));
+    let os = Darwin::new(brain, &arguments, child).map_err(Refusal::Spawn)?;
     Ok((reported(os, word, by)?, shell))
 }
 
@@ -820,14 +823,15 @@ mod tests {
     }
 
     /// The brain's exit code when `start_brain` runs a script that exits 0 for an argv of exactly
-    /// `--parent-bound`, 2 for exactly `--parent-bound --draw-replay` and 1 for anything else.
-    fn argv_code(mode: StartMode) -> Exit {
+    /// `--parent-bound`, 2 for replay, 3 for the capped start, and 1 for anything else.
+    fn argv_code(start: ParentBoundStart) -> Exit {
         let dir = crate::scratch::dir("brain-argv");
         let brain = dir.join("kumochid");
         std::fs::write(
             &brain,
             "#!/bin/sh\n[ \"$*\" = --parent-bound ] && [ $# -eq 1 ] && exit 0\n\
-             [ \"$*\" = '--parent-bound --draw-replay' ] && [ $# -eq 2 ] && exit 2\nexit 1\n",
+             [ \"$*\" = '--parent-bound --draw-replay' ] && [ $# -eq 2 ] && exit 2\n\
+             [ \"$*\" = '--parent-bound --live-budget=2' ] && [ $# -eq 2 ] && exit 3\nexit 1\n",
         )
         .expect("fixture");
         std::fs::set_permissions(&brain, std::os::unix::fs::PermissionsExt::from_mode(0o700))
@@ -835,7 +839,7 @@ mod tests {
         let (owner, shell) = start_brain(
             &brain,
             Arc::new(SpawnWord::default()),
-            mode,
+            start,
             Instant::now() + BOUND,
         )
         .expect("start");
@@ -848,12 +852,23 @@ mod tests {
 
     #[test]
     fn start_brain_passes_only_the_parent_bound_argument() {
-        assert_eq!(argv_code(StartMode::Normal), Exit::Code(0));
+        assert_eq!(argv_code(StartMode::Normal.into()), Exit::Code(0));
     }
 
     #[test]
     fn start_brain_adds_the_draw_replay_argument_only_when_asked() {
-        assert_eq!(argv_code(StartMode::Draw), Exit::Code(2));
+        assert_eq!(argv_code(StartMode::Draw.into()), Exit::Code(2));
+    }
+
+    #[test]
+    fn start_brain_passes_the_explicit_live_budget_in_argv() {
+        assert_eq!(
+            argv_code(ParentBoundStart {
+                mode: StartMode::Normal,
+                live_budget: Some(2)
+            }),
+            Exit::Code(3)
+        );
     }
 
     #[test]
@@ -861,7 +876,7 @@ mod tests {
         let refused = start_brain(
             Path::new("/nonexistent/kumochid"),
             Arc::new(SpawnWord::default()),
-            StartMode::Normal,
+            StartMode::Normal.into(),
             Instant::now() + BOUND,
         );
         assert!(matches!(
@@ -874,7 +889,7 @@ mod tests {
             start_brain(
                 Path::new("/bin/test"),
                 word,
-                StartMode::Normal,
+                StartMode::Normal.into(),
                 Instant::now() + BOUND
             ),
             Err(NotStarted::Refused(Refusal::Quitting))
