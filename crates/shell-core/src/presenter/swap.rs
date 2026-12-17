@@ -222,16 +222,11 @@ impl Frames {
 
 impl Presenter {
     pub(super) fn clear_frozen_overlays(&mut self) {
-        let mut frames = self.frames.borrow_mut();
-        if frames.retire_pictures(|kept, _| kept.surface == kumochi_scene::record::Surface::Overlay)
-            && frames.swap().is_none()
-            && frames
-                .successor()
-                .is_some_and(|id| !self.scenes.contains_key(&id))
-        {
-            // Keep a live successor's first-paint guard even when no old pictures remain.
-            frames.discard_retirement();
-        }
+        // The successor's record stays even with no picture left: it can arrive after the
+        // marker, and its first-paint guard, deadline and Stop/Clear membership are still owed.
+        self.frames
+            .borrow_mut()
+            .retire_pictures(|kept, _| kept.surface == kumochi_scene::record::Surface::Overlay);
     }
 
     pub(super) fn replaced(

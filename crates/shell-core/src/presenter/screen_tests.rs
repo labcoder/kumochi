@@ -1044,6 +1044,68 @@ fn a_switch_drops_the_retained_overlay_but_not_the_screen_successors_first_paint
 }
 
 #[test]
+fn a_switch_between_the_marker_and_the_screen_begin_keeps_the_first_paint_guard() {
+    use kumochi_scene::record::Start;
+
+    let (mut presenter, now, _log) = watched();
+    // One shown overlay, which the replacement will freeze.
+    begin(&mut presenter, LIVE, now);
+    let effects = commit_as(&mut presenter, RUN, LIVE, 0, rect("a"), now).expect("a step");
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("overlay prepared");
+    presenter.advance(GENERATION, now).expect("activate");
+    presenter.sample_at(now).expect("sample");
+    super::paint_shown(&mut presenter, now);
+    release(&mut presenter, AFTER, now);
+    presenter.screen_run(RUN, now);
+    let marker = DataToShell::ScenesReplaced {
+        scenes: vec![LIVE],
+        successor: MARKS,
+    };
+    data(&mut presenter, marker, now).expect("replacement");
+    // The switch lands in the gap: the frozen overlay goes, the successor record stays.
+    let effects = presenter.app_switched(now).expect("switch");
+    assert!(effects.is_empty(), "no live ID to clear");
+    // The successor begins only now, with two ready steps.
+    let effects = marked(&mut presenter, RUN, MARKS, now);
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("first mark");
+    let mut second = second_mark(MARKS);
+    let DataToShell::SceneStepCommit { step, .. } = &mut second else {
+        unreachable!();
+    };
+    step.start = Start::Now;
+    let effects = data(&mut presenter, second, now).expect("second mark");
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("second prepared");
+    presenter
+        .advance(GENERATION, now)
+        .expect("first activation");
+    presenter.sample_at(now).expect("handoff");
+    let frames = presenter.frames();
+    let mut deferred = None;
+    assert!(!frames.borrow().paint_with(|ticket, _, _| {
+        if ticket.scene == MARKS {
+            deferred = Some(ticket);
+        }
+        Ok::<_, ()>(super::super::Drawn::Later)
+    }));
+    presenter.advance(GENERATION, ms(now, 1)).expect("waits");
+    assert_eq!(
+        super::activated(&presenter, MARKS),
+        1,
+        "the second step waits for the first paint"
+    );
+    let first = deferred.expect("a mark ticket");
+    assert!(frames.borrow().presented(first));
+    presenter.advance(GENERATION, ms(now, 2)).expect("painted");
+    assert_eq!(super::activated(&presenter, MARKS), 2);
+}
+
+#[test]
 fn a_switch_keeps_the_inline_picture_in_a_mixed_replacement() {
     use kumochi_scene::record::Surface;
 

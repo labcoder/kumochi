@@ -811,11 +811,13 @@ Shell-core has the rule and both platforms' sources; no shell subscribes yet. `A
 asks for the hook from the first shown overlay picture to the last, including a frozen picture
 waiting for replacement. A screen mark, an empty scene or a snapshot still recovering isn't a
 shown overlay. The Windows UI thread's `platform::foreground::{start, stop}` reports the current
-process and then each `EVENT_SYSTEM_FOREGROUND` out of context. The Mac adapter observes
+process and then each `EVENT_SYSTEM_FOREGROUND` out of context; a notice only says the foreground
+changed, so the window in front is resolved when it is delivered, never from the event's own
+window, which may since have closed or been recycled. The Mac adapter observes
 `NSWorkspaceDidActivateApplicationNotification` on the main thread and reports the frontmost
-application's process, refusing to start on any other thread. This is not the screen watch's
-bit, which also folds in mouse and key events. A failed unhook leaves an inert handle: the next
-stop or start retries removal, and no second hook can start over it.
+application's process, re-sampled on each notice, refusing to start on any other thread. This is
+not the screen watch's bit, which also folds in mouse and key events. A failed unhook leaves an
+inert handle: the next stop or start retries removal, and no second hook can start over it.
 
 `front` compares known foreign processes, not windows. Neither an unknown owner (0) nor
 Kumochi's own windows change the comparison. `panel_took_front` takes the previous process
@@ -833,7 +835,10 @@ a local cut drops the stage's retained overlays without dropping a screen succes
 guard. If the successor paints first, advancing its next step ends the handoff before resetting
 the paint record. Screen marks keep their own watch. No stop or fence goes out:
 the run can draw a new scene, but a cleared scene cannot resume. The brain's existing clear also
-interrupts drawing calls not yet bound to a scene, which can include a new screen call.
+interrupts drawing calls not yet bound to a scene, which can include a new screen call, so this
+named clear is not selective end to end: RP4 activation waits for OSC-1658's named-only control,
+used by both automatic origins and by reconnect replay, while explicit Clear and Stop keep their
+behavior.
 
 ### The drawing owner's sequencing
 

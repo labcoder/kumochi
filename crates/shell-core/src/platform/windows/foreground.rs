@@ -13,10 +13,13 @@ use super::presence::focus::{foreground, process_of};
 
 /// Where the hook reports each process.
 type Route = Rc<dyn Fn(u32)>;
+/// The process in front now, sampled when a notice arrives: the notice says only that it changed.
+type Sample = Rc<dyn Fn() -> u32>;
 
 struct Hook {
     handle: HWINEVENTHOOK,
     route: Option<Route>,
+    sample: Sample,
 }
 
 thread_local! {
@@ -36,8 +39,9 @@ pub struct Unhooked;
 /// [`Unhooked`] when Windows refuses the hook or the previous hook couldn't be removed.
 pub fn start(route: impl Fn(u32) + 'static) -> Result<(), Unhooked> {
     let route: Route = Rc::new(route);
-    install(Rc::clone(&route), register, unregister)?;
-    route(process_of(foreground()));
+    let sample: Sample = Rc::new(|| process_of(foreground()));
+    install(Rc::clone(&route), Rc::clone(&sample), register, unregister)?;
+    route(sample());
     Ok(())
 }
 
@@ -63,6 +67,7 @@ fn unregister(hook: HWINEVENTHOOK) -> bool {
 
 fn install(
     route: Route,
+    sample: Sample,
     register: impl FnOnce() -> HWINEVENTHOOK,
     unregister: impl FnOnce(HWINEVENTHOOK) -> bool,
 ) -> Result<(), Unhooked> {
@@ -76,6 +81,7 @@ fn install(
     HOOK.set(Some(Hook {
         handle,
         route: Some(route),
+        sample,
     }));
     Ok(())
 }
@@ -100,29 +106,34 @@ fn release(unregister: impl FnOnce(HWINEVENTHOOK) -> bool) -> bool {
 }
 
 /// A window came to the front. Out of context, so on the thread that set the hook; the route is
-/// called with no borrow held, so it may stop or restart the hook.
+/// called with no borrow held, so it may stop or restart the hook. The event's window is
+/// ignored: it may have queued for a window that has since closed or been recycled, and only
+/// what is in front now can't be stale.
 unsafe extern "system" fn changed(
     hook: HWINEVENTHOOK,
     _event: u32,
-    hwnd: HWND,
+    _hwnd: HWND,
     _object: i32,
     _child: i32,
     _thread: u32,
     _time: u32,
 ) {
-    let route = HOOK.try_with(|current| {
+    let heard = HOOK.try_with(|current| {
         let current = current.borrow();
         let active = current.as_ref().filter(|active| active.handle == hook)?;
-        active.route.as_ref().map(Rc::clone)
+        Some((
+            active.route.as_ref().map(Rc::clone)?,
+            Rc::clone(&active.sample),
+        ))
     });
-    if let Ok(Some(route)) = route {
-        route(process_of(hwnd));
+    if let Ok(Some((route, sample))) = heard {
+        route(sample());
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     use super::{HOOK, HWINEVENTHOOK, HWND, changed, install, release, start, stop};
@@ -156,19 +167,52 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_event_reports_the_foreground_now_not_the_window_it_was_queued_for() {
+        let current = Rc::new(Cell::new(7));
+        let reports = Rc::new(RefCell::new(Vec::new()));
+        let recorded = Rc::clone(&reports);
+        let sampled = Rc::clone(&current);
+        install(
+            Rc::new(move |process| recorded.borrow_mut().push(process)),
+            Rc::new(move || sampled.get()),
+            || HWINEVENTHOOK(std::ptr::without_provenance_mut(1)),
+            |_| true,
+        )
+        .expect("the hook is set");
+        let active = HOOK.with_borrow(|hook| hook.as_ref().expect("installed").handle);
+        // The event was queued for an older window; what is in front now is the only identity.
+        current.set(9);
+        // SAFETY: a synthetic event; its window is ignored and only the hook handle is compared.
+        unsafe { changed(active, 0, HWND::default(), 0, 0, 0, 0) };
+        assert_eq!(*reports.borrow(), vec![9]);
+        assert!(release(|_| true));
+    }
+
+    #[test]
     fn a_failed_removal_is_inert_and_blocks_rearming_until_cleanup_succeeds() {
         let old = HWINEVENTHOOK(std::ptr::without_provenance_mut(1));
         let new = HWINEVENTHOOK(std::ptr::without_provenance_mut(2));
         let (first, reports) = route();
-        install(Rc::new(first), || old, |_| true).expect("first hook");
+        install(Rc::new(first), Rc::new(|| 0), || old, |_| true).expect("first hook");
         assert!(!release(|_| false));
         // SAFETY: a synthetic event on the disarmed hook cannot reach the route.
         unsafe { changed(old, 0, HWND::default(), 0, 0, 0, 0) };
         assert_eq!(reports.get(), 0);
-        let blocked = install(Rc::new(|_| {}), || panic!("stacked a hook"), |_| false);
+        let blocked = install(
+            Rc::new(|_| {}),
+            Rc::new(|| 0),
+            || panic!("stacked a hook"),
+            |_| false,
+        );
         assert!(matches!(blocked, Err(super::Unhooked)));
         let (second, reports) = route();
-        install(Rc::new(second), || new, |handle| handle == old).expect("cleanup retried");
+        install(
+            Rc::new(second),
+            Rc::new(|| 0),
+            || new,
+            |handle| handle == old,
+        )
+        .expect("cleanup retried");
         // SAFETY: a synthetic event with an unnamed window; the hook is only compared.
         unsafe { changed(new, 0, HWND::default(), 0, 0, 0, 0) };
         assert_eq!(reports.get(), 1);

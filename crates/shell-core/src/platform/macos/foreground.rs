@@ -36,7 +36,9 @@ pub struct Unhooked;
 pub fn start(route: impl Fn(u32) + 'static) -> Result<(), Unhooked> {
     let route: Route = Rc::new(route);
     let mtm = MainThreadMarker::new().ok_or(Unhooked)?;
-    let _replaced = HOOK.take();
+    // Drop the replaced observer before the new one registers, so only one route can hear a
+    // notice delivered during the initial callback.
+    drop(HOOK.take());
     let center = NSWorkspace::sharedWorkspace().notificationCenter();
     let heard = Rc::clone(&route);
     // SAFETY: a constant AppKit exports.

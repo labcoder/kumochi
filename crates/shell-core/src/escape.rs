@@ -319,6 +319,9 @@ pub(crate) fn app_switched(
     presenter: &mut Presenter,
     now: Instant,
 ) -> Result<Vec<Effect>, Broken> {
+    // shortcut: the brain's `ClearDrawing` also interrupts calls not yet bound to a scene, so
+    // this named clear is not selective end to end. RP4 activation waits for OSC-1658's
+    // named-only control, covering both automatic origins and reconnect replay.
     let mut effects = presenter.app_switched(now)?;
     let mut credit = 0;
     for effect in &effects {

@@ -283,9 +283,14 @@ fn a_switch_drops_a_frozen_picture_without_clearing_an_unknown_successor() {
     let mut runs = crate::runs::Runs::default();
     super::app_switched(&mut fake, &mut runs, now);
     assert_eq!(fake.presenter.on_screen(), [None; 4]);
-    assert_eq!(fake.log, [Event::Cut, Event::Synced]);
+    assert_eq!(&fake.log[..2], &[Event::Cut, Event::Synced]);
+    assert!(
+        matches!(fake.log[2], Event::Arm(Some(_))),
+        "the successor's record stays, bounded by its deadline: {:?}",
+        fake.log
+    );
     super::app_switched(&mut fake, &mut runs, now);
-    assert_eq!(fake.log, [Event::Cut, Event::Synced]);
+    assert_eq!(fake.log.len(), 3, "nothing more to do");
 }
 
 #[test]
