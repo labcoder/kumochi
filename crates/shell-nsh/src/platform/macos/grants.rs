@@ -64,12 +64,9 @@ impl Grants for Mac {
         if ATTEMPTS.want_reopen(id) != Some(Grant::Keys) {
             return;
         }
-        let queued = work(Box::new(move || {
+        work(Box::new(move || {
             reopen(&ATTEMPTS, id, privacy::open_input_monitoring);
         }));
-        if !queued {
-            tracing::warn!("the permissions worker isn't running");
-        }
     }
 
     fn retire(id: AttemptId) {
