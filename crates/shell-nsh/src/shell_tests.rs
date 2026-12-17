@@ -3609,16 +3609,15 @@ fn a_named_recovery_outlives_the_links_end_until_the_user_quits() {
     );
 }
 
-/// A held recovery whose dock is destroyed or hidden has nothing left to show it: the shell quits
-/// and the pump ends at once, with no deadline left to end it otherwise. So does a dock destroyed
-/// during the user's quit, whose retire then has no dock to settle, and the native route's end.
-/// Mutations: the dock's loss leaves the recovery held; a hidden dock does; the native route's end
-/// does.
+/// A held recovery whose dock is destroyed has nothing left to show it: the shell quits and the
+/// pump ends at once, with no deadline left to end it otherwise. So does a dock destroyed during
+/// the user's quit, whose retire then has no dock to settle, and the native route's end. A dock
+/// only hidden is still bound and is waited for, as the tests below show. Mutations: the dock's
+/// loss leaves the recovery held; the native route's end does.
 #[test]
 fn a_named_recovery_that_loses_its_dock_quits_and_ends_the_pump() {
     for (lost, quit_first) in [
         ("destroyed", false),
-        ("hidden", false),
         ("destroyed", true),
         ("the native route's end", false),
     ] {
@@ -3636,9 +3635,6 @@ fn a_named_recovery_that_loses_its_dock_quits_and_ends_the_pump() {
         match lost {
             "destroyed" => natives
                 .try_send(NativeEvent::Destroyed(dock))
-                .expect("unbounded"),
-            "hidden" => natives
-                .try_send(NativeEvent::DockPlaced(None))
                 .expect("unbounded"),
             _ => drop(natives),
         }
@@ -3659,13 +3655,13 @@ fn a_named_recovery_that_loses_its_dock_quits_and_ends_the_pump() {
     }
 }
 
-/// A held recovery's terminal can come before the link's channel ends: the dock lost, or the native
-/// route ended. The recovery is held from the failure on, so that terminal ends the pump at once,
-/// with the quit asked, and no later link end can hold it again. Mutation: only the link's end
-/// makes the recovery held.
+/// A held recovery's terminal can come before the link's channel ends: the dock destroyed, or the
+/// native route ended. The recovery is held from the failure on, so that terminal ends the pump at
+/// once, with the quit asked, and no later link end can hold it again. Mutation: only the link's
+/// end makes the recovery held.
 #[test]
 fn a_terminal_before_the_links_end_still_ends_the_pump() {
-    for lost in ["destroyed", "hidden", "the native route's end"] {
+    for lost in ["destroyed", "the native route's end"] {
         let (acts, posts) = (Recorded::default(), Recorded::default());
         let (running, links, natives) = placed_recovery(&acts, &posts);
         let mut running = pin!(running);
@@ -3673,9 +3669,6 @@ fn a_terminal_before_the_links_end_still_ends_the_pump() {
         match lost {
             "destroyed" => natives
                 .try_send(NativeEvent::Destroyed(dock))
-                .expect("unbounded"),
-            "hidden" => natives
-                .try_send(NativeEvent::DockPlaced(None))
                 .expect("unbounded"),
             _ => drop(natives),
         }
@@ -3690,6 +3683,188 @@ fn a_terminal_before_the_links_end_still_ends_the_pump() {
             "{lost}: the lost dock isn't asked back on the way out"
         );
         drop(links);
+    }
+}
+
+/// What `shell` owed since the last read: its acts and Retry offers by name, and the instants it
+/// asked to be woken at.
+fn acts_and_wakes(shell: &mut Shell) -> (Vec<String>, Vec<Instant>) {
+    let (mut acts, mut wakes) = (Vec::new(), Vec::new());
+    for owed in shell.owed.drain(..) {
+        match owed {
+            Owed::Act(act) => acts.push(name(Some(&act)).to_owned()),
+            Owed::Next(Next::Offer(Some(id))) => acts.push(format!("offer {id}")),
+            Owed::Next(Next::Wake(at)) => wakes.push(at),
+            Owed::Next(_) => {}
+        }
+    }
+    (acts, wakes)
+}
+
+/// A held recovery whose dock the system hides waits for it instead of quitting: the dock is
+/// asked back once, as any dropped dock is, and a display change may place it again. Shown before
+/// the bound, the recovery stays, with no quit, no Retry and no new attempt, and that hide's bound
+/// is over. Still hidden at the bound, nothing shows the recovery and the shell quits. Its own
+/// wake told early is asked for again, and a second word that the dock is hidden doesn't move the
+/// bound. Mutations: a hidden dock quits at once; the wait never ends, or ends a tick late; a dock
+/// shown again leaves its bound armed; an early wake is dropped; a second hide moves the bound.
+#[test]
+fn a_held_recovery_waits_a_bounded_time_for_its_hidden_dock() {
+    let before = |at: Instant| {
+        at.checked_sub(Duration::from_nanos(1))
+            .expect("after the start")
+    };
+    let none: [&str; 0] = [];
+    let start = Instant::now();
+    let link = LinkHandle::detached_without_retry();
+    let (mut shell, _) = placed(link.clone(), start);
+    link.set_reason(Some(LinkRefusal::FolderUntrusted));
+    assert!(shell.apply(failed()).is_none(), "no quit");
+    assert_eq!(acts_and_wakes(&mut shell).0, ["waiting"]);
+
+    let back = shell
+        .native(NativeEvent::DockPlaced(None), start)
+        .expect("nobody asked it hidden: its place is asked again");
+    assert_eq!(back.request.op, Op::Place(Position::Center));
+    let until = start + PLACED_BACK_BY;
+    let (acts, wakes) = acts_and_wakes(&mut shell);
+    assert_eq!(acts, none, "hidden: no quit");
+    assert_eq!(
+        wakes.iter().filter(|&&at| at == until).count(),
+        1,
+        "the pump wakes at the bound"
+    );
+    let refused = back.request.answer(Outcome::Failed(Failure::Os));
+    assert!(shell.native(NativeEvent::Receipt(refused), start).is_none());
+    let second = start + Duration::from_secs(1);
+    assert!(
+        shell
+            .native(NativeEvent::DockPlaced(None), second)
+            .is_none()
+    );
+    shell.native(NativeEvent::Tick, before(until));
+    let (acts, wakes) = acts_and_wakes(&mut shell);
+    assert_eq!(acts, none, "one tick short of the bound");
+    assert!(
+        !wakes.contains(&(second + PLACED_BACK_BY)),
+        "a second word doesn't move the bound"
+    );
+    shell.native(NativeEvent::Woke(until), before(until));
+    let (acts, wakes) = acts_and_wakes(&mut shell);
+    assert_eq!(acts, none, "its wake came early");
+    assert_eq!(
+        wakes.iter().filter(|&&at| at == until).count(),
+        1,
+        "and is asked for again"
+    );
+    assert!(shell.link_ended(), "still held");
+
+    shell.native(NativeEvent::DockPlaced(Some(resting())), before(until));
+    assert_eq!(shell.placing.shown(), Shown::At(Position::Center));
+    shell.native(NativeEvent::Woke(until), until);
+    let later = until + PLACED_BACK_BY;
+    shell.native(NativeEvent::Tick, later);
+    assert_eq!(
+        acts_and_wakes(&mut shell).0,
+        none,
+        "shown in time: no quit, no Retry and no new attempt, whatever the old bound"
+    );
+    assert!(shell.link_ended(), "the recovery is still held");
+    assert_eq!(shell.copy.status_word(), Text::PeekFailedFolder);
+    assert_eq!(shell.offer, Offer::None, "no Retry");
+
+    assert!(
+        shell.native(NativeEvent::DockPlaced(None), later).is_some(),
+        "hidden again: asked back again"
+    );
+    shell.native(NativeEvent::Tick, before(later + PLACED_BACK_BY));
+    assert_eq!(
+        acts_and_wakes(&mut shell).0,
+        none,
+        "a new hide has a bound of its own"
+    );
+    let bound = later + PLACED_BACK_BY;
+    shell.native(NativeEvent::Woke(bound), bound);
+    assert_eq!(
+        acts_and_wakes(&mut shell).0,
+        ["quit"],
+        "still hidden at the bound"
+    );
+    assert_eq!(shell.recovery, Recovery::Ended, "the pump ends");
+    assert!(!shell.link_ended());
+}
+
+/// The real pump keeps serving a held recovery whose dock is hidden: the hide asks no quit, and
+/// the link's channel ending during the wait doesn't end the pump. A dock shown again leaves the
+/// recovery up until the user quits. During the wait the dock's destruction, the user's quit and
+/// the native route's end each still end the pump, with the quit asked and nothing placed after.
+/// Mutations: a hidden dock ends the pump; the link's end during the wait does; a dock destroyed
+/// during the wait waits out the bound; the quit's retire or the native route's end leaves a
+/// waiting recovery held.
+#[test]
+fn a_named_recovery_is_served_while_its_hidden_dock_may_still_show() {
+    for ends in [
+        "shown",
+        "destroyed",
+        "the user's quit",
+        "the native route's end",
+    ] {
+        let (acts, posts) = (Recorded::default(), Recorded::default());
+        let (running, links, natives) = placed_recovery(&acts, &posts);
+        let mut running = pin!(running);
+        let dock = to_placed(running.as_mut(), &acts, &posts, &natives);
+        natives
+            .try_send(NativeEvent::DockPlaced(None))
+            .expect("unbounded");
+        assert_eq!(
+            polled(running.as_mut()),
+            Poll::Pending,
+            "{ends}: a hidden dock is waited for"
+        );
+        let at = (posts.borrow().iter())
+            .position(|post| post.request.op == Op::Place(DockPosition::default().into()))
+            .expect("asked back");
+        let back = posts.borrow_mut().remove(at);
+        let refused = back.request.answer(Outcome::Failed(Failure::Os));
+        natives
+            .try_send(NativeEvent::Receipt(refused))
+            .expect("unbounded");
+        drop(links);
+        assert_eq!(
+            polled(running.as_mut()),
+            Poll::Pending,
+            "{ends}: the link's end during the wait doesn't end the pump"
+        );
+        assert_eq!(*acts.borrow(), ["waiting"], "{ends}: no quit");
+        if ends == "shown" {
+            natives
+                .try_send(NativeEvent::DockPlaced(Some(resting())))
+                .expect("unbounded");
+            assert_eq!(polled(running.as_mut()), Poll::Pending, "shown again");
+            assert_eq!(*acts.borrow(), ["waiting"], "shown again: no quit");
+        }
+        let (told, _settled) = async_channel::bounded(1);
+        if matches!(ends, "shown" | "the user's quit") {
+            natives
+                .try_send(NativeEvent::Picked(Pick::Quit))
+                .expect("unbounded");
+            assert_eq!(polled(running.as_mut()), Poll::Pending, "{ends}");
+            natives
+                .try_send(NativeEvent::Quitting(told))
+                .expect("unbounded");
+        } else if ends == "destroyed" {
+            natives
+                .try_send(NativeEvent::Destroyed(dock))
+                .expect("unbounded");
+        } else {
+            drop(natives);
+        }
+        assert_eq!(polled(running.as_mut()), Poll::Ready(()), "{ends}");
+        assert_eq!(*acts.borrow(), ["waiting", "quit"], "{ends}");
+        assert!(
+            (posts.borrow().iter()).all(|post| !matches!(post.request.op, Op::Place(_))),
+            "{ends}: nothing is placed on the way out"
+        );
     }
 }
 

@@ -79,6 +79,12 @@ use crate::ui::theme::Backdrop;
 // session measures the bind's before anything relies on this number.
 pub(crate) const ANSWER: Duration = Duration::from_secs(1);
 
+/// How long a held recovery waits for a dock the system hid to show again: a display change's
+/// burst of notices, and the one `Place` asked back, with room to spare.
+// shortcut: a budget, not a measured bound: no display change has been timed; time a hotplug on
+// the Mac before relying on this number.
+const PLACED_BACK_BY: Duration = Duration::from_secs(10);
+
 /// Kumo's facts as the pump tells the root.
 pub(crate) use kumochi_shell_core::presence::kumo::Told;
 
@@ -1274,11 +1280,8 @@ impl Shell {
                 None
             }
             NativeEvent::DockPlaced(geometry) => {
-                // On the way out nothing is asked: the quit retires the dock, and a held
-                // recovery that loses its dock quits below.
-                if self.quitting_or_restarting()
-                    || (geometry.is_none() && self.recovery == Recovery::Held)
-                {
+                // On the way out nothing is asked: the quit retires the dock.
+                if self.quitting_or_restarting() {
                     self.placing.stop();
                 }
                 // A dock the system dropped is asked back to its place: nobody chose to hide it.
@@ -1301,9 +1304,7 @@ impl Shell {
                     let event = peek.placed(geometry);
                     self.surface(event, now);
                 }
-                if geometry.is_none() {
-                    self.lose_recovery();
-                }
+                self.recovery_placed(geometry, now);
                 match geometry {
                     Some(g) => self.drive(|driver| driver.docked(g)),
                     None => self.drive(|driver| driver.anchored(None)),
@@ -1362,7 +1363,7 @@ impl Shell {
             }
             NativeEvent::Quitting(told) => {
                 self.quitting = Some(told);
-                if self.recovery == Recovery::Held {
+                if self.recovery.held() {
                     self.recovery = Recovery::Ended;
                 }
                 self.voice.quit();
@@ -1598,11 +1599,12 @@ impl Shell {
     }
 
     /// One tick at `now`, from the timer armed for `woke` if it is that timer: the hold's gates,
-    /// the capture's deadlines, and the drawing's.
+    /// the capture's deadlines, the drawing's, and a held recovery's bound.
     fn ticked(&mut self, now: Instant, woke: Option<Instant>) {
         self.hold.poke();
         self.capture.tick(now, woke);
         self.surface(SurfaceEvent::Tick, now);
+        self.recovery_ticked(now, woke);
     }
 
     /// The peek's line while the answer on screen lost its marks to a changed screen.
@@ -1921,29 +1923,59 @@ impl Shell {
         } else if !self.place_for_retry() {
             return self.ask_quit();
         }
-        self.recovery = Recovery::Held;
+        self.recovery = Recovery::Held(None);
         None
     }
 
     /// The link's channel ended: true while the shell holds the failed link's recovery, which the
-    /// dock shows, or is placed to show, until the user quits. A terminal seen before, the dock's
-    /// loss or the native route's end, already ended it.
+    /// dock shows, is placed to show, or is waited for to show again, until the user quits. A
+    /// terminal seen before, the dock's loss or the native route's end, already ended it.
     fn link_ended(&self) -> bool {
-        self.recovery == Recovery::Held
+        self.recovery.held()
     }
 
-    /// The held recovery's dock is gone, so nothing shows it: the shell quits and the pump ends.
+    /// The held recovery's dock is gone, or stayed hidden to its bound, so nothing shows it: the
+    /// shell quits and the pump ends.
     fn lose_recovery(&mut self) {
-        if self.recovery == Recovery::Held {
+        if self.recovery.held() {
             self.recovery = Recovery::Ended;
             let quit = self.ask_quit();
             self.owed.extend(quit.map(Owed::Act));
         }
     }
 
+    /// A held recovery's dock shows at `geometry`, or hid, at `now`. One the system hid is still
+    /// bound, so it has until the bound to show again, by the place asked back or the next display
+    /// change, and the pump wakes then; a second word that it's hidden moves nothing. Shown, the
+    /// wait is over.
+    fn recovery_placed(&mut self, geometry: Option<DockGeometry>, now: Instant) {
+        match (self.recovery, geometry) {
+            (Recovery::Held(None), None) => {
+                let until = now + PLACED_BACK_BY;
+                self.recovery = Recovery::Held(Some(until));
+                self.owed.push(Owed::Next(Next::Wake(until)));
+            }
+            (Recovery::Held(Some(_)), Some(_)) => self.recovery = Recovery::Held(None),
+            _ => {}
+        }
+    }
+
+    /// A tick at `now`, from the timer armed for `woke` if it is one: a held recovery's dock
+    /// still hidden at its bound is lost. Its own wake told before the bound is asked for again.
+    fn recovery_ticked(&mut self, now: Instant, woke: Option<Instant>) {
+        let Recovery::Held(Some(until)) = self.recovery else {
+            return;
+        };
+        if now >= until {
+            self.lose_recovery();
+        } else if woke == Some(until) {
+            self.owed.push(Owed::Next(Next::Wake(until)));
+        }
+    }
+
     /// The native route ended, so a held recovery has nothing left to show it.
     fn natives_ended(&mut self) {
-        if self.recovery == Recovery::Held {
+        if self.recovery.held() {
             self.recovery = Recovery::Ended;
         }
     }
@@ -2832,8 +2864,16 @@ pub(crate) async fn pump(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Recovery {
     Unheld,
-    Held,
+    /// Held, with the instant a dock the system hid must show again by; none while it shows or
+    /// is first placed.
+    Held(Option<Instant>),
     Ended,
+}
+
+impl Recovery {
+    fn held(self) -> bool {
+        matches!(self, Self::Held(_))
+    }
 }
 
 /// The drawing's own route into the pump: the stage thread's events, and the one timer the
