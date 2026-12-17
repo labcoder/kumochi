@@ -149,7 +149,8 @@ impl Accounts {
             | ErrorKey::LocalUnfinished
             | ErrorKey::LocalRefused
             | ErrorKey::LocalIncomplete
-            | ErrorKey::LocalUnreadable => {}
+            | ErrorKey::LocalUnreadable
+            | ErrorKey::LocalMoved => {}
             ErrorKey::SignInTimedOut
             | ErrorKey::SignInFailed
             | ErrorKey::SignInOtherAccount

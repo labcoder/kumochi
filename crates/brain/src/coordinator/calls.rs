@@ -69,7 +69,7 @@ impl Coordinator {
         let pending = self.pending_deletes();
         let deleting = self
             .current
-            .as_ref()
+            .live()
             .is_some_and(|run| self.deleting_thread(run.thread));
         let run = self.current(done.key.run)?;
         let Some(call) = run.ledger.read_call(&done.key) else {
@@ -173,7 +173,7 @@ impl Coordinator {
     /// as its gate says, read once.
     fn mcp_standing(&self, build: BuildKey, launch: LaunchId) -> (Standing, &[ToolName]) {
         let revoked = (Standing::Revoked, &[][..]);
-        let Some(run) = self.current.as_ref().filter(|run| run.id == build.run) else {
+        let Some(run) = self.current.live().filter(|run| run.id == build.run) else {
             return revoked;
         };
         let Some(authority) = run
@@ -226,7 +226,7 @@ impl Coordinator {
     /// Revokes the run's bound launch once its binding is lost for good, before anything more of
     /// its work can start; a pending one stays bound.
     pub(super) fn fence_mcp(&mut self, effects: &mut Vec<Effect>) {
-        let Some(run) = &self.current else {
+        let Some(run) = self.current.live() else {
             return;
         };
         let (Some(launch), Some(authority)) = (run.mcp, &run.mcp_authority) else {
@@ -386,7 +386,7 @@ impl Coordinator {
     ) -> Dispatch {
         let ended = Dispatch::Answered(ToolOutput::Error(ToolError::Ended));
         let pending = self.pending_deletes();
-        let Some(thread) = self.current.as_ref().map(|current| current.thread) else {
+        let Some(thread) = self.current.live().map(|current| current.thread) else {
             return ended;
         };
         if self.deleting_thread(thread) {

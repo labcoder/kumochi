@@ -75,6 +75,17 @@ impl InstanceLock {
         self.lock.check().is_ok()
     }
 
+    /// The edition's helpers lock file, `<DATA_DIR>.helpers.lock` in the Support folder above the
+    /// held product folder, opened through the held chain and not locked.
+    ///
+    /// # Errors
+    /// A chain that no longer passes, as `PermissionDenied`, or an unsafe object at the name.
+    pub(crate) fn helpers_lock(&self) -> std::io::Result<std::fs::File> {
+        self.lock
+            .open_edition_lock(&format!("{DATA_DIR}.helpers.lock"))
+            .map_err(|_| std::io::ErrorKind::PermissionDenied.into())
+    }
+
     /// The length of the erase marker `name` in the held product folder, or `None` when nothing
     /// has that name, read through the held chain as storage's `marker_len` reads it.
     pub(crate) fn marker_len(&self, name: &str) -> Result<Option<u64>, Untrusted> {

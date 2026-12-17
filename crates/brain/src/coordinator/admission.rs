@@ -231,7 +231,7 @@ impl Coordinator {
     pub(crate) fn key_motion(&self, request: &RunRequest) -> Option<(ConnectionTag, Motion)> {
         let (route, motion) = match request.key {
             SendKey::Build(key) => {
-                let run = self.current.as_ref()?;
+                let run = self.current.live()?;
                 let build = run.build.as_ref()?;
                 if run.id != request.run
                     || run.thread != request.thread
@@ -262,7 +262,7 @@ impl Coordinator {
         let SendKey::Build(key) = request.key else {
             return None;
         };
-        let run = self.current.as_ref()?;
+        let run = self.current.live()?;
         let build = run.build.as_ref()?;
         let route = run.route?;
         (run.id == request.run
@@ -348,7 +348,7 @@ impl Coordinator {
     /// A delete was accepted: the current build may have read its thread.
     pub(super) fn expose(&mut self, thread: ThreadId, effects: &mut Vec<Effect>) {
         self.expose_job(thread);
-        let Some(run) = &mut self.current else {
+        let Some(run) = self.current.live_mut() else {
             return;
         };
         let mut retract_mood = run.sent.contains(&thread);
@@ -373,7 +373,7 @@ impl Coordinator {
     /// pending.
     pub(super) fn unblock(&mut self, effects: &mut Vec<Effect>) {
         let pending = self.pending_deletes();
-        let ready = self.current.as_ref().and_then(|run| {
+        let ready = self.current.live().and_then(|run| {
             let build = run.build.as_ref()?;
             let ready = !build.blocked.is_empty() && build.blocked.is_disjoint(&pending);
             ready.then_some(build.key)
@@ -437,7 +437,7 @@ impl Coordinator {
                     .flatten()
             })
             .or_else(|| {
-                let screen = self.current.as_ref()?.screen.as_ref()?;
+                let screen = self.current.live()?.screen.as_ref()?;
                 (!screen.goes_to(route, choice.as_ref()))
                     .then(|| kumochi_protocol::message::ErrorKey::ScreenUnavailable.into())
             });
@@ -577,7 +577,7 @@ impl Coordinator {
         pending: &BTreeSet<ThreadId>,
         effects: &mut Vec<Effect>,
     ) {
-        let Some(current) = self.current.as_mut() else {
+        let Some(current) = self.current.live_mut() else {
             return;
         };
         let Some(build) = current.build.as_mut().filter(|build| build.key() == key) else {

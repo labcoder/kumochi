@@ -234,6 +234,12 @@ pub(crate) fn model_unavailable() -> UserError {
     .expect("one action is within the limit")
 }
 
+/// The reason a local run gets when the server it was bound to is gone or replaced: a task never
+/// moves to another server.
+pub(crate) fn local_moved() -> UserError {
+    ErrorKey::LocalMoved.into()
+}
+
 impl Coordinator {
     /// Whether runs on Claude Code can be answered now.
     pub(crate) fn claude_code(&self) -> &Availability {
@@ -365,7 +371,7 @@ impl Coordinator {
         }
         let Some((run, route, arrived)) = self
             .current
-            .as_ref()
+            .live()
             .map(|current| (current.id, current.route, current.arrived))
         else {
             return;
@@ -374,19 +380,25 @@ impl Coordinator {
             Some(route) if route.kind == kind => self.refusal(route),
             Some(_) => None,
             None => {
+                // A local run's reason needs the choice only the first build knows: the
+                // arrival's local tag stays for it, so a run pinned elsewhere never hears that
+                // it was local, and a local one is refused as moved instead of unbound.
+                if kind == ConnectionKind::LocalChat {
+                    return;
+                }
                 let Some(tag) = arrived.get(kind) else {
                     return;
                 };
                 let Some(reason) = self.refusal(Route { kind, tag }) else {
                     return;
                 };
-                let current = self.current.as_mut().expect("the run is current");
+                let current = self.current.live_mut().expect("the run is current");
                 current.arrived.0[kind] = None;
                 current.arrived.is_empty().then_some(reason)
             }
         };
         if let Some(reason) = reason {
-            let current = self.current.as_mut().expect("the run is current");
+            let current = self.current.live_mut().expect("the run is current");
             let failure = if route.is_some_and(|route| route.kind == ConnectionKind::ChatGpt)
                 && super::history_failure::needs_chatgpt_sign_in(reason.key())
             {
@@ -422,7 +434,7 @@ impl Coordinator {
         };
         let Some(current) = self
             .current
-            .as_mut()
+            .live_mut()
             .filter(|current| current.route == Some(refused))
         else {
             return;
@@ -460,7 +472,7 @@ impl Coordinator {
     fn claude_code_reported(&mut self, effects: &mut Vec<Effect>) -> bool {
         let Some(current) = self
             .current
-            .as_mut()
+            .live_mut()
             .filter(|run| run.route.is_none() && run.finding.is_some())
         else {
             return false;
@@ -530,7 +542,7 @@ impl Coordinator {
         match key {
             SendKey::Build(key) => self
                 .current
-                .as_ref()
+                .live()
                 .filter(|run| run.id == key.run)
                 .and_then(|run| run.route)
                 .filter(|route| route.kind == ConnectionKind::ChatGpt)
@@ -600,11 +612,13 @@ impl Coordinator {
     /// on `ChatGPT` and offers Open Settings on another kind, since a notice's Sign in starts
     /// `ChatGPT`'s; an unavailable kind gives its own reason.
     pub(super) fn refusal(&self, route: Route) -> Option<UserError> {
+        let moved = route.kind == ConnectionKind::LocalChat && route.tag.0 != 0;
         match self.availability_of(route.kind) {
             Availability::Ready(ready) if ready.connection == route.tag => None,
             Availability::Ready(_) if route.kind == ConnectionKind::ChatGpt => {
                 Some(sign_in_needed())
             }
+            _ if moved => Some(local_moved()),
             Availability::Unavailable(reason) => Some(reason.clone()),
             Availability::Ready(_) | Availability::Finding => Some(model_unavailable()),
         }

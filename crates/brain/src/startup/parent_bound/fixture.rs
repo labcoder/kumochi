@@ -13,7 +13,7 @@ use tokio::sync::mpsc as async_mpsc;
 use zeroize::Zeroizing;
 
 use super::{
-    Accounts, AdmissionPair, BrainError, InstanceStore, Instant, Job, LogStart, NotReady,
+    Accounts, AdmissionPair, BrainError, HelpersGate, InstanceStore, Instant, LogStart, NotReady,
     OAuthTuning, OpenedState, ParentBoundError, Prerequisites, ProcessInit, SessionCustody,
     SessionLock, ShellProcess, TokenTuning, VaultHeld, clear_held, run,
 };
@@ -110,6 +110,7 @@ pub(super) struct Scripted<'a> {
     admitted_log: bool,
     lose: Option<(LoseAt, ShellProcess)>,
     settings: bool,
+    helpers: Option<HelpersGate>,
 }
 
 impl<'a> Scripted<'a> {
@@ -130,6 +131,7 @@ impl<'a> Scripted<'a> {
             admitted_log: false,
             lose: None,
             settings: true,
+            helpers: None,
         };
         (pre, holding)
     }
@@ -228,9 +230,9 @@ impl Prerequisites for Scripted<'_> {
         Ok((accounts, Arc::default()))
     }
 
-    fn containment(&mut self) -> Result<Option<Arc<Job>>, BrainError> {
+    fn containment(&mut self, _: &SessionCustody) -> Result<Option<HelpersGate>, BrainError> {
         self.calls.push("containment");
-        Ok(None)
+        Ok(self.helpers.take())
     }
 }
 
@@ -271,6 +273,8 @@ pub(crate) struct Script {
     pub(crate) no_settings: bool,
     /// Starts the production log in the folder real custody holds, as the process's logger.
     pub(crate) admitted_log: bool,
+    /// The helpers' gate the containment stage hands the root, a platform test's real one.
+    pub(crate) helpers: Option<HelpersGate>,
 }
 
 /// Runs a parent-bound start on `pair` with the fixture stages, `custody` and `item`, as
@@ -289,6 +293,7 @@ pub(crate) async fn run_on_fixtures<S: InstanceStore, P: AdmissionPair>(
     pre.script = script.fixture;
     pre.settings = !script.no_settings;
     pre.admitted_log = script.admitted_log;
+    pre.helpers = script.helpers;
     pre.lose = script.lose.map(|at| (at, shell.clone()));
     match script.hold {
         Some(hold) => hold.send(holding).expect("the test takes the hold"),

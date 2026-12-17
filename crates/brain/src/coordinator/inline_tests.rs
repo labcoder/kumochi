@@ -22,7 +22,7 @@ fn lifecycle_inline_reader_is_owned_by_the_original_run() {
     let mut core = compacting();
     let read = core
         .current
-        .as_ref()
+        .live()
         .unwrap()
         .build
         .as_ref()
@@ -30,7 +30,7 @@ fn lifecycle_inline_reader_is_owned_by_the_original_run() {
         .control
         .0
         .clone();
-    assert_eq!(read.end, core.current.as_ref().unwrap().control.0.end);
+    assert_eq!(read.end, core.current.live().unwrap().control.0.end);
     assert_eq!(read.check(), Ok(()));
     core.handle(Input::Stop {
         run: R,
@@ -262,7 +262,7 @@ fn formatting_the_run_never_shows_the_summary_being_collected() {
         )),
         Ok(Vec::new())
     );
-    let shown = format!("{:?}", core.current);
+    let shown = format!("{:?}", core.current.live());
     let byte_list = format!("{:?}", SENTINEL.as_bytes());
     assert!(!shown.contains("sentinel"), "the summary text leaked");
     assert!(
@@ -411,6 +411,7 @@ fn inline_read(
                 user: None,
                 choice: Some(choice),
                 connection: ConnectionTag(0),
+                help_instructions: None,
             }),
             result: Err(Unbuilt::TooLarge { room: Some(ROOM) }),
         }))
@@ -541,6 +542,7 @@ fn compacting_on(kind: kumochi_protocol::message::ConnectionKind) -> Coordinator
             effort: Effort::Low,
         }),
         connection: ConnectionTag(7),
+        help_instructions: None,
     };
     let mut core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
     core.handle(Input::Engines(
@@ -667,6 +669,52 @@ fn a_refused_anthropic_compaction_fails_the_run_with_its_reason() {
             )
             .expect("one action")
         ))
+    );
+}
+
+/// A compaction refused for a spent budget keeps the budget as history's cause, and its summary
+/// text is never taken as delivery of the user's turn.
+#[test]
+fn a_spent_compaction_keeps_the_budget_cause_and_no_user_delivery() {
+    use kumochi_protocol::message::{DeliveryProof, HistoryFailure, HistoryFailureCause};
+
+    use crate::connections::model::error::Failure as Responses;
+    use crate::engines::EngineFailure;
+
+    let mut core = compacting();
+    assert_eq!(core.handle(ready(2)), Ok(granted(2)));
+    assert_eq!(
+        core.handle(engine(
+            super::engine_key(&core, R),
+            TurnEvent::TextDelta("a summary so far".into()),
+        )),
+        Ok(Vec::new())
+    );
+    let effects = core
+        .handle(engine(
+            super::engine_key(&core, R),
+            TurnEvent::Finished(Finish::Failed(EngineFailure::Stream(Responses::Spent))),
+        ))
+        .expect("the current run");
+    let ended = effects
+        .iter()
+        .find(|effect| {
+            matches!(
+                effect,
+                Effect::Store(crate::coordinator::StoreOp::EndRun { .. })
+            )
+        })
+        .expect("the run ends");
+    assert_eq!(
+        ended,
+        &super::end_run(
+            None,
+            None,
+            super::RunEnd::Failed(Failure::Connection(HistoryFailure {
+                cause: HistoryFailureCause::LiveBudgetSpent,
+                delivery: DeliveryProof::NotSent,
+            }))
+        )
     );
 }
 

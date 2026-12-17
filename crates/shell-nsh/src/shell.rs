@@ -287,8 +287,7 @@ pub(crate) enum NativeEvent {
     ScreenWoke,
     /// Time passed: something due may now be, from any of the pump's clocks.
     Tick,
-    /// The one timer armed for this instant came, early or due: the capture exclusion's own wake
-    /// is the one that can tell, apart from an unrelated `Tick`.
+    /// A scheduled pump wake for this instant: only capture's own matching deadline re-arms it.
     Woke(Instant),
     /// The richest backdrop the system can draw now: Blurred on Windows 11 with transparency
     /// effects on.
@@ -846,6 +845,8 @@ pub(crate) struct Shell {
     grants: kumochi_shell_core::grants::Grants,
     /// The open attempt's press, and the page and section that drew it.
     pressed: Option<grants::Pressed>,
+    /// How many attempts ended allowed, and the last one's grant, for the rows that announce it.
+    allowed: (u64, Option<kumochi_shell_core::grants::Grant>),
     /// The link's state as its events last told it.
     linked: LinkState,
     /// Kumo's facts as the root last heard them.
@@ -947,6 +948,7 @@ impl Shell {
             check: check::CheckOwner::default(),
             grants,
             pressed: None,
+            allowed: (0, None),
             linked: Told::UNLINKED.facts.link,
             kumo: Told::UNLINKED,
             heard: None,
@@ -2436,6 +2438,7 @@ impl Shell {
             }
             LinkEvent::SpokenRepliesDefaulted { generation, view } => {
                 self.receive_settings(generation, view, Update::SpokenRepliesDefaulted);
+                self.offer_deferred_talk_back(generation);
                 None
             }
             // A refused save on this connection puts the dock back where the brain holds it.

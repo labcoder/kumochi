@@ -391,7 +391,9 @@ flowchart LR
 with nothing but the standard library: resource 1 is the app icon (16 to 256 px), which
 NativeShell's window class loads, so every window, the taskbar and Alt+Tab show it; 2 and 3 are
 the tray's white and dark outlines (16 to 32 px, see [the tray](#the-tray)). New art is new PNGs
-under the same names. The Mac's app icon and menu bar image aren't wired yet.
+under the same names. The Mac's app icon comes from its bundle (`CFBundleIconFile`,
+[mac-dev-bundle.md](mac-dev-bundle.md)), and its menu bar image is the tray's
+([the tray](#the-tray)).
 
 **Optional taskbar button (not wired).** `platform/windows/taskbar.rs` owns a separate, unowned
 zero-area popup with the app title and shared icon 1. NativeShell gives a zero-size declaration
@@ -418,9 +420,12 @@ the [pop-out](#open-as-window), the setup and maintenance host
 ([Delete everything](#delete-everything)), and the working-task quit question, a dialog.
 The dock starts hidden, with no taskbar entry,
 under the app id `SHELL_APP_ID` (`ai.kumochi.dev.shell`, `ai.kumochi.gate.shell`; release's
-`ai.kumochi.shell` stays unused while it's refused) and the title `DISPLAY_NAME`. NativeShell's
-image cache is off. The root runs on NativeShell's engine thread and does everything below in its
-own tasks there, and hands anything that waits to the blocking pool. If the dock fails to open,
+`ai.kumochi.shell` stays unused while it's refused) and the title `DISPLAY_NAME`. NativeShell
+keeps its own storage (window placement and web storage) in `WINDOW_STATE_DIR` inside the product
+folder in the local application data root, so a throwaway profile isolates it and
+[Delete everything](#delete-everything) removes it. NativeShell's image cache is off. The root
+runs on NativeShell's engine thread and does everything below in its own tasks there, and hands
+anything that waits to the blocking pool. If the dock fails to open,
 its bind refuses rather than treating the hidden host as the dock. Mounting alone doesn't disarm
 the backstop: only an open connection does.
 
@@ -578,14 +583,15 @@ row and Report a problem wait for updates and problem reports. General (`setting
 reads from the shared settings: both names as fields, which edit, save and cancel through
 shell-core's `Field` drafts as Welcome's do, with no Esc of their own: while a name is unsaved the
 shell hands Esc's order `Panel::SettingsEdit`, so one Esc cancels the edit and the next follows the
-order (stop, clear, then dismiss); Language, English alone; Bar position, which takes the
-tray's position path and so moves the dock; and Quit, the tray's quit with its working-task
-question. The shared Settings picker projection separates exact named positions from custom
+order (stop, clear, then dismiss); the help box, which saves on leaving it, holds its own draft
+in shell-core's `Settings` (not a `Field`) with the same Esc cancel, refuses text over
+`MAX_HELP_CHARS` at the field, and shows a live count and the save's status; Language, English
+alone; Bar position, which takes the tray's position path and so moves the dock; and Quit, the
+tray's quit with its working-task question. The shared Settings picker projection separates exact named positions from custom
 points. A custom point shows **Custom position** and describes its nearest preset without
 selecting it; only an explicit pick requests a save. The projection follows pending and refused
-saves through the existing Settings state. A `GeneralPress` carries a name's text, so Settings
-presses aren't `Copy`, and its Debug
-prints only lengths. Show in the taskbar isn't drawn: NativeShell has no taskbar entry to show.
+saves through the existing Settings state. A `GeneralPress` carries a name's or the help box's
+text, so Settings presses aren't `Copy`, and its Debug prints only lengths. Show in the taskbar isn't drawn: NativeShell has no taskbar entry to show.
 **Open when Windows starts** is a switch over the system's own sign-in entry, its only record:
 nothing is saved beside it, so a choice the user made in Task Manager is what the row reads.
 
@@ -839,11 +845,14 @@ rights the measuring session lacked), DWM's CPU, and the allocations above.
 
 The typing panel, pop-out and Welcome share Voice rows. The host declares support for speech
 input and spoken replies separately; `Aids` declares microphone support. Windows supplies all
-three. Mac first light supplies none: the rows say so instead of showing download sizes or
-claiming no microphone was found. Saved choices remain visible but read-only. The pump checks
+three. Mac first light supplies microphone support only: the speech rows say so instead of
+showing download sizes. Saved choices remain visible but read-only. The pump checks
 support again before acting, including automatic microphone refresh. Only Welcome can start
 a microphone check, and only with an available device observation. Preview needs spoken
-replies, not speech input or a microphone.
+replies, not speech input or a microphone. When the first Spoken Replies install finishes, its
+defaulted snapshot makes the same single Talk-back offer the GPUI shell's presence makes,
+through the shared `Settings::send_deferred_talk_back`: an idle pair saves On, and a pair that
+refuses it is left alone, without an error and without a retry.
 
 With both models supported, each switch
 and the idle dropdown carry Paper's one-line description, and Settings ends the page with the note
@@ -1375,7 +1384,8 @@ While Kumo speaks and plain Esc is wanted, neither refused nor failed (`escape_h
 state line reads "Speaking · Esc to stop" (`peek-speaking-escape`); a refused or failed plain Esc
 leaves "Speaking" and the peek's own Stop control.
 Before the first `Connected` the root holds
-`Told::UNLINKED`, which shows Offline. The view mounts with the open peek and goes with it, so a
+`Told::UNLINKED`, which shows Offline. The view mounts in the turn that asks for the peek, on the
+bar and before the card moves, and goes with the peek, so a
 closed peek keeps no pose animator or shader view, and the window's shader device opens at the
 shortcut's key-down or the first peek and closes once nothing has used it for one to two minutes
 ([kumo.md](kumo.md)). A Gate preset starts its clock once on the first confirmed placement of its
@@ -1391,6 +1401,23 @@ NativeShell's `EaseOut`; shrinking uses `EaseIn`. Kumo follows the card, and his
 the edge on the way out and back. The text fades in at full size. Reduced motion keeps the
 geometry still and fades the card linearly over 120 ms. Neither mode uploads a new hit mask on
 an animation frame.
+
+An opening mounts and first lays out what it shows in the turn that asks for it, before the card
+moves: Kumo's view (`kumo::place` stands him on the bar's centre at no travel), the card's first
+line, and the surface itself (`Reveal::bounds` gives an asked peek or panel its starting bounds
+before its picture moves: the bar's, or the whole card's under reduced motion). The path's frames
+then move and fade a card whose words stay as they are; a row or a line that changes while it
+opens still mounts then. Mounted inside the motion, Kumo on its first frame and the words about
+60 ms in, they cost it frames: on a 120 Hz MacBook Pro display an opening's largest frame gap was
+16 ms with 1.7 late frames, and is 8.4 ms with 0.2 to 0.4. The mount, about 15 ms, now comes
+before the first frame. That frame is drawn about 30 ms after the pointer instead of 11 and shows
+the card where the second frame used to, and the opening settles when it did.
+
+Mounting isn't showing. The first line mounts only for a peek, never for a panel asked for from
+the bar, and an ask withdrawn before its first frame takes the mount back. The line is drawn, and
+exposed to a screen reader, only once the words show and the card's clip has passed its centre,
+so a card growing up from a bottom bar never shows the line's lower half alone. The words' group
+is exposed to a screen reader only while the words show.
 
 ### What a screen reader hears
 
@@ -1672,8 +1699,8 @@ monitor mark after its Copy, in a 24-point square that always shows and takes th
 this message. Kumochi keeps no copy.", is its accessible name and its tooltip, which shows while the
 pointer rests on it or, on Windows, the keyboard focuses it (macOS tooltips follow only the
 pointer); like Copy it's a Tab stop only under the message cursor. A turn whose picture wasn't
-included, was withdrawn, never went (`Unsent`) or wasn't sent yet when history was read has none,
-and the next read adds it.
+included, was withdrawn, never went (`Unsent`) or wasn't sent yet when history was read has none;
+a later read adds it only if a send may have written the picture.
 
 The thread's newest message, when its page says it failed in a way that allows it, offers a
 repeat on its delivery line: Try again for one that was never sent, whatever its hold held (a
@@ -2307,8 +2334,16 @@ read is out or a delete waits. A failed read keeps the shown page and adds "Coul
 page." (a polite live region) and Retry, which sends that read again with a new request. A turn
 that goes or is disabled while it holds the focus hands the focus to the Tasks tab.
 
-shortcut: card times refresh with each change or visit, not on a timer. The turns are buttons
-only; reaching a page's end by scrolling reads nothing (OSC-1586's reader-scroll follow-up).
+A reader's own scroll also turns the page (`tasks_view/reader.rs`): a signed movement into the
+list's real end turns to the page after it, and one at its start turns back. The turn goes
+through the same `Pager`, so a read that is out, a delete that waits, a page whose read failed
+(Retry is the way on) or a turn already out still stops it, and no turn is taken while an editor
+or a question holds words. The pump keeps the seek that turn reads: the pager carries it while
+the read is out, and projects it once as landed when it is. The list is then revealed from its
+leading boundary, or from its end for a step back, in the next frame, once the new page is laid
+out. A failed read, another page landing or the page going drops the turn without a reveal.
+
+shortcut: card times refresh with each change or visit, not on a timer.
 
 #### Tasks in a wide window
 
@@ -2831,9 +2866,9 @@ receipt. The drawing slot is the pump's (below), and every other slot answers th
   the quit. A lost route is final: an ask the UI thread drops unanswered revokes any lease, granted
   or not. An ask the UI thread never gets to isn't lost; the bound fails a snapshot or exclude, and
   a restore waits.
-- The pump wakes once for each instant, the bound and then the deadline. A tick from another
-  clock never arms an instant again; only the timer's own delivery before its instant is asked
-  for again.
+- Every scheduled pump wake arrives as `Woke`, identified only by its instant, and a tick from
+  another clock carries none: capture re-arms only the deadline its own wake matches, and asks
+  it again only when that delivery came before its instant.
 - `CaptureDone` or `CaptureFailed` for the lease's own connection and input releases it.
   `ExclusionLapsed` goes to the brain once, only for a lease a `ScreenRelease` named that stopped
   protecting capture before its capture ended.
@@ -3067,6 +3102,11 @@ applies each call's steps at once.
   owner holds no hold for that gesture (a refusal, a failure or an end), the pump gives it back
   once: `Next::TalkEscape(g)`, then `Keys::release_talk` on the UI thread, which lets it go only
   while that gesture's keys still hold it, so a newer hold keeps its own.
+- **A host that can't hear.** `Settings::hold_to_talk_notice` takes the host's `VoiceModels`
+  (`Host::VOICE_MODELS`) and asks it before the setting or the brain's model state, since neither
+  can change it. A host with no speech input, the Mac until its speech worker lands, refuses
+  every hold with the sentence Settings → Voice shows for it, "Speech input isn't available in
+  this build." That notice ends `Failed`, so the peek shows it for the failure's linger.
 - **Gates.** Key-down warms a gate. The dispatcher runs after the event that poked it, or at the
   gates' deadline through the pump's `Wake`; every `Tick` pokes it.
 - **The screen.** At `Effect::Listening` the keys freeze the chord's published screen offer
@@ -3593,7 +3633,7 @@ built-ins and uniforms with `Queue::write_buffer`, for which wgpu makes a stagin
 it later: on Windows, a D3D12 buffer made and freed twice a frame. Each view keeps a few mapped
 buffers instead (`frames::Uploads`). On the reference machine with Kumo working uncapped at 144 Hz,
 that took the UI thread from 0.69 to 0.64 ms of CPU per frame and the shell from 11.1% to 10.4% of a
-core (median of six interleaved pairs); at Balanced's 72 frames, 0.86 to 0.81 ms per frame. A
+core (median of six interleaved pairs); at 72 frames, 0.86 to 0.81 ms per frame. A
 frame fills a free one, its own commands copy from it ahead of the draw, and its encoder maps it
 again once those commands ran (`map_buffer_on_submit`), so there are at most about as many as
 frames on their way (one for Kumo on the reference machine). A buffer that can't be made is mapped with an error rather than a panic,

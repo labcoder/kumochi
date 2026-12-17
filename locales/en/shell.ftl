@@ -123,6 +123,8 @@ chat-try-again-without-screenshot = Try again without the screenshot
 chat-ask-again = Ask again
 chat-sending = Sending…
 chat-asked-again-below = Asked again below
+chat-repeat-busy = Couldn't send this again. Try again in a moment.
+chat-repeat-task-working = A task is working. Stop it to try again.
 chat-repeat-superseded = A newer message went first.
 chat-repeat-refused = This one can't be sent again.
 chat-unavailable = Conversation history is unavailable.
@@ -150,6 +152,7 @@ chat-screen-sent = A screenshot of your screen was sent in this message. { $app 
 chat-cause-chatgpt-signed-out = I’ve been signed out of ChatGPT.
 chat-cause-anthropic-credit = My Anthropic account is out of credit.
 chat-cause-claude-signed-out = I’ve been signed out of Claude Code.
+chat-cause-live-budget-spent = I ran out of model requests for this run.
 chat-open-connections = Open Connections
 chat-no-model-title = I need a model to think with
 chat-no-model-body = Connect a plan or a key and I’m good to go.
@@ -257,7 +260,7 @@ thread-older = Older messages
 threads-close = Close
 thread-user = You
 thread-assistant = { $assistant }
-thread-no-visual = Drawing step
+thread-no-visual = I made a drawing here.
 thread-drawing-shown = Drawing shown on screen
 thread-issue-title = Issue: { $title }
 
@@ -671,6 +674,12 @@ settings-user-name-help = Leave blank to unset.
 # NativeShell's General rows, as Paper words them.
 settings-kumo-name = Kumo’s name
 settings-user-name-hint = Leave it blank if you like
+settings-help-instructions = How { $assistant } should help
+settings-help-instructions-hint = Anything you want { $assistant } to keep in mind, like a language or a tone. Chat requests only.
+settings-help-count = { $count } of { $max } characters
+settings-help-empty = Type something, or clear the box.
+settings-help-too-long = Use { $max } characters or fewer.
+settings-help-control = Use plain text, without control characters.
 settings-bar-position = Bar position
 settings-bar-position-help = Or drag the bar along any edge
 settings-bar-position-custom = Custom position
@@ -847,6 +856,25 @@ shortcut-not-granted = Turn on { $app } in Privacy & Security › Input Monitori
 shortcut-allow = Allow Input Monitoring…
 shortcut-show-settings = Show System Settings
 shortcut-not-now = Not now
+
+# A permission row in Settings › Privacy: the permission's name as System Settings shows it, what
+# it's for, and where it lives. The path is always shown when System Settings is involved, since an
+# opened link proves only that something handled it.
+grant-keys = Input Monitoring
+grant-keys-purpose = Lets { $app } hear the talk shortcut while you're in another app.
+grant-keys-path = It's in System Settings › Privacy & Security › Input Monitoring.
+# What a screen reader hears when the permission turns on while its row shows.
+grant-keys-allowed = Input Monitoring allowed
+grant-unchecked = { $app } couldn't check this.
+grant-off = Off
+grant-question = Answer macOS's question.
+grant-finish = Finish in System Settings.
+grant-allowed = Allowed
+grant-reopen = Allowed. Quit and reopen { $app } to use it.
+grant-allow = Allow
+grant-open-settings = Open Settings
+grant-check-again = Check again
+grant-ask-macos = Ask macOS instead
 shortcut-unwired = This build of { $app } doesn’t listen for a shortcut yet.
 shortcut-global-unavailable = The custom shortcut is saved, but isn’t active outside this control.
 shortcut-old-value = The saved combination isn’t supported. The profile uses the default choice.
@@ -969,6 +997,7 @@ error-local-unfinished = The request to the model on this computer didn't finish
 error-local-refused = The model on this computer didn't accept that request.
 error-local-incomplete = The answer stopped at the model's length limit.
 error-local-unreadable = The answer from the model on this computer couldn't be read.
+error-local-moved = The model on this computer that this conversation started with isn't available to me now. I can only continue it with that model.
 error-not-repeatable = That message can't be sent again.
 
 # Anthropic

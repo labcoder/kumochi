@@ -24,6 +24,11 @@ Warnings name the failed operation without including record IDs or SQLite's text
 private data. Direct purge I/O warnings keep only the error kind and OS code. The shell receives typed
 failure replies, not database diagnostics.
 
+NativeShell's own storage is not the brain's store: `window-state/storage.json` in the product
+folder keeps the shell's window placement and web storage, and a profile erase removes it with
+the folder. It used to sit outside the profile, under the shell's app id in Application Support
+(or `%APPDATA%` on Windows), where a throwaway profile didn't isolate it (OSC-1805).
+
 On macOS the default path is `<Application Support>/<product>/history.db`, beside the
 configuration file. The shared OS lookup ignores `HOME` and refuses if it can't provide an
 absolute path. Computing it doesn't open the database or create the folder. The native
@@ -419,10 +424,10 @@ A page marks a user event as failed only if that event's own run is stored as fa
 The existing run-end transaction can save a closed connection cause and delivery proof
 in `runs.reason` along with the last events, as `connection/{cause}/{delivery}`. It
 distinguishes a request that never left the app, an explicit rejection before any answer or
-effect, an answer that broke off, and, for a usage limit only, a cause with no delivery proof
-(`unproven`). Reasons written before `unproven` read unchanged. An older build decodes a reason it
-doesn't know as no recorded cause, so it reads an `unproven` turn as a generic failure that offers
-Ask again.
+effect, an answer that broke off, and, for a usage limit or a spent request budget, a cause with
+no delivery proof (`unproven`). Reasons written before `unproven` read unchanged. An older build
+decodes a reason it doesn't know as no recorded cause, so it reads an `unproven` turn as a generic
+failure that offers Ask again.
 History projects the typed values only onto that run's user event, keeping its held-screen
 metadata and any partial assistant reply. Older, unknown, and unproven outcomes, including
 crashes, stay generic; neither the generic mark nor the screen metadata proves delivery

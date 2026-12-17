@@ -3014,6 +3014,24 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
             assert!(m.inputs.is_empty(), "{fix} asks the core for nothing");
         }
     }
+    let unproven = PageEventKind::ConnectionFailed {
+        failure: HistoryFailure {
+            cause: HistoryFailureCause::LiveBudgetSpent,
+            delivery: DeliveryProof::Unproven,
+        },
+        screen: None,
+    };
+    let m = stored(&[(unproven, MINE)]);
+    let mut expected = vec![
+        "Ask again",
+        "Copy",
+        "Jan 1, 1970",
+        "Something went wrong. Kumo may already have started on this.",
+        "I ran out of model requests for this run.",
+        MINE,
+    ];
+    expected.sort_unstable();
+    assert_eq!(m.words(), expected, "a spent budget keeps its cause");
     let m = stored(&[(PageEventKind::FailedUser, MINE)]);
     assert_eq!(
         m.words(),
@@ -3197,7 +3215,7 @@ fn a_pressed_repeat_reads_sending_disabled_and_a_refusal_shows_its_reason_beside
     assert!(m.props[&sending].accessibility.state.disabled);
     assert_eq!(m.control(&format!("Ask again: {MINE}")), None);
     m.chat.fixture_update(|_, runs| {
-        runs.decide_repeat(Admission::Proceed, |_| None, None, |_| panic!("refused"));
+        runs.decide_repeat(Admission::Proceed, |_| None, |_| panic!("refused"));
     });
     m.change(Change::Publish);
     let again = m
@@ -3231,7 +3249,7 @@ fn a_refusal_shows_its_reason_on_a_message_that_no_longer_offers_the_repeat() {
     ]);
     m.chat.fixture_update(|_, runs| {
         assert!(runs.ask_repeat(EventId(1), RepeatHow::AskAgain));
-        runs.decide_repeat(Admission::Proceed, |_| None, None, |_| panic!("refused"));
+        runs.decide_repeat(Admission::Proceed, |_| None, |_| panic!("refused"));
     });
     m.change(Change::Publish);
     assert_eq!(

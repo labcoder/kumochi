@@ -8,7 +8,9 @@ use kumochi_protocol::message::{
 use rusqlite::Connection;
 
 use super::context::Snapshot;
-use super::{Begun, EventKind, Failure, Interruption, NewEvent, RunEnd, Store, schema};
+use super::{
+    Begun, EventKind, Failure, Interruption, NewEvent, RunEnd, Store, UnsentScreen, schema,
+};
 use crate::context::Body;
 use crate::test_support::Scratch;
 
@@ -134,6 +136,53 @@ fn a_failed_turn_is_repeated_once_as_its_delivery_allows_with_its_words() {
     }
 }
 
+/// A local task bound to one server never repeats under another's tag, and nothing is written.
+#[test]
+fn a_repeat_under_another_servers_tag_is_moved() {
+    use crate::context::ConnectionTag;
+
+    let scratch = Scratch::new("repeat-moved");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let (thread, event) = ended(&mut store, None, None, failure(DeliveryProof::NotSent));
+    let runs = store
+        .conn
+        .query_row("SELECT count(*) FROM runs", [], |row| row.get::<_, i64>(0))
+        .expect("count");
+    store
+        .conn
+        .execute(
+            "UPDATE threads SET model = 'local-model', effort = 'low', connection = 'local_chat',
+             local_tag = ?2 WHERE id = ?1",
+            rusqlite::params![
+                i64::try_from(thread.0).expect("small id"),
+                7_u64.to_be_bytes().to_vec()
+            ],
+        )
+        .expect("bound");
+    let (_, run) = next(&store);
+    assert_eq!(
+        store
+            .begin_repeat(
+                thread,
+                run,
+                event,
+                RepeatHow::TryAgain,
+                Some(ConnectionTag(9)),
+                None
+            )
+            .expect("store"),
+        Begun::LocalMoved
+    );
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT count(*) FROM runs", [], |row| row.get::<_, i64>(0))
+            .expect("count"),
+        runs,
+        "nothing was written"
+    );
+}
+
 #[test]
 fn only_the_live_threads_newest_user_turn_is_repeated() {
     let scratch = Scratch::new("repeat-newest");
@@ -249,6 +298,49 @@ fn a_holds_repeat_carries_its_words_alone_and_its_original_keeps_what_it_was_sto
             screen: None,
         })
     );
+
+    // A held picture proved unsent: its mark stays, and the repeat still takes words alone.
+    let (thread, run) = next(&store);
+    store
+        .begin_held_turn(thread, Some("t"), run, WORDS, Some(HeldScreen::Screen))
+        .expect("turn");
+    let event = newest(&store, thread);
+    assert!(store.grant_screen(run).expect("authorized"));
+    store
+        .unsent_screen(run, UnsentScreen::Unsent)
+        .expect("proved unsent");
+    store
+        .end_run(
+            thread,
+            run,
+            &[],
+            RunEnd::Failed(Failure::Connection(not_sent)),
+        )
+        .expect("ended");
+    assert_eq!(
+        repeat(&mut store, thread, event, RepeatHow::TryAgain),
+        Begun::Stored
+    );
+    let (text, screen, ..) = newest_run(&store);
+    assert_eq!((text.as_str(), screen), (WORDS, None), "the words alone");
+    let (rows, _) = store.pages().events_page(thread, None, 10).expect("page");
+    let kinds: Vec<_> = rows
+        .iter()
+        .rev()
+        .map(|row| (row.id, row.kind.clone()))
+        .collect();
+    assert_eq!(
+        kinds[0],
+        (
+            event,
+            PageEventKind::Repeated {
+                how: RepeatHow::TryAgain,
+                failure: Some(not_sent),
+                screen: Some(HeldScreen::Unsent),
+            }
+        )
+    );
+    assert_eq!(kinds[1].1, PageEventKind::User, "the repeat, still active");
 }
 
 #[test]

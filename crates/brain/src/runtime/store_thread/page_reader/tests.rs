@@ -496,6 +496,7 @@ fn build(thread: u64, attempt: u64, choice: Option<ModelChoice>) -> StoreOp {
             user: None,
             choice,
             connection: ConnectionTag(0),
+            help_instructions: None,
         }),
         first: true,
         arrived: crate::coordinator::Arrived::default(),

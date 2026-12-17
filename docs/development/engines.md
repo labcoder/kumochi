@@ -25,7 +25,7 @@ after their build stops; background jobs keep their separate job-keyed collector
 | Part | Where it comes from |
 |---|---|
 | Model and effort | The run's snapshot: the thread's model choice, else the default model. The coordinator checks it against its route's catalog at admission. ChatGPT pins a supported effort for the run; an unavailable model or unknown effort support gives `ModelUnavailable` (see [runs](runs.md#availability)). The dev fixture needs no choice, and a real engine refuses a request without one. |
-| Instructions | `prompts/instructions.md` and the role file for the run's origin (`kumo.md` or `task.md`). The assistant's name and the user's name come from the run's snapshot, taken once when the run starts, so a rename applies from the next run. Each name comes with a line saying it is the current one, so a different name in earlier turns or a summary is out of date. An unset user name leaves its lines out. Names are filled in one pass, so a name is never read as a placeholder. |
+| Instructions | `prompts/instructions.md` and the role file for the run's origin (`kumo.md` or `task.md`). The assistant's name and the user's name come from the run's snapshot, taken once when the run starts, so a rename applies from the next run. Each name comes with a line saying it is the current one, so a different name in earlier turns or a summary is out of date. An unset user name leaves its lines out. Names are filled in one pass, so a name is never read as a placeholder. The person's own help instructions, when saved, join as their own framed and closed block, so every engine that sends this request carries them; title and summary jobs use other prompts and don't ([settings](settings.md#help-instructions)). |
 | Tools | Kumo: `draw`, `draft_issue`, `search_history`, `read_history`, `list_tasks`; a task: `draw`, `draft_issue`, `search_history`, `read_history`. |
 | Summary | The newest summary (PR 17), as `Summary of events 1–212:` and its text. Events it covers aren't sent raw. |
 | Raw runs | Up to the newest 8 runs, the current one included, oldest dropped first while over the bound. A run is kept or dropped whole, so a tool call never travels without its result. A failed run whose turn a later run repeated isn't read at all ([store](store.md#repeats)). |
@@ -610,8 +610,11 @@ authentication and billing categories, instead of deriving a cause from the noti
 The Messages 401 keeps the post's exact send key as it retires the credential. Claude Code's
 sign-out is only a confirmed Status result after the seed.
 
-A dev build caps its requests with `KUMOCHI_LIVE_BUDGET` (`Budget::from_env`); a release build
-has no cap. Each round is one start; the coordinator's tool loop starts the next, unless a clean
+A dev build caps its requests with `KUMOCHI_LIVE_BUDGET` (`Budget::from_env`), except the macOS
+first-light start, whose brain has an empty environment and so no cap; a release build has none
+either. A round refused for a spent budget is saved with the `LiveBudgetSpent` cause on every
+route, and inline compaction records every failure's real cause, never a delivery the run can't
+prove. Each round is one start; the coordinator's tool loop starts the next, unless a clean
 draw-only round ended the run (runs.md, "The tool loop").
 
 ## The Claude Code stream
@@ -938,7 +941,8 @@ round's calls and results, which the store takes only as its calls answered once
 endpoint, model, a generation tag and a fence. Its tag is the local route's `ConnectionTag`, so a
 local run is pinned to it at arrival like any route, and a new endpoint or model is a new server
 under a fresh tag. Replacing or removing the server revokes the old fence first, then reports the
-new availability: `Coordinator::available` ends a run bound to the old tag, a grant under it is
+new availability: `Coordinator::available` ends a run bound to the old tag with
+`ErrorKey::LocalMoved`, since a task never moves to another server, a grant under it is
 refused, and a model the server no longer offers takes no send even under the same tag. The
 dispatcher builds a `LocalEngine` only for the server whose tag the current run's route carries,
 so an engine built after a replacement never carries an old task to the new endpoint. Inside the
@@ -960,7 +964,7 @@ a cloud recovery:
 | `Failure` | Error |
 |---|---|
 | `Dormant` | `LocalOff` |
-| `Retired` | `ModelUnavailable` |
+| `Retired` | `LocalMoved` |
 | `Request` | `RequestRefused` |
 | `Spent` | `LiveBudgetSpent` |
 | `AuthRequired`, `Refused`, `Provider` | `LocalRefused` |
@@ -1051,8 +1055,7 @@ The settings writer must store each endpoint and model with its tag, keep the ta
 both are unchanged, and draw a fresh one for any change (clearing and re-adding one included).
 It must also store whether the user said the model takes pictures, which isn't in any settings
 file yet: the new field needs a check that a build that doesn't know it reads the file, and that
-such a build, which sends no picture to a local server, can't widen it. A moved task's refusal still uses
-`ModelUnavailable`'s account copy, which activation must replace. Pictures also need:
+such a build, which sends no picture to a local server, can't widen it. Pictures also need:
 
 - **The waits, from the recordings.** On the reference machine, a warm 2 MiB pictured round
   got its head in 0.25 s (`llama-server`) and 1.8 s (Ollama), its first token in 1.4 to 1.8 s,

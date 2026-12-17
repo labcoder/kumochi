@@ -50,6 +50,7 @@ fn dock_refusal_replaces_its_placement_before_the_link_drops(cx: &mut TestAppCon
                             appearance: kumochi_protocol::message::AppearanceSettings::default(),
                             microphone: None,
                             warn_on_working_quit: true,
+                            help_instructions: None,
                         },
                         answer: false,
                     }]),

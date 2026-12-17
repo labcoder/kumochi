@@ -213,9 +213,11 @@ impl Coordinator {
         );
     }
 
-    /// A stored message sent again, admitted as a typed turn is, but never over its own thread's
-    /// current run: replacing it would lose a repeat that's answering. Its words are the store's
-    /// to read: the store refuses the turn, failing its run, when `repeats` can't be repeated.
+    /// A stored message sent again, admitted as a typed turn is, but never over a current run:
+    /// a repeat carries no screenshot and no answer of its own to lose, and stopping another
+    /// thread's run for one the store may refuse loses that run for nothing. Its words are the
+    /// store's to read: the store refuses the turn, failing its run, when `repeats` can't be
+    /// repeated.
     pub(super) fn repeated(
         &mut self,
         turn: u32,
@@ -227,12 +229,7 @@ impl Coordinator {
         if !self.count(effects) {
             return;
         }
-        if !self.admits_typed(turn, Some(thread), working)
-            || self
-                .current
-                .as_ref()
-                .is_some_and(|current| current.thread == thread)
-        {
+        if !self.admits_typed(turn, Some(thread), working) || self.current.occupied() {
             let refused = ControlToShell::TurnRefused {
                 turn,
                 thread: Some(thread),
@@ -241,9 +238,6 @@ impl Coordinator {
             return;
         }
         let (event, how) = repeats;
-        // shortcut: this replaces another thread's current run before the store decides, so a
-        // repeat the store refuses still ended it; deciding first needs a pending-repeat state
-        // and an out-of-order turn write. Upgrade when c2's shell can send a stale repeat.
         self.start_turn(
             RunOrigin::Typed { turn },
             Some(thread),
@@ -299,7 +293,7 @@ impl Coordinator {
     /// Clear in flight, the background job, or another erase.
     pub(crate) fn fence_erase(&mut self, key: EraseKey) -> bool {
         if self.erasing.is_some()
-            || self.current.is_some()
+            || self.current.occupied()
             || self.preview_busy()
             || !self.ending.is_empty()
             || !self.leases.is_empty()
@@ -327,7 +321,7 @@ impl Coordinator {
         if self.main_clearing()
             || self
                 .current
-                .iter()
+                .owned()
                 .chain(&self.ending)
                 .any(|run| run.thread == thread || (run.key_granted && run.sent.contains(&thread)))
             || self.leased().contains(&thread)
@@ -453,19 +447,20 @@ impl Coordinator {
         self.expose(thread, effects);
         if self
             .current
-            .as_ref()
+            .live()
             .is_some_and(|current| current.thread == thread)
             && let Some(current) = self.detach()
         {
             let deleted = RunEnd::Interrupted(Interruption::Deleted);
             self.end(current, deleted, None, Notify::Shell, effects);
         }
-        if let Some(current) = self
+        let named = self
             .current
-            .as_ref()
-            .filter(|current| current.key_granted && current.sent.contains(&thread))
-        {
-            self.fail(current.id, Failure::Engine, effects)
+            .owned()
+            .find(|current| current.key_granted && current.sent.contains(&thread))
+            .map(|current| current.id);
+        if let Some(named) = named {
+            self.fail(named, Failure::Engine, effects)
                 .expect("the run is current");
         }
         let held = self.leased().contains(&thread);
@@ -513,7 +508,7 @@ impl Coordinator {
         // Before the runs retire: a turn still held behind an older outcome has no row yet.
         let named = self
             .current
-            .iter()
+            .owned()
             .chain(&self.ending)
             .filter(|run| run.thread == thread)
             .map(|run| run.id)
@@ -522,7 +517,7 @@ impl Coordinator {
             self.fence_turns(thread, before, effects);
         }
         debug_assert!(
-            self.current.as_ref().is_none_or(|run| run.thread != thread),
+            self.current.owned().all(|run| run.thread != thread),
             "a turn naming a thread being deleted is refused"
         );
         let removed = self.remove_thread_scenes(thread);
