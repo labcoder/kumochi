@@ -3355,3 +3355,101 @@ async fn a_connection_control_sends_the_screen_notice_it_changed_at_once() {
     assert!(matches!(sent[0], ScreenHolds::Off(_)), "{sent:?}");
     brain.close().await;
 }
+
+/// One production transition: a Stop ends the run a pending hold was pinned to, and the hold
+/// is cancelled even though a Stop is not a direct turn.
+#[tokio::test]
+async fn any_owner_change_cancels_a_pending_hold() {
+    let scratch = Scratch::new("hold-owner-change");
+    let mut brain = test_support::brain(&scratch, "");
+    recording(&mut brain);
+    let cancel = std::sync::Arc::clone(&brain.holds.pending.as_ref().unwrap().cancel);
+    let (out, mut output) = mpsc::channel(8);
+    let queue = RefCell::new(DataQueue::new(0));
+    let ready = Notify::new();
+    let mut tap = Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let main = brain.config.view().main_thread;
+    brain
+        .coordinator
+        .handle(Input::Turn {
+            turn: 1,
+            thread: Some(main),
+            text: "working".into(),
+        })
+        .unwrap();
+    let run = brain.coordinator.current_run().expect("a live run");
+    brain
+        .coordinator
+        .handle(Input::TurnStored { run })
+        .expect("the turn is stored");
+    let owner = brain.coordinator.owner_generation();
+    let (handled, failed) = brain.handle_held(
+        Input::Stop {
+            run,
+            revealed: Vec::new(),
+        },
+        owner,
+        &mut link,
+    );
+    assert!(handled.is_some());
+    assert!(!failed);
+    assert_eq!(status(&mut output), HoldStatus::Cancelled);
+    assert!(
+        cancel.load(std::sync::atomic::Ordering::SeqCst),
+        "the hold's work is cancelled"
+    );
+    assert!(brain.holds.pending.is_none());
+    brain
+        .coordinator
+        .handle(Input::RunStored { run })
+        .expect("the ending is stored");
+    brain.close().await;
+}
+
+/// A repeat that starts admitting changes the owner while the live run stays current, so the
+/// hold is cancelled by the generation, which `current_run()` alone would miss.
+#[tokio::test]
+async fn a_repeat_that_admits_cancels_a_pending_hold_with_the_run_unchanged() {
+    use kumochi_protocol::message::{EventId, RepeatHow, ThreadId};
+
+    let scratch = Scratch::new("hold-repeat-owner");
+    let mut brain = test_support::brain(&scratch, "");
+    recording(&mut brain);
+    let (out, mut output) = mpsc::channel(8);
+    let queue = RefCell::new(DataQueue::new(0));
+    let ready = Notify::new();
+    let mut tap = Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let main = brain.config.view().main_thread;
+    brain
+        .coordinator
+        .handle(Input::Turn {
+            turn: 1,
+            thread: Some(main),
+            text: "working".into(),
+        })
+        .unwrap();
+    let run = brain.coordinator.current_run().expect("a live run");
+    let owner = brain.coordinator.owner_generation();
+    let (handled, failed) = brain.handle_held(
+        Input::Repeat {
+            turn: 2,
+            thread: ThreadId(main.0 + 1),
+            event: EventId(1),
+            how: RepeatHow::TryAgain,
+            working: None,
+        },
+        owner,
+        &mut link,
+    );
+    assert!(handled.is_some());
+    assert!(!failed);
+    assert_eq!(status(&mut output), HoldStatus::Cancelled);
+    assert_eq!(
+        brain.coordinator.current_run(),
+        Some(run),
+        "the live run did not change"
+    );
+    brain.close().await;
+}

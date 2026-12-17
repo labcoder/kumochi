@@ -987,7 +987,7 @@ side's data reader stops, which ends the connection (the brain's `data pipe fail
 `link/reader.rs`). Nothing reads it as a neighbouring kind. Mixed builds don't get that
 far anyway, because the handshake refuses a different build id first, and data traffic between
 builds isn't promised ([CONTRIBUTING](../../CONTRIBUTING.md)). The pipe tap names `Repeat` but
-records no fields, and it never records pages, so no recording format changes.
+records no fields, and it never records pages, so these messages add nothing to a recording.
 
 `DeliveryProof::Unproven` (tag 3) is appended for a saved failure whose cause is known but whose
 delivery nothing proves: any usage limit nothing ties to delivery, such as one refused before the

@@ -499,6 +499,21 @@ impl Brain {
         }
     }
 
+    /// Handles `input`, then cancels a pending hold if the owner changed since `owner`: any
+    /// owner change ends the choice the hold was pinned to, not only a direct turn. Returns the
+    /// effects, and whether the hold's answer couldn't be queued.
+    pub(super) fn handle_held(
+        &mut self,
+        input: Input,
+        owner: u64,
+        link: &mut Link<'_, '_>,
+    ) -> (Option<Vec<Effect>>, bool) {
+        let handled = self.handle(input);
+        let failed = self.coordinator.owner_generation() != owner
+            && self.hold_end(HoldStatus::Cancelled, link).is_err();
+        (handled, failed)
+    }
+
     #[expect(clippy::too_many_lines, reason = "one bounded hold control router")]
     pub(super) fn hold_control(
         &mut self,

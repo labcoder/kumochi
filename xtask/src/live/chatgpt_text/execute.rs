@@ -231,7 +231,7 @@ fn projector() -> impl FnMut(Frame) -> std::result::Result<Option<Fact>, ()> {
                     (Phase::Failed, None) => Fact::Terminal(run, thread, false),
                     _ => return Err(()),
                 },
-                ControlToShell::TurnRefused { turn, thread } => Fact::TurnRefused(turn, thread),
+                ControlToShell::TurnRefused { turn, thread, .. } => Fact::TurnRefused(turn, thread),
                 ControlToShell::Error(_) => Fact::Refused,
                 ControlToShell::Account(_)
                 | ControlToShell::Connections(_)

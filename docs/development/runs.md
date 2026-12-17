@@ -323,7 +323,8 @@ first: `Superseded`), that the selection hasn't moved and that the page still of
 (`Unrepeatable`). That last check narrows the case above to a page read before its message was
 repeated. The repeat goes on the submitted turns with no words, so a refusal gives nothing back
 to the box; its run's first state settles it, and a `TurnRefused` leaves its reason on the
-message's row. The store's `NotRepeatable` fails the run, which shows as any other failure does.
+message's row. The store's `NotRepeatable` answers the turn as a refusal, and the row shows
+it as an unrepeatable message.
 The live `Runs::retry` of a failed run's typed text is separate and unchanged.
 
 ## Ids and staleness

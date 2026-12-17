@@ -591,11 +591,15 @@ impl Coordinator {
         }
         self.drawing_deleted(thread, effects);
         // Before the runs retire: a turn still held behind an older outcome has no row yet.
+        // A run the shell was never told about, like a repeat's store-only settlement, isn't
+        // named work: fencing it would cross runs the shell still knows.
         let named = self
             .current
             .owned()
             .chain(&self.ending)
-            .filter(|run| run.thread == thread)
+            .filter(|run| {
+                run.thread == thread && run.ending.as_ref().is_none_or(|ending| !ending.unnamed)
+            })
             .map(|run| run.id)
             .max();
         if let Some(before) = watermark {
@@ -606,15 +610,28 @@ impl Coordinator {
             "a turn naming a thread being deleted is refused"
         );
         // The shell fences every run through `last_run`, whatever its thread: a fence above a
-        // still-live run would drop its text and its Stop. The store can name a run the shell
-        // never heard of (a repeat's begin), so the fence stops below that owner.
+        // still-live run, or above one whose ending the shell hasn't settled, would drop its
+        // text and its Stop. The store can name a run the shell never heard of (a repeat's
+        // begin), so the fence stops below the oldest run still owned or ending elsewhere.
+        let floor = self
+            .current
+            .live()
+            .map(|run| run.id)
+            .into_iter()
+            .chain(
+                self.ending
+                    .iter()
+                    .filter(|run| run.thread != thread)
+                    .map(|run| run.id),
+            )
+            .min();
         let mut last_run = stored.max(named);
         if let Some(stored) = stored
             && Some(stored) > named
-            && let Some(live) = self.current.live().map(|run| run.id)
-            && stored >= live
+            && let Some(floor) = floor
+            && stored >= floor
         {
-            let below = RunId(live.0.saturating_sub(1));
+            let below = RunId(floor.0.saturating_sub(1));
             last_run = Some(named.map_or(below, |named| named.max(below)));
         }
         let removed = self.remove_thread_scenes(thread);

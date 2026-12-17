@@ -1032,6 +1032,8 @@ struct Ending {
     stored: bool,
     /// It called `draw` and none of its steps survived, told once `Done` is stored.
     drew_nothing: bool,
+    /// It settles a repeat's stored begin that the shell was never told about.
+    unnamed: bool,
 }
 
 impl Ending {
@@ -1770,6 +1772,12 @@ impl Coordinator {
                 thread: Some(repeat.thread),
                 reason: None,
             }));
+            if repeat.begin.is_none() {
+                // Its begin may be in the store, and a delete that fails leaves its row:
+                // settle it durably, as its thread's hidden answer would.
+                let deleted = RunEnd::Interrupted(Interruption::Deleted);
+                self.repeat_ending(&repeat, deleted, effects);
+            }
             return;
         }
         if self.current.live().is_some()
@@ -1807,6 +1815,50 @@ impl Coordinator {
         self.current.set(owner::Current::Live(run));
         self.named(repeat.run, repeat.thread, origin, effects);
         self.build(repeat.run, 1, effects);
+    }
+
+    /// Keeps a store-only ending for a repeat whose begin was sent, without building or naming
+    /// its run: its turn is answered and its row gets the outcome, even when nothing else will
+    /// reach it. Never runs the live drawing teardown, which a never-built run has no share of.
+    fn repeat_ending(
+        &mut self,
+        repeat: &owner::Repeat,
+        outcome: RunEnd,
+        effects: &mut Vec<Effect>,
+    ) {
+        let mut arrived = self.arrived_now();
+        arrived.set(
+            kumochi_protocol::message::ConnectionKind::LocalChat,
+            repeat.local,
+        );
+        let mut run = self.begun(Begun {
+            run: repeat.run,
+            thread: repeat.thread,
+            begin: None,
+            arrived,
+            control: ReadControl::new(Instant::now() + self.tuning.wall_clock),
+            hold: None,
+            screen: None,
+            finding: None,
+        });
+        run.turn_stored = repeat.stored;
+        run.ending = Some(Ending {
+            outcome,
+            revealed: None,
+            notify: Notify::Nobody,
+            failed: false,
+            written: false,
+            clear: None,
+            trimmed: false,
+            deferred_data: false,
+            quieting: false,
+            stored: false,
+            drew_nothing: false,
+            unnamed: true,
+        });
+        let id = run.id;
+        self.ending.push(run);
+        self.settle(id, effects);
     }
 
     /// A run's outcome is stored: it leaves the ending list, and the shell hears Done, unless its
@@ -2319,6 +2371,7 @@ impl Coordinator {
             quieting,
             stored: false,
             drew_nothing,
+            unnamed: false,
         });
         let id = run.id;
         self.ending.push(run);

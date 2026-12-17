@@ -1654,24 +1654,13 @@ impl Brain {
             };
             #[cfg(test)]
             self.control_taken(&input);
-            let direct_turn = matches!(
-                input,
-                Input::Turn { .. }
-                    | Input::TypedPicture(_)
-                    | Input::ReplaceTask { .. }
-                    | Input::Repeat { .. }
-                    | Input::Ask { .. }
-            );
-            let Some(effects) = self.handle(input) else {
+            let (handled, hold_reply_failed) = self.handle_held(input, owner, &mut link);
+            let Some(effects) = handled else {
+                if hold_reply_failed {
+                    return Ended::Lost;
+                }
                 continue;
             };
-            // A repeat that only starts admitting leaves the live run unchanged, so the
-            // hold is cancelled by an owner change, not by a different current run.
-            let hold_reply_failed = direct_turn
-                && self.coordinator.owner_generation() != owner
-                && self
-                    .hold_end(kumochi_protocol::message::HoldStatus::Cancelled, &mut link)
-                    .is_err();
             if self.coordinator.current_run().is_none() {
                 ping_sent = None;
             }

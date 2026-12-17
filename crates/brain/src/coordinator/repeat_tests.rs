@@ -252,6 +252,7 @@ fn an_erase_is_refused_while_a_repeat_waits_for_the_store() {
     core.handle(Input::RunStored { run: other })
         .expect("its ending is stored");
     assert_eq!(core.current_run(), None, "only the repeat is left");
+    assert_eq!(core.ending_runs(), 0, "and no ending either");
     assert!(!core.fence_erase(ERASE), "a repeat waiting for the store");
 }
 
@@ -289,14 +290,34 @@ fn a_delete_of_the_repeats_thread_answers_its_stored_begin_and_never_builds_it()
     assert_eq!(core.current_run(), Some(other), "the live run is untouched");
 }
 
+/// Pins the coordinator contract the runtime's hold cancel reads: admission changes the owner
+/// generation while the live run stays the same, and a refusal changes nothing. The runtime
+/// comparison itself is one line and isn't exercised here.
 #[test]
-fn a_typed_turn_is_refused_while_a_repeat_admits() {
-    let mut core =
-        Coordinator::ready_for_tests(kumochi_protocol::message::ThreadId(1), T, R, Vec::new());
-    let other = other_run(&mut core);
-    let working = core.working_task().expect("another thread works");
-    core.handle(repeat_turn(2, Some(working)))
-        .expect("the repeat is admitted");
+fn admitting_a_repeat_changes_the_owner_generation_without_changing_the_run() {
+    let main = ThreadId(1);
+    let mut core = Coordinator::ready_for_tests(main, T, R, Vec::new());
+    // Kumo's own run: no consent is needed for a repeat sent elsewhere.
+    core.handle(Input::Turn {
+        turn: 1,
+        thread: Some(main),
+        text: "kumo".into(),
+    })
+    .expect("a turn starts");
+    let other = core.current_run().expect("a live run");
+    let before = core.owner_generation();
+    core.handle(Input::Repeat {
+        turn: 2,
+        thread: T,
+        event: EventId(5),
+        how: RepeatHow::AskAgain,
+        working: None,
+    })
+    .expect("the repeat is admitted");
+    assert_ne!(core.owner_generation(), before, "the owner changed");
+    assert_eq!(core.current_run(), Some(other), "but not the live run");
+    let admitted = core.owner_generation();
+    // Only the repeat gate refuses this typed turn: Kumo's run needs no replacement consent.
     assert_eq!(
         core.handle(Input::Turn {
             turn: 3,
@@ -309,7 +330,94 @@ fn a_typed_turn_is_refused_while_a_repeat_admits() {
             reason: None,
         })]),
     );
-    assert_eq!(core.current_run(), Some(other));
+    assert_eq!(
+        core.owner_generation(),
+        admitted,
+        "a refused turn is no owner change"
+    );
+}
+
+#[test]
+fn a_failed_delete_still_settles_the_doomed_repeats_row() {
+    let mut core = Coordinator::ready_for_tests(ThreadId(1), T, R, Vec::new());
+    let other = other_run(&mut core);
+    core.handle(Input::TurnStored { run: other })
+        .expect("the other turn is stored");
+    let working = core.working_task().expect("another thread works");
+    let repeat_run = RunId(other.0 + 1);
+    core.handle(repeat_turn(2, Some(working)))
+        .expect("the repeat is admitted");
+    core.handle(Input::Delete {
+        thread: T,
+        after_turns: 0,
+        resend: false,
+    })
+    .expect("the delete is sent");
+    let effects = core
+        .handle(Input::TurnStored { run: repeat_run })
+        .expect("the store accepted the begin");
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Store(StoreOp::EndRun {
+                run,
+                end: RunEnd::Interrupted(Interruption::Deleted),
+                ..
+            }) if *run == repeat_run
+        )),
+        "the row keeps an outcome: {effects:?}"
+    );
+    core.handle(Input::Deleted {
+        thread: T,
+        outcome: Deleted::NotHidden,
+        last_run: None,
+    })
+    .expect("the delete failed");
+    core.handle(Input::RunStored { run: repeat_run })
+        .expect("its outcome is stored even though the thread stayed");
+    assert_eq!(core.current_run(), Some(other), "the live run is untouched");
+}
+
+#[test]
+fn a_deleted_repeat_never_fences_a_live_runs_pending_done() {
+    let mut core = Coordinator::ready_for_tests(ThreadId(1), T, R, Vec::new());
+    let other = other_run(&mut core);
+    core.handle(Input::TurnStored { run: other })
+        .expect("the other turn is stored");
+    let working = core.working_task().expect("another thread works");
+    let repeat_run = RunId(other.0 + 1);
+    core.handle(repeat_turn(2, Some(working)))
+        .expect("the repeat is admitted");
+    core.handle(Input::Delete {
+        thread: T,
+        after_turns: 0,
+        resend: false,
+    })
+    .expect("the delete is sent");
+    // The live run finishes while the delete is in flight: its Done queues behind it.
+    core.handle(Input::Stop {
+        run: other,
+        revealed: Vec::new(),
+    })
+    .expect("the live run is stopped");
+    let effects = core
+        .handle(Input::Deleted {
+            thread: T,
+            outcome: Deleted::Hidden,
+            last_run: Some(repeat_run),
+        })
+        .expect("the thread is hidden");
+    let last = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Control(ControlToShell::ThreadDeleted { last_run, .. }) => *last_run,
+            _ => None,
+        })
+        .expect("the delete is answered");
+    assert!(
+        last < other,
+        "the fence stops below the run whose Done is pending: {last:?} against {other:?}"
+    );
 }
 
 #[test]

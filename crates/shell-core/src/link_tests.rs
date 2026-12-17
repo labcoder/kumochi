@@ -96,6 +96,7 @@ fn correlation_keys_cross_real_control_frames_into_the_runs_owner() {
         &ControlToShell::TurnRefused {
             turn: 1,
             thread: Some(ThreadId(1)),
+            reason: Some(ErrorKey::NotRepeatable.into()),
         },
         Pipe::Control,
     )
@@ -104,6 +105,7 @@ fn correlation_keys_cross_real_control_frames_into_the_runs_owner() {
         generation,
         turn,
         thread,
+        reason,
     } = next(&events)
     else {
         panic!("identified refusal");
@@ -111,7 +113,8 @@ fn correlation_keys_cross_real_control_frames_into_the_runs_owner() {
     assert_eq!(generation, session.generation());
     assert_eq!(turn, 1);
     assert_eq!(thread, Some(ThreadId(1)));
-    runs.refused(turn, thread, None);
+    assert_eq!(reason, Some(ErrorKey::NotRepeatable.into()));
+    runs.refused(turn, thread, reason.as_ref());
     let (applied, _) = runs.apply_run_state(
         RunId(11),
         ThreadId(1),
@@ -2198,6 +2201,7 @@ fn a_delete_counts_the_turns_queued_before_it_and_runs_settle_the_brain_s_answer
         ControlToShell::TurnRefused {
             turn: 2,
             thread: Some(t),
+            reason: None,
         },
         run_state(1, u, Phase::Done, None),
     ];
