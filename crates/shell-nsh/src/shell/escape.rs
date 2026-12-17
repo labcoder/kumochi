@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::RunId;
+use kumochi_protocol::message::{RunId, ThreadId};
 use kumochi_shell_core::escape::{
     self, Activity, AfterClear, AfterPull, Escape, Panel, SpeechEscapeOwner, SpeechPress,
     SpeechRoute, SpeechStop,
@@ -60,10 +60,27 @@ impl Shell {
     /// (`Panel::Closed`). A pending hold, an open question or a playing voice sample takes it
     /// first. True when the press dismisses the panel.
     pub(super) fn escape(&mut self, panel: Panel, now: Instant) -> bool {
+        matches!(self.escape_at(panel, now), (Escape::Dismiss, _))
+    }
+
+    /// Esc in the Tasks rename editor: the one order decides, so what moves goes first and the
+    /// editor keeps its draft; a press that reaches the editor closes it, answered for its own
+    /// thread alone.
+    pub(super) fn rename_escape(&mut self, thread: ThreadId, now: Instant) {
+        let (decision, reached) = self.escape_at(Panel::Rename, now);
+        debug_assert_ne!(decision, Escape::Dismiss, "an edit's press never dismisses");
+        if (decision, reached) == (Escape::CancelEdit, Panel::Rename) {
+            self.owed.push(Owed::Next(Next::Renamed(thread, None)));
+        }
+    }
+
+    /// [`Self::escape`]'s body, with the decision and the layer it was made for: an edit's cancel
+    /// names the layer, so a lower one closes only when the press reached it.
+    fn escape_at(&mut self, panel: Panel, now: Instant) -> (Escape, Panel) {
         let taker = self.escape_taker(panel);
-        let decision = match taker {
-            EscapeTaker::Panel(panel) => self.escape_decision(panel, now),
-            _ => Escape::Ignore,
+        let (decision, reached) = match taker {
+            EscapeTaker::Panel(reached) => (self.escape_decision(reached, now), reached),
+            _ => (Escape::Ignore, panel),
         };
         // Esc is a key like any other to screen marks: they go at every press, which was decided
         // with them up.
@@ -75,31 +92,31 @@ impl Shell {
         match taker {
             EscapeTaker::Hold => {
                 self.hold_cancel();
-                return false;
+                return (Escape::Ignore, reached);
             }
             EscapeTaker::Consent => {
                 self.issue_cancel();
-                return false;
+                return (Escape::Ignore, reached);
             }
             EscapeTaker::Question => {
                 self.close_question();
-                return false;
+                return (Escape::Ignore, reached);
             }
             EscapeTaker::Sample => {
                 self.stop_sample();
-                return false;
+                return (Escape::Ignore, reached);
             }
             // A stored drawing asked for or shown takes the press, and nothing else does.
             EscapeTaker::Panel(_) if self.preview_up() => {
                 self.hide_drawing(None);
-                return false;
+                return (Escape::Ignore, reached);
             }
             EscapeTaker::Panel(_) => self.typed_gave_way(now),
         }
         match decision {
             Escape::Stop => self.stop_escape(now),
             Escape::Clear => self.clear_drawings(),
-            Escape::Dismiss => return true,
+            Escape::Dismiss => return (Escape::Dismiss, reached),
             Escape::CancelEdit => {
                 for field in NAMES {
                     self.prefs.cancel(field);
@@ -108,7 +125,7 @@ impl Shell {
             }
             Escape::CancelPull | Escape::Ignore => {}
         }
-        false
+        (decision, reached)
     }
 
     /// What a press of Esc from `panel` goes to.

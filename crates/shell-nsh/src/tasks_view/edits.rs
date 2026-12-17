@@ -112,7 +112,8 @@ pub(super) fn name_row(
 }
 
 /// The open task's name as a field, focused with its words selected: Enter or Save sends them,
-/// Esc or Cancel closes it, and the line under it says why the pump didn't send them.
+/// Esc goes to the pump's order, Cancel closes it, and the line under it says why the pump
+/// didn't send them.
 fn editor(
     state: TasksState,
     id: impl Fn() -> Option<ThreadId> + Copy + 'static,
@@ -125,6 +126,7 @@ fn editor(
         field.focus();
         field.select_all();
     }));
+    let report = send.clone();
     let save = move || {
         if let Some(thread) = id() {
             send(TasksInput::Rename {
@@ -158,8 +160,10 @@ fn editor(
                         })
                         .on_submit(move |_: &str| save())
                         .on_key_press(move |key: &str| {
-                            if key == "Escape" {
-                                renaming.set(None);
+                            if key == "Escape"
+                                && let Some(thread) = id()
+                            {
+                                report(TasksInput::Escape { thread });
                             }
                         })
                         .flex_1()

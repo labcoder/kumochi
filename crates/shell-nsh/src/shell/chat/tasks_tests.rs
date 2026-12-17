@@ -2853,6 +2853,60 @@ fn esc_or_a_clear_takes_back_a_card_reply_waiting_for_its_pair() {
     }
 }
 
+/// Sends Esc from the rename editor as the field reports it, and returns what the press owes.
+fn rename_esc(shell: &mut Shell, visit: &Visit) -> Vec<Owed> {
+    shell.owed.clear();
+    let _ = shell.native(
+        NativeEvent::Tasks(
+            visit.clone(),
+            TasksInput::Escape {
+                thread: ThreadId(4),
+            },
+        ),
+        Instant::now(),
+    );
+    std::mem::take(&mut shell.owed)
+}
+
+/// Esc in the rename editor is one layer of the pump's order: a moving answer takes the press
+/// first and the editor keeps its draft, and only a press that reaches the editor closes it.
+/// Mutation: close the editor ahead of the order, as the field did.
+#[test]
+fn esc_in_the_rename_editor_follows_the_pumps_order() {
+    let (mut shell, visit, _sent, heard) = openable();
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    typed_in_box(&mut shell, "first");
+    shell.chat_settle(Instant::now());
+    let _ = shell.apply(first_turn_on(4, Phase::Thinking));
+    assert!(
+        !rename_esc(&mut shell, &visit)
+            .iter()
+            .any(|owed| matches!(owed, Owed::Next(Next::Renamed(..)))),
+        "a moving answer keeps the editor's draft"
+    );
+    assert!(
+        std::iter::from_fn(|| heard.try_recv().ok())
+            .any(|control| matches!(control, ControlToBrain::Stop { .. })),
+        "the press stops the answer"
+    );
+
+    let (mut shell, visit, _sent, _heard) = openable();
+    assert!(
+        rename_esc(&mut shell, &visit)
+            .iter()
+            .any(|owed| matches!(owed, Owed::Next(Next::Renamed(ThreadId(4), None)))),
+        "an idle press closes the editor"
+    );
+    assert!(
+        shell.escape(kumochi_shell_core::escape::Panel::Threads, Instant::now()),
+        "the next press dismisses the panel"
+    );
+}
+
 /// Esc on a card's question closes it as its Not now does: task 4 keeps working, nothing is sent,
 /// the words stay, input returns to Kumo, and a late Send and stop it sends nothing. Only the next
 /// Esc stops task 4. Mutation: leave a card's question out of Esc's order.

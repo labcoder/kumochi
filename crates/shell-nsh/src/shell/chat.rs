@@ -152,6 +152,10 @@ pub(crate) enum TasksInput {
         thread: ThreadId,
         title: String,
     },
+    /// Esc in the open task's rename editor, for the thread it edits.
+    Escape {
+        thread: ThreadId,
+    },
     /// The open task's Carry on.
     CarryOn,
     /// The host shows projected pane `pane`, a task or a new one, with `composer` its message
@@ -181,6 +185,7 @@ impl fmt::Debug for TasksInput {
                 .field("thread", thread)
                 .field("len", &title.len())
                 .finish(),
+            Self::Escape { thread } => f.debug_tuple("Escape").field(&thread).finish(),
             Self::CarryOn => f.write_str("CarryOn"),
             Self::DetailEntered { pane, .. } => f
                 .debug_struct("DetailEntered")
@@ -758,6 +763,7 @@ impl Chat {
             TasksInput::Card(..)
             | TasksInput::Delete(_)
             | TasksInput::Rename { .. }
+            | TasksInput::Escape { .. }
             | TasksInput::CarryOn
             | TasksInput::DetailEntered { .. } => {
                 return None;
@@ -1006,6 +1012,7 @@ impl Shell {
             TasksInput::Card(..) => {}
             TasksInput::Delete(thread) => self.task_delete(&visit, thread, now),
             TasksInput::Rename { thread, title } => self.task_rename(&visit, thread, &title),
+            TasksInput::Escape { thread } => self.rename_escape(thread, now),
             TasksInput::DetailEntered { composer, pane } => {
                 self.detail_entered(&visit, &composer, pane);
             }

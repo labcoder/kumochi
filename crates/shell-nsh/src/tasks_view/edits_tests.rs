@@ -50,6 +50,11 @@ impl Component for Tab {
                     .label("take")
                     .on_change(move |_: &str| state.renamed(ThreadId(4), None)),
             )
+            .child(
+                text_input()
+                    .label("elsewhere")
+                    .on_change(move |_: &str| state.renamed(ThreadId(5), None)),
+            )
     }
 }
 
@@ -311,18 +316,40 @@ fn escape(core: &mut Core<TextEngine>, field: NodeId) {
 }
 
 #[test]
-fn escape_closes_the_editor_and_gives_the_focus_back() {
+fn escape_reports_the_press_and_leaves_the_editor_to_the_pump() {
     let (mut core, mut items) = mount(task_open());
     assert!(press_on(&mut core, &items, "Rename"));
     let _opened = settled(&mut core, &mut items);
     escape(&mut core, field(&items, "Rename"));
-    let closed = settled(&mut core, &mut items);
-    assert_eq!(POSTED.take(), [], "Esc posts nothing");
-    assert!(
-        !texts(&items).contains(&"Save".to_owned()),
-        "the editor closed"
+    let _pressed = settled(&mut core, &mut items);
+    assert_eq!(
+        POSTED.take(),
+        [TasksInput::Escape {
+            thread: ThreadId(4)
+        }],
+        "the field reports the press"
     );
-    assert_eq!(focused(&closed), [pressable(&items, "Rename")]);
+    assert!(
+        texts(&items).contains(&"Save".to_owned()),
+        "the editor stays for the pump's answer"
+    );
+}
+
+#[test]
+fn an_answer_closes_only_the_editor_it_names() {
+    let (mut core, mut items) = mount(task_open());
+    assert!(press_on(&mut core, &items, "Rename"));
+    let _opened = settled(&mut core, &mut items);
+    let edit = EventPayload::Text {
+        text: "x".into(),
+        count: 1,
+    };
+    core.component_event(field(&items, "elsewhere"), EventKind::ChangeText, &edit);
+    let _ = settled(&mut core, &mut items);
+    assert!(
+        texts(&items).contains(&"Save".to_owned()),
+        "another task's answer leaves it open"
+    );
 }
 
 #[test]
