@@ -8,7 +8,7 @@ use kumochi_protocol::message::{
 };
 use kumochi_protocol::voice::VoicePart;
 
-use super::{Config, ConfigError};
+use super::{Config, ConfigError, Pending};
 use crate::connections::github::device::DefaultRepo;
 use crate::test_support::Scratch;
 
