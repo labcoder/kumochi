@@ -108,7 +108,7 @@ fn a_preview_queues_one_chunk_at_a_time_and_holds_its_slot_until_its_terminal_is
     }
     assert_eq!(queue.frames_for_tests(), 0);
     assert!(!queue.has_reads(), "the last chunk's write released it");
-    assert_eq!(key.control.check(), Err(crate::recall::Error::Ended));
+    assert_eq!(key.control.check(), Err(crate::recall::Error::Cancelled));
 }
 
 /// Mutations: no refusal when a newer request supersedes; a second refusal after the chunk being
@@ -153,7 +153,10 @@ fn a_newer_request_or_a_thread_revoke_refuses_an_unfinished_preview_once() {
 
     let pending = admitted(&mut queue, 2, 4, T).expect("admitted");
     queue.end_reads();
-    assert_eq!(pending.control.check(), Err(crate::recall::Error::Ended));
+    assert_eq!(
+        pending.control.check(),
+        Err(crate::recall::Error::Cancelled)
+    );
 }
 
 /// Live work that fills the queue to the watermark while a chunk is written goes first: the
