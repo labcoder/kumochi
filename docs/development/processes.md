@@ -364,7 +364,8 @@ debug Dev NativeShell build with the `first-light` feature links, so only it sta
   with `NOTE_EXIT` on macOS, `WaitForSingleObject` on a cloned process handle on Windows), run on a
   thread of its own that wakes the owner when it returns; the owner then polls, and its poll stays
   the only reap. An adapter with no watch, or a watch that has returned, leaves the owner polling
-  every 20 ms, a poll period, not a scheduling bound. Retirement's grace and kill waits wake at
+  every 20 ms, a poll period, not a scheduling bound: Darwin can report the exit to the watch a
+  moment before a wait can reap it. Retirement's grace and kill waits wake at
   their deadlines, and each deadline is acted on at the first poll at or after it. The kill is `killpg` on the private session the spawn created, after
   an exact-pid `waitid(P_PID, WEXITED | WNOHANG | WNOWAIT)` peek that reaps nothing
   (`platform/unix/brain_group.rs`), not a plain SIGKILL to the pid.

@@ -213,8 +213,9 @@ impl Os for Darwin {
         };
         if added != 0 {
             // A child that already exited can't be watched: the owner's next poll reaps it.
+            let gone: ExitWatch = Box::new(|| {});
             return (io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH))
-                .then(|| Box::new(|| {}) as ExitWatch);
+                .then_some(gone);
         }
         Some(Box::new(move || {
             loop {
@@ -568,7 +569,8 @@ mod tests {
     }
 
     /// The exit watch returns once the real child exits, not before, and leaves its reap to the
-    /// owner's poll. Mutations: return at once; reap in the watch.
+    /// owner's poll, which may see the exit a moment after the watch does. Mutations: return at
+    /// once; reap in the watch.
     #[test]
     fn the_exit_watch_returns_when_the_real_child_exits_and_reaps_nothing() {
         let mut child = sh("sleep 0.3; exit 4");
@@ -586,7 +588,13 @@ mod tests {
             "not before the exit: {:?}",
             at.duration_since(spawned)
         );
-        assert_eq!(child.poll(), Observation::Reaped(Exit::Code(4)));
+        let by = Instant::now() + BOUND;
+        let mut seen = child.poll();
+        while seen == Observation::Running && Instant::now() < by {
+            std::thread::sleep(Duration::from_millis(5));
+            seen = child.poll();
+        }
+        assert_eq!(seen, Observation::Reaped(Exit::Code(4)));
     }
 
     #[test]
