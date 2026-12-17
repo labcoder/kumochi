@@ -19,6 +19,7 @@ use crate::ui::control::{Pressable, clear};
 use crate::ui::focus::{self, keep_focus};
 use crate::ui::text::{body, muted};
 use crate::ui::theme::{Size, length};
+use crate::words::catalog;
 
 /// The cards `group` holds on this page.
 fn held(cards: &Cards, group: Group) -> Vec<Card> {
@@ -230,7 +231,7 @@ pub(crate) fn sidebar(
     let part = element_ref();
     keep_focus(part, wide, focus::home());
     when(wide, move || {
-        let strings = Rc::new(Strings::english());
+        let strings = catalog();
         let (back, send, turn) = (send.clone(), send.clone(), send.clone());
         let cards = state.cards;
         let overview = strings.get(Text::TasksOverview);

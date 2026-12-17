@@ -8,12 +8,16 @@ use std::os::fd::{FromRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
 
 use kumochi_protocol::constants::{AUTHORITY_FILE, LEGACY_STORE_FILE, STORE_FILE};
-use rusqlite::{Connection, ffi};
+use kumochi_protocol::message::{RunId, ThreadId};
+use rusqlite::{Connection, ErrorCode, ffi};
 
 use super::*;
-use crate::store::Store;
+use crate::store::{Cancel, RunEnd, Store, Swap};
 use crate::test_support::ran_in_child;
 
 const HERE: &str = "platform::macos::held_store::tests::";
@@ -333,6 +337,169 @@ fn the_folder_sqlite_syncs_after_a_move_is_the_held_one() {
             "{name}'s folder is the held one"
         );
     }
+}
+
+/// A purge's copy, swap and sweep act only in the held folder, after it was moved and another
+/// profile made at its name, and the store reopens there. Mutations: the compact step removes the
+/// snapshot or flushes the clean copy by pathname, the swap links, checks the WAL or moves by
+/// pathname.
+#[test]
+fn a_held_purge_copies_swaps_and_sweeps_only_in_the_held_folder() {
+    if child("a_held_purge_copies_swaps_and_sweeps_only_in_the_held_folder") {
+        return;
+    }
+    let product = Product::new("held-store-purge");
+    product.bind();
+    let mut store = Store::open(&product.store()).expect("the store");
+    let (thread, run) = store.high_water().expect("the high water");
+    let (thread, run) = (ThreadId(thread.0 + 1), RunId(run.0 + 1));
+    store
+        .begin_turn(thread, Some("deleted"), run, "a deleted turn")
+        .expect("a turn");
+    store
+        .end_run(thread, run, &[], RunEnd::Done)
+        .expect("ended");
+    store.begin_delete(thread).expect("the delete begins");
+    store.finish_delete(thread).expect("the delete ends");
+    let moved = product.swap();
+    // So a flush by pathname finds nothing to open there.
+    fs::remove_file(product.path.join(format!("{STORE_FILE}.purge-clean"))).expect("no clean copy");
+    let other = contents(&product.path);
+
+    let copied = store
+        .owed()
+        .expect("owed")
+        .expect("a purge is owed")
+        .copy(&Arc::new(Cancel::default()))
+        .expect("the copy")
+        .expect("nothing stopped it");
+    assert_eq!(store.swap(&copied).expect("the swap"), Swap::Done);
+    store.leftovers().remove().expect("the purge's files go");
+    assert!(!store.purge_pending());
+    drop(store);
+    assert!(
+        !Store::open_existing(&product.store())
+            .expect("reopened in the held folder")
+            .purge_pending()
+    );
+
+    assert_eq!(
+        contents(&product.path),
+        other,
+        "the other profile is unchanged"
+    );
+    let held = contents(&moved);
+    assert!(
+        held.contains_key(&OsString::from(STORE_FILE)),
+        "swapped here"
+    );
+    assert!(
+        held.keys()
+            .all(|name| !name.to_string_lossy().contains(".purge-")),
+        "{:?}",
+        held.keys()
+    );
+}
+
+const PROBE: &str = "KUMOCHI_HELD_STORE_LOCK_PROBE";
+
+/// A file the hooks served stays locked to another process after the store's own operations ask
+/// about it: none of them opens and closes the file, which on macOS drops every lock this process
+/// holds on it. Mutation: the held `len` opens the file to read its length.
+#[test]
+fn a_second_process_stays_locked_out_after_the_held_calls() {
+    if let Some(path) = std::env::var_os(PROBE) {
+        let conn = Connection::open(PathBuf::from(path)).expect("another process opens");
+        conn.busy_timeout(Duration::ZERO).expect("no wait");
+        let read = conn.query_row("SELECT count(*) FROM t", [], |row| row.get::<_, i64>(0));
+        assert_eq!(
+            read.map_err(|error| error.sqlite_error_code()),
+            Err(Some(ErrorCode::DatabaseBusy))
+        );
+        return;
+    }
+    if child("a_second_process_stays_locked_out_after_the_held_calls") {
+        return;
+    }
+    let product = Product::new("held-store-lock");
+    product.bind();
+    let store = product.store();
+    let conn = Connection::open(&store).expect("opened through the hook");
+    conn.execute_batch(
+        "PRAGMA locking_mode = EXCLUSIVE; CREATE TABLE t(x); BEGIN EXCLUSIVE; COMMIT;",
+    )
+    .expect("the exclusive lock");
+    assert!(observed(&store), "the hook served the open");
+    assert!(entry_is_file(&store).expect("a file"));
+    assert_eq!(len(&store).expect("its length"), 8192);
+    assert!(!crate::platform::missing(&store));
+    confirm_file(&store).expect("the folder syncs");
+    assert!(locked_out(&store), "another process reads SQLITE_BUSY");
+    drop(conn);
+}
+
+/// Runs the lock test's probe on `path` in another process; true once it read `SQLITE_BUSY`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the probe is spawned under the shared spawn lock"
+)]
+fn locked_out(path: &Path) -> bool {
+    let spawn = crate::platform::spawn_lock();
+    let probe = Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "--exact",
+            &format!("{HERE}a_second_process_stays_locked_out_after_the_held_calls"),
+        ])
+        .env(PROBE, path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the probe");
+    drop(spawn);
+    let output = probe.wait_with_output().expect("the probe's output");
+    output.status.success()
+        && String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed")
+}
+
+/// Sorts more than a sort keeps in memory, so it spills to a temp file unless the temp store is
+/// in memory; the number of rows.
+fn spilling_sort(conn: &Connection) -> rusqlite::Result<usize> {
+    let mut sort = conn.prepare(
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n LIMIT 100000)
+         SELECT randomblob(64) FROM n ORDER BY 1",
+    )?;
+    let rows = sort.query_map([], |_| Ok(()))?;
+    rows.collect::<rusqlite::Result<Vec<()>>>()
+        .map(|rows| rows.len())
+}
+
+/// A temp file refuses under the hold, so a statement that spills works only on a connection with
+/// the memory temp store, which every store connection sets. Mutation: the `access` hook passes a
+/// path outside the names through.
+#[test]
+fn a_spill_refuses_a_temp_file_and_works_in_memory() {
+    if child("a_spill_refuses_a_temp_file_and_works_in_memory") {
+        return;
+    }
+    let product = Product::new("held-store-spill");
+    product.bind();
+    let store = Store::open(&product.store()).expect("the store");
+    let conn = Connection::open(product.store()).expect("a default connection");
+    assert_eq!(
+        spilling_sort(&conn).map_err(|error| error.sqlite_error_code()),
+        Err(Some(ErrorCode::SystemIoFailure)),
+        "no temp file is made"
+    );
+    conn.execute_batch("PRAGMA temp_store = MEMORY;")
+        .expect("the memory temp store");
+    assert_eq!(spilling_sort(&conn).expect("sorted in memory"), 100_000);
+    assert_eq!(
+        store
+            .side()
+            .read(|conn| Ok(spilling_sort(conn)?))
+            .expect("the store's reader sorts"),
+        100_000
+    );
 }
 
 #[test]

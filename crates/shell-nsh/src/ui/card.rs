@@ -6,7 +6,7 @@ use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
 use kumochi_shell_core::presence::geometry::peek::{
     ACTION_HEIGHT, ACTION_TOP, ACTION_WIDTH, Action,
 };
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
 use nsh_core::element::{
     Accessible, AnyElement, BoxShadow, FontWeight, Interactive, IntoElement, Memo, ParentElement,
@@ -21,6 +21,7 @@ use crate::platform::shell::{DockGeometry, Hint, PeekCopy};
 use crate::ui::keycap::keycap;
 use crate::ui::motion::Reveal;
 use crate::ui::theme::{Backdrop, Size, Tone, length};
+use crate::words::catalog;
 
 /// `layer` placed on the reveal's bounds, with the system's glass behind it while `glass` says so:
 /// one bound style part, so a moving reveal resolves one refinement a frame, glass or not.
@@ -311,7 +312,7 @@ pub(crate) fn lines(
     reveal: Reveal,
     publish: fn(Weak<Action>),
 ) -> View {
-    let strings = Strings::english();
+    let strings = catalog();
     let open = strings.with_app(Text::OpenApp);
     let [keyboard, menu] = [Text::PeekKeyboardOpen, Text::PeekMenuOpen]
         .map(|hint| SharedString::from(strings.with_app(hint)));

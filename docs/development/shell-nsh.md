@@ -429,6 +429,10 @@ compile on every system, though only Windows runs them yet, and their headless t
 Windows and macOS with `platform::TextEngine`. The root reads what a Gate launch asked for (the
 typing opener, a Kumo preset) from the `Launch` that `main` hands `app::run`.
 
+**English text.** `words::catalog` parses the English catalog once per thread and hands out a
+shared `Rc<Strings>`; every view, row and helper formats through it instead of building a catalog
+at its call site. It is immutable once built, so sharing it takes no lock and no mutable global.
+
 Off Windows the compiler finds dead only what Windows' backend alone reports or reads: key and
 shortcut events, tray picks, the panel's foreground and shape, the screen watch's lease,
 announcements' openings, the dock's picture and placement, the microphone list and privacy
@@ -633,7 +637,7 @@ and that same ticket before taking the dialog's Cancel path. Quit is disabled wh
 capture retirement or dismissal. This neither raises the question nor opens a menu. It needs
 a reachable Settings host; a status-item click alone cannot cancel.
 
-The pump borrows its existing thread-local English catalog to format both name fields' notes.
+The pump formats both name fields' notes through the shared English catalog (`words::catalog`).
 Each screen still owns its projected names and notes, and unchanged screens are not posted.
 
 Buttons draw Buttons v2 ([buttons.md](buttons.md)). Every other pressable control takes its
@@ -2529,10 +2533,12 @@ shortcut: Esc doesn't close the rename editor yet (Cancel does); the shared Esc 
 
 ### Connections
 
-Both hosts read four rows (ChatGPT plan, Claude plan, Claude API key and GitHub) from the
-portable `Connections` section. The shell pump supplies ordered account updates and opens a visit
-while a host shows Connections. A saved but unlisted GitHub account gets one repository
-listing request on that visit; loading a different Settings section doesn't list repositories.
+The Settings hosts and Welcome read four rows (ChatGPT plan, Claude plan, Claude API key and
+GitHub) from the portable `Connections` section; Welcome draws only the first three. The shell
+pump supplies ordered account updates and opens a visit while a host shows Connections. A saved
+but unlisted GitHub account gets one repository listing request while a Settings host shows the
+GitHub row: Welcome starts none, and the last Settings host leaving drops an unsent intent even
+while Welcome stays visible. Loading a different Settings section doesn't list repositories.
 Claude Code's Check is **Look again** (`FindClaudeCode`), offered wherever its owner allows it
 except on `CleanupPending`, where `FindClaudeCode` belongs to the Disconnect control.
 
@@ -3208,9 +3214,11 @@ stateDiagram-v2
 all stays here, What leaves and No tracking, then "Your data". The switch reads a `PrivacyDisplay`
 built from the shared settings and saves `Save::ShowScreen` through `Shell::privacy_pressed`, one
 save at a time, under the settings view it was pressed on; a refusal returns it to the saved
-choice with the reason. The save's revoke and refresh steps aren't run: no notice or marks show
-here, and a hold's `Begin` and release read the choice in flight. The visible and accessible
-switch description and Welcome's shortcut step read the same disclosure from `PrivacyDisplay`.
+choice with the reason, and a press the link can't take shows the row's unavailable line and
+keeps the saved choice. A disconnect drops that line and any refusal with the view. The save's
+revoke and refresh steps aren't run: no notice or marks show here, and a hold's `Begin` and
+release read the choice in flight. The visible and accessible switch description and Welcome's
+shortcut step read the same disclosure from `PrivacyDisplay`.
 The pump checks for an admitted drawing owner and a wired input counter, not merely a wired
 keyboard or a live screen offer. Without both, no shortcut screenshot can be taken or sent in
 this session; the saved choice may apply after a restart. With both, the copy describes what an

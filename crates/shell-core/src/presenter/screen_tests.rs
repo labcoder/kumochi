@@ -14,8 +14,8 @@ use kumochi_scene::{
 use super::super::{AdmitJob, Broken};
 use super::{
     Effect, FRAME, GENERATION, LIVE, Presenter, RUN, Shaper, arrive, begin, commit_as, controls,
-    credit, data, described, jobs, live, ms, only_admission, only_job, presenter, recovery, rect,
-    scene_ids, snapshot,
+    credit, data, described, jobs, live, logged, ms, only_admission, only_job, presenter, recovery,
+    rect, scene_ids, snapshot,
 };
 use crate::input::TalkHeld;
 use crate::platform::screen_watch::{Changed, Sources};
@@ -1072,35 +1072,6 @@ fn a_wake_queued_before_a_release_changes_nothing_after_it() {
     set(&log);
     let effects = presenter.source_woke(now).expect("current source wake");
     assert_eq!(controls(&effects), [&cleared(&[SceneId(32)])]);
-}
-
-#[derive(Clone, Default)]
-struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for Captured {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().expect("the log").extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// What `road` logs.
-fn logged(road: impl FnOnce()) -> String {
-    let captured = Captured::default();
-    let writer = captured.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
-    let logging = tracing::subscriber::set_default(subscriber);
-    road();
-    drop(logging);
-    String::from_utf8(captured.0.lock().expect("the log").clone()).expect("text")
 }
 
 /// The reason words of the "screen marks cleared" lines `road` logs after its marks are shown.

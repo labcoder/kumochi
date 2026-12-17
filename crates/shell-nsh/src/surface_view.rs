@@ -13,7 +13,7 @@ use kumochi_shell_core::presence::navigation::{
 };
 use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::runs::{Models, Target};
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::{self, Open};
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::element::{
@@ -34,6 +34,7 @@ use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
 use crate::ui::button::{Kind, compact};
 use crate::ui::focus;
 use crate::ui::kumo::view::{HeaderKumo, header_face};
+use crate::words::catalog;
 
 #[derive(Clone, Copy)]
 pub(super) struct ViewState {
@@ -95,7 +96,7 @@ impl ViewState {
 
     fn box_state(self, admitted: Signal<bool>) -> typing_view::BoxState {
         let (navigation, cards) = (self.navigation, self.tasks.cards);
-        let strings = Strings::english();
+        let strings = catalog();
         typing_view::BoxState {
             editor: BoxEditor::new(self.tasks.editors),
             admitted,
@@ -572,7 +573,7 @@ fn host_controls(
         ..
     } = header;
     let action = compact(
-        Strings::english().get(if floating {
+        catalog().get(if floating {
             Text::BackToDock
         } else {
             Text::OpenAsWindow
@@ -641,7 +642,7 @@ impl Mount {
         let cards = state.tasks.cards;
         let shown = move || cards.with(|c| addressed(navigation.get().tab(), &c.open));
         let task_open = move || !inactive(Tab::Tasks) && shown().is_some();
-        let named = Rc::new(Strings::english());
+        let named = catalog();
         let word = move || {
             let word = mood
                 .map(|m| m.get())

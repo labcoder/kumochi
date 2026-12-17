@@ -228,15 +228,28 @@ impl Settings {
             .and(self.notice.as_ref())
     }
 
+    /// A Show screen press the link couldn't take, until the next accepted one or a disconnect.
+    pub fn show_screen_send_error(&self) -> Option<Text> {
+        self.show_screen_send_error
+    }
+
     #[expect(
         clippy::fn_params_excessive_bools,
         reason = "the checkbox and wire setter carry this boolean unchanged"
     )]
     pub fn send_show_screen(&mut self, on: bool, send: impl FnOnce(SettingsOp) -> bool) -> bool {
-        if self.show_screen_pending()
-            || self.show_screen_choice().is_none_or(|old| old == on)
-            || !send(SettingsOp::SetShowScreen(on))
+        if self.show_screen_pending() || self.show_screen_choice().is_none_or(|old| old == on) {
+            return false;
+        }
+        if self
+            .notice_slot
+            .is_some_and(|slot| slot.same_setting(Slot::ShowScreen(on)))
         {
+            self.clear_notice();
+        }
+        self.show_screen_send_error =
+            (!send(SettingsOp::SetShowScreen(on))).then_some(Text::SettingsUnavailable);
+        if self.show_screen_send_error.is_some() {
             return false;
         }
         self.pending.push_back(Pending {

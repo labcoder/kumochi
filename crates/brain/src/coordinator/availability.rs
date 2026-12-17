@@ -714,6 +714,7 @@ impl Coordinator {
     }
 
     /// Ends the current run as failed, telling the shell why.
+    #[track_caller]
     pub(super) fn fail_with(
         &mut self,
         run: RunId,

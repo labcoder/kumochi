@@ -452,6 +452,7 @@ impl Drawing {
         let Some(at) = self.live(scene) else {
             return;
         };
+        tracing::warn!("the shell failed a scene");
         self.latch_refused(at, 0, None);
         self.replacement_failed(scene, out);
         self.end_calls_in(scene, &super::CallError::Failed, out);

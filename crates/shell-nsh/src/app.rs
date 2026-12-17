@@ -62,6 +62,7 @@ use crate::platform::{
 use crate::ui::kumo::Preset;
 use crate::ui::kumo::view::{HeaderKumo, displayed_facts};
 use crate::ui::theme;
+use crate::words::catalog;
 
 static NEXT_OPENING: AtomicU64 = AtomicU64::new(0);
 
@@ -840,7 +841,7 @@ fn bar_status(
     let mood = dock_view::mood(facts, preset, move || {
         tick.try_send(NativeEvent::Tick).ok();
     });
-    let strings = kumochi_shell_core::strings::Strings::english();
+    let strings = catalog();
     effect(move || {
         Os::tooltip(strings.dock_tooltip(mood.get().word()), &route);
     });

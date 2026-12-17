@@ -341,6 +341,8 @@ pub(crate) enum SettingsWrite {
     Unconfirmed,
 }
 
+#[cfg(all(test, unix))]
+pub(crate) use std::os::unix::fs::symlink as test_symlink_file;
 #[cfg(all(test, windows))]
 pub(crate) use std::os::windows::fs::{
     symlink_dir as test_symlink_dir, symlink_file as test_symlink_file,
@@ -371,7 +373,8 @@ pub(crate) const DATA_ROOT_ERROR: &str = "macOS Application Support folder is un
 pub use fs::{config_dir, data_dir};
 #[cfg(unix)]
 pub(crate) use fs::{
-    confirm_file, create_new_file, entry_is_file, flush_file, len, publish_file, remove_file,
+    confirm_file, create_new_file, entry_is_file, flush_file, len, link_file, publish_file,
+    remove_file,
 };
 #[cfg(not(windows))]
 pub use fs::{free_space, links_unsupported, model_free_space, replace_file};
@@ -379,7 +382,8 @@ pub use fs::{free_space, links_unsupported, model_free_space, replace_file};
 pub use unix::product_folder;
 #[cfg(windows)]
 pub(crate) use windows::{
-    confirm_file, create_new_file, entry_is_file, flush_file, len, publish_file, remove_file,
+    confirm_file, create_new_file, entry_is_file, flush_file, len, link_file, publish_file,
+    remove_file,
 };
 
 /// Whether this process's store is held in custody's folder, which custody made.

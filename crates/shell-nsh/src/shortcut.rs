@@ -28,6 +28,7 @@ use crate::platform::{Host as _, Os};
 use crate::ui::button::{Kind, action_button};
 use crate::ui::control::focus_ring;
 use crate::ui::setting::title;
+use crate::words::catalog;
 
 pub(crate) fn keys_wired() -> bool {
     keys_wired_for(Os::REPORT)
@@ -198,7 +199,7 @@ pub(crate) fn section(
     press: impl Fn(u64, Action) + Clone + 'static,
     ask: impl Fn() + Clone + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let label = strings.get(Text::ShortcutSection);
     let pass_through = strings.get(Text::ShortcutPassThrough);
     let pad = element_ref();
@@ -399,7 +400,7 @@ impl Section {
     }
 
     pub(super) fn description(self) -> String {
-        let strings = Strings::english();
+        let strings = catalog();
         if self.saved.is_none() {
             match self.role {
                 KeysState::Unwired => return strings.with_app(Text::ShortcutUnwired),
@@ -980,7 +981,7 @@ pub(super) mod tests {
     /// read left Control alone.
     #[test]
     fn voice_over_s_clash_is_named_only_for_control_and_option_while_it_runs() {
-        let strings = Strings::english();
+        let strings = catalog();
         let described = |modifiers, voice_over| {
             let chord = ShortcutChord::new(modifiers, None).expect("a valid chord");
             let section = Section {

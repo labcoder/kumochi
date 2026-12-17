@@ -472,14 +472,15 @@ Missing `hold_to_talk` uses the named on-by-default choice; a present value of t
 fails closed to off without rewriting the file. Its setter changes no other voice preference.
 
 `show_screen` is whether a hold may also show the model a picture of the screen, taken when the
-hold is released. `SetShowScreen` saves it. It has its own key so that `screen_holds`, a choice
-about the window under the pointer, is never read as consent to the whole screen. A file
-without `show_screen` reads as `DEFAULT_SHOW_SCREEN`, on, with one exception: someone who
-refused the window's picture isn't switched to the whole screen unasked, so a `screen_holds`
-that is stored off, or isn't a boolean and so reads as off, makes a missing `show_screen` off
-too. A value of the wrong type reads as off, and so does a file that can't be read. The Privacy
-tab's checkbox sends the op (`presence/settings/privacy.rs`); `screen_holds` keeps its key, and
-no interface sets it any more. `ScreenHolds` speaks for `show_screen`
+hold is released. `SetShowScreen` saves it. A press the link can't take keeps the saved value and
+shows the row's unavailable line, which a new press replaces and a disconnect clears. It has
+its own key so that `screen_holds`, a choice about the window under the pointer, is never read
+as consent to the whole screen. A file without `show_screen` reads as `DEFAULT_SHOW_SCREEN`, on,
+with one exception: someone who refused the window's picture isn't switched to the whole screen
+unasked, so a `screen_holds` that is stored off, or isn't a boolean and so reads as off, makes a
+missing `show_screen` off too. A value of the wrong type reads as off, and so does a file that
+can't be read. The Privacy tab's checkbox sends the op (`presence/settings/privacy.rs`);
+`screen_holds` keeps its key, and no interface sets it any more. `ScreenHolds` speaks for `show_screen`
 ([ipc](ipc.md#screen-holds)). The brain checks it when a screen hold is recognized, released and run, and turning it
 off withdraws every run's screen picture ([engines](engines.md)). `screen_holds` withdraws
 nothing.

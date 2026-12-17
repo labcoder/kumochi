@@ -23,6 +23,7 @@ use super::tests::{WIRED, active, controls, open, owed, place, place_with, recor
 use super::*;
 use crate::drawing::tests::{Jobs, queued, staged, system_dark, system_turns_light};
 use crate::drawing::{Sink, route};
+use crate::words::catalog;
 
 const A: SceneId = SceneId(1);
 const B: SceneId = SceneId(2);
@@ -2413,8 +2414,7 @@ fn keys_that_cannot_hold_escape_put_esc_on_the_peek_too() {
     assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
     shell.native(NativeEvent::KeysLost(KeysLoss::Failed), Instant::now());
     let copy = peek_copy(&mut shell).expect("the lost keys' copy");
-    let failed = kumochi_shell_core::strings::Strings::english()
-        .with_app(kumochi_shell_core::strings::Text::PeekShortcutFailed);
+    let failed = catalog().with_app(kumochi_shell_core::strings::Text::PeekShortcutFailed);
     assert_eq!(
         (copy.first, copy.destructive),
         (failed, true),
