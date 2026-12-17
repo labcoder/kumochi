@@ -349,6 +349,7 @@ fn delivery_line(
             RepeatRefusal::TaskWorking => Text::ChatRepeatTaskWorking,
             RepeatRefusal::Superseded => Text::ChatRepeatSuperseded,
             RepeatRefusal::Unrepeatable => Text::ChatRepeatRefused,
+            RepeatRefusal::ModelUnavailable => Text::ChatRepeatModelUnavailable,
         })),
         _ => None,
     };

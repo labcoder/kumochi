@@ -1460,6 +1460,7 @@ impl Runs {
         let submitted = self.submitted.remove(at)?;
         let refusal = match reason.map(UserError::key) {
             Some(ErrorKey::NotRepeatable) => RepeatRefusal::Unrepeatable,
+            Some(ErrorKey::ModelUnavailable) => RepeatRefusal::ModelUnavailable,
             _ => RepeatRefusal::Busy,
         };
         self.repeat_answered(turn, Some(refusal));
