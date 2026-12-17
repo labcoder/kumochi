@@ -30,6 +30,8 @@ pub(crate) struct PrivacyDisplay {
     pub(crate) clearing: bool,
     /// What the last Clear came to, until the next Settings visit.
     pub(crate) clear_said: Option<Text>,
+    /// The brain's purge debt for deleted history: `Some(true)` while old copies stay.
+    pub(crate) cleanup_pending: Option<bool>,
     /// The profile's folder didn't open, until the next press or Settings visit.
     pub(crate) folder_failed: bool,
 }
@@ -48,6 +50,7 @@ impl PrivacyDisplay {
             folder_failed: false,
             clearing: runs.unconfirmed_main_chat_clear().is_some(),
             clear_said,
+            cleanup_pending: runs.history_cleanup_pending(),
         }
     }
 
@@ -189,12 +192,13 @@ fn your_data(
     delete: impl Fn() + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
-    let (status, link, clearing, clear_said, generation) = screen.with(|screen| {
+    let (status, link, clearing, clear_said, cleanup_pending, generation) = screen.with(|screen| {
         (
             screen.status,
             screen.link,
             screen.privacy.clearing,
             screen.privacy.clear_said,
+            screen.privacy.cleanup_pending,
             screen.appearance_generation,
         )
     });
@@ -252,6 +256,7 @@ fn your_data(
         strings.get(Text::ClearChatOpen)
     ))
     .into_element();
+    let cleanup_line = strings.get(Text::HistoryCleanupPending);
     view()
         .gap(|| px(length(Size::GapCard, 6.0)))
         .child(muted(strings.get(Text::EraseGroup)))
@@ -259,6 +264,10 @@ fn your_data(
             clear_title,
             clear_under,
             Some(clear_button),
+        ))
+        .child(when(
+            move || cleanup_pending == Some(true),
+            move || muted(cleanup_line.clone()),
         ))
         .child(erase_row)
 }

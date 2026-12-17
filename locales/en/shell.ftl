@@ -779,6 +779,7 @@ clear-chat-confirm = Clear chat
 clear-chat-clearing = Clearing…
 clear-chat-done = { $assistant }’s chat was cleared.
 clear-chat-remnants-stay = { $assistant }’s chat was cleared. Old copies stay on this computer until cleanup can run.
+history-cleanup-pending = Old copies of deleted history stay on this computer until cleanup can run.
 clear-chat-busy = Nothing was cleared. Try again once the current work has finished.
 clear-chat-failed = Couldn’t clear the chat. Try again.
 clear-chat-offline = Connect to the background process to clear the chat.

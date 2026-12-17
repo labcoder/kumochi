@@ -714,6 +714,7 @@ texts! {
     ClearChatClearing => "clear-chat-clearing",
     ClearChatDone => "clear-chat-done",
     ClearChatRemnantsStay => "clear-chat-remnants-stay",
+    HistoryCleanupPending => "history-cleanup-pending",
     ClearChatBusy => "clear-chat-busy",
     ClearChatFailed => "clear-chat-failed",
     ClearChatOffline => "clear-chat-offline",
