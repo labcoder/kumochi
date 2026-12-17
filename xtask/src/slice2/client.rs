@@ -11,7 +11,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
-use kumochi_protocol::constants::{INSTANCE_SERVICE, instance_entry};
+use kumochi_protocol::constants::INSTANCE_SERVICE;
 use kumochi_protocol::frame::{self, HEADER_LEN, Pipe};
 use kumochi_protocol::message::{
     Capability, ControlToBrain, ControlToShell, DataToBrain, DataToShell, Hello, IssueSession,
@@ -586,7 +586,7 @@ fn spawn(name: &str, body: impl FnOnce() + Send + 'static) -> Result<JoinHandle<
 }
 
 fn capability(session: u32) -> Result<Option<Capability>> {
-    let account = instance_entry(session);
+    let account = kumochi_storage::GateRun::instance(session)?;
     let bytes = match keyring::Entry::new(INSTANCE_SERVICE, &account)?.get_secret() {
         Ok(bytes) => bytes,
         Err(keyring::Error::NoEntry) => return Ok(None),

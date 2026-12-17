@@ -12,11 +12,11 @@ use crate::platform::credential::{
 };
 use keyring::Entry;
 use kumochi_protocol::Secret;
-use kumochi_protocol::constants::{INSTANCE_SERVICE, instance_entry};
+use kumochi_protocol::constants::INSTANCE_SERVICE;
 use kumochi_protocol::message::{CAPABILITY_LEN, Capability, KeyStageId};
 
 pub(crate) fn read_instance(session: u32) -> Result<Capability, CredentialError> {
-    let account = kumochi_storage::GateRun::name(instance_entry(session))
+    let account = kumochi_storage::GateRun::instance(session)
         .map_err(|error| keyring::Error::PlatformFailure(Box::new(error)))?;
     let bytes = Entry::new(INSTANCE_SERVICE, &account)?.get_secret()?;
     let bytes: [u8; CAPABILITY_LEN] = bytes.try_into().map_err(|_| CredentialError::WrongLength)?;

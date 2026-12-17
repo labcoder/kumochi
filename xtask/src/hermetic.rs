@@ -14,8 +14,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use kumochi_protocol::constants::{
     ACCOUNT_MAX_CHUNKS, AUTHORITY_FILE, BRAIN_EXE, CONFIG_FILE, DRAW_REPLAY_MODEL, GATE_EDITION,
-    LOCAL_APPDATA_OVERRIDE, NSH_SHELL_EXE, ProductIdentity, ROAMING_APPDATA_OVERRIDE, SHELL_EXE,
-    generation_hex, generation_target,
+    GATE_RUN_ENV, LOCAL_APPDATA_OVERRIDE, NSH_SHELL_EXE, ProductIdentity, ROAMING_APPDATA_OVERRIDE,
+    SHELL_EXE, generation_hex, generation_target, is_run_id, run_instance_target,
 };
 use kumochi_storage::checked::{Kind, Trusted, open_checked};
 use rusqlite::{Connection, OpenFlags};
@@ -269,6 +269,8 @@ fn drop_run_variables(cargo: &mut Command, names: impl IntoIterator<Item = std::
 pub(crate) struct Folders {
     pub(crate) local: PathBuf,
     roaming: PathBuf,
+    /// The gate run this launch belongs to, so its images name their own credential entries.
+    run: Option<String>,
 }
 
 impl Folders {
@@ -280,7 +282,18 @@ impl Folders {
             fs::create_dir_all(folder).with_context(|| format!("creating {}", folder.display()))?;
         }
         fs::write(settings.join(CONFIG_FILE), SETTINGS).context("writing the gate settings")?;
-        Ok(Self { local, roaming })
+        Ok(Self {
+            local,
+            roaming,
+            run: None,
+        })
+    }
+
+    /// Names the gate run this launch belongs to.
+    #[must_use]
+    pub(crate) fn run(mut self, run: &str) -> Self {
+        self.run = Some(run.to_owned());
+        self
     }
 
     /// The launch's own voice models folder, under its local half.
@@ -337,12 +350,17 @@ impl Folders {
         .context("writing the gate settings")
     }
 
-    /// Points `command`'s data and settings folders here through the override pair. It leaves
-    /// `LOCALAPPDATA` and `APPDATA` alone: a Gate image ignores them once the pair is set.
+    /// Points `command`'s data and settings folders here through the override pair, and names its
+    /// gate run when it has one. It leaves `LOCALAPPDATA` and `APPDATA` alone: a Gate image ignores
+    /// them once the pair is set.
     pub(crate) fn apply<'a>(&self, command: &'a mut Command) -> &'a mut Command {
-        command
+        let command = command
             .env(LOCAL_APPDATA_OVERRIDE, &self.local)
-            .env(ROAMING_APPDATA_OVERRIDE, &self.roaming)
+            .env(ROAMING_APPDATA_OVERRIDE, &self.roaming);
+        match &self.run {
+            Some(run) => command.env(GATE_RUN_ENV, run),
+            None => command,
+        }
     }
 }
 
@@ -413,7 +431,7 @@ impl Run {
     }
 
     pub(crate) fn folders(&self, name: &str) -> Result<Folders> {
-        Folders::create(&self.root.join(name))
+        Ok(Folders::create(&self.root.join(name))?.run(&self.id))
     }
 
     /// Ends the run with `result`. First ends every process the run started that is still
@@ -442,7 +460,14 @@ impl Run {
             ]);
         }
         let mut store = CredentialManager;
-        end(&self.root, &self.alone, result, &mut store, on_failure)
+        end(
+            &self.root,
+            &self.alone,
+            &self.id,
+            result,
+            &mut store,
+            on_failure,
+        )
     }
 }
 
@@ -453,11 +478,12 @@ fn kept(root: &Path) -> String {
     )
 }
 
-/// Deletes what the run's launches stored, keeping folders only on request after failure.
+/// Deletes what the run `id`'s launches stored, keeping folders only on request after failure.
 /// Empties the held lock only once they're gone, so the next run deletes whatever is left.
 fn end(
     root: &Path,
     lock: &File,
+    id: &str,
     result: Result<()>,
     store: &mut impl Credentials,
     on_failure: Keep,
@@ -467,7 +493,7 @@ fn end(
     } else {
         on_failure
     };
-    let entries = remove_entries(root, store, keep);
+    let entries = remove_entries(root, id, store, keep);
     let released = match (keep, &entries) {
         (Keep::Nothing, Ok(())) => lock.set_len(0).map_err(anyhow::Error::from),
         (Keep::Folders, _) => Err(anyhow!("{}", kept(root))),
@@ -547,7 +573,7 @@ fn claim(
         if fs::read_to_string(earlier.join(MARKER)).ok().as_deref() != Some(id) {
             bail!(unmade());
         }
-        remove_entries(&earlier, store, Keep::Nothing).with_context(|| {
+        remove_entries(&earlier, id, store, Keep::Nothing).with_context(|| {
             format!(
                 "cleaning up after the interrupted gate run in {folder}, which {} names",
                 path.display()
@@ -618,7 +644,7 @@ fn lock_line(line: &str) -> Option<(&str, PathBuf)> {
         .strip_prefix(LOCK_LINE)?
         .strip_suffix('\n')?
         .split_once(' ')?;
-    if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) || root.contains('\n') {
+    if !is_run_id(id) || root.contains('\n') {
         return None;
     }
     let root = PathBuf::from(root);
@@ -677,13 +703,22 @@ impl Credentials for CredentialManager {
     }
 }
 
-/// Deletes each launch's legacy generation targets and removes its folder unless kept. Inline
-/// authorities with cleanup still owed keep their folders and entries: this tool can't prove
-/// custody of those records. One refused launch does not stop cleanup of the others. Fixed Gate
-/// names outside these authorities are never deleted: a forced kill may leave them, and their
-/// owners retract them.
-fn remove_entries(root: &Path, store: &mut impl Credentials, keep: Keep) -> Result<()> {
+/// Deletes the run's own run-qualified instance entry, each launch's legacy generation targets,
+/// and removes its folder unless kept. Inline authorities with cleanup still owed keep their
+/// folders and entries: this tool can't prove custody of those records. One refused launch does
+/// not stop cleanup of the others. Fixed Gate names are never deleted: they belong to the desk
+/// package or another owner.
+fn remove_entries(root: &Path, run: &str, store: &mut impl Credentials, keep: Keep) -> Result<()> {
+    // The admitted run id names this run's own entry exactly; it is never reconstructed from a
+    // file that could change under the cleanup.
+    ensure!(
+        is_run_id(run),
+        "the run id isn't whole, so nothing was deleted"
+    );
     let mut kept = Vec::new();
+    if let Err(error) = store.delete(&run_instance_target(GATE.instance_service, run)) {
+        kept.push(format!("its instance credential: {error:#}"));
+    }
     for launch in fs::read_dir(root)? {
         let launch = launch?.path();
         if launch.file_name() == Some(MARKER.as_ref()) {
@@ -867,9 +902,10 @@ mod tests {
         let mut lock = take(&path).unwrap();
         let mut store = Fake(BTreeSet::new());
         claim(&mut lock, &path, dir, &first, &mut store).unwrap();
+        let id = fs::read_to_string(first.join(MARKER)).expect("the run's id");
         let error = body(&first).expect_err("the first run must be refused");
         let expected = format!("{error:#}");
-        let error = end(&first, &lock, Err(error), &mut store, Keep::Nothing).unwrap_err();
+        let error = end(&first, &lock, &id, Err(error), &mut store, Keep::Nothing).unwrap_err();
         assert_eq!(error.to_string(), expected);
         assert!(
             !first.exists(),
@@ -882,7 +918,8 @@ mod tests {
         claim(&mut lock, &path, dir, &next, &mut store)
             .expect("next gate run can claim and recover");
         assert!(!first.exists());
-        end(&next, &lock, Ok(()), &mut store, Keep::Nothing).unwrap();
+        let id = fs::read_to_string(next.join(MARKER)).expect("the run's id");
+        end(&next, &lock, &id, Ok(()), &mut store, Keep::Nothing).unwrap();
     }
 
     const REFUSAL: &str = "a gate tool runs only as the gate identity: cargo run --release \
@@ -1190,7 +1227,8 @@ mod tests {
         ]);
         let mut store = Fake(inventory.clone());
 
-        let error = remove_entries(&root, &mut store, Keep::Nothing).expect_err("copied debt");
+        let error =
+            remove_entries(&root, EARLIER_ID, &mut store, Keep::Nothing).expect_err("copied debt");
 
         assert_eq!(
             format!("{error:#}"),
@@ -1275,7 +1313,7 @@ mod tests {
                 .chain(others.map(str::to_owned))
                 .collect(),
         );
-        remove_entries(&root, &mut store, Keep::Nothing).expect("cleaned up");
+        remove_entries(&root, EARLIER_ID, &mut store, Keep::Nothing).expect("cleaned up");
         assert_eq!(store.0, others.map(str::to_owned).into());
         assert!(!root.exists());
     }
@@ -1293,7 +1331,7 @@ mod tests {
             "capability-7.Kumochi instance",
         ];
         let mut store = Fake(names.map(str::to_owned).into());
-        remove_entries(&root, &mut store, Keep::Nothing).expect("nothing to clean up");
+        remove_entries(&root, EARLIER_ID, &mut store, Keep::Nothing).expect("nothing to clean up");
         assert_eq!(
             store.0,
             names.map(str::to_owned).into(),
@@ -1302,12 +1340,112 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_names_its_gate_run_in_its_environment() {
+        let dir = scratch::dir("gate-folders-run");
+        let folders = Folders::create(&dir).expect("folders").run(EARLIER_ID);
+        let mut command = Command::new("unused");
+        folders.apply(&mut command);
+        let mut envs: Vec<_> = command.get_envs().collect();
+        envs.sort();
+        let (local, roaming) = (dir.join("local"), dir.join("roaming"));
+        assert_eq!(
+            envs,
+            [
+                ("KUMOCHI_GATE_APPDATA".as_ref(), Some(roaming.as_os_str())),
+                (
+                    "KUMOCHI_GATE_LOCALAPPDATA".as_ref(),
+                    Some(local.as_os_str())
+                ),
+                (GATE_RUN_ENV.as_ref(), Some(EARLIER_ID.as_ref())),
+            ]
+        );
+    }
+
+    #[test]
+    fn cleanup_deletes_only_the_runs_own_qualified_instance_entry() {
+        let root = scratch::dir("gate-instance");
+        let run = "0123456789abcdef0123456789abcdef";
+        let other = "fedcba9876543210fedcba9876543210";
+        let ours = format!("capability-run-{run}.Kumochi Gate instance");
+        let others: BTreeSet<String> = [
+            format!("capability-run-{other}.Kumochi Gate instance"),
+            "capability-7.Kumochi Gate instance".to_owned(),
+            "capability-7.Kumochi Dev instance".to_owned(),
+            "capability-7.Kumochi instance".to_owned(),
+            "anthropic-key-staged.Kumochi Gate".to_owned(),
+            "anthropic-key.Kumochi Gate".to_owned(),
+        ]
+        .into();
+        let mut store = Fake(
+            std::iter::once(ours.clone())
+                .chain(others.iter().cloned())
+                .collect(),
+        );
+        remove_entries(&root, run, &mut store, Keep::Nothing).expect("cleaned up");
+        assert!(!store.0.contains(&ours), "the run's own entry is deleted");
+        assert_eq!(
+            store.0, others,
+            "a fixed or foreign name belongs to its owner"
+        );
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn cleanup_uses_the_admitted_id_not_the_markers() {
+        let lock_dir = scratch::dir("gate-admitted-lock");
+        let line = format!("kumochi-gate-run {EARLIER_ID} C:/run\n");
+        let path = lock_dir.join("run.lock");
+        fs::write(&path, &line).expect("a run's lock");
+        let lock = take(&path).expect("lock");
+        let root = scratch::dir("gate-admitted");
+        let changed = "fedcba9876543210fedcba9876543210";
+        fs::write(root.join(MARKER), changed).expect("a changed marker");
+        let ours = format!("capability-run-{EARLIER_ID}.Kumochi Gate instance");
+        let changed = format!("capability-run-{changed}.Kumochi Gate instance");
+        let mut store = Fake([ours, changed.clone()].into());
+        end(&root, &lock, EARLIER_ID, Ok(()), &mut store, Keep::Nothing).expect("ended");
+        assert_eq!(
+            store.0,
+            [changed].into(),
+            "only the admitted run's entry is deleted"
+        );
+        assert_eq!(
+            lock.metadata().expect("lock").len(),
+            0,
+            "the record is cleared once its own cleanup finished"
+        );
+    }
+
+    #[test]
+    fn cleanup_deletes_the_admitted_entry_with_a_missing_or_torn_marker() {
+        for marker in [None, Some("0123".to_owned()), Some("F".repeat(32))] {
+            let root = scratch::dir("gate-torn");
+            if let Some(marker) = &marker {
+                fs::write(root.join(MARKER), marker).expect("a torn marker");
+            }
+            let lock_dir = scratch::dir("gate-torn-lock");
+            let path = lock_dir.join("run.lock");
+            fs::write(&path, format!("kumochi-gate-run {EARLIER_ID} C:/run\n")).expect("lock");
+            let lock = take(&path).expect("lock");
+            let ours = format!("capability-run-{EARLIER_ID}.Kumochi Gate instance");
+            let mut store = Fake([ours].into());
+            end(&root, &lock, EARLIER_ID, Ok(()), &mut store, Keep::Nothing).expect("ended");
+            assert_eq!(store.0, BTreeSet::new(), "{marker:?}");
+            assert_eq!(lock.metadata().expect("lock").len(), 0, "{marker:?}");
+            assert!(!root.exists(), "{marker:?}");
+        }
+    }
+
+    #[test]
     fn a_failed_run_deletes_its_entries_but_keeps_its_folders() {
         let root = scratch::dir("gate-failed");
         authority(&root.join("app"), &[[0x07; 16]]);
-        let mut store = Fake([HELD.to_owned()].into());
-        remove_entries(&root, &mut store, Keep::Folders).expect("entries deleted");
+        fs::write(root.join(MARKER), EARLIER_ID).expect("the run's marker");
+        let ours = format!("capability-run-{EARLIER_ID}.Kumochi Gate instance");
+        let mut store = Fake([HELD.to_owned(), ours].into());
+        remove_entries(&root, EARLIER_ID, &mut store, Keep::Folders).expect("entries deleted");
         assert_eq!(store.0, BTreeSet::new());
+        assert!(root.join(MARKER).is_file());
         assert!(
             root.join("app/local/Kumochi Gate")
                 .join(AUTHORITY_FILE)
@@ -1331,7 +1469,7 @@ mod tests {
         let mut store = Fake([HELD.to_owned()].into());
         let lock_dir = scratch::dir("gate-end-success-lock");
         let lock = held(&lock_dir);
-        end(&root, &lock, Ok(()), &mut store, Keep::Folders).expect("ended");
+        end(&root, &lock, EARLIER_ID, Ok(()), &mut store, Keep::Folders).expect("ended");
         assert_eq!(length(&lock), 0);
         assert!(!root.exists());
         assert_eq!(store.0, BTreeSet::new());
@@ -1344,6 +1482,7 @@ mod tests {
         let error = end(
             &root,
             &lock,
+            EARLIER_ID,
             Err(anyhow!("an item failed")),
             &mut store,
             Keep::Folders,
@@ -1371,8 +1510,8 @@ mod tests {
         let mut store = Fake([HELD.to_owned()].into());
         let lock_dir = scratch::dir("gate-end-unclean-lock");
         let lock = held(&lock_dir);
-        let error =
-            end(&root, &lock, Ok(()), &mut store, Keep::Folders).expect_err("cleanup failed");
+        let error = end(&root, &lock, EARLIER_ID, Ok(()), &mut store, Keep::Folders)
+            .expect_err("cleanup failed");
         assert_eq!(
             format!("{error:#}"),
             format!(
@@ -1405,7 +1544,13 @@ mod tests {
     fn a_run_cleans_up_after_an_interrupted_one_and_takes_only_a_new_folder() {
         let dir = scratch::local("gate-claim");
         let (earlier, line) = interrupted_run(&dir);
-        let mut store = Fake([HELD.to_owned()].into());
+        let mut store = Fake(
+            [
+                HELD.to_owned(),
+                format!("capability-run-{EARLIER_ID}.Kumochi Gate instance"),
+            ]
+            .into(),
+        );
         let path = dir.join("run.lock");
         fs::write(&path, line).expect("an interrupted run's lock");
         let mut lock = take(&path).expect("lock");
@@ -1702,7 +1847,7 @@ mod tests {
             ]
             .into(),
         );
-        let error = remove_entries(&root, &mut store, Keep::Nothing).expect_err("kept");
+        let error = remove_entries(&root, EARLIER_ID, &mut store, Keep::Nothing).expect_err("kept");
         assert_eq!(
             format!("{error:#}"),
             format!(
@@ -1721,7 +1866,7 @@ mod tests {
         authority(&root.join("app"), &[[0x07; 16]]);
         fs::create_dir(root.join("app/local/Kumochi")).expect("another identity's folder");
         let mut store = Fake([HELD.to_owned()].into());
-        let error = remove_entries(&root, &mut store, Keep::Nothing).expect_err("kept");
+        let error = remove_entries(&root, EARLIER_ID, &mut store, Keep::Nothing).expect_err("kept");
         assert_eq!(
             format!("{error:#}"),
             format!(

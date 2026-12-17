@@ -330,8 +330,12 @@ Instance capabilities use keyring instead: `instance_entry(session)` formats the
 `capability-<u32>` with the session ID in decimal.
 On Windows, keyring stores `{account}.{service}`, represented by `instance_target`:
 `capability-7.Kumochi instance`, or `capability-7.Kumochi Dev instance`. Instance callers
-retain keyring's default mapping. Anthropic paste staging uses
-only authority generation names through the raw Windows writer described above;
+retain keyring's default mapping. A Gate harness run passes `KUMOCHI_GATE_RUN`, so its brain,
+shell and slice 2 client use `run_instance_entry(run)` instead, `capability-run-<32 hex>`,
+represented by `run_instance_target`: its entry can never be the desk package's, and cleanup
+deletes it by that exact name. A desk Gate package, Release and Dev keep the session account.
+Anthropic paste staging uses only authority generation names through the raw Windows writer
+described above;
 `anthropic_staging_target` remains only in legacy cleanup inventories.
 
 ## Sign-in callback

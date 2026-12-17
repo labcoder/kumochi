@@ -24,7 +24,7 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, ensure};
-use kumochi_protocol::constants::{BRAIN_EXE, ProductIdentity, SHELL_EXE};
+use kumochi_protocol::constants::{BRAIN_EXE, GATE_RUN_ENV, ProductIdentity, SHELL_EXE};
 use kumochi_protocol::message::{ControlToShell, DataToBrain, DataToShell, Phase, RunId, ThreadId};
 
 use crate::hermetic::{self, Profile, Run};
@@ -124,6 +124,7 @@ fn prepare(only: Option<&str>) -> Result<()> {
         gate.args(["slice2-gate", INNER])
             .arg(run.root())
             .arg(run.id())
+            .env(GATE_RUN_ENV, run.id())
             .args(only);
         let ran = live::run_bounded(gate, GATE_LIMIT, "the gate")?;
         ensure!(ran.success(), "the gate failed");
@@ -160,6 +161,8 @@ fn gate(bin: &Path, root: &Path, id: &str, only: Option<&str>) -> Result<()> {
         root,
         id,
     )?;
+    let inherited = std::env::var(GATE_RUN_ENV);
+    require_inherited_run(id, inherited.as_deref().ok())?;
     let items: [(&'static str, Item); 7] = [
         ("Esc against a non-reading shell", stop::not_reading),
         ("Esc against a saturated data writer", stop::saturated),
@@ -201,6 +204,16 @@ fn gate(bin: &Path, root: &Path, id: &str, only: Option<&str>) -> Result<()> {
     ensure!(
         rows.iter().all(|row| row.verdict != Verdict::Fail),
         "a gate item failed"
+    );
+    Ok(())
+}
+
+/// The inner gate names only the run it was admitted to: its images inherit this variable, and
+/// one from another run would publish outside the admitted root.
+fn require_inherited_run(id: &str, inherited: Option<&str>) -> Result<()> {
+    ensure!(
+        inherited == Some(id),
+        "the inner gate's {GATE_RUN_ENV} isn't the admitted run's id"
     );
     Ok(())
 }
@@ -291,7 +304,7 @@ mod tests {
 
     use kumochi_protocol::constants::{BRAIN_EXE, ProductIdentity};
 
-    use super::{INNER, end_leftovers, gate, percentile, run};
+    use super::{INNER, end_leftovers, gate, percentile, require_inherited_run, run};
 
     /// A harmless child that waits on its stdin, which stays open while the command or child lives.
     fn held() -> Command {
@@ -403,5 +416,18 @@ mod tests {
             );
         }
         assert!(percentile(&[], 95).is_nan(), "no samples");
+    }
+
+    #[test]
+    fn the_inner_gate_names_only_the_admitted_run() {
+        let id = "0123456789abcdef0123456789abcdef";
+        require_inherited_run(id, Some(id)).expect("the admitted run");
+        for inherited in [None, Some("fedcba9876543210fedcba9876543210"), Some("")] {
+            let error = require_inherited_run(id, inherited).expect_err("refused");
+            assert_eq!(
+                error.to_string(),
+                "the inner gate's KUMOCHI_GATE_RUN isn't the admitted run's id"
+            );
+        }
     }
 }
