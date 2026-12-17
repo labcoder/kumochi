@@ -500,6 +500,12 @@ mod tests {
                 &[8, 3],
             ),
             (
+                PageEventKind::FailedHeldTurn {
+                    screen: HeldScreen::Unsent,
+                },
+                &[8, 4],
+            ),
+            (
                 PageEventKind::ConnectionFailed {
                     failure: HistoryFailure {
                         cause: HistoryFailureCause::ChatGptSignIn,

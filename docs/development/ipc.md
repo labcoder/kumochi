@@ -392,6 +392,12 @@ picks the display, the pointer's path over the hold, and the recognition's `noti
 writes it as `screen` ([store](store.md#tables)), so a turn stored as `attached` still reads as
 the window.
 
+`HeldScreen::Unsent` (tag 4) is appended for history only: a held turn whose picture never left,
+since no request carrying it was written. It replaces the cleared mark, so a page reads it as a
+held turn with no picture icon and no line, and a repeat of it says Try again without the
+screenshot. No `HoldScreen` carries it, and an older reader can't decode the nested tag; the
+build-id handshake keeps those binaries apart.
+
 `SettingsOp::SetShowScreen` (tag 15) is appended and `SettingsView` gains `show_screen`, under
 the same handshake rule as `screen_holds`. It's a separate choice: `DEFAULT_SHOW_SCREEN` is on,
 a settings file without the key reads as that default unless it stores a refusal of

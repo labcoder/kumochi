@@ -11,8 +11,8 @@ const CORRECT_SCREEN: &str = "UPDATE runs SET screen = ?2 WHERE id = ?1
 /// A held picture proved unsent, and what should replace its pending or authorized class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnsentScreen {
-    /// No picture line remains.
-    Clear,
+    /// It was held, but no request carrying it was ever written.
+    Unsent,
     /// The user withdrew the picture.
     Withdrawn,
     /// Its chosen model stopped taking pictures.
@@ -20,17 +20,17 @@ pub enum UnsentScreen {
 }
 
 impl UnsentScreen {
-    pub(super) fn column(self) -> Option<&'static str> {
+    pub(super) fn column(self) -> &'static str {
         match self {
-            Self::Clear => None,
-            Self::Withdrawn => Some(column(HeldScreen::Withdrawn)),
-            Self::ModelCantSee => Some(column(HeldScreen::NotIncluded(ScreenClass::ModelCantSee))),
+            Self::Unsent => column(HeldScreen::Unsent),
+            Self::Withdrawn => column(HeldScreen::Withdrawn),
+            Self::ModelCantSee => column(HeldScreen::NotIncluded(ScreenClass::ModelCantSee)),
         }
     }
 }
 
 /// Every value the `screen` column takes; `read` knows only these.
-const ALL: [HeldScreen; 10] = [
+const ALL: [HeldScreen; 11] = [
     HeldScreen::Attached,
     HeldScreen::NotIncluded(ScreenClass::NotReady),
     HeldScreen::NotIncluded(ScreenClass::NothingThere),
@@ -41,6 +41,7 @@ const ALL: [HeldScreen; 10] = [
     HeldScreen::NotIncluded(ScreenClass::ModelCantSee),
     HeldScreen::Withdrawn,
     HeldScreen::Screen,
+    HeldScreen::Unsent,
 ];
 
 /// The column's text for `screen`.
@@ -56,6 +57,7 @@ pub(super) fn column(screen: HeldScreen) -> &'static str {
         HeldScreen::NotIncluded(ScreenClass::ModelCantSee) => "model_cant_see",
         HeldScreen::Withdrawn => "withdrawn",
         HeldScreen::Screen => "screen",
+        HeldScreen::Unsent => "unsent",
     }
 }
 

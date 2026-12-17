@@ -369,6 +369,8 @@ fn a_held_screens_outcome_appends_a_redacted_control_tag() {
         (HeldScreen::NotIncluded(ScreenClass::NotReady), 1),
         (HeldScreen::Withdrawn, 2),
         (HeldScreen::Screen, 3),
+        // History only: no HoldScreen carries it, so it's pinned by its tag alone.
+        (HeldScreen::Unsent, 4),
     ] {
         assert_eq!(postcard::to_allocvec(&outcome).expect("encodes")[0], tag);
     }

@@ -3143,8 +3143,25 @@ fn the_newest_failed_message_offers_its_repeat_named_for_its_words() {
             RepeatHow::TryAgain,
         ),
         (
+            not_sent(Some(HeldScreen::NotIncluded(ScreenClass::ModelCantSee))),
+            "Try again",
+            RepeatHow::TryAgain,
+        ),
+        (
+            not_sent(Some(HeldScreen::Unsent)),
+            "Try again without the screenshot",
+            RepeatHow::TryAgain,
+        ),
+        (
             PageEventKind::FailedHeldTurn {
                 screen: HeldScreen::Withdrawn,
+            },
+            "Ask again",
+            RepeatHow::AskAgain,
+        ),
+        (
+            PageEventKind::FailedHeldTurn {
+                screen: HeldScreen::Unsent,
             },
             "Ask again",
             RepeatHow::AskAgain,

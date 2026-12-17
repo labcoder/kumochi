@@ -48,8 +48,9 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
     ClearChatOutcome, ConnectionKind, Content, ControlToShell, Cursor, DataToShell, Deleted,
-    Effort, Narration, OutputGeneration, PageOf, Phase, RunId, SceneId, SegmentId, SpeechDecision,
-    SpeechDispatch, SpeechRetirement, Step, ThreadId, ThreadOp, UserError, WorkingTask,
+    Effort, HeldScreen, Narration, OutputGeneration, PageOf, Phase, RunId, SceneId, SegmentId,
+    SpeechDecision, SpeechDispatch, SpeechRetirement, Step, ThreadId, ThreadOp, UserError,
+    WorkingTask,
 };
 
 use crate::engines::{RunRequest, TurnEvent};
@@ -2040,8 +2041,8 @@ impl Coordinator {
         // mustn't say it was sent.
         if run.carried().is_some() {
             match &mut run.begin {
-                Some(StoreOp::BeginTurn { screen, .. }) => *screen = None,
-                _ => run.progress.unsent_screen = Some(UnsentScreen::Clear),
+                Some(StoreOp::BeginTurn { screen, .. }) => *screen = Some(HeldScreen::Unsent),
+                _ => run.progress.unsent_screen = Some(UnsentScreen::Unsent),
             }
         }
         if outcome != RunEnd::Done {
