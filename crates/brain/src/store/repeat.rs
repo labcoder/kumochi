@@ -6,8 +6,9 @@ use kumochi_protocol::message::{
 };
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 
+use super::threads::LocalClaim;
+
 use super::{Store, StoreError, insert_turn, now_ms, sql_id};
-use crate::context::ConnectionTag;
 
 /// What [`Store::begin_repeat`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +63,7 @@ impl Store {
         run: RunId,
         event: EventId,
         how: RepeatHow,
-        local: Option<ConnectionTag>,
+        local: Option<LocalClaim<'_>>,
         replaced: Option<WorkingTask>,
     ) -> Result<Begun, StoreError> {
         let (thread, run, event) = (
@@ -76,8 +77,8 @@ impl Store {
         let Some(text) = repeatable(&tx, thread, event, how)? else {
             return Ok(Begun::Unrepeatable);
         };
-        if let Some(tag) = local {
-            match super::threads::bind_local(&tx, thread, tag)? {
+        if let Some(local) = local {
+            match super::threads::bind_local(&tx, thread, local)? {
                 super::threads::LocalBind::Bound => {}
                 super::threads::LocalBind::Moved => return Ok(Begun::LocalMoved),
                 super::threads::LocalBind::Refused => return Ok(Begun::LocalRefused),

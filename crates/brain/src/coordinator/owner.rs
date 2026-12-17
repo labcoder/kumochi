@@ -6,8 +6,6 @@
 
 use kumochi_protocol::message::{RunId, ThreadId};
 
-use crate::context::ConnectionTag;
-
 use super::{Run, StoreOp};
 
 /// The one owner of the core, and how often it changed.
@@ -50,8 +48,8 @@ pub(super) struct Repeat {
     pub(super) run: RunId,
     /// The begin, until an older outcome is written.
     pub(super) begin: Option<StoreOp>,
-    /// The local chat tag the begin was written with, which the built run keeps.
-    pub(super) local: Option<ConnectionTag>,
+    /// The local server the begin was written with, which the built run keeps.
+    pub(super) local: Option<super::store_op::LocalArrival>,
     /// The store has the begin.
     pub(super) stored: bool,
     /// Its thread was deleted, so the stored begin is answered and never built.

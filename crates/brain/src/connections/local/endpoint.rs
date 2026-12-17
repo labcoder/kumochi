@@ -1,6 +1,7 @@
 //! The only destination a local connection may reach: a port on this machine's loopback
 //! address. The type holds nothing else, so no host name, LAN address or URL can become one.
 
+use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroU16;
 
@@ -23,6 +24,13 @@ enum Loopback {
 pub struct LoopbackEndpoint {
     address: Loopback,
     port: NonZeroU16,
+}
+
+impl fmt::Display for LoopbackEndpoint {
+    /// `127.0.0.1:<port>` or `[::1]:<port>`, as settings write it.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.address().fmt(f)
+    }
 }
 
 impl LoopbackEndpoint {

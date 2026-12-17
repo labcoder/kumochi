@@ -76,7 +76,7 @@ fn read_pin(
     control: &crate::recall::control::Control,
     thread: Option<ThreadId>,
     defaults: &mut crate::context::RunSnapshot,
-    arrived: crate::coordinator::Arrived,
+    arrived: &crate::coordinator::Arrived,
     #[cfg(test)] hold: impl FnOnce(),
 ) -> Result<Option<Generation>, ()> {
     let mut generation = None;
@@ -127,7 +127,7 @@ pub(super) fn read_typed(
         &control,
         snapshot.thread,
         &mut snapshot.defaults,
-        snapshot.arrived,
+        &snapshot.arrived,
         #[cfg(test)]
         || {},
     )?;
@@ -149,7 +149,7 @@ pub(super) fn read_hold(
         &control,
         snapshot.thread,
         &mut snapshot.defaults,
-        snapshot.arrived,
+        &snapshot.arrived,
         #[cfg(test)]
         hold,
     )?;

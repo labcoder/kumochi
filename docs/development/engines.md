@@ -944,8 +944,9 @@ under a fresh tag. Replacing or removing the server revokes the old fence first,
 new availability: `Coordinator::available` ends a run bound to the old tag with
 `ErrorKey::LocalMoved`, since a task never moves to another server, a grant under it is
 refused, and a model the server no longer offers takes no send even under the same tag. The
-dispatcher builds a `LocalEngine` only for the server whose tag the current run's route carries,
-so an engine built after a replacement never carries an old task to the new endpoint. Inside the
+dispatcher builds a `LocalEngine` only for the server that matches the identity frozen at the
+run's arrival - tag, endpoint and model - so an engine built after a replacement never carries an
+old task to the new endpoint, even under the same tag. Inside the
 round, the connect, every read and write poll and the whole round run inside the fence: once it's
 revoked nothing more is connected, written or read, the connection closes, and the round ends as
 `Retired` with its pending events dropped. A write polled before the revocation counts as written;
@@ -1023,10 +1024,12 @@ sequenceDiagram
 - **Which servers keep serving.** A check always ends the one before it: it revokes that check's
   fence and aborts its task.
   - Removal retires the server and reports `LocalOff`.
-  - A zero tag, or a tag first checked in this process for another endpoint or model, retires the
-    current server and reports `ModelUnavailable`, with no probe. That first claim outlives
-    failures, refusals and removals, so a retry can't hand a tag, and the tasks bound to it, to
-    another server. Keeping tags unique across restarts is the saver's job.
+  - A zero tag retires the current server and reports `ModelUnavailable`, with no probe. A tag
+    checked under another endpoint or model retires the server that held it and checks the
+    newcomer. The check keeps no memory of tags: the store owns each tag's identity
+    (`local_tags`), a turn binds only under the identity it arrived with, and a run's engine
+    refuses a server that replaced its own under the same tag. Keeping tags unique across
+    restarts is the saver's job.
   - Another server retires the current one at once and reports `Finding` until the answer.
   - Only an unchanged server keeps serving while it's checked again.
 - **The answer.** It's taken once, and only for the check still out. A stale or repeated answer,

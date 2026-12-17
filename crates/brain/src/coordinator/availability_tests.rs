@@ -630,9 +630,32 @@ fn open(key: ErrorKey) -> UserError {
 }
 
 /// Run 10 typed in a new thread after `before`, its turn written and its first build out.
+/// Records a local Ready's identity as the runtime does beside its report, so a turn typed
+/// after it arrives under the whole identity.
+fn note_local(core: &mut Coordinator, input: &Input) {
+    if let Input::Engines(
+        kumochi_protocol::message::ConnectionKind::LocalChat,
+        Availability::Ready(ready),
+    ) = input
+    {
+        core.set_local_arrival(Some(crate::coordinator::LocalArrival {
+            tag: ready.connection.0,
+            endpoint: crate::connections::local::endpoint::LoopbackEndpoint::for_tests(
+                "127.0.0.1:1",
+            ),
+            model: ready.models.first().map_or_else(
+                || ModelSlug::new("haiku").unwrap(),
+                |model| model.slug.clone(),
+            ),
+            screen: false,
+        }));
+    }
+}
+
 fn turn_after(before: Vec<Input>) -> Coordinator {
     let mut core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
     for input in before {
+        note_local(&mut core, &input);
         assert_eq!(core.handle(input), Ok(Vec::new()));
     }
     let arrived = core
@@ -1320,7 +1343,7 @@ fn a_turn_while_chatgpt_is_fenced_arrives_blocked_until_the_account_lifts_it() {
             .expect("current")
             .iter()
             .find_map(|effect| match effect {
-                Effect::Store(StoreOp::BuildContext(build)) => Some(build.arrived),
+                Effect::Store(StoreOp::BuildContext(build)) => Some(build.arrived.clone()),
                 _ => None,
             })
             .expect("a build starts")
@@ -1461,7 +1484,7 @@ fn a_replaced_local_server_ends_the_run_bound_to_the_old_one() {
         })
         .expect("the engine starts");
     assert_eq!(route(&core), on(local, 5));
-    assert_eq!(core.local_tag(&request), Some(ConnectionTag(5)));
+    assert_eq!(core.local_tag(&request).map(|local| local.tag), Some(5));
     assert_eq!(
         core.handle(kind_ready(local, 9)),
         Ok(failed(Some(local_moved())))

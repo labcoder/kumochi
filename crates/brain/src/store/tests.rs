@@ -247,7 +247,7 @@ fn a_newer_schema_is_refused() {
         Store::open(&scratch.db()),
         Err(StoreError::NewerSchema {
             found: 99,
-            known: 19
+            known: 20
         })
     ));
 }
@@ -259,12 +259,58 @@ fn user_version(db: &Path) -> i64 {
         .expect("the version")
 }
 
+/// V20 adds the tag table without touching a thread's stored tag, backfills nothing, and
+/// refuses a tag that names no server.
+#[test]
+fn a_v19_store_keeps_its_bound_tags_and_gains_the_tag_table() {
+    let scratch = Scratch::new("schema-v20");
+    let db = store_at(scratch.dir(), 19);
+    let tag = 7u64.to_be_bytes().to_vec();
+    Connection::open(&db)
+        .expect("raw open")
+        .execute(
+            "INSERT INTO threads (title, created_ms, updated_ms, local_tag) VALUES ('bound', 1, 1, ?1)",
+            rusqlite::params![tag],
+        )
+        .expect("a bound thread");
+    drop(Store::open(&db).expect("the store migrates"));
+    assert_eq!(user_version(&db), 20);
+    let raw = Connection::open(&db).expect("raw open");
+    let bound: Option<Vec<u8>> = raw
+        .query_row(
+            "SELECT local_tag FROM threads WHERE title = 'bound'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the tag");
+    assert_eq!(bound, Some(tag), "the stored tag is untouched");
+    let tags: i64 = raw
+        .query_row("SELECT count(*) FROM local_tags", [], |row| row.get(0))
+        .expect("the table");
+    assert_eq!(tags, 0, "nothing is backfilled");
+    raw.execute(
+        "INSERT INTO local_tags (tag, endpoint, model) VALUES (?1, 'e', 'm')",
+        rusqlite::params![1u64.to_be_bytes().to_vec()],
+    )
+    .expect("a tag");
+    for bad in [vec![0u8; 8], vec![1u8; 4]] {
+        assert!(
+            raw.execute(
+                "INSERT INTO local_tags (tag, endpoint, model) VALUES (?1, 'e', 'm')",
+                rusqlite::params![bad],
+            )
+            .is_err(),
+            "a tag that names no server: {bad:?}"
+        );
+    }
+}
+
 #[test]
 fn a_v11_store_moves_past_every_version_a_pre_lock_build_knows() {
     let scratch = Scratch::new("schema-v11");
     let db = store_at(scratch.dir(), 11);
     drop(Store::open_existing(&db).expect("the existing store"));
-    assert_eq!(user_version(&db), 19);
+    assert_eq!(user_version(&db), 20);
     let cutoffs: i64 = Connection::open(&db)
         .expect("raw open")
         .query_row("SELECT count(*) FROM chatgpt_recovery_context", [], |row| {
@@ -312,7 +358,7 @@ fn a_recovered_v12_store_keeps_its_cutoff_at_v13() {
         )
         .expect("a store the recovery operation took to v12");
     let store = Store::open_existing(&db).expect("the recovered store");
-    assert_eq!(user_version(&db), 19);
+    assert_eq!(user_version(&db), 20);
     let row: (Vec<u8>, i64, i64) = store
         .conn
         .query_row("SELECT * FROM chatgpt_recovery_context", [], |row| {
@@ -341,7 +387,7 @@ fn a_store_another_connection_holds_is_not_migrated() {
     assert!(matches!(opened, Err(StoreError::Shared)));
     drop(old);
     drop(Store::open_existing(&db).expect("alone, the store opens"));
-    assert_eq!(user_version(&db), 19);
+    assert_eq!(user_version(&db), 20);
 }
 
 #[test]
@@ -419,7 +465,7 @@ fn a_store_under_the_old_name_is_adopted_once_and_swept_at_each_start() {
     let old = old_name(&db);
     let store = Store::open(&db).expect("the adopted store");
     assert_eq!(titles(&store), ["kept"]);
-    assert_eq!(user_version(&db), 19);
+    assert_eq!(user_version(&db), 20);
     store.leftovers().remove().expect("the old file goes");
     assert!(!old.exists());
     drop(store);

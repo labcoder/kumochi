@@ -327,19 +327,30 @@ async fn only_an_unchanged_server_keeps_serving_while_it_is_checked() {
     brain.close().await;
 }
 
-/// The zero tag, or a tag reused under another endpoint or model, is refused before any probe,
-/// and the server that held the tag is retired.
+/// The zero tag is refused before any probe. A tag checked under another endpoint or model
+/// retires the server that held it and checks the newcomer: the store's binding, not the check,
+/// decides whether a task may still send under it.
 #[tokio::test]
-async fn a_zero_or_reused_tag_is_refused_without_a_probe() {
+async fn a_zero_tag_is_refused_and_a_reused_one_retires_its_server() {
     let scratch = Scratch::new("local-check-reused");
     let mut brain = test_support::brain(&scratch, "");
     let endpoint = refusing().await;
     let (other, other_endpoint) = bound().await;
     let model = ModelSlug::new("local-model").expect("slug");
+    brain
+        .set_local_server(Some((endpoint, model.clone(), ConnectionTag(5))))
+        .expect("serving");
+    let serving = fence(&brain);
+    brain
+        .check_local_server(Some(saved(other_endpoint, "local-model", 0)), None)
+        .expect("refused");
+    assert_eq!(now(&brain), unlisted());
+    assert!(brain.local.check.is_none(), "no probe");
+    assert!(!serving.open(), "the tag's server is retired");
+    assert!(brain.local.server.is_none());
     for saved in [
-        saved(other_endpoint, "local-model", 5),
         saved(endpoint, "other-model", 5),
-        saved(other_endpoint, "local-model", 0),
+        saved(other_endpoint, "local-model", 5),
     ] {
         brain
             .set_local_server(Some((endpoint, model.clone(), ConnectionTag(5))))
@@ -347,30 +358,21 @@ async fn a_zero_or_reused_tag_is_refused_without_a_probe() {
         let serving = fence(&brain);
         brain
             .check_local_server(Some(saved), None)
-            .expect("refused");
-        assert_eq!(now(&brain), unlisted());
-        assert!(brain.local.check.is_none(), "no probe");
-        assert!(!serving.open(), "the tag's server is retired");
-        assert!(brain.local.server.is_none());
+            .expect("checking");
+        assert!(
+            !serving.open(),
+            "the tag's server is retired before its answer"
+        );
+        assert_eq!(
+            now(&brain),
+            Availability::Finding,
+            "the newcomer is checked"
+        );
+        assert!(brain.local.check.is_some(), "a probe runs");
     }
-    for _ in 0..2 {
-        brain
-            .check_local_server(Some(saved(other_endpoint, "local-model", 5)), None)
-            .expect("refused");
-        assert_eq!(now(&brain), unlisted(), "a retry stays refused");
-        assert!(brain.local.check.is_none(), "no probe");
-    }
-    assert!(
-        timeout(QUIET, other.accept()).await.is_err(),
-        "nothing connected"
-    );
-    brain
-        .check_local_server(Some(saved(other_endpoint, "local-model", 6)), None)
-        .expect("checking");
-    assert_eq!(now(&brain), Availability::Finding, "a fresh tag is checked");
     timeout(BOUND, other.accept())
         .await
-        .expect("the fresh tag's probe connects")
+        .expect("the reused tag's probe connects")
         .expect("accept");
     brain.close().await;
 }
@@ -517,6 +519,20 @@ fn serve_text(listener: TcpListener) -> tokio::task::JoinHandle<Vec<u8>> {
     })
 }
 
+/// The arrival a run under `tag` carries for `endpoint` and `model`.
+fn arrival(
+    tag: ConnectionTag,
+    endpoint: crate::connections::local::endpoint::LoopbackEndpoint,
+    model: &ModelSlug,
+) -> crate::coordinator::LocalArrival {
+    crate::coordinator::LocalArrival {
+        tag: tag.0,
+        endpoint,
+        model: model.clone(),
+        screen: false,
+    }
+}
+
 /// An engine for a tag whose server is gone refuses as moved, and one for no tag keeps the
 /// dormant reason: neither reaches whatever server runs now.
 #[tokio::test]
@@ -537,10 +553,18 @@ async fn an_engine_for_a_tag_with_no_server_is_moved_and_no_tag_stays_dormant() 
         None,
     );
     for (tag, reason) in [
-        (Some(ConnectionTag(5)), ErrorKey::LocalMoved.into()),
+        (
+            Some(arrival(ConnectionTag(5), server, &model)),
+            ErrorKey::LocalMoved.into(),
+        ),
         (None, crate::coordinator::model_unavailable()),
     ] {
-        let events = pictured_round(&*brain.local_engine_on(tag), &model, picture.clone()).await;
+        let events = pictured_round(
+            &*brain.local_engine_on(tag.as_ref()),
+            &model,
+            picture.clone(),
+        )
+        .await;
         assert_eq!(
             events.last(),
             Some(&TurnEvent::Finished(Finish::Failed(EngineFailure::Access(
@@ -575,7 +599,7 @@ async fn a_planted_picture_reaches_only_the_server_its_run_was_admitted_under() 
     brain
         .set_local_server(Some((old, model.clone(), ConnectionTag(5))))
         .expect("set");
-    let built_before = brain.local_engine_on(Some(ConnectionTag(5)));
+    let built_before = brain.local_engine_on(Some(&arrival(ConnectionTag(5), old, &model)));
     brain
         .set_local_server(Some((new, model.clone(), ConnectionTag(9))))
         .expect("replaced");
@@ -584,7 +608,10 @@ async fn a_planted_picture_reaches_only_the_server_its_run_was_admitted_under() 
     let picture = crate::context::Jpeg::sealed(zeroize::Zeroizing::new(bytes), [8, 8], None);
     for (stale, engine) in [
         ("built before", built_before),
-        ("its tag", brain.local_engine_on(Some(ConnectionTag(5)))),
+        (
+            "its tag",
+            brain.local_engine_on(Some(&arrival(ConnectionTag(5), old, &model))),
+        ),
     ] {
         let played = tokio::spawn(pictured_round(&*engine, &model, picture.clone()));
         for listener in [&old_listener, &new_listener] {
@@ -600,7 +627,7 @@ async fn a_planted_picture_reaches_only_the_server_its_run_was_admitted_under() 
         );
     }
     let server = serve_text(new_listener);
-    let engine = brain.local_engine_on(Some(ConnectionTag(9)));
+    let engine = brain.local_engine_on(Some(&arrival(ConnectionTag(9), new, &model)));
     let events = pictured_round(&*engine, &model, picture).await;
     assert_eq!(events.last(), Some(&TurnEvent::Finished(Finish::Completed)));
     let sent = timeout(BOUND, server)
@@ -612,5 +639,49 @@ async fn a_planted_picture_reaches_only_the_server_its_run_was_admitted_under() 
         timeout(QUIET, old_listener.accept()).await.is_err(),
         "the replaced server"
     );
+    brain.close().await;
+}
+
+/// A server that replaces another under the same tag, at another endpoint or with another
+/// model, never gets a run admitted under the old identity: the round ends moved and neither
+/// listener accepts a connection. Mutation: match the tag alone in `LocalServer::matches`.
+#[tokio::test]
+async fn a_replaced_server_under_the_same_tag_gets_no_request() {
+    use crate::engines::{EngineFailure, Finish, TurnEvent};
+
+    let scratch = Scratch::new("local-engine-same-tag");
+    let mut brain = test_support::brain(&scratch, "");
+    let model = ModelSlug::new("local-model").expect("slug");
+    let (a_listener, a) = bound().await;
+    let (b_listener, b) = bound().await;
+    let other = ModelSlug::new("other-model").expect("slug");
+    brain
+        .set_local_server(Some((a, model.clone(), ConnectionTag(5))))
+        .expect("set");
+    let arrived = arrival(ConnectionTag(5), a, &model);
+    for (endpoint, served) in [(b, model.clone()), (a, other.clone())] {
+        brain
+            .set_local_server(Some((endpoint, served.clone(), ConnectionTag(5))))
+            .expect("replaced");
+        let picture = crate::context::Jpeg::sealed(
+            zeroize::Zeroizing::new(vec![0xFF, 0xD8, 0xFF, 0xD9]),
+            [8, 8],
+            None,
+        );
+        let events = pictured_round(&*brain.local_engine_on(Some(&arrived)), &model, picture).await;
+        assert_eq!(
+            events.last(),
+            Some(&TurnEvent::Finished(Finish::Failed(EngineFailure::Access(
+                Some(ErrorKey::LocalMoved.into())
+            )))),
+            "{endpoint:?} {served:?}"
+        );
+    }
+    for listener in [a_listener, b_listener] {
+        assert!(
+            timeout(QUIET, listener.accept()).await.is_err(),
+            "a request reached the replacement"
+        );
+    }
     brain.close().await;
 }

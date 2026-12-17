@@ -4,7 +4,7 @@ use kumochi_protocol::message::{RunId, ThreadId};
 use rusqlite::{Connection, params};
 
 use super::tests::store_at;
-use super::{LocalBind, Store, StoreError};
+use super::{LocalBind, LocalClaim, Store, StoreError};
 use crate::context::ConnectionTag;
 use crate::test_support::Scratch;
 
@@ -31,6 +31,15 @@ fn tag_of(conn: &Connection, id: i64) -> Option<Vec<u8>> {
     .expect("the thread")
 }
 
+/// A claim on `tag` under one made-up server, for tests that only name the tag.
+fn claim(tag: ConnectionTag) -> LocalClaim<'static> {
+    LocalClaim {
+        tag,
+        endpoint: "127.0.0.1:1",
+        model: "local-model",
+    }
+}
+
 fn count(conn: &Connection, sql: &str) -> i64 {
     conn.query_row(sql, [], |row| row.get(0)).expect("count")
 }
@@ -43,7 +52,7 @@ fn a_fresh_local_task_binds_to_its_first_server_and_keeps_it() {
     let first = ConnectionTag(7);
     assert_eq!(
         store
-            .begin_local_turn(ThreadId(2), first, RunId(1), "first", None)
+            .begin_local_turn(ThreadId(2), claim(first), RunId(1), "first", None)
             .expect("stored"),
         LocalBind::Bound
     );
@@ -53,13 +62,19 @@ fn a_fresh_local_task_binds_to_its_first_server_and_keeps_it() {
     );
     assert_eq!(
         store
-            .begin_local_turn(ThreadId(2), first, RunId(2), "again", None)
+            .begin_local_turn(ThreadId(2), claim(first), RunId(2), "again", None)
             .expect("stored"),
         LocalBind::Bound
     );
     assert_eq!(
         store
-            .begin_local_turn(ThreadId(2), ConnectionTag(9), RunId(3), "moved", None)
+            .begin_local_turn(
+                ThreadId(2),
+                claim(ConnectionTag(9)),
+                RunId(3),
+                "moved",
+                None
+            )
             .expect("refused"),
         LocalBind::Moved
     );
@@ -67,13 +82,19 @@ fn a_fresh_local_task_binds_to_its_first_server_and_keeps_it() {
     let mut store = Store::open(&scratch.db()).expect("reopen");
     assert_eq!(
         store
-            .begin_local_turn(ThreadId(2), first, RunId(4), "after restart", None)
+            .begin_local_turn(ThreadId(2), claim(first), RunId(4), "after restart", None)
             .expect("stored"),
         LocalBind::Bound
     );
     assert_eq!(
         store
-            .begin_local_turn(ThreadId(2), ConnectionTag(9), RunId(5), "moved", None)
+            .begin_local_turn(
+                ThreadId(2),
+                claim(ConnectionTag(9)),
+                RunId(5),
+                "moved",
+                None
+            )
             .expect("refused"),
         LocalBind::Moved
     );
@@ -101,13 +122,13 @@ fn the_largest_tag_round_trips() {
     let tag = ConnectionTag(u64::MAX);
     assert_eq!(
         store
-            .begin_local_turn(ThreadId(2), tag, RunId(1), "first", None)
+            .begin_local_turn(ThreadId(2), claim(tag), RunId(1), "first", None)
             .expect("stored"),
         LocalBind::Bound
     );
     assert_eq!(
         store
-            .begin_local_turn(ThreadId(2), tag, RunId(2), "again", None)
+            .begin_local_turn(ThreadId(2), claim(tag), RunId(2), "again", None)
             .expect("stored"),
         LocalBind::Bound
     );
@@ -144,7 +165,7 @@ fn only_a_local_task_and_a_real_tag_bind() {
     ] {
         assert_eq!(
             store
-                .begin_local_turn(thread, tag, RunId(1), "refused", None)
+                .begin_local_turn(thread, claim(tag), RunId(1), "refused", None)
                 .expect("refused"),
             LocalBind::Refused,
             "{thread:?}"
@@ -182,7 +203,7 @@ fn a_local_task_with_history_from_before_binding_is_never_adopted() {
     assert_eq!(tag_of(store.conn_for_tests(), 2), None);
     assert_eq!(
         store
-            .begin_local_turn(ThreadId(2), ConnectionTag(7), RunId(2), "new", None)
+            .begin_local_turn(ThreadId(2), claim(ConnectionTag(7)), RunId(2), "new", None)
             .expect("refused"),
         LocalBind::Refused
     );
@@ -210,7 +231,13 @@ fn a_failed_turn_leaves_its_task_unbound() {
         )
         .expect("runs used up to 5");
     assert!(matches!(
-        store.begin_local_turn(ThreadId(2), ConnectionTag(7), RunId(5), "stale", None),
+        store.begin_local_turn(
+            ThreadId(2),
+            claim(ConnectionTag(7)),
+            RunId(5),
+            "stale",
+            None
+        ),
         Err(StoreError::StaleId)
     ));
     assert_eq!(tag_of(store.conn_for_tests(), 2), None);
@@ -233,7 +260,13 @@ fn a_local_task_whose_effort_cannot_run_never_binds() {
         .expect("an unknown effort");
     assert_eq!(
         store
-            .begin_local_turn(ThreadId(2), ConnectionTag(7), RunId(1), "refused", None)
+            .begin_local_turn(
+                ThreadId(2),
+                claim(ConnectionTag(7)),
+                RunId(1),
+                "refused",
+                None
+            )
             .expect("refused"),
         LocalBind::Refused
     );
@@ -261,7 +294,7 @@ fn a_model_change_line_leaves_a_task_free_to_bind() {
             store
                 .begin_local_turn(
                     ThreadId(u64::try_from(id).expect("small")),
-                    ConnectionTag(7),
+                    claim(ConnectionTag(7)),
                     RunId(u64::try_from(id).expect("small")),
                     "first",
                     None
@@ -275,4 +308,183 @@ fn a_model_change_line_leaves_a_task_free_to_bind() {
             "{kind}"
         );
     }
+}
+
+/// A claim on `tag` under `endpoint`, so a test can tell two servers sharing a tag apart.
+fn claim_on(tag: ConnectionTag, endpoint: &'static str) -> LocalClaim<'static> {
+    LocalClaim {
+        tag,
+        endpoint,
+        model: "local-model",
+    }
+}
+
+/// The parked-turn race: a task binds to A, B is then checked under the same tag at another
+/// endpoint, and the parked begin carrying B is refused with nothing written. The turn is never
+/// stored, so no request is sent under the tag.
+#[test]
+fn a_parked_begin_under_a_replaced_server_is_refused() {
+    let scratch = Scratch::new("local-bind-parked");
+    let mut store = opened(&scratch);
+    fresh(store.conn_for_tests(), 2, "local_chat");
+    let a = claim_on(ConnectionTag(7), "127.0.0.1:1");
+    assert_eq!(
+        store
+            .begin_local_turn(ThreadId(2), a, RunId(1), "first", None)
+            .expect("stored"),
+        LocalBind::Bound
+    );
+    let b = claim_on(ConnectionTag(7), "127.0.0.1:2");
+    assert_eq!(
+        store
+            .begin_local_turn(ThreadId(2), b, RunId(2), "parked", None)
+            .expect("refused"),
+        LocalBind::Moved
+    );
+    let conn = store.conn_for_tests();
+    assert_eq!(count(conn, "SELECT count(*) FROM runs"), 1);
+    assert_eq!(count(conn, "SELECT count(*) FROM events"), 1);
+}
+
+/// A bound tag with no recorded identity is a pre-V20 binding: unknown, so it refuses and never
+/// adopts the server that arrives now.
+#[test]
+fn a_legacy_bound_tag_without_an_identity_never_adopts_a_server() {
+    let scratch = Scratch::new("local-bind-legacy");
+    let mut store = opened(&scratch);
+    fresh(store.conn_for_tests(), 2, "local_chat");
+    store
+        .conn_for_tests()
+        .execute(
+            "UPDATE threads SET local_tag = ?1 WHERE id = 2",
+            [7u64.to_be_bytes().to_vec()],
+        )
+        .expect("a pre-V20 binding");
+    assert_eq!(
+        store
+            .begin_local_turn(ThreadId(2), claim(ConnectionTag(7)), RunId(1), "new", None)
+            .expect("refused"),
+        LocalBind::Moved
+    );
+    // A fresh task arriving under the same tag with another identity is refused too: the
+    // legacy binding makes the tag unknown, not free.
+    fresh(store.conn_for_tests(), 3, "local_chat");
+    assert_eq!(
+        store
+            .begin_local_turn(
+                ThreadId(3),
+                claim_on(ConnectionTag(7), "127.0.0.1:2"),
+                RunId(2),
+                "other",
+                None
+            )
+            .expect("refused"),
+        LocalBind::Moved
+    );
+    assert_eq!(
+        store
+            .begin_local_turn(
+                ThreadId(2),
+                claim(ConnectionTag(7)),
+                RunId(3),
+                "again",
+                None
+            )
+            .expect("refused"),
+        LocalBind::Moved,
+        "the legacy task stays moved"
+    );
+    let conn = store.conn_for_tests();
+    assert_eq!(count(conn, "SELECT count(*) FROM local_tags"), 0);
+    assert_eq!(count(conn, "SELECT count(*) FROM runs"), 0);
+}
+
+/// Deleting the last task that names a tag prunes its row; while another task names it, the row
+/// stays.
+#[test]
+fn deleting_the_last_task_prunes_its_tag() {
+    let scratch = Scratch::new("local-bind-prune");
+    let mut store = opened(&scratch);
+    for id in [2, 3] {
+        fresh(store.conn_for_tests(), id, "local_chat");
+    }
+    let tag = ConnectionTag(7);
+    for (id, run) in [(2, 1), (3, 2)] {
+        assert_eq!(
+            store
+                .begin_local_turn(ThreadId(id), claim(tag), RunId(run), "turn", None)
+                .expect("stored"),
+            LocalBind::Bound
+        );
+    }
+    store.delete(ThreadId(2));
+    assert_eq!(
+        count(store.conn_for_tests(), "SELECT count(*) FROM local_tags"),
+        1,
+        "a task still names the tag"
+    );
+    store.delete(ThreadId(3));
+    assert_eq!(
+        count(store.conn_for_tests(), "SELECT count(*) FROM local_tags"),
+        0,
+        "the last reference is gone"
+    );
+}
+
+/// The binding outlives the process: a reopened store keeps the tag's row, binds the same
+/// identity again and refuses another endpoint under the same tag.
+#[test]
+fn a_bound_task_keeps_its_tag_across_a_reopen() {
+    let scratch = Scratch::new("local-bind-reopen");
+    let a = claim_on(ConnectionTag(7), "127.0.0.1:1");
+    {
+        let mut store = opened(&scratch);
+        fresh(store.conn_for_tests(), 2, "local_chat");
+        assert_eq!(
+            store
+                .begin_local_turn(ThreadId(2), a, RunId(1), "first", None)
+                .expect("stored"),
+            LocalBind::Bound
+        );
+    }
+    let mut store = opened(&scratch);
+    assert_eq!(
+        store
+            .begin_local_turn(ThreadId(2), a, RunId(2), "again", None)
+            .expect("stored"),
+        LocalBind::Bound
+    );
+    assert_eq!(
+        store
+            .begin_local_turn(
+                ThreadId(2),
+                claim_on(ConnectionTag(7), "127.0.0.1:2"),
+                RunId(3),
+                "other",
+                None,
+            )
+            .expect("refused"),
+        LocalBind::Moved
+    );
+}
+
+/// An unreadable tag table refuses the turn and writes nothing: no binding, no run, no event.
+#[test]
+fn an_unreadable_tag_table_refuses_and_writes_nothing() {
+    let scratch = Scratch::new("local-bind-unreadable");
+    let mut store = opened(&scratch);
+    fresh(store.conn_for_tests(), 2, "local_chat");
+    store
+        .conn_for_tests()
+        .execute_batch("DROP TABLE local_tags")
+        .expect("the table is unreadable");
+    assert!(
+        store
+            .begin_local_turn(ThreadId(2), claim(ConnectionTag(7)), RunId(1), "turn", None)
+            .is_err()
+    );
+    let conn = store.conn_for_tests();
+    assert_eq!(tag_of(conn, 2), None);
+    assert_eq!(count(conn, "SELECT count(*) FROM runs"), 0);
+    assert_eq!(count(conn, "SELECT count(*) FROM events"), 0);
 }
