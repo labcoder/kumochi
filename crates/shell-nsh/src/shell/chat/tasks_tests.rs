@@ -1589,6 +1589,48 @@ fn a_completion_while_the_tab_is_away_is_acknowledged_once_its_list_returns() {
     assert_eq!(acknowledged(&heard), [], "each run once");
 }
 
+/// A queued acknowledgment can be lost before the store applies it, so only the same visit,
+/// pane and session suppress a repeat; a refresh doesn't, and a newer run still goes.
+#[test]
+fn a_lost_acknowledgment_is_tried_again_on_a_new_session_or_reopen_but_not_a_refresh() {
+    use kumochi_shell_core::link::LinkState;
+
+    let (mut shell, visit, _sent, heard) = openable();
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    assert_eq!(acknowledged(&heard), [(4, 4)]);
+
+    // Queued, then the pair dropped before the brain applied it.
+    let _ = shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let _ = shell.apply(LinkEvent::Connected(session(2)));
+    shell.chat.tasks_changed();
+    drop(cards_posted(&mut shell, Instant::now()));
+    assert_eq!(acknowledged(&heard), [(4, 4)], "the new pair tries again");
+
+    // The same visit and pair showing it again is a refresh, not a retry.
+    shell.chat.tasks_changed();
+    drop(cards_posted(&mut shell, Instant::now()));
+    assert_eq!(acknowledged(&heard), []);
+
+    // Reopening the task independently tries the exact pair again; the store matches it
+    // idempotently.
+    let _ = intend(&mut shell, &visit, TasksInput::Open(Open::Overview));
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    assert_eq!(acknowledged(&heard), [(4, 4)], "a fresh open tries again");
+
+    // A newer run is acknowledged after the older one.
+    let _ = shell.apply(completed(40));
+    shell.chat_settle(Instant::now());
+    assert_eq!(acknowledged(&heard), [(4, 40)]);
+}
+
 #[test]
 fn a_completion_while_the_tab_is_hidden_is_not_acknowledged() {
     let (mut shell, visit, _sent, heard) = openable();

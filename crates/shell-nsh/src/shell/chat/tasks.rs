@@ -1,7 +1,6 @@
 //! The Tasks tab's half of the pump. The overview reads `Attention`, which the Shell owns, beside
 //! Browse and `Runs`, so the pump projects it once per change and posts an owned copy.
 
-use std::collections::HashMap;
 use std::fmt;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -246,6 +245,28 @@ pub(crate) enum CardLine {
     Said(String),
 }
 
+/// One queued Done acknowledgment, remembered only to suppress its own repeats. The store
+/// matches thread and run exactly and idempotently, so trying again after a loss is harmless.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Acknowledged {
+    /// The session it was sent on.
+    session: u64,
+    /// The open pane it was for; each change of the open makes a new one.
+    pane: u64,
+    thread: ThreadId,
+    run: RunId,
+}
+
+impl Acknowledged {
+    /// Whether `next` repeats this one, or names an older run of it: a refresh, not a retry.
+    fn covers(self, next: Self) -> bool {
+        self.session == next.session
+            && self.pane == next.pane
+            && self.thread == next.thread
+            && self.run >= next.run
+    }
+}
+
 /// The pump's state for the Tasks tab.
 #[derive(Default)]
 pub(super) struct Pump {
@@ -266,9 +287,10 @@ pub(super) struct Pump {
     pane: u64,
     /// The intent was applied on the Tasks tab, so an open Done task is acknowledged.
     pub(super) acknowledge: bool,
-    /// Each task's latest run acknowledged. Run ids only grow, so an older row is stale and each
-    /// completed run is acknowledged once.
-    acknowledged: HashMap<ThreadId, RunId>,
+    /// The Done acknowledgment last queued, and what it was for. A refresh of the same pane and
+    /// pair sends nothing; a reopened task or a reconnected pair may try again, since a queued
+    /// write can be lost before the store applies it.
+    acknowledged: Option<Acknowledged>,
     /// The pump moved the open between New and its task, until the intent is applied again.
     pub(super) named: bool,
     /// The task whose delete the brain refused, until the next confirmed delete.
@@ -601,7 +623,9 @@ impl Shell {
         }
     }
 
-    /// Acknowledges an open task's completion, when the row is Done and current.
+    /// Acknowledges an open task's completion, when the row is Done and current. Only the same
+    /// pane and session suppress a repeat: a reopened task or a reconnected pair tries again,
+    /// because the earlier write may never have reached the store.
     fn acknowledge(&mut self, row: &ThreadRow) {
         let Some(session) = self.open_session() else {
             return;
@@ -615,27 +639,27 @@ impl Shell {
         let ThreadOp::AcknowledgeDone { thread, run } = op else {
             return;
         };
-        let acknowledged = self
+        let next = Acknowledged {
+            session: session.generation(),
+            pane: self.chat.0.borrow().overview.pane,
+            thread,
+            run,
+        };
+        if self
             .chat
             .0
             .borrow()
             .overview
             .acknowledged
-            .get(&thread)
-            .copied();
-        if acknowledged.is_some_and(|last| last >= run) {
+            .is_some_and(|last| last.covers(next))
+        {
             return;
         }
         if self
             .link
             .send_control(&session, ControlToBrain::ThreadOp(op))
         {
-            self.chat
-                .0
-                .borrow_mut()
-                .overview
-                .acknowledged
-                .insert(thread, run);
+            self.chat.0.borrow_mut().overview.acknowledged = Some(next);
         } else {
             tracing::warn!("couldn't acknowledge an open task's completion");
         }
