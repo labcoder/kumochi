@@ -122,6 +122,7 @@ fn only_a_completed_chat_clear_or_a_newer_run_retires_the_failed_chat() {
             },
             Run::None,
         ),
+        (ClearChatOutcome::CleanupUnsupported, Run::None),
     ] {
         let mut attention = failed();
         attention.apply(

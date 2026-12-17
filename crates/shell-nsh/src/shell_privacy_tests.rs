@@ -157,6 +157,37 @@ fn clear_sends_under_its_opening_and_says_what_it_came_to() {
     assert_eq!(shell.screen.privacy.clear_said, None, "a new visit");
 }
 
+/// A host without a purge commits the clear, then says the old copies can't be removed. A
+/// later completion has nothing left to claim.
+#[test]
+fn an_unsupported_cleanup_says_the_old_copies_stay() {
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    let opening = shell.opening.expect("the visit's opening");
+    press(&mut shell, 1, PrivacyPress::ClearChat { opening }, now);
+    assert_eq!(sent(&heard), [clear(1)]);
+    cleared(
+        &mut shell,
+        1,
+        1,
+        ClearChatOutcome::CleanupPending {
+            last_run: Some(RunId(1)),
+        },
+    );
+    assert_eq!(shell.screen.privacy.clear_said, Some(Text::ClearChatDone));
+    cleared(&mut shell, 1, 1, ClearChatOutcome::CleanupUnsupported);
+    assert_eq!(
+        shell.screen.privacy.clear_said,
+        Some(Text::ClearChatRemnantsStay)
+    );
+    cleared(&mut shell, 1, 1, ClearChatOutcome::Complete);
+    assert_eq!(
+        shell.screen.privacy.clear_said,
+        Some(Text::ClearChatRemnantsStay),
+        "a late completion doesn't undo the answer that cleanup couldn't run"
+    );
+}
+
 /// A Clear the brain turns down, or one with no connection to go to, deletes nothing and says why;
 /// the next Clear can still go.
 #[test]

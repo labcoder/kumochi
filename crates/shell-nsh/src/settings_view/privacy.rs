@@ -233,6 +233,9 @@ fn your_data(
         (false, Some(Text::ClearChatDone)) => {
             muted(strings.with_names(Text::ClearChatDone, assistant)).into_element()
         }
+        (false, Some(Text::ClearChatRemnantsStay)) => {
+            muted(strings.with_names(Text::ClearChatRemnantsStay, assistant)).into_element()
+        }
         (false, Some(problem)) => erase::status_line(erase::Line::Problem(problem)),
         (false, None) => muted(strings.with_names(Text::ClearChatHelp, assistant)).into_element(),
     };

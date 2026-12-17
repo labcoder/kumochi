@@ -134,6 +134,8 @@ pub(crate) enum Attempt {
     NoRoom,
     /// SQLite or the file system failed.
     Failed,
+    /// This host has no purge: the free-space check is unsupported.
+    Unsupported,
     /// The clean copy replaced the store and every purge file is gone.
     Done,
 }
@@ -184,6 +186,8 @@ struct Purger {
     side: Arc<Side>,
     main_clear: Option<(ClearMainKey, ThreadId, UnboundedSender<Input>)>,
     history_cleanup: watch::Sender<bool>,
+    /// This host's purge can't run, so no op re-arms it: the debt waits for a build that can.
+    unsupported: bool,
 }
 
 impl Purger {
@@ -199,6 +203,7 @@ impl Purger {
             side: store.side(),
             main_clear: None,
             history_cleanup: watch::channel(due).0,
+            unsupported: false,
         }
     }
 
@@ -240,8 +245,12 @@ impl Purger {
             self.remove(store, Some(Attempt::Stale));
         }
         if self.job.is_none() && store.purge_pending() {
-            let quiet = Instant::now() + self.schedule.quiet;
-            self.next = Some(self.next.map_or(quiet, |next| next.max(quiet)));
+            if self.unsupported {
+                self.answer_unsupported_clear();
+            } else {
+                let quiet = Instant::now() + self.schedule.quiet;
+                self.next = Some(self.next.map_or(quiet, |next| next.max(quiet)));
+            }
         }
     }
 
@@ -330,6 +339,9 @@ impl Purger {
         match (self.schedule.free_space)(owed.folder()) {
             Ok(free) if free >= owed.needs().saturating_add(RESERVE) => {}
             Ok(_) => return self.settle(Attempt::NoRoom, store),
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                return self.settle(Attempt::Unsupported, store);
+            }
             Err(error) => return self.settle(failed(&StoreError::Purge(error)), store),
         }
         #[cfg(test)]
@@ -371,13 +383,16 @@ impl Purger {
         self.next = match attempt {
             // A deletion while the files were removed owes another purge.
             Attempt::Done => (!clean).then(|| now + self.schedule.quiet),
-            Attempt::Busy => None,
+            Attempt::Busy | Attempt::Unsupported => None,
             Attempt::Stale | Attempt::Blocked | Attempt::NoRoom | Attempt::Failed => {
                 let at = now + self.retry;
                 self.retry = (self.retry * 2).min(self.schedule.last_retry);
                 Some(at)
             }
         };
+        if attempt == Attempt::Unsupported {
+            self.unsupported_here();
+        }
         if attempt == Attempt::Done {
             self.retry = self.schedule.first_retry;
             if clean {
@@ -390,6 +405,25 @@ impl Purger {
         #[cfg(test)]
         if let Some(attempts) = &self.schedule.attempts {
             attempts.send(attempt).ok();
+        }
+    }
+
+    /// Records that this host's purge can't run, with one warning for the brain's lifetime, and
+    /// settles a clear that no disk cleanup will follow.
+    fn unsupported_here(&mut self) {
+        if !self.unsupported {
+            self.unsupported = true;
+            tracing::warn!(
+                "this build can't purge the store on this computer; the cleanup stays pending"
+            );
+        }
+        self.answer_unsupported_clear();
+    }
+
+    /// Answers a clear whose rows are gone but whose disk copies this host can't remove.
+    fn answer_unsupported_clear(&mut self) {
+        if let Some((key, thread, acks)) = self.main_clear.take() {
+            answer(&acks, Input::MainChatUnsupported { key, thread });
         }
     }
 

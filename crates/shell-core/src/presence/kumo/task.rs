@@ -121,7 +121,10 @@ impl Attention {
             } => self.deleted(*thread, *last_run),
             LinkEvent::MainChatCleared {
                 thread,
-                outcome: ClearChatOutcome::Complete | ClearChatOutcome::CleanupPending { .. },
+                outcome:
+                    ClearChatOutcome::Complete
+                    | ClearChatOutcome::CleanupPending { .. }
+                    | ClearChatOutcome::CleanupUnsupported,
                 ..
             } if let Some(last) = &mut self.last_run
                 && last.thread == *thread

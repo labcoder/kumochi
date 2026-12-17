@@ -495,6 +495,13 @@ pub enum Input {
         /// The cleared chat.
         thread: ThreadId,
     },
+    /// This host can't purge, so the clear's disk cleanup stays owed.
+    MainChatUnsupported {
+        /// The originating connection and request.
+        key: ClearMainKey,
+        /// The cleared chat.
+        thread: ThreadId,
+    },
     /// The shell renamed a task or set a thread's model.
     ThreadOp(ThreadOp),
     /// Whether runs on a connection kind can be answered changed.
@@ -1293,7 +1300,8 @@ impl Coordinator {
             | Input::ClearMainChat { .. }
             | Input::EraseProfile { .. }
             | Input::EraseChecked { .. }
-            | Input::MainChatPurged { .. } => return Err(Stale),
+            | Input::MainChatPurged { .. }
+            | Input::MainChatUnsupported { .. } => return Err(Stale),
             Input::TaskAttentionRead {
                 session,
                 task,

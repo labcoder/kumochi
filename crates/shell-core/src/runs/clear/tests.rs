@@ -255,6 +255,32 @@ fn another_clear_can_commit_while_cleanup_is_owed_and_owns_the_next_completion()
 }
 
 #[test]
+fn an_unsupported_cleanup_settles_the_clear_without_claiming_disk_removal() {
+    let mut runs = ready();
+    runs.confirm_clear_main_chat(|_| true).unwrap();
+    assert_eq!(
+        runs.main_chat_cleared(
+            3,
+            1,
+            MAIN,
+            ClearChatOutcome::CleanupPending { last_run: None },
+        ),
+        Some(ClearChatUpdate::CleanupPending {
+            thread: MAIN,
+            credit: 0,
+        })
+    );
+    assert_eq!(
+        runs.main_chat_cleared(3, 1, MAIN, ClearChatOutcome::CleanupUnsupported),
+        Some(ClearChatUpdate::CleanupUnsupported)
+    );
+    assert_eq!(
+        runs.main_chat_cleared(3, 1, MAIN, ClearChatOutcome::CleanupUnsupported),
+        None
+    );
+}
+
+#[test]
 fn reconnect_does_not_replay_or_take_an_old_reply_for_a_fresh_request() {
     let mut runs = ready();
     runs.apply_state(RunId(4), MAIN, Phase::Answering, None);

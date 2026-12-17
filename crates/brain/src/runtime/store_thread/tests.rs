@@ -1176,6 +1176,137 @@ fn main_clear_reports_its_commit_before_a_blocked_purge_and_completion_after_ret
     assert!(!*cleanup.borrow_and_update());
 }
 
+/// A host with no purge, as the macOS release build is until its store swap.
+fn no_free_space(_: &Path) -> std::io::Result<u64> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[test]
+fn an_unsupported_free_space_check_stops_the_retries_and_keeps_the_purge_owed() {
+    let scratch = Scratch::new("unsupported-purge");
+    let mut store = owing(&scratch);
+    let (heard, attempts) = std_mpsc::channel();
+    let schedule = Schedule {
+        first_retry: Duration::from_millis(20),
+        last_retry: Duration::from_millis(20),
+        free_space: no_free_space,
+        attempts: Some(heard),
+        ..Schedule::default()
+    };
+    let mut purger = Purger::new(schedule, &store);
+    let mut cleanup = purger.history_cleanup.subscribe();
+    assert!(
+        *cleanup.borrow_and_update(),
+        "an owed purge is reported now"
+    );
+    purger.start(&mut store);
+    assert_eq!(next(&attempts), Attempt::Unsupported);
+    assert_eq!(purger.timeout(), None, "an unsupported purge isn't retried");
+    assert!(
+        store.purge_pending(),
+        "it stays owed for a build that can purge"
+    );
+    assert_eq!(purge_files(&scratch).len(), 0, "nothing was written");
+
+    purger.op_arrived(&store);
+    assert_eq!(purger.timeout(), None, "an op doesn't re-arm it");
+    assert_eq!(attempts.try_recv(), Err(std_mpsc::TryRecvError::Empty));
+    assert!(!cleanup.has_changed().unwrap());
+    assert!(*cleanup.borrow(), "the cleanup stays pending");
+}
+
+#[test]
+fn an_unsupported_purge_answers_a_main_clear_as_cleanup_unsupported() {
+    let scratch = Scratch::new("main-clear-unsupported");
+    let mut store = Store::open(&scratch.db()).unwrap();
+    store.recover().unwrap();
+    let thread = store.main_thread().unwrap();
+    let key = ClearMainKey {
+        epoch: 2,
+        request: 3,
+    };
+    let (acks, mut replies) = mpsc::unbounded_channel();
+    let (heard, attempts) = std_mpsc::channel();
+    let schedule = Schedule {
+        free_space: no_free_space,
+        attempts: Some(heard),
+        ..Schedule::default()
+    };
+    let mut purger = Purger::new(schedule, &store);
+    super::serve_op(
+        &mut store,
+        &mut purger,
+        &acks,
+        &mut BTreeMap::new(),
+        StoreOp::ClearMain { key, thread },
+    );
+    assert_eq!(
+        replies.try_recv().unwrap(),
+        Input::MainChatStored {
+            key,
+            outcome: ClearChatOutcome::CleanupPending { last_run: None },
+        }
+    );
+    purger.start(&mut store);
+    assert_eq!(next(&attempts), Attempt::Unsupported);
+    assert_eq!(
+        replies.try_recv().unwrap(),
+        Input::MainChatUnsupported { key, thread }
+    );
+    assert_eq!(purger.timeout(), None);
+    assert!(store.purge_pending());
+
+    let second = ClearMainKey {
+        epoch: 2,
+        request: 4,
+    };
+    super::serve_op(
+        &mut store,
+        &mut purger,
+        &acks,
+        &mut BTreeMap::new(),
+        StoreOp::ClearMain {
+            key: second,
+            thread,
+        },
+    );
+    assert_eq!(
+        replies.try_recv().unwrap(),
+        Input::MainChatStored {
+            key: second,
+            outcome: ClearChatOutcome::CleanupPending { last_run: None },
+        }
+    );
+    assert_eq!(
+        replies.try_recv().unwrap(),
+        Input::MainChatUnsupported {
+            key: second,
+            thread
+        },
+        "a clear after the purge was found unsupported is answered at once"
+    );
+}
+
+#[test]
+fn an_unsupported_purge_warns_once_for_the_brain_lifetime() {
+    let scratch = Scratch::new("unsupported-warn");
+    let store = owing(&scratch);
+    let (heard, attempts) = std_mpsc::channel();
+    let schedule = Schedule {
+        attempts: Some(heard),
+        ..Schedule::default()
+    };
+    let mut purger = Purger::new(schedule, &store);
+    let captured = crate::test_support::Captured::default();
+    let _guard = captured.install();
+    purger.settle(Attempt::Unsupported, &store);
+    purger.settle(Attempt::Unsupported, &store);
+    assert_eq!(next(&attempts), Attempt::Unsupported);
+    assert_eq!(next(&attempts), Attempt::Unsupported);
+    let text = captured.text();
+    assert_eq!(text.matches("can't purge the store").count(), 1, "{text}");
+}
+
 #[test]
 fn every_operation_gets_one_reply_in_order() {
     let scratch = Scratch::new("replies");
