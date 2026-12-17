@@ -1447,8 +1447,10 @@ profile to downgrade. This does not enable Delete everything.
 
 Delete everything erases the profile's credentials with `Vault::erase`, at a start that has
 opened nothing else. It opens the authority without running ordinary startup cleanup, and only
-after `credentials.db` and its SQLite side files are shown to be plain files with one name, held
-so while SQLite opens them and checked again once it has. One pass removes every kind, sweeps
+after `credentials.db` and its SQLite side files are shown to be plain files with one name.
+Windows holds them while SQLite opens them. Mac maintenance binds SQLite to custody's held
+directory before opening the authority, and checks names without taking second descriptors to
+SQLite's locked files. Both check the side files again after the open. One pass removes every kind, sweeps
 every Removed generation (not just the bounded batch), then lists every name under
 `<service>/`, plus, with no authority, the names earlier builds wrote outside it.
 Only a generation name the authority has a row for is deleted, including a v6 quarantined

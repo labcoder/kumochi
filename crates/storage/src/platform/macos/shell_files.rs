@@ -9,7 +9,7 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::files::held_marker_len;
+use super::files::{held_marker_len, mark_at};
 use super::protected::{self, ObjectKind};
 use crate::Untrusted;
 use crate::platform::unix::{
@@ -182,6 +182,22 @@ impl AdmittedLock {
         self.directories.check()
     }
 
+    /// Checks that `name` still names this lock and that the held file has no contents.
+    /// # Errors
+    /// The chain or lock was replaced, failed inspection, or contains data.
+    pub fn check_empty_lock(&self, name: &str) -> Result<(), AcquisitionError> {
+        let name = basename(name)?;
+        self.in_product(|product, user| {
+            let held = unix::stat(self.file.file().as_raw_fd())?;
+            unix::safe_regular(&held, user)?;
+            named(product, &name, &held)?;
+            if held.st_size != 0 {
+                return Err(Untrusted::Unsafe);
+            }
+            Ok(())
+        })
+    }
+
     /// Creates or admits `logs` beneath the product folder this lock was taken in, through the held
     /// descriptors, on handles of its own. The lock's checked chain doesn't grow, so for a lock
     /// that holds only the product folder's chain a later fault at `logs` fails the storage, not
@@ -210,12 +226,34 @@ impl AdmittedLock {
     /// name or other unsafe object at the name, and a failed inspection or flush: never `None`.
     pub fn marker_len(&self, name: &OsStr) -> Result<Option<u64>, AcquisitionError> {
         let name = basename(name.to_str().ok_or(Untrusted::Unsafe)?)?;
+        self.in_product(|product, user| held_marker_len(product, &name, user))
+    }
+
+    /// Makes and flushes a marker in this lock's held product folder, never reopening its path.
+    ///
+    /// # Errors
+    /// A non-basename, an unsafe marker, a failed write or flush, or a changed custody chain.
+    pub fn mark_len(&self, name: &str, len: u64) -> Result<(), AcquisitionError> {
+        let name = basename(name)?;
+        self.in_product(|product, user| mark_at(product, &name, user, len))
+    }
+
+    pub(super) fn in_product<T>(
+        &self,
+        operation: impl FnOnce(&File, libc::uid_t) -> Result<T, Untrusted>,
+    ) -> Result<T, AcquisitionError> {
         let held = &self.directories;
         held.check()?;
         let product = &held.held.get(held.private_start).ok_or(Untrusted::Io)?.file;
-        let len = held_marker_len(product, &name, held.user)?;
+        let value = operation(product, held.user)?;
         held.check()?;
-        Ok(len)
+        Ok(value)
+    }
+
+    pub(super) fn product_directories(&self) -> Result<Directories, AcquisitionError> {
+        let held = self.directories.through_product()?;
+        held.check()?;
+        Ok(held)
     }
 
     /// Opens or creates the private `.lock` basename `name` in the Support folder that holds this
@@ -453,6 +491,13 @@ impl Product {
 }
 
 impl ShellStorage {
+    /// Checks the admitted storage, including the log directory.
+    /// # Errors
+    /// A changed chain or a failed inspection.
+    pub fn check(&self) -> Result<(), AcquisitionError> {
+        self.0.check()
+    }
+
     /// Opens/creates one private lock basename in the product directory, never truncating.
     ///
     /// # Errors

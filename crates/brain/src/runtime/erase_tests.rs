@@ -142,10 +142,11 @@ async fn a_recorded_erase_answers_restarting_after_its_marker_and_stops_serving(
         Some(refused()),
         "nothing reopens it for work"
     );
+    let profile = Arc::clone(&brain.profile);
     brain.quit(deadline).await;
     assert_eq!(owed(&local), Some(Models::Remove));
     assert!(
-        !crate::erase::remote_confirmed(&local),
+        !crate::erase::remote_confirmed(&profile),
         "with no Claude Code lane to sign out with, a sign-in may be left"
     );
 }
@@ -178,9 +179,10 @@ async fn a_marker_that_may_be_made_answers_restarting_keeps_the_fence_and_stops_
         panic!("serving ended as {ended:?}, not through Quit");
     };
     assert_eq!(brain.handle(turn()), Some(refused()), "the fence stays");
+    let profile = Arc::clone(&brain.profile);
     brain.quit(deadline).await;
     assert!(
-        !crate::erase::remote_confirmed(&local),
+        !crate::erase::remote_confirmed(&profile),
         "nothing signed out"
     );
 }
@@ -218,8 +220,8 @@ async fn a_failed_marker_is_failed_only_when_none_was_written() {
     let mut brain = erasable(&scratch);
     let key = fenced(&mut brain, 5);
     assert_eq!(
-        brain.record_erase_by(key, |local, models| {
-            crate::erase::mark(local, models).expect("the marker is made");
+        brain.record_erase_by(key, |profile, models| {
+            crate::erase::mark_profile(profile, models).expect("the marker is made");
             Err(Untrusted::Io)
         }),
         [Effect::Control(answered(5, EraseState::Restarting))]
@@ -442,12 +444,13 @@ async fn an_offline_chatgpt_revoke_still_exits_and_leaves_the_sign_out_unconfirm
     accept(&mut brain).await;
     assert_eq!(owed(&local), Some(Models::Keep));
     let quitting = Instant::now();
+    let profile = Arc::clone(&brain.profile);
     brain.quit(quitting + PATIENCE).await;
     assert!(
         quitting.elapsed() < Duration::from_secs(15),
         "the sign-out settled before its cap"
     );
-    assert!(!crate::erase::remote_confirmed(&local));
+    assert!(!crate::erase::remote_confirmed(&profile));
 }
 
 #[cfg(windows)]

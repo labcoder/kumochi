@@ -107,6 +107,10 @@ jobs:
             -- --ignored --test-threads=1 platform::macos::shell_files::tests::native_ 2>&1 \
             | tee "$RUNNER_TEMP/fixture-native.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/fixture-native.log"
+          cargo test --locked --offline --no-fail-fast -p kumochi-shell-core --lib \
+            -- --ignored --exact platform::unix::leg::tests::a_plain_logs_file_admits_only_the_maintenance_pair 2>&1 \
+            | tee "$RUNNER_TEMP/fixture-erase-logs.log"
+          grep -q '1 passed; 0 failed' "$RUNNER_TEMP/fixture-erase-logs.log"
       - name: Brain entry tests
         run: cargo test --locked --offline --no-fail-fast -p kumochi-brain --test entry
       - name: macOS worker custody tests

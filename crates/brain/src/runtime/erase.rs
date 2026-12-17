@@ -6,6 +6,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use kumochi_protocol::constants::BRAIN_CHILD_QUIT_GRACE;
 use kumochi_protocol::message::{AccountView, ControlToShell, EraseState};
 use tokio::time::Instant;
 
@@ -13,10 +14,12 @@ use super::{Brain, close_wait};
 use crate::connections::account::Input as AccountInput;
 use crate::coordinator::{Effect, EraseKey, StoreOp};
 use crate::erase::Models;
+use crate::platform::SessionLock;
 use crate::voice::installer::Installer;
 
 /// How long the exit waits for the remote sign-outs once the erase is recorded (design v3, 6).
 const REMOTE_CAP: Duration = Duration::from_secs(15);
+const OWNED_REMOTE_CAP: Duration = BRAIN_CHILD_QUIT_GRACE.saturating_sub(super::CLOSE_WAIT);
 
 /// The brain's side of Delete everything.
 #[derive(Debug, Default)]
@@ -64,6 +67,13 @@ fn answer(request: u32, state: EraseState) -> Vec<Effect> {
     })]
 }
 
+#[cfg(test)]
+#[test]
+fn an_owned_erase_reserves_the_normal_shutdown_budget_before_the_parent_can_kill() {
+    assert_eq!(OWNED_REMOTE_CAP + super::CLOSE_WAIT, BRAIN_CHILD_QUIT_GRACE);
+    assert_eq!(OWNED_REMOTE_CAP, Duration::from_secs(1));
+}
+
 /// Whether `ChatGPT`'s sign-out ended, and whether its revocation was confirmed.
 fn chatgpt_signed_out(view: &AccountView) -> Option<bool> {
     match view {
@@ -102,7 +112,7 @@ impl Brain {
         // An erase that couldn't finish is never recorded; one that removes the models can be.
         if models == Models::Keep
             && !crate::erase::can_keep_models(
-                self.profile.data_dir(),
+                &self.profile,
                 roots.settings.dir(self.profile.data_dir()),
             )
         {
@@ -171,19 +181,18 @@ impl Brain {
     /// the fence go with Failed; one that may still have been made keeps it and ends serving with
     /// Restarting, so the next start decides.
     fn record_erase(&mut self, key: EraseKey) -> Vec<Effect> {
-        self.record_erase_by(key, crate::erase::mark)
+        self.record_erase_by(key, crate::erase::mark_profile)
     }
 
     /// [`Self::record_erase`] with the marker made by `mark`; tests pass failing ones.
     pub(super) fn record_erase_by(
         &mut self,
         key: EraseKey,
-        mark: impl FnOnce(&Path, Models) -> Result<(), crate::platform::Untrusted>,
+        mark: impl FnOnce(&SessionLock, Models) -> Result<(), crate::platform::Untrusted>,
     ) -> Vec<Effect> {
         let deadline = Instant::now() + close_wait();
-        let local = self.profile.data_dir();
-        if let Err(error) = mark(local, key.models) {
-            if matches!(crate::erase::owed(local), Ok(None)) {
+        if let Err(error) = mark(&self.profile, key.models) {
+            if matches!(crate::erase::owed_profile(&self.profile), Ok(None)) {
                 tracing::warn!(?error, "the erase couldn't be recorded");
                 self.release_erase();
                 return answer(key.request, EraseState::Failed);
@@ -199,6 +208,11 @@ impl Brain {
             return answer(key.request, EraseState::Restarting);
         }
         tracing::info!("the erase is recorded; this brain exits");
+        let owned = self.profile.custody().is_some();
+        let until = Instant::now() + if owned { OWNED_REMOTE_CAP } else { REMOTE_CAP };
+        if owned {
+            self.account.bound_erase_revocation(until);
+        }
         let applied = self.account_input(AccountInput::Erase, None);
         debug_assert!(applied.is_ok(), "applying without a shell can't fail");
         let claude = self.claude.disconnect_for_erase();
@@ -206,11 +220,12 @@ impl Brain {
         let reported = self.claude_reported(None);
         debug_assert!(reported.is_ok(), "applying without a shell can't fail");
         self.erase.ending = Some(Ending {
-            deadline,
-            remote: Some(Remote {
-                until: Instant::now() + REMOTE_CAP,
-                claude,
-            }),
+            deadline: if owned {
+                until + super::CLOSE_WAIT
+            } else {
+                deadline
+            },
+            remote: Some(Remote { until, claude }),
         });
         answer(key.request, EraseState::Restarting)
     }
@@ -273,9 +288,9 @@ impl Brain {
         })
         .await
         .unwrap_or(false);
-        if !confirmed {
+        if !confirmed || Instant::now() >= until {
             tracing::warn!("the erase's remote sign-out wasn't confirmed");
-        } else if let Err(error) = crate::erase::confirm_remote(self.profile.data_dir()) {
+        } else if let Err(error) = crate::erase::confirm_remote(&self.profile) {
             tracing::warn!(?error, "the erase's remote sign-out couldn't be recorded");
         }
     }

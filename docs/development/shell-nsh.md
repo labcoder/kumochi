@@ -90,14 +90,17 @@ touch runs on the link's worker at the brain's READY: it takes the lock in the p
 brain holds (`InstanceLock::try_acquire_existing`, which never creates it), starts the shell's log
 in the lock's storage, keeps both (`Admitted`) in the backend's slot and logs `shell started`
 (`main`'s line came before there was a log). A refused first touch leaves the slot empty and
-releases the lock at once, a log refusal's included, and the link ends `Failed`. The slot fills once.
-A later brain's READY checks the held lock's folders again (`InstanceLock::check`) instead: a root
-that still passes answers Ok with no second log or `shell started`, and a moved or replaced one
-refuses while the slot keeps the original lock. After the quit nothing fills it. An uncapped Normal
+releases the lock at once, and the link ends `Failed`. The one exception is a checked plain file
+at `logs`: the slot keeps the lock and allows only authenticated maintenance, not ordinary
+settings. Its next READY checks the same lock and can start the deferred logger after maintenance
+removed the file. Otherwise a later READY just checks the held folders again (`InstanceLock::check`);
+a moved or replaced root refuses while the slot keeps the original lock. After quit nothing
+fills it. An uncapped Normal
 start relaunches a lost brain once and then offers Retry, as on Windows. A drawing replay or capped
-start doesn't relaunch or offer Retry: its `Failed` quits, unless it names a recovery of its own. An
-erase ends the link `Lost` and the owner opens the app again (a `shortcut:` until NativeShell's
-restart takes the erase). When the link reports `Failed`, the shell reads
+start doesn't relaunch or offer Retry: its `Failed` quits, unless it names a recovery of its own.
+When an uncapped Normal erase is recorded, the shell asks NativeShell to restart only after
+the parent has reaped its brain; if it cannot confirm the reap, the user reopens the app.
+When the link reports `Failed`, the shell reads
 `LinkHandle::reason` once and the peek names a refusal that has its own recovery (78, 79, 80) with
 a short line from `locales/en/`; anything else keeps the plain failure line, and Busy and a full
 store keep their own states. A link without Retry that fails with such a recovery doesn't quit:
@@ -529,7 +532,7 @@ registers its own components under them in `Host::run`.
 | | `popout_reopens() -> bool`, whether the system brings a quit app's windows back | any; the root asks it on the blocking pool |
 | | `POPOUT_CAN_REOPEN`, whether it ever can; where it can't, the window-open record is neither kept nor read | const |
 | `Scheme` | `system_dark() -> bool`, the system's own scheme, whatever look the app shows | any; the pump reads it on the engine thread |
-| `Aids` | `DOCUMENTS`: whether the package places Kumochi's own documents beside the executable | any |
+| `Aids` | `DOCUMENTS`: whether the package includes Kumochi's own documents (in `Contents/Resources` on the Mac, beside the executable on Windows) | any |
 | | `announce_start(link, root) -> Sender<(Announcement, Instant)>` | engine |
 | | `microphones(natives, work)` | engine, working on a thread of its own |
 
@@ -628,13 +631,13 @@ either closes the other, so neither ticks a model the other replaced. Drawing's 
 its setting (OSC-1539). About (`settings_view::about`) shows Kumo's plain face at rest (the idle and happy
 moves wait on the GPU Kumo, OSC-925), the name, the version from Cargo, and links: Help and Source
 code open their web addresses from the constants file, and License and Third-party notices open
-the files the Windows package places beside the executables (`constants::DOCUMENTS`: `LICENSE.txt`
-and the generated `third-party.txt`) in the system's viewer. A press names a `Document`, never a
-path; `Document` builds the path from the executable's folder and that bare name. When the
-backend's `DOCUMENTS` says the package places them, the root looks for both once at start on the
-blocking pool, and a press opens one with NativeShell's `open_path`, which hands it to the system
-off the UI thread. A document it didn't find isn't offered, so a dev build and the Mac, whose packaging hasn't placed
-them, show neither; a failed open says so until the next press or visit. What's new, the update
+two packaged files (`constants::DOCUMENTS`: `LICENSE.txt` and the generated `third-party.txt`)
+in the system's viewer. A press names a `Document`, never a path. The package puts those files
+beside the executable on Windows and under `Contents/Resources` in the Mac shell bundle.
+When the backend's `DOCUMENTS` says the package carries them, the root looks for both once at
+start on the blocking pool. A press opens the named file with NativeShell's `open_path`, off the
+UI thread. Missing documents aren't offered, so a loose build with no packaged documents shows
+neither; a failed open says so until the next press or visit. What's new, the update
 row and Report a problem wait for updates and problem reports. General (`settings_view::general`) draws Paper's rows from a `GeneralDisplay` the shell
 reads from the shared settings: both names as fields, which edit, save and cancel through
 shell-core's `Field` drafts as Welcome's do, with no Esc of their own: while a name is unsaved the
@@ -3370,9 +3373,10 @@ as `Act::Restart` instead: `Quit::restart` arms the grace but never calls `begin
 restart on the owed `Restarting` answer itself, before anything hears it, so a quit asked after
 that, before the pump heard it, finds `LinkHandle::restarting` and ends as the restart too. If the restart outstays its grace, the backstop exits with 76, not 124. The pump owes
 the window's deleting row before the restart, so the root hears them in that order. Steps 1, 4 and the host's
-proof run as above, then `Host::release`, and then the root ends the process itself with `SHELL_EXIT_RESTART` (76),
-because `run_app` would end it with 0 or 1. Every later ask, an event channel's end, a quit
-request or the tray's Quit, finds the ask taken and does nothing. The brain starts the fresh shell.
+proof run as above, then `Host::release` and `Host::restart`. On Windows that exits with
+`SHELL_EXIT_RESTART` (76) and the brain starts the fresh shell. On Mac that requests NativeShell's
+relaunch only when the outgoing brain was reaped; otherwise the shell quits and the erase stays
+owed. Every later ask finds the quit already taken and does nothing.
 
 With `--quit-after-ms`, `main` takes the deadline from the start. The app can't carry an
 instant in its props, which take numbers, so the engine samples the milliseconds left when it

@@ -460,19 +460,33 @@ fn remove_checked(
     expected: libc::mode_t,
 ) -> Result<(), Untrusted> {
     let folder = held.last()?;
+    remove_checked_at(folder, name, held.user(), Some(expected), || {
+        held.check().map_err(untrusted)
+    })
+}
+
+pub(super) fn remove_checked_at(
+    folder: &File,
+    name: CString,
+    user: libc::uid_t,
+    expected: Option<libc::mode_t>,
+    check: impl FnOnce() -> Result<(), Untrusted>,
+) -> Result<(), Untrusted> {
     let seen = match look(folder, &name) {
         Err(Untrusted::Missing) => return sync(folder),
         seen => seen?,
     };
-    kind(&seen, expected)?;
+    if let Some(expected) = expected {
+        kind(&seen, expected)?;
+    }
     let mut tree = Tree {
-        user: held.user(),
+        user,
         device: stat(folder.as_raw_fd())?.st_dev,
         nodes: Vec::new(),
         listed: 0,
     };
     tree.gather(folder, None, name, &seen, 0)?;
-    held.check().map_err(untrusted)?;
+    check()?;
     for node in tree.nodes.iter().rev() {
         let parent = match node.parent {
             None => folder,
@@ -681,21 +695,32 @@ fn existing(
     mode: libc::mode_t,
 ) -> Result<File, Untrusted> {
     let folder = held.last()?;
+    let file = open_sealed_at(folder, name, flags, mode, held.user())?;
+    held.check().map_err(untrusted)?;
+    Ok(file)
+}
+
+pub(super) fn open_sealed_at(
+    folder: &File,
+    name: &CStr,
+    flags: libc::c_int,
+    mode: libc::mode_t,
+    user: libc::uid_t,
+) -> Result<File, Untrusted> {
     let seen = look(folder, name)?;
     kind(&seen, libc::S_IFREG)?;
-    plain(&seen, folder, held.user())?;
+    plain(&seen, folder, user)?;
     if seen.st_mode & 0o7777 != mode {
         return Err(Untrusted::Unsafe);
     }
     let file = open_at(folder.as_raw_fd(), name, flags, 0)
         .map_err(untrusted)
         .map_err(vanished)?;
-    let checked = inspect_private(&file, held.user(), ObjectKind::Exact(mode))?;
+    let checked = inspect_private(&file, user, ObjectKind::Exact(mode))?;
     if !same_object(&seen, &checked) {
         return Err(Untrusted::Unsafe);
     }
     named(folder, name, &checked)?;
-    held.check().map_err(untrusted)?;
     Ok(file)
 }
 
@@ -716,7 +741,7 @@ fn chmod(file: &File, mode: libc::mode_t) -> Result<(), Untrusted> {
     Ok(())
 }
 
-fn rename(folder: &File, from: &CStr, to: &CStr) -> Result<(), Untrusted> {
+pub(super) fn rename(folder: &File, from: &CStr, to: &CStr) -> Result<(), Untrusted> {
     let fd = folder.as_raw_fd();
     // SAFETY: folder is held and both names are validated components; neither is followed and an
     // entry at `to` is never replaced.

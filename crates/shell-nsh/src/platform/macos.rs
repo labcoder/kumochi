@@ -142,8 +142,6 @@ impl Host for Mac {
 
     /// The owned link, whose first touch takes the lock and starts the log, and whose later
     /// touches check them again.
-    // shortcut: nothing restarts the shell, so an erase ends the app and the owner opens it again;
-    // NativeShell's restart takes the erase in G11.
     fn link(
         events: Sender<LinkEvent>,
         live_budget: Option<u32>,
@@ -186,6 +184,12 @@ impl Host for Mac {
     /// Empties the slot: the log closes, then the lock is released.
     fn release() {
         slot().end();
+    }
+
+    fn restart() {
+        if LINK.get().is_some_and(LinkHandle::restart_reaped) {
+            nsh_core::element::desktop::restart();
+        }
     }
 
     /// Starts the app on the main thread as an accessory until a normal window opens; a logout's
@@ -369,7 +373,7 @@ fn owned_link(
         events,
         AudioSession::QueuedRequired,
         Narration::Plain,
-        AtReady::new(first_touch),
+        AtReady::with_access(first_touch),
         ParentBoundStart {
             mode: super::app::start_mode(),
             live_budget,
@@ -382,12 +386,27 @@ fn owned_link(
 /// First touch at each brain's READY, on the link's worker. The first takes the lock in the
 /// product folder the brain made and starts the log in its storage, both kept in the slot; a later
 /// one checks the held lock's folders again.
-fn first_touch() -> Result<(), FirstTouchError> {
-    admit_once(&mut slot(), || {
+fn first_touch() -> Result<kumochi_shell_core::link::ReadyAccess, FirstTouchError> {
+    use kumochi_shell_core::link::ReadyAccess;
+
+    let mut slot = slot();
+    if let Slot::Held(held) = &mut *slot {
+        let previous = held.access();
+        let access = held.retry_ready()?;
+        if previous == ReadyAccess::MaintenanceOnly && access == ReadyAccess::Ordinary {
+            started();
+        }
+        return Ok(access);
+    }
+    admit_once(&mut slot, || {
         let support = support_dir().map_err(|_| FirstTouchError::Refused)?;
         let lock = InstanceLock::try_acquire_existing(&support)?;
         Admitted::start(lock).map_err(|_| FirstTouchError::Log)
-    })
+    })?;
+    let Slot::Held(held) = &*slot else {
+        unreachable!("first touch holds the admitted lock")
+    };
+    Ok(held.access())
 }
 
 /// Fills `slot` from `admit`, and only then writes the one "shell started" line.
@@ -398,14 +417,18 @@ fn admit_once<T: AsRef<InstanceLock>>(
     slot.fill(|| {
         let admitted = admit()?;
         // `main`'s line came before there was a log to write it to.
-        tracing::info!(
-            build = kumochi_protocol::BUILD_ID,
-            identity = constants::DATA_DIR,
-            edition = constants::EDITION,
-            "shell started"
-        );
+        started();
         Ok(admitted)
     })
+}
+
+fn started() {
+    tracing::info!(
+        build = kumochi_protocol::BUILD_ID,
+        identity = constants::DATA_DIR,
+        edition = constants::EDITION,
+        "shell started"
+    );
 }
 
 fn slot() -> MutexGuard<'static, Slot<Admitted>> {

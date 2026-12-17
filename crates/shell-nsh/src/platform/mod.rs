@@ -223,6 +223,11 @@ pub(crate) trait Host {
     /// released. The quit writes nothing after it, and a later line from anywhere may be dropped.
     fn release();
 
+    /// Hands off an erase after the backend releases its process resources.
+    fn restart() {
+        std::process::exit(i32::from(kumochi_protocol::constants::SHELL_EXIT_RESTART));
+    }
+
     /// Registers the backend's marker components and runs `root` until the app quits.
     fn run(root: Root) -> ExitCode;
 }
@@ -439,9 +444,15 @@ pub(crate) trait Aids {
     /// The blocked microphone's button, named for the settings it opens.
     const MICROPHONE_SETTINGS: kumochi_shell_core::strings::Text;
 
-    /// Whether this system's package places Kumochi's own documents beside the executable, for
-    /// About to look for and open.
+    /// Whether this system's package carries Kumochi's own documents for About to open.
     const DOCUMENTS: bool;
+
+    /// Where the package puts About's documents given the path to the running executable.
+    fn documents_dir(exe: &Path) -> Option<PathBuf> {
+        exe.parent()
+            .filter(|_| Self::DOCUMENTS)
+            .map(Path::to_path_buf)
+    }
 
     /// Starts announcing what's posted on the returned sender, on the engine thread, from a task
     /// `root` owns, until its deadline.

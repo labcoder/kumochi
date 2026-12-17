@@ -89,12 +89,15 @@ impl InstanceLock {
     /// The length of the erase marker `name` in the held product folder, or `None` when nothing
     /// has that name, read through the held chain as storage's `marker_len` reads it.
     pub(crate) fn marker_len(&self, name: &str) -> Result<Option<u64>, Untrusted> {
-        self.lock
-            .marker_len(OsStr::new(name))
-            .map_err(|error| match error {
-                AcquisitionError::Admission(error) => error,
-                AcquisitionError::Open(_) => Untrusted::Io,
-            })
+        self.lock.marker_len(OsStr::new(name)).map_err(untrusted)
+    }
+
+    pub(crate) fn mark_len(&self, name: &str, len: u64) -> Result<(), Untrusted> {
+        self.lock.mark_len(name, len).map_err(untrusted)
+    }
+
+    pub(in crate::platform) fn erase_storage(&self) -> &AdmittedLock {
+        &self.lock
     }
 
     /// Binds this process's store to the held product folder, through a duplicate of custody's
@@ -112,6 +115,19 @@ impl InstanceLock {
             Err(error) => tracing::warn!(?error, "the store couldn't be held"),
         }
         bound.is_ok()
+    }
+
+    pub(crate) fn hold_erase_authority(&self, names: &[OsString]) -> bool {
+        if held_store::bound() {
+            self.lock.lend_product().is_ok_and(held_store::is_product)
+        } else {
+            self.hold_store(names)
+        }
+    }
+
+    pub(crate) fn erase_authority_held(&self, authority: &Path) -> bool {
+        held_store::resolve_path(authority).is_ok()
+            && self.lock.lend_product().is_ok_and(held_store::is_product)
     }
 
     /// Whether the store's open of `main` went through the held folder's `open` hook; only that
@@ -186,6 +202,13 @@ fn refused(error: AcquisitionError) -> CustodyError {
     match error {
         AcquisitionError::Open(kind) => CustodyError::Open(kind),
         AcquisitionError::Admission(_) => CustodyError::Untrusted,
+    }
+}
+
+fn untrusted(error: AcquisitionError) -> Untrusted {
+    match error {
+        AcquisitionError::Admission(error) => error,
+        AcquisitionError::Open(_) => Untrusted::Io,
     }
 }
 

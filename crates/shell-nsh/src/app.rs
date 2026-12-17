@@ -1031,7 +1031,7 @@ fn leave(
             if restart {
                 // `run_app` ends the process with 0 or 1 on its own, so the restart's code can't
                 // wait for it.
-                std::process::exit(i32::from(constants::SHELL_EXIT_RESTART));
+                Os::restart();
             }
             quit();
         })
@@ -1171,13 +1171,13 @@ async fn opened_holding<T>(
     }
 }
 
-/// Opens `document` from beside the executable in the system's viewer, telling `natives` if it
+/// Opens a packaged `document` in the system's viewer, telling `natives` if it
 /// couldn't. Only a `Document` names what opens.
 fn open_document(root: Owner, document: Document, natives: &Sender<NativeEvent>) {
     let failed = natives.clone();
     root.run(|| {
         drop(spawn(async move {
-            let opened = match document.beside_exe() {
+            let opened = match document.path() {
                 Some(path) => open_path(path).await.is_ok(),
                 None => false,
             };
