@@ -32,6 +32,7 @@ pub(crate) trait Store: Send + 'static {
     type Log: Log + 'static;
     fn open(&mut self, day: Date) -> Result<Self::Log, Error>;
     fn retain(&mut self, current: &Self::Log) -> Result<Retention, Error>;
+    fn reopen_removed(&mut self, current: &Self::Log) -> Result<Option<Self::Log>, Error>;
 }
 
 pub(crate) fn filename(prefix: &str, day: Date) -> Result<String, Error> {

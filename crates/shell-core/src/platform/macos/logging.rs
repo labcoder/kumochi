@@ -3,6 +3,7 @@
 use crate::instance::FirstTouchError;
 use crate::instance::InstanceLock;
 use crate::link::ReadyAccess;
+use crate::platform::connect::HANDSHAKE_TIMEOUT;
 use kumochi_logging::platform::Logger;
 use kumochi_protocol::constants;
 use tracing_subscriber::filter::{LevelFilter, Targets};
@@ -44,12 +45,16 @@ impl Admitted {
         }
     }
 
-    /// Rechecks the held lock, and starts deferred logging once maintenance cleared the leaf.
+    /// Rechecks the held lock and the current log after maintenance may have removed its name.
     /// # Errors
     /// An untrusted chain or a logging fault other than the same kind of plain `logs` leaf.
     pub fn retry_ready(&mut self) -> Result<ReadyAccess, FirstTouchError> {
         self.instance.check()?;
-        if self.logging.is_none() {
+        if let Some(logging) = &self.logging {
+            logging
+                .reopen_removed(HANDSHAKE_TIMEOUT)
+                .map_err(|_| FirstTouchError::Log)?;
+        } else {
             self.instance.retry_log_storage();
             match logger(&self.instance) {
                 Ok(logging) => self.logging = Some(logging),
@@ -70,16 +75,67 @@ fn logger(instance: &InstanceLock) -> Result<Logger, ()> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::os::unix::fs::DirBuilderExt as _;
     use std::path::Path;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use crate::instance::{FirstTouchError, InstanceLock};
+    use crate::link::ReadyAccess;
     use kumochi_protocol::constants;
 
     use super::Admitted;
 
     const SENTINEL: &[u8] = b"planted-path-sentinel";
+
+    #[test]
+    #[ignore = "sets the process's global subscriber; with a private STORAGE_ADMISSION_FIXTURE_PARENT, run cargo test -p kumochi-shell-core --lib a_held_shell_reopens_its_erased_log_at_ready -- --ignored"]
+    fn a_held_shell_reopens_its_erased_log_at_ready() {
+        let parent = std::env::var_os("STORAGE_ADMISSION_FIXTURE_PARENT").expect("fixture parent");
+        let support = Path::new(&parent).join(format!("reopen-log-{}", std::process::id()));
+        let product = support.join(constants::DATA_DIR);
+        for folder in [&support, &product] {
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(folder)
+                .expect("exclusive fixture folder");
+        }
+        let lock = InstanceLock::try_acquire_existing(&support).expect("first touch");
+        let test_panic = std::panic::take_hook();
+        let mut admitted = Admitted::start(lock).expect("original shell logger");
+        std::panic::set_hook(test_panic);
+        let mut logs = fs::read_dir(product.join(constants::LOGS_DIR)).expect("named logs");
+        let log = logs.next().expect("one log").expect("the log name").path();
+        assert!(logs.next().is_none());
+        drop(logs);
+        tracing::info!("before the erase");
+        assert!(wait_for_line(&log, "before the erase").is_some());
+        fs::remove_file(&log).expect("maintenance unlinks the open log");
+        let ready = admitted.retry_ready();
+        tracing::info!("after the erase");
+        let recovered = wait_for_line(&log, "after the erase");
+        drop(admitted);
+        fs::remove_dir_all(&support).expect("remove the owned fixture");
+
+        assert_eq!(ready, Ok(ReadyAccess::Ordinary));
+        let recovered = recovered.expect("the new record reaches a named log");
+        assert!(!recovered.contains("before the erase"));
+    }
+
+    fn wait_for_line(log: &Path, line: &str) -> Option<String> {
+        let by = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Ok(text) = fs::read_to_string(log)
+                && text.contains(line)
+            {
+                return Some(text);
+            }
+            if Instant::now() >= by {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 
     #[test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission; sets the process's global subscriber"]

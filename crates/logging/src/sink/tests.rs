@@ -1,6 +1,5 @@
 use super::*;
 use std::sync::mpsc::{Sender, TryRecvError};
-use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -39,6 +38,7 @@ struct Fixture {
     generations: AtomicUsize,
     opens: Mutex<Vec<Date>>,
     bytes: Mutex<Vec<u8>>,
+    writes: Mutex<Vec<usize>>,
     open_error: Mutex<Option<Error>>,
     retention_error: Mutex<Option<Error>>,
     open_pause: Mutex<Option<Pause>>,
@@ -48,12 +48,14 @@ struct Fixture {
     flush_error: AtomicBool,
     flushes: AtomicUsize,
     skipped: AtomicUsize,
+    removed: AtomicBool,
 }
 struct TestNamespace(Arc<Fixture>);
 struct TestStore(Arc<Fixture>, Arc<TestNamespace>);
 struct TestLog {
     fixture: Arc<Fixture>,
     generation: usize,
+    day: Date,
     _namespace: Arc<TestNamespace>,
 }
 impl TestStore {
@@ -93,6 +95,7 @@ impl Store for TestStore {
         Ok(TestLog {
             fixture: Arc::clone(&self.0),
             generation,
+            day,
             _namespace: Arc::clone(&self.1),
         })
     }
@@ -104,6 +107,14 @@ impl Store for TestStore {
             skipped: self.0.skipped.load(Ordering::SeqCst),
             incomplete: true,
         })
+    }
+
+    fn reopen_removed(&mut self, current: &TestLog) -> Result<Option<TestLog>, Error> {
+        if self.0.removed.swap(false, Ordering::SeqCst) {
+            self.open(current.day).map(Some)
+        } else {
+            Ok(None)
+        }
     }
 }
 impl Log for TestLog {
@@ -120,6 +131,7 @@ impl Log for TestLog {
             !self.fixture.panic_write.load(Ordering::SeqCst),
             "worker unwind fixture"
         );
+        self.fixture.writes.lock().unwrap().push(self.generation);
         let mut output = self.fixture.bytes.lock().unwrap();
         if self.fixture.partial.load(Ordering::SeqCst) {
             output.extend_from_slice(&bytes[..bytes.len().min(2)]);
@@ -146,14 +158,14 @@ fn start(fixture: &Arc<Fixture>, day: Date) -> Logging<TestStore> {
     })
     .unwrap()
 }
-fn ingress(fixture: &Arc<Fixture>, capacity: usize) -> (Writer<TestLog>, Receiver<Record>) {
+fn ingress(fixture: &Arc<Fixture>, capacity: usize) -> (Writer<TestLog>, Receiver<Work>) {
     ingress_on(fixture, capacity, today())
 }
 fn ingress_on(
     fixture: &Arc<Fixture>,
     capacity: usize,
     day: Date,
-) -> (Writer<TestLog>, Receiver<Record>) {
+) -> (Writer<TestLog>, Receiver<Work>) {
     let mut store = TestStore::new(fixture);
     let log = store.open(day).unwrap();
     let (sender, receiver) = mpsc::sync_channel(capacity);
@@ -170,6 +182,29 @@ fn ingress_on(
         })),
         receiver,
     )
+}
+
+fn receive_record(receiver: &Receiver<Work>) -> Record {
+    match receiver.try_recv().unwrap() {
+        Work::Write(record) => record,
+        Work::Reopen(_) => panic!("expected a queued record"),
+    }
+}
+
+#[test]
+fn reopening_a_removed_log_keeps_earlier_queued_records_on_the_old_file() {
+    let fixture = Arc::new(Fixture::default());
+    let day = today();
+    let owner = start(&fixture, day);
+    let writer = owner.writer();
+    writer.submit(b"before");
+    fixture.removed.store(true, Ordering::SeqCst);
+    assert_eq!(owner.reopen_removed(WAIT), Ok(()));
+    writer.submit(b"after");
+    assert_eq!(owner.reopen_removed(WAIT), Ok(()));
+    assert_eq!(*fixture.opens.lock().unwrap(), [day, day]);
+    assert_eq!(*fixture.writes.lock().unwrap(), [1, 2]);
+    assert_eq!(*fixture.bytes.lock().unwrap(), b"beforeafter");
 }
 
 #[test]
@@ -197,7 +232,7 @@ fn ingress_accepts_whole_limit_records_and_attributes_each_rejection_once() {
         assert_eq!(writer.statistics().get(kind), 1, "{kind:?}");
     }
     for _ in 0..QUEUE_RECORDS {
-        let mut record = receiver.try_recv().unwrap();
+        let mut record = receive_record(&receiver);
         assert_eq!(record.bytes, vec![b'x'; 4096]);
         record.finish(Count::Discarded);
     }
@@ -223,7 +258,7 @@ fn empty_output_is_one_whole_record() {
     let fixture = Arc::new(Fixture::default());
     let (writer, receiver) = ingress(&fixture, 1);
     (&writer).write_all(b"").unwrap();
-    let mut record = receiver.try_recv().unwrap();
+    let mut record = receive_record(&receiver);
     assert_eq!(record.bytes, b"");
     record.finish(Count::Discarded);
     assert_eq!(writer.statistics().get(Count::Submitted), 1);
@@ -290,8 +325,8 @@ fn plain_subscriber(writer: &Writer<TestLog>) -> impl tracing::Subscriber + Send
             .with_target(false),
     )
 }
-fn accepted_bytes(receiver: &Receiver<Record>) -> Vec<u8> {
-    let mut record = receiver.try_recv().unwrap();
+fn accepted_bytes(receiver: &Receiver<Work>) -> Vec<u8> {
+    let mut record = receive_record(receiver);
     record.finish(Count::Discarded);
     std::mem::take(&mut record.bytes)
 }

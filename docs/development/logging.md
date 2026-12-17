@@ -32,6 +32,12 @@ flowchart LR
 - **Failures.** A failed open on rollover isn't retried that day. An admission refusal from the
   folder is terminal: nothing more is written. A start that can't open the first file, spawn the
   writer or install the subscriber fails and leaves no file owner behind.
+- **Erase handoff.** The Mac shell that shows maintenance stays alive when it starts the next
+  brain. Once the new brain sends READY, the link worker asks the logger to check its open file.
+  The writer finishes earlier queued records on the old descriptor and reopens the same name in
+  the held `logs` folder only if the erase unlinked it. This does not reinstall the subscriber,
+  copy erased records or check the filesystem on every write. A queue, deadline or file refusal
+  fails first touch before the shell reads the instance item.
 - **Close.** Dropping the `Logger` stops intake, joins the writer and flushes, so it blocks: drop it
   before any window exists or in off-UI cleanup, never on a UI thread. The shell's `Admitted`
   drops it before the instance lock. The brain's root drops it after custody, under
@@ -55,7 +61,9 @@ sink and the crates it needs are Mac-only in normal builds: the manifest keeps t
 target table, with matching dev-dependencies because the same code compiles for tests everywhere. The
 admitted file operations are storage's, tested there. The shell's
 `a_logger_that_fails_after_its_file_opens_hands_the_held_lock_back` (ignored; it needs a
-commissioned fixture parent) checks that a failed install hands the lock back. The brain's
+commissioned fixture parent) checks that a failed install hands the lock back.
+`a_held_shell_reopens_its_erased_log_at_ready` uses the same kind of fixture to prove the live
+subscriber writes the next record to the new named file, not the erased descriptor. The brain's
 `ordinary_logs_to_custodys_folder_through_the_admitted_logger` runs the parent-bound log in a
 child process and checks the first line, and
 `the_brain_log_names_no_prompt_path_or_token` serves a fixture turn under real custody with the

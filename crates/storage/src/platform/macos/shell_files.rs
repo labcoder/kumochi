@@ -115,6 +115,7 @@ pub struct AdmittedLog {
     file: File,
     directories: Arc<Directories>,
     identity: libc::stat,
+    name: CString,
     prefix: String,
 }
 
@@ -300,6 +301,40 @@ impl Write for &AdmittedLog {
 
     fn flush(&mut self) -> io::Result<()> {
         (&self.file).flush()
+    }
+}
+
+impl AdmittedLog {
+    fn open(
+        directories: &Arc<Directories>,
+        name: CString,
+        prefix: String,
+    ) -> Result<Self, AcquisitionError> {
+        let file = directories.open_private(
+            directories.private_start + 1,
+            &name,
+            libc::O_WRONLY | libc::O_APPEND,
+            true,
+        )?;
+        let identity = unix::stat(file.as_raw_fd())?;
+        Ok(Self {
+            file,
+            directories: Arc::clone(directories),
+            identity,
+            name,
+            prefix,
+        })
+    }
+
+    /// Opens the same name through the held logs folder if the current file has been unlinked.
+    ///
+    /// # Errors
+    /// Refuses a failed descriptor check or a replacement name the held folder cannot admit.
+    pub fn reopen_removed(&self) -> Result<Option<Self>, AcquisitionError> {
+        if unix::stat(self.file.as_raw_fd())?.st_nlink != 0 {
+            return Ok(None);
+        }
+        Self::open(&self.directories, self.name.clone(), self.prefix.clone()).map(Some)
     }
 }
 
@@ -519,21 +554,8 @@ impl ShellStorage {
             .and_then(|s| s.rsplit_once('.'))
             .ok_or(Untrusted::Unsafe)?;
         log_date(prefix, name.as_bytes()).ok_or(Untrusted::Unsafe)?;
-        let prefix = prefix.to_owned();
         let name = basename(name)?;
-        let file = self.0.open_private(
-            self.0.private_start + 1,
-            &name,
-            libc::O_WRONLY | libc::O_APPEND,
-            true,
-        )?;
-        let identity = unix::stat(file.as_raw_fd())?;
-        Ok(AdmittedLog {
-            file,
-            directories: Arc::clone(&self.0),
-            identity,
-            prefix,
-        })
+        AdmittedLog::open(&self.0, name, prefix.to_owned())
     }
 
     /// Makes one finite best-effort pass, protecting this owner's active log by identity.

@@ -1493,7 +1493,9 @@ for an accepted attempt to settle before releasing custody, even if the pair is 
 The shell queues `Complete` before it ends the connection. The child keeps both legs open
 until control closes, bounded by the handshake timeout and parent loss, so its data EOF
 or reap cannot discard the receipt first. The next child opens the ordinary profile;
-the shell keeps the receipt and doesn't count the handover as a crash.
+the shell keeps the receipt and doesn't count the handover as a crash. At the new child's READY,
+the surviving shell's logger replaces an unlinked log descriptor through its held folder before
+the shell reads the instance item ([logging](logging.md)).
 
 ## The shell's side
 
