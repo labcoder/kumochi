@@ -494,11 +494,11 @@ fn a_root_whose_preparations_did_not_start_links_nothing_and_quits() {
     assert_eq!(acts.into_inner(), ["Quit"]);
 }
 
-/// Normal Mac first light: its stage hosts nothing yet, so it starts no presenter, and the refuser
-/// credits a retained drawing's snapshot and leaves it alone. A presenter would open the dormant
-/// host for it, refuse it, and so end its stored copy.
+/// A normal launch on a stage that doesn't host: it starts no presenter, and the refuser credits
+/// a retained drawing's snapshot and leaves it alone. A presenter would open the dormant host
+/// for it, refuse it, and so end its stored copy.
 #[test]
-fn a_normal_launch_on_a_dormant_host_credits_a_retained_drawing_and_never_fails_it() {
+fn a_normal_launch_on_a_non_hosting_stage_credits_a_retained_drawing_and_never_fails_it() {
     use kumochi_shell_core::presenter::fixture::snapshot;
 
     let mac = Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing]);
