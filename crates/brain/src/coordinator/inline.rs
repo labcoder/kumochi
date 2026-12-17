@@ -248,8 +248,12 @@ impl Coordinator {
             }
             TurnEvent::TextDelta(_) => return self.fail(run, Failure::Budget, effects),
             TurnEvent::Finished(finish) => {
-                self.current(run)?.error = self.round_reason(key, finish);
-                return self.fail(run, Failure::Engine, effects);
+                let reason = self.round_reason(key, finish.clone());
+                let failure = self.current(run).map(|current| {
+                    current.error = reason;
+                    super::history_failure::from_finish(key, current, &finish)
+                })?;
+                return self.fail(run, failure, effects);
             }
             _ => return self.fail(run, Failure::Engine, effects),
         }

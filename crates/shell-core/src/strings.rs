@@ -202,6 +202,7 @@ texts! {
     ChatCauseChatGptSignedOut => "chat-cause-chatgpt-signed-out",
     ChatCauseAnthropicCredit => "chat-cause-anthropic-credit",
     ChatCauseClaudeSignedOut => "chat-cause-claude-signed-out",
+    ChatCauseLiveBudgetSpent => "chat-cause-live-budget-spent",
     ChatOpenConnections => "chat-open-connections",
     ChatNoModelTitle => "chat-no-model-title",
     ChatNoModelBody => "chat-no-model-body",

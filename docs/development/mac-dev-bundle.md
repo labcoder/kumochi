@@ -38,8 +38,7 @@ cargo xtask mac-bundle --shell nsh --first-light --key-paste \
    The [Keychain adapter](accounts.md#anthropic-api-key)
    requests no UI: stop on a runtime Keychain prompt. A build-time signing prompt is separate.
 3. Quit and relaunch the same bundle and profile. Verify the key is accepted without pasting
-   again. To check inference, select an Anthropic model and send one approved typed turn
-   (first light allows one model request per launch).
+   again. To check inference, select an Anthropic model and send one approved typed turn.
 4. Choose **Remove key… → Remove key**. Confirm **No key saved** now and after a second
    relaunch. This disconnects the key locally, not at the provider.
 
