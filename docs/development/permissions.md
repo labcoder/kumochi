@@ -190,14 +190,20 @@ The follow's `Anchor` reaches the root only for the open attempt, `Gone` ends th
 `Gone`, which reads the row once more, and `Due` polls the attempt's own row while that attempt
 is open: the machine's `due` reads it only when no read is in flight and queues none behind it.
 The helper tile's native drag end sends `Dropped` for the attempt the helper was mounted for.
-It makes a read immediately, or queues one read behind an in-flight read. A cancelled drag,
-a drop on a different target, and a drop on System Settings all mean the same thing to the
-machine: read again, never assume access. A removed or replaced attempt ignores the report.
+It makes a read immediately, or queues one read behind an in-flight read. In the latter case the
+pre-drop reply is discarded, even if it says access is on. A cancelled drag, a drop on a different
+target, and a drop on System Settings all mean the same thing: read again, never assume access.
+A removed or replaced attempt ignores the report.
 
-The tile is a Mac native component. It uses the running Dev app's own file bundle URL; it accepts
-no source path, URL or file data from the view. AppKit writes that URL as a file drag and permits
-only a copy outside Kumochi. The source stays alive until AppKit ends its session; the helper
-never takes focus or tries to move System Settings forward. The visual tile is not a button.
+The tile is a Mac native component. The grants worker takes a file-reference URL of the main Dev
+bundle only after checking its directory and comparing its executable's device and inode to the
+kernel's vnode for the loaded image. It refuses symlinked bundle or executable components,
+unavailable file references and identity mismatches. The UI takes no source path, URL or file
+data from the view and does no filesystem check while starting a drag. AppKit writes the reference
+as a file URL, so moving the bundle and replacing its old path does not redirect the drag.
+The reference identifies the directory, not an immutable snapshot of its contents. The source
+stays alive until AppKit ends its session; the helper never takes focus or tries to move System
+Settings forward. The visual tile is not a button.
 The same result is available through the system pane's **+** control and the originating row
 still offers **Ask macOS instead** when available. Showing or clicking the tile does not start
 a drag; native pointer movement does. The helper adds no animation for the tile.

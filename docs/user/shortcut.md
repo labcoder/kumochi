@@ -10,9 +10,11 @@ two clash and points you to **Restore default**. Kumochi never changes your shor
 On a Mac, Kumochi listens only once you allow it: turn Kumochi on in **System
 Settings → Privacy & Security → Input Monitoring**, then quit Kumochi and open it again; opening
 its window isn't enough. Until you allow it, Kumochi says it needs Input Monitoring, and the
-Shortcut section in Settings and Welcome offers **Allow Input Monitoring…** when macOS may still
-ask, or **Open Settings** to go to Input Monitoring without a prompt. Kumochi asks only when you
-press it. Once System Settings is open, **Show System Settings** brings it forward again.
+Shortcut section in Settings and Welcome offers **Allow Input Monitoring…** or **Open Settings**.
+In the installed Mac app, both open Input Monitoring in System Settings. If Kumochi isn't in
+the list, drag the **Drag Kumochi** tile into it or use **+** to add the app. Then turn on the
+switch. If macOS can still show its own prompt, the Shortcut row offers **Ask macOS instead**.
+**Show System Settings** brings the pane forward again.
 **Not now** ends Kumochi's attempt but can't retract a macOS prompt already shown. Input Monitoring lets an app see the keys you press. Kumochi
 uses only when the shortcut's two keys go down and up, and whether another key was pressed
 with them; it keeps nothing you type and sends none of it anywhere. To stop it listening, turn

@@ -678,6 +678,34 @@ fn an_ended_handoffs_reads_change_nothing_and_read_nothing() {
     }
 }
 
+#[test]
+fn a_positive_poll_from_before_the_drop_cannot_finish_the_handoff() {
+    let (mut grants, id) = following();
+    let [Effect::Read(Grant::Keys, polled)] = grants.due(id)[..] else {
+        panic!("one poll");
+    };
+    assert_eq!(grants.dropped(id), []);
+    assert_eq!(
+        grants.refresh(),
+        [],
+        "a focus refresh must not replace the drop"
+    );
+    assert_eq!(grants.dropped(id), [], "drops coalesce behind one read");
+    let effects = grants.read(Grant::Keys, polled, Some(ON), Page::Current);
+    let [Effect::Read(Grant::Keys, fresh)] = effects[..] else {
+        panic!("read after the drop, got {effects:?}");
+    };
+    assert_ne!(fresh, polled);
+    assert_eq!(state(&grants, Grant::Keys).seen, OFF_ASKABLE);
+    assert_eq!(
+        grants.read(Grant::Keys, fresh, Some(OFF), Page::Current),
+        []
+    );
+    let row = state(&grants, Grant::Keys);
+    assert_eq!(row.seen, OFF);
+    assert_eq!(row.open, Some((id, Open::Settings(Guide::List))));
+}
+
 /// Mutations: treat a closed Settings window as success, or let the read from before the close
 /// stand in for the fresh one.
 #[test]

@@ -1,9 +1,14 @@
-#![expect(unsafe_code, reason = "the AppKit drag view and its drag image")]
+#![expect(
+    unsafe_code,
+    reason = "the AppKit drag view, image and loaded executable identity"
+)]
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
-use kumochi_protocol::constants::AppleIds;
+use kumochi_protocol::constants::{AppleIds, SHELL_EXE};
 use nsh_core::JsonValue;
 use nsh_platform_macos::objc2::rc::Retained;
 use nsh_platform_macos::objc2::runtime::{NSObject, ProtocolObject};
@@ -15,25 +20,55 @@ use nsh_platform_macos::objc2_app_kit::{
     NSDraggingSource, NSEvent, NSResponder, NSView,
 };
 use nsh_platform_macos::objc2_foundation::{
-    NSArray, NSBundle, NSObjectProtocol, NSPoint, NSRect, NSSize, NSURL, ns_string,
+    NSArray, NSBundle, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL, ns_string,
 };
 use nsh_platform_macos::{ComponentContext, Components, NativeComponent};
 
 use crate::platform::{GRANT_TILE, GRANT_TILE_ENDED};
 
+mod identity;
+use identity::FileId;
+
+static SOURCE: OnceLock<Retained<NSURL>> = OnceLock::new();
+
 thread_local! {
     static DRAGGING: RefCell<Option<Retained<Tile>>> = const { RefCell::new(None) };
 }
 
-pub(super) fn bundle_url() -> Option<Retained<NSURL>> {
+pub(super) fn prepare() -> bool {
+    if SOURCE.get().is_none()
+        && let Some(source) = source()
+    {
+        drop(SOURCE.set(source));
+    }
+    SOURCE.get().is_some()
+}
+
+fn source() -> Option<Retained<NSURL>> {
     let bundle = NSBundle::mainBundle();
-    if !bundle.bundleIdentifier()?.isEqualToString(
-        &nsh_platform_macos::objc2_foundation::NSString::from_str(AppleIds::DEV.shell),
-    ) {
+    let id = bundle.bundleIdentifier()?;
+    bind(&id, &bundle.bundleURL(), FileId::running_image()?)
+}
+
+fn bind(id: &NSString, bundle: &NSURL, running: FileId) -> Option<Retained<NSURL>> {
+    if !id.isEqualToString(&NSString::from_str(AppleIds::DEV.shell))
+        || !bundle.isFileURL()
+        || !bundle.pathExtension()?.isEqualToString(ns_string!("app"))
+    {
         return None;
     }
-    let url = bundle.bundleURL();
-    (url.isFileURL() && url.pathExtension()?.isEqualToString(ns_string!("app"))).then_some(url)
+    let named = PathBuf::from(bundle.path()?.to_string());
+    let identity = FileId::directory(&named)?;
+    let reference = bundle.fileReferenceURL()?;
+    let resolved = PathBuf::from(reference.filePathURL()?.path()?.to_string());
+    if !reference.isFileReferenceURL() || FileId::directory(&resolved)? != identity {
+        return None;
+    }
+    let contents = resolved.join("Contents");
+    FileId::directory(&contents)?;
+    let macos = contents.join("MacOS");
+    FileId::directory(&macos)?;
+    (FileId::executable(&macos.join(SHELL_EXE))? == running).then_some(reference)
 }
 
 pub(super) fn register(components: &Components, mtm: MainThreadMarker) {
@@ -116,7 +151,7 @@ impl Tile {
         {
             return;
         }
-        let Some(url) = bundle_url() else {
+        let Some(url) = SOURCE.get() else {
             return;
         };
         let Some(image) = NSApplication::sharedApplication(self.mtm()).applicationIconImage()
@@ -125,7 +160,7 @@ impl Tile {
         };
         let item = NSDraggingItem::initWithPasteboardWriter(
             NSDraggingItem::alloc(),
-            ProtocolObject::from_ref(&*url),
+            ProtocolObject::from_ref(&**url),
         );
         let at = self.convertPoint_fromView(event.locationInWindow(), None);
         // SAFETY: AppKit accepts an NSImage as the dragging item's frame contents.
@@ -156,18 +191,4 @@ fn operations(context: NSDraggingContext) -> NSDragOperation {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_tile_only_offers_copy_to_another_application() {
-        assert_eq!(
-            operations(NSDraggingContext::OutsideApplication),
-            NSDragOperation::Copy
-        );
-        assert_eq!(
-            operations(NSDraggingContext::WithinApplication),
-            NSDragOperation::None
-        );
-    }
-}
+mod tests;

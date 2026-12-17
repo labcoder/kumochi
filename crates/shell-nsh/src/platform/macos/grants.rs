@@ -99,7 +99,7 @@ impl Grants for Mac {
         ATTEMPTS.serve(id, grant);
         let report = tell.clone();
         let job: Job = Box::new(move || {
-            let guide = if grant_tile::bundle_url().is_some() {
+            let guide = if grant_tile::prepare() {
                 Guide::Tile
             } else {
                 Guide::Switch

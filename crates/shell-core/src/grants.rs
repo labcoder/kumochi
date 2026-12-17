@@ -204,10 +204,18 @@ struct Row {
     grant: Grant,
     seen: Seen,
     reading: Option<ReadId>,
-    again: bool,
+    again: ReadAgain,
     failed: bool,
     spent: bool,
     revision: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ReadAgain {
+    #[default]
+    No,
+    Refresh,
+    AfterDrop,
 }
 
 /// The rows this build can use, and at most one attempt across all of them.
@@ -231,7 +239,7 @@ impl Grants {
                         offer: Offer::Settings,
                     },
                     reading: None,
-                    again: false,
+                    again: ReadAgain::No,
                     failed: false,
                     spent: false,
                     revision: 0,
@@ -273,6 +281,11 @@ impl Grants {
                 return;
             }
             row.reading = None;
+            if row.again == ReadAgain::AfterDrop {
+                row.again = ReadAgain::No;
+                grants.want_read(index, effects);
+                return;
+            }
             match seen {
                 Some(seen) => {
                     row.seen = seen;
@@ -296,7 +309,7 @@ impl Grants {
                     Phase::Checking(_) | Phase::Out(_) => {}
                 }
             }
-            if std::mem::take(&mut grants.rows[index].again) {
+            if std::mem::take(&mut grants.rows[index].again) != ReadAgain::No {
                 grants.want_read(index, effects);
             }
         })
@@ -319,7 +332,7 @@ impl Grants {
                 let read = ReadId(grants.take_id());
                 let row = &mut grants.rows[index];
                 row.reading = Some(read);
-                row.again = false;
+                row.again = ReadAgain::No;
                 grants.attempt = Some(Attempt {
                     id,
                     grant,
@@ -418,7 +431,7 @@ impl Grants {
             row.failed = false;
             row.spent = true;
             row.reading = None;
-            row.again = false;
+            row.again = ReadAgain::No;
             if access == Access::On {
                 grants.finish(End::Allowed, effects);
             } else if !matches!(route, Some(Route::Settings(_))) {
@@ -427,7 +440,7 @@ impl Grants {
         })
     }
 
-    /// The tile's drag ended, wherever it landed: the row is read again. Never a grant.
+    /// The tile's drag ended, wherever it landed: only a later read may update the row.
     pub fn dropped(&mut self, id: AttemptId) -> Vec<Effect> {
         self.changing(|grants, effects| {
             if let Some(index) = grants
@@ -435,7 +448,11 @@ impl Grants {
                 .filter(|a| matches!(a.phase, Phase::Out(Some(Route::Settings(_)))))
                 .and_then(|a| grants.index(a.grant))
             {
-                grants.want_read(index, effects);
+                if grants.rows[index].reading.is_some() {
+                    grants.rows[index].again = ReadAgain::AfterDrop;
+                } else {
+                    grants.want_read(index, effects);
+                }
             }
         })
     }
@@ -466,7 +483,7 @@ impl Grants {
                 return;
             }
             grants.rows[index].reading = None;
-            if std::mem::take(&mut grants.rows[index].again) {
+            if std::mem::take(&mut grants.rows[index].again) != ReadAgain::No {
                 grants.want_read(index, effects);
             }
         })
@@ -539,7 +556,9 @@ impl Grants {
     /// Reads the row now, or once more when its read in flight lands.
     fn want_read(&mut self, index: usize, effects: &mut Vec<Effect>) {
         if self.rows[index].reading.is_some() {
-            self.rows[index].again = true;
+            if self.rows[index].again == ReadAgain::No {
+                self.rows[index].again = ReadAgain::Refresh;
+            }
             return;
         }
         let id = ReadId(self.take_id());
@@ -579,7 +598,7 @@ impl Grants {
         // The attempt's reads die with it: nothing it started may change the row or read again.
         if let Some(index) = self.index(attempt.grant) {
             self.rows[index].reading = None;
-            self.rows[index].again = false;
+            self.rows[index].again = ReadAgain::No;
         }
         if matches!(attempt.phase, Phase::Out(Some(Route::Settings(_)))) {
             effects.push(Effect::Helper(None));
