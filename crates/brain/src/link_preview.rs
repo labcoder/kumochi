@@ -391,6 +391,11 @@ fn next_meta(html: &str, at: usize) -> Option<(&str, usize)> {
                 .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'>'))
         {
             let end = tag_end(bytes, name + 4);
+            // No closing `>` before the end: the page or its bounded prefix was cut inside the
+            // tag, so it is not metadata.
+            if end == bytes.len() {
+                return None;
+            }
             return Some((&html[name + 4..end], end + 1));
         } else {
             i = lt + 1;

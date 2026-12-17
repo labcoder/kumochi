@@ -395,6 +395,29 @@ fn open_graph_reads_the_first_title_and_description() {
 }
 
 #[test]
+fn a_page_cut_inside_a_tag_keeps_only_complete_fields() {
+    let title = r#"<meta property="og:title" content="Kept">"#;
+    let page = format!(
+        "{title}{}",
+        r#"<meta property="og:description" content="日本語 &am"#
+    );
+    for (cut, _) in page.char_indices().chain([(page.len(), ' ')]) {
+        let text = open_graph(&page[..cut]);
+        assert_eq!(
+            text.title.as_deref(),
+            (cut >= title.len()).then_some("Kept"),
+            "{cut}"
+        );
+        assert_eq!(text.description, None, "{cut}");
+    }
+    // A tag left open at the end of the page is not metadata either.
+    assert_eq!(
+        open_graph(r#"<meta property="og:title" content="x"#).title,
+        None
+    );
+}
+
+#[test]
 fn multibyte_text_around_an_ampersand_is_kept() {
     let text = open_graph(concat!(
         "<meta property=\"og:title\" content=\"よくある質問（Q&A）について\">",

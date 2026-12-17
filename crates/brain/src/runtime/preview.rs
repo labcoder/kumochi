@@ -25,17 +25,22 @@ impl PreviewWork {
     /// The next finished preview as its request and result, or nothing while none runs. A task
     /// that ended without an answer comes back as the request it fetched for, failed.
     pub(super) async fn next(&mut self) -> Option<(u32, Result<PreviewText, PreviewFailure>)> {
-        if self.tasks.is_empty() {
-            return std::future::pending().await;
-        }
-        match self.tasks.join_next().await? {
-            Ok(done) => {
-                self.running.remove(&done.request);
-                Some((done.request, done.result))
+        loop {
+            if self.tasks.is_empty() {
+                return std::future::pending().await;
             }
-            Err(error) => self
-                .failed(&error)
-                .map(|request| (request, Err(PreviewFailure::Failed))),
+            match self.tasks.join_next().await? {
+                Ok(done) => {
+                    self.running.remove(&done.request);
+                    return Some((done.request, done.result));
+                }
+                // An aborted task's answer was given up by its cancel; another may still run.
+                Err(error) => {
+                    if let Some(request) = self.failed(&error) {
+                        return Some((request, Err(PreviewFailure::Failed)));
+                    }
+                }
+            }
         }
     }
 
