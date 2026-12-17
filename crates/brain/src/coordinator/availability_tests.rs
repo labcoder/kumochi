@@ -784,7 +784,7 @@ fn end_of(effects: &[Effect], run: RunId) -> Option<RunEnd> {
 /// The current run's route; it must be bound.
 fn route(core: &Coordinator) -> Route {
     core.current
-        .as_ref()
+        .live()
         .and_then(|run| run.route)
         .expect("a bound current run")
 }

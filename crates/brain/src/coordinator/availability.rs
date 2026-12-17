@@ -365,7 +365,7 @@ impl Coordinator {
         }
         let Some((run, route, arrived)) = self
             .current
-            .as_ref()
+            .live()
             .map(|current| (current.id, current.route, current.arrived))
         else {
             return;
@@ -380,13 +380,13 @@ impl Coordinator {
                 let Some(reason) = self.refusal(Route { kind, tag }) else {
                     return;
                 };
-                let current = self.current.as_mut().expect("the run is current");
+                let current = self.current.live_mut().expect("the run is current");
                 current.arrived.0[kind] = None;
                 current.arrived.is_empty().then_some(reason)
             }
         };
         if let Some(reason) = reason {
-            let current = self.current.as_mut().expect("the run is current");
+            let current = self.current.live_mut().expect("the run is current");
             let failure = if route.is_some_and(|route| route.kind == ConnectionKind::ChatGpt)
                 && super::history_failure::needs_chatgpt_sign_in(reason.key())
             {
@@ -422,7 +422,7 @@ impl Coordinator {
         };
         let Some(current) = self
             .current
-            .as_mut()
+            .live_mut()
             .filter(|current| current.route == Some(refused))
         else {
             return;
@@ -460,7 +460,7 @@ impl Coordinator {
     fn claude_code_reported(&mut self, effects: &mut Vec<Effect>) -> bool {
         let Some(current) = self
             .current
-            .as_mut()
+            .live_mut()
             .filter(|run| run.route.is_none() && run.finding.is_some())
         else {
             return false;
@@ -530,7 +530,7 @@ impl Coordinator {
         match key {
             SendKey::Build(key) => self
                 .current
-                .as_ref()
+                .live()
                 .filter(|run| run.id == key.run)
                 .and_then(|run| run.route)
                 .filter(|route| route.kind == ConnectionKind::ChatGpt)
