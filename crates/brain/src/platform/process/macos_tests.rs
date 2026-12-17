@@ -46,7 +46,7 @@ impl Drop for Refusal {
 }
 
 /// Waits until the child has exited, leaving its status for the job to collect.
-fn exited_within(pid: u32, bound: Duration) -> bool {
+pub(super) fn exited_within(pid: u32, bound: Duration) -> bool {
     let id = libc::id_t::try_from(pid).expect("a pid fits");
     let by = Instant::now() + bound;
     while Instant::now() < by {

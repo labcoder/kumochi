@@ -128,12 +128,16 @@ descendants. It isn't a kernel tier. Outside test builds the only job is the hel
 under the edition's helpers lock (below), and it starts only the brain's own image with one
 argument naming a leaf role (`LeafRole`); anything else returns `Unsupported`. Worker assembly
 asks each mode's tier whether it holds what the worker needs (`ContainmentTier::holds`): Kernel
-holds Group, Group holds only Group, and speech still asks for Kernel, so no leaf starts yet. A spawn takes `platform::spawn_lock` and the job's lock, refuses once the job is shut
-down or unless SIGCHLD has its default disposition without `SA_NOCLDWAIT`, then
-`posix_spawn`s `[exe, arg]`. The
-worker gets the two pipes on 0 and 1, `/dev/null` on 2, no other descriptor, an empty
-environment, `/` as its folder and the brain's process group. The child is registered before
-either lock is released, so a shutdown either refuses the spawn or kills the child.
+holds Group, Group holds only Group, and speech still asks for Kernel, so no leaf starts yet. A
+spawn takes `platform::spawn_lock` and the job's lock, refuses once the job refuses workers or
+unless SIGCHLD has its default disposition without `SA_NOCLDWAIT`, then `posix_spawn`s
+`[exe, arg]`. The worker gets the two pipes on 0 and 1, `/dev/null` on 2, an empty
+environment, `/` as its folder and the brain's process group. A test's job passes no other
+descriptor; the helpers' job also passes the helpers lock on 4, and nothing else. The child is
+registered before the job's lock is released. `refuse` sets a flag without taking either lock,
+so teardown can call it on the dispatcher while a launch holds the spawn lock; a spawn reads the
+flag under the job's lock, and a retirement lists the children under that lock after the flag
+is set, so each spawn is either refused or retired.
 
 The job holds each child by its exact pid until a `waitpid` sees an exit or a fatal signal. A
 stop isn't a reap, and a failed wait latches `Lost`, which is never signalled and never counts
@@ -171,21 +175,29 @@ unavailable, not that a leaf is alive.
 - **Where.** `<DATA_DIR>.helpers.lock` (for example `Kumochi Dev.helpers.lock`) in the Support
   folder custody admitted, beside the product folder rather than in it, so moving or recreating
   the product folder leaves every brain of that edition meeting the same file. Storage opens it
-  through custody's held chain as a private, empty regular file with no link followed
-  (`AdmittedLock::open_edition_lock`). Erase and uninstall leave it alone.
+  through custody's held chain as a private regular file with no link followed
+  (`AdmittedLock::open_edition_lock`); it creates the file empty and never writes it, but
+  doesn't check the length of one already there. Erase and uninstall leave it alone.
+- **What it binds.** A held lock binds the file's inode, not its name. Something outside
+  Kumochi that unlinks or replaces the file in the same Support folder splits the edition onto
+  two inodes, each lockable; nothing in Kumochi removes it, and any later removal (G11) waits
+  for every holder to be gone.
 - **How it's held.** An exclusive, non-blocking `flock`. The held descriptor (`HelpersLock`)
   sits above 4 and every leaf inherits it on 4; a duplicated descriptor is another reference to
   the same lock, so it frees only when the last holder closes it. Nothing ever unlocks it, since
   an unlock by any holder would free it for all of them. So it stays held while a brain with a
   job, or any of its leaves, exists: running or stopped, with the brain gone.
 - **The gate.** Under ParentBound, when the mode's tier holds Group, the brain opens a
-  `HelpersGate` (`startup/parent_bound/gate.rs`) after its stages start. Its own thread tries
-  the lock at once and then every two seconds while it's busy, and once it holds it makes the job
-  and runs each start registered with `when_open`. A busy lock doesn't stop the brain: chat
-  works, helpers are unavailable, and the log says the lock is held. No feature registers a start
-  yet.
-- **Teardown.** Settlement stops the gate, so no later start runs and the job refuses new
-  workers, then retires its leaves off the dispatcher beside the runtime's drains, until
+  `HelpersGate` (`startup/parent_bound/gate.rs`) after its stages start. Its own thread runs
+  inside the brain's Tokio runtime, tries the lock at once and then every two seconds while it's
+  busy, and once it holds it makes the job and runs each start registered with `when_open`,
+  claiming one at a time. A busy lock doesn't stop the brain: chat works, helpers are
+  unavailable, and the log says the lock is held. Only a busy lock is retried: any other failure
+  to take or keep it closes the file, which frees the lock, and leaves helpers unavailable for
+  this start. No feature registers a start yet.
+- **Teardown.** Settlement stops the gate, waiting for no lock but the gate's own: starts not yet
+  claimed are dropped unrun, and the job refuses new workers, so a start already running can
+  start none. It then retires the leaves off the dispatcher beside the runtime's drains, until
   `HELPER_TARGET` (2.5 s, inside the shell's 3 s quit grace) from teardown's start. The join
   looks once with `all_reaped`: Confirmed when every leaf was seen reaped, even after the
   target, and Failed otherwise, which makes the exit Incomplete.

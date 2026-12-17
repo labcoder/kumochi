@@ -592,6 +592,8 @@ fn native_an_edition_lock_is_one_private_file_beside_every_product_folder() {
 
     fixture_link(&mut scratch, &root, c"linked.lock", c"edition.helpers.lock");
     let linked = replaced_lock.open_edition_lock("linked.lock").map(drop);
+    // An ordinary private file at the name, so only the suffix rule can refuse it.
+    fixture_file(&mut scratch, &root, c"edition.helpers", b"");
     let unsuffixed = replaced_lock.open_edition_lock("edition.helpers").map(drop);
     let nested = replaced_lock.open_edition_lock("product/x.lock").map(drop);
 

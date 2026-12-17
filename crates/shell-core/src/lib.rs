@@ -60,8 +60,8 @@ pub mod tasks;
 pub mod threads;
 pub mod voice;
 
-/// The brain retires its helpers within a target that ends half a second before the shell's Quit
-/// grace runs out, so a clean Quit's helpers are reaped before the shell would kill the brain.
+/// Pins the two constants: the brain's helper target ends half a second before the shell's Quit
+/// grace. It checks the budget only, not how long a teardown takes.
 #[cfg(test)]
 #[test]
 fn the_brains_helper_retirement_ends_inside_the_shells_quit_grace() {

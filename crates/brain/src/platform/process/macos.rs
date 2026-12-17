@@ -11,6 +11,7 @@ use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -53,22 +54,30 @@ impl LeafRole {
 pub(crate) struct HelpersLock(OwnedFd);
 
 impl HelpersLock {
-    /// Takes `file`'s exclusive lock without waiting, or gives the file back while another holder
-    /// has it. The held descriptor sits above the leaf's five, so no spawn action overwrites it.
+    /// Takes `file`'s exclusive lock without waiting. The held descriptor sits above the leaf's
+    /// five, so no spawn action overwrites it.
     ///
     /// # Errors
-    /// `file` back when the lock is busy or can't be taken, with the reason.
-    pub(crate) fn try_hold(file: File) -> Result<Self, (File, io::Error)> {
+    /// `file` back only while another holder has the lock. Any other failure, the lock's or the
+    /// duplicate's, comes inside `Ok` and closes `file`, which frees a lock it took.
+    pub(crate) fn try_hold(file: File) -> Result<io::Result<Self>, File> {
         match file.try_lock() {
             Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
-                return Err((file, io::ErrorKind::WouldBlock.into()));
-            }
-            Err(TryLockError::Error(error)) => return Err((file, error)),
+            Err(TryLockError::WouldBlock) => return Err(file),
+            Err(TryLockError::Error(error)) => return Ok(Err(error)),
         }
-        match rustix::io::fcntl_dupfd_cloexec(&file, LOCK_FD + 1) {
-            Ok(held) => Ok(Self(held)),
-            Err(error) => Err((file, error.into())),
+        let held = rustix::io::fcntl_dupfd_cloexec(&file, LOCK_FD + 1);
+        #[cfg(test)]
+        let held = held.and_then(|held| {
+            if faults::DUP_FAILS.with(std::cell::Cell::get) {
+                Err(rustix::io::Errno::MFILE)
+            } else {
+                Ok(held)
+            }
+        });
+        match held {
+            Ok(held) => Ok(Ok(Self(held))),
+            Err(error) => Ok(Err(error.into())),
         }
     }
 }
@@ -84,6 +93,8 @@ pub struct Job {
 struct Shared {
     /// One lock for registration, shutdown and the drop hand-off; never taken under a child's.
     state: Mutex<JobState>,
+    /// Set without any lock by [`Job::refuse`]; a spawn reads it under `state`.
+    refusing: AtomicBool,
     /// Wakes the reaper once the last handle drops.
     dropped: Condvar,
     /// The helpers lock and the brain's image, for a job made by [`Job::admitted`]; a test's
@@ -93,7 +104,6 @@ struct Shared {
 
 #[derive(Debug)]
 struct JobState {
-    refusing: bool,
     dropped: bool,
     /// Strong until reaped, so no handle's drop gives up a reap.
     children: Vec<Arc<Child>>,
@@ -159,11 +169,11 @@ impl Job {
     ) -> io::Result<Self> {
         let shared = Arc::new(Shared {
             state: Mutex::new(JobState {
-                refusing: false,
                 dropped: false,
                 children: Vec::new(),
             }),
             dropped: Condvar::new(),
+            refusing: AtomicBool::new(false),
             admitted,
         });
         let reaper = Arc::clone(&shared);
@@ -173,12 +183,11 @@ impl Job {
 
     /// Whether [`Job::shut_down`] has begun.
     pub(crate) fn is_shut_down(&self) -> bool {
-        lock(&self.shared.state).refusing
+        self.shared.refusing.load(Ordering::SeqCst)
     }
 
-    /// Refuses new workers from now on, then [`Job::terminate`]s. A start either registered its
-    /// child before the refusal, under [`crate::platform::spawn_lock`], and so is ended, or sees
-    /// the refusal.
+    /// Refuses new workers from now on, then [`Job::terminate`]s, which ends every child a start
+    /// registered before the refusal.
     ///
     /// # Errors
     /// As [`Job::terminate`].
@@ -187,11 +196,12 @@ impl Job {
         self.terminate()
     }
 
-    /// Refuses new workers from now on: a start either registered its child before this, under
-    /// [`crate::platform::spawn_lock`], or sees the refusal.
+    /// Refuses new workers from now on, waiting for no lock, so teardown can call it on the
+    /// dispatcher. A spawn reads the refusal under the job's state lock and registers its child
+    /// before letting go of it, and a retirement after this takes that lock to list the children,
+    /// so each spawn is either refused or listed.
     pub(crate) fn refuse(&self) {
-        let _spawning = crate::platform::spawn_lock();
-        lock(&self.shared.state).refusing = true;
+        self.shared.refusing.store(true, Ordering::SeqCst);
     }
 
     /// Kills every registered child that's still running, then waits for their reaps until `by`.
@@ -275,7 +285,7 @@ impl Job {
         let argument = CString::new(arg)?;
         let _spawning = crate::platform::spawn_lock();
         let mut state = lock(&job.shared.state);
-        if state.refusing {
+        if job.shared.refusing.load(Ordering::SeqCst) {
             return Err(io::Error::other("the job was shut down"));
         }
         if auto_reaps() {
@@ -318,16 +328,13 @@ fn reaper_thread(reaper: Box<dyn FnOnce() + Send>) -> io::Result<()> {
         .map(drop)
 }
 
-/// The helpers' job if `file`'s helpers lock is free, starting only `image`; `file` back while
-/// another holder has the lock, or it can't be taken.
+/// The helpers' job if `file`'s helpers lock is free, starting only `image`.
 ///
 /// # Errors
-/// Inside `Ok`, as [`Job::admitted`].
+/// `file` back only while another holder has the lock; inside `Ok`, as
+/// [`HelpersLock::try_hold`] and [`Job::admitted`].
 pub(crate) fn admit_helpers(file: File, image: PathBuf) -> Result<io::Result<Job>, File> {
-    match HelpersLock::try_hold(file) {
-        Ok(lock) => Ok(Job::admitted(lock, image)),
-        Err((file, _)) => Err(file),
-    }
+    HelpersLock::try_hold(file).map(|held| held.and_then(|lock| Job::admitted(lock, image)))
 }
 
 impl Drop for Job {
@@ -640,6 +647,27 @@ impl Drop for Attributes {
     }
 }
 
+/// Refuses every kill of one pid, on every thread, until it drops.
+#[cfg(test)]
+#[must_use]
+pub(crate) struct KillRefused(libc::pid_t);
+
+#[cfg(test)]
+impl KillRefused {
+    pub(crate) fn new(pid: u32) -> Self {
+        let pid = libc::pid_t::try_from(pid).expect("a pid fits");
+        lock(&faults::REFUSED).push(pid);
+        Self(pid)
+    }
+}
+
+#[cfg(test)]
+impl Drop for KillRefused {
+    fn drop(&mut self) {
+        lock(&faults::REFUSED).retain(|&other| other != self.0);
+    }
+}
+
 #[cfg(test)]
 mod faults {
     use std::cell::Cell;
@@ -648,6 +676,8 @@ mod faults {
     thread_local! {
         /// Seen only on the thread that sets it; the reaper never sees it.
         pub(super) static REAPS_ITSELF: Cell<bool> = const { Cell::new(false) };
+        /// A held helpers lock's duplicate fails, on the thread that sets it.
+        pub(super) static DUP_FAILS: Cell<bool> = const { Cell::new(false) };
     }
 
     /// Pids whose kill is refused on every thread, the reaper's included.

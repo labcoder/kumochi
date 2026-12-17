@@ -2,6 +2,7 @@
 //! retries the edition's helpers lock and, once it holds it, makes the helpers' job and runs each
 //! registered start. It retries on its own thread, so nothing waits on it.
 
+use std::collections::VecDeque;
 use std::io;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -46,12 +47,16 @@ struct Shared {
 struct State {
     stopped: bool,
     job: Option<Arc<Job>>,
-    starts: Vec<Start>,
+    /// Starts not yet claimed. The gate claims one at a time under this state, so a stop either
+    /// drops a start unrun or finds it already claimed.
+    starts: VecDeque<Start>,
 }
 
 impl HelpersGate {
     /// Tries `admit` at once on the gate's own thread, then every `retry` while it says busy,
-    /// until [`HelpersGate::stop`]. A job that fails to start shuts the gate for this start.
+    /// until [`HelpersGate::stop`]. A job that fails to start shuts the gate for this start. The
+    /// thread runs inside the Tokio runtime the gate is opened in, if any, so a start can spawn
+    /// its supervisor's tasks there.
     ///
     /// # Errors
     /// Fails when the gate's thread can't start.
@@ -61,9 +66,13 @@ impl HelpersGate {
             wake: Condvar::new(),
         });
         let gate = Arc::clone(&shared);
+        let runtime = tokio::runtime::Handle::try_current().ok();
         std::thread::Builder::new()
             .name("helpers-gate".into())
-            .spawn(move || gate.run(&mut admit, retry))?;
+            .spawn(move || {
+                let _entered = runtime.as_ref().map(tokio::runtime::Handle::enter);
+                gate.run(&mut admit, retry);
+            })?;
         Ok(Self(shared))
     }
 
@@ -79,20 +88,23 @@ impl HelpersGate {
     pub(crate) fn when_open(&self, start: Start) {
         let mut state = lock(&self.0.state);
         if !state.stopped {
-            state.starts.push(start);
+            state.starts.push_back(start);
             self.0.wake.notify_one();
         }
     }
 
-    /// Teardown's start: no start runs from now on and the job, if the gate made one, refuses new
-    /// workers. The job comes back for its retirement.
+    /// Teardown's start, which waits for no lock but the gate's own: no start is claimed from now
+    /// on, those not yet claimed are dropped unrun, and the job, if the gate made one, refuses new
+    /// workers. A start claimed before this may still be running; its job refuses it from here on,
+    /// and any worker it started before is retired with the job, which comes back for that.
     pub(crate) fn stop(self) -> Option<Arc<Job>> {
         let mut state = lock(&self.0.state);
         state.stopped = true;
-        state.starts.clear();
+        let unclaimed = std::mem::take(&mut state.starts);
         let job = state.job.clone();
         drop(state);
         self.0.wake.notify_one();
+        drop(unclaimed);
         if let Some(job) = &job {
             job.refuse();
         }
@@ -108,7 +120,7 @@ impl Shared {
             if state.stopped {
                 return;
             }
-            if state.job.is_none() {
+            let Some(job) = state.job.clone() else {
                 drop(state);
                 let admitted = admit();
                 state = lock(&self.state);
@@ -122,35 +134,33 @@ impl Shared {
                         tracing::warn!(kind = ?error.kind(), "the helpers' job didn't start; helpers stay unavailable");
                         return;
                     }
-                    None if !std::mem::replace(&mut said, true) => {
-                        tracing::info!(
-                            "the edition's helpers lock is held; helpers are unavailable"
-                        );
+                    None => {
+                        if !std::mem::replace(&mut said, true) {
+                            tracing::info!(
+                                "the edition's helpers lock is held; helpers are unavailable"
+                            );
+                        }
+                        if !state.stopped {
+                            state = self
+                                .wake
+                                .wait_timeout(state, retry)
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .0;
+                        }
                     }
-                    None => {}
                 }
-            }
-            if let Some(job) = state.job.clone() {
-                let starts = std::mem::take(&mut state.starts);
-                drop(state);
-                for start in starts {
-                    start(Arc::clone(&job));
-                }
-                state = lock(&self.state);
-                if state.stopped || !state.starts.is_empty() {
-                    continue;
-                }
+                continue;
+            };
+            let Some(start) = state.starts.pop_front() else {
                 state = self
                     .wake
                     .wait(state)
                     .unwrap_or_else(PoisonError::into_inner);
-            } else if !state.stopped {
-                state = self
-                    .wake
-                    .wait_timeout(state, retry)
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .0;
-            }
+                continue;
+            };
+            drop(state);
+            start(job);
+            state = lock(&self.state);
         }
     }
 }

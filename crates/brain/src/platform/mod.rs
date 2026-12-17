@@ -460,6 +460,8 @@ pub(crate) use pipe::{BridgeConnectError, ClientRefused};
 pub(crate) use pipe::{PipeClient, bridge_peer, client_image, open_bridge, shell_connection};
 #[cfg(not(windows))]
 pub use pipe::{PipeServer, create_owner_only, session_id};
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use process::KillRefused;
 #[cfg(all(target_os = "macos", debug_assertions, feature = "test-support"))]
 pub use process::group_parent_fixture;
 pub(crate) use process::spawn_if;
