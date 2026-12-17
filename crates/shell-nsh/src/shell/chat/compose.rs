@@ -397,6 +397,13 @@ impl Shell {
     /// by then are cancelled. Later turns, and another hold, keep going. A press whose visit is
     /// gone retires only its hold.
     fn stop_for(&mut self, stop: StopFor, visit: Option<&Visit>) {
+        self.stop_for_pair(stop, visit);
+        // A cancel is retried and a stop is not, so the press's own stops go first.
+        self.send_preview_cancels();
+    }
+
+    /// [`Self::stop_for`]'s stops, before the preview cancels they yield to.
+    fn stop_for_pair(&mut self, stop: StopFor, visit: Option<&Visit>) {
         let now = Instant::now();
         if let Some(gesture) = stop.waiting_hold {
             self.drain_hold_gave_way(stop.pair, gesture, now);
@@ -415,8 +422,8 @@ impl Shell {
         if visit.is_none() {
             return end_hold(&self.chat);
         }
-        // Stop cancels what the answer asked for, as Esc does.
-        self.retire_previews();
+        // Stop cancels what the answer asked for, as Esc does, but its own stops go first.
+        self.queue_preview_retirement();
         if let Some(permit) = stop.cover {
             let covering = (self.chat.0.borrow().compose.covering.as_ref()).map(ScreenSend::press);
             if covering == Some((stop.pair, Some(permit))) {

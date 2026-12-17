@@ -184,3 +184,74 @@ fn a_stop_retires_the_open_visits_previews() {
         .collect();
     assert_eq!(cancels, [ControlToBrain::CancelLinkPreview { request }]);
 }
+
+/// A Stop keeps the last control slot for itself: a retryable preview cancel waits in the
+/// retirement queue instead of taking it. Mutation: send the cancels before the press's Stop.
+#[test]
+fn a_preview_cancel_yields_the_last_control_slot_to_stop() {
+    use kumochi_protocol::message::ThreadOp;
+
+    let mut chat = chat_open();
+    let heard = chat.shell.link.record_controls_bounded();
+    let _ = chat.send("first");
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Thinking));
+    let key = RowKey::Answer(RunId(5));
+    let url = "https://example.com/page";
+    let _ = chat.shell.native(
+        NativeEvent::Chat(
+            chat.visit.clone(),
+            ChatInput::LoadPreview {
+                key,
+                url: url.to_owned(),
+            },
+        ),
+        Instant::now(),
+    );
+    let request = controls_of(&heard)
+        .into_iter()
+        .find_map(|control| match control {
+            ControlToBrain::LinkPreview { request, .. } => Some(request),
+            _ => None,
+        })
+        .expect("the click asks the brain for the preview");
+    let stop = chat.stop_press();
+    drop(controls_of(&heard));
+    let pair = chat.shell.session.clone().expect("connected");
+    let filler = || {
+        ControlToBrain::ThreadOp(ThreadOp::AcknowledgeDone {
+            thread: ThreadId(99),
+            run: RunId(1),
+        })
+    };
+    while chat.shell.link.send_control(&pair, filler()) {}
+    // One slot free: the Stop can go, and its retryable cancel cannot.
+    assert!(heard.try_recv().is_ok());
+
+    chat.ask(stop);
+
+    let sent = controls_of(&heard);
+    assert_eq!(
+        sent.last(),
+        Some(&plain_stop(5)),
+        "the Stop took the last slot"
+    );
+    assert!(
+        sent[..sent.len() - 1]
+            .iter()
+            .all(|control| matches!(control, ControlToBrain::ThreadOp(_)))
+    );
+    assert!(
+        chat.shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Next(Next::Wake(_)))),
+        "the refused cancel waits for a retry"
+    );
+
+    chat.shell.send_preview_cancels();
+    assert_eq!(
+        controls_of(&heard),
+        [ControlToBrain::CancelLinkPreview { request }],
+        "the cancel goes once a slot frees"
+    );
+}
