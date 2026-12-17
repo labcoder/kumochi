@@ -3229,7 +3229,10 @@ keyboard or a live screen offer. Without both, no shortcut screenshot can be tak
 this session; the saved choice may apply after a restart. With both, the copy describes what an
 eligible default hold may send and notes that the local Claude Code process may keep a copy.
 This does not grant capture: the hold still needs its setting, recipient, cover and watch checks.
-"Your data" holds Clear Kumo's chat, then Delete everything. Privacy ends with Your files: its
+"Your data" holds Clear Kumo's chat, then Delete everything. Under them it says when the brain
+still owes physical cleanup, so old copies of deleted history are known to stay on disk until it
+can run; the readout is the live `HistoryCleanupPending` bit kept by shell-core's `Runs`
+(`history_cleanup_pending`), not a Clear receipt. Privacy ends with Your files: its
 Open folder sends `PrivacyPress::OpenFolder`, which the pump admits like the switch and turns
 into `Next::ProfileFolder`. The root asks shell-core's `platform::profile_folder` on the blocking
 pool for this edition's product folder in the per-user data root (`%LOCALAPPDATA%` on Windows,

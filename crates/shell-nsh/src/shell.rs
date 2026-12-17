@@ -2399,6 +2399,17 @@ impl Shell {
                 self.main_chat_cleared(generation, request, thread, outcome);
                 None
             }
+            // The store's physical cleanup debt, on reconnect and on change: Privacy says the
+            // old copies stay until it can run.
+            LinkEvent::HistoryCleanupPending {
+                generation,
+                pending,
+            } => {
+                self.chat
+                    .runs_mut()
+                    .receive_history_cleanup_pending(generation, pending);
+                None
+            }
             LinkEvent::SpokenRepliesDefaulted { generation, view } => {
                 self.receive_settings(generation, view, Update::SpokenRepliesDefaulted);
                 None
@@ -2501,7 +2512,6 @@ impl Shell {
             | LinkEvent::VoicePreviewReady { .. }
             | LinkEvent::KeyStage { .. }
             | LinkEvent::GitHubError { .. }
-            | LinkEvent::HistoryCleanupPending { .. }
             // `erase_heard` took it.
             | LinkEvent::ProfileErase { .. }
             // `chat_heard` took it.
