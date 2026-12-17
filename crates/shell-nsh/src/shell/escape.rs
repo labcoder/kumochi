@@ -425,7 +425,11 @@ impl Shell {
     /// [`Self::escape`] decides it for the key.
     /// None while the press would go to something else first.
     pub(super) fn escape_control(&self, now: Instant) -> Option<Escape> {
-        if !(self.plain_escape.refused || self.plain_escape.failed) || !self.escape_wanted(now) {
+        // A stored drawing takes the press, and its row offers Cancel or Hide instead.
+        if !(self.plain_escape.refused || self.plain_escape.failed)
+            || !self.escape_wanted(now)
+            || self.preview_up()
+        {
             return None;
         }
         let EscapeTaker::Panel(panel) = self.escape_taker(Panel::Closed) else {

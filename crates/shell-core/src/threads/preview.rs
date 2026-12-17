@@ -55,6 +55,8 @@ enum State {
 
 #[derive(Debug)]
 struct Ask {
+    /// This ask among every press's, so a row's Cancel or Hide names the ask it showed.
+    id: u32,
     /// None until the history's pump sends it.
     request: Option<u32>,
     key: DrawingKey,
@@ -66,12 +68,16 @@ struct Ask {
 #[derive(Debug, Default)]
 pub(super) struct Previews {
     ask: Option<Ask>,
+    /// The last ask's id.
+    last: u32,
 }
 
 impl Previews {
     /// Asks for `key` from `view`'s history; its pump sends the request.
     pub(super) fn ask(&mut self, key: DrawingKey, view: View) {
+        self.last = self.last.wrapping_add(1);
         self.ask = Some(Ask {
+            id: self.last,
             request: None,
             key,
             view,
@@ -103,9 +109,19 @@ impl Previews {
 
     /// Whether `key` is asked for now: a second press doesn't ask again.
     pub(super) fn asks(&self, key: DrawingKey) -> bool {
+        self.active().is_some_and(|ask| ask.key == key)
+    }
+
+    /// The ask still coming or ready to show; one left unavailable only offers a retry.
+    fn active(&self) -> Option<&Ask> {
         self.ask
             .as_ref()
-            .is_some_and(|ask| ask.key == key && !matches!(ask.state, State::Unavailable))
+            .filter(|ask| !matches!(ask.state, State::Unavailable))
+    }
+
+    /// The id of the ask still coming or ready to show.
+    pub(super) fn active_id(&self) -> Option<u32> {
+        self.active().map(|ask| ask.id)
     }
 
     /// One part of `request`, of `bytes` with its header. Whether it ends the request, which
@@ -160,13 +176,14 @@ impl Previews {
             .and_then(|ask| ask.request)
     }
 
-    pub(super) fn shown(&self, key: DrawingKey) -> Option<Preview> {
+    pub(super) fn shown(&self, key: DrawingKey) -> Option<(Preview, u32)> {
         let ask = self.ask.as_ref().filter(|ask| ask.key == key)?;
-        Some(match ask.state {
+        let preview = match ask.state {
             State::Asking(_) => Preview::Asking,
             State::Ready(_) => Preview::Ready,
             State::Unavailable => Preview::Unavailable,
-        })
+        };
+        Some((preview, ask.id))
     }
 
     /// The drawing owner couldn't show `request`.

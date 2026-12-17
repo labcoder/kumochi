@@ -5,6 +5,8 @@
 
 use kumochi_protocol::message::{SceneId, ThreadId};
 
+use kumochi_shell_core::link::Session;
+
 use super::super::{Scenes, Shell};
 use super::{Model, Visit};
 
@@ -29,10 +31,13 @@ impl Model {
 }
 
 impl Shell {
-    /// A drawing may be asked for or shown at `visit`: its host admits it, which no erase under
-    /// way does, and a drawing owner is in place.
+    /// A drawing may be asked for or shown at `visit`: its pair is open, its host admits it,
+    /// which no erase under way does, and a drawing owner is in place. The pair closes before
+    /// its end reaches the pump, so a replay answered between is never shown.
     fn drawing_admitted(&self, visit: &Visit) -> bool {
-        self.admits_chat(visit.host()) && matches!(self.scenes, Scenes::Drawn(_))
+        self.session.as_ref().is_some_and(Session::open)
+            && self.admits_chat(visit.host())
+            && matches!(self.scenes, Scenes::Drawn(_))
     }
 
     /// A work row's Show drawing: the conversation's history asks for the stored drawing, which
@@ -53,11 +58,14 @@ impl Shell {
         }
     }
 
-    /// Hide drawing at `visit`, or Esc with none: the asked drawing goes, and the host with it.
-    pub(in crate::platform::shell) fn hide_drawing(&mut self, visit: Option<&Visit>) {
+    /// A row's Cancel or Hide for its ask at `visit`, or Esc naming none: the asked drawing
+    /// goes, and the host with it. A row's press for an ask since replaced takes nothing.
+    pub(in crate::platform::shell) fn hide_drawing(&mut self, row: Option<(&Visit, u32)>) {
         {
             let mut m = self.chat.0.borrow_mut();
-            if visit.is_some_and(|visit| m.drawing.as_ref() != Some(visit)) {
+            if let Some((visit, ask)) = row
+                && (m.drawing.as_ref() != Some(visit) || m.threads.drawing_ask() != Some(ask))
+            {
                 return;
             }
             m.drawing = None;
@@ -67,13 +75,15 @@ impl Shell {
         self.follow_preview();
     }
 
-    /// A stored drawing is asked for or shown, so Esc takes it and nothing else.
+    /// A stored drawing is still coming or shown, so Esc takes it and nothing else. One left
+    /// unavailable only offers a retry and takes no press.
     pub(in crate::platform::shell) fn preview_up(&self) -> bool {
         let shown = match &self.scenes {
             Scenes::Drawn(drawings) => drawings.presenter().preview().is_some(),
             Scenes::Refused(_) => false,
         };
-        shown || self.chat.0.borrow().drawing.is_some()
+        let m = self.chat.0.borrow();
+        shown || (m.drawing.is_some() && m.threads.drawing_ask().is_some())
     }
 
     /// Keeps the drawing owner to the drawing its owner still may show: revokes the ask once its

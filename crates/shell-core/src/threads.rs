@@ -1291,6 +1291,11 @@ impl Threads {
         true
     }
 
+    /// The id of the ask still coming or ready to show, from either history.
+    pub fn drawing_ask(&self) -> Option<u32> {
+        self.reads.borrow().previews.active_id()
+    }
+
     /// The asked drawing's thread, while this history asked it and still has that thread open.
     pub fn asked_drawing(&self) -> Option<ThreadId> {
         let thread = self.reads.borrow().previews.asked_in(self.view)?;
@@ -1316,8 +1321,9 @@ impl Threads {
         })
     }
 
-    /// What the open history's drawing `scene` shows, while it is the one asked for.
-    pub fn drawing_preview(&self, scene: SceneId) -> Option<Preview> {
+    /// What the open history's drawing `scene` shows while it is the one asked for, and that
+    /// ask's id.
+    pub fn drawing_preview(&self, scene: SceneId) -> Option<(Preview, u32)> {
         let thread = self.open?;
         self.reads
             .borrow()

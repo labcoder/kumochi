@@ -1440,7 +1440,13 @@ fn a_row_offers_each_stored_drawing_once_but_not_one_on_screen() {
     assert_eq!(
         drawings(&chat),
         [
-            offered(8, Some(crate::threads::Preview::Asking)),
+            offered(
+                8,
+                Some((
+                    crate::threads::Preview::Asking,
+                    threads.drawing_ask().expect("asked")
+                ))
+            ),
             None,
             None,
             None

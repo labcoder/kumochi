@@ -105,8 +105,8 @@ pub(crate) enum Input {
     CarryOn(EventId),
     /// A work row's Show drawing, for a stored drawing its work made.
     ShowDrawing(SceneId),
-    /// Hide drawing, for the one shown again.
-    HideDrawing,
+    /// A row's Cancel or Hide drawing, naming the ask it showed.
+    HideDrawing(u32),
     /// A saved issue's Dismiss.
     IssueDismiss(DraftId),
     /// A saved issue's Check again, for an outcome it couldn't confirm.
@@ -694,7 +694,7 @@ impl Chat {
             Input::Repeat(..)
             | Input::CarryOn(_)
             | Input::ShowDrawing(_)
-            | Input::HideDrawing
+            | Input::HideDrawing(_)
             | Input::LoadPreview { .. }
             | Input::PickModel
             | Input::IssueDismiss(_)
@@ -979,8 +979,8 @@ impl Shell {
             self.carry_on_from_chat(&visit, event);
         } else if let Input::ShowDrawing(scene) = input {
             self.show_drawing(&visit, scene);
-        } else if let Input::HideDrawing = input {
-            self.hide_drawing(Some(&visit));
+        } else if let Input::HideDrawing(ask) = input {
+            self.hide_drawing(Some((&visit, ask)));
         } else if let Input::PickModel = input {
             if self.chat.card() == Some(Card::PlanUsedUp { pick: true }) {
                 let pick = compose::Input::Pick(pick::PickInput::Open);

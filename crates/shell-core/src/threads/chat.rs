@@ -108,8 +108,8 @@ pub struct WorkRow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RowDrawing {
     pub scene: SceneId,
-    /// None until it is the drawing asked for.
-    pub preview: Option<super::Preview>,
+    /// None until it is the drawing asked for; then how far it got, and its ask's id.
+    pub preview: Option<(super::Preview, u32)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

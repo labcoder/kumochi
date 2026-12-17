@@ -21,6 +21,8 @@ use crate::platform::shell::chat::{self, Host, TasksInput, Visit};
 use crate::platform::shell::drawing_tests::{answered_paint, key_escape, opens, prepare};
 
 const SCENE: SceneId = SceneId(7);
+/// A second stored drawing in the same history.
+const OTHER: SceneId = SceneId(8);
 const KUMO: ThreadId = ThreadId(1);
 
 struct Drawn {
@@ -88,8 +90,16 @@ impl Drawn {
             .expect("the history is read")
     }
 
-    /// `thread`'s history, one stored step of `SCENE`.
+    /// `thread`'s history, a stored step of `SCENE` and one of `OTHER`.
     fn page(&mut self, request: u32, thread: ThreadId) {
+        let step = |id, scene| PageEvent {
+            id: EventId(id),
+            created_ms: 0,
+            run: Some(RunId(1)),
+            kind: PageEventKind::NoVisual { scene },
+            text: String::new(),
+            cut: false,
+        };
         let _ = self.shell.apply(LinkEvent::Data {
             generation: 1,
             bytes: 40,
@@ -97,22 +107,20 @@ impl Drawn {
                 request,
                 thread,
                 next: None,
-                events: vec![PageEvent {
-                    id: EventId(1),
-                    created_ms: 0,
-                    run: Some(RunId(1)),
-                    kind: PageEventKind::NoVisual { scene: SCENE },
-                    text: String::new(),
-                    cut: false,
-                }],
+                events: vec![step(2, OTHER), step(1, SCENE)],
             },
         });
         self.shell.chat_settle(Instant::now());
     }
 
-    /// The row's Show drawing, as the view sends it, and the preview requests the pump sent.
+    /// The row's Show drawing for `SCENE`, as the view sends it, and the preview requests the
+    /// pump sent.
     fn press(&mut self) -> Vec<(u32, ThreadId, SceneId)> {
-        let input = chat::Input::ShowDrawing(SCENE);
+        self.press_on(SCENE)
+    }
+
+    fn press_on(&mut self, scene: SceneId) -> Vec<(u32, ThreadId, SceneId)> {
+        let input = chat::Input::ShowDrawing(scene);
         let _ = (self.shell).native(NativeEvent::Chat(self.visit.clone(), input), Instant::now());
         self.shell.chat_settle(Instant::now());
         std::iter::from_fn(|| self.sent.try_recv().ok())
@@ -157,10 +165,14 @@ impl Drawn {
     }
 
     fn reply(&mut self, request: u32, thread: ThreadId) {
+        self.answer(whole(request, thread, SCENE));
+    }
+
+    fn answer(&mut self, message: DataToShell) {
         let _ = self.shell.apply(LinkEvent::Data {
             generation: 1,
             bytes: 200,
-            message: whole(request, thread),
+            message,
         });
         self.shell.drawn();
         self.shell.chat_settle(Instant::now());
@@ -179,6 +191,11 @@ impl Drawn {
         self.shell.drawn();
     }
 
+    /// The active ask's id.
+    fn ask(&self) -> Option<u32> {
+        self.shell.chat.read(|threads, _, _| threads.drawing_ask())
+    }
+
     fn retired(&self, host: HostId) -> bool {
         self.stage
             .controls()
@@ -187,14 +204,14 @@ impl Drawn {
     }
 }
 
-fn whole(request: u32, thread: ThreadId) -> DataToShell {
+fn whole(request: u32, thread: ThreadId, scene: SceneId) -> DataToShell {
     DataToShell::ScenePreview {
         request,
         thread,
         part: ScenePreviewPart::Chunk(ScenePreviewChunk {
-            descriptor: Some(SceneDescriptorV1::new(SCENE, 1, 1, 1).expect("one step")),
+            descriptor: Some(SceneDescriptorV1::new(scene, 1, 1, 1).expect("one step")),
             chunk: SceneSnapshotChunk {
-                scene: SCENE,
+                scene,
                 revision: 1,
                 ordinal: 0,
                 header: Some(header()),
@@ -260,8 +277,9 @@ fn leaving_the_asking_visit_takes_its_drawing_down() {
     let mut drawn = kumo_named();
     let host = drawn.shown(KUMO);
     let stale = Visit::new(Host::Panel(1));
+    let ask = drawn.ask().expect("the shown drawing's ask");
     let _ = (drawn.shell).native(
-        NativeEvent::Chat(stale, chat::Input::HideDrawing),
+        NativeEvent::Chat(stale, chat::Input::HideDrawing(ask)),
         Instant::now(),
     );
     drawn.settle();
@@ -379,4 +397,130 @@ fn a_failed_paint_of_the_stored_drawing_returns_the_host() {
     assert_eq!(drawn.preview(), (None, false));
     assert!(drawn.retired(host));
     assert_eq!(controls(&drawn.heard), []);
+}
+
+/// A refused ask leaves its row's retry but takes no Esc: plain Esc is let go and the next press
+/// goes on, as does one after live drawing took the host from a shown drawing. Mutation: count
+/// the retry notice as an active drawing.
+#[test]
+fn a_drawing_that_could_not_show_takes_no_esc() {
+    let mut drawn = kumo_named();
+    let [(request, ..)] = drawn.press()[..] else {
+        panic!("one request");
+    };
+    assert!(
+        drawn.shell.escape_held(Instant::now()),
+        "held while it comes"
+    );
+    drawn.answer(DataToShell::ScenePreview {
+        request,
+        thread: KUMO,
+        part: ScenePreviewPart::Refused,
+    });
+    drawn.settle();
+    let unavailable = drawn
+        .shell
+        .chat
+        .read(|threads, _, _| threads.drawing_preview(SCENE).map(|(preview, _)| preview));
+    assert_eq!(
+        unavailable,
+        Some(kumochi_shell_core::threads::Preview::Unavailable)
+    );
+    assert!(!drawn.shell.preview_up());
+    assert!(!drawn.shell.escape_held(Instant::now()), "Esc is let go");
+
+    let mut drawn = kumo_named();
+    let _ = drawn.shown(KUMO);
+    let _ = drawn.shell.apply(LinkEvent::SceneData {
+        generation: 1,
+        frame: kumochi_scene::deferred::Deferred::new(
+            DataToShell::SceneBegin {
+                scene: SceneId(1),
+                header: header(),
+            },
+            0,
+        ),
+        bytes: 40,
+    });
+    drawn.settle();
+    assert_eq!(drawn.preview(), (None, false), "live drawing took the host");
+    assert!(
+        !drawn.shell.preview_up(),
+        "the next Esc goes to the live drawing"
+    );
+}
+
+/// A replay that answers after the pair closed, before its end reaches the pump, never opens the
+/// host. Mutation: admit a drawing without an open pair.
+#[test]
+fn a_replay_after_the_pair_closed_never_opens_the_host() {
+    let mut drawn = kumo_named();
+    let [(request, ..)] = drawn.press()[..] else {
+        panic!("one request");
+    };
+    drawn.reply(request, KUMO);
+    drawn.shell.session.as_ref().expect("connected").close();
+    assert_eq!(
+        prepare(&mut drawn.shell, &drawn.jobs),
+        1,
+        "the replay answers"
+    );
+    drawn.shell.drawn();
+    assert_eq!(opens(&drawn.stage), [], "the host never opens");
+    assert_eq!(drawn.preview(), (None, false));
+}
+
+/// A row's Cancel for an ask since replaced takes nothing: the newer drawing still shows.
+/// Mutation: let any Cancel or Hide at the visit count.
+#[test]
+fn a_stale_cancel_leaves_the_newer_drawing() {
+    let mut drawn = kumo_named();
+    let [_] = drawn.press()[..] else {
+        panic!("one request");
+    };
+    let first = drawn.ask().expect("the first ask");
+    let [(request, KUMO, OTHER)] = drawn.press_on(OTHER)[..] else {
+        panic!("the second drawing is asked for");
+    };
+    let _ = (drawn.shell).native(
+        NativeEvent::Chat(drawn.visit.clone(), chat::Input::HideDrawing(first)),
+        Instant::now(),
+    );
+    drawn.settle();
+    assert_ne!(drawn.ask(), None, "the newer ask stands");
+    drawn.answer(whole(request, KUMO, OTHER));
+    assert_eq!(
+        prepare(&mut drawn.shell, &drawn.jobs),
+        1,
+        "the newer drawing replays"
+    );
+    drawn.shell.drawn();
+    assert_eq!(drawn.preview(), (Some(request), true));
+}
+
+/// With plain Esc refused and an answer running, the peek offers no Stop while a stored drawing
+/// takes the press, since a press would only hide it; the row's Hide does. Mutation: project the
+/// ordinary decision.
+#[test]
+fn the_esc_fallback_offers_no_stop_it_would_not_do() {
+    let mut drawn = kumo_named();
+    let _ = drawn.shown(KUMO);
+    let _ = drawn.shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(9),
+        thread: KUMO,
+        phase: kumochi_protocol::message::Phase::Thinking,
+        error: None,
+        origin: None,
+    });
+    drawn.shell.plain_escape.refused = true;
+    assert_eq!(drawn.shell.escape_control(Instant::now()), None);
+    let ask = drawn.ask().expect("the shown drawing's ask");
+    let _ = (drawn.shell).native(
+        NativeEvent::Chat(drawn.visit.clone(), chat::Input::HideDrawing(ask)),
+        Instant::now(),
+    );
+    drawn.settle();
+    assert_eq!(drawn.preview(), (None, false));
+    assert!(drawn.shell.chat.runs().working(), "the answer still runs");
 }

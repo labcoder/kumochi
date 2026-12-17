@@ -101,17 +101,17 @@ fn drawings(list: List, work: WorkRow) -> View {
         |row, (drawing, n)| {
             let show = strings.counted(Text::ThreadDrawingShow, if numbered { n } else { 0 });
             let (note, label, input) = match drawing.preview {
-                Some(Preview::Asking) => (
+                Some((Preview::Asking, ask)) => (
                     Some(Text::ThreadDrawingAsking),
                     strings.get(Text::ThreadDrawingCancel),
-                    Input::HideDrawing,
+                    Input::HideDrawing(ask),
                 ),
-                Some(Preview::Ready) => (
+                Some((Preview::Ready, ask)) => (
                     None,
                     strings.get(Text::ThreadDrawingHide),
-                    Input::HideDrawing,
+                    Input::HideDrawing(ask),
                 ),
-                Some(Preview::Unavailable) => (
+                Some((Preview::Unavailable, _)) => (
                     Some(Text::ThreadDrawingUnavailable),
                     show,
                     Input::ShowDrawing(drawing.scene),

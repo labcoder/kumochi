@@ -1205,12 +1205,16 @@ the request with its pages, and the visit is kept as `Model::drawing`. `follow_p
 the owner before anything else, at the start of each host settle (`Shell::drawn`) and again in
 `chat_settle` after the hosts are checked: it revokes the ask once the visit is gone or no longer
 admitted, the conversation moved to another history or thread, that thread's Clear or delete is
-under way, or an erase is requested. Then it hands the whole log to `Driver::show_preview`,
+under way, an erase is requested, or the pair has closed: a replay answered after the session
+closed but before its end reaches the pump never opens the host. Then it hands the whole log to `Driver::show_preview`,
 takes down a drawing no longer wanted, and marks the ask unavailable when the presenter refused
 it or stopped showing it; a change made in `chat_settle` asks the pump to wake at once, so the
-host follows in the next turn rather than at an unrelated event. Hide counts only from the visit
-that asked. While a drawing is asked for or shown, Esc after a hold, consent, question or voice
-sample takes it down and nothing else, and plain Esc is held for it. The rules are in
+host follows in the next turn rather than at an unrelated event. Each ask carries an id
+(`Threads::drawing_ask`), and a row's Cancel or Hide names it, so it counts only from the visit
+that asked and only for that ask, never for a newer one. While a drawing is still coming or
+shown, Esc after a hold, consent, question or voice sample takes it down and nothing else, and
+plain Esc is held for it; an unavailable ask only offers its retry and takes no press. The peek's
+fallback Esc control (`escape_control`) stays away meanwhile, since a press would only hide it. The rules are in
 [presence.md](presence.md#a-stored-drawing-shown-again).
 
 ## The hidden window's binding
