@@ -327,9 +327,38 @@ pub(super) struct Pump {
     pub(super) held_until: Option<(u64, Instant)>,
     /// The reader's turn whose read is out, until it lands or ends.
     turned: Option<Sent>,
+    /// The task whose rename editor is open, as the view reported it: Esc reaches that edit
+    /// while it is the task shown, whether or not its field has the focus.
+    renaming: Option<ThreadId>,
 }
 
 impl Pump {
+    /// `thread`'s rename editor opened.
+    pub(super) fn rename_started(&mut self, thread: ThreadId) {
+        self.renaming = Some(thread);
+    }
+
+    /// `thread`'s editor closed without an answer; another task's leaves this one.
+    pub(super) fn rename_ended(&mut self, thread: ThreadId) {
+        if self.renaming == Some(thread) {
+            self.renaming = None;
+        }
+    }
+
+    /// The thread whose open rename editor Esc reaches, and clears: only while it is the task
+    /// shown, since a task change hides the editor.
+    pub(super) fn renaming(&self) -> Option<ThreadId> {
+        let thread = self.renaming?;
+        matches!(self.open, Open::Task(id) if id == thread).then_some(thread)
+    }
+
+    /// Takes the open rename, for Esc's cancel of it.
+    pub(super) fn rename_cancelled(&mut self) -> Option<ThreadId> {
+        let thread = self.renaming()?;
+        self.renaming = None;
+        Some(thread)
+    }
+
     /// Whether `thread`'s card shows under Needs you, where its reply answers in place.
     pub(super) fn needs_you(&self, thread: ThreadId) -> bool {
         self.told.needs_you(thread)
