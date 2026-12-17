@@ -38,6 +38,26 @@ pub(super) fn keys_wired_for(report: Report) -> bool {
     report.get(Role::Keys) == Capability::Available
 }
 
+#[cfg(test)]
+/// Puts the entered runtime's section in the state `report` gives it before any loss: armed
+/// where it wires `Keys`, unwired where it doesn't. Tests state their host instead of inheriting
+/// the one they run on.
+pub(crate) fn report_keys(report: Report) {
+    let role = if keys_wired_for(report) {
+        KeysState::Armed
+    } else {
+        KeysState::Unwired
+    };
+    global::<Section>().set(Section::project(&Binding::default(), role));
+}
+
+#[cfg(test)]
+/// Arms the entered runtime's keys, as a host whose report wires them does, so a loss fixture
+/// states the keys it loses.
+pub(crate) fn arm_keys() {
+    report_keys(Report::wired(&[Role::Keys]));
+}
+
 /// Whether the dock's keys are heard now, as the pump last published them: a binding that reads
 /// it follows a later loss, so a hint names the chord only while holding it works.
 pub(crate) fn keys_heard() -> bool {
@@ -611,6 +631,21 @@ pub(super) mod tests {
             REQUESTED.store(self.before.0, Ordering::SeqCst);
             ACTIVE.store(self.before.1, Ordering::SeqCst);
             CLOSED_THROUGH.store(self.before.2, Ordering::SeqCst);
+        }
+    }
+
+    /// A host's report decides the section's first state, so only wired keys are armed and can
+    /// later be lost. Mutations: always armed; always unwired.
+    #[test]
+    fn a_report_without_keys_starts_unwired_and_one_with_keys_starts_armed() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        for (report, armed) in [
+            (Report::wired(&[]), false),
+            (Report::wired(&[Role::Keys]), true),
+        ] {
+            report_keys(report);
+            assert_eq!(global::<Section>().get().can_listen(), armed);
         }
     }
 

@@ -577,3 +577,90 @@ fn a_stop_with_no_visit_revokes_nothing_and_posts_nothing() {
         Ok(NativeEvent::Compose(asked, compose::Input::Stop(posted))) if asked == visit && posted == stop
     ));
 }
+
+/// The panel's header with a status, laid out at the panel's width.
+struct Worded;
+
+const WIDTH: f32 = 520.0;
+const STATUS: &str = "Waiting for your answer";
+
+impl nsh_core::element::Component for Worded {
+    type Props = ();
+    type Event = nsh_core::element::NoEvent;
+
+    fn view((): (), _: nsh_core::element::Scope<Self::Event>) -> impl IntoElement {
+        let header = Header {
+            navigation: signal(Navigation::default()),
+            admitted: signal(true),
+            targets: None,
+        };
+        typing_view::header(
+            header.navigation,
+            header.admitted,
+            std::array::from_fn(|_| nsh_core::element::element_ref()),
+            || Some(STATUS.into()),
+            (|| false, || 0),
+            |_, _| {},
+            host_controls(HostKind::Panel, header, ViewState::new(), |_| {}, None),
+        )
+    }
+}
+
+/// Where `node` sits in the root: its frame moved by every parent's origin.
+fn placed(items: &[nsh_core::MountItem], node: nsh_core::NodeId) -> (f32, f32) {
+    use nsh_core::MountItem;
+    let frame = |id| {
+        items.iter().rev().find_map(|item| match item {
+            MountItem::Frame { id: laid, frame } if *laid == id => Some(*frame),
+            _ => None,
+        })
+    };
+    let own = frame(node).expect("the node was laid out");
+    let (mut left, mut id) = (own.origin.x.0, node);
+    while let Some(parent) = items.iter().find_map(|item| match item {
+        MountItem::Insert { parent, child, .. } if *child == id => Some(*parent),
+        _ => None,
+    }) {
+        left += frame(parent).map_or(0.0, |outer| outer.origin.x.0);
+        id = parent;
+    }
+    (left, left + own.size.width.0)
+}
+
+/// OSC-1775: a long status gives way, cut to one line, and never pushes Open as window past
+/// the panel's edge. Mutations: let the status keep its width or wrap, or let the host's
+/// controls shrink below the button.
+#[test]
+fn a_long_status_is_cut_to_one_line_and_open_as_window_stays_inside() {
+    use nsh_core::{Core, MountItem, Points, Size as Extent};
+    let mut core = Core::new(
+        crate::platform::TextEngine::default(),
+        Extent::new(Points(WIDTH), Points(60.0)),
+    );
+    core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+    core.mount_root(&nsh_core::element::Root::new::<Worded>(|| ()));
+    let items = core.commit().expect("the header").items;
+    let text_of = |words: &str| {
+        items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == words => {
+                    Some((*id, text.max_lines, text.ellipsize))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no text reads {words:?}"))
+    };
+    let (status, lines, cut) = text_of(STATUS);
+    let (_, status_right) = placed(&items, status);
+    let (button_left, button_right) = placed(&items, text_of("Open as window").0);
+    assert!(
+        button_right <= WIDTH,
+        "the button ends at {button_right} of {WIDTH}"
+    );
+    assert!(
+        status_right <= button_left,
+        "the status ends at {status_right}, the button starts at {button_left}"
+    );
+    assert_eq!((lines, cut), (1, nsh_core::EllipsizeMode::Tail));
+}

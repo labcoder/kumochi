@@ -594,8 +594,9 @@ fn host_controls(
                 move || header_face(kumo.clone(), settings.appearance.saved, settings.heard),
             )
         })),
+        // Grows into the room left but never shrinks below the button; the status gives way.
         view()
-            .flex_1()
+            .flex_grow(1.0)
             .h_full()
             .flex_row()
             .items_center()

@@ -332,6 +332,40 @@ pub enum SettingsOp {
     SetWarnOnWorkingQuit(bool),
 }
 
+impl SettingsOp {
+    /// Whether this change can end an active hold's consent: the settings a hold's admission
+    /// depends on. Every operation is listed, so a new one is a compile error until classified.
+    #[must_use]
+    pub const fn changes_hold_consent(&self) -> bool {
+        match self {
+            Self::SetTalkBack(_)
+            | Self::SetShowScreen(_)
+            | Self::SetScreenHolds(_)
+            | Self::InstallVoice(VoicePart::SpokenReplies) => true,
+            Self::SetAssistantName(_)
+            | Self::SetUserName(_)
+            | Self::FinishOnboarding
+            | Self::SetMaxFrameRate(_)
+            | Self::SetDefaultModel(_)
+            | Self::SetDockPosition(_)
+            | Self::SetTaskbar(_)
+            | Self::SetSttUnload(_)
+            | Self::InstallVoice(_)
+            | Self::RemoveVoice(_)
+            | Self::CancelVoiceInstall
+            | Self::SetHoldToTalk(_)
+            | Self::CompleteOnboardingStep(_)
+            | Self::LoadSpeechInput
+            | Self::SetShortcut(_)
+            | Self::SetLook(_)
+            | Self::SetBackdrop(_)
+            | Self::SetKumoRate(_)
+            | Self::SetMicrophone(_)
+            | Self::SetWarnOnWorkingQuit(_) => false,
+        }
+    }
+}
+
 /// The initial held-speech choice, also used by older settings files without the key.
 pub const DEFAULT_HOLD_TO_TALK: bool = true;
 
@@ -921,5 +955,32 @@ mod tests {
         let bytes = postcard::to_allocvec(&"  Kumo \t").expect("encodes");
         let name: AssistantName = postcard::from_bytes(&bytes).expect("decodes");
         assert_eq!(name.as_str(), "Kumo");
+    }
+
+    #[test]
+    fn hold_consent_is_classified_once_for_both_processes() {
+        // The classifier's exhaustive match is what makes a fifth operation a compile error;
+        // this pins the four that consent and their neighbors.
+        for op in [
+            SettingsOp::SetTalkBack(true),
+            SettingsOp::SetTalkBack(false),
+            SettingsOp::SetShowScreen(true),
+            SettingsOp::SetShowScreen(false),
+            SettingsOp::SetScreenHolds(true),
+            SettingsOp::SetScreenHolds(false),
+            SettingsOp::InstallVoice(VoicePart::SpokenReplies),
+        ] {
+            assert!(op.changes_hold_consent(), "{op:?}");
+        }
+        for op in [
+            SettingsOp::InstallVoice(VoicePart::SpeechInput),
+            SettingsOp::InstallVoice(VoicePart::SpokenRepliesGpu),
+            SettingsOp::RemoveVoice(VoicePart::SpokenReplies),
+            SettingsOp::CancelVoiceInstall,
+            SettingsOp::SetHoldToTalk(false),
+            SettingsOp::LoadSpeechInput,
+        ] {
+            assert!(!op.changes_hold_consent(), "{op:?}");
+        }
     }
 }

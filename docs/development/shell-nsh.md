@@ -612,8 +612,10 @@ status and its size (`Strings::voice_model_line`, from the catalog's `installed_
 model's name is that line's accessible description and its buttons' hint, so screen readers
 still hear which model a button acts on. A ready model says Installed, and Install and Remove
 say only the verb (`button_label`), so the line fits beside them. With both models installed
-or neither, the Voice page fits the panel without scrolling; a setup in progress may still
-scroll.
+or neither, the Voice page fits the panel without scrolling, checked where the native text
+engine measures it (DirectWrite on Windows, CoreText on the Mac); elsewhere the test checks
+only that every setting mounts inside the page's one scroll view, since the approximation
+overstates text. A setup in progress may still scroll.
 
 General also shows **Ask before quitting during a task** just above Quit. It is shared by
 the panel and pop-out and reads the confirmed [working quit warning](settings.md#working-quit-warning).
