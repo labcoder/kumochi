@@ -247,8 +247,8 @@ itself, so a link at the WAL name, even a dangling one, blocks the swap.
 
 ```mermaid
 flowchart TD
-  admit["admit: fence, custody, fence, item, READY,<br/>handshake, greeting, fence, claim"]
-  stage["stage: fence, ready, fence, preflight, live check,<br/>erase gate, log, fence, open, accounts, Brain, containment"]
+  admit["admit: fence, custody, marker probe, fence, item, READY,<br/>handshake, greeting, fence, claim"]
+  stage["stage: fence, ready, fence, erase gate,<br/>preflight, live check, log, fence, open, accounts, Brain, containment"]
   serve["serve: ShellTuning, then both legs"]
   settle["settle: quit or close, the helpers, the legs,<br/>the item, custody, then the log off the dispatcher"]
   admit --> stage --> serve --> settle
@@ -282,13 +282,13 @@ Settlement has no
 admission deadline. The 5-second handshake caps sit inside the admission clock.
 
 `AdmissionPair` is the seam between that shared driver and the platform's pair: it keys,
-admits, exposes the pair's cell and serves. macOS implements it on the inherited pair; other
+admits, exposes the pair's cell and serves the ordinary or maintenance connection. macOS implements it on the inherited pair; other
 platforms have no pair to make one, and the tests drive the same root with a fake.
 
 | Served, then settled | Result |
 |---|---|
 | Any stage short of Confirmed, a root custody no longer holds, or an incomplete Quit | `Incomplete`, over every other row |
-| An authenticated Quit that completed | `Ok` |
+| An authenticated Quit that completed, or a maintenance quit or handover | `Ok` |
 | Lost, Fatal, Broken or Unavailable, even after a clean close | `Refused` |
 | A refusal before serving | that refusal: `Unsupported`, `Busy`, `Untrusted`, `Retired`, `EraseOwed` or `Refused` |
 
@@ -306,12 +306,14 @@ On the Mac:
   settlement deletes the item; no store, authority, settings file or vault has opened. Every other
   build refuses at `ready` first.
 - `clear` is the erase gate, for the product folder custody holds. A root moved from custody's
-  chain refuses first (`Refused`, 76, and 70 at exit, since settlement then fails the instance),
-  before anything is read or made in it. Then it reads the erase markers through custody's held
-  chain (`AdmittedLock::marker_len`), with no pathname and no descriptor lent. An erase the markers
-  confirm is `EraseOwed` (80), with no brain log line and no store write. A read that fails, a
-  marker it can't admit, or markers for both model choices confirm nothing either way, so they're
-  `Refused` (76), never owed and never nothing owed. Under custody the root can't be missing.
+  chain refuses before any ordinary stage; if it moves after admission, settlement also fails
+  the instance (70). Before READY, the initial probe reads markers through custody's held
+  chain (`AdmittedLock::marker_len`), with no pathname and no descriptor lent. Under custody
+  the root can't be missing. After commit the gate checks that custody is still intact.
+  In production an owed marker refuses with `EraseOwed` (80), before ordinary Keychain preflight
+  or the brain log. The dormant maintenance route lends custody to the worker, which has its
+  own vault admission and uses the shared erase. A read that fails, a marker it can't admit, or
+  markers for both model choices are `Refused` (76), never owed and never nothing owed.
 - `log` installs the panic hook and starts deferred scene destruction on the calling thread, so
   the scene service runs before `open` and any intake. Then it makes or admits `logs` through the
   held chain (`AdmittedLock::open_logs`), which refuses a moved root, a link or anything unsafe

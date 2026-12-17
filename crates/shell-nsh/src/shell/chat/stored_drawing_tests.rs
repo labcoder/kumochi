@@ -123,6 +123,11 @@ impl Drawn {
         let input = chat::Input::ShowDrawing(scene);
         let _ = (self.shell).native(NativeEvent::Chat(self.visit.clone(), input), Instant::now());
         self.shell.chat_settle(Instant::now());
+        self.sent_previews()
+    }
+
+    /// The preview requests the pump sent since the last read.
+    fn sent_previews(&self) -> Vec<(u32, ThreadId, SceneId)> {
         std::iter::from_fn(|| self.sent.try_recv().ok())
             .filter_map(|frame| match frame {
                 DataToBrain::ScenePreviewRequest {
@@ -201,6 +206,14 @@ impl Drawn {
             .controls()
             .iter()
             .any(|asked| matches!(asked, Asked::Retire { host: retired, .. } if *retired == host))
+    }
+}
+
+fn refused(request: u32) -> DataToShell {
+    DataToShell::ScenePreview {
+        request,
+        thread: KUMO,
+        part: ScenePreviewPart::Refused,
     }
 }
 
@@ -523,4 +536,28 @@ fn the_esc_fallback_offers_no_stop_it_would_not_do() {
     drawn.settle();
     assert_eq!(drawn.preview(), (None, false));
     assert!(drawn.shell.chat.runs().working(), "the answer still runs");
+}
+
+/// A press while all four read slots are busy keeps its ask, and sends it once a slot frees.
+/// Mutations: drop an ask that found no slot; never retry it.
+#[test]
+fn an_ask_waits_for_a_read_slot_and_sends_when_one_frees() {
+    let mut drawn = kumo_named();
+    let mut requests = Vec::new();
+    for scene in [SCENE, OTHER, SCENE, OTHER] {
+        requests.extend(
+            drawn
+                .press_on(scene)
+                .into_iter()
+                .map(|(request, ..)| request),
+        );
+    }
+    assert_eq!(requests.len(), 4, "each press took a slot");
+    assert!(drawn.press_on(SCENE).is_empty(), "all four slots busy");
+    assert!(drawn.ask().is_some(), "the ask stands");
+    drawn.answer(refused(requests[0]));
+    drawn.settle();
+    let [(_, KUMO, SCENE)] = drawn.sent_previews()[..] else {
+        panic!("the waiting ask goes");
+    };
 }

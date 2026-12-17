@@ -3666,9 +3666,6 @@ fn watch<const SCOPED: bool>(
                             shared.output.excuse_registration(generation);
                         }
                     }
-                    EraseState::Complete { .. } if maintenance => {
-                        *attendance = Attendance::Handover;
-                    }
                     _ => {}
                 }
                 if let Some(request) = request
@@ -3696,7 +3693,8 @@ fn watch<const SCOPED: bool>(
                 {
                     shared.restart.store(true, Ordering::SeqCst);
                 }
-                // Restarting ends the connection here, whether or not the brain closes it.
+                // Deliver the receipt before closing the pair; the maintenance child waits for
+                // this close so its data EOF or reap cannot cut off the control reader first.
                 if events
                     .send_blocking(LinkEvent::ProfileErase {
                         generation,
@@ -3705,8 +3703,14 @@ fn watch<const SCOPED: bool>(
                         maintenance,
                     })
                     .is_err()
-                    || state == EraseState::Restarting
                 {
+                    return;
+                }
+                if maintenance && matches!(state, EraseState::Complete { .. }) {
+                    *attendance = Attendance::Handover;
+                    return;
+                }
+                if state == EraseState::Restarting {
                     return;
                 }
             }

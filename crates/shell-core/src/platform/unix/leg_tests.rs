@@ -116,7 +116,7 @@ impl Brain {
         io.write_all(&wire).expect("sent");
     }
 
-    fn control(&mut self, message: &ControlToShell) {
+    pub(in crate::platform::unix) fn control(&mut self, message: &ControlToShell) {
         self.send(
             Pipe::Control,
             &frame::encode(message, Pipe::Control).expect("encodes"),
@@ -421,6 +421,7 @@ const ORIGIN: IssueSession = IssueSession {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::platform::unix) enum Commit {
     Settings,
+    Maintenance,
     Closes,
     Pings,
     Stalls,
@@ -484,6 +485,10 @@ pub(in crate::platform::unix) fn scripted(
         Commit::Settings => brain.control(&ControlToShell::Settings {
             view: view(),
             answer: false,
+        }),
+        Commit::Maintenance => brain.control(&ControlToShell::ProfileErase {
+            request: None,
+            state: kumochi_protocol::message::EraseState::Erasing,
         }),
         Commit::Pings => brain.control(&ControlToShell::Ping),
         Commit::Closes => brain

@@ -854,6 +854,10 @@ back into keeping.
 `erase-remote.confirmed`, made by the brain that accepted the erase once every remote sign-out
 confirmed, outlives an incomplete attempt, so an erase that takes several starts still reports
 them confirmed. It goes first once the erase is complete, so it never vouches for a later one.
+After an empty pass with durable credential proof, maintenance keeps the model choice and count
+in memory until all marker removals are durable. If the last unlink succeeds but its flush fails,
+Try again finishes those removals without opening the vault or repeating the sweep. Missing
+markers without that in-memory proof do not count as completion.
 The settings, the authority and SQLite's side files must be plain files with one name before
 they're read or opened, and stay open while they are, so no one can put another file at that name
 in between: the settings are read through the handle that checked them, and the authority's files
@@ -872,6 +876,8 @@ erase runs only under the profile lock, so no other process opens the authority 
 A complete erase keeps the admitted roaming root in place. It must be readable and empty except
 for the one-key `config.toml` when there are models to keep. The local folder retains only the
 profile lock and a running shell's instance lock, both empty and held, Claude Code's empty lock
-file, and any kept parts' manifest files. Passes repeat until one finds nothing to
+file, and any kept parts' manifest files. Parent-bound maintenance also keeps the shell's
+admitted `logs` directory, but sweeps all its entries: the next READY checks the retained
+directory identity and the fresh brain can open a new named log. Passes repeat until one finds nothing to
 delete, for a bounded settle (2 s) after which no pass starts; what
 won't go is reported by category (`Remaining`), and the markers stay for the next start.

@@ -737,7 +737,9 @@ same 64 MiB residency and paint limits a live scene gets; it paints at rest, bes
   view go to the dropper. A replay answered after its end installs nothing.
 - The shell keeps it to what the histories want: an ask revoked by a thread switch, a delete, a
   main Clear, an erase or the connection's end takes it down at the next settle, and one the
-  presenter ended or refused marks the row's ask unavailable.
+  presenter ended or refused marks the row's ask unavailable. A page that no longer names the
+  row revokes only an ask still waiting for its read slot: a sent or shown preview ends with the
+  visit, the thread or the connection, not with a later page.
 - A failed paint of it tells the brain nothing, but `owner::ack_paint` samples again, so the
   host follows it down in the same turn.
 
