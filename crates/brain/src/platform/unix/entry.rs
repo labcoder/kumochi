@@ -2,6 +2,8 @@
 
 use std::os::fd::OwnedFd;
 
+use crate::platform::macos::pair::{self, InheritedPair, PairError};
+
 /// The inherited control and data descriptors, owned. Only the executable makes one, from its
 /// descriptors 3 and 4, so the library never takes a process descriptor itself.
 #[derive(Debug)]
@@ -20,12 +22,9 @@ impl InheritedFds {
     /// Checks both descriptors as the inherited pair; needs no runtime.
     ///
     /// # Errors
-    /// As [`crate::platform::macos::pair::adopt`].
-    pub(crate) fn adopt(
-        self,
-    ) -> Result<crate::platform::macos::pair::InheritedPair, crate::platform::macos::pair::PairError>
-    {
-        crate::platform::macos::pair::adopt(self.control, self.data)
+    /// As [`pair::adopt`].
+    pub(crate) fn adopt(self) -> Result<InheritedPair, PairError> {
+        pair::adopt(self.control, self.data)
     }
 }
 
