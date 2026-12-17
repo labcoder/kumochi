@@ -146,34 +146,30 @@ impl GateRun {
         if SCOPED_GATE {
             return Self::name(constants::instance_entry(session));
         }
-        match harness_run()? {
-            Some(run) => Ok(constants::run_instance_entry(&run)),
-            None => Ok(constants::instance_entry(session)),
-        }
+        account(GATE_IDENTITY.then(|| std::env::var(GATE_RUN_ENV)), session)
     }
 }
 
-/// The run id the gate driver set for this harness run, if any. Release and Dev builds never
-/// read it, so their names can't change.
-fn harness_run() -> Result<Option<String>, AppDataError> {
-    if !GATE_IDENTITY {
-        return Ok(None);
-    }
-    match std::env::var(GATE_RUN_ENV) {
-        Ok(id) => run_id(&id).map(Some),
-        Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(std::env::VarError::NotUnicode(_)) => Err(INVALID),
+/// The instance account for a process of `session`: a Gate harness run's run-qualified name when
+/// `run` names one, or the session's own. `run` is `None` when this build never reads it (Release
+/// and Dev), so their names can't change; a malformed id refuses instead of falling back to the
+/// desk package's shared name.
+fn account(
+    run: Option<Result<String, std::env::VarError>>,
+    session: u32,
+) -> Result<String, AppDataError> {
+    match run {
+        Some(Ok(id)) => Ok(constants::run_instance_entry(&run_id(&id)?)),
+        None | Some(Err(std::env::VarError::NotPresent)) => Ok(constants::instance_entry(session)),
+        Some(Err(std::env::VarError::NotUnicode(_))) => Err(INVALID),
     }
 }
 
-/// `id` when it is the gate driver's run id: 32 lowercase hexadecimal digits.
+/// `id` when it is a Gate run id: 32 lowercase hexadecimal digits.
 fn run_id(id: &str) -> Result<String, AppDataError> {
-    (id.len() == 32
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-    .then(|| id.to_owned())
-    .ok_or(INVALID)
+    constants::is_run_id(id)
+        .then(|| id.to_owned())
+        .ok_or(INVALID)
 }
 
 fn qualified(base: &str, label: NonZeroU128, shell: NonZeroU32) -> String {
@@ -333,6 +329,38 @@ mod tests {
         ] {
             assert_eq!(run_id(bad), Err(INVALID), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_instance_account_reads_a_run_id_only_in_a_gate_build() {
+        let id = "0123456789abcdef0123456789abcdef";
+        assert_eq!(account(None, 7), Ok(constants::instance_entry(7)));
+        assert_eq!(
+            account(Some(Err(std::env::VarError::NotPresent)), 7),
+            Ok(constants::instance_entry(7))
+        );
+        assert_eq!(
+            account(Some(Ok(id.to_owned())), 7),
+            Ok(constants::run_instance_entry(id))
+        );
+        for bad in [
+            String::new(),
+            id.to_uppercase(),
+            id[..31].to_owned(),
+            format!("{id}0"),
+            "g".repeat(32),
+        ] {
+            assert_eq!(account(Some(Ok(bad.clone())), 7), Err(INVALID), "{bad:?}");
+        }
+        assert_eq!(
+            account(
+                Some(Err(std::env::VarError::NotUnicode(
+                    std::ffi::OsString::from("x")
+                ))),
+                7
+            ),
+            Err(INVALID)
+        );
     }
 
     #[test]

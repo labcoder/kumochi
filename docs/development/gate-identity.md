@@ -4,7 +4,8 @@ The gate tools (`cold-start`, `gate-session`, `hover-gate`, `measure-gate`, `hol
 `draw-timing`, `bench idle`, `slice2-gate` and `live anthropic-key`) start real
 Kumochi processes on the developer's machine. Separate folders isolate files only: anything named
 by the product identity (the pipes, the instance capability and Credential Manager names) follows
-the build, not the environment.
+the build, not the environment. A harness run additionally qualifies its instance account with
+its run id, so it can never meet the desk package's entry.
 So these tools run a third identity, `Kumochi Gate`, chosen when the binaries are built, and
 never the installed `Kumochi` or the developer's `Kumochi Dev`.
 
@@ -247,7 +248,9 @@ flowchart TD
      of an interrupted run deletes the entry of the run its lock line names, the same way. A
      forced kill thus leaves that entry, and a later run can remove it as its own. It deletes no
      fixed Gate name: the desk package's `capability-<session>.Kumochi Gate instance` belongs
-     to the desk package, and a normal brain retracts its own entry when it settles;
+     to the desk package, and a normal brain retracts its own entry when it settles. An image
+     built before the run-qualified name keeps writing the session account, so its forced kill's
+     entry stays its owner's to clean up;
    - reads each launch's own `credentials.db`. For a legacy authority it deletes the recorded
      `Kumochi Gate/gen/<kind>/<generation>/<n>` names (chunks 0 to 63), never by prefix or wildcard.
      For a v6 authority it deletes no generation targets: this tool can't prove the original

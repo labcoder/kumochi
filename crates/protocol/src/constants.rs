@@ -219,7 +219,7 @@ const _: () = assert!(
     "scoped-gate requires a Windows release build with explicit gate-identity"
 );
 
-/// The one-shot launch's public ID.
+/// A Gate run's public ID: a scoped pair's, or a harness run's for its instance credential.
 pub const GATE_RUN_ENV: &str = "KUMOCHI_GATE_RUN";
 /// Private run parents below Known Local `AppData`, outside the ordinary gate tools' recovery.
 pub const SCOPED_GATE_DIR: &str = "kumochi-gate-scoped";
@@ -397,6 +397,16 @@ pub fn run_instance_entry(run: &str) -> String {
 pub fn run_instance_target(service: &str, run: &str) -> String {
     // keyring's Windows backend joins the account and service with a dot, not a slash.
     format!("{}.{service}", run_instance_entry(run))
+}
+
+/// Whether `run` is a Gate run id: 32 lowercase hexadecimal digits. One rule for the run's
+/// marker, its lock line and the variable its images read.
+#[must_use]
+pub fn is_run_id(run: &str) -> bool {
+    run.len() == 32
+        && run
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// The `dwExtraInfo` the approved input-session harness puts on every input it injects, so the

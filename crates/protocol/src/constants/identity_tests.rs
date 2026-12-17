@@ -229,6 +229,16 @@ fn instance_accounts_and_windows_targets_keep_their_spelling() {
         "capability-7.Kumochi Dev instance"
     );
     let run = "0123456789abcdef0123456789abcdef";
+    assert!(is_run_id(run));
+    for bad in [
+        "",
+        &run[..31],
+        &format!("{run}0"),
+        &run.to_uppercase(),
+        "g123456789abcdef0123456789abcdef",
+    ] {
+        assert!(!is_run_id(bad), "{bad:?}");
+    }
     assert_eq!(run_instance_entry(run), format!("capability-run-{run}"));
     assert_eq!(
         run_instance_target(ProductIdentity::GATE.instance_service, run),

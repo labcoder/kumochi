@@ -29,10 +29,11 @@ flowchart LR
 - Each item gets its own local and roaming folders, passed as the override pair
   (`KUMOCHI_GATE_LOCALAPPDATA`, `KUMOCHI_GATE_APPDATA`), under the gate run's root
   `slice2-<time>` (see [the gate identity](gate-identity.md)), with Claude Code off, and its own fixture script (`KUMOCHI_FIXTURE`, debug builds only), so items
-  never share a store or settings. A brain still names its pipes, its instance capability, its
-  Credential Manager entries and its Claude Code lane folder by identity rather than by the
-  environment, which is why the gate runs as `Kumochi Gate`, one gate run at a time, and deletes
-  what its brains left when it ends: see [the gate identity](gate-identity.md).
+  never share a store or settings. A brain names its pipes, its Credential Manager entries and
+  its Claude Code lane folder by identity rather than by the environment, and its instance
+  capability with the run id the gate passes, so it can't meet the desk package's entry. That is
+  why the gate runs as `Kumochi Gate`, one gate run at a time, and deletes what its brains left
+  when it ends: see [the gate identity](gate-identity.md).
 - The client answers `Ping`, grants credit for each data frame it takes, and records every frame
   with the instant its reader thread took it. Its data reader can pause, take frames one at a
   time, or keep reading while it withholds credit.
