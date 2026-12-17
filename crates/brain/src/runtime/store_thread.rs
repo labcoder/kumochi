@@ -771,10 +771,10 @@ fn serve_op(
             }
             answer(acks, Input::MainChatStored { key, outcome });
             // A host that can't swap the store owes no quiet wait: say now that the disk
-            // copies stay. Only a committed clear owes that answer; a retry for real file
-            // work keeps its backoff.
-            if !purger.store_swap && matches!(outcome, MainChatStored::Committed { .. }) {
-                purger.settle(Attempt::Unsupported, store);
+            // copies stay. Only a committed clear leaves a receipt to answer, and a retry for
+            // real file work keeps its backoff.
+            if !purger.store_swap && purger.main_clear.is_some() {
+                purger.unsupported_here();
             }
             purger.op_arrived(store);
             false
