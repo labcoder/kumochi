@@ -63,6 +63,14 @@ pub(crate) fn create_new_file(path: &Path) -> io::Result<()> {
         .map(drop)
 }
 
+/// Gives the file at `from` the second name `to`, never over a name already there.
+///
+/// # Errors
+/// Fails as `std::fs::hard_link` does, with `AlreadyExists` when `to` is there.
+pub(crate) fn link_file(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::hard_link(from, to)
+}
+
 /// Removes the file at `path`, or the link there.
 ///
 /// # Errors

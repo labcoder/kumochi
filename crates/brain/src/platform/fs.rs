@@ -62,7 +62,7 @@ pub(crate) fn entry_is_file(path: &Path) -> io::Result<bool> {
     std::fs::symlink_metadata(path).map(|metadata| metadata.is_file())
 }
 
-/// The length of the file at `path`, through a link at it.
+/// The length of the file at `path`, through a link at it; a held store follows none.
 ///
 /// # Errors
 /// Fails as `std::fs::metadata` does, with `NotFound` when nothing is there.
@@ -86,6 +86,19 @@ pub(crate) fn remove_file(path: &Path) -> io::Result<()> {
         return super::macos::held_store::remove_file(path);
     }
     std::fs::remove_file(path)
+}
+
+/// Gives the file at `from` the second name `to`, never over a name already there.
+///
+/// # Errors
+/// Fails as `std::fs::hard_link` does, with `AlreadyExists` when `to` is there.
+#[cfg(unix)]
+pub(crate) fn link_file(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if super::macos::held_store::bound() {
+        return super::macos::held_store::link_file(from, to);
+    }
+    std::fs::hard_link(from, to)
 }
 
 /// Creates an empty file at `path` with SQLite's permissions, never over anything already there.
@@ -150,6 +163,10 @@ pub(crate) fn confirm_file(path: &Path) -> io::Result<()> {
 /// If publication is uncertain, exit status 78 tells the scratch runner to retain the root.
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if super::macos::held_store::bound() {
+        return super::macos::held_store::replace_file(from, to);
+    }
     replace_with(from, to, |from, to| fs::rename(from, to), sync_publication)
 }
 

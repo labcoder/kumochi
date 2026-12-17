@@ -70,7 +70,7 @@ impl InstanceLock {
 
     /// Whether the held chain still passes: every folder the same object, named by its name in
     /// its parent with no link, the private ones still private. A same-user rename after this
-    /// check stays possible: the store opens by pathname.
+    /// check stays possible; a held store keeps its files in the held folder regardless.
     pub(crate) fn intact(&self) -> bool {
         self.lock.check().is_ok()
     }
