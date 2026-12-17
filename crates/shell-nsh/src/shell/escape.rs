@@ -60,10 +60,28 @@ impl Shell {
     /// (`Panel::Closed`). A pending hold, an open question or a playing voice sample takes it
     /// first. True when the press dismisses the panel.
     pub(super) fn escape(&mut self, panel: Panel, now: Instant) -> bool {
+        matches!(self.escape_at(panel, now), (Escape::Dismiss, _))
+    }
+
+    /// [`Self::escape`]'s body, with the decision and the layer it was made for: an edit's cancel
+    /// names the layer, so a lower one closes only when the press reached it.
+    fn escape_at(&mut self, panel: Panel, now: Instant) -> (Escape, Panel) {
         let taker = self.escape_taker(panel);
-        let decision = match taker {
-            EscapeTaker::Panel(panel) => self.escape_decision(panel, now),
-            _ => Escape::Ignore,
+        let (decision, reached) = match taker {
+            EscapeTaker::Panel(reached) => {
+                let decision = if reached == Panel::Rename {
+                    // The host still says what's moving and what counts as a drawing; the
+                    // rename open in it is the layer a press that would dismiss reaches first.
+                    match self.escape_decision(panel, now) {
+                        Escape::Dismiss | Escape::Ignore => Escape::CancelEdit,
+                        decided => decided,
+                    }
+                } else {
+                    self.escape_decision(reached, now)
+                };
+                (decision, reached)
+            }
+            _ => (Escape::Ignore, panel),
         };
         // Esc is a key like any other to screen marks: they go at every press, which was decided
         // with them up.
@@ -75,40 +93,46 @@ impl Shell {
         match taker {
             EscapeTaker::Hold => {
                 self.hold_cancel();
-                return false;
+                return (Escape::Ignore, reached);
             }
             EscapeTaker::Consent => {
                 self.issue_cancel();
-                return false;
+                return (Escape::Ignore, reached);
             }
             EscapeTaker::Question => {
                 self.close_question();
-                return false;
+                return (Escape::Ignore, reached);
             }
             EscapeTaker::Sample => {
                 self.stop_sample();
-                return false;
+                return (Escape::Ignore, reached);
             }
             // A stored drawing asked for or shown takes the press, and nothing else does.
             EscapeTaker::Panel(_) if self.preview_up() => {
                 self.hide_drawing(None);
-                return false;
+                return (Escape::Ignore, reached);
             }
             EscapeTaker::Panel(_) => self.typed_gave_way(now),
         }
         match decision {
             Escape::Stop => self.stop_escape(now),
             Escape::Clear => self.clear_drawings(),
-            Escape::Dismiss => return true,
+            Escape::Dismiss => return (Escape::Dismiss, reached),
             Escape::CancelEdit => {
-                for field in NAMES {
-                    self.prefs.cancel(field);
+                if reached == Panel::Rename {
+                    if let Some(thread) = self.chat.rename_cancelled() {
+                        self.owed.push(Owed::Next(Next::Renamed(thread, None)));
+                    }
+                } else {
+                    for field in NAMES {
+                        self.prefs.cancel(field);
+                    }
+                    self.prefs.cancel_help();
                 }
-                self.prefs.cancel_help();
             }
             Escape::CancelPull | Escape::Ignore => {}
         }
-        false
+        (decision, reached)
     }
 
     /// What a press of Esc from `panel` goes to.
@@ -129,6 +153,10 @@ impl Shell {
             // An unsaved name in either Settings host is the host's edit, which Esc's order
             // cancels before it dismisses anything; one already saving can't be cancelled.
             EscapeTaker::Panel(Panel::SettingsEdit)
+        } else if self.chat.renaming().is_some() {
+            // The Tasks visit's open rename is a layer of its own: the press reaches it whatever
+            // holds the focus, since the field lets a press blur it, but only while Tasks shows.
+            EscapeTaker::Panel(Panel::Rename)
         } else {
             EscapeTaker::Panel(panel)
         }

@@ -193,6 +193,9 @@ impl Shell {
                 Ok(Rename::Close | Rename::Send(_)) => None,
             }
         };
+        if notice.is_none() {
+            self.chat.0.borrow_mut().overview.rename_ended(thread);
+        }
         self.owed.push(Owed::Next(Next::Renamed(thread, notice)));
     }
 }

@@ -152,6 +152,14 @@ pub(crate) enum TasksInput {
         thread: ThreadId,
         title: String,
     },
+    /// The open task's rename editor opened, for the thread it edits.
+    RenameStarted {
+        thread: ThreadId,
+    },
+    /// That editor closed without an answer.
+    RenameEnded {
+        thread: ThreadId,
+    },
     /// The open task's Carry on.
     CarryOn,
     /// The host shows projected pane `pane`, a task or a new one, with `composer` its message
@@ -181,6 +189,8 @@ impl fmt::Debug for TasksInput {
                 .field("thread", thread)
                 .field("len", &title.len())
                 .finish(),
+            Self::RenameStarted { thread } => f.debug_tuple("RenameStarted").field(thread).finish(),
+            Self::RenameEnded { thread } => f.debug_tuple("RenameEnded").field(thread).finish(),
             Self::CarryOn => f.write_str("CarryOn"),
             Self::DetailEntered { pane, .. } => f
                 .debug_struct("DetailEntered")
@@ -434,6 +444,18 @@ impl Model {
 }
 
 impl Chat {
+    /// The task whose open rename editor Esc reaches: only while the Tasks visit is the one
+    /// showing, since a hidden editor is not a layer of the press.
+    pub(super) fn renaming(&self) -> Option<ThreadId> {
+        let m = self.0.borrow();
+        m.tasks.is_some().then(|| m.overview.renaming())?
+    }
+
+    /// Takes that editor, for Esc's cancel of it.
+    pub(super) fn rename_cancelled(&mut self) -> Option<ThreadId> {
+        self.0.borrow_mut().overview.rename_cancelled()
+    }
+
     pub(crate) fn new(day_at: fn(i64) -> Day) -> Self {
         let (browse, mut threads) = Threads::task_pair();
         threads.show();
@@ -758,6 +780,8 @@ impl Chat {
             TasksInput::Card(..)
             | TasksInput::Delete(_)
             | TasksInput::Rename { .. }
+            | TasksInput::RenameStarted { .. }
+            | TasksInput::RenameEnded { .. }
             | TasksInput::CarryOn
             | TasksInput::DetailEntered { .. } => {
                 return None;
@@ -1006,6 +1030,15 @@ impl Shell {
             TasksInput::Card(..) => {}
             TasksInput::Delete(thread) => self.task_delete(&visit, thread, now),
             TasksInput::Rename { thread, title } => self.task_rename(&visit, thread, &title),
+            TasksInput::RenameStarted { thread } => {
+                let mut m = self.chat.0.borrow_mut();
+                if m.tasks.as_ref() == Some(&visit) {
+                    m.overview.rename_started(thread);
+                }
+            }
+            TasksInput::RenameEnded { thread } => {
+                self.chat.0.borrow_mut().overview.rename_ended(thread);
+            }
             TasksInput::DetailEntered { composer, pane } => {
                 self.detail_entered(&visit, &composer, pane);
             }
