@@ -259,6 +259,38 @@ fn a_wait_keeps_the_press_and_a_working_task_is_asked_about_first() {
     );
 }
 
+/// A confirmed task must be the one working: a confirmation for another task, or for one while
+/// nothing works, is refused as Busy and sends nothing.
+/// Mutation: drop the `working != confirmed` refusal in `decide_repeat`.
+#[test]
+fn a_confirmation_for_a_task_that_is_not_working_is_refused() {
+    let working = WorkingTask {
+        thread: ThreadId(8),
+        run: RunId(2),
+    };
+    let stale = WorkingTask {
+        thread: ThreadId(9),
+        run: RunId(3),
+    };
+    for (live, confirmed) in [(Some(working), stale), (None, working)] {
+        let mut runs = ready();
+        if let Some(live) = live {
+            runs.apply_state(live.run, live.thread, Phase::Thinking, None);
+        }
+        assert!(runs.ask_repeat(EVENT, RepeatHow::AskAgain));
+        assert_eq!(
+            runs.decide_repeat(
+                Admission::Proceed,
+                page(Some(RepeatHow::AskAgain)),
+                Some(confirmed),
+                |_| panic!("a mismatched confirmation sends nothing"),
+            ),
+            RepeatDecision::Refused(RepeatRefusal::Busy)
+        );
+        assert_eq!(runs.asking(EVENT), Asking::Refused(RepeatRefusal::Busy));
+    }
+}
+
 #[test]
 fn a_store_refusal_settles_its_repeat_and_keeps_the_live_run_stoppable() {
     use kumochi_protocol::message::{ErrorKey, UserError};
