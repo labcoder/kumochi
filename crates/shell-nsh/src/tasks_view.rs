@@ -27,6 +27,7 @@ use crate::ui::control::{Pressable, clear, inked};
 use crate::ui::focus::{self, keep_focus};
 use crate::ui::text::{body, heading, muted, muted_on_card};
 use crate::ui::theme::{Size, Tone, length, text_input};
+use crate::words::catalog;
 
 /// The one open reply field's part, which the overview watches for the focus.
 #[derive(Clone, Copy)]
@@ -171,7 +172,7 @@ pub(crate) fn content(
     wide: impl Fn() -> bool + Copy + 'static,
     send: impl Fn(TasksInput) + Clone + 'static,
 ) -> impl IntoElement {
-    let strings = Rc::new(Strings::english());
+    let strings = catalog();
     let TasksState { cards, search, .. } = state;
     let home = focus::home();
     // Crossing the width swaps the list for the board; the focus in the one that goes moves to the tab.
@@ -328,7 +329,7 @@ pub(crate) fn task_header(
     wide: impl Fn() -> bool + Copy + 'static,
     send: impl Fn(TasksInput) + Clone + 'static,
 ) -> impl IntoElement {
-    let strings = Rc::new(Strings::english());
+    let strings = catalog();
     let cards = state.cards;
     let (back, edit) = (send.clone(), send.clone());
     let next = move || cards.with(|c| c.next().map(|card| (card.id, card.title.clone())));
@@ -447,7 +448,7 @@ pub(crate) fn task_header(
 /// A new task's empty conversation: what it's for, until its first message names it.
 // shortcut: the line leaves out the model the task starts on until the model picker (N-5).
 pub(crate) fn new_prompt() -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     view()
         .size_full()
         .flex_col()
@@ -492,7 +493,7 @@ fn elsewhere(cards: &Cards) -> bool {
 
 /// The empty state, centred: the title, its line close under it, then New task.
 fn none_view(start: impl Fn(TasksInput) + 'static) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     view()
         .flex_1()
         .flex_col()
@@ -509,12 +510,8 @@ fn none_view(start: impl Fn(TasksInput) + 'static) -> impl IntoElement {
 }
 
 fn new_task(start: impl Fn(TasksInput) + 'static) -> impl IntoElement {
-    compact(
-        Strings::english().get(Text::NewThread),
-        Kind::Primary,
-        || false,
-    )
-    .on_press(move || start(TasksInput::Open(Open::New)))
+    compact(catalog().get(Text::NewThread), Kind::Primary, || false)
+        .on_press(move || start(TasksInput::Open(Open::New)))
 }
 
 /// The status line and the one under it, each mounted only while it has words.

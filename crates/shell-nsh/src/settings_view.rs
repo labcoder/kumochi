@@ -7,7 +7,7 @@ use kumochi_protocol::message::{Backdrop, KumoRate, Look};
 use kumochi_shell_core::presence::navigation::Section;
 use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::settings::{AppearanceChange, AppearanceFields};
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::{radio_group, tabs};
 use nsh_core::LiveRegion;
@@ -45,6 +45,7 @@ mod privacy;
 #[path = "settings_view/voice.rs"]
 mod voice;
 
+use crate::words::catalog;
 pub(crate) use about::{AboutDisplay, Document};
 use connections_view::Mode;
 #[cfg(test)]
@@ -291,7 +292,7 @@ fn section_tabs(
     section: impl Fn() -> Section + Copy + 'static,
     select: impl Fn(Section) + Clone + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     SECTIONS.into_iter().zip(refs).fold(
         tabs()
             .orientation(Some(Axis::Vertical))
@@ -353,7 +354,7 @@ fn appearance_section(
     appearance: LiveAppearance,
     save: impl Fn(AppearanceChange) + Clone + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let look = save.clone();
     let backdrop = save;
     view()
@@ -391,9 +392,7 @@ fn appearance_section(
                         |saving| saving.backdrop,
                         move |choice| backdrop(AppearanceChange::Backdrop(choice)),
                     ))
-                    .child(caption(
-                        Strings::english().get(Text::AppearanceBackdropNote),
-                    ))
+                    .child(caption(catalog().get(Text::AppearanceBackdropNote)))
             })
         }))
         .child(not_saved(screen, |refused| {
@@ -420,7 +419,7 @@ fn not_saved(screen: Signal<Screen>, mine: fn(AppearanceFields) -> bool) -> impl
         move || {
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)
-                .child(body(Strings::english().get(Text::AppearanceNotSaved)))
+                .child(body(catalog().get(Text::AppearanceNotSaved)))
         },
     )
 }
@@ -444,7 +443,7 @@ fn frame_rate(
         (KumoRate::Balanced, Text::AppearanceKumoBalanced),
         (KumoRate::Uncapped, Text::AppearanceKumoUncapped),
     ];
-    let strings = Strings::english();
+    let strings = catalog();
     let label = strings.get(Text::AppearanceKumoRate);
     let saving = move || screen.with(|screen| screen.appearance_saving.kumo_rate);
     let notes = view()
@@ -452,7 +451,7 @@ fn frame_rate(
         .child(when(saving, move || {
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)
-                .child(caption(Strings::english().get(Text::SettingsSaving)))
+                .child(caption(catalog().get(Text::SettingsSaving)))
         }))
         .child(not_saved(screen, |refused| refused.kumo_rate));
     setting::row(label.clone(), notes, move |notes| {
@@ -484,7 +483,7 @@ fn appearance_choices<T: Copy + Eq + 'static>(
     pending: fn(AppearanceFields) -> bool,
     save: impl Fn(T) + Clone + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let label = strings.get(label);
     let saving = move || screen.with(|screen| pending(screen.appearance_saving));
     let disabled = move || screen.with(|screen| screen.appearance_generation.is_none()) || saving();
@@ -499,7 +498,7 @@ fn appearance_choices<T: Copy + Eq + 'static>(
                 .child(when(saving, move || {
                     view()
                         .accessibility_live_region(|| LiveRegion::Polite)
-                        .child(muted(Strings::english().get(Text::SettingsSaving)))
+                        .child(muted(catalog().get(Text::SettingsSaving)))
                 })),
         )
         .children(help.map(|help| caption(strings.get(help))))

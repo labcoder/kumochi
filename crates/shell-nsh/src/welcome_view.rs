@@ -23,6 +23,7 @@ use crate::ui::control::focus_ring;
 use crate::ui::dropdown::dropdown;
 use crate::ui::text::{body, heading, muted};
 use crate::ui::theme::{Size, length, text_input};
+use crate::words::catalog;
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Detail {
@@ -65,7 +66,7 @@ pub(super) fn welcome(
     list_open: Rc<Cell<bool>>,
 ) -> impl IntoElement {
     let screen = settings.screen;
-    let strings = Rc::new(Strings::english());
+    let strings = catalog();
     let grant_onboard = onboard.clone();
     let send = move |input| {
         if let Some(generation) = screen.with_untracked(|s| {
@@ -142,7 +143,7 @@ pub(super) fn welcome(
                         || {
                             view()
                                 .accessibility_live_region(|| LiveRegion::Polite)
-                                .child(muted(Strings::english().get(Text::OnboardingSaveRefused)))
+                                .child(muted(catalog().get(Text::OnboardingSaveRefused)))
                         },
                     ))
                     .into_element(),

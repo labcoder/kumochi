@@ -7,10 +7,13 @@ brain opens it. The code is `crates/brain/src/store/`.
 
 Outside SQLite, these go through functions the brain's `platform` module exports on every host:
 the store's presence checks, its empty-store check, and its removals (leftovers, and an
-unfinished adoption's copy). Adoption's publish, flush and confirm already did. Each host keeps
+unfinished adoption's copy), and the purge's link, flush, removal and WAL check. Adoption's
+publish, flush and confirm already did. Each host keeps
 its own bodies, so a host can hold these to the profile's folder without touching the store.
 Presence never follows a link at the name: a link whose target is missing counts as there, so it
-is opened, not created. Only the empty-store check follows a link, except in a held store. The
+is opened, not created, and adoption opens the old name without letting SQLite create it, so a
+link there whose target is missing fails the adoption and makes nothing. Only the empty-store
+check follows a link, except in a held store. The
 store's folder is created by pathname unless the store is held. On a parent-bound Mac these
 functions, and SQLite's own file calls, act only on the store's names in custody's folder ("The
 held store" in [architecture](architecture.md)).
@@ -82,7 +85,7 @@ These primitives do not certify the real anchor or native races, make kernel ope
 | `synchronous=FULL` | Every commit is durable, so "saved" means the transaction committed |
 | `foreign_keys=ON` | Rows can't point at a missing thread or run |
 | `secure_delete=ON` | Deleted rows are overwritten with zeros, not left in freeblocks or free pages. Stale cell copies in the gaps a page rebuild leaves are out of its reach, so the purge replaces the file (see below) |
-| `temp_store=MEMORY` | Statement journals, which hold the pages a delete removes, never spill to `%TEMP%` |
+| `temp_store=MEMORY` | Statement journals, which hold the pages a delete removes, never spill to `%TEMP%`. Every connection to the store's files sets it, the authority's, the helper's and the purge's included, since a held store refuses temp files |
 | `wal_autocheckpoint=0` | A commit never copies the WAL into the file itself; the checkpoint helper does that off the store thread (see [Page reads and checkpoints](#page-reads-and-checkpoints)) |
 
 ## Tables
@@ -665,6 +668,13 @@ The purge is cleanup that can be retried:
   next try waits 1 minute [guess], doubling up to 30 minutes [guess], so short turns spaced just
   far enough apart can't make it copy the store again and again. A finished purge resets the
   wait. Once nothing is owed the thread sleeps until an op arrives.
+- **A host without a purge stops.** When the platform's store interface says this host can't
+  swap the store, as it does on the macOS release build until the Mac store swap, the attempt
+  settles without a retry and logs one warning for the brain's lifetime. It doesn't matter
+  whether a run is active or what a free-space check would say. The purge stays owed, so a later
+  build still cleans it, and a main-chat clear waiting on it is answered `CleanupUnsupported`:
+  the rows are gone, but the file's old copies stay on disk, and the shell says so instead of
+  claiming the data was wiped.
 - **A failed reopen recovers.** If the store can't be reopened after the move, it's unavailable:
   every op fails rather than write anywhere else. Before each op, and on each retry, the thread
   opens the file again, never creating it, checks its version, and reads `purge_pending` only

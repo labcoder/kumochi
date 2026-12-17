@@ -15,6 +15,7 @@ use crate::platform::shell::chat::boxed::BoxInput;
 use crate::platform::shell::chat::compose::Asking;
 use crate::platform::shell::chat::tasks::{Stopped, StoppedBy};
 use crate::ui::theme as palette;
+use crate::words::catalog;
 
 fn card(id: u64, title: &str, line: Option<CardLine>) -> Card {
     Card {
@@ -60,7 +61,7 @@ fn ready(groups: Vec<(Group, Vec<Card>)>, sleeping: u32) -> Cards {
 }
 
 fn said(cards: &Cards) -> (String, String) {
-    status(cards, &Strings::english())
+    status(cards, &catalog())
 }
 
 #[test]

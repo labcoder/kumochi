@@ -337,6 +337,8 @@ pub(crate) enum SettingsWrite {
     Unconfirmed,
 }
 
+#[cfg(all(test, unix))]
+pub(crate) use std::os::unix::fs::symlink as test_symlink_file;
 #[cfg(all(test, windows))]
 pub(crate) use std::os::windows::fs::{
     symlink_dir as test_symlink_dir, symlink_file as test_symlink_file,
@@ -363,19 +365,21 @@ pub(super) use connected_shell::{Registration, register_shell};
 pub(crate) const DATA_ROOT_ERROR: &str = "the local application data folder is unavailable";
 #[cfg(target_os = "macos")]
 pub(crate) const DATA_ROOT_ERROR: &str = "macOS Application Support folder is unavailable";
+#[cfg(not(windows))]
+pub use fs::{STORE_SWAP, free_space, links_unsupported, model_free_space, replace_file};
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use fs::{config_dir, data_dir};
 #[cfg(unix)]
 pub(crate) use fs::{
-    confirm_file, create_new_file, entry_is_file, flush_file, len, publish_file, remove_file,
+    confirm_file, create_new_file, entry_is_file, flush_file, len, link_file, publish_file,
+    remove_file,
 };
-#[cfg(not(windows))]
-pub use fs::{free_space, links_unsupported, model_free_space, replace_file};
 #[cfg(unix)]
 pub use unix::product_folder;
 #[cfg(windows)]
 pub(crate) use windows::{
-    confirm_file, create_new_file, entry_is_file, flush_file, len, publish_file, remove_file,
+    confirm_file, create_new_file, entry_is_file, flush_file, len, link_file, publish_file,
+    remove_file,
 };
 
 /// Whether this process's store is held in custody's folder, which custody made.
@@ -610,7 +614,7 @@ pub(crate) use windows::{
 pub(crate) use windows::{DaclEntry, dacl_entries, dacl_sddl, set_dacl, this_user};
 #[cfg(windows)]
 pub use windows::{
-    PipeServer, client_image, client_process, config_dir, create_owner_only, data_dir,
+    PipeServer, STORE_SWAP, client_image, client_process, config_dir, create_owner_only, data_dir,
     detached_command, exit_code, free_space, has_exited, links_unsupported, model_free_space,
     process_image, product_folder, quiet_failures, replace_file, server_image, session_id,
     session_lock_path, trust_roots,

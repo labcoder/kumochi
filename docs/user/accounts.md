@@ -201,9 +201,10 @@ their history stay.
 ## Clear Kumo's chat
 
 **Clear Kumo's chat**, under Settings → Privacy → Your data, deletes every message in Kumo's
-chat from this computer. Tasks stay, and so does anything you've typed but not sent. It asks
-first, with Cancel selected. What you already sent to a model stays with that service. If Kumo is
+chat. Tasks stay, and so does anything you've typed but not sent. It asks first, with Cancel
+selected. What you already sent to a model stays with that service. If Kumo is
 still busy, nothing is cleared and the row says to try again once that work has finished.
+Old copies may stay on this computer until cleanup can run.
 
 ## Delete everything
 

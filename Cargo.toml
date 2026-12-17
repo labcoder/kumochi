@@ -88,6 +88,14 @@ codegen-units = 1
 strip = true
 panic = "abort"
 
+# What `cargo xtask mac-bundle` builds: the Dev edition, since debug assertions stay on and the
+# Dev names key on them, but optimized. At opt-level 0 the shell missed frames in every transition.
+[profile.bundle]
+inherits = "dev"
+opt-level = 3
+debug = "line-tables-only"
+incremental = false
+
 [profile.dev.package.lyon_tessellation]
 debug-assertions = false
 

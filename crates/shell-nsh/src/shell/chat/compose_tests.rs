@@ -11,7 +11,6 @@ use kumochi_render::{Report as StageReport, fixture as stage};
 use kumochi_shell_core::custody::{Pane, SlotKey, Source};
 use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
 use kumochi_shell_core::runs::Target;
-use kumochi_shell_core::strings::Strings;
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::Open;
 use kumochi_shell_core::voice::barge::{RECHECK, WAIT};
@@ -23,6 +22,7 @@ use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose::{Asking, Composer, Input, Told, Trailing};
 use crate::platform::shell::chat::pick::{ChipShown, ModelShown};
 use crate::platform::shell::chat::{self, Host, Visit};
+use crate::words::catalog;
 use kumochi_shell_core::escape::SpeechEscapeOwner;
 
 #[path = "boxed_tests.rs"]
@@ -1991,13 +1991,13 @@ impl Opened {
 
     /// The note as the conversation reads it now: its line, and whether Carry on shows.
     fn note(&self) -> (String, bool) {
-        let row = self.shell.chat.stopped_row(EventId(1), &Strings::english());
+        let row = self.shell.chat.stopped_row(EventId(1), &catalog());
         (row.line, row.waiting)
     }
 
     /// Why the note's last Carry on wasn't sent, as the note reads it.
     fn note_refused(&self) -> Option<String> {
-        (self.shell.chat.stopped_row(EventId(1), &Strings::english())).refused
+        (self.shell.chat.stopped_row(EventId(1), &catalog())).refused
     }
 
     /// Presses the note's Carry on, then settles the pump.

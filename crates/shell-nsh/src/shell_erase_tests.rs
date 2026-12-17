@@ -17,7 +17,6 @@ use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::wanted::{Front, PeekEvent};
 use kumochi_shell_core::runs::{EraseStatus, Maintenance, Models, Notice};
 use kumochi_shell_core::settings::{AppearanceChange, Update};
-use kumochi_shell_core::strings::Strings;
 use nsh_core::element::{Component, IntoElement, NoEvent, Root, Scope};
 use nsh_core::{
     AccessibilityRole, ApproxTextEngine, Core, EventKind, EventPayload, KeyEvent, MountItem,
@@ -33,6 +32,7 @@ use crate::platform::backstop::{Backstop, Ending, Limit};
 use crate::platform::erase::{Page, Press, Screen};
 use crate::platform::settings_view::Settings;
 use crate::platform::welcome_view::WelcomeInput;
+use crate::words::catalog;
 
 fn recording() -> (LinkHandle, Receiver<ControlToBrain>) {
     let mut link = LinkHandle::detached();
@@ -293,7 +293,7 @@ fn the_erase_receipt_belongs_to_the_first_visit_to_language() {
                 format!(
                     "{COMPLETE} Not all provider sign-outs were confirmed. You can check your sessions with your providers."
                 ),
-                Strings::english().erase_others_left(3),
+                catalog().erase_others_left(3),
             ],
         ),
     ] {
@@ -1802,8 +1802,31 @@ fn first_light_voice_refuses_old_presses_without_starting_work_or_changing_choic
     assert_eq!(sent(&heard), []);
     assert!(!shell.owed.iter().any(|work| matches!(
         work,
-        Owed::Next(Next::Microphone(_) | Next::Check(_)) | Owed::Act(Act::Preview(..))
+        Owed::Next(Next::Check(_)) | Owed::Act(Act::Preview(..))
     )));
+    // The Mac lists microphones, but its capture can't run a check, even once one is listed.
+    let ticket = microphone_check_ticket(&mut shell);
+    shell.microphone_observed(
+        ticket,
+        super::voice_settings::Observation::Available {
+            devices: std::sync::Arc::new([]),
+            access: kumochi_shell_core::settings::MicrophoneAccess::Allowed,
+        },
+    );
+    press(
+        &mut shell,
+        Press::WelcomeVoice {
+            window,
+            generation: 1,
+            press: VoicePress::CheckMicrophone,
+        },
+    );
+    assert!(
+        !shell
+            .owed
+            .iter()
+            .any(|work| matches!(work, Owed::Next(Next::Check(_))))
+    );
 }
 
 #[test]
@@ -1977,7 +2000,7 @@ fn leaving_welcome_voice_retires_its_microphone_check() {
 
     let (link, _) = recording();
     let mut shell = Shell::new(link);
-    shell.devices = super::voice_settings::Devices::default();
+    shell.devices = super::voice_settings::Devices::with::<true, true>();
     connect(&mut shell, 1);
     let mut event = fresh(1);
     let LinkEvent::Settings { view, .. } = &mut event else {
@@ -2203,7 +2226,7 @@ fn microphone_found(
             name: "friendly-sentinel".into(),
         }]
         .into(),
-        access_unverified: true,
+        access: kumochi_shell_core::settings::MicrophoneAccess::Unverified,
     }
 }
 

@@ -495,6 +495,13 @@ pub enum Input {
         /// The cleared chat.
         thread: ThreadId,
     },
+    /// This host can't purge, so the clear's disk cleanup stays owed.
+    MainChatUnsupported {
+        /// The originating connection and request.
+        key: ClearMainKey,
+        /// The cleared chat.
+        thread: ThreadId,
+    },
     /// The shell renamed a task or set a thread's model.
     ThreadOp(ThreadOp),
     /// Whether runs on a connection kind can be answered changed.
@@ -1293,7 +1300,8 @@ impl Coordinator {
             | Input::ClearMainChat { .. }
             | Input::EraseProfile { .. }
             | Input::EraseChecked { .. }
-            | Input::MainChatPurged { .. } => return Err(Stale),
+            | Input::MainChatPurged { .. }
+            | Input::MainChatUnsupported { .. } => return Err(Stale),
             Input::TaskAttentionRead {
                 session,
                 task,
@@ -1945,6 +1953,9 @@ impl Coordinator {
         }
         let (id, thread) = (ended.id, ended.thread);
         let ending = ended.ending.as_mut().expect("an ending run has an Ending");
+        if !ending.failed && !matches!(ending.outcome, RunEnd::Failed(_)) {
+            log_failure(id, Failure::Store);
+        }
         // A failed outcome was already told; any other ending now turns out failed. A quieting
         // one tells it once it's released.
         let tell_end = ending.notify == Notify::Shell
@@ -1998,6 +2009,8 @@ impl Coordinator {
     /// Ends a run: the engine is cancelled first, so it produces nothing more, and data it
     /// still held is dropped. Every ending but `Done` tells the shell at once; `Done` waits
     /// until the store has it. The outcome is written once the run's earlier writes are answered.
+    /// A failure logs its kind and the line that ended the run, content-free.
+    #[track_caller]
     fn end(
         &mut self,
         mut run: Run,
@@ -2006,6 +2019,9 @@ impl Coordinator {
         notify: Notify,
         effects: &mut Vec<Effect>,
     ) {
+        if let RunEnd::Failed(failure) = outcome {
+            log_failure(run.id, failure);
+        }
         run.progress.mood = reply_mood::Opening::default();
         run.retain_drawing_reply(&self.drawing);
         if let RunEnd::Failed(failure) = outcome
@@ -2210,4 +2226,34 @@ fn title(text: &str) -> String {
         .chars()
         .take(TITLE_CHARS)
         .collect()
+}
+
+/// Logs `run`'s first turn to failure: its kind and the line that chose it, content-free.
+#[track_caller]
+fn log_failure(run: RunId, failure: Failure) {
+    let at = std::panic::Location::caller();
+    let file = source_path(at.file());
+    tracing::warn!(
+        run = run.0,
+        ?failure,
+        at = %format_args!("{file}:{}:{}", at.line(), at.column()),
+        "run failed"
+    );
+}
+
+/// `file` from the crate's `src` folder on, `/`-separated, so no build's folders or user name
+/// reach a log; a path with no `src` keeps only its file name.
+fn source_path(file: &str) -> String {
+    const SEPARATORS: [char; 2] = ['/', '\\'];
+    let src = |at: usize| {
+        file[..at]
+            .strip_suffix("src")
+            .is_some_and(|before| before.is_empty() || before.ends_with(SEPARATORS))
+    };
+    let start = file
+        .rmatch_indices(SEPARATORS)
+        .find(|&(at, _)| src(at))
+        .or_else(|| file.rmatch_indices(SEPARATORS).next())
+        .map_or(0, |(at, _)| at + 1);
+    file[start..].replace('\\', "/")
 }

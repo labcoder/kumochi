@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use kumochi_protocol::message::ThreadId;
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::Pending;
 use nsh_base::theme;
 use nsh_core::element::{
@@ -19,6 +19,7 @@ use crate::ui::button::{Kind, compact};
 use crate::ui::question::question;
 use crate::ui::text::{body, heading, muted_on_card};
 use crate::ui::theme::{Size, length, text_input};
+use crate::words::catalog;
 
 /// The open task's name with Rename and Delete… beside it, or its editor while Rename is open,
 /// over the line that says why Delete… waits or that the last delete was refused. `open` is the
@@ -28,7 +29,7 @@ pub(super) fn name_row(
     open: impl Fn() -> Option<(ThreadId, String)> + Copy + 'static,
     send: impl Fn(TasksInput) + Clone + 'static,
 ) -> impl IntoElement {
-    let strings = Rc::new(Strings::english());
+    let strings = catalog();
     let TasksState {
         cards,
         asking,
@@ -117,7 +118,7 @@ fn editor(
     id: impl Fn() -> Option<ThreadId> + Copy + 'static,
     send: impl Fn(TasksInput) + Clone + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let TasksState { renaming, name, .. } = state;
     let field = element_ref();
     drop(request_animation_frame(move |_| {
@@ -200,7 +201,7 @@ pub(super) fn pending_line(
     pending: impl Fn() -> Pending + Copy + 'static,
     face: Face,
 ) -> impl IntoElement {
-    let strings = Rc::new(Strings::english());
+    let strings = catalog();
     let asking = state.asking;
     view()
         .accessibility_live_region(|| LiveRegion::Polite)
@@ -242,7 +243,7 @@ pub(crate) fn delete_question(
     when(
         move || asking.get().is_some(),
         move || {
-            let strings = Strings::english();
+            let strings = catalog();
             let (send, confirmed) = (send.clone(), confirmed.clone());
             let assistant = cards.with_untracked(|c| c.assistant.clone());
             question(

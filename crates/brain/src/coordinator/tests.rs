@@ -790,6 +790,8 @@ fn a_repeated_step_ack_changes_nothing() {
 
 #[test]
 fn a_failed_ending_is_reported_after_done_after_stop_and_after_a_replacement() {
+    let logs = crate::test_support::Captured::default();
+    let _logging = logs.install();
     let mut core = started();
     core.handle(engine(
         engine_key(&core, R),
@@ -880,6 +882,34 @@ fn a_failed_ending_is_reported_after_done_after_stop_and_after_a_replacement() {
             .expect("the replacement is untouched"),
         vec![build_context(RunId(11), T, 2)]
     );
+    let (row, column) = site(include_str!("mod.rs"), "log_failure(id, Failure::Store);");
+    let line = format!(
+        "WARN kumochi_brain::coordinator: run failed run=10 failure=Store \
+         at=coordinator/mod.rs:{row}:{column}"
+    );
+    assert_eq!(
+        failure_lines(&logs.text()),
+        [line.as_str(); 3],
+        "once after Done, once after Stop though its retry failed too, once after a replacement"
+    );
+}
+
+/// Where `call` first sits in `source`, as a one-based row and column.
+fn site(source: &str, call: &str) -> (usize, usize) {
+    source
+        .lines()
+        .enumerate()
+        .find_map(|(row, text)| text.find(call).map(|column| (row + 1, column + 1)))
+        .expect("the failure call is in its source")
+}
+
+/// The `run failed` lines of `text`, without their times.
+fn failure_lines(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|line| line.contains("run failed"))
+        .filter_map(|line| line.split_once(' '))
+        .map(|(_, line)| line.trim_start())
+        .collect()
 }
 
 #[test]
@@ -1475,4 +1505,22 @@ fn one_blank_line_parts_closed_items_counting_the_newlines_already_delivered() {
         "\n",
         "one newline was already delivered"
     );
+}
+
+#[test]
+fn a_failure_site_is_named_from_the_crates_src_folder_on_whatever_the_build_path() {
+    for (file, named) in [
+        ("crates/brain/src/coordinator/run.rs", "coordinator/run.rs"),
+        (
+            r"C:\Users\someone\src\kumochi\crates\brain\src\coordinator\run.rs",
+            "coordinator/run.rs",
+        ),
+        ("/home/someone/kumochi/crates/brain/src/lib.rs", "lib.rs"),
+        ("/home/someone/resrc/run.rs", "run.rs"),
+        (r"D:\build\run.rs", "run.rs"),
+        ("run.rs", "run.rs"),
+        ("", ""),
+    ] {
+        assert_eq!(super::source_path(file), named, "{file}");
+    }
 }

@@ -155,7 +155,9 @@ run: there's no list of versions.
   --input-format stream-json --output-format stream-json --verbose --include-partial-messages
   --max-turns 8 --exclude-dynamic-system-prompt-sections --model <model>`, then `--effort` when the
   snapshot names one. `--allowedTools` takes every value up to the next switch, so it never comes
-  last.
+  last. Claude Code's docs fix the order its blocks arrive in, a block's stop before the next
+  block's start ([Message flow](https://code.claude.com/docs/en/agent-sdk/streaming-output)), so
+  the text guard closes on any stop without reading the block index.
 - **Environment, built and never inherited.** `CLAUDE_CONFIG_DIR`, `USERPROFILE`, `HOME`,
   `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP` and `CLAUDE_CODE_TMPDIR` point at Kumochi's own
   folders, except that `auth login` gets the user's own `USERPROFILE`, `APPDATA` and

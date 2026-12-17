@@ -64,6 +64,7 @@ use crate::platform::{
 use crate::ui::kumo::Preset;
 use crate::ui::kumo::view::{HeaderKumo, displayed_facts};
 use crate::ui::theme;
+use crate::words::catalog;
 
 static NEXT_OPENING: AtomicU64 = AtomicU64::new(0);
 
@@ -518,7 +519,8 @@ impl Component for EmptyApp {
                         route.try_send(NativeEvent::KeyWritten(job.run())).ok();
                     }));
                 }
-                Next::Microphone(work) => Os::microphones(&poster, work),
+                Next::Microphone(work) if Os::MICROPHONES => Os::microphones(&poster, work),
+                Next::Microphone(_) => {}
                 Next::Grant(effect) => grant(effect, &poster),
                 Next::Document(document) => open_document(root, document, &poster),
                 Next::Login(change) => {
@@ -878,7 +880,7 @@ fn bar_status(
     let mood = dock_view::mood(facts, preset, move || {
         tick.try_send(NativeEvent::Tick).ok();
     });
-    let strings = kumochi_shell_core::strings::Strings::english();
+    let strings = catalog();
     effect(move || {
         Os::tooltip(strings.dock_tooltip(mood.get().word()), &route);
     });
@@ -927,13 +929,13 @@ fn playback_wakes(link: Option<&LinkHandle>, natives: &Sender<NativeEvent>, root
     });
 }
 
-/// Tells the pump `Tick` at `at`, from a task `root` owns.
+/// Tells the pump the timer armed for `at` came, from a task `root` owns.
 fn wake(at: Instant, natives: &Sender<NativeEvent>, root: Owner) {
     let natives = natives.clone();
     root.run(|| {
         spawn(async move {
             timer_until(at).await;
-            natives.try_send(NativeEvent::Tick).ok();
+            natives.try_send(NativeEvent::Woke(at)).ok();
         })
     });
 }

@@ -10,7 +10,7 @@ use kumochi_protocol::message::{
     KeyStageId, KeyStagePlan, KeyView, RepoName, UserCode,
 };
 use kumochi_scene::text::Bounded;
-use kumochi_shell_core::connections::{Connections, Provider, Status};
+use kumochi_shell_core::connections::{Connections, Provider, Status, Surface};
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::navigation::{Navigation, Section};
@@ -331,6 +331,106 @@ fn connections_mount_lists_on_entry_and_settings_marks_failure() {
     )));
 }
 
+/// Only a Settings host shows the GitHub row, so only it starts an automatic listing:
+/// in either snapshot order, Welcome alone, and after the last Settings host leaves.
+#[test]
+fn connections_list_github_only_from_a_settings_host() {
+    let now = Instant::now();
+    let unlisted = || {
+        github(GitHubView::ConnectedUnlisted {
+            login: GitHubLogin::new("example").expect("fixture login"),
+            listing: false,
+        })
+    };
+    let lists = |controls: &Receiver<ControlToBrain>| {
+        sent(controls)
+            .into_iter()
+            .filter(|message| {
+                matches!(
+                    message,
+                    ControlToBrain::GitHub(GitHubOp::ListReposIfUnlisted)
+                )
+            })
+            .count()
+    };
+
+    for (snapshot_first, welcome_first) in
+        [(true, true), (true, false), (false, true), (false, false)]
+    {
+        let (mut shell, controls) = with_panel(now);
+        shell.show(Page::Welcome(Welcome::Connect));
+        let welcome = Host::Welcome(shell.window);
+        if snapshot_first {
+            shell.apply(unlisted());
+        }
+        if welcome_first {
+            shell.connections_input(welcome, Input::Enter(Visit::default()), now);
+            if snapshot_first {
+                assert_eq!(lists(&controls), 0, "Welcome starts no listing");
+            }
+        }
+        shell.connections_input(PANEL, Input::Enter(Visit::default()), now);
+        if !welcome_first {
+            shell.connections_input(welcome, Input::Enter(Visit::default()), now);
+        }
+        if !snapshot_first {
+            shell.apply(unlisted());
+        }
+        assert_eq!(
+            lists(&controls),
+            1,
+            "one eligible Settings visit lists once, snapshot first: {snapshot_first}, \
+             welcome first: {welcome_first}"
+        );
+    }
+
+    let (mut shell, controls) = with_panel(now);
+    shell.show(Page::Welcome(Welcome::Connect));
+    shell.connections_input(
+        Host::Welcome(shell.window),
+        Input::Enter(Visit::default()),
+        now,
+    );
+    shell.apply(unlisted());
+    assert_eq!(lists(&controls), 0, "Welcome shows no GitHub row");
+
+    let (mut shell, controls) = with_panel(now);
+    shell.show(Page::Welcome(Welcome::Connect));
+    let panel = Visit::default();
+    shell.connections_input(PANEL, Input::Enter(panel.clone()), now);
+    shell.connections_input(
+        Host::Welcome(shell.window),
+        Input::Enter(Visit::default()),
+        now,
+    );
+    shell.connections_input(PANEL, Input::Leave(panel), now);
+    shell.apply(unlisted());
+    assert_eq!(
+        lists(&controls),
+        0,
+        "the last Settings host takes the unsent intent with it"
+    );
+
+    // Retiring the Settings host, rather than leaving it, ends the intent too.
+    let (mut shell, controls) = with_panel(now);
+    shell.show(Page::Welcome(Welcome::Connect));
+    shell.connections_input(PANEL, Input::Enter(Visit::default()), now);
+    shell.connections_input(
+        Host::Welcome(shell.window),
+        Input::Enter(Visit::default()),
+        now,
+    );
+    for event in [
+        TypingEvent::Deactivated(1, Front::Other),
+        TypingEvent::Hidden(1),
+    ] {
+        shell.native(NativeEvent::Typing(event), now);
+    }
+    shell.connections_settle(now);
+    shell.apply(unlisted());
+    assert_eq!(lists(&controls), 0, "a retired Settings host takes it too");
+}
+
 const EXPIRED: &str = "This code is no longer available. Cancel and connect again for a new code.";
 
 #[test]
@@ -613,7 +713,7 @@ fn only_windows_and_the_mac_acceptance_build_offer_paste_by_default() {
     let now = Instant::now();
     let mut model = Connections::default();
     model.set_session(Some(1));
-    model.open(|_| false);
+    model.open(Surface::Settings, |_| false);
     model.receive(&key_row(KeyView::Missing), now, |_| false);
     let admitted = cfg!(any(
         windows,
@@ -1094,7 +1194,7 @@ fn welcome_shows_no_github_row() {
     let now = Instant::now();
     let mut model = Connections::default();
     model.set_session(Some(1));
-    model.open(|_| true);
+    model.open(Surface::Welcome, |_| true);
     WELCOME.replace(Some(Projection::read(&model, now)));
     let mut core = Core::new(
         TextEngine::default(),

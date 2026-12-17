@@ -76,7 +76,7 @@ fn confirmed_replacement() -> Runs {
     runs.apply_state(RunId(8), ThreadId(2), Phase::Thinking, None);
     assert!(runs.select_thread(Some(ThreadId(3))));
     let offer = runs.offer_task_replacement(MARKER).unwrap().unwrap();
-    runs.confirm_task_replacement(offer, MARKER, AudioSession::Legacy, |_| true)
+    runs.confirm_task_replacement(offer, MARKER, AudioSession::Legacy, |_| Ok(()))
         .unwrap();
     runs
 }
@@ -117,7 +117,7 @@ fn a_replacement_refusal_cannot_restore_after_draft_ownership_is_lost() {
             "deletion" => assert!(runs.confirm_delete(ThreadId(3))),
             "newer send" => {
                 let offer = runs.offer_task_replacement("newer").unwrap().unwrap();
-                runs.confirm_task_replacement(offer, "newer", AudioSession::Legacy, |_| true)
+                runs.confirm_task_replacement(offer, "newer", AudioSession::Legacy, |_| Ok(()))
                     .unwrap();
             }
             "stop" => assert!(runs.stop().run.is_some()),
@@ -176,7 +176,11 @@ fn a_failed_queued_enqueue_preserves_the_older_recovery_until_a_turn_is_accepted
                 frame,
                 kumochi_protocol::message::DataToBrain::TextSubmit { turn: 2, .. }
             ));
-            accepted
+            if accepted {
+                Ok(())
+            } else {
+                Err(crate::link::SendDenied::Offline)
+            }
         });
         assert_eq!(
             attempt,

@@ -16,6 +16,7 @@ use crate::ui::{
     text::muted_on_card,
     theme::{Size, Tone, text_input},
 };
+use crate::words::catalog;
 use kumochi_shell_core::custody::Why;
 use kumochi_shell_core::input::shortcut;
 use kumochi_shell_core::presence::navigation::{Intent, Navigation};
@@ -96,7 +97,7 @@ pub(crate) fn header(
     choose: impl Fn(Tab, Intent) + Clone + 'static,
     (leading, trailing): (impl IntoElement, impl IntoElement),
 ) -> impl IntoElement {
-    let strings = Rc::new(Strings::english());
+    let strings = catalog();
     let switch = TABS.into_iter().zip(refs).fold(
         tabs()
             .orientation(Some(nsh_core::geometry::Axis::Horizontal))
@@ -334,7 +335,7 @@ impl BoxState {
             }),
             refusal: nsh_core::element::signal(None),
             seat: computed(|| 0),
-            hint: computed(|| Strings::english().get(Text::MessageHint)),
+            hint: computed(|| catalog().get(Text::MessageHint)),
         }
     }
 }
@@ -548,7 +549,7 @@ fn notice_rows(
     } = state;
     let shown = computed(move || composer.with(|c| notice(refusal.get(), c)));
     let show_offline = move || shown.get() == Some(Text::MessageOffline);
-    let strings = Strings::english();
+    let strings = catalog();
     let offline = strings.get(Text::MessageOffline);
     (
         view()
@@ -614,7 +615,7 @@ fn send_row(
         composer,
         ..
     } = state;
-    let strings = Strings::english();
+    let strings = catalog();
     let shows =
         move |end: Trailing| move || composer.with(|c| editor.draft.with(|d| c.trailing(d))) == end;
     let sendable = move || admitted.get() && composer.with(|c| c.online && c.asking.is_none());
@@ -797,7 +798,7 @@ fn held_row(
     when(
         move || held.get().is_some(),
         move || {
-            let strings = Strings::english();
+            let strings = catalog();
             let why = move || match held.get() {
                 Some(Why::DeliveryUnknown) => strings.get(Text::TurnDeliveryUnknown),
                 _ => strings.get(Text::TurnUnsentKept),
@@ -820,7 +821,7 @@ fn held_row(
                 )
                 .child(
                     action_button(
-                        Strings::english().get(Text::TurnUnsentRestore),
+                        catalog().get(Text::TurnUnsentRestore),
                         Kind::Secondary,
                         move || !admitted.get() || editor.phase.get() != Phase::Writes,
                     )
@@ -839,7 +840,7 @@ pub(crate) fn replace_question(
     declined: impl Fn() + 'static,
     confirmed: impl Fn() + 'static,
 ) -> View {
-    let strings = Strings::english();
+    let strings = catalog();
     view()
         .flex_row()
         .items_center()
@@ -857,7 +858,7 @@ pub(crate) fn replace_question(
         )
         .child(
             action_button(
-                Strings::english().get(Text::TaskReplaceNotNow),
+                catalog().get(Text::TaskReplaceNotNow),
                 Kind::Secondary,
                 disabled.clone(),
             )
@@ -866,7 +867,7 @@ pub(crate) fn replace_question(
         )
         .child(
             action_button(
-                Strings::english().get(Text::TaskReplaceConfirm),
+                catalog().get(Text::TaskReplaceConfirm),
                 Kind::Primary,
                 disabled,
             )
@@ -1554,7 +1555,7 @@ mod tests {
                 _ => None,
             }) == Some(true)
         };
-        let strings = Strings::english();
+        let strings = catalog();
         [
             strings.with_keys(Text::MessageTalkKeys, shortcut::HEARD),
             strings.get(Text::MessageSend),
@@ -1616,12 +1617,12 @@ mod tests {
         let (_, _, said) = sending(compose::Composer::default());
         assert!(
             said.iter()
-                .any(|s| s == &Strings::english().get(Text::MessageSendOffline)),
+                .any(|s| s == &catalog().get(Text::MessageSendOffline)),
             "{said:?}"
         );
         assert!(
             said.iter()
-                .any(|s| s == &Strings::english().get(Text::MessageOffline)),
+                .any(|s| s == &catalog().get(Text::MessageOffline)),
             "{said:?}"
         );
         assert!(
@@ -2087,7 +2088,7 @@ mod tests {
     fn the_held_item_says_why_and_restore_posts_the_field() {
         use nsh_core::{EventKind, EventPayload};
 
-        let strings = Strings::english();
+        let strings = catalog();
         for (why, copy) in [
             (Why::NotSent, strings.get(Text::TurnUnsentKept)),
             (Why::DeliveryUnknown, strings.get(Text::TurnDeliveryUnknown)),

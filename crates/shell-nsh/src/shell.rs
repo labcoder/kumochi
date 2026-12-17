@@ -285,8 +285,11 @@ pub(crate) enum NativeEvent {
         started: bool,
     },
     ScreenWoke,
-    /// The capture exclusion's bound or deadline came.
+    /// Time passed: something due may now be, from any of the pump's clocks.
     Tick,
+    /// The one timer armed for this instant came, early or due: the capture exclusion's own wake
+    /// is the one that can tell, apart from an unrelated `Tick`.
+    Woke(Instant),
     /// The richest backdrop the system can draw now: Blurred on Windows 11 with transparency
     /// effects on.
     Drawable(Backdrop),
@@ -351,6 +354,7 @@ impl fmt::Debug for NativeEvent {
             Self::WatchStarted { .. } => "WatchStarted",
             Self::ScreenWoke => "ScreenWoke",
             Self::Tick => "Tick",
+            Self::Woke(_) => "Woke",
             Self::Drawable(_) => "Drawable",
             Self::Palette(_) => "Palette",
             Self::Prepared(_) => "Prepared",
@@ -1466,9 +1470,11 @@ impl Shell {
                 None
             }
             NativeEvent::Tick => {
-                self.hold.poke();
-                self.capture.tick(now);
-                self.surface(SurfaceEvent::Tick, now);
+                self.ticked(now, None);
+                None
+            }
+            NativeEvent::Woke(at) => {
+                self.ticked(now, Some(at));
                 None
             }
             NativeEvent::Prepared(done) => {
@@ -1499,6 +1505,14 @@ impl Shell {
         self.hold_settle(now);
         self.tell_kumo(now);
         post
+    }
+
+    /// One tick at `now`, from the timer armed for `woke` if it is that timer: the hold's gates,
+    /// the capture's deadlines, and the drawing's.
+    fn ticked(&mut self, now: Instant, woke: Option<Instant>) {
+        self.hold.poke();
+        self.capture.tick(now, woke);
+        self.surface(SurfaceEvent::Tick, now);
     }
 
     /// The peek's line while the answer on screen lost its marks to a changed screen.
@@ -2409,6 +2423,17 @@ impl Shell {
                 self.main_chat_cleared(generation, request, thread, outcome);
                 None
             }
+            // The store's physical cleanup debt, on reconnect and on change: Privacy says the
+            // old copies stay until it can run.
+            LinkEvent::HistoryCleanupPending {
+                generation,
+                pending,
+            } => {
+                self.chat
+                    .runs_mut()
+                    .receive_history_cleanup_pending(generation, pending);
+                None
+            }
             LinkEvent::SpokenRepliesDefaulted { generation, view } => {
                 self.receive_settings(generation, view, Update::SpokenRepliesDefaulted);
                 None
@@ -2511,7 +2536,6 @@ impl Shell {
             | LinkEvent::VoicePreviewReady { .. }
             | LinkEvent::KeyStage { .. }
             | LinkEvent::GitHubError { .. }
-            | LinkEvent::HistoryCleanupPending { .. }
             // `erase_heard` took it.
             | LinkEvent::ProfileErase { .. }
             // `chat_heard` took it.
@@ -2589,6 +2613,7 @@ impl Shell {
         let session = self.session.as_ref()?;
         session.grant(disposal.credit);
         let scene = disposal.refuse?;
+        tracing::warn!("a scene was refused: this shell draws nothing");
         if self
             .link
             .send_control(session, ControlToBrain::SceneFailed { scene })

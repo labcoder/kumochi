@@ -5,7 +5,7 @@
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSString, NSURL};
 
-use super::permission::{Permission, permission};
+use super::permission::{Permission, read};
 
 /// Input Monitoring's list.
 const INPUT_MONITORING: &str =
@@ -14,7 +14,8 @@ const INPUT_MONITORING: &str =
 const MICROPHONE: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
 
-/// Opens `link` in System Settings; false when no handler took it.
+/// Opens `link` in System Settings; false when no handler took it. Any thread: Apple documents
+/// `openURL` as safe from any thread since macOS 10.6, so the microphone row's worker calls it.
 pub(crate) fn open(link: &str) -> bool {
     NSURL::URLWithString(&NSString::from_str(link))
         .is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url))
@@ -27,7 +28,8 @@ pub fn open_input_monitoring() -> bool {
 }
 
 /// Opens the Microphone pane only while access reads denied afresh, where the person's switch is
-/// the one way back; never prompts. False when access isn't denied or nothing opened.
+/// the one way back; never prompts. False when access isn't denied, or can't be read, or nothing
+/// opened.
 pub fn open_microphone() -> bool {
-    permission() == Permission::Denied && open(MICROPHONE)
+    read() == Some(Permission::Denied) && open(MICROPHONE)
 }

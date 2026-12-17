@@ -51,6 +51,8 @@ as the Windows brain writes it. Nothing it logs names the Support folder's path
 ## Tests
 
 `cargo test -p kumochi-logging` runs the writer's tests against a fake store on every host. The
+sink and the crates it needs are Mac-only in normal builds: the manifest keeps them in the macOS
+target table, with matching dev-dependencies because the same code compiles for tests everywhere. The
 admitted file operations are storage's, tested there. The shell's
 `a_logger_that_fails_after_its_file_opens_hands_the_held_lock_back` (ignored; it needs a
 commissioned fixture parent) checks that a failed install hands the lock back. The brain's

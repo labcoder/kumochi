@@ -41,7 +41,7 @@ fn opened() -> Connections {
     let mut model = Connections::default();
     model.refuse_key_paste();
     model.set_session(Some(CURRENT));
-    model.open(unexpected);
+    model.open(Surface::Settings, unexpected);
     model
 }
 
@@ -591,7 +591,7 @@ fn github_lists_on_entry_not_on_background_receipt_or_failed_visit_retry() {
     model.set_session(Some(CURRENT));
     model.receive(&github(CURRENT, unlisted()), now, unexpected);
     assert_eq!(model.repo_choices(), None);
-    model.open(|op| {
+    model.open(Surface::Settings, |op| {
         assert_eq!(op, ControlToBrain::GitHub(GitHubOp::ListReposIfUnlisted));
         false
     });
@@ -602,9 +602,9 @@ fn github_lists_on_entry_not_on_background_receipt_or_failed_visit_retry() {
         Status::Failed,
         &[ActionKind::Check, ActionKind::Disconnect],
     );
-    model.open(unexpected);
+    model.open(Surface::Settings, unexpected);
     model.close();
-    model.open(|op| {
+    model.open(Surface::Settings, |op| {
         assert_eq!(op, ControlToBrain::GitHub(GitHubOp::ListReposIfUnlisted));
         true
     });
@@ -644,14 +644,35 @@ fn github_lists_on_entry_not_on_background_receipt_or_failed_visit_retry() {
         None,
         "a closed visit offers no choice"
     );
-    model.open(unexpected);
+    model.open(Surface::Settings, unexpected);
+}
+
+/// Only a Settings host shows the GitHub row: Welcome starts no listing, and the last
+/// Settings host leaving drops the unsent intent even while Welcome stays open.
+#[test]
+fn github_lists_only_while_a_settings_host_shows_it() {
+    let now = Instant::now();
+    let mut model = Connections::default();
+    model.set_session(Some(CURRENT));
+    model.receive(&github(CURRENT, unlisted()), now, unexpected);
+    model.open(Surface::Welcome, unexpected);
+    model.open(Surface::Settings, |op| {
+        assert_eq!(op, ControlToBrain::GitHub(GitHubOp::ListReposIfUnlisted));
+        true
+    });
+    model.github_hidden();
+    model.receive(&github(CURRENT, unlisted()), now, unexpected);
+    model.open(Surface::Settings, |op| {
+        assert_eq!(op, ControlToBrain::GitHub(GitHubOp::ListReposIfUnlisted));
+        true
+    });
 }
 
 #[test]
 fn open_before_first_snapshot_lists_once_but_never_replays_on_a_replacement_link() {
     let now = Instant::now();
     let mut model = Connections::default();
-    model.open(unexpected);
+    model.open(Surface::Settings, unexpected);
     model.set_session(Some(CURRENT));
     model.receive(&github(CURRENT - 1, unlisted()), now, unexpected);
     model.receive(&github(CURRENT, unlisted()), now, |op| {
@@ -845,7 +866,7 @@ fn destructive_controls_expire_on_close_and_do_not_cross_sessions() {
     model.receive(&account(CURRENT, CHAT_READY), now, unexpected);
     let before_close = action(&model, now, provider, ActionKind::Disconnect);
     model.close();
-    model.open(unexpected);
+    model.open(Surface::Settings, unexpected);
     assert!(!model.disconnect_confirmed(&before_close, unexpected));
     let before_reconnect = action(&model, now, provider, ActionKind::Disconnect);
     model.set_session(Some(CURRENT + 1));
@@ -896,7 +917,7 @@ fn only_windows_and_the_mac_acceptance_build_offer_paste_by_default() {
     let now = Instant::now();
     let mut model = Connections::default();
     model.set_session(Some(CURRENT));
-    model.open(unexpected);
+    model.open(Surface::Settings, unexpected);
     model.receive(
         &claude(CURRENT, CLAUDE_OUT, KeyView::Missing),
         now,
@@ -973,7 +994,7 @@ fn only_the_current_paste_action_starts_a_read() {
     assert!(model.paste(&check, now).is_none(), "a Check is not a Paste");
     let paste = action(&model, now, provider, ActionKind::PasteKey);
     model.close();
-    model.open(unexpected);
+    model.open(Surface::Settings, unexpected);
     assert!(model.paste(&paste, now).is_none(), "a closed visit's Paste");
     let paste = action(&model, now, provider, ActionKind::PasteKey);
     let read = model.paste(&paste, now).expect("the current Paste");
@@ -996,7 +1017,7 @@ fn a_typed_key_needs_the_current_paste_action() {
     assert_eq!(model.enter_key(&check, key(), now, unexpected), None);
     let paste = action(&model, now, provider, ActionKind::PasteKey);
     model.close();
-    model.open(unexpected);
+    model.open(Surface::Settings, unexpected);
     assert_eq!(model.enter_key(&paste, key(), now, unexpected), None);
     let paste = action(&model, now, provider, ActionKind::PasteKey);
     model.refuse_key_paste();
