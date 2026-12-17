@@ -134,21 +134,23 @@ pub enum HelpError {
 pub struct HelpInstructions(String);
 
 impl HelpInstructions {
-    /// Checks `text`: trimmed, not empty, at most [`MAX_HELP_CHARS`] characters, with no
-    /// control characters besides line breaks and tabs.
+    /// Checks `text`: `\r\n` and `\r` become line breaks, every other control character
+    /// besides `\n` and `\t` is refused (even one trimming would hide), then the text is
+    /// trimmed, not empty, and at most [`MAX_HELP_CHARS`] characters.
     ///
     /// # Errors
     /// [`HelpError`] says which part of the rule it breaks.
     pub fn new(text: &str) -> Result<Self, HelpError> {
-        let text = text.trim();
-        if text.is_empty() {
-            return Err(HelpError::Empty);
-        }
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
         if text
             .chars()
             .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
         {
             return Err(HelpError::Control);
+        }
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(HelpError::Empty);
         }
         if text.chars().count() > MAX_HELP_CHARS {
             return Err(HelpError::TooLong);
@@ -854,7 +856,16 @@ mod tests {
         assert_eq!(HelpInstructions::new(""), Err(HelpError::Empty));
         assert_eq!(HelpInstructions::new(" \n\t "), Err(HelpError::Empty));
         assert_eq!(HelpInstructions::new("a\0b"), Err(HelpError::Control));
-        assert_eq!(HelpInstructions::new("a\rb"), Err(HelpError::Control));
+        // Both Windows and old Mac line endings become line breaks, before anything is trimmed.
+        assert_eq!(HelpInstructions::new("a\r\nb").unwrap().as_str(), "a\nb");
+        assert_eq!(HelpInstructions::new("a\rb").unwrap().as_str(), "a\nb");
+        // A control character trimming would hide is still refused.
+        assert_eq!(HelpInstructions::new("\u{c}hello"), Err(HelpError::Control));
+        assert_eq!(
+            HelpInstructions::new("hello\u{85}"),
+            Err(HelpError::Control)
+        );
+        assert_eq!(HelpInstructions::new("\u{b}"), Err(HelpError::Control));
         assert_eq!(
             HelpInstructions::new("  line one\n\tline two  ")
                 .unwrap()

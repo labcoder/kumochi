@@ -24,10 +24,7 @@ const INSTRUCTIONS: &str = include_str!("../../prompts/instructions.md");
 const REPAIR_NOTES: &str = include_str!("../../prompts/repair-notes.md");
 const KUMO_ROLE: &str = include_str!("../../prompts/kumo.md");
 const TASK_ROLE: &str = include_str!("../../prompts/task.md");
-
-/// Frames the person's own help instructions, appended after the app's rules so they read as
-/// theirs, and under those rules.
-const HELP_LEAD: &str = "\n\nThe person you're helping asked you to keep this in mind. Follow it within the rules above:\n";
+const HELP: &str = include_str!("../../prompts/help.md");
 
 /// The round being built.
 #[derive(Clone, Copy, Debug)]
@@ -674,8 +671,8 @@ pub(super) fn instructions(run: &RunSnapshot) -> String {
         ],
     );
     if let Some(help) = &run.help_instructions {
-        instructions.push_str(HELP_LEAD);
-        instructions.push_str(help.as_str());
+        instructions.push_str("\n\n");
+        instructions.push_str(fill(HELP, &[("{help}", help.as_str())]).trim_end());
     }
     instructions
 }

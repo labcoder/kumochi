@@ -488,8 +488,17 @@ fn the_help_box_joins_the_instructions_whole_and_an_empty_one_adds_nothing() {
         .instructions
         .strip_prefix(base)
         .expect("the app's instructions are unchanged and first");
+    let template = include_str!("../../prompts/help.md");
+    let (lead, end) = template.split_once("{help}").expect("one placeholder");
+    let (lead, end) = (lead.trim(), end.trim());
+    let lead_at = added.find(lead).expect("the app introduces the note");
+    let text_at = added.find(&longest).expect("the note");
+    let end_at = added.find(end).expect("the note closes");
     assert_eq!(added.matches(&longest).count(), 1, "the whole text, once");
-    assert!(added.ends_with(&longest), "never cut: {added:?}");
+    assert!(
+        lead_at < text_at && text_at < end_at,
+        "framed whole and closed"
+    );
     assert!(!added.contains('{'), "no placeholder is read as one");
 
     // A task's role gets it too, from the same builder.
@@ -508,6 +517,41 @@ fn the_help_box_joins_the_instructions_whole_and_an_empty_one_adds_nothing() {
             .request
             .instructions
             .contains("This conversation is a task")
+    );
+}
+
+/// The app's own rules appended after the instructions stay outside the person's closed note.
+#[test]
+fn the_help_note_closes_before_the_rules_appended_after_it() {
+    use kumochi_protocol::message::ConnectionKind;
+
+    let mut world = world("ctx-help-frame");
+    let main = world.main;
+    let (_, current) = world.run(Some(main), "ask", None);
+    let mut run = snapshot(Origin::Kumo, None);
+    run.choice.as_mut().expect("choice").connection = ConnectionKind::ChatGpt;
+    let built = world
+        .build(
+            &with_help(run, "Answer in Spanish."),
+            (main, current),
+            Supplied::default(),
+            BOUND,
+        )
+        .expect("built");
+    let text = &built.request.instructions;
+    let template = include_str!("../../prompts/help.md");
+    let (lead, end) = template.split_once("{help}").expect("one placeholder");
+    let (lead, end) = (lead.trim(), end.trim());
+    let repair = include_str!("../../prompts/repair-notes.md").trim_end();
+    let lead_at = text.find(lead).expect("the app introduces the note");
+    let help_at = text.find("Answer in Spanish.").expect("the note");
+    let end_at = text.find(end).expect("the note closes");
+    let repair_at = text
+        .find(repair)
+        .expect("ChatGPT is sent repair notes when tools are offered");
+    assert!(
+        lead_at < help_at && help_at < end_at && end_at < repair_at,
+        "the note closes before the app's later rules"
     );
 }
 
@@ -2889,8 +2933,6 @@ fn a_screenshot_arrives_before_its_purpose_on_each_route() {
     }
 }
 
-/// What each route is sent of the drawing line, read from the bytes it sends: the Responses
-/// request's line, Claude Code's seed and the Anthropic key's Messages body.
 #[test]
 fn every_engine_carries_the_help_instructions() {
     use crate::engines::{anthropic, chat, claude_code, responses};
@@ -2941,6 +2983,8 @@ fn every_engine_carries_the_help_instructions() {
     }
 }
 
+/// What each route is sent of the drawing line, read from the bytes it sends: the Responses
+/// request's line, Claude Code's seed and the Anthropic key's Messages body.
 #[test]
 fn a_route_without_screen_pictures_is_sent_no_screen_scene() {
     use kumochi_protocol::message::ConnectionKind;

@@ -97,10 +97,10 @@ fn general_saves_kumo_s_name_and_a_refusal_returns_to_the_saved_one() {
     );
 }
 
-/// The help box saves its whole text like a name, and a refusal returns it to the saved text
-/// with the reason.
+/// The help box saves its whole text like a name, and a refusal keeps the draft, with the reason,
+/// so it can be retried; Esc restores the saved text.
 #[test]
-fn general_saves_the_help_box_and_a_refusal_returns_to_the_saved_text() {
+fn general_saves_the_help_box_and_a_refusal_keeps_the_draft_to_retry() {
     let now = Instant::now();
     let (mut shell, heard) = active_panel(now);
 
@@ -144,16 +144,43 @@ fn general_saves_the_help_box_and_a_refusal_returns_to_the_saved_text() {
     });
     shell.apply(LinkEvent::Settings {
         generation: 1,
-        view: saved,
+        view: saved.clone(),
         answer: true,
     });
     shell.erase_screen();
     let shown = &shell.screen.general.help;
-    assert_eq!(shown.value, "Answer in Spanish.", "back to the saved text");
+    assert_eq!(shown.value, "Hola", "the refused draft stays to retry");
     assert_eq!(
         shown.status.as_deref(),
         Some("Couldn't save that setting. Try again."),
         "with the reason"
+    );
+
+    let hola = || {
+        ControlToBrain::Settings(SettingsOp::SetHelpInstructions(Some(
+            HelpInstructions::new("Hola").expect("valid help"),
+        )))
+    };
+    assert_eq!(sent(&heard), [hola()], "the refused attempt went out");
+    panel_press(&mut shell, 1, GeneralPress::Help(HelpInput::Save), now);
+    assert_eq!(sent(&heard), [hola()], "the same draft is sent again");
+    shell.apply(LinkEvent::Error {
+        generation: 1,
+        error: UserError::from(ErrorKey::SettingsRefused),
+    });
+    shell.apply(LinkEvent::Settings {
+        generation: 1,
+        view: saved,
+        answer: true,
+    });
+    shell.erase_screen();
+    assert_eq!(shell.screen.general.help.value, "Hola");
+
+    shell.native(NativeEvent::Typing(TypingEvent::Escape(1)), now);
+    shell.erase_screen();
+    assert_eq!(
+        shell.screen.general.help.value, "Answer in Spanish.",
+        "Esc restores the saved text"
     );
 }
 

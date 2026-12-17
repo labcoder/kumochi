@@ -142,6 +142,51 @@ fn help_saves_its_draft_once_bounded_and_completes_on_its_answer() {
 }
 
 #[test]
+fn a_refused_help_save_keeps_the_draft_for_a_retry_and_esc_restores_it() {
+    use kumochi_protocol::message::HelpInstructions;
+
+    let mut state = connected();
+    let mut saved = state.view().unwrap().clone();
+    saved.help_instructions = Some(HelpInstructions::new("Answer in Spanish.").expect("valid"));
+    state.set_view(saved.clone(), Update::Unsolicited);
+
+    state.change_help("Hola");
+    let mut ops = Vec::new();
+    assert!(state.save_help(|op| {
+        ops.push(op);
+        true
+    }));
+    state.error(ErrorKey::SettingsRefused.into());
+    state.set_view(saved.clone(), Update::Answer);
+    assert!(!state.help_saving());
+    assert_eq!(state.help_value(), "Hola", "a refused draft stays to retry");
+    assert!(
+        state.save_help(|op| {
+            ops.push(op);
+            true
+        }),
+        "the same draft is sent again"
+    );
+    assert_eq!(
+        ops,
+        [
+            SettingsOp::SetHelpInstructions(Some(HelpInstructions::new("Hola").expect("valid"))),
+            SettingsOp::SetHelpInstructions(Some(HelpInstructions::new("Hola").expect("valid"))),
+        ]
+    );
+    state.error(ErrorKey::SettingsRefused.into());
+    state.set_view(saved, Update::Answer);
+    assert_eq!(state.help_value(), "Hola");
+    state.cancel_help();
+    assert_eq!(
+        state.help_value(),
+        "Answer in Spanish.",
+        "Esc restores the saved text"
+    );
+    assert!(!state.help_editing());
+}
+
+#[test]
 fn appearance_saves_follow_their_own_pending_field_and_an_unsolicited_view_is_not_an_answer() {
     use super::AppearanceChange::{Backdrop as ChangeBackdrop, Look as ChangeLook};
     use kumochi_protocol::message::{Backdrop, Look, UserError};

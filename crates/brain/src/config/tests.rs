@@ -79,6 +79,17 @@ fn help_instructions_round_trip_clear_and_refuse_a_stored_overflow() {
     assert_eq!(load().view().help_instructions, None);
     assert!(!saved(&path).contains_key("help_instructions"));
 
+    // CRLF endings (a Windows editor, or a copy that converts them) still load as lines.
+    std::fs::write(&path, "help_instructions = \"\"\"a\r\nb\"\"\"\n").expect("seeded");
+    assert_eq!(
+        load()
+            .view()
+            .help_instructions
+            .as_ref()
+            .map(HelpInstructions::as_str),
+        Some("a\nb")
+    );
+
     // A stored value that breaks the rule reads as none, and stays until the user sets it.
     let long = "é".repeat(MAX_HELP_CHARS + 1);
     std::fs::write(&path, format!("help_instructions = \"{long}\"\n")).expect("seeded");

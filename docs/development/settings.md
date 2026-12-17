@@ -84,8 +84,8 @@ file when none is read yet), so a rename shows there too, and the wording comes 
 
 `HelpInstructions` (protocol) bounds it at `MAX_HELP_CHARS`, 2000 characters [guess]: a page is
 long enough for a language, a tone and a few rules, and short enough to ride every round of a
-request without crowding the conversation's bound. Several lines are allowed; the only control
-characters are line breaks and tabs. The native field refuses more at the bound and the row
+request without crowding the conversation's bound. Several lines are allowed: CRLF and CR become
+line breaks, and every other control character besides line breaks and tabs is refused. The native field refuses more at the bound and the row
 shows a live count, so the limit is visible before a save. An empty box saves as no
 instructions: the key is removed, and requests carry nothing. `SetHelpInstructions` appends
 tag 23, and its optional text follows `warn_on_working_quit` in `SettingsView`. An older brain
@@ -93,9 +93,11 @@ ends the connection on the unknown tag rather than misreading it, and the matche
 handshake already refuses a mixed pair.
 
 The brain reads it with the names when a run starts, and `context::build` appends it to the
-instructions of every request, after the app's own rules and framed as the person's own words.
-Every engine carries it because each one sends the same built `ModelRequest`. It never reaches
-a log: its `Debug` prints a length, and `config.toml` values are never logged.
+instructions of every conversation request, as the person's own block, framed under the app's
+rules and closed before any rule the app appends after it. Every engine carries it because each
+one sends the same built `ModelRequest`. Title and summary jobs build their own prompts, so they
+don't carry it. It never reaches a log: its `Debug` prints a length, and `config.toml` values are
+never logged.
 
 ## Stored shortcut
 

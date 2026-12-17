@@ -332,15 +332,18 @@ fn help(
     screen: Signal<Screen>,
     press: impl Fn(GeneralPress) + Clone + 'static,
 ) -> impl IntoElement {
-    let strings = catalog();
     let label = move || {
         let assistant = screen.with(|s| s.general.assistant_saved.clone());
         catalog().with_names(Text::SettingsHelpInstructions, &assistant)
     };
+    let hint = move || {
+        let assistant = screen.with(|s| s.general.assistant_saved.clone());
+        catalog().with_names(Text::SettingsHelpInstructionsHint, &assistant)
+    };
     let shown = computed(move || screen.with(|s| s.general.help.clone()));
     let offline = move || screen.with(|s| s.appearance_generation.is_none());
     let notes = view()
-        .child(caption(strings.get(Text::SettingsHelpInstructionsHint)))
+        .child(caption(hint))
         .child(caption(move || {
             let text = &shown.get().value;
             catalog().help_count(text.chars().count(), MAX_HELP_CHARS)

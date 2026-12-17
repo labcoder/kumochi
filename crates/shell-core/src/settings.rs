@@ -307,14 +307,15 @@ impl Settings {
         }
     }
 
-    /// Settles an answered help save; true when `pending` was the help box's.
+    /// Settles an answered help save; true when `pending` was the help box's. A refused save keeps
+    /// the draft so it can be retried, and only a saved one or Esc restores the saved text.
     fn settle_help(&mut self, pending: &Pending) -> bool {
         if pending.slot != Slot::Help {
             return false;
         }
         let state = &mut self.help;
         state.saving = false;
-        if pending.reset_draft {
+        if pending.reset_draft && !pending.failed {
             state.value.clone_from(&state.authoritative);
         }
         if !pending.failed && (pending.reset_draft || matches!(state.error, Some(Error::Brain(_))))
