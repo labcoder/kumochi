@@ -264,10 +264,6 @@ pub(crate) trait Keys {
         action: Action,
         live: Option<Arc<AtomicBool>>,
     );
-
-    /// Asks the system for the permission keys lost as `KeysLoss::NotGranted` need, on the UI
-    /// thread, only from the user's press. Keys that need none are never lost for one.
-    fn ask() {}
 }
 
 /// Something a backend reports from the UI thread, which writes no log: the root writes it from
@@ -435,11 +431,14 @@ pub(crate) trait Aids {
 }
 
 /// What a permissions backend tells the pump, once per call.
-#[expect(
-    dead_code,
-    reason = "nothing reads or asks through it until the pump routes Allow Input Monitoring"
-)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    all(not(target_os = "macos"), not(test)),
+    expect(
+        dead_code,
+        reason = "only the Mac's backend reads or asks for a permission"
+    )
+)]
 pub(crate) enum GrantReport {
     /// A read's answer, none when it failed.
     Read(Grant, ReadId, Option<Seen>),
@@ -449,10 +448,6 @@ pub(crate) enum GrantReport {
 
 /// The system's permissions, read and asked for by a backend that has any. Each call returns at
 /// once and does its work on the backend's own thread, never the UI or engine thread.
-#[expect(
-    dead_code,
-    reason = "nothing reads or asks through it until the pump routes Allow Input Monitoring"
-)]
 pub(crate) trait Grants {
     /// What this system puts behind a permission it can read and ask for. With none the pump has
     /// no rows, so nothing below is ever called.
