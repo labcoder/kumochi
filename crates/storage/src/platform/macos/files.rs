@@ -81,11 +81,20 @@ pub fn mark(path: &Path) -> Result<(), Untrusted> {
 /// folder chain, `Io` when a write, flush or check fails or the entry changes under the call.
 pub fn mark_len(path: &Path, len: u64) -> Result<(), Untrusted> {
     let (parent, name, user) = held_parent(path)?;
-    let file = take_or_create(&parent, &name, WRITE_FLAGS, user)?;
+    mark_at(&parent, &name, user, len)
+}
+
+pub(super) fn mark_at(
+    parent: &File,
+    name: &CStr,
+    user: libc::uid_t,
+    len: u64,
+) -> Result<(), Untrusted> {
+    let file = take_or_create(parent, name, WRITE_FLAGS, user)?;
     if len > 0 {
         file.set_len(len).map_err(|_| Untrusted::Io)?;
     }
-    sync(&parent)?;
+    sync(parent)?;
     file.sync_all().map_err(|_| Untrusted::Io)
 }
 
@@ -99,6 +108,14 @@ pub fn marker(path: &Path) -> Result<Option<Marker>, Untrusted> {
     let Some((parent, name, user)) = present(held_parent(path))? else {
         return Ok(None);
     };
+    marker_at(parent, name, user)
+}
+
+pub(super) fn marker_at(
+    parent: File,
+    name: CString,
+    user: libc::uid_t,
+) -> Result<Option<Marker>, Untrusted> {
     let Some((file, seen)) = present(existing(&parent, &name, FILE_FLAGS, user))? else {
         return full_sync(&parent).map(|()| None);
     };
@@ -179,13 +196,17 @@ pub fn remove_tree(path: &Path) -> Result<(), Untrusted> {
     let Some((parent, name, _)) = present(held_parent(path))? else {
         return Ok(());
     };
-    let seen = match entry_stat(&parent, &name) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return full_sync(&parent),
+    remove_tree_at(&parent, &name)
+}
+
+pub(super) fn remove_tree_at(parent: &File, name: &CStr) -> Result<(), Untrusted> {
+    let seen = match entry_stat(parent, name) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return full_sync(parent),
         seen => seen.map_err(|_| Untrusted::Io)?,
     };
     let device = stat(parent.as_raw_fd())?.st_dev;
-    match remove_at(&parent, &name, &seen, device, 0) {
-        Ok(()) | Err(Untrusted::Missing) => full_sync(&parent),
+    match remove_at(parent, name, &seen, device, 0) {
+        Ok(()) | Err(Untrusted::Missing) => full_sync(parent),
         Err(error) => Err(error),
     }
 }
@@ -241,7 +262,7 @@ fn gone(dir: &File, name: &CStr, flags: libc::c_int) -> Result<(), Untrusted> {
 }
 
 /// `F_FULLFSYNC` of a held folder: its entries reach stable storage, not just the drive's cache.
-fn full_sync(folder: &File) -> Result<(), Untrusted> {
+pub(super) fn full_sync(folder: &File) -> Result<(), Untrusted> {
     #[cfg(test)]
     tests::flushed();
     loop {
@@ -257,7 +278,7 @@ fn full_sync(folder: &File) -> Result<(), Untrusted> {
 }
 
 /// Makes `name` in `parent` at mode 0600 with `flags`, or takes the plain file already there.
-fn take_or_create(
+pub(super) fn take_or_create(
     parent: &File,
     name: &CStr,
     flags: libc::c_int,
@@ -279,7 +300,7 @@ fn take_or_create(
 
 /// `name` in `parent` as a plain file: looked at first, so a link, a placeholder or a second
 /// name is refused before anything is opened, then opened with `flags` and checked.
-fn existing(
+pub(super) fn existing(
     parent: &File,
     name: &CStr,
     flags: libc::c_int,
@@ -321,7 +342,7 @@ fn admitted(error: AcquisitionError) -> Untrusted {
 }
 
 /// `Ok(None)` for `Missing`, so an absent entry is nothing rather than a refusal.
-fn present<T>(result: Result<T, Untrusted>) -> Result<Option<T>, Untrusted> {
+pub(super) fn present<T>(result: Result<T, Untrusted>) -> Result<Option<T>, Untrusted> {
     match result {
         Err(Untrusted::Missing) => Ok(None),
         result => result.map(Some),

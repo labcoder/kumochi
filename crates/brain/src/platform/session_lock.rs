@@ -94,6 +94,25 @@ impl SessionLock {
         }
     }
 
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(
+            clippy::unused_self,
+            reason = "Mac sessions bind settings writes to custody"
+        )
+    )]
+    pub(crate) fn write_settings(
+        &self,
+        path: &Path,
+        text: &[u8],
+    ) -> Result<(), super::SettingsWrite> {
+        #[cfg(target_os = "macos")]
+        if let Some(lock) = self.custody() {
+            return super::macos::settings::write_held_settings(lock, path, text);
+        }
+        super::write_settings(path, text)
+    }
+
     /// Custody's held lock, shared through its `loan`, in the product folder its acquisition
     /// walked; only that acquisition makes the lock, so the folder is never resolved again.
     pub(crate) fn lent(loan: crate::startup::custody::Loan) -> Self {

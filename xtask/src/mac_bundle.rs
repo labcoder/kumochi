@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::{
-    AppleIds, BRAIN_EXE, LIVE_BUDGET_ARG, NSH_SHELL_EXE, ProductIdentity, SHELL_EXE,
+    AppleIds, BRAIN_EXE, DOCUMENTS, LIVE_BUDGET_ARG, NSH_SHELL_EXE, ProductIdentity, SHELL_EXE,
     live_budget_arg, live_budget_count,
 };
 use serde_json::{Value, json};
@@ -907,11 +907,19 @@ fn stage(role: &Role<'_>, app: &Path, built: &[(String, PathBuf)], version: u64)
     )?;
     std::fs::write(contents.join("Info.plist"), plist(&info(role, version)?)?)?;
     if role.ui != Ui::Background {
-        std::fs::create_dir(contents.join("Resources"))?;
+        let resources = contents.join("Resources");
+        std::fs::create_dir(&resources)?;
         std::fs::write(
-            contents.join(format!("Resources/{}.icns", icon::ICON_FILE)),
+            resources.join(format!("{}.icns", icon::ICON_FILE)),
             icon::app_icon()?,
         )?;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .context("xtask lives inside the workspace")?;
+        for (source, name) in DOCUMENTS {
+            std::fs::copy(root.join(source), resources.join(name))
+                .with_context(|| format!("staging {name}"))?;
+        }
     }
     Ok(())
 }

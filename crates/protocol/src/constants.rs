@@ -28,8 +28,8 @@ pub const ERASE_OLD_GUIDE_URL: &str = "https://github.com/labcoder/kumochi/blob/
 /// The user guide's page on the saved sign-ins Delete everything leaves behind.
 pub const ERASE_CONNECTIONS_GUIDE_URL: &str = "https://github.com/labcoder/kumochi/blob/main/docs/user/accounts.md#if-delete-everything-leaves-connections-behind";
 
-/// Kumochi's own documents: where the repository keeps each, and the name the Windows package
-/// gives it beside the executables. About opens them by that name.
+/// Kumochi's own documents: where the repository keeps each, and the name the package gives
+/// it. About opens them by that name.
 pub const DOCUMENTS: [(&str, &str); 2] = [
     ("LICENSE", "LICENSE.txt"),
     ("assets/licenses/third-party.txt", "third-party.txt"),
@@ -347,6 +347,9 @@ pub const BRAIN_EXIT_STORE_FULL: u8 = 77;
 /// The shell's exit code after an erase it asked for: the brain starts a fresh shell, with no
 /// crash backoff and no drawing clear.
 pub const SHELL_EXIT_RESTART: u8 = 76;
+
+/// Grace a parent shell gives its owned brain before forcing retirement.
+pub const BRAIN_CHILD_QUIT_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The shell's exit code when it refused to start before linking, since it must draw and its
 /// drawing owner didn't start: the brain counts no crash, clears no drawing and relaunches nothing.

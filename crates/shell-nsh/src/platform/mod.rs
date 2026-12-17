@@ -223,6 +223,11 @@ pub(crate) trait Host {
     /// released. The quit writes nothing after it, and a later line from anywhere may be dropped.
     fn release();
 
+    /// Hands off an erase after the backend releases its process resources.
+    fn restart() {
+        std::process::exit(i32::from(kumochi_protocol::constants::SHELL_EXIT_RESTART));
+    }
+
     /// Registers the backend's marker components and runs `root` until the app quits.
     fn run(root: Root) -> ExitCode;
 }
@@ -282,6 +287,16 @@ pub(crate) trait Keys {
 pub(crate) trait Log: Send + 'static {
     /// Writes fixed text with kinds and codes only, never content.
     fn log(self);
+}
+
+/// Writes a startup failure's log line off the UI and engine threads. The runtime's blocking
+/// pool can panic when the OS refuses a thread, so this warning is best-effort.
+pub(crate) fn note_failure(log: impl FnOnce() + Send + 'static) {
+    drop(
+        std::thread::Builder::new()
+            .name("kumochi-note".into())
+            .spawn(log),
+    );
 }
 
 /// Nothing to report, for a backend with nothing to clean up or watch.
@@ -429,9 +444,15 @@ pub(crate) trait Aids {
     /// The blocked microphone's button, named for the settings it opens.
     const MICROPHONE_SETTINGS: kumochi_shell_core::strings::Text;
 
-    /// Whether this system's package places Kumochi's own documents beside the executable, for
-    /// About to look for and open.
+    /// Whether this system's package carries Kumochi's own documents for About to open.
     const DOCUMENTS: bool;
+
+    /// Where the package puts About's documents given the path to the running executable.
+    fn documents_dir(exe: &Path) -> Option<PathBuf> {
+        exe.parent()
+            .filter(|_| Self::DOCUMENTS)
+            .map(Path::to_path_buf)
+    }
 
     /// Starts announcing what's posted on the returned sender, on the engine thread, from a task
     /// `root` owns, until its deadline.
@@ -600,6 +621,9 @@ pub(crate) const QUIT_MARKER: &str = "shell/quit-marker";
 /// A marker's one prop: `true` once its parent is the window it marks.
 pub(crate) const ADOPTED: &str = "adopted";
 
+pub(crate) type PanelFrame =
+    Result<Option<Placement>, kumochi_shell_core::presence::stage::admission::SiteChanged>;
+
 /// The shared windows' asks of the system, on the UI thread.
 pub(crate) trait Panels {
     fn bind_key(
@@ -643,13 +667,13 @@ pub(crate) trait Panels {
     fn dock_busy() -> bool;
 
     /// Serves `opening` from now, and gives the panel's frame against the dock placed at
-    /// `position`; `Some(None)` when there is no dock to measure. `None` to ask again: inside a
-    /// dock turn, or while the previous opening still holds or is taking the foreground.
-    #[expect(
-        clippy::option_option,
-        reason = "`None` asks again after a dock turn; `Some(None)` refuses the opening"
-    )]
-    fn frame(opening: u64, position: Position) -> Option<Option<Placement>>;
+    /// `position`; `Ok(None)` when there is no dock to measure, or `SiteChanged` when the proof no
+    /// longer fits. `None` waits out a native turn or the previous opening.
+    fn frame(
+        opening: u64,
+        position: Position,
+        permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
+    ) -> Option<PanelFrame>;
 
     /// Installs the input shape of the placement the dock confirms for `opening`, once the panel
     /// is shown and moved to it; `Gone` once the opening, its placement or `due` is gone. `None`

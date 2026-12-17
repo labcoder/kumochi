@@ -1284,6 +1284,376 @@ fn show(shell: &mut Shell, jobs: &Jobs, stage: &fixture::Stage) {
     }
 }
 
+fn drawing_at_dock(dock: DockGeometry) -> (Shell, fixture::Stage) {
+    let jobs = Jobs::default();
+    let (mut shell, _heard, stage) = escapable_with(&jobs, WIRED);
+    super::tests::profile(&mut shell, 1);
+    shell.native(NativeEvent::DockPlaced(Some(dock)), Instant::now());
+    shell.apply(drawing_started());
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, step(STILL_A)), 20));
+    show(&mut shell, &jobs, &stage);
+    shell.owed.clear();
+    (shell, stage)
+}
+
+fn drawing_card(shell: &mut Shell) -> kumochi_scene::geom::Rect {
+    shell
+        .drive(|driver| {
+            let mut cards = [None; kumochi_protocol::message::MAX_VISIBLE_SCENES];
+            driver.presenter().cards(&mut cards);
+            cards[0].expect("a visible card").0
+        })
+        .expect("the drawing owner")
+}
+
+fn panel_opens(shell: &Shell) -> usize {
+    shell
+        .owed
+        .iter()
+        .filter(|owed| {
+            matches!(
+                owed,
+                Owed::Next(
+                    Next::Typing(TypingAsk::Open { .. })
+                        | Next::TypingPlaced(TypingAsk::Open { .. }, _)
+                )
+            )
+        })
+        .count()
+}
+
+fn overlapping_dock() -> DockGeometry {
+    use kumochi_shell_core::presence::geometry::Position;
+
+    DockGeometry::new(Position::Center, [0, 0, 1280, 800], 1.0, None)
+        .expect("the dock and panel fit")
+}
+
+#[test]
+fn chat_waits_for_the_repositioned_drawing_to_be_presented() {
+    let initial = overlapping_dock();
+    let dock = DockGeometry::new(initial.position, [0, 0, 1280, 820], 1.0, None)
+        .expect("the dock fits the changed work area");
+    let panel = dock.panel_site().bounds();
+    let (mut shell, stage) = drawing_at_dock(initial);
+    shell.native(NativeEvent::DockPlaced(Some(dock)), Instant::now());
+    assert!(
+        drawing_card(&mut shell).intersects(panel),
+        "the old drawing crosses the panel"
+    );
+    shell.drawn();
+    let old = stage
+        .answer(Outcome::Presented, None)
+        .expect("a frame of the old pose");
+
+    let now = Instant::now() + Duration::from_secs(30);
+    shell.native(NativeEvent::OpenTyping, now);
+    assert_eq!(panel_opens(&shell), 0, "the glass is still hidden");
+    shell.drawn();
+    assert!(
+        !drawing_card(&mut shell).intersects(panel),
+        "the new pose clears the glass"
+    );
+    assert_eq!(
+        panel_opens(&shell),
+        0,
+        "submitting the moved frame is not enough"
+    );
+    shell.stage(old);
+    assert_eq!(
+        panel_opens(&shell),
+        0,
+        "the old pose was presented too late"
+    );
+    shell.stage(
+        stage
+            .answer(Outcome::Dropped, None)
+            .expect("the moved pose"),
+    );
+    assert_eq!(panel_opens(&shell), 0, "a drop is not presentation");
+
+    shell.drawn();
+    shell.stage(
+        stage
+            .answer(Outcome::Presented, None)
+            .expect("the moved pose was submitted again"),
+    );
+    let opening = shell.panel().expect("Chat is wanted").opening.id();
+    let [permit] = shell
+        .owed
+        .iter()
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::TypingPlaced(TypingAsk::Open { opening: id, .. }, permit))
+                if *id == opening =>
+            {
+                Some(*permit)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("only the moved pose authorizes opening");
+    };
+    assert!(permit.allows(opening, dock.panel_site(), now));
+    assert_eq!(panel_opens(&shell), 1);
+}
+
+#[test]
+fn chat_fails_open_at_the_original_deadline_after_the_dock_moves() {
+    let dock = overlapping_dock();
+    let (mut shell, _stage) = drawing_at_dock(dock);
+    let now = Instant::now() + Duration::from_secs(30);
+    shell.native(NativeEvent::OpenTyping, now);
+    let moved = DockGeometry::new(dock.position, [0, 0, 1920, 1200], 1.5, None)
+        .expect("the dock fits its new display");
+    shell.native(
+        NativeEvent::DockPlaced(Some(moved)),
+        now + Duration::from_millis(75),
+    );
+    shell.due(now + Duration::from_millis(99));
+    assert_eq!(panel_opens(&shell), 0);
+    shell.due(now + Duration::from_millis(100));
+    assert_eq!(panel_opens(&shell), 1);
+    shell.due(now + Duration::from_millis(101));
+    assert_eq!(panel_opens(&shell), 1, "the deadline releases only once");
+}
+
+#[test]
+fn hiding_a_waiting_chat_never_sends_its_open_or_waits_for_a_hide_receipt() {
+    use kumochi_shell_core::presence::wanted::Event;
+
+    let (mut shell, stage) = drawing_at_dock(overlapping_dock());
+    let now = Instant::now() + Duration::from_secs(30);
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.drawn();
+    let late = stage
+        .answer(Outcome::Presented, None)
+        .expect("the moved pose");
+    shell.surface(Event::TrayClicked, now + Duration::from_millis(1));
+    shell.stage(late);
+    shell.due(now + Duration::from_millis(100));
+    assert_eq!(panel_opens(&shell), 0);
+    assert!(shell.panel().is_none());
+    assert!(!shell.panel_hiding(), "no native panel was asked");
+}
+
+#[test]
+fn a_drawing_outside_the_glass_does_not_delay_chat() {
+    use kumochi_shell_core::presence::geometry::Position;
+
+    let dock = DockGeometry::new(Position::TopLeft, [0, 0, 2560, 1440], 1.0, None)
+        .expect("the dock and panel fit");
+    let (mut shell, _stage) = drawing_at_dock(dock);
+    assert!(!drawing_card(&mut shell).intersects(dock.panel_site().bounds()));
+    shell.native(NativeEvent::OpenTyping, Instant::now());
+    assert_eq!(panel_opens(&shell), 1);
+    assert!(shell.owed.iter().any(|owed| matches!(
+        owed,
+        Owed::Next(Next::TypingPlaced(TypingAsk::Open { .. }, _))
+    )));
+}
+
+#[test]
+fn a_modelled_clear_pose_does_not_open_chat_over_the_last_presented_drawing() {
+    let old = overlapping_dock();
+    let (mut shell, stage) = drawing_at_dock(old);
+    let tall = DockGeometry::new(old.position, [0, 0, 1280, 1600], 1.0, None).unwrap();
+    let panel = tall.panel_site().bounds();
+    assert!(drawing_card(&mut shell).intersects(panel));
+    let now = Instant::now() + Duration::from_secs(30);
+    shell.native(NativeEvent::DockPlaced(Some(tall)), now);
+    shell.drawn();
+    assert!(!drawing_card(&mut shell).intersects(panel));
+    shell.native(NativeEvent::OpenTyping, now);
+    assert_eq!(
+        panel_opens(&shell),
+        0,
+        "the last presented pose still overlaps"
+    );
+    shell.stage(stage.answer(Outcome::Dropped, None).unwrap());
+    assert_eq!(
+        panel_opens(&shell),
+        0,
+        "dropping a pose does not clear the old ink"
+    );
+    shell.drawn();
+    shell.stage(stage.answer(Outcome::Presented, None).unwrap());
+    assert_eq!(panel_opens(&shell), 1);
+}
+
+#[test]
+fn a_receipt_for_the_same_logical_stage_cannot_prove_the_new_work_area() {
+    let old = overlapping_dock();
+    let (mut shell, stage) = drawing_at_dock(old);
+    let now = Instant::now() + Duration::from_secs(30);
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.drawn();
+    let before = drawn_stage(&shell);
+    let late = stage.answer(Outcome::Presented, None).unwrap();
+    let new = DockGeometry::new(old.position, [0, 0, 1279, 800], 1.0, None).unwrap();
+    shell.native(
+        NativeEvent::DockPlaced(Some(new)),
+        now + Duration::from_millis(1),
+    );
+    assert_eq!(
+        drawn_stage(&shell),
+        before,
+        "a work-area-only change can keep the stage"
+    );
+    shell.stage(late);
+    assert_eq!(
+        panel_opens(&shell),
+        0,
+        "the old receipt is not proof for the new work area"
+    );
+    shell.drawn();
+    shell.stage(stage.answer(Outcome::Presented, None).unwrap());
+    assert_eq!(panel_opens(&shell), 1);
+}
+
+#[test]
+fn a_revoked_shortcut_does_not_send_a_held_open_or_owe_hidden() {
+    use kumochi_shell_core::presence::wanted::Event;
+
+    let (mut shell, stage) = drawing_at_dock(overlapping_dock());
+    let now = Instant::now() + Duration::from_secs(30);
+    shell.surface_from_shortcut(
+        Event::DoubleTap,
+        now,
+        Some(super::ShortcutLease {
+            serial: 0,
+            epoch: 0,
+        }),
+    );
+    assert!(shell.panel().is_some());
+    shell.drawn();
+    if let Some(frame) = stage.answer(Outcome::Presented, None) {
+        shell.stage(frame);
+    }
+    shell.due(now + Duration::from_millis(100));
+    assert!(
+        shell.panel().is_none(),
+        "an unowned opening must be canceled"
+    );
+    assert!(
+        !shell.panel_hiding(),
+        "an unowned opening cannot acknowledge Hidden"
+    );
+}
+
+#[test]
+fn a_rejected_panel_offer_does_not_post_again_until_a_new_site_or_the_deadline() {
+    let dock = overlapping_dock();
+    let (mut shell, stage) = drawing_at_dock(dock);
+    let now = Instant::now() + Duration::from_secs(30);
+    shell.native(NativeEvent::OpenTyping, now);
+    let opening = shell.panel().unwrap().opening.id();
+    shell.drawn();
+    shell.stage(stage.answer(Outcome::Presented, None).unwrap());
+    assert_eq!(panel_opens(&shell), 1);
+    shell.owed.clear();
+    shell.native(
+        NativeEvent::Typing(TypingEvent::PlacementChanged(opening)),
+        now + Duration::from_millis(20),
+    );
+    shell.drawn();
+    shell.due(now + Duration::from_millis(99));
+    assert_eq!(panel_opens(&shell), 0, "the old proof cannot be re-posted");
+    shell.due(now + Duration::from_millis(100));
+    assert_eq!(panel_opens(&shell), 1, "the original deadline still opens");
+}
+
+#[test]
+fn a_rejected_offer_releases_the_hide_that_overtook_it() {
+    use kumochi_shell_core::presence::wanted::Event;
+
+    let (mut shell, opening, now) = offered_drawing_panel();
+    shell.surface(Event::TrayClicked, now);
+    shell.drawn();
+    assert!(shell.panel().is_none());
+    assert!(
+        shell.panel_hiding(),
+        "Hide cannot yet know the dock rejected it"
+    );
+    shell.native(
+        NativeEvent::Typing(TypingEvent::PlacementChanged(opening)),
+        now,
+    );
+    assert!(
+        !shell.panel_hiding(),
+        "the rejected offer will never report Hidden"
+    );
+    assert_eq!(panel_opens(&shell), 0);
+}
+
+#[test]
+fn a_rejected_offer_ends_the_opening_when_dock_loss_overtakes_it() {
+    use kumochi_shell_core::presence::surface::Outcome as DockOutcome;
+
+    let (mut shell, opening, now) = offered_drawing_panel();
+    let replace = shell
+        .native(NativeEvent::DockPlaced(None), now)
+        .expect("the dock is asked back");
+    shell.drawn();
+    shell.native(
+        NativeEvent::Typing(TypingEvent::PlacementChanged(opening)),
+        now,
+    );
+    assert!(
+        shell.panel().is_none(),
+        "dock loss leaves neither native ownership nor a waiter"
+    );
+    assert!(!shell.panel_hiding());
+    shell.due(now + Duration::from_millis(100));
+    assert_eq!(panel_opens(&shell), 0);
+    let later = now + Duration::from_millis(200);
+    shell.native(NativeEvent::DockPlaced(Some(overlapping_dock())), later);
+    shell.native(
+        NativeEvent::Receipt(replace.request.answer(DockOutcome::Done)),
+        later,
+    );
+    shell.native(NativeEvent::OpenTyping, later);
+    let fresh = shell
+        .panel()
+        .expect("a fresh opening after the dock returns")
+        .opening
+        .id();
+    assert_ne!(fresh, opening);
+    shell.native(
+        NativeEvent::Typing(TypingEvent::PlacementChanged(opening)),
+        later,
+    );
+    assert_eq!(
+        shell
+            .panel()
+            .expect("old rejection leaves the fresh one alone")
+            .opening
+            .id(),
+        fresh
+    );
+}
+
+fn offered_drawing_panel() -> (Shell, u64, Instant) {
+    let (mut shell, stage) = drawing_at_dock(overlapping_dock());
+    let now = Instant::now() + Duration::from_secs(30);
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.drawn();
+    shell.stage(
+        stage
+            .answer(Outcome::Presented, None)
+            .expect("the moved pose"),
+    );
+    let opening = shell.panel().expect("the wanted opening").opening.id();
+    assert_eq!(
+        panel_opens(&shell),
+        1,
+        "the permit already reached the dock"
+    );
+    shell.owed.clear();
+    (shell, opening, now)
+}
+
 #[test]
 fn a_restored_scene_paints_on_the_new_host_after_reconnect() {
     use kumochi_protocol::frame::{self, Pipe};

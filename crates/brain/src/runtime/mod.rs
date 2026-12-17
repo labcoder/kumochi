@@ -690,12 +690,16 @@ impl Brain {
         Box::pin(async move {
             self.settings_owed = Some(settings::Owed::default());
             self.local.cancel_check();
+            let owned_erase = self.profile.custody().is_some() && self.signing_out();
             if !self.signing_out() {
                 self.claude.stop();
             }
             self.offline(Input::ShellLost);
             self.voice_quit();
             self.pump_settings_offline();
+            if owned_erase {
+                self.finish_sign_outs().await;
+            }
             let filing_in_time = self.finish_filing(deadline).await;
             #[cfg(test)]
             self.observer.send(Seen::QuitDraining).ok();
@@ -743,17 +747,20 @@ impl Brain {
             let store = self.close_store(deadline).await;
             let settings = self.drain_settings_by(deadline).await;
             // The sign-outs' cap is their own; what's left closes in its usual time after them.
-            let deadline = if self.signing_out() {
+            let deadline = if self.signing_out() && !owned_erase {
                 self.finish_sign_outs().await;
                 deadline.max(Instant::now() + close_wait())
             } else {
                 deadline
             };
             let claude = self.close_claude(deadline).await;
-            let account = self
-                .account
-                .close(deadline, Instant::now() + REFRESH_WAIT)
-                .await;
+            let refresh_by = Instant::now() + REFRESH_WAIT;
+            let refresh_by = if owned_erase {
+                refresh_by.min(deadline)
+            } else {
+                refresh_by
+            };
+            let account = self.account.close(deadline, refresh_by).await;
             let quit = if cleared && !undeleted && filing_in_time {
                 Quit::Complete
             } else {

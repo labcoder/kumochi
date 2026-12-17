@@ -96,6 +96,13 @@ fn channel_of(
 /// # Errors
 /// `NotFound` when `exe` isn't an absolute path inside that layout.
 pub(crate) fn brain_helper(exe: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    bundle_contents(exe)
+        .map(|contents| contents.join(kumochi_protocol::constants::BRAIN_HELPER))
+        .ok_or_else(|| std::io::ErrorKind::NotFound.into())
+}
+
+/// The `Contents` directory of an absolute `<name>.app/Contents/MacOS/<executable>` path.
+pub fn bundle_contents(exe: &std::path::Path) -> Option<&std::path::Path> {
     use std::ffi::OsStr;
     use std::path::Path;
     let macos = exe.parent().filter(|_| exe.is_absolute());
@@ -103,10 +110,7 @@ pub(crate) fn brain_helper(exe: &std::path::Path) -> std::io::Result<std::path::
         .filter(|dir| dir.file_name() == Some(OsStr::new("MacOS")))
         .and_then(Path::parent)
         .filter(|dir| dir.file_name() == Some(OsStr::new("Contents")));
-    contents
-        .filter(|dir| dir.parent().and_then(Path::extension) == Some(OsStr::new("app")))
-        .map(|contents| contents.join(kumochi_protocol::constants::BRAIN_HELPER))
-        .ok_or_else(|| std::io::ErrorKind::NotFound.into())
+    contents.filter(|dir| dir.parent().and_then(Path::extension) == Some(OsStr::new("app")))
 }
 
 #[cfg(test)]

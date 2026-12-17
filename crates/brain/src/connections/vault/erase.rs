@@ -13,12 +13,12 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use kumochi_protocol::constants::account_targets;
+use kumochi_protocol::constants::{STORE_FILE, account_targets};
 
 use super::{Vault, VaultError, generation};
 use crate::connections::authority::{Authority, Kind, Observed};
 use crate::platform::credential::{CredentialStore, Owner, PasteStage};
-use crate::platform::{self, SessionLock};
+use crate::platform::{self, EraseFiles, SessionLock, Untrusted, host_machine};
 
 /// Every kind the authority keeps a head for.
 const KINDS: [Kind; 5] = [
@@ -60,9 +60,22 @@ impl<S: CredentialStore> Vault<S> {
         session: Arc<SessionLock>,
     ) -> Erased {
         let path = session.authority_path().to_path_buf();
+        let lock = Arc::clone(&session);
+        let storage = EraseFiles(&lock);
+        let held_absent = lock.custody().is_some() && storage.absent(&path);
+        if let Some(custody) = lock.custody()
+            && !held_absent
+            && !custody.hold_erase_authority(&crate::store::held_names(
+                &lock.data_dir().join(STORE_FILE),
+                &path,
+            ))
+        {
+            return Erased::Remains;
+        }
         // The authority and SQLite's side files must be plain files with one name. Holding them
         // while SQLite opens them by path keeps that path on the files checked; once open, SQLite's
-        // own handles do, and checking again covers a side file made or planted since.
+        // own handles do. With parent custody the held VFS owns every open; checks must not
+        // open and close another descriptor to the inode, which would release POSIX locks.
         let files: Vec<PathBuf> = std::iter::once(path.clone())
             .chain(SIDECARS.iter().map(|suffix| {
                 let mut name = path.clone().into_os_string();
@@ -70,22 +83,37 @@ impl<S: CredentialStore> Vault<S> {
                 PathBuf::from(name)
             }))
             .collect();
-        let checked = || {
-            files
+        let checked = || -> Result<_, Untrusted> {
+            if lock.custody().is_some() && !held_absent {
+                if !files.iter().all(|path| host_machine::admitted_leaf(path)) {
+                    return Err(Untrusted::Unsafe);
+                }
+                let present = match platform::entry_is_file(&path) {
+                    Ok(true) => true,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                    _ => return Err(Untrusted::Unsafe),
+                };
+                return Ok((present, Vec::new()));
+            }
+            let held = files
                 .iter()
-                .map(|file| platform::hold_plain(file))
-                .collect::<Result<Vec<_>, _>>()
+                .map(|file| storage.plain(file))
+                .collect::<Result<Vec<_>, _>>()?;
+            let present = held.first().is_some_and(Option::is_some);
+            if present && held_absent {
+                return Err(Untrusted::Unsafe);
+            }
+            Ok((present, held))
         };
-        let Ok(held) = checked() else {
+        let Ok((present, held)) = checked() else {
             return Erased::Remains;
         };
-        if held.first().is_some_and(Option::is_none) {
+        if !present {
             return match erase_listed(&store, service, None) {
                 Ok((true, others)) => Erased::Clean { others },
                 _ => Erased::Remains,
             };
         }
-        let lock = Arc::clone(&session);
         let opened = Self::for_erase(store, stage, service, session);
         drop(held);
         let Ok(mut vault) = opened else {
