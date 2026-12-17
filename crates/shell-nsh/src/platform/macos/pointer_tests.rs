@@ -906,24 +906,19 @@ fn a_release_heard_after_one_check_drops_and_an_earlier_drag_s_check_counts_for_
     assert_eq!(escapes(), 1);
 }
 
+/// A release that never arrives ends the drag after one more check, whether or not it is still
+/// queued: the old wait for a queued release was unbounded.
 #[test]
-fn a_release_waiting_behind_a_busy_main_thread_is_let_arrive() {
+fn a_release_waiting_behind_a_busy_main_thread_is_bounded() {
     let mut rest = pointer(Visibility::Rest);
     rest.at(Contact::Down(BAND), AWAY);
     rest.at(Contact::Dragged(SIDE), AWAY);
-    assert_eq!(rest.watch(Left::Up), Watch::Again);
-    assert_eq!(
-        rest.watch(Left::Released),
-        Watch::Again,
-        "its release waits"
-    );
-    assert_eq!(rest.watch(Left::Released), Watch::Again, "still waiting");
-    assert_eq!(
-        rest.watch(Left::Up),
-        Watch::Again,
-        "a waiting release starts the count again"
-    );
     assert_eq!(escapes(), 1);
-    assert_eq!(rest.at(Contact::Up(SIDE), AWAY), Some(dropped_at_side(1)));
-    assert_eq!(escapes(), 0, "the drop gives Esc back");
+    assert_eq!(rest.watch(Left::Released), Watch::Again, "one more check");
+    assert_eq!(rest.watch(Left::Released), Watch::Lost(true), "and no more");
+    assert_eq!(
+        (escapes(), rest.rules.held_stamp(), rest.rules.preview()),
+        (0, None, None)
+    );
+    assert_eq!(rest.at(Contact::Up(SIDE), AWAY), None, "nothing dropped");
 }

@@ -15,7 +15,7 @@ use kumochi_shell_core::presence::geometry::peek::{Press, Visibility};
 use nsh_platform_macos::objc2_foundation::{NSPoint, NSRect};
 
 use super::{binding, dock};
-use crate::platform::shell::pointer::{Dragged, PeekPointer};
+use crate::platform::shell::pointer::{Dragged, Left, PeekPointer};
 use crate::platform::shell::{DockGeometry, KeyEffect, NativeEvent};
 
 /// What the pointer did, at a point in physical pixels.
@@ -102,8 +102,6 @@ struct Pointer {
     action: Weak<kumochi_shell_core::presence::geometry::peek::Action>,
     escape: Rc<EscapeLease>,
     held: Option<DragEscape>,
-    /// The held bar's stamp the last check found its button up for.
-    up: Option<u64>,
 }
 
 impl Default for Pointer {
@@ -121,7 +119,6 @@ impl Default for Pointer {
                 lease
             },
             held: None,
-            up: None,
         }
     }
 }
@@ -327,21 +324,17 @@ impl Pointer {
         moved
     }
 
-    /// Checks the held bar against the `left` button now. Only a second check in a row that finds
-    /// it up with no release waiting, for the same drag, ends it: a release still on its way, or
-    /// waiting while the main thread is busy, is let arrive.
+    /// Checks the held bar against the `left` button now. The shared rule gives a release that
+    /// never came one more check to arrive, queued or not, and ends the drag after it.
     fn watch(&mut self, left: Left) -> Watch {
-        let Some(stamp) = self.rules.held_stamp() else {
+        if self.rules.held_stamp().is_none() {
             return Watch::Stop;
-        };
-        if left != Left::Up {
-            self.up = None;
-            return Watch::Again;
         }
-        if self.up.replace(stamp) != Some(stamp) {
-            return Watch::Again;
+        if self.rules.lost(left) {
+            Watch::Lost(self.interrupt())
+        } else {
+            Watch::Again
         }
-        Watch::Lost(self.interrupt())
     }
 
     /// Gives plain Esc back once the bar isn't held.
@@ -422,16 +415,6 @@ enum Watch {
     Again,
     /// The button went up and no release came: the drag ended, and whether its preview did.
     Lost(bool),
-}
-
-/// The left mouse button, as a check of the held bar finds it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Left {
-    Down,
-    /// Up, with its release waiting in the queue.
-    Released,
-    /// Up, and no release waiting.
-    Up,
 }
 
 /// Checks the held bar against the `left` button now, and ends a drag whose release never came,
