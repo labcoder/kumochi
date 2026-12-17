@@ -1,5 +1,10 @@
 # Permissions
 
+Welcome saves progress independently of a build's pages: `Permissions` is onboarding wire
+tag 8, after Connect and before Voice in progress order. `WelcomePages` in shell-core owns the
+page list, including Back, Continue and the progress dots. A build without a Permissions page
+resumes a saved `permissions` at Voice. A save at Voice or later never moves backward.
+
 Some features need the system's permission first: Input Monitoring for the talk shortcut on the
 Mac, and later the microphone and Screen Recording. One machine in shell-core,
 `grants.rs`, owns every ask. It is plain state with no I/O, no text and no timers. The pump owns

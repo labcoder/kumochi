@@ -53,9 +53,10 @@ impl Step {
             }
             OnboardingStep::YourName => Self::YourName,
             OnboardingStep::Accounts => Self::Accounts,
-            OnboardingStep::Shortcut | OnboardingStep::Voice | OnboardingStep::Ready => {
-                Self::Shortcut
-            }
+            OnboardingStep::Permissions
+            | OnboardingStep::Shortcut
+            | OnboardingStep::Voice
+            | OnboardingStep::Ready => Self::Shortcut,
         }
     }
 }
@@ -105,54 +106,69 @@ pub enum Welcome {
     Greeting,
     YourName,
     Connect,
+    Permissions,
     Voice,
     Shortcut,
     Ready,
 }
 
+/// The pages available on this host, independent of the current permission reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WelcomePages {
+    #[default]
+    WithoutPermissions,
+    WithPermissions,
+}
+
+impl WelcomePages {
+    fn ordered(self) -> impl DoubleEndedIterator<Item = Welcome> {
+        use Welcome as W;
+        [
+            W::Language,
+            W::Greeting,
+            W::YourName,
+            W::Connect,
+            W::Permissions,
+            W::Voice,
+            W::Shortcut,
+            W::Ready,
+        ]
+        .into_iter()
+        .filter(move |&page| page != W::Permissions || self == Self::WithPermissions)
+    }
+
+    pub fn begin(self, view: &SettingsView, run: ThisRun) -> Option<Welcome> {
+        if !run.owes(view) {
+            return None;
+        }
+        self.ordered()
+            .find(|page| page.recorded().progress() >= view.onboarding_from.progress())
+    }
+
+    pub fn next(self, step: Welcome) -> Option<Welcome> {
+        self.ordered().skip_while(|&page| page != step).nth(1)
+    }
+
+    pub fn previous(self, step: Welcome) -> Option<Welcome> {
+        self.ordered().rev().skip_while(|&page| page != step).nth(1)
+    }
+
+    /// The page's one-based position and the total that the progress indicator reads.
+    pub fn progress(self, step: Welcome) -> Option<(u8, u8)> {
+        let current = self.ordered().position(|page| page == step)? + 1;
+        let count = self.ordered().count();
+        Some((u8::try_from(current).ok()?, u8::try_from(count).ok()?))
+    }
+}
+
 impl Welcome {
-    pub fn begin(view: &SettingsView, run: ThisRun) -> Option<Self> {
-        run.owes(view).then_some(match view.onboarding_from {
-            OnboardingStep::Welcome | OnboardingStep::Language => Self::Language,
-            OnboardingStep::Greeting => Self::Greeting,
-            OnboardingStep::YourName => Self::YourName,
-            OnboardingStep::Accounts => Self::Connect,
-            OnboardingStep::Voice => Self::Voice,
-            OnboardingStep::Shortcut => Self::Shortcut,
-            OnboardingStep::Ready => Self::Ready,
-        })
-    }
-
-    pub fn next(self) -> Option<Self> {
-        match self {
-            Self::Language => Some(Self::Greeting),
-            Self::Greeting => Some(Self::YourName),
-            Self::YourName => Some(Self::Connect),
-            Self::Connect => Some(Self::Voice),
-            Self::Voice => Some(Self::Shortcut),
-            Self::Shortcut => Some(Self::Ready),
-            Self::Ready => None,
-        }
-    }
-
-    pub fn previous(self) -> Option<Self> {
-        match self {
-            Self::Language => None,
-            Self::Greeting => Some(Self::Language),
-            Self::YourName => Some(Self::Greeting),
-            Self::Connect => Some(Self::YourName),
-            Self::Voice => Some(Self::Connect),
-            Self::Shortcut => Some(Self::Voice),
-            Self::Ready => Some(Self::Shortcut),
-        }
-    }
-
     pub fn recorded(self) -> OnboardingStep {
         match self {
             Self::Language => OnboardingStep::Language,
             Self::Greeting => OnboardingStep::Greeting,
             Self::YourName => OnboardingStep::YourName,
             Self::Connect => OnboardingStep::Accounts,
+            Self::Permissions => OnboardingStep::Permissions,
             Self::Voice => OnboardingStep::Voice,
             Self::Shortcut => OnboardingStep::Shortcut,
             Self::Ready => OnboardingStep::Ready,

@@ -1,12 +1,12 @@
 use std::time::Instant;
 
 use kumochi_protocol::message::{ControlToBrain, SettingsOp};
-use kumochi_shell_core::onboarding::{Exit, Landing, Leave, ThisRun, Welcome};
+use kumochi_shell_core::onboarding::{Exit, Landing, Leave, ThisRun, Welcome, WelcomePages};
 use kumochi_shell_core::settings::Field;
 
 use super::Shell;
 use crate::platform::erase::Page;
-use crate::platform::welcome_view::WelcomeInput;
+use crate::platform::welcome_view::{Detail, WelcomeInput};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FinishOffer {
@@ -14,7 +14,35 @@ pub(super) enum FinishOffer {
     Unsent,
 }
 
+const PAGES: WelcomePages = WelcomePages::WithoutPermissions;
+
 impl Shell {
+    pub(super) fn welcome_detail(&self) -> (Detail, &str) {
+        let Page::Welcome(step) = self.page else {
+            return (Detail::default(), "");
+        };
+        let mut detail = Detail {
+            generation: self.prefs.view_generation(),
+            pages: PAGES,
+            ..Detail::default()
+        };
+        if step == Welcome::Language {
+            detail.notice = self.chat.runs().erase_notice();
+        }
+        if step == Welcome::Ready {
+            detail.saving = self.prefs.finishing();
+            detail.finish_error =
+                self.welcome_finish == FinishOffer::Unsent || self.prefs.finish_refusal().is_some();
+        }
+        let name = step.field().map_or("", |field| {
+            let name = self.prefs.field(field);
+            detail.saving = name.saving;
+            detail.error.clone_from(&name.error);
+            self.prefs.value(field)
+        });
+        (detail, name)
+    }
+
     pub(super) fn sync_welcome(&mut self, now: Instant) {
         let Some(view) = self.prefs.view() else {
             return;
@@ -26,7 +54,7 @@ impl Shell {
                 self.advance_welcome(step);
             }
         } else if !self.inert()
-            && let Some(step) = Welcome::begin(view, self.onboarding_run)
+            && let Some(step) = PAGES.begin(view, self.onboarding_run)
         {
             self.show(Page::Welcome(step));
             self.withdraw_profile_surfaces(now);
@@ -66,7 +94,7 @@ impl Shell {
                 }
             }
             WelcomeInput::Back => {
-                if let Some(next) = step.previous() {
+                if let Some(next) = PAGES.previous(step) {
                     if let Some(field) = step.field() {
                         self.save_name(field);
                         self.prefs.cancel(field);
@@ -106,7 +134,7 @@ impl Shell {
     }
 
     fn advance_welcome(&mut self, step: Welcome) {
-        let Some(next) = step.next() else {
+        let Some(next) = PAGES.next(step) else {
             return;
         };
         if step == Welcome::Language {
