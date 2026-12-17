@@ -103,9 +103,12 @@ a short line from `locales/en/`; anything else keeps the plain failure line, and
 store keep their own states. A link without Retry that fails with such a recovery doesn't quit:
 the dock shows it where it is, or places itself where a cold dock goes by default, and its peek
 shows and says the line with nothing offered, until the owner quits. The link's channel ends right
-after its Failed, so the pump stops reading it and keeps serving the native route until the quit's
-retire. Once the dock is placed, the shell tells the backstop it waits for the user, as a shown
-Retry does, so the 30-second start limit doesn't end it. A dock that can't be placed still quits.
+after its Failed. The shell then holds the recovery (`Recovery::Held`), and the pump stops reading
+the link but keeps serving the native route. Once the dock is placed, the shell tells the backstop
+it waits for the user, as a shown Retry does, so the 30-second start limit doesn't end it. The
+recovery ends, and the pump with it, at the quit's retire, when the native route ends, or when the
+dock is destroyed or hidden. A lost dock also quits, because nothing would show the recovery and no
+deadline would be left. A dock that can't be placed quits too.
 
 `Mac::run` starts `run_app` on the main thread as an accessory app (no Dock icon or app menu),
 with NativeShell's image cache off and the dock's, the typing panel's and the pop-out's markers as its native components.

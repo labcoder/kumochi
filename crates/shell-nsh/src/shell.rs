@@ -852,6 +852,8 @@ pub(crate) struct Shell {
     linked: LinkState,
     /// The link's reason, read once as it last reported Failed.
     failed: Option<LinkRefusal>,
+    /// The failed link's recovery the pump serves after the link's channel ended.
+    recovery: Recovery,
     /// Kumo's facts as the root last heard them.
     kumo: Told,
     /// The hold whose level the root last heard, if one was pending.
@@ -954,6 +956,7 @@ impl Shell {
             allowed: (0, None),
             linked: Told::UNLINKED.facts.link,
             failed: None,
+            recovery: Recovery::Unheld,
             kumo: Told::UNLINKED,
             heard: None,
             offer: Offer::None,
@@ -1241,6 +1244,9 @@ impl Shell {
                     let event = peek.placed(geometry);
                     self.surface(event, now);
                 }
+                if geometry.is_none() {
+                    self.lose_recovery();
+                }
                 match geometry {
                     Some(g) => self.drive(|driver| driver.docked(g)),
                     None => self.drive(|driver| driver.anchored(None)),
@@ -1286,10 +1292,16 @@ impl Shell {
                 }
                 self.ended |= settled && out.is_none();
                 self.lose_offer();
+                if settled {
+                    self.lose_recovery();
+                }
                 None
             }
             NativeEvent::Quitting(told) => {
                 self.quitting = Some(told);
+                if self.recovery == Recovery::Held {
+                    self.recovery = Recovery::Ended;
+                }
                 self.voice.quit();
                 self.offer = Offer::None;
                 self.placing.stop();
@@ -1835,12 +1847,33 @@ impl Shell {
         }
     }
 
-    /// The link ended on a recovery the dock shows, or is placed to show, until the user quits.
-    fn holds_recovery(&self) -> bool {
-        !self.quit
+    /// The link's channel ended: true when the shell holds the failed link's recovery, which the
+    /// dock shows, or is placed to show, until the user quits.
+    fn link_ended(&mut self) -> bool {
+        let held = !self.quit
             && self.linked == LinkState::Failed
             && !self.link.retries()
-            && copy::has_recovery(self.failed)
+            && copy::has_recovery(self.failed);
+        if held {
+            self.recovery = Recovery::Held;
+        }
+        held
+    }
+
+    /// The held recovery's dock is gone, so nothing shows it: the shell quits and the pump ends.
+    fn lose_recovery(&mut self) {
+        if self.recovery == Recovery::Held {
+            self.recovery = Recovery::Ended;
+            let quit = self.ask_quit();
+            self.owed.extend(quit.map(Owed::Act));
+        }
+    }
+
+    /// The native route ended, so a held recovery has nothing left to show it.
+    fn natives_ended(&mut self) {
+        if self.recovery == Recovery::Held {
+            self.recovery = Recovery::Ended;
+        }
     }
 
     /// The dock placed for Retry offers it, if the link can retry; one that can't be placed ends
@@ -2708,6 +2741,16 @@ pub(crate) async fn pump(
     .await;
 }
 
+/// A failed link's recovery after its link's channel ended, as the reducer owns it: the pump keeps
+/// serving while it's held and ends once it ends, at the quit's retire, the dock's loss or the
+/// native route's end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Recovery {
+    Unheld,
+    Held,
+    Ended,
+}
+
 /// The drawing's own route into the pump: the stage thread's events, and the one timer the
 /// pump keeps for the drawing's earliest deadline, made by `timer` and dropped when replaced.
 pub(crate) struct Stage<T> {
@@ -2806,7 +2849,7 @@ pub(crate) async fn run<F: Future<Output = ()>>(
     let mut turn = Route::Link;
     let mut ready = 0;
     loop {
-        if !linked && (shell.quitting.is_some() || natives.is_none()) {
+        if shell.recovery == Recovery::Ended {
             break;
         }
         let heard = heard(
@@ -2832,7 +2875,7 @@ pub(crate) async fn run<F: Future<Output = ()>>(
                 settle(&mut shell, &mut act, &mut post);
                 turn = Route::Native;
             }
-            Heard::Link(Err(RecvError)) if shell.holds_recovery() => linked = false,
+            Heard::Link(Err(RecvError)) if shell.link_ended() => linked = false,
             Heard::Link(Err(RecvError)) => break,
             Heard::Native(Ok(event)) => {
                 if let Some(next) = shell.native(event, Instant::now()) {
@@ -2848,7 +2891,10 @@ pub(crate) async fn run<F: Future<Output = ()>>(
                 settle(&mut shell, &mut act, &mut post);
                 turn = Route::Stage;
             }
-            Heard::Native(Err(RecvError)) => natives = None,
+            Heard::Native(Err(RecvError)) => {
+                natives = None;
+                shell.natives_ended();
+            }
             Heard::Stage(Ok(event)) => {
                 shell.stage(event);
                 wake.settle(&mut shell, due.as_mut());

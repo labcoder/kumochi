@@ -3026,19 +3026,25 @@ fn a_link_that_cannot_retry_shows_a_named_recovery_and_offers_nothing() {
     assert_eq!(shell.offer, Offer::None, "placed: no Retry");
 }
 
-/// The Mac's link ends its channel right after a Failed that names a recovery. The pump keeps
-/// serving the dock, which is placed, shows the recovery and tells the backstop to wait, until the
-/// user's quit and its retire end the pump. Mutations: the channel's end quits whatever the shell
-/// holds; the placed recovery leaves the backstop armed.
-#[test]
-fn a_named_recovery_outlives_the_links_end_until_the_user_quits() {
+type Recorded<T> = std::cell::RefCell<Vec<T>>;
+
+/// The real pump on a link that can't retry, its reason a named recovery, with `acts` and `posts`
+/// recording what it asks: driven to the recovery placed after the link's channel ended before the
+/// placement answered. Returns the native route's sender and the dock's surface.
+fn placed_recovery<'a>(
+    acts: &'a Recorded<&'static str>,
+    posts: &'a Recorded<Post>,
+) -> (
+    impl Future<Output = ()> + 'a,
+    async_channel::Sender<NativeEvent>,
+) {
     let link = LinkHandle::detached_without_retry();
     link.set_reason(Some(LinkRefusal::FolderUntrusted));
     let (links, link_events) = async_channel::unbounded();
     let (natives, native_events) = async_channel::unbounded();
-    let acts = std::cell::RefCell::new(Vec::new());
-    let posts = std::cell::RefCell::new(Vec::new());
-    let mut running = pin!(serve(
+    links.try_send(failed()).expect("unbounded");
+    drop(links);
+    let running = serve(
         Some(link),
         chat::Chat::default(),
         CutView::default(),
@@ -3052,47 +3058,129 @@ fn a_named_recovery_outlives_the_links_end_until_the_user_quits() {
                 posts.borrow_mut().push(post);
             }
         },
-    ));
-    let mut poll = || {
-        running
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-    };
-    assert_eq!(poll(), Poll::Pending);
+    );
+    (running, natives)
+}
+
+fn polled(running: Pin<&mut impl Future<Output = ()>>) -> Poll<()> {
+    running.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+/// Answers the first post asking `op`, and returns its surface.
+fn answer(
+    posts: &Recorded<Post>,
+    natives: &async_channel::Sender<NativeEvent>,
+    op: Op,
+) -> SurfaceId {
+    let at = posts
+        .borrow()
+        .iter()
+        .position(|post| post.request.op == op)
+        .expect("asked");
+    let post = posts.borrow_mut().remove(at);
+    natives.try_send(answered(&post)).expect("unbounded");
+    post.request.surface
+}
+
+/// Binds `running`'s dock, then answers the recovery's default placement.
+fn to_placed(
+    mut running: Pin<&mut impl Future<Output = ()>>,
+    acts: &Recorded<&'static str>,
+    posts: &Recorded<Post>,
+    natives: &async_channel::Sender<NativeEvent>,
+) -> SurfaceId {
+    assert_eq!(polled(running.as_mut()), Poll::Pending);
     let bind = posts.borrow_mut().remove(0);
     natives.try_send(answered(&bind)).expect("unbounded");
-    assert_eq!(poll(), Poll::Pending, "bound");
-    links.try_send(failed()).expect("unbounded");
-    drop(links);
     assert_eq!(
-        poll(),
+        polled(running.as_mut()),
         Poll::Pending,
         "the link's end doesn't end the shell"
     );
     assert!(acts.borrow().is_empty(), "no quit: {:?}", acts.borrow());
-    let at = posts
-        .borrow()
-        .iter()
-        .position(|post| post.request.op == Op::Place(DockPosition::default().into()))
-        .expect("the default placement");
-    let place = posts.borrow_mut().remove(at);
-    natives.try_send(answered(&place)).expect("unbounded");
-    assert_eq!(poll(), Poll::Pending);
+    let dock = answer(posts, natives, Op::Place(DockPosition::default().into()));
+    assert_eq!(polled(running.as_mut()), Poll::Pending);
     assert_eq!(
         *acts.borrow(),
         ["waiting"],
         "the backstop waits for the user"
     );
+    dock
+}
+
+/// The Mac's link ends its channel right after a Failed that names a recovery. The pump keeps
+/// serving the dock, which is placed, shows the recovery and tells the backstop to wait, until the
+/// user's quit and its retire end the pump. Mutations: the channel's end quits whatever the shell
+/// holds; the placed recovery leaves the backstop armed; the retire doesn't end the recovery.
+#[test]
+fn a_named_recovery_outlives_the_links_end_until_the_user_quits() {
+    let (acts, posts) = (Recorded::default(), Recorded::default());
+    let (running, natives) = placed_recovery(&acts, &posts);
+    let mut running = pin!(running);
+    to_placed(running.as_mut(), &acts, &posts, &natives);
     natives
         .try_send(NativeEvent::Picked(Pick::Quit))
         .expect("unbounded");
-    assert_eq!(poll(), Poll::Pending, "the quit's retire is still to come");
+    assert_eq!(
+        polled(running.as_mut()),
+        Poll::Pending,
+        "the quit's retire is still to come"
+    );
     assert_eq!(*acts.borrow(), ["waiting", "quit"]);
     let (told, _settled) = async_channel::bounded(1);
     natives
         .try_send(NativeEvent::Quitting(told))
         .expect("unbounded");
-    assert_eq!(poll(), Poll::Ready(()), "the retire ends the pump");
+    assert_eq!(
+        polled(running.as_mut()),
+        Poll::Ready(()),
+        "the retire ends the pump"
+    );
+}
+
+/// A held recovery whose dock is destroyed or hidden has nothing left to show it: the shell quits
+/// and the pump ends at once, with no deadline left to end it otherwise. So does a dock destroyed
+/// during the user's quit, whose retire then has no dock to settle, and the native route's end.
+/// Mutations: the dock's loss leaves the recovery held; a hidden dock does; the native route's end
+/// does.
+#[test]
+fn a_named_recovery_that_loses_its_dock_quits_and_ends_the_pump() {
+    for (lost, quit_first) in [
+        ("destroyed", false),
+        ("hidden", false),
+        ("destroyed", true),
+        ("the native route's end", false),
+    ] {
+        let (acts, posts) = (Recorded::default(), Recorded::default());
+        let (running, natives) = placed_recovery(&acts, &posts);
+        let mut running = pin!(running);
+        let dock = to_placed(running.as_mut(), &acts, &posts, &natives);
+        if quit_first {
+            natives
+                .try_send(NativeEvent::Picked(Pick::Quit))
+                .expect("unbounded");
+            assert_eq!(polled(running.as_mut()), Poll::Pending, "the user quit");
+        }
+        match lost {
+            "destroyed" => natives
+                .try_send(NativeEvent::Destroyed(dock))
+                .expect("unbounded"),
+            "hidden" => natives
+                .try_send(NativeEvent::DockPlaced(None))
+                .expect("unbounded"),
+            _ => drop(natives),
+        }
+        assert_eq!(
+            polled(running.as_mut()),
+            Poll::Ready(()),
+            "{lost}, quit first {quit_first}"
+        );
+        assert_eq!(
+            *acts.borrow(),
+            ["waiting", "quit"],
+            "{lost}, quit first {quit_first}"
+        );
+    }
 }
 
 /// A dock that can't be placed for Retry ends the shell, refused or late. Mutation: wait on.
