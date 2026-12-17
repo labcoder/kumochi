@@ -1271,12 +1271,8 @@ impl Threads {
         let Some(thread) = self.open else {
             return false;
         };
-        let named = self
-            .events
-            .iter()
-            .any(|event| drawing_group(event).is_some_and(|(_, named)| named == scene));
         if !self.connected
-            || !named
+            || !self.names_drawing(DrawingKey { thread, scene })
             || self.deleting.contains(&thread)
             || self.cleared_main == Some(thread)
         {
@@ -1291,6 +1287,16 @@ impl Threads {
         true
     }
 
+    /// Whether the open history still names `key`'s drawing: a Latest page can replace its row
+    /// while an ask waits for a read slot, without changing the visit or thread.
+    fn names_drawing(&self, key: DrawingKey) -> bool {
+        self.open == Some(key.thread)
+            && self
+                .events
+                .iter()
+                .any(|event| drawing_group(event).is_some_and(|(_, named)| named == key.scene))
+    }
+
     /// The id of the ask still coming or ready to show, from either history.
     pub fn drawing_ask(&self) -> Option<u32> {
         self.reads.borrow().previews.active_id()
@@ -1302,13 +1308,18 @@ impl Threads {
         (self.open == Some(thread)).then_some(thread)
     }
 
-    /// The asked drawing's request, in a read slot of its own, once one is free.
+    /// The asked drawing's request, in a read slot of its own, once one is free and its row is
+    /// still named.
     fn preview_request(&mut self) -> Option<DataToBrain> {
         if !self.connected {
             return None;
         }
         let mut reads = self.reads.borrow_mut();
         let key = reads.previews.unsent(self.view)?;
+        if !self.names_drawing(key) {
+            reads.previews.revoke();
+            return None;
+        }
         let request = reads.admit(self.view)?;
         if let Some(slot) = reads.pending.last_mut() {
             slot.kind = SlotKind::Preview;
