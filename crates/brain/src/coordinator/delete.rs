@@ -241,16 +241,46 @@ impl Coordinator {
             return;
         }
         let (event, how) = repeats;
-        // shortcut: this replaces another thread's current run before the store decides, so a
-        // repeat the store refuses still ended it; deciding first needs a pending-repeat state
-        // and an out-of-order turn write. Upgrade when c2's shell can send a stale repeat.
-        self.start_turn(
+        // Another thread's run stays current until the store admits the repeat, so a refused
+        // repeat stops nothing.
+        let replacement = if self.current.is_some() {
+            super::Replacement::AfterStore
+        } else {
+            super::Replacement::Now
+        };
+        self.start_turn_deferring(
             RunOrigin::Typed { turn },
             Some(thread),
             super::Words::Repeat(event, how),
             super::Start::default(),
             effects,
+            replacement,
         );
+    }
+
+    /// The store admitted a deferred repeat: it may now stop the run it replaces and start.
+    pub(super) fn repeat_stored(&mut self, pending: super::Pending, effects: &mut Vec<Effect>) {
+        self.cancel_job(effects);
+        if let Some(current) = self.detach() {
+            let end = RunEnd::Interrupted(Interruption::Replaced);
+            self.end(current, end, None, Notify::Shell, effects);
+        }
+        let super::Pending { origin, mut run } = pending;
+        let (id, thread) = (run.id, run.thread);
+        run.turn_stored = true;
+        self.current = Some(run);
+        effects.push(Effect::Control(ControlToShell::RunState {
+            run: id,
+            thread,
+            phase: kumochi_protocol::message::Phase::Thinking,
+            error: None,
+            origin: Some(origin),
+        }));
+        effects.push(Effect::ArmDeadline {
+            run: id,
+            after: self.tuning.wall_clock,
+        });
+        self.build(id, 1, effects);
     }
 
     /// Classifies a typed turn just counted: its thread, the preview and its replacement
@@ -282,6 +312,7 @@ impl Coordinator {
         let read = self.turns_read;
         let refused = self.erasing.is_some()
             || self.preview_busy()
+            || self.pending.is_some()
             || thread.is_some_and(|thread| {
                 self.deleting_thread(thread)
                     || self

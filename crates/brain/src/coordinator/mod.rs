@@ -1049,6 +1049,24 @@ impl Run {
     }
 }
 
+/// A repeat the store hasn't admitted yet. Until it has, the run it would replace stays
+/// current: a repeat the store refuses stops nothing.
+struct Pending {
+    /// The repeat's origin, kept for the naming `RunState` it gets once admitted.
+    origin: kumochi_protocol::message::RunOrigin,
+    /// The run, ready but not current or told to the shell.
+    run: Run,
+}
+
+/// When a starting turn replaces the current run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Replacement {
+    /// Now, before the store sees the turn.
+    Now,
+    /// Only once the store admits the turn.
+    AfterStore,
+}
+
 /// The core loop's state.
 #[expect(
     clippy::struct_excessive_bools,
@@ -1072,6 +1090,8 @@ pub struct Coordinator {
     current: Option<Run>,
     /// Runs that ended, until the store answers for their outcome.
     ending: Vec<Run>,
+    /// A repeat whose turn the store hasn't answered for; it replaces nothing until it does.
+    pending: Option<Box<Pending>>,
     /// The visible set, oldest first, at most four.
     scenes: Vec<SceneState>,
     /// Cleared scenes whose `scene_cleared` isn't committed yet, and whether a write for each
@@ -1141,6 +1161,7 @@ impl std::fmt::Debug for Coordinator {
         f.debug_struct("Coordinator")
             .field("current_run", &self.current_run())
             .field("ending", &self.ending.len())
+            .field("pending", &self.pending.is_some())
             .field("scenes", &self.scenes.len())
             .field("drawing", &self.drawing)
             .field("drawing_held", &self.drawing_held.len())
@@ -1174,6 +1195,7 @@ impl Coordinator {
             last_run,
             current: None,
             ending: Vec::new(),
+            pending: None,
             scenes,
             clearing: Vec::new(),
             keeping: Vec::new(),
@@ -1480,6 +1502,7 @@ impl Coordinator {
                         ending.notify = Notify::Nobody;
                     }
                 }
+                self.pending = None;
                 if let Some(current) = self.detach() {
                     let lost = RunEnd::Interrupted(Interruption::ShellLost);
                     self.end(current, lost, None, Notify::Nobody, &mut effects);
@@ -1636,6 +1659,10 @@ impl Coordinator {
 
     /// A run's turn is stored: its first round's context is built, unless it already ended.
     fn turn_stored(&mut self, run: RunId, effects: &mut Vec<Effect>) -> Result<(), Stale> {
+        if let Some(pending) = self.pending.take_if(|pending| pending.run.id == run) {
+            self.repeat_stored(*pending, effects);
+            return Ok(());
+        }
         let found = self.find(run)?;
         if found.begin.is_some() || found.turn_stored {
             return Err(Stale);
@@ -1749,7 +1776,6 @@ impl Coordinator {
         )
     }
 
-    #[expect(clippy::too_many_lines, reason = "one run's whole starting state")]
     fn start_turn(
         &mut self,
         origin: kumochi_protocol::message::RunOrigin,
@@ -1758,21 +1784,41 @@ impl Coordinator {
         start: Start,
         effects: &mut Vec<Effect>,
     ) -> RunId {
+        self.start_turn_deferring(origin, thread, words, start, effects, Replacement::Now)
+    }
+
+    /// Starts a turn. With [`Replacement::AfterStore`] the run it would replace stays current
+    /// until the store admits its turn, so a turn the store refuses stops nothing.
+    #[expect(clippy::too_many_lines, reason = "one run's whole starting state")]
+    fn start_turn_deferring(
+        &mut self,
+        origin: kumochi_protocol::message::RunOrigin,
+        thread: Option<ThreadId>,
+        words: Words,
+        start: Start,
+        effects: &mut Vec<Effect>,
+        replacement: Replacement,
+    ) -> RunId {
         let Start {
             mut hold,
             screen,
             typed,
         } = start;
-        self.cancel_job(effects);
-        let replaced = self.detach().map(|current| {
-            let replaced = WorkingTask {
-                thread: current.thread,
-                run: current.id,
-            };
-            let end = RunEnd::Interrupted(Interruption::Replaced);
-            self.end(current, end, None, Notify::Shell, effects);
-            replaced
-        });
+        let replaced = match replacement {
+            Replacement::AfterStore => None,
+            Replacement::Now => {
+                self.cancel_job(effects);
+                self.detach().map(|current| {
+                    let replaced = WorkingTask {
+                        thread: current.thread,
+                        run: current.id,
+                    };
+                    let end = RunEnd::Interrupted(Interruption::Replaced);
+                    self.end(current, end, None, Notify::Shell, effects);
+                    replaced
+                })
+            }
+        };
         self.last_run = RunId(self.last_run.0 + 1);
         let run = self.last_run;
         let (thread, title) = if let Some(thread) = thread {
@@ -1834,7 +1880,7 @@ impl Coordinator {
         };
         let finding = (hold.is_none() && *self.claude_code() == Availability::Finding)
             .then_some(availability::Finding::Due);
-        self.current = Some(Run {
+        let started = Run {
             control: crate::recall::control::CancelOnDrop(control),
             id: run,
             thread,
@@ -1887,7 +1933,16 @@ impl Coordinator {
                 .map(|(rate, generation, mode)| {
                     crate::voice::reply::Reply::new(run, rate, generation, mode)
                 }),
-        });
+        };
+        if replacement == Replacement::AfterStore {
+            self.pending = Some(Box::new(Pending {
+                origin,
+                run: started,
+            }));
+            self.begin_turns(effects);
+            return run;
+        }
+        self.current = Some(started);
         self.begin_turns(effects);
         effects.push(Effect::Control(ControlToShell::RunState {
             run,
@@ -1913,7 +1968,12 @@ impl Coordinator {
             .filter(|ended| ended.ending.as_ref().is_some_and(|ending| !ending.written))
             .map(|ended| ended.id)
             .min();
-        for run in self.ending.iter_mut().chain(self.current.as_mut()) {
+        for run in self
+            .ending
+            .iter_mut()
+            .chain(self.pending.as_mut().map(|pending| &mut pending.run))
+            .chain(self.current.as_mut())
+        {
             if oldest_unwritten.is_none_or(|oldest| run.id <= oldest)
                 && let Some(begin) = run.begin.take()
             {
@@ -1931,6 +1991,17 @@ impl Coordinator {
         reason: Option<UserError>,
         effects: &mut Vec<Effect>,
     ) -> Result<(), Stale> {
+        if let Some(pending) = self.pending.take_if(|pending| pending.run.id == run) {
+            let thread = pending.run.thread;
+            let kumochi_protocol::message::RunOrigin::Typed { turn } = pending.origin else {
+                return Err(Stale);
+            };
+            effects.push(Effect::Control(ControlToShell::TurnRefused {
+                turn,
+                thread: Some(thread),
+            }));
+            return Ok(());
+        }
         if self.find(run)?.begin.is_some() {
             return Err(Stale);
         }
