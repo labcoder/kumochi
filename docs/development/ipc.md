@@ -1191,6 +1191,10 @@ deletion, the shell never resends a Clear after reconnect: a replay could erase 
 `Busy` and `Failed` leave the old chat intact. `CleanupPending` is the commit: invalidate
 old pages and run frames now, without waiting for a clean copy. `Complete` follows on the
 requesting connection only after disk cleanup; it does not invalidate the new chat.
+`CleanupUnsupported` is appended for a host whose purge can't run, as it can't on the macOS
+release build until the Mac store swap: the chat's rows are gone, but its old copies stay on disk
+until a build that can purge removes them. It closes the request in place of `Complete`, so
+nothing waits for a cleanup that can't happen here.
 `HistoryCleanupPending` (control to shell, tag 42) reports the store’s physical cleanup
 debt, including task deletion, on reconnect and on change. It is never a Clear receipt.
 The tap records only the operation name and length for these messages, so old and new recording

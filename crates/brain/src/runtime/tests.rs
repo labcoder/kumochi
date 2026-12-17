@@ -106,6 +106,38 @@ fn staged_hold_controls_do_not_admit_or_change_a_run() {
 }
 
 #[test]
+fn a_clear_that_cant_be_purged_here_is_answered_as_cleanup_unsupported() {
+    use kumochi_protocol::message::ClearChatOutcome;
+
+    use crate::coordinator::{ClearMainKey, Effect};
+
+    let scratch = Scratch::new("clear-unsupported");
+    let mut brain = patient_brain(&scratch, "");
+    let thread = brain.config.view().main_thread;
+    let key = ClearMainKey {
+        epoch: brain.epoch,
+        request: 5,
+    };
+    assert_eq!(
+        brain.handle(Input::MainChatUnsupported { key, thread }),
+        Some(vec![Effect::Control(ControlToShell::MainChatCleared {
+            request: 5,
+            thread,
+            outcome: ClearChatOutcome::CleanupUnsupported,
+        })])
+    );
+    let stale = ClearMainKey {
+        epoch: brain.epoch.wrapping_add(1),
+        request: 6,
+    };
+    assert_eq!(
+        brain.handle(Input::MainChatUnsupported { key: stale, thread }),
+        None,
+        "another epoch's answer is dropped"
+    );
+}
+
+#[test]
 fn a_screen_holds_controls_never_become_coordinator_input() {
     use kumochi_protocol::geometry::{PhysicalPoint, PointerPath, ReleasePointer};
     use kumochi_protocol::message::{GestureId, LeaseGeneration};

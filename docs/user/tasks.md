@@ -66,8 +66,8 @@ send it "Carry on." as a new message. If another task is working by then, Kumo a
 
 To delete the open task, choose **Delete** and confirm. It stays in the list, marked
 Deleting…, until it's removed. If it was your input target, input immediately returns to Kumo;
-deleting a task you were only reading doesn't change the target. The copy on disk is
-scrubbed shortly after. Kumo keeps a note that a task was deleted. The assistant's own words
+deleting a task you were only reading doesn't change the target. The copy on disk is removed
+when cleanup can run; if it can't yet, it stays on this computer. Kumo keeps a note that a task was deleted. The assistant's own words
 in Kumo's conversation stay, including names it used. Kumochi can't remove issues you already filed on GitHub, or what your
 model provider keeps under its own terms. If deleting fails, the task stays and you can try
 again; input doesn't automatically switch back to it.

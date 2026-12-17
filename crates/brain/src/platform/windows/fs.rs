@@ -24,6 +24,9 @@ pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     move_file(from, to, MOVEFILE_REPLACE_EXISTING)
 }
 
+/// Whether this host can replace the store's file, which a purge's swap needs.
+pub const STORE_SWAP: bool = true;
+
 /// Moves a flushed sibling into an empty destination without replacement or a copy fallback. A
 /// scanner or indexer that opens the new file blocks the move while it reads, so that is waited
 /// out for about a second.
