@@ -718,12 +718,12 @@ impl OutputOwner {
     ) -> Result<(), SendDenied> {
         let mut state = self.lock();
         let capturing = state.inhibit.is_some();
-        let Some((_, owner)) = state
-            .queue(session)
-            .filter(|(_, owner)| owner.admits_turn(capturing))
-        else {
-            return Err(SendDenied::Busy);
+        let Some((_, owner)) = state.queue(session) else {
+            return Err(SendDenied::Offline);
         };
+        if !owner.admits_turn(capturing) {
+            return Err(SendDenied::Busy);
+        }
         send()?;
         owner.pending = turn;
         Ok(())

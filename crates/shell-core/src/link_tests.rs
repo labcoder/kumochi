@@ -3701,19 +3701,34 @@ fn a_queued_pair_admits_repeat_and_ask_about_as_turns() {
         pipe.handle.send_data(&session, repeat).is_ok(),
         "a repeat is a queued turn"
     );
-    let run = loop {
+    // The naming state, the terminal state and the data end arrive on different pipes, so
+    // join all three in one loop, in any order.
+    let (mut named, mut finished, mut ended) = (None, None, None);
+    while named.is_none() || finished.is_none() || ended.is_none() {
         match next(&events) {
             LinkEvent::RunState {
                 generation: connected,
                 run,
                 thread,
-                phase: Phase::Thinking,
+                phase,
                 origin,
                 ..
+            } => match phase {
+                Phase::Thinking => {
+                    assert_eq!((connected, thread), (generation, ThreadId(1)));
+                    assert_eq!(origin, Some(RunOrigin::Typed { turn: 1 }));
+                    named = Some(run);
+                }
+                Phase::Done | Phase::Failed | Phase::Interrupted => finished = Some(run),
+                _ => {}
+            },
+            LinkEvent::Data {
+                message: DataToShell::RunEnd { run },
+                bytes,
+                ..
             } => {
-                assert_eq!((connected, thread), (generation, ThreadId(1)));
-                assert_eq!(origin, Some(RunOrigin::Typed { turn: 1 }));
-                break run;
+                session.grant(bytes);
+                ended = Some(run);
             }
             LinkEvent::Data { bytes, .. } => session.grant(bytes),
             LinkEvent::TurnRefused { .. } | LinkEvent::Error { .. } => {
@@ -3721,32 +3736,9 @@ fn a_queued_pair_admits_repeat_and_ask_about_as_turns() {
             }
             _ => {}
         }
-    };
-    // The terminal state and the data end are on different pipes, so join both, in either order.
-    let (mut finished, mut ended) = (false, false);
-    while !(finished && ended) {
-        match next(&events) {
-            LinkEvent::RunState {
-                run: id,
-                phase: Phase::Done | Phase::Failed | Phase::Interrupted,
-                ..
-            } => {
-                assert_eq!(id, run);
-                finished = true;
-            }
-            LinkEvent::Data {
-                message: DataToShell::RunEnd { run: id },
-                bytes,
-                ..
-            } => {
-                assert_eq!(id, run);
-                session.grant(bytes);
-                ended = true;
-            }
-            LinkEvent::Data { bytes, .. } => session.grant(bytes),
-            _ => {}
-        }
     }
+    assert_eq!(named, finished, "the run is named before it finishes");
+    assert_eq!(named, ended, "its data end names the same run");
     admits();
     let ask = DataToBrain::AskAbout {
         turn: 2,

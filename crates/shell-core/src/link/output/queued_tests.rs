@@ -785,3 +785,14 @@ fn a_turn_lost_between_admission_and_enqueue_is_reported_as_gone() {
         "the lost send reserved nothing"
     );
 }
+
+#[test]
+fn a_turn_after_the_owner_was_ended_is_reported_as_gone() {
+    let owner = silent_owner();
+    owner.end(7);
+    assert_eq!(
+        owner.queued_turn(7, Some(1), || Ok(())),
+        Err(SendDenied::Offline),
+        "the owner is gone even before the session is marked closed"
+    );
+}

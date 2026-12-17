@@ -88,10 +88,10 @@ impl Presence {
             return;
         }
         for request in requests {
-            if !self
+            if self
                 .session
                 .as_ref()
-                .is_some_and(|session| self.link.send_data(session, request).is_ok())
+                .is_none_or(|session| self.link.send_data(session, request).is_err())
             {
                 if let Some(session) = &self.session {
                     self.link.end(session);
