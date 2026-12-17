@@ -136,7 +136,6 @@ pub(crate) use windows::Windows as Os;
 #[cfg(all(test, windows))]
 pub(crate) use windows::fine_held;
 
-#[cfg(any(windows, target_os = "macos"))]
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
