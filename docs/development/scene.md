@@ -165,8 +165,9 @@ by a replacement, reserves no space until it appears. An already selected card r
 space across an edit only if the newly installed view can supply ink at that time. Surviving
 drawings avoid older live and selected frozen cards in scene order. Only the incoming
 successor replaces its own frozen pictures instead of avoiding them. A drawing that had to overlap can
-use a newly freed band, while a card already clear keeps its box. A Stop cut keeps the
-cut drawing's current box. Screen marks do not reserve a band.
+use a newly freed band, while a card already clear keeps its box. A Stop cut uses the same
+fit check: it keeps the current band only if the rebuilt card still fits at full scale and
+clears the older cards. Screen marks do not reserve a band.
 
 The stored layout version is **2**. Version-1 visible scenes are skipped and durably cleared
 by the existing recovery path after upgrading, rather than reinterpreted with new coordinates.

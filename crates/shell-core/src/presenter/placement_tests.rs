@@ -678,6 +678,86 @@ fn a_kept_card_sits_beside_the_older_card_not_beside_its_ink() {
 }
 
 #[test]
+fn a_stop_cut_refits_a_younger_card_that_no_longer_clears_its_older_peer() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 1000.0, 400.0));
+    let next = SceneId(LIVE.0 + 1);
+    for (id, others, w, h, delayed) in [
+        (LIVE, Others::Clear, 336.0, 20.0, 190.0),
+        (next, Others::Keep, 72.0, 50.0, 670.0),
+    ] {
+        let mut header = header();
+        header.begin.scene = WireId::try_from(format!("s{}", id.0)).expect("scene name");
+        header.begin.others = others;
+        header.begin.size = Some([w, h].map(|axis| axis.try_into().expect("canvas axis")));
+        data(
+            &mut presenter,
+            DataToShell::SceneBegin { scene: id, header },
+            now,
+        )
+        .expect("begin");
+        let picture = step(&format!(
+            r#"{{"step":{{"id":"s","put":[
+                {{"shape":{{"id":"r","kind":"rect","box":[0,0,{w},{h}],"enter":"none"}}}},
+                {{"shape":{{"id":"late","kind":"rect","box":[0,{h},{w},{delayed}],"delay":800}}}}
+            ]}}}}"#
+        ));
+        activate_step(&mut presenter, id, 0, picture, now);
+        presenter.sample(0);
+    }
+
+    presenter.frames.borrow_mut().shown = true;
+    let mut cards = [None; MAX_VISIBLE_SCENES];
+    let younger = CardRect(at(58.0, 0.0, 76.0, 400.0));
+    presenter.cards(&mut cards);
+    assert_eq!(
+        cards,
+        [
+            Some(CardRect(at(192.0, 0.0, 616.0, 400.0))),
+            Some(younger),
+            None,
+            None,
+        ]
+    );
+
+    let effects = presenter.stop(RUN, now).expect("stop");
+    let controls = controls(&effects);
+    let [ControlToBrain::StopScenes { cuts, .. }] = controls.as_slice() else {
+        panic!("one Stop for both cuts");
+    };
+    let [older_cut, younger_cut] = cuts.as_ref() else {
+        panic!("two cuts");
+    };
+    assert_eq!([older_cut.scene, younger_cut.scene], [LIVE, next]);
+    acknowledge(&mut presenter, LIVE, 1, older_cut.cut.clone(), now).expect("older cut");
+    presenter.sample(0);
+    presenter.cards(&mut cards);
+    let older = CardRect(at(144.0, 160.0, 712.0, 80.0));
+    assert_eq!(cards, [Some(older), Some(younger), None, None]);
+
+    acknowledge(&mut presenter, next, 1, younger_cut.cut.clone(), now).expect("younger cut");
+    presenter.sample(0);
+    presenter.cards(&mut cards);
+    assert_eq!(
+        cards,
+        [
+            Some(older),
+            Some(CardRect(at(408.0, 250.0, 184.0, 140.0))),
+            None,
+            None,
+        ],
+        "the younger cut grows in its stale band but can still fit at full scale below"
+    );
+    assert_eq!(
+        painted_pair(&presenter),
+        [
+            at(164.0, 180.0, 672.0, 40.0),
+            at(428.0, 270.0, 144.0, 100.0)
+        ]
+    );
+}
+
+#[test]
 fn an_exact_band_fit_is_not_lost_when_the_scaled_width_rounds_up() {
     let (mut presenter, now) = live();
     presenter.set_stage(at(0.0, 0.0, 1000.0, 400.0));

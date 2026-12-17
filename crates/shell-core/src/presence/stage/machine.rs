@@ -251,12 +251,23 @@ mod tests {
     fn stage_is_in_overlay_logical_pixels_at_different_dpi() {
         let layout =
             Position::BottomRight.layout([80, 40, 1800, 1200], [150, 60], [570, 186], 0, 1.5);
+        let fitted = stage([80, 40, 1800, 1200], layout, 1.5, None);
         assert_eq!(
-            stage([80, 40, 1800, 1200], layout, 1.5, None),
+            fitted,
             Rect {
                 origin: Vec2::new(80.0 / 1.5 + 32.0, 40.0 / 1.5 + 32.0),
                 size: Vec2::new(1200.0 - 64.0, 636.0 - 64.0),
             }
+        );
+        let extent = Rect {
+            origin: Vec2::new(0.0, 0.0),
+            size: Vec2::new(100.0, 100.0),
+        };
+        let placed = kumochi_scene::layout::place(extent, fitted, 1.0);
+        assert_eq!(placed.card.0.size, Vec2::new(140.0, 140.0));
+        assert_eq!(
+            placed.transform.bounds(extent).size,
+            Vec2::new(100.0, 100.0)
         );
     }
 

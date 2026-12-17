@@ -1100,6 +1100,11 @@ impl Presenter {
             if let Some(at) = stopped {
                 view.carry_spin(&scene.view, at);
             }
+            let begin = self.scenes[&id].state.view().header();
+            if let Some((stage, band)) = self.stage_for(id, begin, &view) {
+                view.set_band(stage, band);
+            }
+            let scene = self.scenes.get_mut(&id).expect("the cut scene remains");
             let cache = self.stage.stage(&view);
             let cache_bytes = cache.bytes();
             let old_cache = self.frames.borrow_mut().replaced(id, &view, cache);
