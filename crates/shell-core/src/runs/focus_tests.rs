@@ -62,7 +62,7 @@ fn a_newer_turn_the_brain_refused_still_makes_the_old_focus_stale() {
     submit(&mut runs, "a newer turn");
     assert!(!runs.focus(RunId(1), TASK));
     assert_eq!(runs.target(), Target::Kumo);
-    runs.refused(2, Some(KUMO));
+    runs.refused(2, Some(KUMO), None);
     let revision = runs.revision();
     assert!(!runs.focus(RunId(1), TASK));
     assert_eq!(runs.target(), Target::Kumo);

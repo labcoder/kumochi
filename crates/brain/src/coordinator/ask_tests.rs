@@ -78,6 +78,7 @@ fn refused() -> Vec<Effect> {
     vec![Effect::Control(ControlToShell::TurnRefused {
         turn: 2,
         thread: None,
+        reason: None,
     })]
 }
 
@@ -413,4 +414,49 @@ fn a_cut_at_each_stage_before_the_grant_leaves_the_ask_nothing_to_send() {
             }
         }
     }
+}
+
+#[test]
+fn an_ask_is_refused_while_a_repeat_admits_and_leaves_it() {
+    let scratch = Scratch::new("ask-while-repeat");
+    let (mut core, scene) = drawn(&scratch);
+    core.handle(Input::Turn {
+        turn: 1,
+        thread: None,
+        text: "other".into(),
+    })
+    .expect("a turn starts");
+    let other = core.current_run().expect("the live run");
+    core.handle(Input::TurnStored { run: other })
+        .expect("its turn is stored");
+    let working = core.working_task().expect("another thread works");
+    core.handle(Input::Repeat {
+        turn: 2,
+        thread: T,
+        event: kumochi_protocol::message::EventId(5),
+        how: kumochi_protocol::message::RepeatHow::AskAgain,
+        working: Some(working),
+    })
+    .expect("the repeat is admitted");
+    core.handle(Input::Stop {
+        run: other,
+        revealed: Vec::new(),
+    })
+    .expect("the live run is stopped");
+    core.handle(Input::RunStored { run: other })
+        .expect("its ending is stored");
+    assert_eq!(
+        core.handle(Input::Ask {
+            turn: 3,
+            scene,
+            element: handle(1),
+        }),
+        Ok(vec![Effect::Control(ControlToShell::TurnRefused {
+            turn: 3,
+            thread: None,
+            reason: None,
+        })]),
+        "the ask is refused, with no focus"
+    );
+    assert!(core.owner_admitting(), "the ask didn't clobber the repeat");
 }

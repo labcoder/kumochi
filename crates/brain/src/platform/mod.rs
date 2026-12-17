@@ -76,6 +76,14 @@ impl crate::startup::parent_bound::AdmissionPair for InheritedPair {
         async move { match keyed.0 {} }
     }
 
+    fn closed(pair: &Self) -> bool {
+        match pair.0 {}
+    }
+
+    fn closed_greeted(greeted: &Self) -> bool {
+        match greeted.0 {}
+    }
+
     fn cell(greeted: &Self) -> tokio::sync::watch::Receiver<bool> {
         match greeted.0 {}
     }
@@ -97,6 +105,10 @@ impl crate::startup::parent_bound::AdmissionPair for InheritedPair {
 
 #[cfg(target_os = "macos")]
 pub(crate) use unix::pair::InheritedPair;
+
+/// Tests drive the real inherited pair, SIGPIPE suppression included, without the Mac's entry.
+#[cfg(all(test, unix))]
+pub(crate) use unix::pair::inherited;
 
 /// Readies a parent-bound process before admission; only macOS starts one.
 #[cfg(not(target_os = "macos"))]

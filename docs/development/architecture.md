@@ -453,6 +453,11 @@ Security-framework credentials and TLS, `os_log`, the Mach clock and `sysdir` fo
 custody and the entry stay compiled only on the Mac: the shared `unsupported` stubs serve the
 other Unix targets until a non-Mac adapter exists.
 
+`kumochi-shell-core` groups its platform code the same way: `platform/unix/` builds on every
+Unix target and holds the POSIX pieces (the capture ring so far), with Darwin-only modules such
+as process custody gated inside it, while `platform/macos/` keeps what only Darwin has (the
+event tap, CoreAudio capture, privacy links and VoiceOver).
+
 The brain reaches every shared protected operation through one facade, `platform/protected.rs`,
 with one signature per operation on every target; Windows-only operations such as `hold_file` stay
 direct calls into `kumochi-storage`. On Windows the facade forwards to `kumochi-storage`. On macOS

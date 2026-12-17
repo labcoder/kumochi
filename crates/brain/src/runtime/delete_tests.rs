@@ -682,7 +682,8 @@ async fn cross_pipe(read: Read) {
             next_control(&mut shell).await,
             ControlToShell::TurnRefused {
                 turn: 3,
-                thread: Some(T)
+                thread: Some(T),
+                reason: None,
             }
         );
         if let Some(release) = &release {

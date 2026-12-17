@@ -109,7 +109,8 @@ async fn a_registered_queued_pair_admits_repeat_and_ask_about_like_other_turns()
                     answer,
                     Some(ControlToShell::TurnRefused {
                         turn: 1,
-                        thread: None
+                        thread: None,
+                        reason: None,
                     }),
                     "the ask is answered, not dropped"
                 );

@@ -63,18 +63,6 @@ mod pair;
 )]
 pub mod permission;
 pub mod privacy;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Mac capture fills the ring from its own pull request"
-    )
-)]
-#[expect(
-    unsafe_code,
-    reason = "the ring's slots are shared with the CoreAudio IO thread"
-)]
-mod ring;
 #[expect(
     unsafe_code,
     reason = "observes the shared workspace's VoiceOver state by key-value observing"

@@ -59,7 +59,7 @@ fn a_newly_selected_source_is_fenced_even_when_the_calling_build_did_not_render_
     );
     assert_eq!(core.handle(Input::ReadFinished(done)), Ok(Vec::new()));
     assert!(!core.current(R).unwrap().tools.calling());
-    assert_eq!(call.control.check(), Err(crate::recall::Error::Ended));
+    assert_eq!(call.control.check(), Err(crate::recall::Error::Cancelled));
 }
 
 #[test]
@@ -242,7 +242,7 @@ fn a_calling_build_source_delete_fences_even_an_empty_read_and_later_retries() {
         .handle(Input::ReadFinished(empty_result(&call)))
         .unwrap();
     assert_eq!(effects, vec![Effect::CancelEngine { run: R }]);
-    assert_eq!(call.control.check(), Err(crate::recall::Error::Ended));
+    assert_eq!(call.control.check(), Err(crate::recall::Error::Cancelled));
     assert!(!core.current(R).unwrap().tools.calling());
     assert_eq!(
         core.handle(Input::ReadFinished(empty_result(&call))),

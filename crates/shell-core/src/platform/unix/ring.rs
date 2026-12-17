@@ -26,10 +26,10 @@ const MAX_STORAGE: u64 = 256 * 1_024;
 
 /// Where one cycle sits on the device's clocks.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Stamp {
-    pub(super) frames: u32,
-    pub(super) host_time: u64,
-    pub(super) sample_time: f64,
+pub(in crate::platform) struct Stamp {
+    pub(in crate::platform) frames: u32,
+    pub(in crate::platform) host_time: u64,
+    pub(in crate::platform) sample_time: f64,
 }
 
 struct Cycle {
@@ -42,7 +42,7 @@ struct Slot {
     cycle: UnsafeCell<Cycle>,
 }
 
-pub(super) struct Ring {
+pub(in crate::platform) struct Ring {
     admission: AtomicU8,
     slots: Box<[Slot]>,
     write: AtomicUsize,
@@ -54,7 +54,7 @@ pub(super) struct Ring {
 unsafe impl Sync for Ring {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Produced {
+pub(in crate::platform) enum Produced {
     Published,
     /// The fill copied less than the whole cycle; the slot was scrubbed and stays free.
     Revoked,
@@ -64,7 +64,11 @@ pub(super) enum Produced {
 
 impl Ring {
     /// Sized from the pin: enough `cycle_frames` cycles of float32 input for 140 ms.
-    pub(super) fn new(rate: u32, channels: u16, cycle_frames: u32) -> Result<Self, MicError> {
+    pub(in crate::platform) fn new(
+        rate: u32,
+        channels: u16,
+        cycle_frames: u32,
+    ) -> Result<Self, MicError> {
         if !(1..=2).contains(&channels) || !(1..=MAX_CYCLE_FRAMES).contains(&cycle_frames) {
             return Err(MicError::Format);
         }
@@ -93,7 +97,7 @@ impl Ring {
 
     /// Claims the producer for one IO cycle, held until the returned value drops. None while the
     /// producer is closed or another cycle holds it; then nothing may be touched.
-    pub(super) fn claim(&self) -> Option<Producer<'_>> {
+    pub(in crate::platform) fn claim(&self) -> Option<Producer<'_>> {
         self.admission
             .compare_exchange(OPEN, IN_CYCLE, Ordering::Acquire, Ordering::Relaxed)
             .ok()?;
@@ -106,7 +110,7 @@ impl Ring {
     /// The worker's drain step: hands the oldest published cycle to `read` in place, then
     /// zeroizes and frees its slot. None when nothing is published. Cycles come out in order
     /// only while one capture worker is the sole consumer.
-    pub(super) fn pop<T>(&self, read: impl FnOnce(Stamp, &[u8]) -> T) -> Option<T> {
+    pub(in crate::platform) fn pop<T>(&self, read: impl FnOnce(Stamp, &[u8]) -> T) -> Option<T> {
         let at = self.read.load(Ordering::Relaxed);
         let mut owned = Owned::take(self.slots.get(at)?, FULL, READING)?;
         self.read
@@ -117,7 +121,7 @@ impl Ring {
 
     /// Closes the producer for good. False while a cycle holds the claim, so teardown retries at
     /// its next poll and never scrubs a slot that cycle may be writing.
-    pub(super) fn close(&self) -> bool {
+    pub(in crate::platform) fn close(&self) -> bool {
         matches!(
             self.admission
                 .compare_exchange(OPEN, CLOSED, Ordering::AcqRel, Ordering::Acquire),
@@ -127,7 +131,7 @@ impl Ring {
 
     /// Zeroizes every slot, published ones included, once the producer is closed. Before that it
     /// touches nothing and returns false.
-    pub(super) fn scrub(&self) -> bool {
+    pub(in crate::platform) fn scrub(&self) -> bool {
         if self.admission.load(Ordering::Acquire) != CLOSED {
             return false;
         }
@@ -143,14 +147,14 @@ impl Ring {
 
 /// One IO cycle's hold on the producer. Teardown can't close the ring while it lives, so the
 /// cycle's every effect, its slot included, is settled before a close succeeds.
-pub(super) struct Producer<'a> {
+pub(in crate::platform) struct Producer<'a> {
     ring: &'a Ring,
     _claim: Claim<'a>,
 }
 
 impl Producer<'_> {
     /// Lets `fill` copy into the next free slot in place, then publishes the slot or scrubs it.
-    pub(super) fn produce(
+    pub(in crate::platform) fn produce(
         &mut self,
         stamp: Stamp,
         fill: impl FnOnce(&mut [u8]) -> usize,

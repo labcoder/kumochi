@@ -35,10 +35,10 @@ fn every_barrier_wait_observes_cancel_eof_and_deadline() {
             result
                 .recv_timeout(Duration::from_secs(10))
                 .expect("wait ends"),
-            Err(if cause == 2 {
-                Error::Timeout
-            } else {
-                Error::Ended
+            Err(match cause {
+                2 => Error::Timeout,
+                0 => Error::Cancelled,
+                _ => Error::Ended,
             })
         );
         worker.join().expect("reader");
@@ -52,7 +52,7 @@ fn completed_stamp_does_not_override_terminal_control_or_eof() {
     let control = Control::new(Instant::now() + Duration::from_secs(60));
     assert_eq!(barrier.wait_until(1, &control), Ok(()));
     control.cancel();
-    assert_eq!(barrier.wait_until(1, &control), Err(Error::Ended));
+    assert_eq!(barrier.wait_until(1, &control), Err(Error::Cancelled));
     let fresh = Control::new(Instant::now() + Duration::from_secs(60));
     barrier.end();
     assert_eq!(barrier.wait_until(1, &fresh), Err(Error::Ended));

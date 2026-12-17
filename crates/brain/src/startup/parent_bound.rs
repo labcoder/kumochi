@@ -352,6 +352,10 @@ pub(crate) trait AdmissionPair {
         by: Instant,
         reserve: impl FnOnce() -> IssueSession,
     ) -> impl Future<Output = Option<Self::Greeted>>;
+    /// Whether the shell closed either leg of the pair, seen without reading it.
+    fn closed(pair: &Self) -> bool;
+    /// The same once greeted, when the legs are served through their record adapters.
+    fn closed_greeted(greeted: &Self::Greeted) -> bool;
     /// The greeted pair's cell, set once either leg refuses.
     fn cell(greeted: &Self::Greeted) -> watch::Receiver<bool>;
     /// `ShellTuning` by `by`, written only while the parent and the clock both still pass, then
@@ -510,6 +514,9 @@ impl<S: InstanceStore> Root<S> {
             Ok(())
         };
         fence()?;
+        if P::closed(&pair) {
+            return Err(ParentBoundError::Refused);
+        }
         let custody = custody().map_err(|error| match error {
             CustodyError::Busy => ParentBoundError::Busy,
             CustodyError::Untrusted => ParentBoundError::Untrusted,
@@ -532,6 +539,9 @@ impl<S: InstanceStore> Root<S> {
             .ok_or(ParentBoundError::Refused)?;
         // No await from here to the claim, so a loss either lands before it or loses to it.
         fence()?;
+        if P::closed_greeted(&greeted) {
+            return Err(ParentBoundError::Refused);
+        }
         #[cfg(test)]
         if let Some(hook) = BEFORE_CLAIM.take() {
             hook();
@@ -557,7 +567,14 @@ impl<S: InstanceStore> Root<S> {
             Err(refused) => return (Err(refused), None),
         };
         if let Err(refused) = self
-            .stage(pre, shell, by, &P::cell(&greeted), &committed)
+            .stage(
+                pre,
+                shell,
+                by,
+                &P::cell(&greeted),
+                || P::closed_greeted(&greeted),
+                &committed,
+            )
             .await
         {
             return (Err(refused), Some(greeted));
@@ -592,13 +609,14 @@ impl<S: InstanceStore> Root<S> {
         shell: &ShellProcess,
         by: Instant,
         cell: &watch::Receiver<bool>,
+        closed: impl Fn() -> bool + Copy,
         _: &Committed,
     ) -> Result<(), ParentBoundError> {
         let fence = || -> Result<(), BrainError> {
             let refused =
                 || BrainError::NativeRuntime(std::io::ErrorKind::ConnectionAborted.into());
             shell.fence().map_err(|_| refused())?;
-            if Instant::now() >= by {
+            if Instant::now() >= by || closed() {
                 return Err(refused());
             }
             Ok(())
@@ -624,6 +642,7 @@ impl<S: InstanceStore> Root<S> {
             .expect("admission holds the attempt before any stage starts")
             .custody();
         pre.clear(custody).map_err(refusal)?;
+        fence().map_err(|_| ParentBoundError::Refused)?;
         let init = match pre.log(custody).map_err(refusal)? {
             LogStart::Done(init) => init,
             LogStart::Run(start) => ProcessInit::logged(started(start).await.map_err(refusal)?),

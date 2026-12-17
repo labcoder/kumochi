@@ -428,6 +428,7 @@ fn a_refused_repeat_leaves_the_box_free_for_the_next_draft() {
         generation: 1,
         turn: 1,
         thread: Some(ThreadId(1)),
+        reason: None,
     });
     drop(chat.step());
     chat.press("draft");
@@ -575,6 +576,7 @@ fn a_replacement_the_brain_refuses_gives_its_words_back() {
         generation: 1,
         turn: 1,
         thread: Some(ThreadId(1)),
+        reason: None,
     });
     let told = chat.box_told();
     let [BoxTold::Write(write)] = told.as_slice() else {

@@ -49,7 +49,10 @@ those handles as `InheritedFds` and repeats the mode and identity checks before 
 refused call drops them unread and the shell sees EOF. Past those checks it starts the admission
 clock and hardens the process: `/` as the working folder and core dumps off, soft and hard limits
 both 0. Then it adopts the pair, arms the parent watch and runs the parent-bound root
-(architecture.md, "Parent-bound startup"). It returns a typed `ParentBoundError`, and only the
+(architecture.md, "Parent-bound startup"). Before admission opens anything, and again at each
+stage's fence, it peeks one byte at each pair leg without reading it: an end of stream, or any
+error but would-block (an interrupted peek is retried once), means the shell closed that leg and
+the start refuses. It returns a typed `ParentBoundError`, and only the
 executable maps it to a code:
 
 | Result | Exit |
@@ -61,7 +64,7 @@ executable maps it to a code:
 | `Untrusted`: custody didn't admit this edition's data folder, a folder above it or its lock (not this user's, not private, a link) | 78, `BRAIN_EXIT_FOLDER_UNTRUSTED`, shared with the shell |
 | `Retired`: the store is missing or empty and an old copy may remain after a purge | 79, `BRAIN_EXIT_STORE_RETIRED` |
 | `EraseOwed`: the erase markers, read through custody's held folder, confirm a pending erase. Read at the gate before the log, it writes no brain line; the open's recheck reads them again after the log | 80, `BRAIN_EXIT_ERASE_OWED` |
-| `Refused`: the descriptors, hardening, the parent, the pair, the greeting, the commit claim, a root moved from custody's chain, a store that can't be held in custody's folder or whose first open went around the hold, erase markers that can't be read or admitted, a log that can't start, or serving that ended other than by a Quit | 76 |
+| `Refused`: the descriptors, hardening, the parent, the pair (a leg the shell closed included), the greeting, the commit claim, a root moved from custody's chain, a store that can't be held in custody's folder or whose first open went around the hold, erase markers that can't be read or admitted, a log that can't start, or serving that ended other than by a Quit | 76 |
 
 Detached keeps 75 for a busy profile, and exits 77, `BRAIN_EXIT_STORE_FULL`, when Credential
 Manager refuses to publish the instance capability with os error 8 (`ERROR_NOT_ENOUGH_MEMORY`,

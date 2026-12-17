@@ -1489,8 +1489,9 @@ current icon. If the executable lacks its icons the tray falls back to `IDI_APPL
 activation toggles the panel. The surface reducer joins a tray click and the panel's departure
 within 250 ms in either order so one click cannot close and reopen the panel. Secondary activation
 opens the system menu. **Open Kumochi** opens Chat on the dock or returns to the existing pop-out;
-**Open as window** opens Chat in the pop-out; **Settings** opens the pop-out on Settings. Its
-tooltip joins the display name to the localized state word, never a task title or error detail.
+**Open as window** opens Chat in the pop-out; **Settings** opens the pop-out on Settings, at
+Privacy's screen switch. Its tooltip joins the display name to the localized state word, never a
+task title or error detail.
 The secondary menu anchors to the registered icon rectangle, including on keyboard activation.
 If Explorer cannot report that rectangle, the menu does not open at an unrelated screen point.
 Explorer re-adds the latest wording on restart. A refused icon leaves the dock without a tray and is
@@ -1572,7 +1573,9 @@ every opening starts on Chat with the cursor in the field. The tabs take no inpu
 does nothing, until the opening is activated. Input admission ends when the opening starts to
 close. Arrowing onto a tab selects it and keeps focus on the tabs; a click, or Enter or Space
 on the selected tab, moves focus to the Chat field, the Tasks tab, or the current Settings
-section. Ctrl+, focuses that section even when Settings is already selected. Escape from
+section. Ctrl+, focuses that section even when Settings is already selected. A Settings
+destination may name a row instead of a section: the row implies its section, and arriving at it
+scrolls it into view and focuses its control. Escape from
 the header, Settings controls or the field goes through the shell-core Escape decision; IME
 composition and an open overlay take their own Escape first. Only `Dismiss` reaches presence
 to close the panel and apply the opening's foreground-restore policy.
@@ -3240,7 +3243,9 @@ a link that couldn't start. The first ask goes on and later asks do nothing:
 
 1. It switches the backstop to the quit grace, and sends the pump `QuitBegun`: the drawing owner
    retires the host for the last time and holds the sender it carries until that retire is
-   answered.
+   answered. The quit is an ending, not a failure: after it the owner refuses no drawing, so a
+   last retire that can no longer show them, or a receipt that faults on the way out, reports no
+   failed scene; the scenes go with the session.
 2. It calls `LinkHandle::begin_quit`.
 3. It waits for `finish_quit` on NativeShell's blocking pool, since that can take 13 s and quit
    hooks get 200 ms. A link that never started has nothing to wait for. However that wait
@@ -3750,6 +3755,23 @@ window went back to the dock and 99 to 159 ms while a panel opened as a window. 
 with the animation off they are 17 to 19 ms, 19 to 20 ms and 58 to 59 ms. What is left in the last
 is the window's content's first frame, not the order (OSC-1800). No unit test holds this: AppKit
 makes a window only on the main thread, where no test runs.
+
+The macOS patch also keeps an overlay's panel off the screen while its window is off it
+(OSC-1769). An anchored overlay shows in a panel of its own, a child window of the window it
+belongs to (`popup.rs`). AppKit takes a window's child windows off the screen and brings them
+back with it, so a panel that was open when its window hid or went to the Dock was never on the
+screen alone. Upstream also ordered each new panel front as it opened. Beside a window that is
+hidden or minimized, that put the panel on the screen by itself, which Kumochi met as two model
+pickers at once, the pop-out's own and the hidden panel's (OSC-1766). `open` still attaches the
+panel, and now orders it front only when its window is visible, which AppKit says of neither a
+hidden nor a minimized one. The panel then shows when its window does, with nothing for the
+backend to hear. The Windows backend already opened popups only for windows that are visible
+and not minimized.
+`tests/hidden_window_popups.rs` holds the four cases: a menu mounted in a window never shown,
+one mounted in a minimized window, and a window that hides or minimizes with its menu open. It
+needs a real window, so it runs on the process's main thread without libtest's harness and puts
+a small window on the screen for a few seconds:
+`cargo test -p nsh-platform-macos --test hidden_window_popups`. The macOS workflow runs it.
 
 The macOS patch implements `sensitive::Editors` for a single line. `Surface::new` installs the
 main-thread handler; a ticket finds a mounted editor by node and process-wide epoch, not by

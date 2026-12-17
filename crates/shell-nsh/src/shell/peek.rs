@@ -8,8 +8,8 @@ use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{DockArea, RoundedRect, Shapes, Visibility};
 use kumochi_shell_core::presence::wanted::{
-    Asker, DockState, Effect, Event, Generation, Live, PanelReport, PanelStatus, PeekEvent,
-    Surfaces, Tab, WindowReport, WindowStatus,
+    Asker, DockState, Effect, Event, Generation, Landing, Live, PanelReport, PanelStatus,
+    PeekEvent, Surfaces, Tab, WindowReport, WindowStatus,
 };
 
 use super::voice_settings::SettingsHost;
@@ -17,6 +17,26 @@ use super::{
     Next, Owed, Request, SettingsPress, Shell, TypingAsk, TypingEvent, WindowAsk, WindowEvent,
 };
 use crate::platform::erase::Page;
+
+/// The ask that shows the window at `landing`, inside the shortcut's lease when one is live.
+fn window_ask(
+    lease: Option<super::ShortcutLease>,
+    session: Option<&Session>,
+    generation: Generation,
+    landing: Landing,
+) -> Option<WindowAsk> {
+    let Some(shortcut) = lease else {
+        return Some(WindowAsk::Show {
+            generation,
+            landing,
+        });
+    };
+    Some(WindowAsk::RestoreShortcut {
+        generation,
+        landing,
+        lease: super::PairedLease(shortcut, session?.clone()),
+    })
+}
 
 /// Whether `event` asks for the chat panel.
 fn asks_for_chat(event: Event) -> bool {
@@ -297,7 +317,10 @@ impl Peek {
         if panel
             || matches!(
                 event,
-                Event::OpenWindow(_) | Event::BackToDock(_) | Event::Window(..)
+                Event::OpenWindow(_)
+                    | Event::OpenSettings(_)
+                    | Event::BackToDock(_)
+                    | Event::Window(..)
             )
         {
             self.reopen = match self.reopen {
@@ -425,7 +448,7 @@ impl Shell {
     /// before the profile, whoever asks, since an opening window loads the profile's placement
     /// from `NativeShell`'s storage and its record would read as the last run's.
     fn held(&self, event: Event, now: Instant) -> bool {
-        let window = matches!(event, Event::OpenWindow(_));
+        let window = matches!(event, Event::OpenWindow(_) | Event::OpenSettings(_));
         (self.capture.has_published_capture(now)
             && (asks_for_chat(event) || window || matches!(event, Event::BackToDock(_))))
             || (window && !self.profile_open())
@@ -544,20 +567,14 @@ impl Shell {
                         restore,
                     })
                 }
-                Effect::ShowWindow { generation, tab } => {
+                Effect::ShowWindow {
+                    generation,
+                    landing,
+                } => {
                     peek.window_binding_expected = true;
-                    Next::Window(if let Some(shortcut) = lease {
-                        let Some(pair) = self.session.clone() else {
-                            continue;
-                        };
-                        WindowAsk::RestoreShortcut {
-                            generation,
-                            tab,
-                            lease: super::PairedLease(shortcut, pair),
-                        }
-                    } else {
-                        WindowAsk::Show { generation, tab }
-                    })
+                    let ask = window_ask(lease, self.session.as_ref(), generation, landing);
+                    let Some(ask) = ask else { continue };
+                    Next::Window(ask)
                 }
                 Effect::HideWindow(generation) => {
                     peek.window_hiding = Some(generation);

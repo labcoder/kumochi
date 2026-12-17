@@ -102,6 +102,9 @@ pub(super) struct Scripted<'a> {
     pub(super) calls: Vec<&'static str>,
     #[cfg(test)]
     pub(super) clear_error: Option<BrainError>,
+    /// Runs at the end of a successful clear, as a peer that closes then would.
+    #[cfg(test)]
+    pub(super) clear_run: Option<Box<dyn FnOnce()>>,
     /// A log start to run in place of the scoped subscriber.
     #[cfg(test)]
     pub(super) log_start: Option<crate::platform::LogInstall>,
@@ -124,6 +127,8 @@ impl<'a> Scripted<'a> {
             calls: Vec::new(),
             #[cfg(test)]
             clear_error: None,
+            #[cfg(test)]
+            clear_run: None,
             #[cfg(test)]
             log_start: None,
             #[cfg(test)]
@@ -155,7 +160,12 @@ impl Prerequisites for Scripted<'_> {
         if let Some(error) = self.clear_error.take() {
             return Err(error);
         }
-        custody.lock().map_or(Ok(()), clear_held)
+        custody.lock().map_or(Ok(()), clear_held)?;
+        #[cfg(test)]
+        if let Some(run) = self.clear_run.take() {
+            run();
+        }
+        Ok(())
     }
 
     fn log(&mut self, custody: &SessionCustody) -> Result<LogStart, BrainError> {

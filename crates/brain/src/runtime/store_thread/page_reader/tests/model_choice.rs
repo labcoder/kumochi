@@ -4,6 +4,7 @@ use kumochi_protocol::message::{ChoiceRead, ChoiceRev, SavedChoice};
 
 use crate::coordinator::ModelRead;
 use crate::recall::control::{Control, READ_TIME};
+use crate::runtime::store_thread::page_reader::context;
 
 const TASK: ThreadId = ThreadId(2);
 
@@ -100,4 +101,77 @@ fn a_cancelled_or_late_read_answers_failed() {
         })));
         assert_eq!(answered(running.ack()), (1, ChoiceRead::Failed));
     }
+}
+
+fn logged(admitting: crate::recall::Error, control: Control) -> String {
+    let captured = crate::test_support::Captured::default();
+    let _guard = captured.install();
+    let read = ModelRead {
+        session: 1,
+        request: 1,
+        thread: TASK,
+        control,
+    };
+    assert_eq!(
+        answered(context::read_model(Err(admitting), read, || {})),
+        (1, ChoiceRead::Failed)
+    );
+    captured.text()
+}
+
+/// A read ended by its own owner (a lost pair, a quit) is an expected no-op: it answers Failed
+/// at debug, never as a failure. Mutation: log it as a failure.
+#[test]
+fn a_cancelled_read_is_quiet() {
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let control = Control::new(std::time::Instant::now() + READ_TIME).owned_by(cancel);
+    let text = logged(crate::recall::Error::Cancelled, control);
+    assert!(
+        text.contains("a cancelled model choice read answered nothing"),
+        "{text}"
+    );
+    assert!(!text.contains("a model choice read failed"), "{text}");
+}
+
+/// A read that ran out of time is a failure: its pair is still live and the answer is lost.
+/// Mutation: quiet every failed read.
+#[test]
+fn an_expired_read_still_warns() {
+    let text = logged(
+        crate::recall::Error::Timeout,
+        Control::new(std::time::Instant::now()),
+    );
+    assert!(text.contains("a model choice read failed"), "{text}");
+    assert!(
+        !text.contains("a cancelled model choice read answered nothing"),
+        "{text}"
+    );
+}
+
+/// A store closing under a live pair is an ending, not the pair's cancel: it still warns.
+#[test]
+fn a_store_closing_still_warns() {
+    let closed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let control = Control::new(std::time::Instant::now() + READ_TIME).observe(closed);
+    let text = logged(crate::recall::Error::Ended, control);
+    assert!(text.contains("a model choice read failed"), "{text}");
+    assert!(
+        !text.contains("a cancelled model choice read answered nothing"),
+        "{text}"
+    );
+}
+
+/// The cause classified is the one admission observed: a read that ran out of time still warns
+/// when its pair is cancelled before the reader gets to it, since the barrier's error, not a
+/// later recheck, is what the read carries. Mutation: recheck the pair's flag after failure.
+#[test]
+fn an_observed_timeout_warns_even_after_the_pair_is_cancelled() {
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let control = Control::new(std::time::Instant::now() + READ_TIME).owned_by(cancel);
+    let text = logged(crate::recall::Error::Timeout, control);
+    assert!(text.contains("a model choice read failed"), "{text}");
+    assert!(
+        !text.contains("a cancelled model choice read answered nothing"),
+        "{text}"
+    );
 }

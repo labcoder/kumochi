@@ -50,7 +50,7 @@ fn lifecycle_job_reader_is_canceled_by_new_runs_and_sign_out() {
             }
         };
         core.handle(input).unwrap();
-        assert_eq!(read.check(), Err(crate::recall::Error::Ended));
+        assert_eq!(read.check(), Err(crate::recall::Error::Cancelled));
     }
 }
 
