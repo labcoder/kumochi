@@ -195,7 +195,7 @@ impl Shell {
             ready,
         };
         // The keys sent a cut chord no warm, so its gate follows the setting as it goes on.
-        (self.hold.gates).follow(self.prefs.hold_to_talk_notice().is_none());
+        (self.hold.gates).follow(self.prefs.hold_to_talk_notice(self.voice_models).is_none());
         let steps = {
             let mut runs = self.chat.runs_mut();
             let cx = Ctx {
@@ -226,7 +226,7 @@ impl Shell {
     /// model unavailable, no box to go to, a task it would replace, or a screen change or voice
     /// stop still owed.
     fn hold_refusal(&self) -> Option<Text> {
-        (self.prefs.hold_to_talk_notice())
+        (self.prefs.hold_to_talk_notice(self.voice_models))
             .or_else(|| self.chat.hold_nowhere().then_some(Text::HoldFailed))
             .or_else(|| self.chat.runs().task_replacement_notice())
             .or_else(|| {
@@ -260,7 +260,7 @@ impl Shell {
                 // recognition the keys held back, once.
                 BargeStep::GoOn(Input::Hold(held)) => {
                     let facts = Facts {
-                        hold_to_talk: self.prefs.hold_to_talk_notice(),
+                        hold_to_talk: self.prefs.hold_to_talk_notice(self.voice_models),
                         view: self.prefs.view().is_some(),
                         show_pending: self.prefs.show_screen_pending(),
                         warns: true,

@@ -8,6 +8,7 @@ use kumochi_protocol::message::{
 };
 
 use gpui_kit::Window;
+use kumochi_shell_core::settings::VoiceModels;
 pub(super) use kumochi_shell_core::voice::Stamp;
 use kumochi_shell_core::voice::owner::{self, Ctx, Facts, Owner, Step, Steps};
 use kumochi_shell_core::voice::release::{Cover, Live, Screen};
@@ -178,9 +179,12 @@ impl Presence {
 
     /// Mirrors whether hold-to-talk can take a hold for the native callback.
     pub(super) fn follow_voice_input(&self, cx: &gpui_kit::App) {
-        self.voice
-            .gates
-            .follow(self.settings.read(cx).hold_to_talk_notice().is_none());
+        self.voice.gates.follow(
+            self.settings
+                .read(cx)
+                .hold_to_talk_notice(VoiceModels::BOTH)
+                .is_none(),
+        );
     }
 
     fn end_voice(&mut self, text: Text, cx: &mut Context<'_, Self>) {
@@ -546,7 +550,10 @@ impl Presence {
         }
         match intent {
             Intent::Warm(gesture) => {
-                let off = self.settings.read(cx).hold_to_talk_notice();
+                let off = self
+                    .settings
+                    .read(cx)
+                    .hold_to_talk_notice(VoiceModels::BOTH);
                 let (mut owner, ctx) = owner!(self);
                 owner.key_down(&ctx, off, gesture, stamp, qpc);
             }
@@ -625,7 +632,7 @@ impl Presence {
     ) {
         let settings = self.settings.read(cx);
         let facts = Facts {
-            hold_to_talk: settings.hold_to_talk_notice(),
+            hold_to_talk: settings.hold_to_talk_notice(VoiceModels::BOTH),
             view: settings.view().is_some(),
             show_pending: settings.show_screen_pending(),
             warns: false,
