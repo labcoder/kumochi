@@ -229,13 +229,19 @@ fn remove_finalization_retries_only_with_a_checked_parent_chain() {
     let proof = local.join(REMOVE_PROVED);
     let held = platform::hold_chain(&local).expect("the original chain is admitted");
     platform::mark_len(&proof, 8).expect("durable erase proof");
-    drop(held);
     let mut finalization = Finalization(Some((Models::Remove, 7)));
 
     #[cfg(windows)]
-    platform::set_dacl(parent, |user| {
-        format!("D:P(A;OICI;FA;;;{user})(A;;FA;;;WD)")
-    });
+    let (chain, leaf) = {
+        platform::set_dacl(parent, |user| {
+            format!("D:P(A;OICI;FA;;;{user})(A;;FA;;;WD)")
+        });
+        let chain = platform::hold_chain(&local).err();
+        let leaf =
+            platform::marker(&proof).and_then(|marker| marker.map(|file| file.len()).transpose());
+        (chain, leaf)
+    };
+    drop(held);
     #[cfg(target_os = "macos")]
     let moved = {
         let moved = parent.join("moved");
@@ -248,6 +254,11 @@ fn remove_finalization_retries_only_with_a_checked_parent_chain() {
     #[cfg(target_os = "macos")]
     fs::rename(&moved, &local).expect("restore the original name");
 
+    #[cfg(windows)]
+    {
+        assert_eq!(chain, Some(platform::Untrusted::Unsafe));
+        assert_eq!(leaf, Ok(Some(8)), "the proof itself is still admitted");
+    }
     assert_eq!(refused, Some(Err(only(&[Category::Other]))));
     assert_eq!(fs::metadata(&proof).expect("proof retained").len(), 8);
     assert_eq!(finalization.resume(&lock, Models::Keep), Some(Ok(7)));
