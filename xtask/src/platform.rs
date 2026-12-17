@@ -318,6 +318,33 @@ pub(crate) fn launch_with(
         .spawn()?)
 }
 
+/// Whether Credential Manager holds the generic credential `target`; reads no secret.
+pub(crate) fn credential_present(target: &str) -> Result<bool> {
+    use windows::Win32::Foundation::ERROR_NOT_FOUND;
+    use windows::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CredFree, CredReadW};
+
+    let target: Vec<u16> = target.encode_utf16().chain(Some(0)).collect();
+    let mut credential = std::ptr::null_mut();
+    // SAFETY: target is a live null-terminated UTF-16 string and credential a writable out pointer.
+    let read = unsafe {
+        CredReadW(
+            PCWSTR(target.as_ptr()),
+            CRED_TYPE_GENERIC,
+            None,
+            &raw mut credential,
+        )
+    };
+    match read {
+        Ok(()) => {
+            // SAFETY: CredReadW returned one allocation, freed once here without reading it.
+            unsafe { CredFree(credential.cast()) };
+            Ok(true)
+        }
+        Err(error) if error.code() == ERROR_NOT_FOUND.to_hresult() => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// The real `LocalAppData` folder, as the shell knows it, whatever `LOCALAPPDATA` says.
 pub(crate) fn local_app_data() -> Result<PathBuf> {
     // SAFETY: plain call; on success the string it returns is freed below.

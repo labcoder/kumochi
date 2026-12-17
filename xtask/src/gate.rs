@@ -22,7 +22,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::{BRAIN_EXE, DATA_DIR, DISPLAY_NAME, SHELL_EXE};
 use windows::Win32::Foundation::{POINT, RECT};
 
-use crate::hermetic::{self, Folders, Prebuilt, Profile, Run};
+use crate::hermetic::{self, Folders, Prebuilt, Profile, Run, Shell};
 use crate::platform::{
     self, gate_capture,
     input_session::{
@@ -167,6 +167,8 @@ struct Images {
     build: Duration,
     /// Where the Listening phase copies speech input from, when the run measures it.
     speech: Option<Speech>,
+    /// Which shell these images are: only GPUI takes the observer and diagnostics.
+    kind: Shell,
 }
 
 /// An installed speech-input model folder and the native runtime, both already on this machine.
@@ -192,10 +194,11 @@ impl Images {
             folders: run.folders("app")?,
             build,
             speech: None,
+            kind: Shell::Gpui,
         })
     }
 
-    fn prepared(run: &Run, release: &Path, pins: Prebuilt) -> Result<Self> {
+    fn prepared(run: &Run, release: &Path, pins: Prebuilt, kind: Shell) -> Result<Self> {
         let folders = run.folders("app")?;
         let bin = pins.stage(release, &folders)?;
         Ok(Self {
@@ -206,6 +209,7 @@ impl Images {
             folders,
             build: Duration::ZERO,
             speech: None,
+            kind,
         })
     }
 
@@ -322,18 +326,24 @@ pub(crate) fn hover(args: impl Iterator<Item = String>) -> Result<()> {
     )
 }
 
-const HOLD_USAGE: &str = "hold-gate needs <path-session.txt> [--prebuilt <shell-sha256> <brain-sha256> [--speech <models-dir> <natives-dir>]]";
+const HOLD_USAGE: &str = "hold-gate needs <path-session.txt> [--nsh] [--prebuilt <shell-sha256> <brain-sha256> [--speech <models-dir> <natives-dir>]]";
 
 /// The hold to talk rows alone, opened by the owner's away rule: `AltGr` typing under two layouts,
 /// then, with `--speech`, hold recognised to Listening on screen with the microphone open.
 pub(crate) fn hold(mut args: impl Iterator<Item = String>) -> Result<()> {
     let transcript = args.next().context(HOLD_USAGE)?;
     let (pins, speech) = hold_options(args)?;
+    if let Some((_, kind)) = &pins {
+        kind.refuse_gpui_only(
+            "hold-gate",
+            "--gate-observer and --input-diagnostics for its Layouts and Listening trials",
+        )?;
+    }
     let prepared = pins
-        .map(|pins| pins.release().map(|release| (pins, release)))
+        .map(|(pins, kind)| pins.release().map(|release| (pins, release, kind)))
         .transpose()?;
     if speech.is_some()
-        && let Some((_, release)) = &prepared
+        && let Some((_, release, _)) = &prepared
     {
         hermetic::require_compatible(&release.join(BRAIN_EXE), hermetic::GATE_FIXTURE)
             .context("hold-gate --speech needs a brain built with kumochi-brain/gate-fixture")?;
@@ -353,17 +363,26 @@ pub(crate) fn hold(mut args: impl Iterator<Item = String>) -> Result<()> {
     )
 }
 
-/// `hold-gate`'s options after its transcript: optional prebuilt pins, then an optional speech
-/// source, in that order.
+/// `hold-gate`'s options after its transcript: an optional `--nsh` marking prebuilt images as
+/// `NativeShell`'s, then optional prebuilt pins, then an optional speech source, in that order.
+#[expect(
+    clippy::type_complexity,
+    reason = "the prebuilt pair with its shell, and the optional speech source"
+)]
 fn hold_options(
     mut args: impl Iterator<Item = String>,
-) -> Result<(Option<Prebuilt>, Option<Speech>)> {
+) -> Result<(Option<(Prebuilt, Shell)>, Option<Speech>)> {
     let mut next = args.next();
+    let nsh = next.as_deref() == Some("--nsh");
+    if nsh {
+        next = args.next();
+    }
     let pins = if next.as_deref() == Some("--prebuilt") {
         let pins = Prebuilt::parse(&mut args)?;
         next = args.next();
-        Some(pins)
+        Some((pins, Shell::prebuilt(nsh)))
     } else {
+        ensure!(!nsh, "--nsh describes --prebuilt images");
         None
     };
     let speech = match (next.as_deref(), args.next(), args.next(), args.next()) {
@@ -388,11 +407,11 @@ fn session_run(
     args: impl Iterator<Item = String>,
     opener: (&str, Opener, FixturePlacement),
     trials: &[Trial],
-    (prepared, speech): (Option<(Prebuilt, PathBuf)>, Option<Speech>),
+    (prepared, speech): (Option<(Prebuilt, PathBuf, Shell)>, Option<Speech>),
 ) -> Result<()> {
     retained_run(args, Run::finish, |output, run| {
         let images = match prepared {
-            Some((pins, release)) => Images::prepared(run, &release, pins),
+            Some((pins, release, kind)) => Images::prepared(run, &release, pins, kind),
             None => Images::build(run),
         };
         let result = images.and_then(|mut images| {
@@ -781,6 +800,38 @@ fn stop_button(
     Ok(())
 }
 
+/// The launch flags `trial` asks of `kind`: GPUI's observer, input diagnostics and fixtures, or
+/// none for the CPU trial on `NativeShell`, which takes only the deadline every launch adds.
+fn trial_flags(
+    trial: Trial,
+    kind: Shell,
+    diagnostics: &Diagnostics,
+    observer: &Path,
+) -> Result<Vec<OsString>> {
+    let mut options = Vec::new();
+    if kind == Shell::Nsh {
+        ensure!(
+            trial == Trial::Idle,
+            "{} needs GPUI's observer, input diagnostics and fixtures, which NativeShell doesn't take (OSC-1779)",
+            trial.name()
+        );
+        return Ok(options);
+    }
+    if trial.cpu_limit().is_none() {
+        options.push(diagnostics.argument());
+        let mut argument = OsString::from("--gate-observer=");
+        argument.push(observer);
+        options.push(argument);
+    }
+    if trial == Trial::ReceiptRest {
+        options.push(OsString::from("--receipt-fixture"));
+    }
+    if matches!(trial, Trial::Input(Phase::Esc, _) | Trial::StopButton) {
+        options.push(OsString::from("--esc-fixture"));
+    }
+    Ok(options)
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one owned product/trace lifecycle keeps input release and all cleanup/error aggregation together on every workload outcome"
@@ -815,19 +866,7 @@ fn run_trial(
         .context("phase has no input interval")?;
     let diagnostics = Diagnostics::in_directory(&directory);
     let observer = directory.join("observer.log");
-    let mut options = Vec::new();
-    if trial.cpu_limit().is_none() {
-        options.push(diagnostics.argument());
-        let mut argument = OsString::from("--gate-observer=");
-        argument.push(&observer);
-        options.push(argument);
-    }
-    if trial == Trial::ReceiptRest {
-        options.push(OsString::from("--receipt-fixture"));
-    }
-    if matches!(trial, Trial::Input(Phase::Esc, _) | Trial::StopButton) {
-        options.push(OsString::from("--esc-fixture"));
-    }
+    let options = trial_flags(trial, images.kind, &diagnostics, &observer)?;
     if trial.contested() {
         session.set_escape(FixtureEscMode::Reserved)?;
     }
@@ -1040,7 +1079,7 @@ mod tests {
         INPUT_RESERVE, Speech, TRIALS, Trial, end_fixture, evidence_directory, hold_options,
         phase_deadline,
     };
-    use crate::hermetic::Prebuilt;
+    use crate::hermetic::{Prebuilt, Shell};
     use crate::platform::input_session::FixtureEscMode;
     use crate::session::Phase;
     use std::path::{Path, PathBuf};
@@ -1173,14 +1212,16 @@ mod tests {
         assert!(super::completed_stop_target(&observed).is_none());
     }
 
-    fn options(args: &[&str]) -> anyhow::Result<(Option<Prebuilt>, Option<Speech>)> {
+    type Options = (Option<(Prebuilt, Shell)>, Option<Speech>);
+
+    fn options(args: &[&str]) -> anyhow::Result<Options> {
         hold_options(args.iter().map(|&arg| arg.to_owned()))
     }
 
     #[test]
     fn hold_gate_takes_prebuilt_pins_then_a_speech_source() {
         let (shell, brain) = ("a".repeat(64), "B".repeat(64));
-        let pins = Prebuilt {
+        let pins = || Prebuilt {
             shell_sha256: shell.clone(),
             brain_sha256: "b".repeat(64),
         };
@@ -1191,17 +1232,16 @@ mod tests {
         assert_eq!(options(&[]).unwrap(), (None, None));
         assert_eq!(
             options(&["--prebuilt", &shell, &brain]).unwrap(),
-            (
-                Some(Prebuilt {
-                    shell_sha256: shell.clone(),
-                    brain_sha256: "b".repeat(64),
-                }),
-                None
-            )
+            (Some((pins(), Shell::Gpui)), None)
+        );
+        assert_eq!(
+            options(&["--nsh", "--prebuilt", &shell, &brain]).unwrap(),
+            (Some((pins(), Shell::Nsh)), None),
+            "the marker describes the pinned pair"
         );
         assert_eq!(
             options(&["--prebuilt", &shell, &brain, "--speech", "m", "n"]).unwrap(),
-            (Some(pins), Some(speech))
+            (Some((pins(), Shell::Gpui)), Some(speech))
         );
         for refused in [
             &["--speech", "m", "n"][..],
@@ -1211,8 +1251,38 @@ mod tests {
             &["--speech", "m"][..],
             &["--speech", "m", "n", "extra"][..],
             &["--prebuilt", &shell, &brain, "extra"][..],
+            &["--nsh"][..],
+            &["--nsh", "--speech", "m", "n"][..],
         ] {
             assert!(options(refused).is_err(), "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn native_shell_takes_no_gpui_launch_flags() {
+        use std::ffi::OsString;
+
+        let diagnostics = crate::session::Diagnostics::in_directory(Path::new("C:/gate/run"));
+        let observer = Path::new("C:/gate/run/observer.log");
+        assert_eq!(
+            super::trial_flags(super::Trial::Idle, Shell::Nsh, &diagnostics, observer).unwrap(),
+            Vec::<OsString>::new()
+        );
+        let layouts = super::Trial::Input(Phase::Layouts, FixtureEscMode::Free);
+        assert_eq!(
+            super::trial_flags(layouts, Shell::Nsh, &diagnostics, observer)
+                .unwrap_err()
+                .to_string(),
+            "layouts needs GPUI's observer, input diagnostics and fixtures, which NativeShell \
+             doesn't take (OSC-1779)"
+        );
+        let gpui = super::trial_flags(layouts, Shell::Gpui, &diagnostics, observer).unwrap();
+        for flag in ["--input-diagnostics=", "--gate-observer="] {
+            assert!(
+                gpui.iter()
+                    .any(|arg| arg.to_string_lossy().starts_with(flag)),
+                "{flag}"
+            );
         }
     }
 
