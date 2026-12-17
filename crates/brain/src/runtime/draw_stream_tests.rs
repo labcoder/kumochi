@@ -125,14 +125,9 @@ async fn replays_the_recorded_drawing(
             connection: ConnectionKind::ChatGpt,
         };
         let settings = ControlToBrain::Settings(SettingsOp::SetDefaultModel(choice));
+        let mut previews = crate::runtime::preview::PreviewWork::default();
         brain
-            .control_frame(
-                settings,
-                0,
-                &mut link,
-                &mut None,
-                &mut crate::runtime::preview::PreviewWork::default(),
-            )
+            .control_frame(settings, 0, &mut link, &mut None, &mut previews)
             .expect("the shell's settings op is taken");
         brain.drain_settings().await;
     }
