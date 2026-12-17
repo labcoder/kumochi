@@ -130,13 +130,13 @@ jobs:
             -p kumochi-shell-core --lib platform::microphone:: 2>&1 \
             | tee "$RUNNER_TEMP/microphone.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/microphone.log"
-      - name: Shell-core POSIX ring tests
+      - name: Shell-core POSIX tests
         run: |
           set -o pipefail
           cargo test --locked --offline --no-fail-fast \
-            -p kumochi-shell-core --lib platform::unix::ring:: 2>&1 \
-            | tee "$RUNNER_TEMP/unix-ring.log"
-          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/unix-ring.log"
+            -p kumochi-shell-core --lib platform::unix:: 2>&1 \
+            | tee "$RUNNER_TEMP/unix.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/unix.log"
       - name: macOS TLS boundary tests (offline)
         run: |
           set -o pipefail

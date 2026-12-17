@@ -509,6 +509,8 @@ fn no_launch_mode_has_an_adapter_elsewhere() {
 pub(crate) use runtime_admission::{require_mode, serve_speech, serve_voice};
 pub(crate) use session_lock::UnlockOnDrop;
 pub use session_lock::{SessionLock, SessionLockError};
+#[cfg(test)]
+pub(crate) use tls_control::in_connect_scope;
 pub(crate) use tls_control::{
     ConnectCut, connect_owned_scope, connect_scope, connect_timeout_at, connect_with_cut,
 };

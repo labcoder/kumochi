@@ -89,7 +89,7 @@ impl InstanceLock {
     pub fn try_acquire_current_session() -> Result<Option<Self>, SessionLockError> {
         #[cfg(target_os = "macos")]
         {
-            let lock = crate::platform::macos::try_acquire_instance_lock()?;
+            let lock = crate::platform::try_acquire_instance_lock()?;
             Ok(lock.map(|(lock, storage)| Self {
                 held: Held::Admitted { lock },
                 storage: Some(storage),
@@ -152,7 +152,7 @@ impl InstanceLock {
     /// `Missing` when the product folder isn't there, `Busy` when another shell holds the lock,
     /// `Refused` for a folder or lock not admitted.
     pub fn try_acquire_existing(support: &Path) -> Result<Self, FirstTouchError> {
-        let (lock, storage) = crate::platform::macos::try_acquire_existing_lock(support)?;
+        let (lock, storage) = crate::platform::try_acquire_existing_lock(support)?;
         Ok(Self {
             held: Held::Admitted { lock },
             storage,

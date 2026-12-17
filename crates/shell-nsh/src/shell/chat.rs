@@ -3,7 +3,7 @@
 use std::cell::{Ref, RefCell, RefMut};
 use std::fmt;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{
@@ -38,6 +38,9 @@ pub(crate) mod issues;
 mod model;
 #[path = "chat/pick.rs"]
 pub(crate) mod pick;
+#[path = "chat/preview.rs"]
+mod preview;
+pub(crate) use preview::{PreviewShown, previewable};
 #[path = "chat/screen_send.rs"]
 mod screen_send;
 #[path = "chat/tasks.rs"]
@@ -52,31 +55,37 @@ pub(crate) enum Host {
 #[derive(Clone)]
 pub(crate) struct Visit {
     host: Host,
-    identity: Arc<()>,
+    id: usize,
 }
 
 impl Visit {
     pub(crate) fn new(host: Host) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
         Self {
             host,
-            identity: Arc::default(),
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
         }
     }
 
     pub(crate) fn host(&self) -> Host {
         self.host
     }
+
+    /// What tells two visits apart: one per Visit value.
+    pub(crate) fn id(&self) -> usize {
+        self.id
+    }
 }
 
 impl PartialEq for Visit {
     fn eq(&self, other: &Self) -> bool {
-        self.host == other.host && Arc::ptr_eq(&self.identity, &other.identity)
+        self.host == other.host && self.id == other.id
     }
 }
 
 impl Eq for Visit {}
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum Input {
     Enter,
     Leave,
@@ -104,6 +113,11 @@ pub(crate) enum Input {
     IssueFile(issues::Ticket),
     /// The File issue question's Cancel or Esc.
     IssueCancel(issues::Ticket),
+    /// The link context menu's Load preview, for `url` in the answer under `key`.
+    LoadPreview {
+        key: kumochi_shell_core::threads::chat::RowKey,
+        url: String,
+    },
 }
 
 /// The Tasks tab's visit: Browse lists tasks only while a tab shows it. Its Debug prints no
@@ -215,6 +229,10 @@ struct Model {
     /// names the turn's run or refuses it, so the turn keeps its thread and a hold meanwhile goes
     /// to the task; [`Shell::tasks_settle`] then returns input to the tab's intent.
     lent: Option<ThreadId>,
+    /// The link previews asked for, and what each shows.
+    previews: preview::Previews,
+    /// Preview requests to cancel: their cards were retired.
+    retiring: preview::Retirement,
 }
 
 /// Kumo's note that the user's turn stopped a task, as it reads now. It holds the task's title,
@@ -285,6 +303,10 @@ impl Model {
         self.project = true;
         self.changed |= self.visit.is_some();
         self.requests = true;
+        // Every change retires previews of a reading it replaced, whichever event moved it.
+        let reading = self.reading();
+        let cancels = self.previews.sync(reading);
+        self.retiring.waiting.extend(cancels);
     }
 
     fn answer(&self) -> Option<LiveAnswer> {
@@ -384,6 +406,7 @@ impl Model {
         self.phase = None;
         self.handoff = None;
         self.retry_at = None;
+        self.previews.disconnected();
         if had_history {
             self.refresh();
             self.retired_at = self.version;
@@ -432,6 +455,8 @@ impl Chat {
             connected: Connected::Something,
             issues: issues::Issues::default(),
             lent: None,
+            previews: preview::Previews::default(),
+            retiring: preview::Retirement::default(),
         })))
     }
 
@@ -464,6 +489,29 @@ impl Chat {
             waiting,
             refused: refused.map(|text| strings.get(text)),
         }
+    }
+
+    /// Test fixture: what `key`'s answer shows for `url`, as if the brain had answered.
+    #[cfg(test)]
+    pub(crate) fn fixture_preview(
+        &self,
+        key: kumochi_shell_core::threads::chat::RowKey,
+        url: &str,
+        shown: preview::PreviewShown,
+    ) {
+        let mut m = self.0.borrow_mut();
+        let reading = m.reading();
+        let key = m.owner_key(key);
+        m.previews.fixture(reading, key, url, shown);
+        m.refresh();
+    }
+
+    /// The previews `key`'s answer shows, by URL.
+    pub(crate) fn previews(
+        &self,
+        key: kumochi_shell_core::threads::chat::RowKey,
+    ) -> Vec<(String, PreviewShown)> {
+        self.0.borrow().preview_of(key)
     }
 
     /// The catalogs changed: model-change lines name what they now offer.
@@ -527,12 +575,7 @@ impl Chat {
     }
 
     pub(crate) fn reading_life(&self) -> Option<(u64, ThreadId)> {
-        let model = self.0.borrow();
-        let (threads, _) = model.member();
-        threads
-            .open
-            .filter(|_| threads.online())
-            .map(|thread| (model.retired_at, thread))
+        self.0.borrow().reading()
     }
 
     /// Borrows the history preview without projecting the list or copying the body.
@@ -618,7 +661,7 @@ impl Chat {
         m.disconnected(None);
     }
 
-    fn input(&self, visit: Visit, input: Input) {
+    fn input(&self, visit: Visit, input: &Input) {
         let mut m = self.0.borrow_mut();
         match input {
             Input::Leave => {
@@ -631,8 +674,8 @@ impl Chat {
             _ if m.visit.as_ref() != Some(&visit) => return,
             Input::Scrolled(mapping, reading, edge) => {
                 m.project();
-                if mapping != m.member().1.mapping()
-                    || !m.conversation().chat_scrolled(reading, edge)
+                if *mapping != m.member().1.mapping()
+                    || !m.conversation().chat_scrolled(*reading, *edge)
                 {
                     return;
                 }
@@ -641,6 +684,7 @@ impl Chat {
             Input::Retry => m.conversation().retry_chat_history(),
             Input::Repeat(..)
             | Input::CarryOn(_)
+            | Input::LoadPreview { .. }
             | Input::PickModel
             | Input::IssueDismiss(_)
             | Input::IssueCheckAgain(_)
@@ -712,7 +756,8 @@ impl Chat {
         due
     }
 
-    /// The brain cleared Kumo's chat: both history views drop it and read it again.
+    /// The brain cleared Kumo's chat: both history views drop it and read it again, and its
+    /// previews are retired.
     pub(super) fn main_cleared(&self, main: ThreadId) {
         let mut m = self.0.borrow_mut();
         m.veto(Veto::ClearMain);
@@ -721,6 +766,8 @@ impl Chat {
         m.browse
             .invalidate_main_history(main, MainHistoryInvalidation::CommittedClear);
         m.refresh();
+        let cancels = m.previews.clear();
+        m.retiring.waiting.extend(cancels);
     }
 
     /// Something the overview reads may have changed.
@@ -729,7 +776,7 @@ impl Chat {
     }
 
     #[cfg(test)]
-    pub(crate) fn fixture_input(&self, input: Input) {
+    pub(crate) fn fixture_input(&self, input: &Input) {
         let visit = self.0.borrow().visit.clone();
         if let Some(visit) =
             visit.or_else(|| matches!(input, Input::Enter).then(|| Visit::new(Host::Panel(1))))
@@ -905,8 +952,14 @@ impl Shell {
     }
 
     pub(super) fn chat_input(&mut self, visit: Visit, input: Input) {
-        if self.issue_input(&visit, input) {
+        if self.issue_input(&visit, &input) {
             return;
+        }
+        if matches!(input, Input::Leave) {
+            // Leaving the view retires its previews, fetches included.
+            let cancels = self.chat.0.borrow_mut().previews.leave(visit.id());
+            self.chat.0.borrow_mut().retiring.waiting.extend(cancels);
+            self.send_preview_cancels();
         }
         if let Input::Repeat(event, how) = input {
             self.repeat(visit, event, how);
@@ -917,8 +970,10 @@ impl Shell {
                 let pick = compose::Input::Pick(pick::PickInput::Open);
                 self.compose(&visit, pick, Instant::now());
             }
+        } else if let Input::LoadPreview { key, url } = input {
+            self.load_preview(&visit, key, url);
         } else if matches!(input, Input::Leave) || self.admits_chat(visit.host()) {
-            self.chat.input(visit, input);
+            self.chat.input(visit, &input);
         }
     }
 
@@ -952,6 +1007,7 @@ impl Shell {
     }
 
     pub(super) fn chat_settle(&mut self, now: Instant) {
+        self.send_preview_cancels();
         self.model_settle(now);
         self.follow_drawn();
         self.pace(now);
@@ -963,13 +1019,17 @@ impl Shell {
         let [chat, tasks] = hosts.map(|host| host.map(|host| self.admits_chat(host)));
         {
             let mut model = self.chat.0.borrow_mut();
-            if chat == Some(false) {
-                model.visit = None;
+            if chat == Some(false)
+                && let Some(visit) = model.visit.take()
+            {
+                let cancels = model.previews.leave(visit.id());
+                model.retiring.waiting.extend(cancels);
             }
             if tasks == Some(false) {
                 model.leave_tasks();
             }
         }
+        self.send_preview_cancels();
         self.compose_settle(now);
         self.tasks_settle(now);
         self.issues_settle();
@@ -1008,7 +1068,8 @@ impl Shell {
     }
 
     /// Follows `event` into the chat; a run state returns what the runs applied.
-    pub(super) fn chat_heard(&self, event: &LinkEvent) -> Option<Applied> {
+    #[expect(clippy::too_many_lines, reason = "one arm per link event")]
+    pub(super) fn chat_heard(&mut self, event: &LinkEvent) -> Option<Applied> {
         self.model_heard(event);
         if matches!(event, LinkEvent::Connected(_) | LinkEvent::State(_)) {
             self.issue_heard(event);
@@ -1020,6 +1081,8 @@ impl Shell {
                 if m.threads.online() {
                     m.disconnected(None);
                 }
+                // A new connection never answers the old one's requests: their cancels are moot.
+                m.retiring = preview::Retirement::default();
                 m.threads.connected();
                 m.browse.connected();
             }
@@ -1049,6 +1112,17 @@ impl Shell {
             LinkEvent::ThreadsChanged => {
                 m.threads.changed();
                 m.browse.changed();
+            }
+            LinkEvent::LinkPreview {
+                generation,
+                request,
+                result,
+            } => {
+                self.session
+                    .as_ref()
+                    .filter(|s| s.generation() == *generation)?;
+                let reading = m.reading();
+                m.previews.settle(reading, *request, result.clone());
             }
             &LinkEvent::RunState {
                 generation,
@@ -1098,6 +1172,8 @@ impl Shell {
             _ => return None,
         }
         m.refresh();
+        drop(m);
+        self.send_preview_cancels();
         ran
     }
 

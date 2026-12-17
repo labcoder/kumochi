@@ -296,7 +296,7 @@ fn a_cut_preview_publishes_its_caption_once_and_credits_later_text() {
         origin: None,
         error: None,
     });
-    shell.chat.input(Visit::new(Host::Panel(1)), Input::Enter);
+    shell.chat.input(Visit::new(Host::Panel(1)), &Input::Enter);
     let delta = |text: &str| {
         shell.chat_data(
             1,

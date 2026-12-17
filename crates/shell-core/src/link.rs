@@ -26,6 +26,7 @@ use kumochi_protocol::message::{
     TaskCounts, TextMetricsV1, ThreadId, ThreadOp, ThreadRow, UserError, VoicePreviewAction,
     VoicePreviewState,
 };
+use kumochi_protocol::preview::{PreviewFailure, PreviewText};
 use kumochi_protocol::voice::VoicePart;
 
 use kumochi_scene::deferred::Deferred;
@@ -147,6 +148,12 @@ pub enum LinkEvent {
         request: u32,
         thread: ThreadId,
         outcome: ClearChatOutcome,
+    },
+    /// One link's loaded preview, or why it didn't load, from the control pipe.
+    LinkPreview {
+        generation: u64,
+        request: u32,
+        result: Result<PreviewText, PreviewFailure>,
     },
     HistoryCleanupPending {
         generation: u64,
@@ -3994,6 +4001,18 @@ fn watch<const SCOPED: bool>(
             // Without a speaker nothing was announced, so nothing plays.
             Ok(Some(ControlToShell::SpeechRevoked { run })) => {
                 if queued.is_some() && !shared.output.revoke_queued(generation, run) {
+                    return;
+                }
+            }
+            Ok(Some(ControlToShell::LinkPreview { request, result })) => {
+                if events
+                    .send_blocking(LinkEvent::LinkPreview {
+                        generation,
+                        request,
+                        result,
+                    })
+                    .is_err()
+                {
                     return;
                 }
             }

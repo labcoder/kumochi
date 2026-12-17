@@ -214,16 +214,18 @@ impl Shell {
         m.visit.as_ref() == Some(visit) && m.surface() == surface
     }
 
-    pub(super) fn issue_input(&self, visit: &Visit, input: Input) -> bool {
+    pub(super) fn issue_input(&self, visit: &Visit, input: &Input) -> bool {
         match input {
-            Input::IssueDismiss(draft) => self.issue_action(visit, IssueOp::Discard { draft }),
-            Input::IssueCheckAgain(draft) => {
-                self.issue_action(visit, IssueOp::CheckAgain { draft });
+            Input::IssueDismiss(draft) => {
+                self.issue_action(visit, IssueOp::Discard { draft: *draft });
             }
-            Input::IssueReview(draft) => self.issue_review(visit, draft),
-            Input::IssueFile(ticket) => self.issue_file(visit, ticket),
+            Input::IssueCheckAgain(draft) => {
+                self.issue_action(visit, IssueOp::CheckAgain { draft: *draft });
+            }
+            Input::IssueReview(draft) => self.issue_review(visit, *draft),
+            Input::IssueFile(ticket) => self.issue_file(visit, *ticket),
             Input::IssueCancel(ticket) => {
-                if self.issue_question_is(ticket) {
+                if self.issue_question_is(*ticket) {
                     self.issue_cancel();
                 }
             }
@@ -234,7 +236,7 @@ impl Shell {
                     .borrow()
                     .member()
                     .0
-                    .issue(draft)
+                    .issue(*draft)
                     .and_then(|entry| entry.pending_review_request());
                 if let Some(review) = review {
                     self.reviews(|reviews| reviews.cancel_review(review));

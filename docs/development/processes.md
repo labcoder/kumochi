@@ -330,7 +330,7 @@ closing that lane is unavailability, never an exit receipt.
 
 Under ParentBound the shell starts the brain as its own child and owns its lifetime. The
 custody rules live in shared code (`shell-core/platform/child.rs`), so every platform tests them
-against a scripted child; macOS supplies the system calls (`platform/macos/child.rs`):
+against a scripted child; macOS supplies the system calls (`platform/unix/child.rs`):
 `posix_spawn` with an empty environment, an exact-pid `waitpid(WNOHANG)`, SIGKILL, and a read of
 SIGCHLD's disposition. On macOS the link's attempts go through `platform::connect` to
 `connect_pair` (`platform/connect/pair.rs`), which returns the child's owner with the connection;

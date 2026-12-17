@@ -358,6 +358,9 @@ impl Shell {
         if self.cancel_cover() {
             return true;
         }
+        // A stopped turn answers no more previews: what it asked for is cancelled with it.
+        // Queued for the settle after the stops: a cancel is retried and a stop is not.
+        self.queue_preview_retirement();
         self.chat.0.borrow_mut().veto(Veto::Stop);
         let now = Instant::now();
         let (working, (stop, pictured)) = {
@@ -395,6 +398,13 @@ impl Shell {
     /// by then are cancelled. Later turns, and another hold, keep going. A press whose visit is
     /// gone retires only its hold.
     fn stop_for(&mut self, stop: StopFor, visit: Option<&Visit>) {
+        self.stop_for_pair(stop, visit);
+        // A cancel is retried and a stop is not, so the press's own stops go first.
+        self.send_preview_cancels();
+    }
+
+    /// [`Self::stop_for`]'s stops, before the preview cancels they yield to.
+    fn stop_for_pair(&mut self, stop: StopFor, visit: Option<&Visit>) {
         let now = Instant::now();
         if let Some(gesture) = stop.waiting_hold {
             self.drain_hold_gave_way(stop.pair, gesture, now);
@@ -412,6 +422,15 @@ impl Shell {
         };
         if visit.is_none() {
             return end_hold(&self.chat);
+        }
+        // Stop retires only the previews of the pair and visit it was pressed on: a stale press
+        // must not cancel the pair that replaced it.
+        if self
+            .open_session()
+            .is_some_and(|session| session.generation() == stop.pair)
+        {
+            // Its own stops go first: a cancel is retried and a stop is not.
+            self.queue_preview_retirement();
         }
         if let Some(permit) = stop.cover {
             let covering = (self.chat.0.borrow().compose.covering.as_ref()).map(ScreenSend::press);

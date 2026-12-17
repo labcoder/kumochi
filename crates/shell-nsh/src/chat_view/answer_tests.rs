@@ -22,8 +22,10 @@ use nsh_core::{
 };
 use nsh_platform_windows::DWriteTextEngine;
 
+use super::Conversation;
 use super::answer::{document, rich};
 use crate::platform::app::app_capabilities;
+use crate::platform::shell::chat::Chat;
 use crate::words::catalog;
 
 thread_local! {
@@ -44,7 +46,13 @@ impl Component for App {
                 body.set(next.into());
             }
         });
-        rich(document(computed(move || (body.get(), false))), &catalog())
+        rich(
+            document(computed(move || (body.get(), false))),
+            &catalog(),
+            Conversation::new(Chat::default()),
+            kumochi_shell_core::threads::chat::RowKey::Answer(kumochi_protocol::message::RunId(0)),
+            |_| {},
+        )
     }
 }
 
