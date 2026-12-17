@@ -56,7 +56,7 @@ pub(crate) struct Claim {
 }
 
 impl Claim {
-    fn live(&self) -> bool {
+    pub(crate) fn live(&self) -> bool {
         self.lease.load(Ordering::Acquire) == self.at
     }
 }

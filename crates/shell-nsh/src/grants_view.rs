@@ -245,24 +245,25 @@ fn row_view(
     let buttons: Vec<_> = face
         .buttons
         .iter()
-        .filter_map(|&(button, disabled)| {
-            let press = button.press(&row, visit)?;
-            let ask = Rc::clone(ask);
+        .map(|&(button, disabled)| {
+            let (ask, visit) = (Rc::clone(ask), visit.clone());
             let label = strings.get(button.label());
             let kind = if button == Button::NotNow {
                 Kind::Secondary
             } else {
                 Kind::Primary
             };
-            Some(
-                action(
-                    label.clone(),
-                    kind,
-                    move || disabled,
-                    move || ask(press.clone()),
-                )
-                .accessibility_label(format!("{name}, {label}")),
+            action(
+                label.clone(),
+                kind,
+                move || disabled,
+                move || {
+                    if let Some(press) = button.press(&row, &visit) {
+                        ask(press);
+                    }
+                },
             )
+            .accessibility_label(format!("{name}, {label}"))
         })
         .collect();
     let drawn = setting::row(name, notes, move |_| {

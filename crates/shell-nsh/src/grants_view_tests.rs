@@ -350,6 +350,40 @@ fn showing_reads_the_rows_and_each_button_sends_what_its_row_drew() {
     assert_eq!(ASKED.take(), [GrantPress::Check]);
 }
 
+/// A row drawn before its window lost the focus still presses under a live claim once the focus
+/// is back, though nothing redrew it. Mutation: take the claim when the row is drawn.
+#[test]
+fn a_press_after_the_focus_comes_back_carries_a_live_claim() {
+    let States { prompt, .. } = states();
+    let (mut core, items, _post) = mount(shown(&[keys(prompt)], (0, None)));
+    for focused in [false, true] {
+        let mut state = WindowState::default();
+        state.visible = true;
+        state.focused = focused;
+        core.set_environment(Environment {
+            window_state: Some(state),
+            ..Environment::default()
+        });
+        core.commit();
+    }
+    assert!(
+        matches!(
+            ASKED.take()[..],
+            [GrantPress::Check, GrantPress::Left(_), GrantPress::Check]
+        ),
+        "showing, leaving and coming back"
+    );
+    assert!(core.component_event(
+        button(&items, "Allow"),
+        EventKind::Press,
+        &EventPayload::None
+    ));
+    let [GrantPress::Ask { ref visit, .. }] = ASKED.take()[..] else {
+        panic!("one Allow");
+    };
+    assert!(visit.live(), "the press claims the visit as it is now");
+}
+
 /// An attempt that ends allowed while the rows show is said once; one that ended before they
 /// showed isn't. Mutations: announce the count found on mount; announce on every screen.
 #[test]
