@@ -97,7 +97,7 @@ Retry: its `Failed` quits, and so does an erase, which ends it `Lost`; the owner
 again (a `shortcut:` until a relaunch owner is chosen).
 
 `Mac::run` starts `run_app` on the main thread as an accessory app (no Dock icon or app menu),
-with NativeShell's image cache off and the dock's and the typing panel's markers as its native components.
+with NativeShell's image cache off and the dock's, the typing panel's and the pop-out's markers as its native components.
 The shared root supplies the app window (including Welcome) and the Chat/Settings pop-out to the
 Mac switcher. NativeShell's `taskbar` attribute alone doesn't put the app in the macOS Dock:
 the switcher asks AppKit for regular activation policy while either window is open, and accessory
@@ -300,7 +300,7 @@ shows that it does.
 - **Hide** stops serving the opening. The keyboard goes back to the app in front as the panel orders
   out after its fade; until then keys reach the blurred panel.
 
-The pop-out and the quit question still answer dormant.
+The pop-out's shortcut restore and the quit question still answer dormant.
 
 **The menu bar item.** `macos/tray.rs` shows the tray through NativeShell's `set_tray`. It's set by
 `Dock::tooltip`, which the root's status effect calls on the engine thread, so the item exists
@@ -1604,9 +1604,17 @@ An OS restore keeps its current tab and shows its contents even without foregrou
 
 The pop-out (`popout.rs`) is shared code. It reaches the system only through `platform::Panels`.
 `popout_hidden` confirms a hide, and `popout_restore` confirms a shortcut restore that is shown and
-in front. On Windows both read the window that `WINDOW_MARKER` binds. Where no backend runs, both
-answer `false`. A hide that's never confirmed takes the close path, and a restore that's never
-confirmed grants no tab.
+in front. On Windows both read the window that `WINDOW_MARKER` binds. On the Mac `popout_hidden`
+reads the window its `WINDOW_MARKER` sits in (`platform::macos::binding::popout`, never the
+host's, the dock's or the typing panel's): hidden is neither visible nor minimized, since AppKit
+calls a minimized window not visible. The Mac's `popout_restore` still answers `false`. Where no
+backend runs, both answer `false`. A hide that's never confirmed takes the close path, and a
+restore that's never confirmed grants no tab.
+
+A confirmed hide keeps the window and its mounted content, and the next Open as window shows that
+window again instead of opening a new one, so only the first open of a run mounts the content.
+The kept window is ordered out. It has no part in the Mac's switcher, Dock or Reopen, which read
+`Popout::switchable`: a pop-out that isn't `Shown` or `Minimized` isn't offered.
 
 The normal opaque window starts with a 920 × 720-point content area and a 520 × 480-point
 minimum. Under 720 points (`shell-core::tasks::wide`) it uses the panel's margins, 136-point Settings
@@ -1683,18 +1691,19 @@ recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, wit
 one mends it here: Sign in again (ChatGPT, Claude Code) or Open Connections (an Anthropic key
 refused or out of credit). Both open Settings › Connections through the header's navigation.
 A plan used up says so, and its moves are on the card below; no recorded cause adds nothing. The cause never offers a resend. A message whose screenshot left
-the machine (`Mine::screenshot_left`) has a small monitor mark after its Copy, in a 24-point
-square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
+the machine (`Mine::screen`, a picture the page reads as `Attached` or `Screen`) has a small
+monitor mark after its Copy, in a 24-point square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
 this message. Kumochi keeps no copy.", is its accessible name and its tooltip, which shows while the
 pointer rests on it or, on Windows, the keyboard focuses it (macOS tooltips follow only the
 pointer); like Copy it's a Tab stop only under the message cursor. A turn whose picture wasn't
-included, was withdrawn or wasn't sent yet when history was read has none, and the next read adds
-it.
+included, was withdrawn, never went (`Unsent`) or wasn't sent yet when history was read has none,
+and the next read adds it.
 
 The thread's newest message, when its page says it failed in a way that allows it, offers a
 repeat on its delivery line: Try again for one that was never sent, whatever its hold held (a
-repeat carries no screenshot), and Ask again for one that may have been read (a broken-off
-answer, an unproven delivery, or no recorded delivery). Not delivered offers none: its cause's
+repeat carries no screenshot, and one whose hold reads `Unsent` is labelled Try again without the
+screenshot), and Ask again for one that may have been read (a broken-off answer, an unproven
+delivery, or no recorded delivery). Not delivered offers none: its cause's
 move mends it. The button's name is its label and the message's words. A press goes to the pump as
 `chat::Input::Repeat`, which asks `Runs` and presses it through custody as a canned press
 (`Custody::press_canned`, sent as `Claimed::Repeat`): it waits for its pair's `TextReady`, and

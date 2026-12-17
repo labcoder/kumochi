@@ -266,7 +266,7 @@ impl Accent {
                 mouth: 0.25,
                 ..plain
             },
-            // Two pixels lower at the peek's 64 px, the smallest Kumo is drawn; 0.1 was under one.
+            // Two pixels lower at the peek's 64 px; 0.1 was under one.
             Mood::Thinking => Self { skew: 0.5, ..plain },
             Mood::Working => plain,
             Mood::Done => Self {

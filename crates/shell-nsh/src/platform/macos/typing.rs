@@ -1,6 +1,6 @@
 //! The shared windows' Mac half, on the UI thread: the typing panel's opening, its one claim of the
-//! keyboard as a panel that never activates the app, and where the keyboard went. The pop-out and
-//! the quit question aren't shown here yet.
+//! keyboard as a panel that never activates the app, and where the keyboard went. The pop-out's
+//! hide is confirmed here; its shortcut restore and the quit question aren't answered yet.
 
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
@@ -26,6 +26,25 @@ thread_local! {
     /// The opening served; what its claim holds is the panel taking the keyboard.
     static SERVING: Slot<(), ()> = const { Cell::new(None) };
     static CLAIMED: RefCell<Option<(u64, Weak<NSWindow>)>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+type PopoutSeen = fn() -> Option<(bool, bool)>;
+
+#[cfg(test)]
+thread_local! {
+    /// What a test has the pop-out's window report, in `AppKit`'s place.
+    static POPOUT_SEEN: Cell<Option<PopoutSeen>> = const { Cell::new(None) };
+}
+
+/// Whether the pop-out's window is visible and whether it's minimized; `None` without one.
+fn popout_seen() -> Option<(bool, bool)> {
+    #[cfg(test)]
+    if let Some(seen) = POPOUT_SEEN.get() {
+        return seen();
+    }
+    let window = MainThreadMarker::new().and_then(binding::popout)?;
+    Some((window.isVisible(), window.isMiniaturized()))
 }
 
 fn key_panel(opening: u64, window: &NSWindow, mtm: MainThreadMarker) -> bool {
@@ -121,7 +140,7 @@ impl crate::platform::Panels for super::Mac {
     }
 
     fn popout_hidden() -> bool {
-        false
+        popout_seen().is_some_and(|(visible, minimized)| binding::hidden(visible, minimized))
     }
 
     fn popout_restore(_current: impl Fn() -> bool) -> bool {
@@ -272,6 +291,23 @@ mod tests {
         TypingAsk::Hide {
             opening,
             restore: true,
+        }
+    }
+
+    /// Mutation: answer `false` whatever the window reports, as the Mac did before it read one.
+    #[test]
+    fn the_popouts_hide_is_confirmed_only_by_a_window_neither_shown_nor_minimized() {
+        let cases: [(PopoutSeen, bool); 5] = [
+            (|| None, false),
+            (|| Some((true, false)), false),
+            // AppKit calls a minimized window not visible.
+            (|| Some((false, true)), false),
+            (|| Some((true, true)), false),
+            (|| Some((false, false)), true),
+        ];
+        for (seen, hidden) in cases {
+            POPOUT_SEEN.set(Some(seen));
+            assert_eq!(<Mac as Panels>::popout_hidden(), hidden, "{:?}", seen());
         }
     }
 
