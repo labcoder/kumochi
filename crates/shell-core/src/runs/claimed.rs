@@ -104,6 +104,8 @@ impl Runs {
         let Some(offer) = consent else {
             return match kind {
                 Kind::Pictured => self.pictured_turn(text).map(drop),
+                // A repeat sends no field words.
+                Kind::Repeat => Ok(()),
                 Kind::Plain | Kind::Canned => self.check_draft(text),
             };
         };

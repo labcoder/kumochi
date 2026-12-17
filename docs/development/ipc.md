@@ -957,8 +957,9 @@ The pipe tap records only the operation and length. See [Reply mood](reply-mood.
 `DataToBrain::Repeat { turn, thread, event, how, working }` appends data-to-brain tag 12. It
 sends a stored message again as a new turn ([runs](runs.md#repeating-a-message)). It carries
 ids only: the brain reads the words from the store, and no screenshot goes. It's counted and
-answered like `TextSubmit`, with one run state or one `TurnRefused`, in the same FIFO of turns,
-and `working` is `ReplaceTask`'s replacement consent. A queued (audio-registration) pair
+answered like `TextSubmit`, with one run state or one `TurnRefused`, in the same FIFO of turns.
+`working` is `None` from the shell now: a repeat never stops a task, and one pressed while a
+task works is refused as `TaskWorking` instead of being asked about. A queued (audio-registration) pair
 admits it as it admits `TextSubmit`: after its registration, through the same turn queue.
 `RepeatHow` is `TryAgain` (0) or `AskAgain` (1). A turn the store
 can't repeat fails its run with the appended `ErrorKey::NotRepeatable` (tag 59).

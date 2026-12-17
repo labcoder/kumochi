@@ -193,7 +193,7 @@ fn a_send_says_whether_the_pair_refused_or_is_gone() {
 }
 
 #[test]
-fn a_wait_keeps_the_press_and_a_working_task_is_asked_about_first() {
+fn a_wait_keeps_the_press_and_a_working_task_is_refused_never_asked_about() {
     let mut runs = ready();
     let page = page(Some(RepeatHow::AskAgain));
     assert!(runs.ask_repeat(EVENT, RepeatHow::AskAgain));
@@ -208,33 +208,31 @@ fn a_wait_keeps_the_press_and_a_working_task_is_asked_about_first() {
     };
     runs.apply_state(working.run, working.thread, Phase::Thinking, None);
     assert_eq!(
-        runs.decide_repeat(Admission::Proceed, &page, None, |_| panic!("asks first")),
-        RepeatDecision::Ask(working)
+        runs.decide_repeat(Admission::Proceed, &page, None, |_| panic!(
+            "starts no send"
+        )),
+        RepeatDecision::Refused(RepeatRefusal::TaskWorking)
     );
-    assert_eq!(runs.repeat_asked(), Some(EVENT));
-    let mut sent = Vec::new();
     assert_eq!(
-        runs.decide_repeat(Admission::Proceed, &page, Some(working), |message| {
-            sent.push(message);
-            Ok(())
-        }),
-        RepeatDecision::Sent
+        runs.asking(EVENT),
+        Asking::Refused(RepeatRefusal::TaskWorking)
     );
-    assert_eq!(sent, [repeat(1, RepeatHow::AskAgain, Some(working))]);
+    // Even a press that named the working task sends nothing: a repeat can't stop it.
+    assert!(runs.ask_repeat(EVENT, RepeatHow::AskAgain));
+    assert_eq!(
+        runs.decide_repeat(Admission::Proceed, &page, Some(working), |_| panic!(
+            "starts no send"
+        )),
+        RepeatDecision::Refused(RepeatRefusal::TaskWorking)
+    );
 
     let mut runs = ready();
     runs.apply_state(working.run, working.thread, Phase::Thinking, None);
     assert!(runs.ask_repeat(EVENT, RepeatHow::AskAgain));
-    assert_eq!(
-        runs.decide_repeat(Admission::Proceed, &page, None, |_| panic!("asks first")),
-        RepeatDecision::Ask(working)
-    );
     runs.drop_repeat();
     assert_eq!(runs.asking(EVENT), Asking::Idle, "Not now drops it");
     assert_eq!(
-        runs.decide_repeat(Admission::Proceed, &page, Some(working), |_| panic!(
-            "dropped"
-        )),
+        runs.decide_repeat(Admission::Proceed, &page, None, |_| panic!("dropped")),
         RepeatDecision::Ignore
     );
 }

@@ -309,9 +309,9 @@ repeat carries no screenshot.
 
 The shell's half is `Runs::ask_repeat` and `Runs::decide_repeat` (`runs/repeat.rs`). A press asks
 once; a second press while it's asked or sent does nothing. In NativeShell, input custody decides
-the press first (a canned press: it waits for its pair or asks about a working task), and its
-`Send` goes as `Claimed::Repeat`, which decides with the working task custody confirmed. The
-decision uses the ask up unless it waits for its pair or asks about a working task, and right before it sends it re-checks that
+the press first: a repeat is a canned press that waits for its pair and never asks about a
+working task, since it can't stop one. Its `Send` goes as `Claimed::Repeat`, and the decision
+refuses with `TaskWorking` while a task works, and uses the ask up otherwise. Right before it sends it re-checks that
 the pair it was pressed on is up, that no turn was sent since (a message typed meanwhile goes
 first: `Superseded`), that the selection hasn't moved and that the page still offers it that way
 (`Unrepeatable`). That last check narrows the case above to a page read before its message was

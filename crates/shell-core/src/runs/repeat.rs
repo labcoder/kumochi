@@ -13,6 +13,8 @@ use crate::presence::typing::Admission;
 pub enum RepeatRefusal {
     Offline,
     Busy,
+    /// A task is working, and a repeat can't stop it.
+    TaskWorking,
     /// A message sent after the click went first.
     Superseded,
     /// The store wouldn't repeat it, or the page no longer offers it.
@@ -43,8 +45,6 @@ pub enum RepeatDecision {
     Sent,
     /// The pair isn't open to turns yet: decide again at its `TextReady`.
     Wait,
-    /// It would stop this working task: decide again with it confirmed, or drop it.
-    Ask(WorkingTask),
     Refused(RepeatRefusal),
     /// Nothing was asked.
     Ignore,
@@ -151,8 +151,8 @@ impl Runs {
                 .map_err(|_| RepeatRefusal::Busy),
         };
         let checked = match (checked, self.hold_warning()) {
-            (Ok(_), Some(working)) if confirmed.is_none() => return RepeatDecision::Ask(working),
-            (Ok(_), working) if working != confirmed => Err(RepeatRefusal::Busy),
+            // A repeat never stops a task, so it is refused, not confirmed, while one works.
+            (Ok(_), Some(_)) => Err(RepeatRefusal::TaskWorking),
             (checked, _) => checked,
         };
         let (turn, thread) = match checked {
