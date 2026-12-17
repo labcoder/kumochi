@@ -242,11 +242,11 @@ flowchart TD
    touched. If one of the run's processes still runs after that, the run deletes nothing and says
    so, naming the processes; they end with the job when xtask exits, and the next gate run deletes
    the generation entries they left. Otherwise the run:
-   - deletes no fixed Gate name. A forced kill can leave `anthropic-key-staged.Kumochi Gate`,
-     `anthropic-key.Kumochi Gate` or `capability-<session>.Kumochi Gate instance` behind, and
-     nothing in xtask deletes them: a later preflight refuses while they are there, a normal
-     brain retracts its own instance capability when it settles, and OSC-1781 gives harness runs
-     their own run-qualified namespace;
+   - deletes no fixed Gate name. A forced kill can leave the session's
+     `capability-<session>.Kumochi Gate instance` entry behind, and nothing in xtask deletes it:
+     an operator's own check must refuse while it is there, a normal brain retracts its own
+     instance capability when it settles, and OSC-1781 will give harness runs their own
+     run-qualified namespace;
    - reads each launch's own `credentials.db`. For a legacy authority it deletes the recorded
      `Kumochi Gate/gen/<kind>/<generation>/<n>` names (chunks 0 to 63), never by prefix or wildcard.
      For a v6 authority it deletes no generation targets: this tool can't prove the original

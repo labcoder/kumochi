@@ -1224,7 +1224,9 @@ mod tests {
             options(&["--nsh", "--prebuilt", &shell, &brain])
                 .unwrap_err()
                 .to_string(),
-            super::HOLD_GPUI_ONLY
+            "hold-gate is GPUI-only and GPUI is frozen: its Layouts and Listening trials need \
+             --gate-observer and --input-diagnostics, and NativeShell has no equivalent \
+             (OSC-1779)"
         );
         assert_eq!(
             options(&["--nsh", "--speech", "m", "n"])
