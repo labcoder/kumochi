@@ -795,14 +795,12 @@ fn shell_lock_name(name: &str) -> bool {
     else {
         return false;
     };
-    let session = rest
-        .strip_suffix(".lock")
-        .or_else(|| rest.strip_suffix(".LOCK"));
-    session.is_some_and(|session| {
-        session.is_empty()
-            || session
-                .strip_prefix('-')
-                .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
+    rest.rsplit_once('.').is_some_and(|(session, suffix)| {
+        suffix.eq_ignore_ascii_case("lock")
+            && (session.is_empty()
+                || session.strip_prefix('-').is_some_and(|id| {
+                    !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())
+                }))
     })
 }
 

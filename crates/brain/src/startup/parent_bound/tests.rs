@@ -1844,6 +1844,61 @@ mod ordinary {
     /// A signed-out root with no runs also gets settings at startup to record onboarding owed.
     const RAN: [&str; 4] = [SESSION_LOCK, STORE_FILE, AUTHORITY_FILE, CONFIG_FILE];
 
+    #[tokio::test]
+    async fn onboarding_save_never_touches_a_replacement_after_accounts_open() {
+        use std::fs;
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+
+        const TEST: &str = "startup::parent_bound::tests::ordinary::onboarding_save_never_touches_a_replacement_after_accounts_open";
+        if crate::test_support::ran_in_child(TEST) {
+            return;
+        }
+        let scratch = Scratch::trusted("onboarding-custody");
+        let private = |dir: &Path| fs::DirBuilder::new().mode(0o700).create(dir);
+        private(scratch.dir()).expect("private Support fixture");
+        let custody = custody_at(scratch.dir()).expect("fixture custody");
+        let mut opened = Ordinary::new(counted())
+            .open(&custody, &mut false)
+            .expect("ordinary profile, before accounts");
+        let local = opened.profile.data_dir().to_owned();
+        let moved = scratch.dir().join("moved");
+        let config = local.join(CONFIG_FILE);
+        let stage = local.join(format!("{CONFIG_FILE}.tmp"));
+        let bound = opened.bound.take();
+        let (accounts, _) = crate::startup::start_accounts(&mut opened, |_, _, profile| {
+            let accounts = held_accounts_until(profile, (), bound);
+            assert!(matches!(
+                accounts.view(),
+                kumochi_protocol::message::AccountView::SignedOut { .. }
+            ));
+            fs::rename(&local, &moved).expect("move the root after accounts opened");
+            private(&local).expect("a private replacement");
+            for (path, bytes) in [
+                (&config, &b"replacement = true\n"[..]),
+                (&stage, &b"staged replacement"[..]),
+            ] {
+                fs::write(path, bytes).expect("replacement bytes");
+                fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+                    .expect("valid private settings");
+            }
+            Ok((accounts, Arc::default()))
+        })
+        .expect("started accounts");
+        crate::runtime::close_unbuilt(accounts).await;
+        assert_eq!(
+            fs::read(&config).expect("config sentinel"),
+            b"replacement = true\n"
+        );
+        assert_eq!(
+            fs::read(&stage).expect("stage sentinel"),
+            b"staged replacement"
+        );
+        assert!(
+            !moved.join(CONFIG_FILE).exists(),
+            "moved custody refused the save"
+        );
+    }
+
     /// The files a store and an authority keep, by inode, to tell a reopen from a replacement.
     fn inodes(product: &Path) -> [u64; 2] {
         use std::os::unix::fs::MetadataExt as _;

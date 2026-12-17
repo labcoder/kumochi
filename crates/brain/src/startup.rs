@@ -817,6 +817,6 @@ fn start_accounts(
     )?;
     opened
         .config
-        .count_in_use(&account.view(), opened.high_water.1);
+        .count_in_use(&account.view(), opened.high_water.1, &opened.profile);
     Ok((account, vault_held))
 }

@@ -1613,7 +1613,7 @@ fn an_absent_onboarded_key_counts_a_profile_in_use_and_a_saved_value_wins() {
         std::fs::create_dir_all(&dir).expect("row folder");
         std::fs::write(dir.join(CONFIG_FILE), text).expect("seeded");
         let mut config = Config::load(Some(dir), ThreadId(1));
-        config.count_in_use(&account, RunId(high_water));
+        config.count_in_use_with(&account, RunId(high_water), Pending::write);
         assert_eq!(config.view().onboarded, onboarded, "row {row}");
     }
 }
@@ -1628,7 +1628,7 @@ fn the_start_answer_outlives_other_writes_and_finishing_onboarding_is_saved() {
     let signed_out = AccountView::SignedOut {
         revocation_unconfirmed: false,
     };
-    config.count_in_use(&signed_out, RunId(3));
+    config.count_in_use_with(&signed_out, RunId(3), Pending::write);
     assert!(config.view().onboarded);
     apply(&mut config, SettingsOp::SetTaskbar(true));
     assert!(config.view().onboarded);
@@ -1637,7 +1637,7 @@ fn the_start_answer_outlives_other_writes_and_finishing_onboarding_is_saved() {
 
     let fresh = dir(&scratch).join("fresh");
     let mut config = Config::load(Some(fresh.clone()), ThreadId(1));
-    config.count_in_use(&signed_out, RunId(0));
+    config.count_in_use_with(&signed_out, RunId(0), Pending::write);
     assert!(!config.view().onboarded);
     apply(&mut config, SettingsOp::FinishOnboarding);
     assert!(config.view().onboarded);
@@ -1656,7 +1656,7 @@ fn an_unfinished_fresh_profile_still_owes_onboarding_after_use_and_relaunch() {
         revocation_unconfirmed: false,
     };
     let mut first = Config::load(Some(path.clone()), ThreadId(1));
-    first.count_in_use(&signed_out, RunId(0));
+    first.count_in_use_with(&signed_out, RunId(0), Pending::write);
     assert!(!first.view().onboarded);
     assert_eq!(
         saved(&path.join(CONFIG_FILE))
@@ -1667,7 +1667,7 @@ fn an_unfinished_fresh_profile_still_owes_onboarding_after_use_and_relaunch() {
     drop(first);
 
     let mut reopened = Config::load(Some(path), ThreadId(1));
-    reopened.count_in_use(&signed_out, RunId(1));
+    reopened.count_in_use_with(&signed_out, RunId(1), Pending::write);
     assert!(!reopened.view().onboarded);
 }
 
@@ -1683,7 +1683,7 @@ fn a_refused_onboarding_marker_is_carried_into_the_next_successful_write() {
         revocation_unconfirmed: false,
     };
     let mut config = Config::load(Some(dir.clone()), ThreadId(1));
-    config.count_in_use(&signed_out, RunId(0));
+    config.count_in_use_with(&signed_out, RunId(0), Pending::write);
     assert!(!config.view().onboarded);
     assert_eq!(saved(&path).get("onboarded"), None);
 
@@ -1691,7 +1691,7 @@ fn a_refused_onboarding_marker_is_carried_into_the_next_successful_write() {
     apply(&mut config, SettingsOp::SetAssistantName(name("Nimbus")));
     assert_eq!(saved(&path)["future_key"].as_integer(), Some(7));
     let mut reopened = Config::load(Some(dir), ThreadId(1));
-    reopened.count_in_use(&signed_out, RunId(1));
+    reopened.count_in_use_with(&signed_out, RunId(1), Pending::write);
     assert_eq!(reopened.view().assistant_name.as_str(), "Nimbus");
     assert!(!reopened.view().onboarded);
 }
@@ -1806,11 +1806,12 @@ fn a_config_that_cant_be_written_serves_onboarded_and_still_refuses_every_write(
         );
         assert_eq!(github_default(&config), None);
         assert!(config.view().onboarded, "{refusal}");
-        config.count_in_use(
+        config.count_in_use_with(
             &AccountView::SignedOut {
                 revocation_unconfirmed: false,
             },
             RunId(0),
+            Pending::write,
         );
         assert!(config.view().onboarded, "{refusal}");
         let view = config.view().clone();

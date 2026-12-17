@@ -244,7 +244,7 @@ impl Brain {
         let handle = tokio::task::spawn_blocking(move || {
             #[cfg(test)]
             let (completed, unconfirmed) = held(gate);
-            let written = pending.write_with(|path, text| profile.write_settings(path, text));
+            let written = pending.write_for(&profile);
             #[cfg(test)]
             let written = if unconfirmed {
                 written.and(Err(ConfigError::Unconfirmed))

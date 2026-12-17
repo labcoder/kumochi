@@ -9,7 +9,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::platform::{SettingsRead, SettingsWrite};
+use crate::platform::{SessionLock, SettingsRead, SettingsWrite};
 use crate::store::choice::StoredChoice;
 use kumochi_protocol::constants::{CONFIG_FILE, DEFAULT_ASSISTANT_NAME};
 use kumochi_protocol::message::{
@@ -139,7 +139,7 @@ pub enum DefaultIntent {
     Unknown,
 }
 
-/// A change staged for writing. [`Pending::write`] blocks, so it runs off the core loop.
+/// A change staged for writing. [`Pending::write_for`] blocks, so it runs off the core loop.
 pub(crate) struct Pending {
     path: PathBuf,
     table: Table,
@@ -246,7 +246,21 @@ impl Config {
 
     /// Uses the legacy in-use test for unmarked profiles, and records a known fresh profile's
     /// unfinished onboarding before ordinary use can give it history. Called once at start.
-    pub(crate) fn count_in_use(&mut self, account: &AccountView, high_water: RunId) {
+    pub(crate) fn count_in_use(
+        &mut self,
+        account: &AccountView,
+        high_water: RunId,
+        profile: &SessionLock,
+    ) {
+        self.count_in_use_with(account, high_water, |pending| pending.write_for(profile));
+    }
+
+    fn count_in_use_with(
+        &mut self,
+        account: &AccountView,
+        high_water: RunId,
+        write: impl FnOnce(&Pending) -> Result<(), ConfigError>,
+    ) {
         let Ok(table) = &self.table else {
             return;
         };
@@ -256,11 +270,14 @@ impl Config {
             && !table.contains_key(ONBOARDED)
             && matches!(account, AccountView::SignedOut { .. })
         {
-            self.remember_onboarding_owed();
+            self.remember_onboarding_owed(write);
         }
     }
 
-    fn remember_onboarding_owed(&mut self) {
+    fn remember_onboarding_owed(
+        &mut self,
+        write: impl FnOnce(&Pending) -> Result<(), ConfigError>,
+    ) {
         let Ok((path, mut table)) = self.editable() else {
             tracing::warn!("unable to record that onboarding is owed");
             return;
@@ -268,7 +285,7 @@ impl Config {
         table.insert(ONBOARDED.to_owned(), Value::Boolean(false));
         let view = view_of(&table, self.view.main_thread, self.in_use);
         let pending = Pending { path, table, view };
-        match pending.write() {
+        match write(&pending) {
             Ok(()) => self.commit(pending),
             Err(ConfigError::Unconfirmed) => {
                 self.unconfirmed(pending);
@@ -668,11 +685,16 @@ impl Pending {
     /// # Errors
     /// [`ConfigError::Write`] when any step fails and the old file is untouched;
     /// [`ConfigError::Unconfirmed`] when that isn't known.
+    pub(crate) fn write_for(&self, profile: &SessionLock) -> Result<(), ConfigError> {
+        self.write_with(|path, text| profile.write_settings(path, text))
+    }
+
+    #[cfg(test)]
     pub(crate) fn write(&self) -> Result<(), ConfigError> {
         self.write_with(crate::platform::write_settings)
     }
 
-    pub(crate) fn write_with(
+    fn write_with(
         &self,
         replace: impl FnOnce(&Path, &[u8]) -> Result<(), SettingsWrite>,
     ) -> Result<(), ConfigError> {

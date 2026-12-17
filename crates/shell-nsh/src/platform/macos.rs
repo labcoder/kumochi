@@ -142,8 +142,6 @@ impl Host for Mac {
 
     /// The owned link, whose first touch takes the lock and starts the log, and whose later
     /// touches check them again.
-    // shortcut: nothing restarts the shell, so an erase ends the app and the owner opens it again;
-    // NativeShell's restart takes the erase in G11.
     fn link(
         events: Sender<LinkEvent>,
         live_budget: Option<u32>,

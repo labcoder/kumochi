@@ -97,9 +97,10 @@ removed the file. Otherwise a later READY just checks the held folders again (`I
 a moved or replaced root refuses while the slot keeps the original lock. After quit nothing
 fills it. An uncapped Normal
 start relaunches a lost brain once and then offers Retry, as on Windows. A drawing replay or capped
-start doesn't relaunch or offer Retry: its `Failed` quits, unless it names a recovery of its own. An
-erase ends the link `Lost` and the owner opens the app again (a `shortcut:` until NativeShell's
-restart takes the erase). When the link reports `Failed`, the shell reads
+start doesn't relaunch or offer Retry: its `Failed` quits, unless it names a recovery of its own.
+When an uncapped Normal erase is recorded, the shell asks NativeShell to restart only after
+the parent has reaped its brain; if it cannot confirm the reap, the user reopens the app.
+When the link reports `Failed`, the shell reads
 `LinkHandle::reason` once and the peek names a refusal that has its own recovery (78, 79, 80) with
 a short line from `locales/en/`; anything else keeps the plain failure line, and Busy and a full
 store keep their own states. A link without Retry that fails with such a recovery doesn't quit:

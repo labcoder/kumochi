@@ -274,6 +274,8 @@ fn maintenance_removes_a_plain_file_named_logs() {
 #[test]
 #[cfg(target_os = "macos")]
 fn maintenance_never_completes_with_content_in_its_held_session_lock() {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
     let scratch = Scratch::trusted("erase-session-lock-content");
     private_dirs(scratch.dir()).expect("a private Support fixture");
     let custody = crate::startup::custody::SessionCustody::bootstrap_at(scratch.dir())
@@ -334,23 +336,28 @@ fn maintenance_never_completes_with_content_in_its_held_session_lock() {
     assert_eq!(fs::read(&lock).expect("empty live lock"), b"");
     assert_eq!(upper.is_file(), alias);
 
-    let shell_name = format!("{SHELL_LOCK}.lock");
-    let storage =
-        kumochi_storage::open_shell_storage(scratch.dir(), kumochi_protocol::constants::DATA_DIR)
-            .expect("the shell's admitted storage");
-    let shell_lock = storage.open_instance_lock(&shell_name).expect("shell lock");
-    shell_lock
-        .try_lock()
-        .expect("a running shell owns the lock");
-    let shell = local.join(shell_name);
-    fs::write(&shell, b"unremoved shell data").expect("nonempty shell lock");
-    let mut pass = Pass::default();
-    sweep_local(&files, &rules, &mut pass);
-    assert_eq!(pass.remaining, left(Category::Other));
-    assert_eq!(
-        fs::read(&shell).expect("shell lock preserved"),
-        b"unremoved shell data"
-    );
+    for suffix in [".lock", ".LoCk"] {
+        let shell = local.join(format!("{SHELL_LOCK}{suffix}"));
+        let shell_lock = fs::File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&shell)
+            .expect("shell lock");
+        shell_lock
+            .try_lock()
+            .expect("a running shell owns the lock");
+        fs::write(&shell, b"unremoved shell data").expect("nonempty shell lock");
+        let mut pass = Pass::default();
+        sweep_local(&files, &rules, &mut pass);
+        assert_eq!(pass.remaining, left(Category::Other), "{suffix}");
+        assert_eq!(
+            fs::read(&shell).expect("shell lock preserved"),
+            b"unremoved shell data"
+        );
+        drop(shell_lock);
+        fs::remove_file(&shell).expect("fixture lock released");
+    }
 }
 
 #[test]
