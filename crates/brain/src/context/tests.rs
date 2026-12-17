@@ -3043,8 +3043,13 @@ fn an_unpaired_chatgpt_call_replays_as_text() {
         &mut world,
         at,
         "Looking.",
-        &[reasoning, said("assistant", "Looking."), call_item("c1")],
-        &[],
+        &[
+            reasoning,
+            said("assistant", "Looking."),
+            call_item("c1"),
+            call_item("c2"),
+        ],
+        &["c2"],
     );
     world
         .store
@@ -3058,6 +3063,6 @@ fn an_unpaired_chatgpt_call_replays_as_text() {
             said("assistant", "Looking."),
             next_ask()
         ],
-        "a call without its result makes the run text, so neither travels"
+        "one unanswered call makes the run text, so no call or result travels"
     );
 }

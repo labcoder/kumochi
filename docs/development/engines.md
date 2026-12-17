@@ -33,10 +33,10 @@ after their build stops; background jobs keep their separate job-keyed collector
 | Current turn | The user's text, plus their local time to the minute when the run started (its `started_ms` through SQLite's `localtime`, so the system's time zone on every platform), the same in every round of the run. It's never dropped. |
 
 **Stored rounds** (runs.md, "The tool loop") replay per run (D13-M1). A run whose stored items all
-came from this run's route, the same kind under the same sign-in tag, and whose results each
-answer one call of the run made before them, once, with every call answered, replays its rounds natively: each
-round's items in output order, then its results. A `ChatGPT` round's items carry its text, so of
-its text only what was written after its last round, such as a Stop's partial answer, goes as one
+came from this run's route, the same kind under the same sign-in tag, and whose results each answer
+one call of the run made before them, once, with every call answered, replays its rounds natively:
+each round's items in output order, then its results. A `ChatGPT` round's items carry its text, so
+of its text only what was written after its last round, such as a Stop's partial answer, goes as one
 assistant message. Unspoken drawing narration follows its matching native draw call as a local
 assistant message; the provider items, including refusals and final-only text, stay intact.
 Native replay groups all lines for one draw call at its boundary, so it doesn't preserve ordinary
