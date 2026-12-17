@@ -187,6 +187,7 @@ fn a_coalesced_replacement_retires_stored_text_even_when_the_row_key_is_reused()
 }
 
 fn assert_replacement_before_a_frame() {
+    use crate::platform::shell::chat::PreviewShown;
     use kumochi_protocol::message::{DataToBrain, EventId, PageEvent, PageEventKind, PageOf};
     use kumochi_shell_core::link::PageSend;
 
@@ -236,10 +237,24 @@ fn assert_replacement_before_a_frame() {
     });
     view.page.with(|p| assert_eq!(p.assistant, "PrivateAlias"));
     body.with(|(s, cut)| assert_eq!((s.as_str(), *cut), ("private stored answer", false)));
+    shell.chat.fixture_preview(
+        RowKey::Event(key),
+        "https://example.com/page",
+        PreviewShown::Loaded(kumochi_protocol::preview::PreviewText {
+            title: Some("an old card".into()),
+            ..Default::default()
+        }),
+    );
+    assert_eq!(view.previews(RowKey::Event(key)).len(), 1);
 
     replace(&mut shell, 2, "AnotherAlias", "another stored answer");
     root.run(|| view.changed());
     view.page.with(|p| assert_eq!(p.assistant, "AnotherAlias"));
     body.with(|(s, cut)| assert_eq!((s.as_str(), *cut), ("another stored answer", false)));
+    assert_eq!(
+        view.previews(RowKey::Event(key)),
+        Vec::new(),
+        "a replaced history shows no old card under a reused key"
+    );
     root.dispose();
 }

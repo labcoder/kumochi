@@ -40,7 +40,7 @@ mod model;
 pub(crate) mod pick;
 #[path = "chat/preview.rs"]
 mod preview;
-pub(crate) use preview::{PreviewShown, host, previewable};
+pub(crate) use preview::{PreviewShown, previewable};
 #[path = "chat/screen_send.rs"]
 mod screen_send;
 #[path = "chat/tasks.rs"]
@@ -226,6 +226,8 @@ struct Model {
     lent: Option<ThreadId>,
     /// The link previews asked for, and what each shows.
     previews: preview::Previews,
+    /// Preview requests to cancel: their cards were retired.
+    retiring: Vec<u32>,
 }
 
 /// Kumo's note that the user's turn stopped a task, as it reads now. It holds the task's title,
@@ -296,6 +298,10 @@ impl Model {
         self.project = true;
         self.changed |= self.visit.is_some();
         self.requests = true;
+        // Every change retires previews of a reading it replaced, whichever event moved it.
+        let reading = self.reading();
+        let cancels = self.previews.sync(reading);
+        self.retiring.extend(cancels);
     }
 
     fn answer(&self) -> Option<LiveAnswer> {
@@ -443,6 +449,7 @@ impl Chat {
             issues: issues::Issues::default(),
             lent: None,
             previews: preview::Previews::default(),
+            retiring: Vec::new(),
         })))
     }
 
@@ -475,6 +482,20 @@ impl Chat {
             waiting,
             refused: refused.map(|text| strings.get(text)),
         }
+    }
+
+    /// Test fixture: what `key`'s answer shows for `url`, as if the brain had answered.
+    #[cfg(test)]
+    pub(crate) fn fixture_preview(
+        &self,
+        key: kumochi_shell_core::threads::chat::RowKey,
+        url: &str,
+        shown: preview::PreviewShown,
+    ) {
+        let mut m = self.0.borrow_mut();
+        let reading = m.reading();
+        m.previews.fixture(reading, key, url, shown);
+        m.refresh();
     }
 
     /// The previews `key`'s answer shows, by URL.
@@ -716,9 +737,9 @@ impl Chat {
         due
     }
 
-    /// The brain cleared Kumo's chat: both history views drop it and read it again. Returns the
-    /// preview requests to cancel.
-    pub(super) fn main_cleared(&self, main: ThreadId) -> Vec<u32> {
+    /// The brain cleared Kumo's chat: both history views drop it and read it again, and its
+    /// previews are retired.
+    pub(super) fn main_cleared(&self, main: ThreadId) {
         let mut m = self.0.borrow_mut();
         m.veto(Veto::ClearMain);
         m.threads
@@ -726,7 +747,8 @@ impl Chat {
         m.browse
             .invalidate_main_history(main, MainHistoryInvalidation::CommittedClear);
         m.refresh();
-        m.previews.clear()
+        let cancels = m.previews.clear();
+        m.retiring.extend(cancels);
     }
 
     /// Something the overview reads may have changed.
@@ -916,9 +938,9 @@ impl Shell {
         }
         if matches!(input, Input::Leave) {
             // Leaving the view retires its previews, fetches included.
-            for request in self.chat.0.borrow_mut().previews.leave(visit.id()) {
-                self.cancel_preview(request);
-            }
+            let cancels = self.chat.0.borrow_mut().previews.leave(visit.id());
+            self.chat.0.borrow_mut().retiring.extend(cancels);
+            self.send_preview_cancels();
         }
         if let Input::Repeat(event, how) = input {
             self.repeat(visit, event, how);
@@ -966,6 +988,7 @@ impl Shell {
     }
 
     pub(super) fn chat_settle(&mut self, now: Instant) {
+        self.send_preview_cancels();
         self.model_settle(now);
         self.follow_drawn();
         self.pace(now);
@@ -1073,7 +1096,8 @@ impl Shell {
                 self.session
                     .as_ref()
                     .filter(|s| s.generation() == *generation)?;
-                m.previews.settle(*request, result.clone());
+                let reading = m.reading();
+                m.previews.settle(reading, *request, result.clone());
             }
             &LinkEvent::RunState {
                 generation,
@@ -1123,13 +1147,8 @@ impl Shell {
             _ => return None,
         }
         m.refresh();
-        // A new reading starts empty: the old one's cards go, and its fetches are cancelled.
-        let reading = m.reading();
-        let cancels = m.previews.enter(reading);
         drop(m);
-        for request in cancels {
-            self.cancel_preview(request);
-        }
+        self.send_preview_cancels();
         ran
     }
 

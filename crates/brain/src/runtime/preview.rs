@@ -31,8 +31,9 @@ impl PreviewWork {
             }
             match self.tasks.join_next().await? {
                 Ok(done) => {
-                    self.running.remove(&done.request);
-                    return Some((done.request, done.result));
+                    if let Some(answer) = self.completed(done) {
+                        return Some(answer);
+                    }
                 }
                 // An aborted task's answer was given up by its cancel; another may still run.
                 Err(error) => {
@@ -49,6 +50,16 @@ impl PreviewWork {
         if let Some((_, abort)) = self.running.remove(&request) {
             abort.abort();
         }
+    }
+
+    /// One finished task's answer, if its request still waits: a cancelled one is skipped, so
+    /// one owner decides each request's single answer.
+    fn completed(
+        &mut self,
+        done: PreviewDone,
+    ) -> Option<(u32, Result<PreviewText, PreviewFailure>)> {
+        self.running.remove(&done.request)?;
+        Some((done.request, done.result))
     }
 
     /// The request of a task that ended without an answer, if one was running: an aborted task
@@ -75,6 +86,35 @@ impl PreviewWork {
 struct PreviewDone {
     request: u32,
     result: Result<PreviewText, PreviewFailure>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    #[tokio::test]
+    async fn a_finished_request_is_answered_once() {
+        let mut previews = PreviewWork::default();
+        // An empty URL is refused at once, so the fetch finishes before it is read.
+        previews.spawn(1, String::new());
+        let (request, result) = previews.next().await.expect("one answer");
+        assert_eq!(request, 1);
+        assert_eq!(result, Err(PreviewFailure::Refused));
+        assert!(tokio::time::timeout(WAIT, previews.next()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_request_is_never_answered() {
+        let mut previews = PreviewWork::default();
+        previews.spawn(1, String::new());
+        // The race the owner decides: a task that finished before its cancel is not answered.
+        previews.cancel(1);
+        assert!(tokio::time::timeout(WAIT, previews.next()).await.is_err());
+    }
 }
 
 impl Link<'_, '_> {
@@ -116,14 +156,12 @@ impl Link<'_, '_> {
         finished: Result<PreviewDone, JoinError>,
     ) -> Result<(), Ended> {
         match finished {
-            Ok(done) => {
-                previews.running.remove(&done.request);
-                self.control(&ControlToShell::LinkPreview {
-                    request: done.request,
-                    result: done.result,
-                })
-                .map_err(|Full| Ended::Lost)
-            }
+            Ok(done) => match previews.completed(done) {
+                Some((request, result)) => self
+                    .control(&ControlToShell::LinkPreview { request, result })
+                    .map_err(|Full| Ended::Lost),
+                None => Ok(()),
+            },
             Err(error) => match previews.failed(&error) {
                 Some(request) => self.preview_refused(request, PreviewFailure::Failed),
                 None => Ok(()),

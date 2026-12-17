@@ -46,21 +46,14 @@ struct Shown {
 }
 
 impl Previews {
-    /// Enters `reading`, retiring every other one: its cards go, and the requests still in
-    /// flight for it are returned to be cancelled. No open reading retires nothing.
-    pub(super) fn enter(&mut self, reading: Option<Reading>) -> Vec<u32> {
-        let Some(reading) = reading else {
-            return Vec::new();
-        };
-        if self
-            .reading
-            .as_ref()
-            .is_some_and(|(current, _)| *current == reading)
-        {
+    /// Enters `reading`, retiring every other one, none included: its cards go, and the
+    /// requests still in flight for it are returned to be cancelled.
+    pub(super) fn sync(&mut self, reading: Option<Reading>) -> Vec<u32> {
+        if self.reading.as_ref().map(|(current, _)| *current) == reading {
             return Vec::new();
         }
         let cancels = self.pending.drain().map(|(request, _)| request).collect();
-        self.reading = Some((reading, Shown::default()));
+        self.reading = reading.map(|reading| (reading, Shown::default()));
         cancels
     }
 
@@ -115,13 +108,21 @@ impl Previews {
 
     /// The brain answered `request`, if it still waits: a cancelled or retired one is
     /// discarded.
-    pub(super) fn settle(&mut self, request: u32, result: Result<PreviewText, PreviewFailure>) {
+    pub(super) fn settle(
+        &mut self,
+        reading: Option<Reading>,
+        request: u32,
+        result: Result<PreviewText, PreviewFailure>,
+    ) {
         let Some(asked) = self.pending.remove(&request) else {
             return;
         };
-        let Some((_, shown)) = &mut self.reading else {
+        let Some((current, shown)) = &mut self.reading else {
             return;
         };
+        if Some(*current) != reading {
+            return;
+        }
         let state = match result {
             Ok(text) => PreviewShown::Loaded(text),
             Err(_) => PreviewShown::Failed,
@@ -131,7 +132,12 @@ impl Previews {
 
     /// The request never left: its link may be tried again.
     pub(super) fn unsent(&mut self, request: u32) {
-        self.settle(request, Err(PreviewFailure::Failed));
+        let Some(asked) = self.pending.remove(&request) else {
+            return;
+        };
+        if let Some((_, shown)) = &mut self.reading {
+            shown.shown.insert(asked.url, PreviewShown::Failed);
+        }
     }
 
     /// Forgets every request in flight: a new connection answers only its own, and a later
@@ -145,10 +151,13 @@ impl Previews {
     }
 
     /// What `key`'s answer shows, by URL.
-    pub(super) fn of(&self, key: RowKey) -> Vec<(String, PreviewShown)> {
-        let Some((_, shown)) = &self.reading else {
+    pub(super) fn of(&self, reading: Option<Reading>, key: RowKey) -> Vec<(String, PreviewShown)> {
+        let Some((current, shown)) = &self.reading else {
             return Vec::new();
         };
+        if Some(*current) != reading {
+            return Vec::new();
+        }
         let Some(asked) = shown.asked.get(&key) else {
             return Vec::new();
         };
@@ -156,6 +165,26 @@ impl Previews {
             .iter()
             .filter_map(|url| Some((url.clone(), shown.shown.get(url)?.clone())))
             .collect()
+    }
+
+    /// Test fixture: files `url` under `key` showing `shown`, as a clicked and answered link.
+    #[cfg(test)]
+    pub(super) fn fixture(
+        &mut self,
+        reading: Option<Reading>,
+        key: RowKey,
+        url: &str,
+        shown: PreviewShown,
+    ) {
+        self.sync(reading);
+        let Some((_, state)) = &mut self.reading else {
+            return;
+        };
+        let asked = state.asked.entry(key).or_default();
+        if !asked.iter().any(|asked| asked == url) {
+            asked.push(url.to_owned());
+        }
+        state.shown.insert(url.to_owned(), shown);
     }
 
     /// Stops waiting for `request`: its link shows nothing until clicked again.
@@ -181,7 +210,7 @@ impl Model {
     /// The previews `key`'s answer shows, by URL. Every row of one run shares its cards, so a
     /// stored answer's row takes over from the live one under a new key.
     pub(super) fn preview_of(&self, key: RowKey) -> Vec<(String, PreviewShown)> {
-        self.previews.of(self.owner_key(key))
+        self.previews.of(self.reading(), self.owner_key(key))
     }
 
     /// The row previews are filed under: a run's rows share its cards, and an event row takes
@@ -207,6 +236,9 @@ impl Shell {
         if self.chat.0.borrow().visit.as_ref() != Some(visit) {
             return;
         }
+        // Admit the click only under the reading shown now, after retiring a replaced one.
+        self.chat.0.borrow_mut().refresh();
+        self.send_preview_cancels();
         let Some(session) = self.session.as_ref().filter(|session| session.open()) else {
             return;
         };
@@ -233,13 +265,27 @@ impl Shell {
         }
     }
 
-    /// Stops a preview fetch the brain still runs: the cards it belonged to are gone.
-    pub(crate) fn cancel_preview(&self, request: u32) {
+    /// Sends the preview cancels the model retired, keeping a refused one for the next pass.
+    /// Every retirement goes through the model's queue, so none depends on which event moved
+    /// the conversation.
+    pub(crate) fn send_preview_cancels(&self) {
+        let cancels: Vec<u32> = {
+            let mut m = self.chat.0.borrow_mut();
+            std::mem::take(&mut m.retiring)
+        };
         let Some(session) = self.session.as_ref().filter(|session| session.open()) else {
             return;
         };
-        self.link
-            .send_control(session, ControlToBrain::CancelLinkPreview { request });
+        let refused: Vec<u32> = cancels
+            .into_iter()
+            .filter(|request| {
+                !self.link.send_control(
+                    session,
+                    ControlToBrain::CancelLinkPreview { request: *request },
+                )
+            })
+            .collect();
+        self.chat.0.borrow_mut().retiring.extend(refused);
     }
 }
 
@@ -249,12 +295,6 @@ pub(crate) fn previewable(url: &str) -> bool {
     url.split_once("://").is_some_and(|(scheme, _)| {
         scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
     })
-}
-
-/// A link's host, shown on its card so page text never reads as Kumo's own.
-pub(crate) fn host(url: &str) -> &str {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    rest.split(['/', '?', '#']).next().unwrap_or(rest)
 }
 
 #[cfg(test)]
@@ -275,47 +315,51 @@ mod tests {
     #[test]
     fn a_preview_is_requested_once_and_its_answer_settles_it() {
         let mut previews = Previews::default();
-        assert_eq!(previews.enter(Some(reading(1))), Vec::<u32>::new());
+        assert_eq!(previews.sync(Some(reading(1))), Vec::<u32>::new());
         let request = previews.request(1, key(), URL).expect("a first request");
         assert_eq!(previews.request(1, key(), URL), None);
         assert_eq!(
-            previews.of(key()),
+            previews.of(Some(reading(1)), key()),
             vec![(URL.to_owned(), PreviewShown::Loading)]
         );
         let text = PreviewText {
             title: Some("Title".into()),
             description: None,
+            ..PreviewText::default()
         };
-        previews.settle(request, Ok(text.clone()));
+        previews.settle(Some(reading(1)), request, Ok(text.clone()));
         assert_eq!(
-            previews.of(key()),
+            previews.of(Some(reading(1)), key()),
             vec![(URL.to_owned(), PreviewShown::Loaded(text))]
         );
         // A second answer for the same number changes nothing.
-        previews.settle(request, Err(PreviewFailure::Failed));
-        assert!(matches!(previews.of(key())[0].1, PreviewShown::Loaded(_)));
+        previews.settle(Some(reading(1)), request, Err(PreviewFailure::Failed));
+        assert!(matches!(
+            previews.of(Some(reading(1)), key())[0].1,
+            PreviewShown::Loaded(_)
+        ));
     }
 
     #[test]
     fn a_shared_link_shows_under_every_row_that_asked() {
         let mut previews = Previews::default();
-        previews.enter(Some(reading(1)));
+        previews.sync(Some(reading(1)));
         let second = RowKey::Answer(RunId(2));
         let request = previews.request(1, key(), URL).expect("a first request");
         // The second row shares the fetch, and still records that it asked.
         assert_eq!(previews.request(1, second, URL), None);
-        previews.settle(request, Ok(PreviewText::default()));
-        assert_eq!(previews.of(second).len(), 1);
+        previews.settle(Some(reading(1)), request, Ok(PreviewText::default()));
+        assert_eq!(previews.of(Some(reading(1)), second).len(), 1);
     }
 
     #[test]
     fn a_failed_preview_can_be_tried_again() {
         let mut previews = Previews::default();
-        previews.enter(Some(reading(1)));
+        previews.sync(Some(reading(1)));
         let request = previews.request(1, key(), URL).expect("a first request");
-        previews.settle(request, Err(PreviewFailure::Failed));
+        previews.settle(Some(reading(1)), request, Err(PreviewFailure::Failed));
         assert_eq!(
-            previews.of(key()),
+            previews.of(Some(reading(1)), key()),
             vec![(URL.to_owned(), PreviewShown::Failed)]
         );
         assert!(previews.request(1, key(), URL).is_some());
@@ -324,46 +368,47 @@ mod tests {
     #[test]
     fn a_disconnect_forgets_requests_in_flight() {
         let mut previews = Previews::default();
-        previews.enter(Some(reading(1)));
+        previews.sync(Some(reading(1)));
         let request = previews.request(1, key(), URL).expect("a request");
         previews.disconnected();
         // A late answer from the old connection must not settle it.
-        previews.settle(request, Ok(PreviewText::default()));
-        assert_eq!(previews.of(key()), Vec::new());
+        previews.settle(Some(reading(1)), request, Ok(PreviewText::default()));
+        assert_eq!(previews.of(Some(reading(1)), key()), Vec::new());
         assert!(previews.request(1, key(), URL).is_some());
     }
 
     #[test]
     fn a_new_reading_retires_the_old_ones_cards_and_requests() {
         let mut previews = Previews::default();
-        previews.enter(Some(reading(1)));
+        previews.sync(Some(reading(1)));
         let request = previews.request(1, key(), URL).expect("a request");
-        assert_eq!(previews.enter(Some(reading(2))), vec![request]);
-        assert_eq!(previews.of(key()), Vec::new());
+        assert_eq!(previews.sync(Some(reading(2))), vec![request]);
+        assert_eq!(previews.of(Some(reading(2)), key()), Vec::new());
         // The old history's answer arrives late: it must not resurface under a reused key.
-        previews.settle(request, Ok(PreviewText::default()));
-        assert_eq!(previews.of(key()), Vec::new());
-        // Nothing open retires nothing.
-        assert_eq!(previews.enter(None), Vec::<u32>::new());
+        previews.settle(Some(reading(2)), request, Ok(PreviewText::default()));
+        assert_eq!(previews.of(Some(reading(2)), key()), Vec::new());
+        // No open reading retires the cards too.
+        previews.sync(None);
+        assert_eq!(previews.of(None, key()), Vec::new());
     }
 
     #[test]
     fn leaving_a_visit_cancels_its_requests() {
         let mut previews = Previews::default();
-        previews.enter(Some(reading(1)));
+        previews.sync(Some(reading(1)));
         let request = previews.request(7, key(), URL).expect("a request");
         assert_eq!(previews.leave(8), Vec::<u32>::new());
         assert_eq!(previews.leave(7), vec![request]);
-        assert_eq!(previews.of(key()), Vec::new());
+        assert_eq!(previews.of(Some(reading(1)), key()), Vec::new());
     }
 
     #[test]
     fn clearing_the_chat_forgets_its_cards_and_requests() {
         let mut previews = Previews::default();
-        previews.enter(Some(reading(1)));
+        previews.sync(Some(reading(1)));
         let request = previews.request(1, key(), URL).expect("a request");
         assert_eq!(previews.clear(), vec![request]);
-        assert_eq!(previews.of(key()), Vec::new());
+        assert_eq!(previews.of(Some(reading(1)), key()), Vec::new());
         // The reading stays, so a new click starts a new request.
         assert!(previews.request(1, key(), URL).is_some());
         // A request with no reading yet is not started.
@@ -377,12 +422,5 @@ mod tests {
         assert!(!previewable("mailto:someone@example.com"));
         assert!(!previewable("#anchor"));
         assert!(!previewable("file:///etc/passwd"));
-    }
-
-    #[test]
-    fn a_links_host_is_shown() {
-        assert_eq!(host("https://example.com/a/b?q#f"), "example.com");
-        assert_eq!(host("http://example.com:8080"), "example.com:8080");
-        assert_eq!(host("https://example.com"), "example.com");
     }
 }

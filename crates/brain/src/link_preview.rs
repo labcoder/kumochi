@@ -115,6 +115,12 @@ impl Fetcher {
     }
 
     async fn follow(&self, url: &str) -> Result<PreviewText, PreviewFailure> {
+        // The macOS TLS boundary refuses a request outside the platform's connect scope.
+        #[cfg(test)]
+        assert!(
+            crate::platform::in_connect_scope(),
+            "a preview fetch runs under the connect scope"
+        );
         let mut url = parse(url)?;
         for _ in 0..=MAX_REDIRECTS {
             let client = self.client(&url).await?;
@@ -139,7 +145,9 @@ impl Fetcher {
             if !response.status().is_success() {
                 return Err(PreviewFailure::Failed);
             }
-            return read(response).await;
+            let mut text = read(response).await?;
+            text.host = Some(authority(&url));
+            return Ok(text);
         }
         Err(PreviewFailure::Refused)
     }
@@ -305,6 +313,15 @@ fn special_v6(ip: Ipv6Addr) -> bool {
         || (a == 0x2001 && b == 0x0db8)
         || (a == 0x2001 && b == 0)
         || a == 0x2002
+}
+
+/// The host a page was read from, with its port when it isn't the scheme's default.
+fn authority(url: &Url) -> String {
+    let host = url.host_str().unwrap_or_default();
+    match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    }
 }
 
 /// Reads a bounded HTML response's Open Graph text.

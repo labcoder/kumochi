@@ -11,6 +11,8 @@ pub const MAX_URL_BYTES: usize = 2048;
 pub const MAX_TITLE_CHARS: usize = 200;
 /// The most characters a preview's description keeps.
 pub const MAX_DESCRIPTION_CHARS: usize = 500;
+/// The most characters the host a preview came from keeps.
+pub const MAX_HOST_CHARS: usize = 255;
 
 /// A link's address, carried to the brain for a preview the user asked to load.
 ///
@@ -59,6 +61,8 @@ pub struct PreviewText {
     pub title: Option<String>,
     /// The page's `og:description`.
     pub description: Option<String>,
+    /// The host, with a non-default port, the text was read from after any redirects.
+    pub host: Option<String>,
 }
 
 impl PreviewText {
@@ -74,19 +78,31 @@ impl<'de> Deserialize<'de> for PreviewText {
         struct AsSent {
             title: Option<String>,
             description: Option<String>,
+            host: Option<String>,
         }
 
-        let AsSent { title, description } = AsSent::deserialize(deserializer)?;
+        let AsSent {
+            title,
+            description,
+            host,
+        } = AsSent::deserialize(deserializer)?;
         let over = |text: &Option<String>, limit| {
             text.as_ref()
                 .is_some_and(|text| text.chars().count() > limit)
         };
-        if over(&title, MAX_TITLE_CHARS) || over(&description, MAX_DESCRIPTION_CHARS) {
+        if over(&title, MAX_TITLE_CHARS)
+            || over(&description, MAX_DESCRIPTION_CHARS)
+            || over(&host, MAX_HOST_CHARS)
+        {
             return Err(<D::Error as serde::de::Error>::custom(
                 "preview text over its limit",
             ));
         }
-        Ok(Self { title, description })
+        Ok(Self {
+            title,
+            description,
+            host,
+        })
     }
 }
 
@@ -101,6 +117,7 @@ impl fmt::Debug for PreviewText {
                 "description_chars",
                 &self.description.as_ref().map(|s| s.chars().count()),
             )
+            .field("host_chars", &self.host.as_ref().map(|s| s.chars().count()))
             .finish()
     }
 }
@@ -148,6 +165,7 @@ mod tests {
         let text = PreviewText {
             title: Some(format!("Title {MARKER}")),
             description: Some(format!("Description {MARKER}")),
+            host: Some(format!("{MARKER}.example")),
         };
         assert_absent(&format!("{url:?}"));
         assert_absent(&format!("{text:?}"));
@@ -170,14 +188,30 @@ mod tests {
         assert!(postcard::from_bytes::<PreviewUrl>(&string(MAX_URL_BYTES)).is_ok());
         assert!(postcard::from_bytes::<PreviewUrl>(&string(MAX_URL_BYTES + 1)).is_err());
         assert!(postcard::from_bytes::<PreviewUrl>(&string(0)).is_err());
-        let text =
-            |title: Option<String>, description: Option<String>| PreviewText { title, description };
+        let text = |title: Option<String>, description: Option<String>, host: Option<String>| {
+            PreviewText {
+                title,
+                description,
+                host,
+            }
+        };
         let cases = [
-            (text(Some("é".repeat(MAX_TITLE_CHARS)), None), true),
-            (text(Some("é".repeat(MAX_TITLE_CHARS + 1)), None), false),
-            (text(None, Some("d".repeat(MAX_DESCRIPTION_CHARS))), true),
+            (text(Some("é".repeat(MAX_TITLE_CHARS)), None, None), true),
             (
-                text(None, Some("d".repeat(MAX_DESCRIPTION_CHARS + 1))),
+                text(Some("é".repeat(MAX_TITLE_CHARS + 1)), None, None),
+                false,
+            ),
+            (
+                text(None, Some("d".repeat(MAX_DESCRIPTION_CHARS)), None),
+                true,
+            ),
+            (
+                text(None, Some("d".repeat(MAX_DESCRIPTION_CHARS + 1)), None),
+                false,
+            ),
+            (text(None, None, Some("h".repeat(MAX_HOST_CHARS))), true),
+            (
+                text(None, None, Some("h".repeat(MAX_HOST_CHARS + 1))),
                 false,
             ),
         ];

@@ -23,7 +23,7 @@ use nsh_core::geometry::{Length, bounds, point, size};
 
 use super::row::caption;
 use crate::platform::shell::chat::Input;
-use crate::platform::shell::chat::{PreviewShown, host, previewable};
+use crate::platform::shell::chat::{PreviewShown, previewable};
 use crate::ui::theme::{Size, Tone, length};
 
 /// The schemes an answer's link may open; the app's `openUrl` grant holds the same.
@@ -285,14 +285,14 @@ fn previews(
     strings: &Rc<Strings>,
 ) -> impl IntoElement + use<> {
     let mut rows = view().flex_col().gap(px(4.0));
-    for (url, shown) in conversation.previews(key) {
-        rows = rows.child(preview(&url, shown, strings));
+    for (_, shown) in conversation.previews(key) {
+        rows = rows.child(preview(shown, strings));
     }
     rows
 }
 
 /// One preview: the link's host with its title and description, or what became of the request.
-fn preview(url: &str, shown: PreviewShown, strings: &Rc<Strings>) -> impl IntoElement + use<> {
+fn preview(shown: PreviewShown, strings: &Rc<Strings>) -> impl IntoElement + use<> {
     let strings = Rc::clone(strings);
     match shown {
         PreviewShown::Loading => caption(strings.get(Text::ChatLoadingPreview)).into_element(),
@@ -303,13 +303,15 @@ fn preview(url: &str, shown: PreviewShown, strings: &Rc<Strings>) -> impl IntoEl
                 .gap(px(2.0))
                 .p(px(length(Size::GapCard, 8.0)))
                 .rounded(px(length(Size::RadiusCard, 8.0)))
-                .bg(|| theme().card)
-                .child(
-                    text(host(url).to_owned())
+                .bg(|| theme().card);
+            if let Some(host) = &loaded.host {
+                card = card.child(
+                    text(host.clone())
                         .text_size(|| px(length(Size::TextCaption, 12.0)))
                         .line_height(|| px(length(Size::LeadingCaption, 16.0)))
                         .text_color(|| theme().muted_foreground),
                 );
+            }
             if let Some(title) = loaded.title {
                 card = card.child(text(title).text_color(|| theme().foreground));
             }

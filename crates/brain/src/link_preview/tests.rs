@@ -129,6 +129,7 @@ async fn a_preview_reads_the_open_graph_text() {
         Ok(PreviewText {
             title: Some("Kumochi & friends".into()),
             description: Some("A local-first presence.".into()),
+            host: Some(format!("127.0.0.1:{}", fixture.addr.port())),
         })
     );
 }
@@ -189,6 +190,20 @@ async fn a_fetcher_without_a_fixture_refuses_loopback() {
     assert_eq!(
         Fetcher::new().load("http://127.0.0.1:9/").await,
         Err(PreviewFailure::Refused)
+    );
+}
+
+#[tokio::test]
+async fn the_final_host_is_reported_after_a_redirect() {
+    let fixture = Fixture::start().await;
+    let fetcher = fixture.fetcher().named("preview.test", vec![fixture.addr]);
+    let url = format!(
+        "http://preview.test:{}/redirect-elsewhere",
+        fixture.addr.port()
+    );
+    assert_eq!(
+        fetcher.load(&url).await.map(|text| text.host),
+        Ok(Some(format!("127.0.0.1:{}", fixture.addr.port())))
     );
 }
 
@@ -388,6 +403,7 @@ fn open_graph_reads_the_first_title_and_description() {
         PreviewText {
             title: Some("First & best".into()),
             description: Some("Plain".into()),
+            ..PreviewText::default()
         }
     );
     assert!(open_graph("<p>Nothing here</p>").is_empty());
