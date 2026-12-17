@@ -183,7 +183,7 @@ pub enum Input {
         /// The thread it was read for.
         thread: ThreadId,
         /// The scene's chunks in order, or a fixed refusal.
-        chunks: Result<Vec<kumochi_protocol::message::SceneSnapshotChunk>, ()>,
+        chunks: Result<Vec<kumochi_protocol::message::ScenePreviewChunk>, ()>,
     },
     /// Read one admitted batch without changing a run.
     ReadCards {
@@ -680,7 +680,7 @@ pub enum Effect {
         /// The admitted preview.
         key: PageKey,
         /// The scene's chunks in order, or a fixed refusal.
-        chunks: Result<Vec<kumochi_protocol::message::SceneSnapshotChunk>, ()>,
+        chunks: Result<Vec<kumochi_protocol::message::ScenePreviewChunk>, ()>,
     },
     /// Deliver a bounded card result under its original admission.
     Cards {
@@ -739,6 +739,12 @@ pub enum Effect {
     RevokeScenes {
         /// The scenes.
         scenes: Vec<SceneId>,
+    },
+    /// End every unfinished history preview of `thread`, or of every thread, with its one
+    /// refusal: a Clear or an erase was asked, and owns that history from now.
+    RetirePreviews {
+        /// The thread, or none for all.
+        thread: Option<ThreadId>,
     },
     /// Retire reads for the cleared chat before reporting its commit.
     RevokeMainReads {

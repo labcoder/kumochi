@@ -166,6 +166,8 @@ pub(crate) struct ScenePreview {
     pub(crate) header: SceneHeader,
     pub(crate) log: Vec<SceneEvent>,
     pub(crate) revision: u32,
+    /// The steps the replay keeps, which the stream's descriptor carries.
+    pub(crate) committed: u32,
 }
 
 impl Snapshot<'_> {
@@ -227,7 +229,8 @@ impl Snapshot<'_> {
         else {
             return Ok(None);
         };
-        if begin.surface == Surface::Screen || begin.display.is_some() {
+        // Settled overlays only: a screen scene's boxes were never stored.
+        if begin.surface != Surface::Overlay || begin.display.is_some() {
             return Ok(None);
         }
         let mut reading = Reading {
@@ -248,12 +251,18 @@ impl Snapshot<'_> {
         )?;
         let mut rows = query.query(params![thread, scene, cap])?;
         while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
             let kind = row.get_ref(1)?.as_str().map_err(|_| StoreError::Drawing)?;
-            let named = row.get_ref(2)?.as_i64().ok();
+            // As in recovery, a row can only belong to a scene that began before it.
+            let named = row
+                .get_ref(2)?
+                .as_i64()
+                .ok()
+                .filter(|named| (1..id).contains(named));
             let bytes = row.get_ref(3)?.as_blob().ok();
             match named {
                 Some(named) if named == scene => {}
-                // A row naming no scene might be this one's, so nothing after it is trusted.
+                // A row naming no possible scene might be this one's, so nothing is trusted.
                 None => return Ok(None),
                 Some(_) => continue,
             }
@@ -264,17 +273,27 @@ impl Snapshot<'_> {
         if reading.revision == 0 {
             return Ok(None);
         }
-        if kumochi_scene::state::SceneState::replay(reading.header.begin.clone(), &reading.log)
-            .is_err()
-        {
+        let Some(committed) = still(&reading.header.begin, &reading.log) else {
             return Ok(None);
-        }
+        };
         Ok(Some(ScenePreview {
             header: reading.header,
             log: reading.log,
             revision: reading.revision,
+            committed,
         }))
     }
+}
+
+/// The steps a stored log keeps, replayed as recovery replays it, final budgets included. None
+/// when it doesn't replay or leaves nothing to show, such as after a zero cut, which recovery
+/// skips too.
+fn still(begin: &kumochi_scene::Begin, log: &[SceneEvent]) -> Option<u32> {
+    kumochi_scene::state::SceneState::replay_all(&[(begin, log)])
+        .ok()
+        .and_then(|(states, _)| states.into_iter().next())
+        .filter(|state| !state.is_cleared() && state.object_count() > 0)
+        .and_then(|state| u32::try_from(state.committed()).ok())
 }
 
 fn write_step(

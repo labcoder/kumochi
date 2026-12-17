@@ -4,7 +4,9 @@
 
 use std::sync::Arc;
 
-use kumochi_protocol::message::{MAX_PENDING_PAGES, ScenePreviewPart, SceneSnapshotChunk};
+use kumochi_protocol::message::{
+    MAX_PENDING_PAGES, ScenePreviewChunk, ScenePreviewPart, SceneSnapshotChunk,
+};
 use kumochi_scene::{Record, SceneEvent};
 
 use super::*;
@@ -104,16 +106,20 @@ async fn whole(
     request: u32,
 ) -> Vec<SceneSnapshotChunk> {
     let mut chunks = Vec::new();
+    let mut descriptors = Vec::new();
     let mut bytes = 0;
     loop {
         let (answered, part, len) = next_part(output).await;
         assert_eq!(answered, request);
         bytes += len;
         send(shell, &DataToBrain::Credit { bytes: len }).await;
-        let ScenePreviewPart::Chunk(chunk) = part else {
+        let ScenePreviewPart::Chunk(ScenePreviewChunk { descriptor, chunk }) = part else {
             panic!("refused")
         };
         let last = chunk.last;
+        if let Some(descriptor) = descriptor {
+            descriptors.push(descriptor);
+        }
         chunks.push(chunk);
         if last {
             break;
@@ -122,6 +128,15 @@ async fn whole(
     assert!(
         usize::try_from(bytes).expect("fits") > WINDOW,
         "the stream outgrew one window of credit"
+    );
+    let entries = chunks.iter().map(|chunk| chunk.events.len()).sum::<usize>();
+    assert_eq!(
+        descriptors
+            .iter()
+            .map(|d| (d.scene, d.revision, d.committed, usize::from(d.log_entries)))
+            .collect::<Vec<_>>(),
+        [(chunks[0].scene, 10, 10, entries)],
+        "one descriptor, in chunk zero, with the stream's counts"
     );
     chunks
 }
@@ -163,9 +178,9 @@ fn preview_carriers_never_print_drawing_content() {
         "layout_version":2
     }))
     .expect("header");
-    let chunks = crate::drawing::chunked(
+    let chunks = crate::drawing::preview_chunks(
         SceneId(3),
-        1,
+        (1, 1),
         header,
         &[SceneEvent::Step {
             revision: 1,
@@ -190,6 +205,7 @@ fn preview_carriers_never_print_drawing_content() {
     };
     let mut queue = DataQueue::new(1 << 20);
     let admitted = queue.admit_preview(1, 7, THREAD).expect("admitted");
+    assert!(queue.dispatch_preview(&admitted));
     queue.push_preview(&admitted, Ok(chunks));
     let debug = format!("{op:?} {input:?} {effect:?} {queue:?}");
     crate::test_support::assert_no_preview(&debug, marker);
@@ -244,7 +260,7 @@ async fn a_settled_scene_streams_against_credit_and_a_newer_request_refuses_the_
         send(&mut shell, &ask(2, scene)).await;
         let (request, part, _) = next_part(&mut output).await;
         assert_eq!(request, 2);
-        assert!(matches!(part, ScenePreviewPart::Chunk(chunk) if chunk.ordinal == 0));
+        assert!(matches!(part, ScenePreviewPart::Chunk(part) if part.chunk.ordinal == 0));
         send(&mut shell, &ask(3, scene)).await;
         let mut ordinal = 0;
         loop {
@@ -253,7 +269,7 @@ async fn a_settled_scene_streams_against_credit_and_a_newer_request_refuses_the_
             send(&mut shell, &DataToBrain::Credit { bytes: len }).await;
             match part {
                 ScenePreviewPart::Refused => break,
-                ScenePreviewPart::Chunk(chunk) => {
+                ScenePreviewPart::Chunk(ScenePreviewChunk { chunk, .. }) => {
                     ordinal += 1;
                     assert_eq!(chunk.ordinal, ordinal);
                     assert!(!chunk.last, "never finished");
@@ -272,7 +288,7 @@ async fn a_settled_scene_streams_against_credit_and_a_newer_request_refuses_the_
         send(&mut shell, &ask(5, scene)).await;
         let (request, part, len) = next_part(&mut output).await;
         assert_eq!(request, 5);
-        assert!(matches!(part, ScenePreviewPart::Chunk(chunk) if chunk.ordinal == 0));
+        assert!(matches!(part, ScenePreviewPart::Chunk(part) if part.chunk.ordinal == 0));
         let delete = ControlToBrain::DeleteThread {
             thread: THREAD,
             after_turns: 0,
@@ -299,7 +315,7 @@ async fn a_settled_scene_streams_against_credit_and_a_newer_request_refuses_the_
             send(&mut shell, &DataToBrain::Credit { bytes: len }).await;
             match part {
                 ScenePreviewPart::Refused => break,
-                ScenePreviewPart::Chunk(chunk) => assert!(!chunk.last, "never finished"),
+                ScenePreviewPart::Chunk(part) => assert!(!part.chunk.last, "never finished"),
             }
         }
         timeout(PATIENCE, async {

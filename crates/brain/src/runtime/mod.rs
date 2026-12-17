@@ -1386,6 +1386,12 @@ impl Brain {
                 return None;
             }
         }
+        if let Input::ReadScenePreview { key, .. } = &input
+            && (key.epoch != self.epoch || !link.queue.borrow_mut().dispatch_preview(key))
+        {
+            link.ready.notify_one();
+            return None;
+        }
         if let Input::ScenePreviewRead { key, .. } = &input {
             if key.epoch != self.epoch || !link.queue.borrow().accepts_preview(key) {
                 return None;
@@ -1479,6 +1485,8 @@ impl Brain {
             let first_pcm_due = first_pcm.is_some_and(|due| due.at <= Instant::now());
             let send_due = self.next_send_deadline();
             let take_engine = link.queue.borrow().bytes() < DATA_CAP;
+            let owes_preview = take_engine && link.queue.borrow().owes_preview();
+            let streams_preview = link.queue.borrow().streams_preview();
             let take_turns = self.admits_turn(&link);
             let feed = Self::feeds(&link);
             let input = select_connection!(WATCH_FATAL, [
@@ -1585,7 +1593,13 @@ impl Brain {
                     }
                 }
                 Some(input) = self.engine_events.recv(), if take_engine => input,
-                () = room.notified(), if !take_engine => continue,
+                // After live engine work: a preview takes only room it leaves.
+                () = std::future::ready(()), if owes_preview => {
+                    link.queue.borrow_mut().feed_owed();
+                    link.ready.notify_one();
+                    continue;
+                }
+                () = room.notified(), if !take_engine || streams_preview => continue,
                 () = sleep_until(self.retry_at) => {
                     self.retry_at = None;
                     Input::Retry
@@ -2202,6 +2216,15 @@ impl Brain {
                         shell.queue.borrow_mut().revoke_scenes(&scenes);
                     }
                 }
+                Effect::RetirePreviews { thread } => {
+                    if let Some(shell) = link.as_deref_mut() {
+                        shell
+                            .queue
+                            .borrow_mut()
+                            .retire_previews(|owner| thread.is_none_or(|thread| thread == owner));
+                        shell.ready.notify_one();
+                    }
+                }
                 Effect::RevokeMainReads { thread } => {
                     if let Some(shell) = link.as_deref_mut() {
                         let revoked = shell.queue.borrow_mut().revoke_thread_reads(thread).is_ok();
@@ -2686,6 +2709,9 @@ async fn write_data(
             }
         }
         queue.borrow_mut().wrote();
+        if queue.borrow().owes_preview() {
+            room.notify_one();
+        }
     }
 }
 

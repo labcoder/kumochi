@@ -288,10 +288,12 @@ request bound; the line's `Debug` shows only its length, and it is never logged.
 
 History reads one scene back on the page reader, in one snapshot, to show it again
 ([IPC](ipc.md#a-stored-scene-for-history)). It answers only for a live thread's settled scene:
-one with a later `scene_cleared`, a typed `scene_begin` at the current layout version that isn't
-a screen scene, and a full ordered log within recovery's caps that replays. Anything else,
-including a row in the thread naming no scene after it began, reads as nothing to show. It
-never clears or writes; a failed history read leaves the scene as it is.
+one with a later `scene_cleared`, a typed overlay `scene_begin` at the current layout version,
+and a full ordered log within recovery's caps that replays as recovery replays it, final budgets
+included, and leaves something to show: a zero cut, or one revealing no object, doesn't. Anything
+else, including a row in the thread naming no scene that began before it, reads as nothing to
+show, so a damaged cut can't bring back the steps it discarded. It never clears or writes; a
+failed history read leaves the scene as it is.
 
 Recovery reads the newest four uncleared scenes of live threads and their full ordered logs,
 then replays the survivors together against one global budget. A corrupt, oversized,

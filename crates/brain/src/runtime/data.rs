@@ -9,7 +9,7 @@ use crate::coordinator::{CardRead, Cards, PageKey};
 use crate::recall::control::{CancelOnDrop, Control, READ_TIME};
 use kumochi_protocol::message::{
     DataToShell, DraftId, IssueCardsStatus, MAX_ISSUE_CARDS, MAX_PENDING_PAGES, RunId, SceneId,
-    ScenePreviewPart, SceneSnapshotChunk, ThreadId,
+    ScenePreviewChunk, ScenePreviewPart, ThreadId,
 };
 use kumochi_scene::text::Bounded;
 
@@ -95,7 +95,12 @@ struct Admitted {
     cards: Option<Arc<Cards>>,
     thread: Option<ThreadId>,
     /// A history scene preview's chunks not yet queued; `Some` only for a preview.
-    preview: Option<VecDeque<SceneSnapshotChunk>>,
+    preview: Option<VecDeque<ScenePreviewChunk>>,
+    /// The preview's last chunk was written and its next waits for room, after live work.
+    owed: bool,
+    /// The core took the request's input. Until then a retired preview's refusal waits, so its
+    /// slot stays held while the input still fills the admission channel.
+    dispatched: bool,
 }
 
 impl DataQueue {
@@ -230,6 +235,8 @@ impl DataQueue {
             cards: None,
             thread,
             preview: None,
+            owed: false,
+            dispatched: true,
         });
         Some(key)
     }
@@ -245,8 +252,29 @@ impl DataQueue {
     ) -> Option<PageKey> {
         self.retire_previews(|_| true);
         let key = self.admit_thread_page(epoch, request, Some(thread))?;
-        self.pages.last_mut()?.preview = Some(VecDeque::new());
+        let page = self.pages.last_mut()?;
+        page.preview = Some(VecDeque::new());
+        page.dispatched = false;
         Some(key)
+    }
+
+    /// The core took a preview request's input: whether to read it. One retired meanwhile gets
+    /// its refusal now, which frees its slot once written.
+    pub(crate) fn dispatch_preview(&mut self, key: &PageKey) -> bool {
+        let Some(page) = self
+            .pages
+            .iter_mut()
+            .find(|page| page.preview.is_some() && page.key == *key)
+        else {
+            return false;
+        };
+        page.dispatched = true;
+        if !page.queued {
+            return true;
+        }
+        let thread = page.thread.expect("a preview names its thread");
+        self.push(Owner::PreviewDone(key.token), refused(key.request, thread));
+        false
     }
 
     pub(crate) fn accepts_preview(&self, key: &PageKey) -> bool {
@@ -262,7 +290,7 @@ impl DataQueue {
     pub(crate) fn push_preview(
         &mut self,
         key: &PageKey,
-        chunks: Result<Vec<SceneSnapshotChunk>, ()>,
+        chunks: Result<Vec<ScenePreviewChunk>, ()>,
     ) {
         if !self.accepts_preview(key) {
             return;
@@ -296,7 +324,7 @@ impl DataQueue {
         let Some(chunk) = page.preview.as_mut().and_then(VecDeque::pop_front) else {
             return;
         };
-        let owner = if chunk.last {
+        let owner = if chunk.chunk.last {
             Owner::PreviewDone(token)
         } else {
             Owner::Preview(token)
@@ -335,6 +363,10 @@ impl DataQueue {
             drop(std::mem::replace(&mut page.cancel, CancelOnDrop(terminal)));
             page.queued = true;
             page.preview = Some(VecDeque::new());
+            page.owed = false;
+            if !page.dispatched {
+                continue;
+            }
             let thread = page.thread.expect("a preview names its thread");
             terminals.push((token, refused(page.key.request, thread)));
         }
@@ -622,10 +654,43 @@ impl DataQueue {
             Some(Owner::Page(token) | Owner::CardsDone(token) | Owner::PreviewDone(token)) => {
                 self.pages.retain(|page| page.key.token != token);
             }
-            Some(Owner::Preview(token)) => self.feed_preview(token),
+            Some(Owner::Preview(token)) => {
+                if let Some(page) = self.pages.iter_mut().find(|page| page.key.token == token) {
+                    page.owed = page
+                        .preview
+                        .as_ref()
+                        .is_some_and(|chunks| !chunks.is_empty());
+                }
+            }
             _ => {}
         }
         self.waiting_since = None;
+    }
+
+    /// A preview's next chunk waits for the core, which serves live work first.
+    pub(crate) fn owes_preview(&self) -> bool {
+        self.pages.iter().any(|page| page.owed)
+    }
+
+    /// Whether a preview still has chunks to send, so the core listens for the writer's wake.
+    pub(crate) fn streams_preview(&self) -> bool {
+        self.pages.iter().any(|page| {
+            page.preview
+                .as_ref()
+                .is_some_and(|chunks| !chunks.is_empty())
+        })
+    }
+
+    /// Queues each owed preview's next chunk while the queue is under the data watermark.
+    pub(crate) fn feed_owed(&mut self) {
+        while self.bytes < super::DATA_CAP {
+            let Some(page) = self.pages.iter_mut().find(|page| page.owed) else {
+                return;
+            };
+            page.owed = false;
+            let token = page.key.token;
+            self.feed_preview(token);
+        }
     }
 
     /// Whether bytes have waited without progress for [`STALL`] or longer.

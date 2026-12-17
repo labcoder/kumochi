@@ -1205,7 +1205,7 @@ apart from the live scenes and their recovery.
 | Message | Pipe | Fields |
 |---|---|---|
 | `ScenePreviewRequest` | Data, shell to brain (tag 13) | `request`, `thread`, `scene` |
-| `ScenePreview` | Data, brain to shell (tag 30) | `request`, `thread`, `part`: `Chunk(SceneSnapshotChunk)` or `Refused` |
+| `ScenePreview` | Data, brain to shell (tag 30) | `request`, `thread`, `part`: `Chunk(ScenePreviewChunk)` or `Refused` |
 
 ```mermaid
 sequenceDiagram
@@ -1224,26 +1224,32 @@ sequenceDiagram
   Q->>S: last Chunk or Refused, which frees the slot
 ```
 
-- **What it shows.** Only a settled overlay or inline scene of a live thread: one a durable
-  `scene_cleared` ended, with a typed begin at the current layout and a whole log that replays,
-  cuts included. Its `SceneSnapshotChunk`s are the ones recovery sends (header in chunk 0,
-  ordinals in order, `last` on the final one), so the shell installs the replayed final still,
-  never the steps a cut discarded. A scene still live, another thread's, a legacy marker, a screen
-  scene (its boxes were never stored) or one whose rows don't read or don't replay is `Refused`.
-  The read never clears or writes anything.
+- **What it shows.** Only a settled overlay scene of a live thread: one a durable
+  `scene_cleared` ended, with a typed begin at the current layout and a whole log that replays
+  under recovery's final budgets, cuts included, and leaves something to show. Each
+  `ScenePreviewChunk` carries a `SceneSnapshotChunk` as recovery sends it (header in chunk 0,
+  ordinals in order, `last` on the final one), and chunk 0 also carries the scene's
+  `SceneDescriptorV1`, so the shell checks the lifetime revision, retained count and log length
+  as recovery does, then installs the replayed final still, never the steps a cut discarded. A
+  scene still live, another thread's, a legacy marker, an inline or screen scene (a screen's boxes
+  were never stored), one cut to nothing, or one whose rows don't read, name an impossible scene
+  or don't replay is `Refused`. The read never clears or writes anything.
 - **Admission.** The request takes one of the four unanswered-read slots pages use, with the
   same 2 s [guess] lease from admission to its terminal's write; a fifth, or a request id
   already outstanding, ends the connection as broken. One preview is outstanding at a time: a
   newer request ends every older one.
-- **Credit.** Each chunk is its own frame under the ordinary data credit, and the next is queued
-  only once the one before is written, so a preview never fills the queue ahead of live drawing,
-  and a scene larger than the credit window streams as the shell credits each chunk on receipt.
+- **Credit.** Each chunk is its own frame under the ordinary data credit. The next is owed once
+  the one before is written, and the core queues it after live engine work, only while the queue
+  is under the data watermark, so a preview never fills the queue ahead of live drawing, and a
+  scene larger than the credit window streams as the shell credits each chunk on receipt.
   A chunk that doesn't fit the actual frame turns the preview into `Refused`.
 - **Exactly one terminal.** Each request ends with its `last` chunk or one `Refused`, and its
-  slot frees only when that frame is written. A newer request, a main chat Clear's commit or a
-  hidden task's delete answer cancels the read, drops the chunks not yet written and queues
-  `Refused`, unless the last chunk is already being written. A shell ignores parts of a request
-  it superseded, so a partial preview never installs.
+  slot frees only when that frame is written. A newer request, a main chat Clear once accepted,
+  Delete everything once fenced, or a hidden task's delete answer cancels the read, drops the
+  chunks not yet written and queues `Refused`, unless the last chunk is already being written.
+  A request ended before the core took its input gets its `Refused` when the core takes it, so
+  its slot stays held while the input still waits in the four-place admission channel. A shell
+  ignores parts of a request it superseded, so a partial preview never installs.
 - **Refused while owned.** A thread being deleted or cleared, or any thread while Delete
   everything is fenced, is refused at the request and again when its read finishes. The end of
   the connection drops every admission, cancelling a read still running, and a read finished for

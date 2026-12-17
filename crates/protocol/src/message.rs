@@ -60,7 +60,8 @@ pub use pages::{
 };
 pub use scenes::{
     MAX_SCENE_LOG_ENTRIES, MAX_SCENE_SNAPSHOT_BYTES, MAX_SCENE_STAGING_BYTES, SceneCut, SceneCuts,
-    SceneDataError, SceneDescriptorV1, SceneFailure, SceneHeader, SceneSnapshotChunk,
+    SceneDataError, SceneDescriptorV1, SceneFailure, SceneHeader, ScenePreviewChunk,
+    SceneSnapshotChunk,
 };
 pub use settings::{
     AppearanceSettings, AssistantName, Backdrop, DEFAULT_HOLD_TO_TALK, DEFAULT_SCREEN_HOLDS,
@@ -1492,8 +1493,8 @@ pub enum DataToShell {
 /// One part of [`DataToShell::ScenePreview`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ScenePreviewPart {
-    /// A piece of the scene's settled log, its header only in ordinal zero.
-    Chunk(SceneSnapshotChunk),
+    /// A piece of the scene's settled log, its header and descriptor only in ordinal zero.
+    Chunk(ScenePreviewChunk),
     /// The scene can't be shown again; no part follows.
     Refused,
 }
@@ -1957,7 +1958,10 @@ mod tests {
 
         use kumochi_scene::SceneEvent;
 
-        use super::{ScenePreviewPart, SceneSnapshotChunk};
+        use super::{
+            SceneDataError, SceneDescriptorV1, ScenePreviewChunk, ScenePreviewPart,
+            SceneSnapshotChunk,
+        };
 
         let encode = |message: &DataToBrain| postcard::to_allocvec(message).expect("encodes");
         assert_eq!(
@@ -1991,10 +1995,38 @@ mod tests {
         }))
         .expect("header");
         let chunk = chunk(Some(header));
+        let described = |scene, revision: u32| {
+            let entries = u16::try_from(revision).expect("a small revision");
+            SceneDescriptorV1::new(SceneId(scene), revision, 1, entries)
+        };
+        let descriptor = described(3, 1).expect("descriptor");
+        for wrong in [
+            None,
+            Some(described(4, 1).expect("another scene")),
+            Some(described(3, 2).expect("another revision")),
+        ] {
+            assert_eq!(
+                ScenePreviewChunk::new(wrong, chunk.clone()),
+                Err(SceneDataError::Chunk),
+                "{wrong:?}"
+            );
+        }
+        let later = SceneSnapshotChunk {
+            ordinal: 1,
+            header: None,
+            ..chunk.clone()
+        };
+        assert_eq!(
+            ScenePreviewChunk::new(Some(descriptor), later),
+            Err(SceneDataError::Chunk),
+            "a descriptor rides in chunk zero only"
+        );
         let reply = DataToShell::ScenePreview {
             request: 1,
             thread: ThreadId(2),
-            part: ScenePreviewPart::Chunk(chunk),
+            part: ScenePreviewPart::Chunk(
+                ScenePreviewChunk::new(Some(descriptor), chunk).expect("chunk zero"),
+            ),
         };
         let bytes = postcard::to_allocvec(&reply).expect("encodes");
         assert_eq!(bytes[0], 30, "appended after every earlier shell tag");

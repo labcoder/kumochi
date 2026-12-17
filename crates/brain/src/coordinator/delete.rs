@@ -344,6 +344,9 @@ impl Coordinator {
         self.expose(thread, &mut effects);
         self.fence_mcp(&mut effects);
         self.provider_sources_changed(&mut effects);
+        effects.push(Effect::RetirePreviews {
+            thread: Some(thread),
+        });
         effects.push(Effect::Store(StoreOp::ClearMain { key, thread }));
         effects
     }

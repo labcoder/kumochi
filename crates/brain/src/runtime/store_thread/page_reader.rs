@@ -374,9 +374,9 @@ pub(super) fn spawn_reader(
                             Err(StoreError::Closed)
                         };
                         let chunks = match read {
-                            Ok(Some(preview)) => crate::drawing::chunked(
+                            Ok(Some(preview)) => crate::drawing::preview_chunks(
                                 scene,
-                                preview.revision,
+                                (preview.revision, preview.committed),
                                 preview.header,
                                 &preview.log,
                             )

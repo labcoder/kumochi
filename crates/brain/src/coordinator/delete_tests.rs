@@ -747,6 +747,27 @@ fn a_history_preview_is_refused_while_a_delete_clear_or_erase_owns_its_thread() 
     assert_eq!(core.handle(finished(U)), refused);
 }
 
+/// An accepted Clear owns the main history at once: its unfinished previews end before the
+/// store is asked, and a refused Clear ends none. Mutation: drop the retirement.
+#[test]
+fn an_accepted_clear_retires_main_previews_and_a_busy_one_does_not() {
+    let retire = Effect::RetirePreviews { thread: Some(MAIN) };
+    let mut core = Coordinator::new(MAIN, U, RunId(9), Vec::new());
+    let effects = core.clear_main(CLEAR, 0);
+    let retired = effects.iter().position(|effect| *effect == retire);
+    let asked = effects.iter().position(|effect| {
+        *effect
+            == Effect::Store(StoreOp::ClearMain {
+                key: CLEAR,
+                thread: MAIN,
+            })
+    });
+    assert!(retired.is_some() && retired < asked, "{effects:?}");
+    let mut busy = Coordinator::new(MAIN, U, RunId(9), Vec::new());
+    busy.handle(turn(Some(MAIN))).unwrap();
+    assert!(!busy.clear_main(CLEAR, 0).contains(&retire));
+}
+
 #[test]
 fn an_erase_waits_for_a_delete_or_a_clear_in_flight() {
     let mut core = Coordinator::new(MAIN, U, RunId(9), Vec::new());

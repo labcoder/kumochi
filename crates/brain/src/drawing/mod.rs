@@ -42,7 +42,7 @@ pub use prepare::{PrepareJob, Prepared, Shared};
 pub(crate) use reaccount::{ReaccountJob, Reaccounted};
 pub(crate) use screen::{SCREEN_MARKS, ScreenMarks, stored_item};
 pub use snapshot::Snapshot;
-pub(crate) use snapshot::{CHUNK_TARGET, chunked};
+pub(crate) use snapshot::{CHUNK_TARGET, preview_chunks};
 
 use call::{Call, RunLedger};
 use prepare::Paint;
