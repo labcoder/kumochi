@@ -488,6 +488,7 @@ registers its own components under them in `Host::run`.
 | `Watch` | `screen_prepare`, `screen_run`, `screen_shutdown`, `fullscreen_start`, `fullscreen_stop() -> Option<Summary>`, `backdrop_start(route) -> Result<(), Unwatched>`, `backdrop_stop` | UI |
 | `Panels` | the pop-out's, the typing panel's and the quit question's asks ([Open as window](#open-as-window), [The typing panel](#the-typing-panel)) | UI |
 | | `popout_reopens() -> bool`, whether the system brings a quit app's windows back | any; the root asks it on the blocking pool |
+| | `POPOUT_CAN_REOPEN`, whether it ever can; where it can't, the window-open record is neither kept nor read | const |
 | `Scheme` | `system_dark() -> bool`, the system's own scheme, whatever look the app shows | any; the pump reads it on the engine thread |
 | `Aids` | `DOCUMENTS`: whether the package places Kumochi's own documents beside the executable | any |
 | | `announce_start(link, root) -> Sender<(Announcement, Instant)>` | engine |
@@ -1685,20 +1686,21 @@ doesn't), and the root writes it to NativeShell's storage beside the placement, 
 the hide is proved, so a quit right behind it can't keep it; so does Back to the dock. A quit
 takes the surfaces without a step, so its close leaves it set. While an erase is asked or owed
 nothing is kept or read: NativeShell's storage loads its whole map on first use and writes it all
-back, so it would put back what the erase swept.
+back, so it would put back what the erase swept. Where the system never brings windows back
+(`Panels::POPOUT_CAN_REOPEN`: false on Windows, its default for an app that registers no restart,
+and on the dormant platforms), the record is neither kept nor read (`Reopen::Never`).
 
 At the next start one owner, `Shell::reopen_window`, checked after every native event and every
 settings view, decides. Once this start's profile is open (`Shell::profile_open`: its link is up,
 which on the Mac means it took the instance lock at the brain's READY, an ordinary settings view
 came, and no erase is under way) and no quit is, it asks the root once (`Next::ReadKeptWindow`).
 No window opens before then, whoever asks (the tray, the panel's handoff, the reopen):
-`surface_from_shortcut` refuses `Event::OpenWindow` until the profile is open, since an opening
-window loads the profile's placement from NativeShell's storage, so a launch refused the instance
-never touches it. The record's own owner, `Peek::keep`, also keeps nothing before the read, so this
+`Shell::held` refuses `Event::OpenWindow` and `Event::OpenSettings` until the profile is open,
+since an opening window loads the profile's placement from NativeShell's storage, so a launch
+refused the instance never touches it. The record's own owner, `Peek::keep`, also keeps nothing before the read, so this
 run's state never reads as the last run's. The root spends the record
-and, on the blocking pool, asks `Panels::popout_reopens`. Windows answers no, its default for an
-app that registers no restart. The Mac reads System Settings' "Close windows when quitting an
-application" (`NSQuitAlwaysKeepsWindows`, the toggle's inverse): the toggle on, the default, says
+and, on the blocking pool, asks `Panels::popout_reopens`. The Mac reads System Settings' "Close
+windows when quitting an application" (`NSQuitAlwaysKeepsWindows`, the toggle's inverse): the toggle on, the default, says
 no; off says yes. A relaunch by "Reopen windows when logging back in" follows the same setting for
 now (a `shortcut:` in `platform/macos.rs`). A yes comes back as `NativeEvent::ReopenWindow`, and
 the window opens on Chat, once, as a tray pick of Open as window would, when the dock's placement

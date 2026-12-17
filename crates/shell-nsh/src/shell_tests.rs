@@ -2041,6 +2041,39 @@ fn the_window_is_kept_while_it_is_open_and_a_quit_leaves_it_kept() {
     assert_eq!(kept(&mut shell), [true], "the quit's close keeps it");
 }
 
+/// Where the system never brings an app's windows back, the record is neither read at the profile
+/// nor kept while the window is open, at its close or at a quit; where it does, the same events
+/// read it and keep it. Mutations: read it there; keep it there; ignore the start it's given.
+#[test]
+fn a_system_that_never_reopens_keeps_no_window_record() {
+    let record = |reopen| {
+        let now = Instant::now();
+        let (mut shell, _) = place(Shell::reopening(LinkHandle::detached(), reopen), now);
+        assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+        assert!(shell.apply(settings_at(1, DockPosition::Center)).is_none());
+        let generation = shown_window(&mut shell, Tab::Chat, now);
+        shell.window_event(WindowEvent::Report(generation, WindowReport::Closed), now);
+        let generation = shown_window(&mut shell, Tab::Settings, now);
+        let (told, _settled) = async_channel::bounded(1);
+        shell.native(NativeEvent::Quitting(told), now);
+        shell.window_event(WindowEvent::Report(generation, WindowReport::Closed), now);
+        shell
+            .owed
+            .drain(..)
+            .filter_map(|owed| match owed {
+                Owed::Next(Next::ReadKeptWindow) => Some("read".to_owned()),
+                Owed::Next(Next::KeepWindow(open)) => Some(format!("keep {open}")),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        record(Reopen::Unread),
+        ["read", "keep true", "keep false", "keep true"]
+    );
+    assert_eq!(record(Reopen::Never), [""; 0]);
+}
+
 /// Going back to the dock closes the window, so it isn't kept.
 #[test]
 fn back_to_the_dock_forgets_the_window() {

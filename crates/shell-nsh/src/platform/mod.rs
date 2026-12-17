@@ -592,6 +592,10 @@ pub(crate) trait Panels {
         false
     }
 
+    /// Whether the system can ever bring an app's windows back; where it can't, the window-open
+    /// record is neither written nor read.
+    const POPOUT_CAN_REOPEN: bool = false;
+
     /// Restores and activates the pop-out's window while `current` holds; `true` only once it is
     /// confirmed shown and in front.
     fn popout_restore(current: impl Fn() -> bool) -> bool;

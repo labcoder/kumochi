@@ -929,7 +929,16 @@ pub(crate) struct Shell {
 impl Shell {
     #[cfg(test)]
     pub(crate) fn new(link: LinkHandle) -> Self {
-        Self::with_chat(link, chat::Chat::default(), CutView::default())
+        Self::reopening(link, Reopen::Unread)
+    }
+
+    /// A shell that starts from `reopen`, on a system that brings an app's windows back after a
+    /// relaunch or one that never does, whatever this one does.
+    #[cfg(test)]
+    pub(crate) fn reopening(link: LinkHandle, reopen: Reopen) -> Self {
+        let mut shell = Self::with_chat(link, chat::Chat::default(), CutView::default());
+        shell.peek = Some(peek::Peek::new(reopen));
+        shell
     }
 
     fn with_chat(link: LinkHandle, chat: chat::Chat, cuts: CutView) -> Self {
@@ -949,7 +958,13 @@ impl Shell {
             quit: false,
             dock: Binding::new(Slot::Dock),
             placing: Dock::new(ANSWER),
-            peek: Some(peek::Peek::default()),
+            peek: Some(peek::Peek::new(
+                if <Os as crate::platform::Panels>::POPOUT_CAN_REOPEN {
+                    Reopen::Unread
+                } else {
+                    Reopen::Never
+                },
+            )),
             quitting: None,
             asked: None,
             decided: None,
