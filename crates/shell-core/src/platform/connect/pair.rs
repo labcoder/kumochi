@@ -14,7 +14,7 @@ use super::{
     Connection, Failed, HANDSHAKE_TIMEOUT, LinkError, check_attempt, handshake_pair, not_spawned,
 };
 use crate::instance::FirstTouchError;
-use crate::link::{AtReady, DrawingText};
+use crate::link::{AtReady, DrawingText, ReadyAccess};
 
 impl LinkError {
     pub(super) fn after_settlement(self, settled: crate::platform::child::Settled) -> Self {
@@ -57,7 +57,7 @@ pub(crate) fn connect_pair(
     connect_pair_with(
         |by| crate::platform::unix::child::start_brain(brain, word, mode, by),
         crate::platform::unix::core_dumps::limit_core_dumps,
-        || at_ready.map_or(Ok(()), AtReady::run),
+        || at_ready.map_or(Ok(ReadyAccess::Ordinary), AtReady::run),
         crate::platform::unix::instance::read_instance,
         channel,
         audio,
@@ -89,7 +89,7 @@ pub(in crate::platform) fn connect_pair_with(
         crate::platform::unix::child::NotStarted,
     >,
     harden: impl FnOnce() -> std::io::Result<()>,
-    at_ready: impl FnOnce() -> Result<(), FirstTouchError>,
+    at_ready: impl FnOnce() -> Result<ReadyAccess, FirstTouchError>,
     read_item: impl FnOnce(
         &mut [u8; kumochi_session::SECRET_LEN],
     ) -> Result<(), kumochi_storage::ItemError>,
@@ -203,7 +203,7 @@ pub(in crate::platform) fn after_ready(
     deadline: Instant,
     text_metrics: impl FnOnce(Instant) -> DrawingText,
     harden: impl FnOnce() -> std::io::Result<()>,
-    at_ready: impl FnOnce() -> Result<(), FirstTouchError>,
+    at_ready: impl FnOnce() -> Result<ReadyAccess, FirstTouchError>,
     read_item: impl FnOnce(
         &mut [u8; kumochi_session::SECRET_LEN],
     ) -> Result<(), kumochi_storage::ItemError>,
@@ -228,14 +228,14 @@ pub(in crate::platform) fn after_ready(
     harden().map_err(|_| LinkError::Harden)?;
     check_attempt(Some(deadline))?;
     in_custody()?;
-    // The shell's own lock and log come before the item, so a refused first touch reads nothing.
+    // The shell's lock comes before the item, so a refused first touch reads nothing.
     let touched = at_ready();
     // Before the fences, so an allocation that stalls past either can't start the read.
     let mut secret = crate::platform::unix::leg::Secret::zeroed();
     // First touch can outlast the attempt too, so its answer counts only within the fences.
     check_attempt(Some(deadline))?;
     in_custody()?;
-    touched.map_err(LinkError::FirstTouch)?;
+    let access = touched.map_err(LinkError::FirstTouch)?;
     let read = read_item(secret.bytes_mut());
     // The Keychain call can outlast the attempt, so its answer counts only within the deadline.
     check_attempt(Some(deadline))?;
@@ -249,6 +249,7 @@ pub(in crate::platform) fn after_ready(
         repair_of,
         deadline,
         text_metrics(deadline),
+        access,
     )
 }
 
@@ -276,6 +277,10 @@ pub(in crate::platform) fn not_started(
 /// maintenance start's `ProfileErase`. The runtime sends Settings first once it has committed, so
 /// it's the attempt's completion point. It stays in the control leg, so the link reads it first
 /// and in order.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the attempt carries the first touch verdict"
+)]
 pub(in crate::platform) fn over_pair(
     ends: crate::platform::unix::pair::ShellEnds,
     secret: crate::platform::unix::leg::Secret,
@@ -284,6 +289,7 @@ pub(in crate::platform) fn over_pair(
     repair_of: Option<IssueSession>,
     deadline: Instant,
     drawing: DrawingText,
+    access: ReadyAccess,
 ) -> Result<Connection, LinkError> {
     let (control, data) = crate::platform::unix::leg::initiate(ends, secret, channel, deadline)
         .map_err(LinkError::Io)?;
@@ -304,10 +310,22 @@ pub(in crate::platform) fn over_pair(
     if Instant::now() >= phase {
         return Err(LinkError::Io(std::io::ErrorKind::TimedOut.into()));
     }
-    match settings? {
-        Some(
-            ControlToShell::Settings { .. } | ControlToShell::ProfileErase { request: None, .. },
+    match (access, settings?) {
+        (
+            ReadyAccess::Ordinary,
+            Some(
+                ControlToShell::Settings { .. }
+                | ControlToShell::ProfileErase { request: None, .. },
+            ),
+        )
+        | (
+            ReadyAccess::MaintenanceOnly,
+            Some(ControlToShell::ProfileErase {
+                request: None,
+                state: kumochi_protocol::message::EraseState::Erasing,
+            }),
         ) => Ok(connection),
+        (ReadyAccess::MaintenanceOnly, _) => Err(LinkError::FirstTouch(FirstTouchError::Log)),
         _ => Err(LinkError::Rejected),
     }
 }

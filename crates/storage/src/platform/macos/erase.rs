@@ -13,9 +13,23 @@ use super::private::{LIMITS, Limits, list, look, private_folder};
 use super::settings::{SettingsWriteError, replace_held_settings};
 use super::shell_files::AdmittedLock;
 use crate::Untrusted;
-use crate::platform::unix::{AcquisitionError, FILE_FLAGS, basename, components, named};
+use crate::platform::unix::{
+    AcquisitionError, FILE_FLAGS, basename, components, named, same_object,
+};
 
 impl AdmittedLock {
+    /// Whether both names address the same entry on this product volume.
+    /// # Errors
+    /// A changed chain, invalid basename or failed inspection.
+    pub fn erase_alias(&self, listed: &str, canonical: &str) -> Result<bool, AcquisitionError> {
+        let listed = basename(listed)?;
+        let canonical = basename(canonical)?;
+        self.in_product(|root, _| {
+            let entry = look(root, &listed)?;
+            Ok(present(look(root, &canonical))?.is_some_and(|target| same_object(&entry, &target)))
+        })
+    }
+
     /// Lists names below the held product; an empty path lists the product itself.
     /// # Errors
     /// An unsafe path or object, a failed listing, or a changed custody chain.
@@ -139,7 +153,7 @@ impl AdmittedLock {
     /// Replaces the held product's settings with the kept model listing.
     /// # Errors
     /// A changed custody chain, or the normal settings replacement refusal.
-    pub fn erase_replace_settings(&self, text: &[u8]) -> Result<(), SettingsWriteError> {
+    pub fn replace_settings(&self, text: &[u8]) -> Result<(), SettingsWriteError> {
         replace_held_settings(&self.product_directories()?, text)
     }
 }

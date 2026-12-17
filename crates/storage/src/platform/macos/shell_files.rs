@@ -182,6 +182,22 @@ impl AdmittedLock {
         self.directories.check()
     }
 
+    /// Checks that `name` still names this lock and that the held file has no contents.
+    /// # Errors
+    /// The chain or lock was replaced, failed inspection, or contains data.
+    pub fn check_empty_lock(&self, name: &str) -> Result<(), AcquisitionError> {
+        let name = basename(name)?;
+        self.in_product(|product, user| {
+            let held = unix::stat(self.file.file().as_raw_fd())?;
+            unix::safe_regular(&held, user)?;
+            named(product, &name, &held)?;
+            if held.st_size != 0 {
+                return Err(Untrusted::Unsafe);
+            }
+            Ok(())
+        })
+    }
+
     /// Creates or admits `logs` beneath the product folder this lock was taken in, through the held
     /// descriptors, on handles of its own. The lock's checked chain doesn't grow, so for a lock
     /// that holds only the product folder's chain a later fault at `logs` fails the storage, not
@@ -475,6 +491,13 @@ impl Product {
 }
 
 impl ShellStorage {
+    /// Checks the admitted storage, including the log directory.
+    /// # Errors
+    /// A changed chain or a failed inspection.
+    pub fn check(&self) -> Result<(), AcquisitionError> {
+        self.0.check()
+    }
+
     /// Opens/creates one private lock basename in the product directory, never truncating.
     ///
     /// # Errors

@@ -208,23 +208,24 @@ impl Brain {
             return answer(key.request, EraseState::Restarting);
         }
         tracing::info!("the erase is recorded; this brain exits");
+        let owned = self.profile.custody().is_some();
+        let until = Instant::now() + if owned { OWNED_REMOTE_CAP } else { REMOTE_CAP };
+        if owned {
+            self.account.bound_erase_revocation(until);
+        }
         let applied = self.account_input(AccountInput::Erase, None);
         debug_assert!(applied.is_ok(), "applying without a shell can't fail");
         let claude = self.claude.disconnect_for_erase();
         self.claude_generation_moved();
         let reported = self.claude_reported(None);
         debug_assert!(reported.is_ok(), "applying without a shell can't fail");
-        let cap = if self.profile.custody().is_some() {
-            OWNED_REMOTE_CAP
-        } else {
-            REMOTE_CAP
-        };
         self.erase.ending = Some(Ending {
-            deadline,
-            remote: Some(Remote {
-                until: Instant::now() + cap,
-                claude,
-            }),
+            deadline: if owned {
+                until + super::CLOSE_WAIT
+            } else {
+                deadline
+            },
+            remote: Some(Remote { until, claude }),
         });
         answer(key.request, EraseState::Restarting)
     }
@@ -287,7 +288,7 @@ impl Brain {
         })
         .await
         .unwrap_or(false);
-        if !confirmed {
+        if !confirmed || Instant::now() >= until {
             tracing::warn!("the erase's remote sign-out wasn't confirmed");
         } else if let Err(error) = crate::erase::confirm_remote(&self.profile) {
             tracing::warn!(?error, "the erase's remote sign-out couldn't be recorded");

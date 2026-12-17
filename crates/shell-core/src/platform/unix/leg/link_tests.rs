@@ -345,7 +345,7 @@ fn attempt_with(
             Ok((owner, brain(child, then)))
         },
         harden,
-        || Ok(()),
+        || Ok(crate::link::ReadyAccess::Ordinary),
         read_item,
         Channel::Dev,
         audio(child),
@@ -643,7 +643,7 @@ fn a_quit_during_a_failed_spawn_tells_a_pending_spawn_from_none() {
                     })
                 },
                 || Ok(()),
-                || Ok(()),
+                || Ok(crate::link::ReadyAccess::Ordinary),
                 honest,
                 Channel::Dev,
                 AudioSession::Legacy,
@@ -789,7 +789,7 @@ fn a_quit_parked_before_the_queued_writers_start_is_clean_on_its_own_receipt() {
                 Ok((owner, parked_brain(&brain_child, gate)))
             },
             || Ok(()),
-            || Ok(()),
+            || Ok(crate::link::ReadyAccess::Ordinary),
             honest,
             Channel::Dev,
             AudioSession::QueuedRequired,

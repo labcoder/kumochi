@@ -560,6 +560,10 @@ impl Pass {
 /// Deletes everything in the local folder but the held locks, the markers and what the rules
 /// keep.
 fn sweep_local(files: &EraseFiles<'_>, rules: &Rules<'_>, pass: &mut Pass) {
+    if files.check_session_lock(SESSION_LOCK).is_err() {
+        pass.remaining.add(Category::Other);
+        return;
+    }
     let local = files.local();
     let Ok(entries) = files.names(local) else {
         pass.remaining.add(Category::Other);
@@ -571,13 +575,13 @@ fn sweep_local(files: &EraseFiles<'_>, rules: &Rules<'_>, pass: &mut Pass) {
             continue;
         };
         let path = local.join(&name);
-        if is(&name, SESSION_LOCK)
-            || MARKERS.iter().any(|marker| is(&name, marker))
-            || is(&name, REMOTE_CONFIRMED)
-            || (rules.empty_claude_lock && is(&name, CLAUDE_CODE_LOCK))
-            || held_shell_lock(files, &path, &name)
-        {
-            continue;
+        match keep_bookkeeping(files, &path, &name, rules.empty_claude_lock) {
+            Ok(false) => {}
+            Ok(true) => continue,
+            Err(_) => {
+                pass.remaining.add(Category::Other);
+                continue;
+            }
         }
         let category = category(&name);
         if (category == Category::Connections && !rules.proved)
@@ -603,6 +607,28 @@ fn sweep_local(files: &EraseFiles<'_>, rules: &Rules<'_>, pass: &mut Pass) {
             };
             pass.remove(files, &path, category, removal);
         }
+    }
+}
+
+fn keep_bookkeeping(
+    files: &EraseFiles<'_>,
+    path: &Path,
+    name: &str,
+    empty_claude_lock: bool,
+) -> Result<bool, Untrusted> {
+    for expected in [SESSION_LOCK, REMOTE_CONFIRMED]
+        .into_iter()
+        .chain(MARKERS)
+        .chain(empty_claude_lock.then_some(CLAUDE_CODE_LOCK))
+    {
+        if files.bookkeeping_alias(name, expected)? {
+            return Ok(true);
+        }
+    }
+    if shell_lock_name(name) {
+        files.held_shell_lock(path)
+    } else {
+        Ok(false)
     }
 }
 
@@ -758,9 +784,7 @@ fn only_listing(files: &EraseFiles<'_>, path: &Path, kept: &[VoicePart]) -> bool
     matches!(files.plain(path), Ok(Some(file)) if std::io::read_to_string(&file).is_ok_and(|text| text == listing(kept)))
 }
 
-/// Whether `name` is a shell's instance lock that a running shell holds: an empty file it needs
-/// for its whole life. One nobody holds is deleted like anything else.
-fn held_shell_lock(files: &EraseFiles<'_>, path: &Path, name: &str) -> bool {
+fn shell_lock_name(name: &str) -> bool {
     let Some(rest) = name
         .get(..SHELL_LOCK.len())
         .filter(|head| head.eq_ignore_ascii_case(SHELL_LOCK))
@@ -771,14 +795,12 @@ fn held_shell_lock(files: &EraseFiles<'_>, path: &Path, name: &str) -> bool {
     let session = rest
         .strip_suffix(".lock")
         .or_else(|| rest.strip_suffix(".LOCK"));
-    let named = session.is_some_and(|session| {
+    session.is_some_and(|session| {
         session.is_empty()
             || session
                 .strip_prefix('-')
                 .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
-    });
-    // Only metadata is read first: the shell's own handle shares no exclusive access.
-    named && files.held_shell_lock(path)
+    })
 }
 
 /// Claude Code's lock, held for this erase. Dropping unlocks it, so a handle another process

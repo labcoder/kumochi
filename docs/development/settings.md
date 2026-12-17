@@ -31,16 +31,16 @@ reads as no settings; a missing anchor refuses. A save creates the product folde
 it's missing, unlinks any leftover `config.toml.tmp` unread, writes the new text to that
 reserved name with `O_EXCL` at 0600, flushes it, and syncs the anchor. It then checks the old
 file, the staged copy and the folder again, and both names, renames, and flushes the folder
-and the file. These are samples under the brain's
-session lock, not a defence against another process of the same user.
+and the file. A queued save in a running Mac brain uses the product directory already held by
+its session instead of reopening the path. It refuses stale custody rather than unlinking a
+staged file or publishing new settings in a replacement folder.
 
 A save ends three ways. It's saved; it's unchanged, because nothing was published or a rename
 error left the old file and the staged copy provably where they were; or it's unconfirmed,
 because a barrier, a rename error or the final recheck left the outcome unproved. An unconfirmed
 save shows its change with screen holds and the screen's picture off, answers
 `SettingsRefused`, and refuses every later change until a restart reads the file again.
-Windows and Linux never report one. The macOS brain still refuses to start, so none of this is
-reached outside its native tests.
+Windows and Linux never report one.
 
 Linux and macOS unit tests use the same settings writer with an explicit scratch directory. Run
 the macOS tests only in a private, sandbox-confined, single-writer scratch root. The adapter

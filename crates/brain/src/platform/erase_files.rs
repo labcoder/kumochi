@@ -109,31 +109,55 @@ impl EraseFiles<'_> {
         platform::hold_or_create_plain(path)
     }
 
-    pub(crate) fn held_shell_lock(&self, path: &Path) -> bool {
+    pub(crate) fn check_session_lock(&self, name: &str) -> Result<(), Untrusted> {
+        #[cfg(target_os = "macos")]
+        if let Some(held) = self.held() {
+            return held.check_empty_lock(name).map_err(admission);
+        }
+        let _ = name;
+        Ok(())
+    }
+
+    pub(crate) fn bookkeeping_alias(
+        &self,
+        listed: &str,
+        canonical: &str,
+    ) -> Result<bool, Untrusted> {
+        if listed == canonical {
+            return Ok(true);
+        }
+        if !listed.eq_ignore_ascii_case(canonical) {
+            return Ok(false);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(held) = self.held() {
+            return held.erase_alias(listed, canonical).map_err(admission);
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn held_shell_lock(&self, path: &Path) -> Result<bool, Untrusted> {
         #[cfg(target_os = "macos")]
         if self.held().is_some() {
-            return self.plain(path).is_ok_and(|file| {
-                file.is_some_and(|file| {
-                    file.metadata().is_ok_and(|metadata| metadata.len() == 0)
-                        && matches!(file.try_lock(), Err(TryLockError::WouldBlock))
-                })
-            });
+            let Some(file) = self.plain(path)? else {
+                return Ok(false);
+            };
+            return match file.try_lock() {
+                Ok(()) => Ok(false),
+                Err(TryLockError::WouldBlock) if file.metadata().is_ok_and(|m| m.len() == 0) => {
+                    Ok(true)
+                }
+                Err(_) => Err(Untrusted::Unsafe),
+            };
         }
-        fs::symlink_metadata(path)
+        Ok(fs::symlink_metadata(path)
             .is_ok_and(|metadata| metadata.file_type().is_file() && metadata.len() == 0)
             && File::open(path)
-                .is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+                .is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock))))
     }
 
     pub(crate) fn replace_settings(&self, path: &Path, text: &[u8]) -> Result<(), Untrusted> {
-        #[cfg(target_os = "macos")]
-        if let Some(held) = self.held() {
-            if self.relative(path)? != Path::new(kumochi_protocol::constants::CONFIG_FILE) {
-                return Err(Untrusted::Unsafe);
-            }
-            return held.erase_replace_settings(text).map_err(|_| Untrusted::Io);
-        }
-        platform::write_settings(path, text).map_err(|_| Untrusted::Io)
+        self.0.write_settings(path, text).map_err(|_| Untrusted::Io)
     }
 
     pub(crate) fn model_files(&self, dir: &Path, names: &[&str]) -> Result<ModelFiles, Untrusted> {

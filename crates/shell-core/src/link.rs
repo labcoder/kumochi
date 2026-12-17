@@ -843,11 +843,25 @@ pub(crate) enum Relaunch {
 
 /// First touch at READY: the shell's own step once its brain child is ready and the shell is
 /// hardened, before the instance item is read. A refusal ends the attempt with nothing read.
-pub struct AtReady(Box<dyn Fn() -> Result<(), FirstTouchError> + Send + Sync>);
+pub struct AtReady(Box<dyn Fn() -> Result<ReadyAccess, FirstTouchError> + Send + Sync>);
+
+/// The kind of authenticated first frame first touch can admit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadyAccess {
+    Ordinary,
+    MaintenanceOnly,
+}
 
 impl AtReady {
     #[must_use]
     pub fn new(touch: impl Fn() -> Result<(), FirstTouchError> + Send + Sync + 'static) -> Self {
+        Self::with_access(move || touch().map(|()| ReadyAccess::Ordinary))
+    }
+
+    #[must_use]
+    pub fn with_access(
+        touch: impl Fn() -> Result<ReadyAccess, FirstTouchError> + Send + Sync + 'static,
+    ) -> Self {
         Self(Box::new(touch))
     }
 
@@ -855,7 +869,7 @@ impl AtReady {
     ///
     /// # Errors
     /// Why first touch refused.
-    pub fn run(&self) -> Result<(), FirstTouchError> {
+    pub fn run(&self) -> Result<ReadyAccess, FirstTouchError> {
         (self.0)()
     }
 }

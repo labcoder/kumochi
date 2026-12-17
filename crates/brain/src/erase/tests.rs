@@ -273,6 +273,88 @@ fn maintenance_removes_a_plain_file_named_logs() {
 
 #[test]
 #[cfg(target_os = "macos")]
+fn maintenance_never_completes_with_content_in_its_held_session_lock() {
+    let scratch = Scratch::trusted("erase-session-lock-content");
+    private_dirs(scratch.dir()).expect("a private Support fixture");
+    let custody = crate::startup::custody::SessionCustody::bootstrap_at(scratch.dir())
+        .expect("a real fixture custody lock");
+    let profile = custody.lend_fixture().expect("the borrowed product");
+    let local = profile.data_dir();
+    let lock = local.join(SESSION_LOCK);
+    fs::write(&lock, b"unremoved data").expect("the held lock is not empty");
+    mark_profile(&profile, Models::Remove).expect("record the erase");
+    assert_eq!(
+        super::run(
+            &profile,
+            &Profile {
+                settings: Settings::Local,
+                claude: local.to_owned(),
+            },
+            Models::Keep,
+            FakeStore::default(),
+            PasteStage::Shared,
+            "erase-session-lock-content",
+            || Ok(()),
+            &mut Finalization::default(),
+        ),
+        Err(left(Category::Other))
+    );
+    assert_eq!(
+        fs::read(&lock).expect("live lock preserved"),
+        b"unremoved data"
+    );
+    assert!(matches!(owed_profile(&profile), Ok(Some(_))));
+
+    fs::write(&lock, b"").expect("owner clears the held lock");
+    let upper = local.join(SESSION_LOCK.to_ascii_uppercase());
+    let alias = match fs::File::options()
+        .write(true)
+        .create_new(true)
+        .open(&upper)
+    {
+        Ok(_) => {
+            fs::write(&upper, b"distinct entry").expect("case-sensitive fixture");
+            false
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => true,
+        Err(error) => panic!("case-variant fixture: {error}"),
+    };
+    let files = EraseFiles(&profile);
+    let rules = Rules {
+        proved: true,
+        claude: true,
+        empty_claude_lock: false,
+        kept: Some(&[]),
+        settings: &Settings::Local,
+        logs: Logs::Empty,
+    };
+    let mut pass = Pass::default();
+    sweep_local(&files, &rules, &mut pass);
+    assert_eq!(pass.remaining, Remaining::default());
+    assert_eq!(fs::read(&lock).expect("empty live lock"), b"");
+    assert_eq!(upper.is_file(), alias);
+
+    let shell_name = format!("{SHELL_LOCK}.lock");
+    let storage =
+        kumochi_storage::open_shell_storage(scratch.dir(), kumochi_protocol::constants::DATA_DIR)
+            .expect("the shell's admitted storage");
+    let shell_lock = storage.open_instance_lock(&shell_name).expect("shell lock");
+    shell_lock
+        .try_lock()
+        .expect("a running shell owns the lock");
+    let shell = local.join(shell_name);
+    fs::write(&shell, b"unremoved shell data").expect("nonempty shell lock");
+    let mut pass = Pass::default();
+    sweep_local(&files, &rules, &mut pass);
+    assert_eq!(pass.remaining, left(Category::Other));
+    assert_eq!(
+        fs::read(&shell).expect("shell lock preserved"),
+        b"unremoved shell data"
+    );
+}
+
+#[test]
+#[cfg(target_os = "macos")]
 fn the_maintenance_sweep_empties_logs_without_invalidating_shell_admission() {
     use kumochi_protocol::constants::DATA_DIR;
 

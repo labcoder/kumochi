@@ -935,6 +935,97 @@ pub(super) fn seeded_on(
     )
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn an_owned_erase_cannot_start_revocation_after_its_sign_out_wait() {
+    use std::fs::DirBuilder;
+    use std::os::unix::fs::DirBuilderExt as _;
+    use std::time::Duration;
+
+    use crate::connections::http_client::ISSUER;
+    use crate::coordinator::EraseKey;
+    use crate::erase::{Models, mark_profile, remote_confirmed};
+    use crate::startup::custody::SessionCustody;
+
+    struct StalledDiscovery {
+        started: mpsc::UnboundedSender<Endpoint>,
+        release: Mutex<Option<oneshot::Receiver<()>>>,
+    }
+
+    impl Http for StalledDiscovery {
+        fn execute(
+            &self,
+            request: Request,
+        ) -> impl Future<Output = Result<Response, HttpError>> + Send {
+            let _ = self.started.send(request.endpoint);
+            let release = self.release.lock().expect("discovery gate").take();
+            async move {
+                if let Some(release) = release {
+                    release.await.map_err(|_| HttpError::Transport)?;
+                }
+                let body = json!({
+                    "issuer": ISSUER,
+                    "revocation_endpoint": format!("{ISSUER}/oauth/revoke")
+                });
+                Ok(Response {
+                    status: 200,
+                    request_id: None,
+                    meta: crate::connections::http_client::ResponseMeta::default(),
+                    body: Secret::new(Zeroizing::new(
+                        serde_json::to_vec(&body).expect("discovery fixture"),
+                    )),
+                })
+            }
+        }
+    }
+
+    let scratch = Scratch::trusted("erase-stalled-discovery");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(scratch.dir())
+        .expect("private fixtures");
+    let custody = SessionCustody::bootstrap_at(scratch.dir()).expect("held product");
+    let (started, mut requests) = mpsc::unbounded_channel();
+    let (release, stalled) = oneshot::channel();
+    let http = SharedHttp::new(StalledDiscovery {
+        started,
+        release: Mutex::new(Some(stalled)),
+    });
+    let accounts = seeded(&scratch, &FakeStore::default(), http, 4_000_000_000);
+    let mut brain = test_support::brain_with(&scratch, "", accounts);
+    brain.profile = custody.lend_fixture().expect("session loan");
+    let effects = brain.record_erase_by(
+        EraseKey {
+            epoch: 0,
+            request: 1,
+            models: Models::Remove,
+        },
+        mark_profile,
+    );
+    assert!(matches!(
+        effects.as_slice(),
+        [crate::coordinator::Effect::Control(
+            ControlToShell::ProfileErase {
+                state: kumochi_protocol::message::EraseState::Restarting,
+                ..
+            }
+        )]
+    ));
+    let ((), request) = tokio::join!(brain.finish_sign_outs(), timeout(PATIENCE, requests.recv()));
+    assert!(matches!(request, Ok(Some(Endpoint::Discovery))));
+    let _ = release.send(());
+    let late = timeout(Duration::from_millis(300), requests.recv()).await;
+    assert!(
+        !remote_confirmed(&brain.profile),
+        "the cutoff leaves sign-out unconfirmed"
+    );
+    brain.close().await;
+    assert!(
+        !matches!(late, Ok(Some(_))),
+        "a request started after the cutoff"
+    );
+}
+
 /// [`seeded_on`], with the account system's wall clock `clock`.
 fn seeded_at(
     scratch: &Scratch,

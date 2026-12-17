@@ -862,10 +862,11 @@ Remove, it publishes the same credential proof under the Remove marker before sw
 When the last Keep name is already gone, the new proof is written and flushed under a staging
 name before renaming it into place; an unpublished staging file never authorizes an erase.
 The settings, the authority and SQLite's side files must be plain files with one name before
-they're read or opened, and stay open while they are, so no one can put another file at that name
-in between: the settings are read through the handle that checked them, and the authority's files
-are checked again once SQLite holds them, which covers a side file it made or found since. Names compare without case, as the file system does, and a roaming folder
-inside the local one, or the reverse, is refused before anything goes.
+they're read or opened. Settings are read through the handle that checked them. On Windows the
+authority's files are held while SQLite opens them; on Mac the held VFS admits each open relative
+to the held folder. The authority's files are checked again once SQLite holds them, covering a
+side file it made or found since. A roaming folder inside the local one, or the reverse, is
+refused before anything goes.
 
 Where the settings live is the profile's `erase::Settings`: `Apart`, a roaming folder of their own,
 on Windows, or `Local`, the local folder itself, on the Mac, where the configuration and data
@@ -882,9 +883,11 @@ which would release SQLite's record locks on macOS.
 A complete erase keeps the admitted roaming root in place. It must be readable and empty except
 for the one-key `config.toml` when there are models to keep. The local folder retains only the
 profile lock and a running shell's instance lock, both empty and held, Claude Code's empty lock
-file, and any kept parts' manifest files. Parent-bound maintenance also keeps the shell's
+file, and any kept parts' manifest files. On Mac, a live lock that cannot be shown empty stops
+completion, and a distinct case variant is not treated as a bookkeeping name. Parent-bound maintenance also keeps the shell's
 admitted `logs` directory, but sweeps all its entries: the next READY checks the retained
 directory identity and the fresh brain can open a new named log. A plain file at `logs` is removed
-instead, since it isn't an admitted directory. Passes repeat until one finds nothing to
+instead, since it isn't an admitted directory. [The shell can connect for maintenance only](ipc.md)
+while that file blocks log admission. Passes repeat until one finds nothing to
 delete, for a bounded settle (2 s) after which no pass starts; what
 won't go is reported by category (`Remaining`), and the markers stay for the next start.

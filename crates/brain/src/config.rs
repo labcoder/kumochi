@@ -7,7 +7,7 @@
 //! value or the parser's diagnostics: both can hold names.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::platform::{SettingsRead, SettingsWrite};
 use crate::store::choice::StoredChoice;
@@ -669,9 +669,16 @@ impl Pending {
     /// [`ConfigError::Write`] when any step fails and the old file is untouched;
     /// [`ConfigError::Unconfirmed`] when that isn't known.
     pub(crate) fn write(&self) -> Result<(), ConfigError> {
+        self.write_with(crate::platform::write_settings)
+    }
+
+    pub(crate) fn write_with(
+        &self,
+        replace: impl FnOnce(&Path, &[u8]) -> Result<(), SettingsWrite>,
+    ) -> Result<(), ConfigError> {
         let text = toml::to_string(&self.table)
             .map_err(|_| ConfigError::Write(io::Error::from(io::ErrorKind::InvalidData)))?;
-        crate::platform::write_settings(&self.path, text.as_bytes()).map_err(|error| match error {
+        replace(&self.path, text.as_bytes()).map_err(|error| match error {
             SettingsWrite::Unchanged(error) => ConfigError::Write(error),
             SettingsWrite::Unconfirmed => ConfigError::Unconfirmed,
         })
