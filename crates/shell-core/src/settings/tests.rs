@@ -312,8 +312,26 @@ fn controller_saves_keep_their_wire_operations_and_only_the_dock_move_replays_af
 #[test]
 fn a_failed_privacy_save_still_retires_the_screen_offer_and_marks() {
     use super::{AfterSave, BeforeSave, Save, SaveOutcome};
+    use crate::link::{LinkHandle, Session};
+    use kumochi_protocol::message::{ControlToBrain, Incarnation, UserError};
 
-    let mut state = connected();
+    let mut link = LinkHandle::detached();
+    let controls = link.record_controls();
+    let pair = Session::detached(7, Incarnation(1));
+    let mut state = Settings::default();
+    assert!(state.receive(Some(7), 7, view("Kumo", Some("Oscar")), Update::Unsolicited));
+    let saved = state.view().expect("a view").clone();
+    assert!(saved.show_screen);
+
+    // Pressing the choice already saved attempts nothing, so it claims no failure.
+    assert_eq!(
+        state.apply_save(Save::ShowScreen(true), None).result,
+        Ok(false)
+    );
+    assert_eq!(state.show_screen_send_error(), None);
+
+    // A refused send is an actual failed attempt: the offer and marks still retire, the
+    // failure shows, and the saved choice stays.
     let nope = Save::ShowScreen(false);
     assert_eq!(nope.before(), Some(BeforeSave::RevokeScreenOffer));
     assert_eq!(
@@ -329,6 +347,69 @@ fn a_failed_privacy_save_still_retires_the_screen_offer_and_marks() {
         Some(true),
         "the save didn't land"
     );
+    assert_eq!(
+        state.show_screen_send_error(),
+        Some(Text::SettingsUnavailable)
+    );
+    assert!(!state.show_screen_pending());
+
+    // A retry goes; the brain's refusal settles it back to the saved choice with the reason.
+    assert_eq!(
+        state.apply_save(Save::ShowScreen(false), Some((&link, &pair))),
+        SaveOutcome {
+            result: Ok(true),
+            notify: true,
+            after: Some(AfterSave::RefreshScreenOffer { clear_marks: true }),
+        }
+    );
+    assert_eq!(
+        controls.try_recv(),
+        Ok(ControlToBrain::Settings(SettingsOp::SetShowScreen(false)))
+    );
+    assert_eq!(state.show_screen_choice(), Some(false), "in flight");
+    assert_eq!(state.show_screen_send_error(), None);
+    state.error(ErrorKey::SettingsRefused.into());
+    state.set_view(saved.clone(), Update::Answer);
+    assert!(!state.show_screen_pending());
+    assert_eq!(
+        state.show_screen_choice(),
+        Some(true),
+        "back to the saved choice"
+    );
+    assert_eq!(
+        state.show_screen_error().map(UserError::key),
+        Some(ErrorKey::SettingsRefused)
+    );
+
+    // A disconnect forgets the failure and the pending save.
+    assert_eq!(
+        state.apply_save(Save::ShowScreen(false), None).result,
+        Ok(false)
+    );
+    assert_eq!(
+        state.show_screen_send_error(),
+        Some(Text::SettingsUnavailable)
+    );
+    state.disconnected();
+    assert_eq!(state.show_screen_send_error(), None);
+    assert_eq!(state.show_screen_choice(), None);
+    assert!(!state.show_screen_pending());
+
+    // The next connection's successful retry saves Off and shows no failure.
+    let second = Session::detached(8, Incarnation(1));
+    assert!(state.receive(Some(8), 8, saved.clone(), Update::Unsolicited));
+    assert_eq!(
+        state
+            .apply_save(Save::ShowScreen(false), Some((&link, &second)))
+            .result,
+        Ok(true)
+    );
+    let mut off = saved;
+    off.show_screen = false;
+    state.set_view(off, Update::Answer);
+    assert_eq!(state.show_screen_choice(), Some(false));
+    assert_eq!(state.show_screen_error(), None);
+    assert_eq!(state.show_screen_send_error(), None);
 }
 
 #[test]

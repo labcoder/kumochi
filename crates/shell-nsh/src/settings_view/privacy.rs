@@ -40,7 +40,7 @@ impl PrivacyDisplay {
                 choice: prefs.show_screen_choice(),
                 pending: prefs.show_screen_pending(),
                 error: prefs.show_screen_error(),
-                send_error: None,
+                send_error: prefs.show_screen_send_error(),
             }
             .into(),
             screen_hold_wired: false,

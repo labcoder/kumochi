@@ -241,6 +241,7 @@ pub struct Settings {
     stt_send_failed: bool,
     hold_to_talk_send_error: Option<Text>,
     talk_back_send_error: Option<Text>,
+    show_screen_send_error: Option<Text>,
     talk_back_deferred: bool,
     appearance_send_failed: Option<AppearanceChange>,
     /// Each catalog on offer, in picker order.
@@ -923,6 +924,7 @@ impl Settings {
         self.stt_send_failed = false;
         self.hold_to_talk_send_error = None;
         self.talk_back_send_error = None;
+        self.show_screen_send_error = None;
         self.talk_back_deferred = false;
         self.appearance_send_failed = None;
         self.pending.clear();
