@@ -127,6 +127,16 @@ fn help_saves_its_draft_once_bounded_and_completes_on_its_answer() {
     assert!(!state.save_help(|_| panic!("nothing to save")));
     state.set_view(saved, Update::Unsolicited);
 
+    // A draft of only a forbidden control is refused, never read as an empty box that clears.
+    state.change_help("\u{c}");
+    assert!(!state.save_help(|_| panic!("nothing to send")));
+    assert_eq!(state.help_value(), "\u{c}", "the draft stays");
+    assert_eq!(
+        state.help_status(&strings).1.as_deref(),
+        Some("Use plain text, without control characters.")
+    );
+    state.cancel_help();
+
     state.change_help(&"é".repeat(MAX_HELP_CHARS + 1));
     assert!(!state.save_help(|op| {
         ops.push(op);

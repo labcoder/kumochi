@@ -708,7 +708,8 @@ impl Settings {
         self.change_help(&value);
     }
 
-    /// Saves the help box's trimmed draft, or clears the instructions when it's empty.
+    /// Saves the help box's draft through [`HelpInstructions`]' one rule, or clears the
+    /// instructions when the draft is blank.
     ///
     /// # Errors
     /// False when it's already saved, a save is out, the text breaks its rule (its error is
@@ -717,22 +718,24 @@ impl Settings {
         if self.help.saving {
             return false;
         }
-        let value = self.help.value.trim().to_owned();
-        let op = if value.is_empty() {
-            SettingsOp::SetHelpInstructions(None)
-        } else {
-            match HelpInstructions::new(&value) {
-                Ok(help) => SettingsOp::SetHelpInstructions(Some(help)),
-                Err(error) => {
-                    self.help.error = Some(Error::Help(error));
-                    return false;
-                }
+        // The raw draft goes through the rule, so a control character trimming would hide is
+        // refused, never read as an empty box.
+        let op = match HelpInstructions::new(&self.help.value) {
+            Ok(help) if help.as_str() == self.help.authoritative => {
+                self.help.value.clone_from(&self.help.authoritative);
+                return false;
+            }
+            Ok(help) => SettingsOp::SetHelpInstructions(Some(help)),
+            Err(HelpError::Empty) if self.help.authoritative.is_empty() => {
+                self.help.value.clear();
+                return false;
+            }
+            Err(HelpError::Empty) => SettingsOp::SetHelpInstructions(None),
+            Err(error) => {
+                self.help.error = Some(Error::Help(error));
+                return false;
             }
         };
-        if value == self.help.authoritative {
-            self.help.value.clone_from(&self.help.authoritative);
-            return false;
-        }
         if self.view.is_none() || !send(op) {
             self.help.error = Some(Error::Offline);
             return false;

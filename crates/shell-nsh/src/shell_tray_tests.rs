@@ -723,8 +723,7 @@ fn mounted_general(
     shell.erase_screen();
     let (send, screens) = async_channel::unbounded();
     SCREEN.set(Some((shell.screen.clone(), screens, window)));
-    // Tall enough that the whole General section is mounted; the panel itself scrolls.
-    let mut core = Core::new(ApproxTextEngine, Size::new(Points(520.0), Points(1200.0)));
+    let mut core = Core::new(ApproxTextEngine, Size::new(Points(520.0), Points(600.0)));
     core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
     core.set_environment(Environment {
         os: nsh_core::platform::Os::MacOs,

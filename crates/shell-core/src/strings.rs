@@ -1784,7 +1784,7 @@ mod tests {
         );
         assert_eq!(
             strings.with_names(Text::SettingsHelpInstructionsHint, "Momo"),
-            "Anything you want Momo to keep in mind, like a language or a tone. It joins each chat request, not titles or summaries. Leave it empty for none."
+            "Anything you want Momo to keep in mind, like a language or a tone. Chat requests only."
         );
         assert_eq!(
             strings.help_count(3, MAX_HELP_CHARS),
