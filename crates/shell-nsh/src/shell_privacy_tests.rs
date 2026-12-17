@@ -200,6 +200,68 @@ fn clear_sends_under_its_opening_and_says_what_it_came_to() {
     assert_eq!(shell.screen.privacy.clear_said, None, "a new visit");
 }
 
+/// A host without a purge commits the clear, then says the old copies can't be removed. A
+/// later completion has nothing left to claim.
+#[test]
+fn an_unsupported_cleanup_says_the_old_copies_stay() {
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    let opening = shell.opening.expect("the visit's opening");
+    press(&mut shell, 1, PrivacyPress::ClearChat { opening }, now);
+    assert_eq!(sent(&heard), [clear(1)]);
+    cleared(
+        &mut shell,
+        1,
+        1,
+        ClearChatOutcome::CleanupPending {
+            last_run: Some(RunId(1)),
+        },
+    );
+    assert_eq!(shell.screen.privacy.clear_said, Some(Text::ClearChatDone));
+    cleared(&mut shell, 1, 1, ClearChatOutcome::CleanupUnsupported);
+    assert_eq!(
+        shell.screen.privacy.clear_said,
+        Some(Text::ClearChatRemnantsStay)
+    );
+    cleared(&mut shell, 1, 1, ClearChatOutcome::Complete);
+    assert_eq!(
+        shell.screen.privacy.clear_said,
+        Some(Text::ClearChatRemnantsStay),
+        "a late completion doesn't undo the answer that cleanup couldn't run"
+    );
+}
+
+/// A clear that committed but still owed cleanup doesn't overwrite a newer refusal's line when
+/// its disk answer arrives late.
+#[test]
+fn an_old_cleanup_answer_doesnt_overwrite_a_newer_refusal() {
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    let opening = shell.opening.expect("the visit's opening");
+    press(&mut shell, 1, PrivacyPress::ClearChat { opening }, now);
+    assert_eq!(sent(&heard), [clear(1)]);
+    cleared(
+        &mut shell,
+        1,
+        1,
+        ClearChatOutcome::CleanupPending { last_run: None },
+    );
+    assert_eq!(shell.screen.privacy.clear_said, Some(Text::ClearChatDone));
+
+    shell.issue_opening();
+    let opening = shell.opening.expect("a new opening");
+    press(&mut shell, 1, PrivacyPress::ClearChat { opening }, now);
+    assert_eq!(sent(&heard), [clear(2)]);
+    cleared(&mut shell, 1, 2, ClearChatOutcome::Busy);
+    assert_eq!(shell.screen.privacy.clear_said, Some(Text::ClearChatBusy));
+    cleared(&mut shell, 1, 1, ClearChatOutcome::CleanupUnsupported);
+    assert_eq!(
+        shell.screen.privacy.clear_said,
+        Some(Text::ClearChatBusy),
+        "the older cleanup doesn't overwrite the newer refusal"
+    );
+}
+
 /// A Clear the brain turns down, or one with no connection to go to, deletes nothing and says why;
 /// the next Clear can still go.
 #[test]
