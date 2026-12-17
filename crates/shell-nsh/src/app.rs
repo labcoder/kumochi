@@ -755,24 +755,13 @@ fn end_process(code: u8) {
     std::process::exit(i32::from(code));
 }
 
-/// Writes a startup failure's log line on a thread of its own, or drops it when the OS refuses one:
-/// the runtime's blocking pool panics on that refusal, and a shell short of threads must still
-/// reach its quit.
-fn note_failure(log: fn()) {
-    drop(
-        std::thread::Builder::new()
-            .name("kumochi-note".into())
-            .spawn(log),
-    );
-}
-
 fn watch_platform(
     link: Option<LinkHandle>,
     route: Sender<NativeEvent>,
     cuts: CutView,
 ) -> Receiver<()> {
     if link.is_none() {
-        note_failure(|| tracing::error!("can't start the link"));
+        crate::platform::note_failure(|| tracing::error!("can't start the link"));
     }
     let (reports, cleanups) = async_channel::unbounded::<<Os as Dock>::CleanupFailure>();
     let (done, logged) = async_channel::bounded(1);

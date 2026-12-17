@@ -3,7 +3,6 @@
 //! link allowlist isn't widened. How it fits: docs/development/permissions.md.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Instant;
@@ -20,18 +19,22 @@ use nsh_platform_macos::objc2::MainThreadMarker;
 use nsh_platform_macos::objc2::rc::autoreleasepool;
 
 use super::Mac;
-use crate::platform::{GrantReport, Grants};
+use crate::platform::{GrantReport, Grants, note_failure};
 
 type Job = Box<dyn FnOnce() + Send>;
 
 /// The one worker, started on first use; none when the system refused the thread.
-static WORKER: OnceLock<Option<mpsc::Sender<Job>>> = OnceLock::new();
+static WORKER: OnceLock<Option<Worker>> = OnceLock::new();
+
+struct Worker {
+    sender: mpsc::Sender<Job>,
+    thread: std::thread::JoinHandle<()>,
+}
 
 /// The attempt this backend serves.
 static ATTEMPTS: Attempts = Attempts::new();
 
-/// The newest read per grant, so reads a newer one replaced do nothing on a stuck worker's
-/// queue.
+/// The newest pending read per grant.
 static READS: Reads = Reads::new();
 
 /// The one follow, from the engine's ask until its attempt is retired. Every hop checks its
@@ -82,13 +85,9 @@ impl Grants for Mac {
     const GATED: &'static [Grant] = &[Grant::Keys];
 
     fn read(tell: impl Fn(GrantReport) + Clone + Send + 'static, grant: Grant, id: ReadId) {
-        let report = tell.clone();
-        let queued = READS.queued(grant, move || {
-            report(GrantReport::Read(grant, id, read_now(grant)));
+        queue_read(tell, grant, id, move || {
+            GrantReport::Read(grant, id, read_now(grant))
         });
-        if !work(Box::new(queued)) {
-            tell(GrantReport::Read(grant, id, None));
-        }
     }
 
     fn ask(
@@ -99,7 +98,7 @@ impl Grants for Mac {
     ) {
         ATTEMPTS.serve(id, grant);
         let report = tell.clone();
-        let queued = work(Box::new(move || {
+        let job: Job = Box::new(move || {
             let asked = carry_out(
                 &ATTEMPTS,
                 (id, grant, how),
@@ -110,7 +109,8 @@ impl Grants for Mac {
             if let Some(asked) = asked {
                 report(GrantReport::Asked(id, asked));
             }
-        }));
+        });
+        let queued = worker().is_some_and(|sender| sender.send(job).is_ok());
         if !queued {
             tell(GrantReport::Asked(id, Err(Refused::Unopened)));
         }
@@ -126,11 +126,7 @@ impl Grants for Mac {
         grant: Grant,
         read: ReadId,
     ) {
-        let report = tell.clone();
-        let queued = READS.queued(grant, move || report(polled(id, grant, read, read_now)));
-        if !work(Box::new(queued)) {
-            tell(GrantReport::Read(grant, read, None));
-        }
+        queue_read(tell, grant, read, move || polled(id, grant, read, read_now));
     }
 
     fn helper_shown(id: AttemptId, shows: bool) {
@@ -146,9 +142,14 @@ impl Grants for Mac {
         if ATTEMPTS.want_reopen(id) != Some(Grant::Keys) {
             return;
         }
-        work(Box::new(move || {
-            shown_again(&ATTEMPTS, id, privacy::open_input_monitoring);
-        }));
+        if let Some(worker) = WORKER.get().and_then(Option::as_ref) {
+            worker
+                .sender
+                .send(Box::new(move || {
+                    shown_again(&ATTEMPTS, id, privacy::open_input_monitoring);
+                }))
+                .ok();
+        }
     }
 
     fn retire(id: AttemptId) {
@@ -478,44 +479,67 @@ impl Attempts {
     }
 }
 
-/// The newest read per grant: only it still matters, since the machine keeps one read in flight
-/// per row, so an older queued read is replaced rather than run after a stuck worker recovers.
-struct Reads([AtomicU64; GRANTS]);
-
-/// The grants a read can be for, as the index [`Reads`] uses; add a grant here with its variant.
-const GRANTS: usize = [Grant::Microphone, Grant::Keys, Grant::Screen].len();
+/// One pending read per grant, even while the worker is stuck. A new read replaces the one
+/// waiting in its slot, but an in-flight system call can finish.
+struct Reads {
+    microphone: Mutex<Option<Job>>,
+    keys: Mutex<Option<Job>>,
+    screen: Mutex<Option<Job>>,
+}
 
 impl Reads {
     const fn new() -> Self {
-        Self([AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)])
+        Self {
+            microphone: Mutex::new(None),
+            keys: Mutex::new(None),
+            screen: Mutex::new(None),
+        }
     }
 
-    /// Wraps `job` so it runs only while its read is the newest for its grant.
-    fn queued(
-        &'static self,
-        grant: Grant,
-        job: impl FnOnce() + Send + 'static,
-    ) -> impl FnOnce() + Send + 'static {
-        #[expect(
-            clippy::as_conversions,
-            reason = "a fieldless enum's variant index is its slot in `Reads`"
-        )]
-        let index = grant as usize;
-        let ticket = self.0[index].fetch_add(1, Ordering::Relaxed) + 1;
-        move || {
-            if self.0[index].load(Ordering::Relaxed) == ticket {
-                job();
-            }
+    fn queue(&'static self, grant: Grant, job: Job, send: &mpsc::Sender<Job>) -> bool {
+        let slot = match grant {
+            Grant::Microphone => &self.microphone,
+            Grant::Keys => &self.keys,
+            Grant::Screen => &self.screen,
+        };
+        let mut pending = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if pending.replace(job).is_some() {
+            return true;
         }
+        if send
+            .send(Box::new(move || {
+                let job = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+                if let Some(job) = job {
+                    job();
+                }
+            }))
+            .is_err()
+        {
+            *pending = None;
+            return false;
+        }
+        true
     }
 }
 
-/// Queues `job` on the worker, which drains each job's Objective-C temporaries as it ends;
-/// false when there's no worker to run it.
-fn work(job: Job) -> bool {
-    WORKER
-        .get_or_init(|| {
-            let (send, receive) = mpsc::channel::<Job>();
+fn queue_read(
+    tell: impl Fn(GrantReport) + Clone + Send + 'static,
+    grant: Grant,
+    id: ReadId,
+    read: impl FnOnce() -> GrantReport + Send + 'static,
+) {
+    let reply = tell.clone();
+    let job = Box::new(move || reply(read()));
+    if !worker().is_some_and(|sender| READS.queue(grant, job, sender)) {
+        tell(GrantReport::Read(grant, id, None));
+    }
+}
+
+fn worker() -> Option<&'static mpsc::Sender<Job>> {
+    worker_in(
+        &WORKER,
+        || {
+            let (sender, receive) = mpsc::channel::<Job>();
             std::thread::Builder::new()
                 .name("grants".into())
                 .spawn(move || {
@@ -523,12 +547,21 @@ fn work(job: Job) -> bool {
                         autoreleasepool(|_| job());
                     }
                 })
-                .inspect_err(|_| tracing::warn!("the permissions worker didn't start"))
-                .ok()
-                .map(|_| send)
-        })
+                .map(|thread| Worker { sender, thread })
+        },
+        || tracing::warn!("the permissions worker didn't start"),
+    )
+}
+
+fn worker_in(
+    slot: &OnceLock<Option<Worker>>,
+    start: impl FnOnce() -> std::io::Result<Worker>,
+    log: impl FnOnce() + Send + 'static,
+) -> Option<&mpsc::Sender<Job>> {
+    slot.get_or_init(|| start().inspect_err(|_| note_failure(log)).ok())
         .as_ref()
-        .is_some_and(|send| send.send(job).is_ok())
+        .filter(|worker| !worker.thread.is_finished())
+        .map(|worker| &worker.sender)
 }
 
 /// `grant` as the system reads it now; none for a grant this backend doesn't gate.
@@ -890,11 +923,14 @@ mod tests {
         assert_eq!(ATTEMPTS.want_reopen(id), Some(Grant::Keys));
         // Each job runs on the worker; a later job's run says the earlier one is done.
         let on_worker = |job: Job| {
-            assert!(work(job));
+            let worker = worker().expect("a worker");
+            worker.send(job).unwrap();
             let (done, finished) = mpsc::channel();
-            assert!(work(Box::new(move || {
-                done.send(()).ok();
-            })));
+            worker
+                .send(Box::new(move || {
+                    done.send(()).ok();
+                }))
+                .unwrap();
             assert_eq!(
                 finished.recv_timeout(Duration::from_secs(5)),
                 Ok(()),
@@ -974,31 +1010,61 @@ mod tests {
         (asked, calls.into_inner())
     }
 
-    /// Mutation: one ticket for every grant, so another grant's read replaces this one, or no
-    /// guard, so stale reads drain before the current one.
     #[test]
-    fn only_the_newest_queued_read_per_grant_runs() {
-        use std::sync::atomic::AtomicUsize;
-        let reads: &'static Reads = Box::leak(Box::new(Reads::new()));
-        let ran: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(0)));
-        let count = move || {
-            ran.fetch_add(1, Ordering::Relaxed);
-        };
-        let first = reads.queued(Grant::Keys, count);
-        let second = reads.queued(Grant::Keys, count);
-        let other = reads.queued(Grant::Microphone, count);
-        first();
-        assert_eq!(
-            ran.load(Ordering::Relaxed),
-            0,
-            "a replaced read does nothing"
+    fn a_stuck_worker_has_one_pending_read_per_grant() {
+        static READS: Reads = Reads::new();
+        let (send, worker) = mpsc::channel();
+        let (report, heard) = mpsc::channel();
+        for (grant, value) in [(Grant::Keys, 1), (Grant::Microphone, 2), (Grant::Keys, 3)] {
+            let report = report.clone();
+            assert!(READS.queue(grant, Box::new(move || report.send(value).unwrap()), &send));
+        }
+        let queued: Vec<_> = worker.try_iter().collect();
+        assert_eq!(queued.len(), 2, "one queued job for each grant");
+        for read in queued {
+            read();
+        }
+        let mut values: Vec<_> = heard.try_iter().collect();
+        values.sort_unstable();
+        assert_eq!(values, [2, 3], "only the newest read of each grant runs");
+        assert!(READS.queue(
+            Grant::Keys,
+            Box::new(move || report.send(4).unwrap()),
+            &send
+        ));
+        worker.try_recv().unwrap()();
+        assert_eq!(heard.try_recv(), Ok(4));
+    }
+
+    #[test]
+    fn a_worker_that_cannot_start_logs_once_off_the_caller() {
+        let slot = OnceLock::new();
+        let (log, reports) = mpsc::channel();
+        let another = log.clone();
+        assert!(
+            worker_in(
+                &slot,
+                || Err(std::io::ErrorKind::WouldBlock.into()),
+                move || log.send(std::thread::current().id()).unwrap()
+            )
+            .is_none()
         );
-        second();
-        other();
+        assert!(
+            worker_in(
+                &slot,
+                || panic!("a failed worker isn't started again"),
+                move || another.send(std::thread::current().id()).unwrap()
+            )
+            .is_none()
+        );
+        let wait = Duration::from_secs(5);
+        assert_ne!(
+            reports.recv_timeout(wait).expect("one warning"),
+            std::thread::current().id()
+        );
         assert_eq!(
-            ran.load(Ordering::Relaxed),
-            2,
-            "the newest read of each grant runs"
+            reports.recv_timeout(wait),
+            Err(RecvTimeoutError::Disconnected)
         );
     }
 
