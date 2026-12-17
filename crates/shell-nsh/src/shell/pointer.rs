@@ -261,7 +261,7 @@ impl PeekPointer {
 
 #[cfg(test)]
 mod tests {
-    use kumochi_protocol::message::{DockEdge, DockPosition};
+    use kumochi_protocol::message::{DockEdge, DockPosition, Permille};
     use kumochi_shell_core::platform::input::Button;
     use kumochi_shell_core::presence::geometry::peek::{Hit, Visibility};
 
@@ -459,7 +459,7 @@ mod tests {
         ));
         let left_half = Position::Along {
             edge: DockEdge::Left,
-            permille: 500,
+            permille: Permille::MID,
         };
         assert_eq!(pointer.preview(), Some(left_half));
         assert_eq!(

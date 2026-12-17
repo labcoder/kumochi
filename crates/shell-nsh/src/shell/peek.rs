@@ -798,7 +798,7 @@ mod tests {
         let area = [0, 0, 1440, 900];
         let left_half = Position::Along {
             edge: kumochi_protocol::message::DockEdge::Left,
-            permille: 500,
+            permille: kumochi_protocol::message::Permille::MID,
         };
         let there =
             DockGeometry::new(left_half, area, 1.0, Some(Visibility::Rest)).expect("a geometry");
