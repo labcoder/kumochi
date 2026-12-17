@@ -247,7 +247,32 @@ fn end_on_loss(
     loss: watch::Receiver<Verdict>,
     end: impl FnOnce() + Send + 'static,
 ) -> Result<(), Unconfirmed> {
-    end_on_verdict(loss, move |_| end())
+    end_on_verdict(loss, std::future::pending(), move |_| end())
+}
+
+#[test]
+fn the_admission_clock_ends_a_stalled_decision_but_not_a_seated_leaf() {
+    for makes_decision in [false, true] {
+        let (send, loss) = watch::channel(Verdict::Watching);
+        let (decide, waiting) = tokio::sync::oneshot::channel();
+        let clock = super::expire_unless_decided(Instant::now() + QUIET, waiting);
+        let (ended, done) = mpsc::channel();
+        if makes_decision {
+            decide.send(()).unwrap();
+            end_on_verdict(loss, clock, move |verdict| ended.send(verdict).unwrap()).unwrap();
+            assert_eq!(done.recv_timeout(QUIET * 2), Err(RecvTimeoutError::Timeout));
+            send.send_replace(Verdict::Exited);
+            assert_eq!(done.recv_timeout(BOUND), Ok(Some(Verdict::Exited)));
+        } else {
+            end_on_verdict(loss, clock, move |verdict| ended.send(verdict).unwrap()).unwrap();
+            assert_eq!(done.recv_timeout(BOUND), Ok(None));
+            assert_eq!(
+                decide.send(()),
+                Err(()),
+                "the stalled check outlived the deadline"
+            );
+        }
+    }
 }
 
 #[test]

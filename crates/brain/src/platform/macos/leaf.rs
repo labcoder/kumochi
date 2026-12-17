@@ -1,6 +1,7 @@
 //! A macOS leaf worker ends with the brain that started it. Darwin has no Job Object to end it,
 //! so the worker watches its parent itself: armed before it serves, and `_exit` on any loss.
 
+use std::future::{Future, pending};
 use std::io;
 use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::net::UnixStream;
@@ -11,7 +12,7 @@ use rustix::fs::FileType;
 use rustix::net::{SocketType, sockopt};
 use rustix::process::{Pid, getpgid, getpgrp, getpid, getsid};
 use tokio::runtime;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
 use super::parent::DecisionWatch;
 use crate::platform::unix::process::LeafRole;
@@ -57,13 +58,18 @@ fn claim(role: LeafRole, socket: OwnedFd) -> Result<Seat, Refusal> {
     let by = Instant::now() + ADMIT_WAIT;
     let socket = inherited_socket(socket).map_err(|_| Refusal::Unverified)?;
     let (decision, lifetime) = DecisionWatch::arm().map_err(|_| Refusal::Unverified)?;
-    end_on_verdict(lifetime.receiver(), move |verdict| {
-        let _held = lifetime;
-        end(match verdict {
-            Verdict::Exited => Refusal::ParentEnded,
-            _ => Refusal::Unverified,
-        });
-    })
+    let (decided, waiting) = oneshot::channel();
+    end_on_verdict(
+        lifetime.receiver(),
+        expire_unless_decided(by, waiting),
+        move |verdict| {
+            let _held = lifetime;
+            end(match verdict {
+                Some(Verdict::Exited) => Refusal::ParentEnded,
+                _ => Refusal::Unverified,
+            });
+        },
+    )
     .map_err(|_| Refusal::Unverified)?;
     let parent = decision.pid();
     let terminal = || decision.terminal().map_err(|_| Refusal::Unverified);
@@ -85,7 +91,11 @@ fn claim(role: LeafRole, socket: OwnedFd) -> Result<Seat, Refusal> {
             nonce,
             peer,
             code_matches,
-            terminal,
+            || {
+                let result = terminal();
+                decided.send(()).ok();
+                result
+            },
         )
     })();
     if result == Err(Refusal::Unverified) && terminal() == Ok(true) {
@@ -177,19 +187,36 @@ fn inherited_socket(socket: OwnedFd) -> io::Result<UnixStream> {
     Ok(socket)
 }
 
-/// Calls `end` once `loss` holds a terminal verdict or its sender is gone.
+async fn expire_unless_decided(by: Instant, waiting: oneshot::Receiver<()>) {
+    let by = by.into();
+    match tokio::time::timeout_at(by, waiting).await {
+        Ok(Ok(())) => pending().await,
+        Ok(Err(_)) => tokio::time::sleep_until(by).await,
+        Err(_) => {}
+    }
+}
+
+/// The monitor owns the clock as well as the watch; a stalled signing check cannot keep a leaf.
 fn end_on_verdict(
     mut loss: watch::Receiver<Verdict>,
-    end: impl FnOnce(Verdict) + Send + 'static,
+    expires: impl Future<Output = ()> + Send + 'static,
+    end: impl FnOnce(Option<Verdict>) + Send + 'static,
 ) -> Result<(), Unconfirmed> {
     let thread_error = |error: std::io::Error| Unconfirmed::Thread(error.raw_os_error());
     let waiter = runtime::Builder::new_current_thread()
+        .enable_time()
         .build()
         .map_err(thread_error)?;
     thread::Builder::new()
         .name("brain-bond".into())
         .spawn(move || {
-            end(waiter.block_on(Verdict::wait(&mut loss)));
+            end(waiter.block_on(async {
+                tokio::select! {
+                    biased;
+                    verdict = Verdict::wait(&mut loss) => Some(verdict),
+                    () = expires => None,
+                }
+            }));
         })
         .map_err(thread_error)?;
     Ok(())
