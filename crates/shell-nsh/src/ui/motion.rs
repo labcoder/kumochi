@@ -235,15 +235,18 @@ impl Reveal {
                 }
                 return;
             };
-            timing.borrow_mut().aim(
-                start,
-                target,
-                motion,
-                now().duration_since(epoch).as_secs_f64(),
-                g,
-            );
             let timing = Rc::clone(&timing);
             spawn(async move {
+                // The clock starts at the segment's first frame, which comes after what the
+                // retarget mounted: a mount delays the motion and takes no frame from it.
+                let at = next_frame().await;
+                timing.borrow_mut().aim(
+                    start,
+                    target,
+                    motion,
+                    at.duration_since(epoch).as_secs_f64(),
+                    g,
+                );
                 loop {
                     let at = next_frame().await;
                     let next = timing.borrow_mut().step(

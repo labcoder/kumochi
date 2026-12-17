@@ -326,20 +326,8 @@ pub(crate) fn lines(
     };
     let hints = [Text::PeekKeyboardRetry, Text::PeekKeyboardEscape]
         .map(|hint| SharedString::from(strings.get(hint)));
-    let first = when(
-        move || {
-            let Some([x, y, width]) = card.get() else {
-                return false;
-            };
-            let Some([left, top, across, down, _]) = reveal.bounds.get() else {
-                return false;
-            };
-            reveal.words() > 0.0
-                && (left..left + across).contains(&(x + width * 0.5))
-                && (top..top + down).contains(&(y + 37.0))
-        },
-        move || first_line(copy),
-    );
+    // Mounted with the card, not as the words fade in: a mount inside the motion drops its frames.
+    let first = first_line(copy);
     let action = computed(move || {
         let action = copy.with(|c| (!c.second.is_empty()).then_some(c.action).flatten())?;
         let [_, _, width, height, _] = reveal.bounds.get()?;

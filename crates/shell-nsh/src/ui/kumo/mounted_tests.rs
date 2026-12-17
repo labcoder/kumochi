@@ -789,7 +789,7 @@ fn the_dimmed_plain_kumo_has_darker_fills_and_stays_opaque() {
 #[test]
 fn a_moving_kumo_takes_a_frame_at_a_time_and_sends_the_renderer_one_new_layer_a_step() {
     let (mut peek, first) = mount("working", &[]);
-    assert_eq!(texts(&first), ["Voice on", "Working", "Example model"]);
+    assert_eq!(texts(&first), ["Working", "Voice on", "Example model"]);
     let [Some(mut shown)] = <[_; 1]>::try_from(layers(&first)).expect("one shader view") else {
         panic!("the cloud has a layer to draw");
     };
@@ -860,6 +860,47 @@ fn a_settled_kumo_mounts_nothing_more_and_has_no_clock() {
     assert_eq!(peek.core.next_task_timer(), None);
 }
 
+/// An opening peek mounts Kumo and the card's words in the turn that asks for it, and its 150 ms
+/// start on the next frame, so nothing mounts while it moves. Mutations: mount the first line once
+/// the words show; place Kumo once the picture has left the bar; start the clock at the ask.
+#[test]
+fn an_opening_peek_mounts_before_it_moves_and_nothing_while_it_does() {
+    let rest = DockGeometry {
+        visibility: Some(Visibility::Rest),
+        ..open()
+    };
+    let (mut peek, first) = mount_placed("ready", vec![(0, Some(rest)), (100, Some(open()))]);
+    assert_eq!(texts(&first), [""; 0], "a resting dock keeps no words");
+    assert_eq!(layers(&first), [], "nor a shader view");
+    let settled = Size::new(Points(340.0), Points(92.0));
+    let mut mounts = Vec::new();
+    let mut opened = None;
+    for step in 0..30 {
+        let items = peek.step();
+        if items
+            .iter()
+            .any(|item| matches!(item, MountItem::Insert { .. }))
+        {
+            assert_eq!(texts(&items), HINT);
+            assert_eq!(layers(&items).len(), 1, "Kumo's shader view");
+            mounts.push(step);
+        }
+        let open = items
+            .iter()
+            .any(|item| matches!(item, MountItem::Frame { frame, .. } if frame.size == settled));
+        if open && opened.is_none() {
+            opened = Some(step);
+        }
+    }
+    // The ask's timer starts on the first step, a frame in, so it fires on the step whose refresh
+    // is the first past 100 ms; the next frame starts the clock, and nine more are 150 ms.
+    let asked = usize::try_from(Duration::from_millis(100).as_nanos() / FRAME.as_nanos())
+        .expect("small")
+        + 1;
+    assert_eq!(mounts, [asked]);
+    assert_eq!(opened, Some(asked + 10));
+}
+
 /// The chord's key-down mounts the warm-up's transparent point for a second, ahead of the peek it
 /// may open. Mutation: drop the chord's warm-up.
 #[test]
@@ -917,7 +958,7 @@ fn a_cold_start_cannot_spend_the_done_presets_visible_interval() {
     let (mut peek, first) = mount_after_launch("done:still", vec![], Duration::from_secs(10));
     assert_eq!(
         texts(&first),
-        ["Voice on", "Done · Example task", "Example model"]
+        ["Done · Example task", "Voice on", "Example model"]
     );
     let end = peek.at + Duration::from_millis(1500);
     assert_eq!(
@@ -970,7 +1011,7 @@ fn a_still_done_turns_ready_at_its_deadline_and_a_peek_closed_before_it_drops_th
     );
     assert_eq!(
         texts(&first),
-        ["Voice on", "Done · Example task", "Example model"]
+        ["Done · Example task", "Voice on", "Example model"]
     );
     let sentence = first
         .iter()
@@ -1282,7 +1323,8 @@ fn reduced_motion_fades_the_full_card_for_120_ms_without_moving_it() {
         peek.step();
     }
     let mut opacity = 1.0;
-    for step in 1_u8..=7 {
+    // The fade's clock starts on its first frame, which still shows the full card.
+    for step in 0_u8..=7 {
         for item in peek.step() {
             match item {
                 MountItem::Frame { id, frame } if id == card => {
@@ -1306,7 +1348,7 @@ fn reduced_motion_fades_the_full_card_for_120_ms_without_moving_it() {
 #[test]
 fn live_lines_are_passive_and_retry_is_centered_in_the_proxy_target() {
     let (_, items) = mount("", &[]);
-    assert_eq!(texts(&items), ["Retry", "Test failure"]);
+    assert_eq!(texts(&items), ["Test failure", "Retry"]);
     assert!(items.iter().any(|i| matches!(i, MountItem::ViewProps { props, .. }
         if props.accessibility.role == AccessibilityRole::Group && props.accessibility.label.as_deref() == Some("Kumo"))));
     let first = items
