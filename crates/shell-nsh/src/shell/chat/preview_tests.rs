@@ -210,13 +210,21 @@ fn whole(request: u32, thread: ThreadId) -> DataToShell {
 }
 
 /// Show drawing in Kumo's chat asks Kumo's history, replays the log, gives the host one picture,
-/// and Esc takes only the drawing down: the panel stays, nothing is told to the brain, and the
-/// host retires. Mutations: drop `show_drawing`'s ask; leave `follow_preview` out of `drawn`;
-/// let Esc go on to the panel.
+/// and Esc takes only the drawing down, though an answer is running: the panel stays, nothing is
+/// told to the brain, and the host retires. Mutations: drop `show_drawing`'s ask; let Esc go on
+/// to the running answer.
 #[test]
 fn a_press_in_kumos_chat_paints_one_picture_and_esc_takes_only_it_down() {
     let mut drawn = kumo_named();
     let host = drawn.shown(KUMO);
+    let _ = drawn.shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(9),
+        thread: KUMO,
+        phase: kumochi_protocol::message::Phase::Thinking,
+        error: None,
+        origin: None,
+    });
     key_escape(&mut drawn.shell, SpeechEscapeOwner::Panel);
     drawn.settle();
     assert_eq!(drawn.preview(), (None, false));
@@ -312,8 +320,9 @@ fn esc_while_the_parts_arrive_cancels_the_ask_alone() {
     assert_eq!(controls(&drawn.heard), []);
 }
 
-/// A Clear of Kumo's chat takes a shown drawing down once it is asked for, before its receipt;
-/// so does an erase once requested. Mutations: fence on the receipt only; skip the erase fence.
+/// A Clear of Kumo's chat takes a shown drawing down once it is asked for, before its receipt,
+/// and the pump wakes at once for the host; an erase once requested does the same. Mutations:
+/// fence on the receipt only; no wake.
 #[test]
 fn a_pending_clear_or_erase_takes_the_drawing_down() {
     let mut drawn = kumo_named();
@@ -324,6 +333,7 @@ fn a_pending_clear_or_erase_takes_the_drawing_down() {
         .runs_mut()
         .confirm_clear_main_chat(|_| true);
     assert_eq!(sent, Ok(()));
+    drawn.shell.owed.clear();
     drawn.shell.chat_settle(Instant::now());
     assert!(
         drawn

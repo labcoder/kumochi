@@ -29,10 +29,10 @@ impl Model {
 }
 
 impl Shell {
-    /// A drawing may be asked for or shown at `visit`: its host admits it, nothing erases the
-    /// profile, and a drawing owner is in place.
+    /// A drawing may be asked for or shown at `visit`: its host admits it, which no erase under
+    /// way does, and a drawing owner is in place.
     fn drawing_admitted(&self, visit: &Visit) -> bool {
-        !self.inert() && self.admits_chat(visit.host()) && matches!(self.scenes, Scenes::Drawn(_))
+        self.admits_chat(visit.host()) && matches!(self.scenes, Scenes::Drawn(_))
     }
 
     /// A work row's Show drawing: the conversation's history asks for the stored drawing, which
