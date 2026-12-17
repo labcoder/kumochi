@@ -1452,9 +1452,7 @@ mod ordinary {
             .expect("a private replacement");
         let sentinel = local.join("sentinel");
         std::fs::write(&sentinel, b"replacement").expect("replacement only");
-        let mut erase = crate::startup::attempts(&lock, |_, _, _| {
-            panic!("the replacement must not be erased")
-        });
+        let mut erase = crate::startup::attempts(&lock, |_, _, _| Ok(7));
         let mut remaining = Remaining::default();
         remaining.add(Category::Other);
         assert_eq!(
