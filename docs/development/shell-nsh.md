@@ -2527,10 +2527,12 @@ shortcut: Esc doesn't close the rename editor yet (Cancel does); the shared Esc 
 
 ### Connections
 
-Both hosts read four rows (ChatGPT plan, Claude plan, Claude API key and GitHub) from the
-portable `Connections` section. The shell pump supplies ordered account updates and opens a visit
-while a host shows Connections. A saved but unlisted GitHub account gets one repository
-listing request on that visit; loading a different Settings section doesn't list repositories.
+The Settings hosts and Welcome read four rows (ChatGPT plan, Claude plan, Claude API key and
+GitHub) from the portable `Connections` section; Welcome draws only the first three. The shell
+pump supplies ordered account updates and opens a visit while a host shows Connections. A saved
+but unlisted GitHub account gets one repository listing request while a Settings host shows the
+GitHub row: Welcome starts none, and the last Settings host leaving drops an unsent intent even
+while Welcome stays visible. Loading a different Settings section doesn't list repositories.
 Claude Code's Check is **Look again** (`FindClaudeCode`), offered wherever its owner allows it
 except on `CleanupPending`, where `FindClaudeCode` belongs to the Disconnect control.
 
