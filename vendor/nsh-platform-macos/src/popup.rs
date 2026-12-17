@@ -1,3 +1,4 @@
+// Modified for Kumochi: a window off the screen shows no overlay panel (docs/development/shell-nsh.md).
 //! Anchored overlays shown past the edges of their window
 //! ([`nsh_core::ViewProps::beyond_root`]): each
 //! in a borderless panel of its own, a child window of the window it
@@ -231,12 +232,18 @@ fn open(surface: &Surface, root: &NshView, owner: &NSWindow, view: &NshView) {
     OPEN.with_borrow_mut(|o| o.push(popup.clone()));
     REFOCUSING.set(focused.is_some());
     place(&popup);
-    // A child window stays above its parent and moves with it.
+    // A child window stays above its parent and moves with it, and AppKit
+    // takes it off the screen and brings it back with its parent.
     // SAFETY: both windows are AppKit's, alive while this runs.
     unsafe {
         owner.addChildWindow_ordered(&popup.panel, NSWindowOrderingMode::Above);
     }
-    popup.panel.orderFront(None);
+    // As on Windows, a window that is hidden or in the Dock (AppKit calls
+    // neither visible) shows no overlay: ordered front beside it, the panel
+    // would be on the screen alone. It shows when its window does.
+    if owner.isVisible() {
+        popup.panel.orderFront(None);
+    }
     if let Some(responder) = focused {
         make_first_responder(owner, Some(&responder));
     }

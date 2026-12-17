@@ -127,6 +127,10 @@ jobs:
           cp -R "${fonts[0]}" examples/gallery/
           cargo test --locked --offline -p nsh-platform-macos --lib \
             system::tests::the_environment_keeps_the_systems_scheme_under_the_apps_appearance
+      # The carried backend shows no overlay panel beside a window that is off the screen (OSC-1769).
+      # A main-thread test target: it puts a small window on the runner's screen.
+      - name: NativeShell macOS backend hidden window popup test
+        run: cargo test --locked --offline -p nsh-platform-macos --test hidden_window_popups
       - name: Mac bundle task tests (offline, ad-hoc signing only)
         run: >-
           cargo test --locked --offline -p xtask mac_bundle::
