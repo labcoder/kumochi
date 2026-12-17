@@ -32,8 +32,7 @@ const MICROPHONE_USAGE: &str = "mac-microphone-usage";
 const GET_TASK_ALLOW: &str = "com.apple.security.get-task-allow";
 /// The code directory flag for the hardened runtime (`CS_RUNTIME`).
 const RUNTIME: u32 = 0x1_0000;
-/// A bare brain launch exits with this on macOS, first light included: it's detached, which no
-/// Mac build supports.
+/// A bare brain launch exits with this on macOS: it's detached, which no Mac build supports.
 const UNAVAILABLE: i32 = 69;
 const LAUNCH_WAIT: Duration = Duration::from_secs(10);
 /// The longest a codesign call may take, so one waiting on a keychain prompt nobody answers ends.
@@ -46,7 +45,7 @@ const BUILD_WAIT: Duration = Duration::from_mins(30);
 const PROFILE: &str = "bundle";
 /// More development certificates than any profile carries.
 const MAX_CERTIFICATES: usize = 64;
-/// The default-off features that admit a Dev brain and the `NativeShell` shell for first light.
+/// The default-off features that add the debug-only drawing replay to the brain and the shell.
 const FIRST_LIGHT: &str = "kumochi-brain/first-light,kumochi-shell-nsh/first-light";
 /// First light's features and the key row's Paste, for the owner's key paste acceptance run.
 const FIRST_LIGHT_KEY_PASTE: &str = "kumochi-brain/first-light,kumochi-shell-nsh/first-light,kumochi-shell-nsh/key-paste-acceptance";
@@ -58,8 +57,9 @@ pub(crate) const USAGE: &str =
     "  mac-bundle [--beta | --first-light [--key-paste]] [--shell nsh] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
                     for an Anthropic API key check, use --shell nsh --first-light --key-paste
                     and confirm 'first-light API-key paste: enabled'. Without --key-paste
-                    you can't add or replace a key. First light can't connect a Claude
-                    subscription. --first-light requires --shell nsh and excludes --beta.
+                    you can't add or replace a key. --first-light adds the drawing replay;
+                    it requires --shell nsh and excludes --beta. Neither connects a Claude
+                    subscription.
                     Build the Dev shell (--shell nsh: NativeShell menu bar app), nest the
                     brain as a background helper, embed each profile, sign both
                     with that Apple Development identity (--beta: Developer ID, with

@@ -94,10 +94,10 @@ jobs:
             -- --ignored --test-threads=1 platform::unix::pair::custody_tests:: 2>&1 \
             | tee "$RUNNER_TEMP/custody.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/custody.log"
-          cargo test --locked --offline --no-fail-fast -p kumochi-brain --features first-light --lib \
-            -- --ignored --test-threads=1 startup::parent_bound::tests::first_light:: 2>&1 \
-            | tee "$RUNNER_TEMP/fixture-first-light.log"
-          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/fixture-first-light.log"
+          cargo test --locked --offline --no-fail-fast -p kumochi-brain --lib \
+            -- --ignored --test-threads=1 startup::parent_bound::tests::ordinary:: 2>&1 \
+            | tee "$RUNNER_TEMP/fixture-ordinary.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/fixture-ordinary.log"
           cargo test --locked --offline --no-fail-fast -p kumochi-storage --lib \
             -- --ignored --test-threads=1 platform::macos::shell_files::tests::native_ 2>&1 \
             | tee "$RUNNER_TEMP/fixture-native.log"

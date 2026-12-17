@@ -248,7 +248,7 @@ jobs:
           TMP: ${{ runner.temp }}
       - name: Test (the owned link refuses here)
         if: matrix.lane != 'workspace' && steps.select.outputs.full == 'true'
-        run: cargo test -p kumochi-shell-core --features first-light --locked --lib owned_link_tests
+        run: cargo test -p kumochi-shell-core --locked --lib owned_link_tests
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
