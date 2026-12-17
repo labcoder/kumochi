@@ -52,6 +52,55 @@ fn working_quit_warning_defaults_on_and_round_trips_both_choices() {
 }
 
 #[test]
+fn help_instructions_round_trip_clear_and_refuse_a_stored_overflow() {
+    use kumochi_protocol::message::{HelpInstructions, MAX_HELP_CHARS};
+
+    let scratch = Scratch::new("config-help");
+    let dir = dir(&scratch);
+    let path = dir.join(CONFIG_FILE);
+    let load = || Config::load(Some(dir.clone()), ThreadId(1));
+    let mut config = load();
+    assert_eq!(config.view().help_instructions, None);
+
+    let help = HelpInstructions::new("Answer in Spanish.\nBe brief.").expect("valid");
+    apply(
+        &mut config,
+        SettingsOp::SetHelpInstructions(Some(help.clone())),
+    );
+    assert_eq!(config.view().help_instructions.as_ref(), Some(&help));
+    assert_eq!(load().view().help_instructions.as_ref(), Some(&help));
+    assert_eq!(
+        saved(&path)["help_instructions"].as_str(),
+        Some(help.as_str())
+    );
+
+    apply(&mut config, SettingsOp::SetHelpInstructions(None));
+    assert_eq!(config.view().help_instructions, None);
+    assert_eq!(load().view().help_instructions, None);
+    assert!(!saved(&path).contains_key("help_instructions"));
+
+    // CRLF endings (a Windows editor, or a copy that converts them) still load as lines.
+    std::fs::write(&path, "help_instructions = \"\"\"a\r\nb\"\"\"\n").expect("seeded");
+    assert_eq!(
+        load()
+            .view()
+            .help_instructions
+            .as_ref()
+            .map(HelpInstructions::as_str),
+        Some("a\nb")
+    );
+
+    // A stored value that breaks the rule reads as none, and stays until the user sets it.
+    let long = "é".repeat(MAX_HELP_CHARS + 1);
+    std::fs::write(&path, format!("help_instructions = \"{long}\"\n")).expect("seeded");
+    assert_eq!(load().view().help_instructions, None);
+    assert_eq!(
+        saved(&path)["help_instructions"].as_str(),
+        Some(long.as_str())
+    );
+}
+
+#[test]
 fn an_unconfirmed_working_quit_opt_out_leaves_the_warning_on_until_restart() {
     let scratch = Scratch::new("config-unconfirmed-working-quit");
     let dir = dir(&scratch);

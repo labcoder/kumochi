@@ -102,6 +102,7 @@ pub(super) fn ready(
                     appearance: kumochi_protocol::message::AppearanceSettings::default(),
                     microphone: None,
                     warn_on_working_quit: true,
+                    help_instructions: None,
                 },
                 crate::settings::Update::Unsolicited,
             );

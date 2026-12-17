@@ -286,6 +286,7 @@ fn a_rebuild_reuses_the_snapshot_the_first_build_read() {
         user: None,
         choice: None,
         connection: ConnectionTag(0),
+        help_instructions: None,
     };
     let first = Input::ContextBuilt(ContextBuilt {
         key: key(1),
@@ -424,6 +425,7 @@ fn a_known_local_build_gathers_its_drawings_but_no_key_results() {
             user: None,
             choice: Some(super::routes::choice(kind, "m")),
             connection: ConnectionTag(0),
+            help_instructions: None,
         });
         current.route = Some(crate::context::Route {
             kind,

@@ -96,6 +96,7 @@ fn defaults(choice: Option<ModelChoice>) -> RunSnapshot {
         user: None,
         choice,
         connection: ConnectionTag(7),
+        help_instructions: None,
     }
 }
 

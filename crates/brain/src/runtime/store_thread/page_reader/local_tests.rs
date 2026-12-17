@@ -70,6 +70,7 @@ fn snapshot() -> RunSnapshot {
         user: None,
         choice: None,
         connection: ConnectionTag(7),
+        help_instructions: None,
     }
 }
 

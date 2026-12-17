@@ -172,6 +172,7 @@ fn view() -> ControlToShell {
             appearance: crate::message::AppearanceSettings::default(),
             microphone: None,
             warn_on_working_quit: true,
+            help_instructions: None,
         },
         answer: true,
     }
