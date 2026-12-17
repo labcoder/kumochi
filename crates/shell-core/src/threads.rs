@@ -129,8 +129,14 @@ struct ReadSlot {
     request: u32,
     view: View,
     discard_page: bool,
-    /// A stored drawing's request, which only its own parts end.
-    preview: bool,
+    kind: SlotKind,
+}
+
+/// What a read slot waits for. A stored drawing's request is ended only by its own parts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlotKind {
+    Read,
+    Preview,
 }
 
 #[derive(Debug, Default)]
@@ -158,20 +164,20 @@ impl Reads {
             request,
             view,
             discard_page: false,
-            preview: false,
+            kind: SlotKind::Read,
         });
         Some(request)
     }
 
     /// A page, list or card read's slot; a stored drawing's is never one.
     fn slot(&self, request: u32, view: View) -> Option<usize> {
-        self.slot_of(request, view, false)
+        self.slot_of(request, view, SlotKind::Read)
     }
 
-    fn slot_of(&self, request: u32, view: View, preview: bool) -> Option<usize> {
-        self.pending.iter().position(|slot| {
-            slot.request == request && slot.view == view && slot.preview == preview
-        })
+    fn slot_of(&self, request: u32, view: View, kind: SlotKind) -> Option<usize> {
+        self.pending
+            .iter()
+            .position(|slot| slot.request == request && slot.view == view && slot.kind == kind)
     }
 }
 
@@ -569,9 +575,9 @@ impl Threads {
 
     pub fn owns_request(&self, request: u32) -> bool {
         let reads = self.reads.borrow();
-        [false, true]
+        [SlotKind::Read, SlotKind::Preview]
             .into_iter()
-            .any(|preview| reads.slot_of(request, self.view, preview).is_some())
+            .any(|kind| reads.slot_of(request, self.view, kind).is_some())
     }
 
     pub(crate) fn selected_index(&self) -> Option<usize> {
@@ -1300,7 +1306,7 @@ impl Threads {
         let key = reads.previews.unsent(self.view)?;
         let request = reads.admit(self.view)?;
         if let Some(slot) = reads.pending.last_mut() {
-            slot.preview = true;
+            slot.kind = SlotKind::Preview;
         }
         reads.previews.sent(request);
         Some(DataToBrain::ScenePreviewRequest {
@@ -1356,7 +1362,7 @@ impl Threads {
         } = &message
         {
             let mut reads = self.reads.borrow_mut();
-            if let Some(at) = reads.slot_of(*request, self.view, true)
+            if let Some(at) = reads.slot_of(*request, self.view, SlotKind::Preview)
                 && reads.previews.part(*request, *thread, part, bytes)
             {
                 reads.pending.remove(at);
