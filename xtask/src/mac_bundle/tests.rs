@@ -762,8 +762,9 @@ fn the_bundles_profile_is_the_dev_edition_optimized() {
         .expect("its profile");
     assert_eq!(profile["inherits"].as_str(), Some("dev"));
     assert_eq!(profile["opt-level"].as_integer(), Some(3));
-    assert!(
-        !profile.contains_key("debug-assertions"),
+    assert_eq!(
+        profile["debug-assertions"].as_bool(),
+        Some(true),
         "the Dev names key on debug assertions"
     );
 }
