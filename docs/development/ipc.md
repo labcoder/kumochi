@@ -1769,9 +1769,10 @@ closed kind to diagnostics. Neither changes the first-step commit as the replace
 History does not reconstruct typed visuals. A stored step with usable bounded scene metadata
 is returned in its ordinary `Page` as `PageEventKind::NoVisual { scene }`, with its original
 event/run identity, text and cursor. Missing or unusable visual metadata stays an ungrouped
-legacy `SceneStep`; either kind gets a **Drawing step** label, not a claim that the step
-appeared on screen. The body-size guard runs before JSON inspection; no geometry
-or scene log is loaded. Only actual query/read failures and unknown event kinds fail the page.
+legacy `SceneStep`; both carry the history's “I showed a drawing here” label, which says a
+drawing was shown rather than that it can be redrawn. The body-size guard runs before JSON
+inspection; no geometry or scene log is loaded. Only actual query/read failures and unknown
+event kinds fail the page.
 Raw 50-row/32 KiB page limits, continuation and credit accounting are unchanged.
 
 The new page kind is appended at tag 5; existing kind tags and the control's tag 10 are
