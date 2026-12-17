@@ -615,7 +615,16 @@ impl Presenter {
 
     /// The scenes whose pictures a shown overlay paints now.
     pub fn on_screen(&self) -> [Option<SceneId>; MAX_VISIBLE_SCENES] {
-        self.frames.borrow().on_screen()
+        let mut scenes = self.frames.borrow().on_screen();
+        // A stored drawing shown again is never live membership.
+        if let Some(preview) = &self.preview {
+            for scene in &mut scenes {
+                if *scene == Some(preview.scene) {
+                    *scene = None;
+                }
+            }
+        }
+        scenes
     }
 
     /// Samples every scene's view at `now_ms`. A scene whose frame its view refuses is
@@ -652,10 +661,16 @@ impl Presenter {
                     time(scene)
                 }
             };
+            let preview = self.preview.as_ref().and_then(|preview| {
+                let shown = preview.shown.as_ref()?;
+                // At rest from its first sample, as a recovered scene is.
+                Some((preview.scene, &shown.view, 0))
+            });
             let views = self
                 .scenes
                 .iter()
-                .map(|(id, scene)| (*id, &scene.view, at(scene)));
+                .map(|(id, scene)| (*id, &scene.view, at(scene)))
+                .chain(preview);
             let sampled = self.frames.borrow_mut().sample(views);
             match sampled {
                 Ok(sample) => {
@@ -664,6 +679,9 @@ impl Presenter {
                         scene.sampled_ms = frames.sampled_ms(*id);
                     }
                     return (sample, out.finish());
+                }
+                Err(id) if self.preview.as_ref().is_some_and(|p| p.scene == id) => {
+                    self.end_preview();
                 }
                 Err(id) => {
                     self.release(id);
@@ -679,6 +697,14 @@ impl Presenter {
         let mut out = Out::default();
         let failed = self.frames.borrow().failed();
         for id in failed.into_iter().flatten() {
+            if self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| preview.scene == id)
+            {
+                self.end_preview();
+                continue;
+            }
             self.release(id);
             self.forget_failed(id, &mut out);
         }

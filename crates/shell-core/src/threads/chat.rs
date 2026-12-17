@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use kumochi_protocol::message::{
-    DeliveryProof, DraftId, EventId, HeldScreen, HistoryFailure, HistoryFailureCause, PageEvent,
-    PageEventKind, RepeatHow, RunId, ThreadId, Tool,
+    DeliveryProof, DraftId, EventId, HeldScreen, HistoryFailure, HistoryFailureCause,
+    MAX_VISIBLE_SCENES, PageEvent, PageEventKind, RepeatHow, RunId, SceneId, ThreadId, Tool,
 };
 
 use super::{HistoryAnchor, HistoryEdge, Read, Threads, WindowReading};
@@ -99,6 +99,17 @@ pub struct WorkRow {
     pub opens: bool,
     /// A stored row's first and last event, read again for its entries.
     pub events: Option<(EventId, EventId)>,
+    /// The stored drawings its work made, oldest first, each shown again on its own. Drawings on
+    /// screen now, and a live row's, aren't offered.
+    pub drawings: [Option<RowDrawing>; MAX_VISIBLE_SCENES],
+}
+
+/// A stored drawing a work row offers to show again, and how far that has got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowDrawing {
+    pub scene: SceneId,
+    /// None until it is the drawing asked for; then how far it got, and its ask's id.
+    pub preview: Option<(super::Preview, u32)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -483,6 +494,7 @@ fn project(
                     now: None,
                     opens: false,
                     events: Some((event.id, event.id)),
+                    drawings: [None; MAX_VISIBLE_SCENES],
                 };
                 rows.push((RowKey::Event(event.id), Row::Work(work)));
                 fold_work(&mut rows, group, threads);
@@ -544,6 +556,12 @@ fn fold_work(rows: &mut Vec<(RowKey, Row)>, group: &[PageEvent], threads: &Threa
         if let PageEventKind::NoVisual { scene } = event.kind {
             work.tally.on_screen |= threads.drawing_label(scene) == Text::ThreadDrawingShown;
         }
+        if let Some((_, scene)) = super::drawing_group(event)
+            && threads.drawing_label(scene) != Text::ThreadDrawingShown
+        {
+            let preview = threads.drawing_preview(scene);
+            drew(&mut work.drawings, RowDrawing { scene, preview });
+        }
         *first = (*first).min(event.id);
         *last = (*last).max(event.id);
     }
@@ -581,12 +599,34 @@ fn take_drawn_steps(rows: &mut Vec<(RowKey, Row)>, group: &[PageEvent]) {
     let (_, Row::Work(steps)) = &rows[at] else {
         return;
     };
-    let steps = steps.tally;
+    let (drawings, steps) = (steps.drawings, steps.tally);
     rows.remove(at);
     if let Some((_, Row::Work(row))) = rows.last_mut() {
         row.tally.steps = row.tally.steps.saturating_add(steps.steps);
         row.tally.on_screen |= steps.on_screen;
+        for drawing in drawings.into_iter().flatten() {
+            drew(&mut row.drawings, drawing);
+        }
     }
+}
+
+/// Adds a drawing to a row's, once, after those before it.
+// shortcut: a row keeps its newest four drawings; a run drawing more is rare, so list more if one
+// is ever asked for.
+fn drew(drawings: &mut [Option<RowDrawing>; MAX_VISIBLE_SCENES], drawing: RowDrawing) {
+    if drawings
+        .iter()
+        .flatten()
+        .any(|kept| kept.scene == drawing.scene)
+    {
+        return;
+    }
+    if let Some(free) = drawings.iter_mut().find(|place| place.is_none()) {
+        *free = Some(drawing);
+        return;
+    }
+    drawings.rotate_left(1);
+    drawings[MAX_VISIBLE_SCENES - 1] = Some(drawing);
 }
 
 /// The live answer's text parts and work rows, in the order they arrived. An answer with no
@@ -621,6 +661,7 @@ fn live_rows(rows: &mut Vec<(RowKey, Row)>, answer: LiveAnswer, shown: Option<&S
                     && part + 1 == groups.len()
                     && shown.is_some_and(|shown| shown.turn.ends_with_work()),
                 events: None,
+                drawings: [None; MAX_VISIBLE_SCENES],
             };
             rows.push((RowKey::Work(answer.run, n(part)), Row::Work(row)));
         }

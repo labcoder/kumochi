@@ -17,10 +17,14 @@ use crate::strings::Text;
 mod cards;
 pub use cards::{Entry as IssueEntry, Feedback as IssueFeedback};
 pub mod chat;
+mod preview;
+pub use preview::{DrawingKey, Preview, StoredDrawing};
 mod rename;
 pub use rename::Rename;
 mod task_window;
 pub use task_window::{Paging, Turn};
+#[cfg(test)]
+mod preview_tests;
 #[cfg(test)]
 mod tests;
 
@@ -125,6 +129,14 @@ struct ReadSlot {
     request: u32,
     view: View,
     discard_page: bool,
+    kind: SlotKind,
+}
+
+/// What a read slot waits for. A stored drawing's request is ended only by its own parts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlotKind {
+    Read,
+    Preview,
 }
 
 #[derive(Debug, Default)]
@@ -132,6 +144,8 @@ struct Reads {
     counter: u32,
     pending: Vec<ReadSlot>,
     cards: cards::Cards,
+    /// The one stored drawing asked for again, across both views.
+    previews: preview::Previews,
     issue_confirmations: [Option<(DraftId, std::rc::Weak<std::cell::Cell<bool>>)>; 2],
     exhausted: bool,
 }
@@ -150,14 +164,20 @@ impl Reads {
             request,
             view,
             discard_page: false,
+            kind: SlotKind::Read,
         });
         Some(request)
     }
 
+    /// A page, list or card read's slot; a stored drawing's is never one.
     fn slot(&self, request: u32, view: View) -> Option<usize> {
+        self.slot_of(request, view, SlotKind::Read)
+    }
+
+    fn slot_of(&self, request: u32, view: View, kind: SlotKind) -> Option<usize> {
         self.pending
             .iter()
-            .position(|slot| slot.request == request && slot.view == view)
+            .position(|slot| slot.request == request && slot.view == view && slot.kind == kind)
     }
 }
 
@@ -554,7 +574,10 @@ impl Threads {
     }
 
     pub fn owns_request(&self, request: u32) -> bool {
-        self.reads.borrow().slot(request, self.view).is_some()
+        let reads = self.reads.borrow();
+        [SlotKind::Read, SlotKind::Preview]
+            .into_iter()
+            .any(|kind| reads.slot_of(request, self.view, kind).is_some())
     }
 
     pub(crate) fn selected_index(&self) -> Option<usize> {
@@ -750,6 +773,7 @@ impl Threads {
         self.retire_issue_confirmation();
         let mut reads = self.reads.borrow_mut();
         reads.pending.clear();
+        reads.previews.revoke();
         for (_, live) in reads.issue_confirmations.iter().flatten() {
             if let Some(live) = live.upgrade() {
                 live.set(false);
@@ -840,6 +864,7 @@ impl Threads {
 
     pub fn select(&mut self, thread: Option<ThreadId>) {
         self.retire_issue_confirmation();
+        self.reads.borrow_mut().previews.revoke_view(self.view);
         self.open = thread;
         self.proven = None;
         self.settled = None;
@@ -866,7 +891,10 @@ impl Threads {
     /// Invalidates both history views for a committed or unanswered Clear. A fresh tail read
     /// still accounts for later writes; a retired request keeps its slot until its reply.
     pub fn invalidate_main_history(&mut self, main: ThreadId, why: MainHistoryInvalidation) {
-        self.reads.borrow_mut().cards.discard_thread(main);
+        let mut reads = self.reads.borrow_mut();
+        reads.cards.discard_thread(main);
+        reads.previews.revoke_thread(main);
+        drop(reads);
         self.cleared_main = (self.window.is_some()
             && why == MainHistoryInvalidation::CommittedClear)
             .then_some(main);
@@ -892,6 +920,7 @@ impl Threads {
     /// `thread` was hidden or removed: its row, its open messages and every read in flight
     /// about it go, so no reply sent before the brain hid it lands.
     pub fn deleted(&mut self, thread: ThreadId) {
+        self.reads.borrow_mut().previews.revoke_thread(thread);
         self.cached.remove(&thread);
         self.pages.remove(&thread);
         self.unconfirmed.remove(&thread);
@@ -1088,7 +1117,8 @@ impl Threads {
         }
     }
 
-    /// A pump's reads: Browse's list, then the open thread's page, then its displayed issue cards.
+    /// A pump's reads: Browse's list, then the open thread's page, its displayed issue cards, then
+    /// the stored drawing it asked for.
     pub(crate) fn pump_requests(&mut self) -> Vec<DataToBrain> {
         let lists = (self.view == View::Browse || self.names_stopped_tasks())
             && self.connected
@@ -1099,6 +1129,7 @@ impl Threads {
             .chain(self.main_history_request())
             .collect();
         requests.extend(self.card_requests());
+        requests.extend(self.preview_request());
         requests
     }
 
@@ -1229,15 +1260,124 @@ impl Threads {
     /// Applies a page frame and returns its credit: the whole frame, used or dropped, since the
     /// brain counted all of it against the window.
     pub fn receive(&mut self, message: DataToShell, bytes: u32) -> u32 {
-        self.apply(message);
+        self.apply_sized(message, bytes);
         bytes
+    }
+
+    /// Asks again for a stored drawing the open history names; the pump sends the request in a
+    /// read slot pages share. False while it can't be asked: not connected, its thread being
+    /// deleted or cleared, not a drawing of the open history, or already asked.
+    pub fn ask_drawing(&mut self, scene: SceneId) -> bool {
+        let Some(thread) = self.open else {
+            return false;
+        };
+        let named = self
+            .events
+            .iter()
+            .any(|event| drawing_group(event).is_some_and(|(_, named)| named == scene));
+        if !self.connected
+            || !named
+            || self.deleting.contains(&thread)
+            || self.cleared_main == Some(thread)
+        {
+            return false;
+        }
+        let key = DrawingKey { thread, scene };
+        let mut reads = self.reads.borrow_mut();
+        if reads.previews.asks(key) {
+            return false;
+        }
+        reads.previews.ask(key, self.view);
+        true
+    }
+
+    /// The id of the ask still coming or ready to show, from either history.
+    pub fn drawing_ask(&self) -> Option<u32> {
+        self.reads.borrow().previews.active_id()
+    }
+
+    /// The asked drawing's thread, while this history asked it and still has that thread open.
+    pub fn asked_drawing(&self) -> Option<ThreadId> {
+        let thread = self.reads.borrow().previews.asked_in(self.view)?;
+        (self.open == Some(thread)).then_some(thread)
+    }
+
+    /// The asked drawing's request, in a read slot of its own, once one is free.
+    fn preview_request(&mut self) -> Option<DataToBrain> {
+        if !self.connected {
+            return None;
+        }
+        let mut reads = self.reads.borrow_mut();
+        let key = reads.previews.unsent(self.view)?;
+        let request = reads.admit(self.view)?;
+        if let Some(slot) = reads.pending.last_mut() {
+            slot.kind = SlotKind::Preview;
+        }
+        reads.previews.sent(request);
+        Some(DataToBrain::ScenePreviewRequest {
+            request,
+            thread: key.thread,
+            scene: key.scene,
+        })
+    }
+
+    /// What the open history's drawing `scene` shows while it is the one asked for, and that
+    /// ask's id.
+    pub fn drawing_preview(&self, scene: SceneId) -> Option<(Preview, u32)> {
+        let thread = self.open?;
+        self.reads
+            .borrow()
+            .previews
+            .shown(DrawingKey { thread, scene })
+    }
+
+    /// The whole stored log, once, for the drawing owner to show.
+    pub fn take_drawing(&mut self) -> Option<StoredDrawing> {
+        self.reads.borrow_mut().previews.take()
+    }
+
+    /// The request whose drawing may be shown now; the drawing owner ends any other.
+    pub fn wanted_drawing(&self) -> Option<u32> {
+        self.reads.borrow().previews.wanted()
+    }
+
+    /// The drawing owner couldn't show `request`.
+    pub fn drawing_failed(&mut self, request: u32) {
+        self.reads.borrow_mut().previews.failed(request);
+    }
+
+    /// Hide, Esc, an erase or the host's loss: the asked drawing goes, from either view.
+    pub fn dismiss_drawing(&mut self) {
+        self.reads.borrow_mut().previews.revoke();
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn apply(&mut self, message: DataToShell) {
+        self.apply_sized(message, 0);
     }
 
     #[expect(
         clippy::too_many_lines,
         reason = "the data frame router lists every message kind"
     )]
-    pub(crate) fn apply(&mut self, message: DataToShell) {
+    fn apply_sized(&mut self, message: DataToShell, bytes: u32) {
+        if let DataToShell::ScenePreview {
+            request,
+            thread,
+            part,
+        } = &message
+        {
+            let mut reads = self.reads.borrow_mut();
+            if let Some(at) = reads.slot_of(*request, self.view, SlotKind::Preview)
+                && reads.previews.part(*request, *thread, part, bytes)
+            {
+                reads.pending.remove(at);
+            }
+            drop(reads);
+            let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+            drop(kumochi_scene::deferred::Deferred::new(message, bytes));
+            return;
+        }
         if let DataToShell::IssueCardRead { request, card } = message {
             self.reads.borrow_mut().cards.full(request, card);
             return;

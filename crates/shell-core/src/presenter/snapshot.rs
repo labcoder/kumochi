@@ -11,7 +11,8 @@ use kumochi_protocol::{
     frame::{HEADER_LEN, Pipe},
     message::{
         DATA_WINDOW, MAX_SCENE_LOG_ENTRIES, MAX_SCENE_SNAPSHOT_BYTES, MAX_SCENE_STAGING_BYTES,
-        MAX_VISIBLE_SCENES, SceneDescriptorV1, SceneHeader, SceneId, SceneSnapshotChunk,
+        MAX_VISIBLE_SCENES, SceneDescriptorV1, SceneHeader, SceneId, ScenePreviewChunk,
+        SceneSnapshotChunk,
     },
 };
 use kumochi_scene::{SceneEvent, deferred::Deferred, limits, text::Bounded};
@@ -281,31 +282,15 @@ impl Assembler {
         if scene_bytes > MAX_SCENE_SNAPSHOT_BYTES || total_bytes > MAX_SCENE_STAGING_BYTES {
             return Err(Broken::Bytes);
         }
-        let mut revision = pending.revision;
-        let mut kept = pending.kept;
-        for event in chunk.events.iter() {
-            match event {
-                SceneEvent::Step { revision: next, .. } => {
-                    if *next != revision + 1 || *next > pending.descriptor.revision {
-                        return Err(Broken::Sequence);
-                    }
-                    revision = *next;
-                    let index = usize::try_from(revision - 1).map_err(|_| Broken::Counts)?;
-                    *kept.get_mut(index).ok_or(Broken::Counts)? = true;
-                }
-                SceneEvent::Stop(cut) => {
-                    if revision == 0 || cut.activated > revision {
-                        return Err(Broken::Sequence);
-                    }
-                    let activated = usize::try_from(cut.activated).map_err(|_| Broken::Counts)?;
-                    kept[activated..].fill(false);
-                }
-            }
-        }
+        let (revision, kept) = walk(
+            &chunk.events,
+            pending.revision,
+            pending.kept,
+            pending.descriptor.revision,
+        )?;
         if chunk.last
             && (revision != pending.descriptor.revision
-                || kept.iter().filter(|kept| **kept).count()
-                    != usize::try_from(pending.descriptor.committed).map_err(|_| Broken::Counts)?)
+                || committed(&kept) != pending.descriptor.committed)
         {
             return Err(Broken::Counts);
         }
@@ -412,6 +397,150 @@ impl Assembler {
 impl Drop for Assembler {
     fn drop(&mut self) {
         self.disconnected();
+    }
+}
+
+/// Advances a log's revision and kept steps over one chunk's events, steps in order up to
+/// `last_revision` and each cut within them: the rules recovery and a history preview share.
+fn walk(
+    events: &[SceneEvent],
+    mut revision: u32,
+    mut kept: [bool; limits::MAX_STEPS],
+    last_revision: u32,
+) -> Result<(u32, [bool; limits::MAX_STEPS]), Broken> {
+    for event in events {
+        match event {
+            SceneEvent::Step { revision: next, .. } => {
+                if *next != revision + 1 || *next > last_revision {
+                    return Err(Broken::Sequence);
+                }
+                revision = *next;
+                let index = usize::try_from(revision - 1).map_err(|_| Broken::Counts)?;
+                *kept.get_mut(index).ok_or(Broken::Counts)? = true;
+            }
+            SceneEvent::Stop(cut) => {
+                if revision == 0 || cut.activated > revision {
+                    return Err(Broken::Sequence);
+                }
+                let activated = usize::try_from(cut.activated).map_err(|_| Broken::Counts)?;
+                kept[activated..].fill(false);
+            }
+        }
+    }
+    Ok((revision, kept))
+}
+
+fn committed(kept: &[bool; limits::MAX_STEPS]) -> u32 {
+    let count = kept.iter().filter(|kept| **kept).count();
+    u32::try_from(count).expect("at most MAX_STEPS steps are kept")
+}
+
+/// One stored scene's log, assembled from its own history stream: chunk zero's descriptor gives
+/// the counts its last chunk must reach, as recovery's descriptor does, with a step kept.
+pub(crate) struct Stored {
+    scene: SceneId,
+    header: Option<SceneHeader>,
+    descriptor: Option<SceneDescriptorV1>,
+    log: Vec<SceneEvent>,
+    ordinal: u16,
+    stepped: u32,
+    kept: [bool; limits::MAX_STEPS],
+    bytes: usize,
+}
+
+impl fmt::Debug for Stored {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Stored")
+            .field("scene", &self.scene)
+            .field("ordinal", &self.ordinal)
+            .field("entries", &self.log.len())
+            .field("bytes", &self.bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Stored {
+    pub(crate) fn new(scene: SceneId) -> Self {
+        Self {
+            scene,
+            header: None,
+            descriptor: None,
+            log: Vec::new(),
+            ordinal: 0,
+            stepped: 0,
+            kept: [false; limits::MAX_STEPS],
+            bytes: 0,
+        }
+    }
+
+    /// Takes the next chunk of `bytes`, header included, and returns the whole log at its last.
+    /// A log that ends with no step kept would show nothing, so it is refused as well.
+    pub(crate) fn chunk(
+        &mut self,
+        part: &ScenePreviewChunk,
+        bytes: u32,
+    ) -> Result<Option<Deferred<Source>>, Broken> {
+        let chunk = &part.chunk;
+        let size = usize::try_from(bytes).map_err(|_| Broken::Frame)?;
+        if !(HEADER_LEN + 1..=MAX_FRAME_BYTES).contains(&size) {
+            return Err(Broken::Frame);
+        }
+        chunk.validate().map_err(|_| Broken::Sequence)?;
+        if chunk.scene != self.scene || chunk.ordinal != self.ordinal {
+            return Err(Broken::Sequence);
+        }
+        let descriptor = match (part.descriptor, self.descriptor) {
+            (Some(descriptor), None) if chunk.ordinal == 0 => descriptor,
+            (None, Some(descriptor)) => descriptor,
+            _ => return Err(Broken::Sequence),
+        };
+        if descriptor.scene != chunk.scene || descriptor.revision != chunk.revision {
+            return Err(Broken::Sequence);
+        }
+        let count = self.log.len() + chunk.events.len();
+        if count > usize::from(descriptor.log_entries)
+            || chunk.last != (count == usize::from(descriptor.log_entries))
+        {
+            return Err(Broken::Counts);
+        }
+        let bytes = self.bytes + size;
+        if bytes > MAX_SCENE_SNAPSHOT_BYTES {
+            return Err(Broken::Bytes);
+        }
+        let (stepped, kept) = walk(&chunk.events, self.stepped, self.kept, descriptor.revision)?;
+        if chunk.last
+            && (stepped != descriptor.revision
+                || committed(&kept) != descriptor.committed
+                || descriptor.committed == 0)
+        {
+            return Err(Broken::Counts);
+        }
+        self.descriptor = Some(descriptor);
+        self.stepped = stepped;
+        self.kept = kept;
+        self.bytes = bytes;
+        self.ordinal += 1;
+        if let Some(header) = &chunk.header {
+            self.header = Some(header.clone());
+        }
+        self.log.extend(chunk.events.iter().cloned());
+        if !chunk.last {
+            return Ok(None);
+        }
+        let source = Source {
+            scene: self.scene,
+            header: self.header.take().expect("chunk zero carries the header"),
+            revision: descriptor.revision,
+            committed: descriptor.committed,
+            log: std::mem::take(&mut self.log),
+        };
+        Ok(Some(Deferred::new(source, std::mem::take(&mut self.bytes))))
+    }
+}
+
+impl Drop for Stored {
+    fn drop(&mut self) {
+        drop(Deferred::new(std::mem::take(&mut self.log), self.bytes));
     }
 }
 

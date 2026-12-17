@@ -27,6 +27,8 @@ use crate::words::catalog;
 
 const A: SceneId = SceneId(1);
 const B: SceneId = SceneId(2);
+const C: SceneId = SceneId(3);
+const D: SceneId = SceneId(4);
 const PANEL: SpeechEscapeOwner = SpeechEscapeOwner::Panel;
 pub(super) const OUTSIDE: SpeechEscapeOwner = SpeechEscapeOwner::Outside;
 
@@ -244,7 +246,7 @@ fn seed_admission(shell: &mut Shell, at: Instant) {
 }
 
 /// The opens the stage was asked for, other requests dropped.
-fn opens(stage: &fixture::Stage) -> Vec<(HostId, RequestId)> {
+pub(super) fn opens(stage: &fixture::Stage) -> Vec<(HostId, RequestId)> {
     let asked = stage.controls().into_iter();
     let opens = asked.filter_map(|asked| match asked {
         Asked::Open { host, request, .. } => Some((host, request)),
@@ -812,7 +814,7 @@ fn artwork_after_dock_placement(placement_notice: Option<NativeEvent>) {
     assert_eq!(rig.heard(), [shown(b)]);
 }
 
-fn answered_paint(
+pub(super) fn answered_paint(
     stage: &fixture::Stage,
     tick: Option<Tick>,
     expected: (HostId, usize),
@@ -916,7 +918,7 @@ fn stopped(scene: SceneId, activated: u32) -> ControlToBrain {
 }
 
 /// Runs every job asked off the UI thread, and those their completions ask, inline: how many.
-fn prepare(shell: &mut Shell, jobs: &Jobs) -> usize {
+pub(super) fn prepare(shell: &mut Shell, jobs: &Jobs) -> usize {
     let mut ran = 0;
     loop {
         let asked: Vec<_> = jobs.borrow_mut().drain(..).collect();
@@ -1622,14 +1624,55 @@ fn the_next_turns_drawing_waits_for_its_own_name_not_the_stopped_turns() {
 }
 
 fn second_scene_header() -> kumochi_protocol::message::SceneHeader {
+    kept_header("second")
+}
+
+/// A scene named `name` that keeps the scenes before it.
+fn kept_header(name: &str) -> kumochi_protocol::message::SceneHeader {
     let mut header = header();
-    header.begin.scene = "second".to_owned().try_into().expect("a scene name");
+    header.begin.scene = name.to_owned().try_into().expect("a scene name");
     header.begin.others = kumochi_scene::record::Others::Keep;
     header
 }
 
 fn drawing_with_a_pending_second_scene(
     jobs: &Jobs,
+) -> (
+    Shell,
+    Session,
+    Receiver<ControlToBrain>,
+    fixture::Stage,
+    HostId,
+) {
+    let drawn = drawing_with_pending_scenes(jobs, step(STILL_A), [(B, "second", rect("b"))]);
+    assert_eq!(drawn.1.granted(), 40, "B's commit still owes 20 bytes");
+    drawn
+}
+
+/// One scene's share of the visible scenes' path cap, as the brain's saturated Stop draws it:
+/// 2,500 flattened segments, which their halos charge twice, shown at once.
+fn at_the_path_cap(id: &str) -> kumochi_scene::Step {
+    let long = "M0 0 C0 20000 20000 20000 20000 0 ".repeat(4);
+    let short = format!("M0 0 {}", "L0 0 ".repeat(452));
+    step(&format!(
+        r#"{{"step":{{"id":"{id}","put":[{{"path":{{"id":"long","d":"{long}","enter":"none"}}}},{{"path":{{"id":"short","d":"{short}","enter":"none"}}}}]}}}}"#
+    ))
+}
+
+/// The path segments the shown scenes charge, and how many scenes.
+fn charged(shell: &mut Shell) -> (usize, usize) {
+    let usage = shell
+        .drive(|driver| kumochi_shell_core::presenter::fixture::usage(driver.presenter()))
+        .expect("a drawing owner");
+    (usage.scenes, usage.segments)
+}
+
+/// A drawing run with A shown from `first`, then `pending`'s scenes committed while the first of
+/// them waits for its admission.
+fn drawing_with_pending_scenes<const N: usize>(
+    jobs: &Jobs,
+    first: kumochi_scene::Step,
+    pending: [(SceneId, &str, kumochi_scene::Step); N],
 ) -> (
     Shell,
     Session,
@@ -1650,7 +1693,7 @@ fn drawing_with_a_pending_second_scene(
     drop(controls(&heard));
     let _ = shell.apply(answering());
     let _ = shell.apply(scene(1, begin(A), 10));
-    let _ = shell.apply(scene(1, commit_frame(A, 0, step(STILL_A)), 20));
+    let _ = shell.apply(scene(1, commit_frame(A, 0, first), 20));
     assert_eq!(prepare(&mut shell, jobs), 2, "admit and prepare A");
     shell.drawn();
     let [(host, request)] = opens(&stage)[..] else {
@@ -1676,13 +1719,14 @@ fn drawing_with_a_pending_second_scene(
         ]
     );
 
-    let second = DataToShell::SceneBegin {
-        scene: B,
-        header: second_scene_header(),
-    };
-    let _ = shell.apply(scene(1, second, 10));
-    let _ = shell.apply(scene(1, commit_frame(B, 0, rect("b")), 20));
-    assert_eq!(pair.granted(), 40, "B's commit still owes 20 bytes");
+    for (id, name, step) in pending {
+        let begin = DataToShell::SceneBegin {
+            scene: id,
+            header: kept_header(name),
+        };
+        let _ = shell.apply(scene(1, begin, 10));
+        let _ = shell.apply(scene(1, commit_frame(id, 0, step), 20));
+    }
     assert_eq!(jobs.borrow().len(), 1, "B's admission is outstanding");
     assert_eq!(controls(&heard), []);
     drop(stage.controls());
@@ -1853,6 +1897,174 @@ fn escape_with_a_full_control_queue_recovers_both_scenes_on_the_next_pair() {
         }]
     );
     assert_eq!(bounds(), [None, None]);
+    assert!(next.open());
+}
+
+/// A at the path cap and shown, with B, C and D each at it too and still to show: the four
+/// visible scenes at their whole path budget.
+fn four_scenes_at_the_path_cap(
+    jobs: &Jobs,
+) -> (
+    Shell,
+    Session,
+    Receiver<ControlToBrain>,
+    fixture::Stage,
+    HostId,
+) {
+    let mut drawn = drawing_with_pending_scenes(
+        jobs,
+        at_the_path_cap("one"),
+        [
+            (B, "two", at_the_path_cap("two")),
+            (C, "three", at_the_path_cap("three")),
+            (D, "four", at_the_path_cap("four")),
+        ],
+    );
+    assert_eq!(charged(&mut drawn.0), (1, 5_000), "A holds its share");
+    drawn
+}
+
+/// With room on the control pipe, Esc over the four visible scenes at the path cap sends one Stop
+/// naming all four, A with both its objects shown and the three waiting with none. The waiting
+/// scenes are still admitted, as the brain keeps them, at exactly the whole path budget; their
+/// bytes all come back and none of them is shown.
+#[test]
+fn escape_with_room_at_the_path_cap_sends_one_stop_with_four_scene_cuts() {
+    use kumochi_protocol::message::{SceneCut, SceneCuts};
+    use kumochi_scene::{Handle, StopCut};
+
+    let jobs = Jobs::default();
+    let (mut shell, pair, heard, _stage, _) = four_scenes_at_the_path_cap(&jobs);
+    key_escape(&mut shell, OUTSIDE);
+    let shown = [0, 1].map(|slot| Handle::new(1, slot).expect("A's object"));
+    let waiting = |scene| SceneCut {
+        scene,
+        cut: StopCut {
+            activated: 0,
+            revealed: Bounded::default(),
+        },
+    };
+    let cuts = SceneCuts::new(vec![
+        SceneCut {
+            scene: A,
+            cut: StopCut {
+                activated: 1,
+                revealed: Bounded::new(shown.to_vec()).expect("two objects"),
+            },
+        },
+        waiting(B),
+        waiting(C),
+        waiting(D),
+    ])
+    .expect("four distinct scene cuts");
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::StopScenes { run: RUN, cuts }]
+    );
+    assert!(pair.open());
+    assert_eq!(shell.chat.runs().stoppable(), None);
+    assert_eq!(prepare(&mut shell, &jobs), 3, "B's, C's and D's admissions");
+    assert_eq!(pair.granted(), 30 + 3 * 30, "every waiting byte comes back");
+    assert_eq!(
+        charged(&mut shell),
+        (4, 20_000),
+        "the whole path budget, legally"
+    );
+    assert_eq!(controls(&heard), [], "none was shown");
+}
+
+/// With the control pipe full, Esc over the four scenes at the path cap ends the pair, and the
+/// next pair restores all four at the whole path budget in one batch and one four-picture paint;
+/// the next Esc clears all four.
+#[test]
+fn escape_with_a_full_control_queue_recovers_four_scenes_at_the_path_cap() {
+    use kumochi_protocol::frame::{self, Pipe};
+    use kumochi_protocol::message::SceneDescriptorV1;
+    use kumochi_shell_core::presenter::fixture::{painted, snapshot};
+
+    let jobs = Jobs::default();
+    let (mut shell, pair, heard, stage, host) = four_scenes_at_the_path_cap(&jobs);
+    let frames = shell.drive(|driver| driver.presenter().frames()).unwrap();
+    let scenes = [A, B, C, D];
+    let bounds = || scenes.map(|id| painted(&frames.borrow(), id).map(|(_, bound)| bound));
+    assert_eq!(bounds(), [Some(1), None, None, None]);
+    for _ in 0..64 {
+        assert!(shell.link.send_control(&pair, ControlToBrain::Pong));
+    }
+    assert!(!shell.link.send_control(&pair, ControlToBrain::Pong));
+    assert!(pair.open(), "full, not already closed");
+
+    assert_eq!(key_escape(&mut shell, OUTSIDE), ["end"]);
+    assert!(!pair.open());
+    assert_eq!(bounds(), [None; 4]);
+    assert_eq!(controls(&heard), vec![ControlToBrain::Pong; 64]);
+    assert_eq!(key_escape(&mut shell, OUTSIDE), Vec::<String>::new());
+    assert_eq!(controls(&heard), [], "making room did not replay the Stop");
+
+    let next = reconnect_after_refused_stop(&mut shell, &stage, host);
+    let descriptors =
+        scenes.map(|id| SceneDescriptorV1::new(id, 1, 1, 1).expect("one committed step"));
+    let _ = shell.apply(LinkEvent::ScenesV1 {
+        generation: 2,
+        scenes: Bounded::new(descriptors.to_vec()).expect("four scenes"),
+    });
+    assert_eq!(
+        prepare(&mut shell, &jobs),
+        1,
+        "only B's cancelled admission"
+    );
+    assert_eq!((pair.granted(), next.granted()), (40, 0));
+    assert_eq!(controls(&heard), []);
+
+    let mut credit = 0;
+    for (index, (id, name)) in scenes
+        .into_iter()
+        .zip(["one", "two", "three", "four"])
+        .enumerate()
+    {
+        let mut frame = snapshot(id, at_the_path_cap(name));
+        let DataToShell::SceneSnapshotV1 { chunk } = &mut frame else {
+            panic!("a snapshot");
+        };
+        chunk.header = Some(kept_header(name));
+        let bytes = u32::try_from(frame::encode(&frame, Pipe::Data).unwrap().len()).unwrap();
+        let _ = shell.apply(scene(2, frame, bytes));
+        credit += bytes;
+        assert_eq!(next.granted(), credit);
+        assert_eq!(
+            jobs.borrow().len(),
+            usize::from(index == 3),
+            "one batch only after all four snapshots"
+        );
+    }
+    assert_eq!(prepare(&mut shell, &jobs), 1);
+    assert_eq!(
+        charged(&mut shell),
+        (4, 20_000),
+        "the whole path budget, legally"
+    );
+    shell.drawn();
+    let [(reopened, request)] = opens(&stage)[..] else {
+        panic!("one host for all four restored scenes");
+    };
+    assert_ne!(reopened, host);
+    shell.stage(stage.opened(reopened, request));
+    shell.drawn();
+    assert_eq!(bounds(), [None; 4], "submission is not a paint");
+    shell.stage(answered_paint(&stage, None, (reopened, 4)));
+    shell.drawn();
+    assert_eq!(bounds(), [Some(1); 4]);
+    assert_eq!(next.granted(), credit);
+    assert_eq!(controls(&heard), [], "no replay or live acks");
+
+    key_escape(&mut shell, OUTSIDE);
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::ClearDrawing {
+            scene_ids: scenes.to_vec()
+        }]
+    );
+    assert_eq!(bounds(), [None; 4]);
     assert!(next.open());
 }
 
