@@ -1393,15 +1393,22 @@ the edge on the way out and back. The text fades in at full size. Reduced motion
 geometry still and fades the card linearly over 120 ms. Neither mode uploads a new hit mask on
 an animation frame.
 
-An opening mounts and first lays out what it shows in the turn that asks for it, with the card
-still on the bar: Kumo's view (`kumo::place` stands him on the bar's centre at no travel), the
-card's first line, and the surface itself (`Reveal::bounds` gives an asked peek or panel the
-bar's bounds before its picture moves). The path's frames then only move and fade. Mounted inside
-the motion, Kumo on its first frame and the words about 60 ms in, they cost it frames: on a
-120 Hz MacBook Pro display an opening's largest frame gap was 16 ms with 1.7 late frames, and is
-8.4 ms with 0.2 to 0.4. The mount, about 15 ms, now comes before the first frame. That frame is
-drawn about 30 ms after the pointer instead of 11 and shows the card where the second frame used
-to, and the opening settles when it did.
+An opening mounts and first lays out what it shows in the turn that asks for it, before the card
+moves: Kumo's view (`kumo::place` stands him on the bar's centre at no travel), the card's first
+line, and the surface itself (`Reveal::bounds` gives an asked peek or panel its starting bounds
+before its picture moves: the bar's, or the whole card's under reduced motion). The path's frames
+then move and fade a card whose words stay as they are; a row or a line that changes while it
+opens still mounts then. Mounted inside the motion, Kumo on its first frame and the words about
+60 ms in, they cost it frames: on a 120 Hz MacBook Pro display an opening's largest frame gap was
+16 ms with 1.7 late frames, and is 8.4 ms with 0.2 to 0.4. The mount, about 15 ms, now comes
+before the first frame. That frame is drawn about 30 ms after the pointer instead of 11 and shows
+the card where the second frame used to, and the opening settles when it did.
+
+Mounting isn't showing. The first line mounts only for a peek, never for a panel asked for from
+the bar, and an ask withdrawn before its first frame takes the mount back. The line is drawn, and
+exposed to a screen reader, only once the words show and the card's clip has passed its centre,
+so a card growing up from a bottom bar never shows the line's lower half alone. The words' group
+is exposed to a screen reader only while the words show.
 
 ### What a screen reader hears
 
