@@ -788,10 +788,11 @@ thread_local! {
 }
 
 /// The shared Settings content on Privacy, in a build that may send a confirmation, recording
-/// what the final button hands on; `OFFLINE` has no connection and no settings view.
-struct OfferedPrivacy<const OFFLINE: bool = false>;
+/// what the final button hands on; `OFFLINE` has no connection and no settings view, and `DEBT`
+/// reports old copies of deleted history still on disk.
+struct OfferedPrivacy<const OFFLINE: bool = false, const DEBT: bool = false>;
 
-impl<const OFFLINE: bool> Component for OfferedPrivacy<OFFLINE> {
+impl<const OFFLINE: bool, const DEBT: bool> Component for OfferedPrivacy<OFFLINE, DEBT> {
     type Props = ();
     type Event = NoEvent;
 
@@ -816,6 +817,7 @@ impl<const OFFLINE: bool> Component for OfferedPrivacy<OFFLINE> {
                         choice: Some(true),
                         ..Preference::default()
                     },
+                    cleanup_pending: DEBT.then_some(true),
                     ..PrivacyDisplay::default()
                 }),
                 ..Screen::default()
@@ -3354,6 +3356,22 @@ fn an_offline_clear_waits_and_says_to_connect() {
     items_text(
         &items,
         "Connect to the background process to clear the chat.",
+    );
+}
+
+/// The cleanup debt is drawn under Your data while the brain reports old copies on disk, and
+/// nothing is said when no cleanup is owed.
+#[test]
+fn the_cleanup_debt_is_drawn_on_privacy() {
+    let debt = catalog().get(kumochi_shell_core::strings::Text::HistoryCleanupPending);
+    let (_core, items) = mount::<OfferedPrivacy<false, true>>();
+    items_text(&items, &debt);
+    let (_core, items) = mount::<OfferedPrivacy>();
+    assert!(
+        !items
+            .iter()
+            .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == debt)),
+        "no debt line without debt"
     );
 }
 

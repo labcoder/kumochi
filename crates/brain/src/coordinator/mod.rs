@@ -47,9 +47,9 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    ClearChatOutcome, ConnectionKind, Content, ControlToShell, Cursor, DataToShell, Deleted,
-    Effort, Narration, OutputGeneration, PageOf, Phase, RunId, SceneId, SegmentId, SpeechDecision,
-    SpeechDispatch, SpeechRetirement, Step, ThreadId, ThreadOp, UserError, WorkingTask,
+    ConnectionKind, Content, ControlToShell, Cursor, DataToShell, Deleted, Effort, Narration,
+    OutputGeneration, PageOf, Phase, RunId, SceneId, SegmentId, SpeechDecision, SpeechDispatch,
+    SpeechRetirement, Step, ThreadId, ThreadOp, UserError, WorkingTask,
 };
 
 use crate::engines::{RunRequest, TurnEvent};
@@ -89,6 +89,21 @@ pub const MAX_TEXT: usize = 1024 * 1024;
 pub const MAX_DELTA: usize = 64 * 1024;
 /// How many characters of a new thread's first turn become its title [guess].
 const TITLE_CHARS: usize = 80;
+
+/// What the ordered store writer's Clear came to: the wire outcome without the two terminal
+/// disk answers, which only the later purge sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MainChatStored {
+    /// Work still owns the chat; nothing was erased.
+    Busy,
+    /// The transaction did not commit.
+    Failed,
+    /// The rows are gone. Disk cleanup is still owed.
+    Committed {
+        /// Newest removed run, so late frames from its generation can be discarded.
+        last_run: Option<RunId>,
+    },
+}
 
 /// Something that happened, for the coordinator to act on.
 #[derive(Clone, Debug, PartialEq)]
@@ -486,7 +501,7 @@ pub enum Input {
         /// The originating connection and request.
         key: ClearMainKey,
         /// Busy, failed, or committed with cleanup pending.
-        outcome: ClearChatOutcome,
+        outcome: MainChatStored,
     },
     /// The clean copy is installed and no disk copies remain.
     MainChatPurged {

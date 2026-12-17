@@ -17,15 +17,16 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    ClearChatOutcome, ConnectionKind, Deleted, ErrorKey, HeldScreen, RunId, SceneId, ThreadId,
-    UserError,
+    ConnectionKind, Deleted, ErrorKey, HeldScreen, RunId, SceneId, ThreadId, UserError,
 };
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{oneshot, watch};
 
 use crate::config::DefaultIntent;
 use crate::context::ConnectionTag;
-use crate::coordinator::{ClearMainKey, Input, LocalArrival, ScreenGrantRefusal, StoreOp};
+use crate::coordinator::{
+    ClearMainKey, Input, LocalArrival, MainChatStored, ScreenGrantRefusal, StoreOp,
+};
 use crate::dispatch::Committed;
 use crate::platform::SessionLock;
 use crate::store::{
@@ -757,12 +758,12 @@ fn serve_op(
             let outcome = match store.reconnect().and_then(|()| store.clear_main(thread)) {
                 Ok((_, last_run)) => {
                     purger.main_clear = Some((key, thread, acks.clone()));
-                    ClearChatOutcome::CleanupPending { last_run }
+                    MainChatStored::Committed { last_run }
                 }
-                Err(StoreError::ClearBusy) => ClearChatOutcome::Busy,
+                Err(StoreError::ClearBusy) => MainChatStored::Busy,
                 Err(error) => {
                     tracing::warn!(%error, "the main chat wasn't cleared");
-                    ClearChatOutcome::Failed
+                    MainChatStored::Failed
                 }
             };
             if store.purge_pending() {
@@ -770,8 +771,9 @@ fn serve_op(
             }
             answer(acks, Input::MainChatStored { key, outcome });
             // A host that can't swap the store owes no quiet wait: say now that the disk
-            // copies stay.
-            if !purger.store_swap {
+            // copies stay. Only a committed clear owes that answer; a retry for real file
+            // work keeps its backoff.
+            if !purger.store_swap && matches!(outcome, MainChatStored::Committed { .. }) {
                 purger.settle(Attempt::Unsupported, store);
             }
             purger.op_arrived(store);

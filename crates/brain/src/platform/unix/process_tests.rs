@@ -17,7 +17,7 @@ fn script(scratch: &Scratch, name: &str, body: &str) -> PathBuf {
     path
 }
 
-fn spawn(job: &Job, script: &Path) -> (Helper, super::ChildPipes) {
+fn spawn(job: &Job, script: &Path) -> (Helper, crate::platform::process::ChildPipes) {
     Job::spawn_piped(Path::new(SH), script.to_str().expect("UTF-8"), &[job]).expect("spawn")
 }
 

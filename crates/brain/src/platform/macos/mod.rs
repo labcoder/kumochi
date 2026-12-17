@@ -10,7 +10,6 @@ pub(super) mod clock;
     reason = "the Keychain store calls Security and LocalAuthentication"
 )]
 pub(super) mod credential;
-pub(super) mod entry;
 #[expect(
     unsafe_code,
     reason = "installs the held store's hooks in SQLite's call table, which SQLite calls"
