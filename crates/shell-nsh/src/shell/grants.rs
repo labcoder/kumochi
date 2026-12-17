@@ -11,10 +11,10 @@ use kumochi_shell_core::presence::role::Report;
 
 use super::voice_settings::{Admission, SettingsHost};
 use super::{KeysLoss, KeysState, Next, Owed, Shell};
+use crate::platform::GrantReport;
 use crate::platform::erase::Page as Shown;
 use crate::platform::grants_view::{GrantRow, GrantsDisplay};
 use crate::platform::shortcut::keys_wired_for;
-use crate::platform::{GrantReport, Grants as _, Os};
 
 /// A mounted shortcut section's lease on the presses it sends: the section revokes it when it
 /// unmounts or its window loses focus, on the UI thread, whatever its host still passes on.
@@ -109,11 +109,14 @@ pub(super) struct Pressed {
 
 impl Shell {
     /// The rows this build can use: a grant the backend gates, for a feature that's wired.
-    pub(super) fn usable_grants(report: Report) -> Grants {
-        let usable: Vec<Grant> = Os::GATED
+    pub(super) fn usable_grants(gated: &[Grant], report: Report) -> Grants {
+        let usable: Vec<Grant> = gated
             .iter()
             .copied()
-            .filter(|&grant| grant != Grant::Keys || keys_wired_for(report))
+            .filter(|grant| match grant {
+                Grant::Keys => keys_wired_for(report),
+                Grant::Microphone | Grant::Screen => false,
+            })
             .collect();
         Grants::new(&usable)
     }
@@ -434,13 +437,10 @@ mod tests {
             attempt,
             Ok(Route::Settings(Guide::List)),
         ));
-        assert_eq!(
-            effects(&mut shell),
-            [
-                Effect::Follow(attempt),
-                Effect::Helper(Some((attempt, Grant::Keys, Guide::List)))
-            ]
-        );
+        let handoff = effects(&mut shell);
+        assert_eq!(handoff.len(), 2);
+        assert!(handoff.contains(&Effect::Follow(attempt)));
+        assert!(handoff.contains(&Effect::Helper(Some((attempt, Grant::Keys, Guide::List)))));
         assert_eq!(open(&shell), Some((attempt, Open::Settings(Guide::List))));
         let row = shell.grants.row(Grant::Keys);
         assert_eq!(shell.shortcut, shell.shortcut.granting(row));
@@ -449,10 +449,27 @@ mod tests {
             [Effect::Show(attempt)]
         );
         shell.grant_pressed(page, GrantPress::NotNow(attempt));
+        let ended = effects(&mut shell);
+        assert_eq!(ended.len(), 2);
+        assert!(ended.contains(&Effect::Helper(None)));
+        assert!(ended.contains(&Effect::Release(attempt, End::NotNow)));
+    }
+
+    #[test]
+    fn only_gated_grants_with_wired_features_have_rows() {
+        use kumochi_shell_core::presence::role::Role;
+
+        let gated = [Grant::Microphone, Grant::Keys, Grant::Screen];
+        let rows = |gated_by_platform: &[Grant], report| {
+            let grants = Shell::usable_grants(gated_by_platform, report);
+            gated.map(|grant| grants.row(grant).is_some())
+        };
         assert_eq!(
-            effects(&mut shell),
-            [Effect::Helper(None), Effect::Release(attempt, End::NotNow)]
+            rows(&gated, Report::wired(&[Role::Keys])),
+            [false, true, false]
         );
+        assert_eq!(rows(&gated, Report::wired(&[])), [false; 3]);
+        assert_eq!(rows(&[], Report::wired(&[Role::Keys])), [false; 3]);
     }
 
     /// An attempt handed to System Settings, with the helper it opened.

@@ -185,7 +185,7 @@ impl Prerequisites for Scripted<'_> {
         }
         if self.admitted_log {
             let lock = custody.lock().expect("the admitted log needs real custody");
-            return crate::platform::brain_log(lock).map(LogStart::Run);
+            return crate::platform::brain_log(lock, None).map(LogStart::Run);
         }
         #[cfg(test)]
         {

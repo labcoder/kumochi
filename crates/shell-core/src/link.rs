@@ -16,7 +16,7 @@ use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender, WeakSender};
-use kumochi_protocol::constants::{SCOPED_GATE, StartMode};
+use kumochi_protocol::constants::{ParentBoundStart, SCOPED_GATE, StartMode};
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
     AccountView, AudioSession, ClearChatOutcome, ConnectionsView, ControlToBrain, ControlToShell,
@@ -807,6 +807,8 @@ struct Shared {
     erase_owed: erase::OwedErase,
     /// An erase ended an ordinary link: the shell exits with `SHELL_EXIT_RESTART`.
     restart: AtomicBool,
+    /// The terminal erase attempt's own child was reaped; only then can its shell relaunch itself.
+    restart_reaped: AtomicBool,
 }
 
 /// Why a link's latest attempt failed. First-touch and profile recovery refusals survive Quit.
@@ -841,11 +843,25 @@ pub(crate) enum Relaunch {
 
 /// First touch at READY: the shell's own step once its brain child is ready and the shell is
 /// hardened, before the instance item is read. A refusal ends the attempt with nothing read.
-pub struct AtReady(Box<dyn Fn() -> Result<(), FirstTouchError> + Send + Sync>);
+pub struct AtReady(Box<dyn Fn() -> Result<ReadyAccess, FirstTouchError> + Send + Sync>);
+
+/// The kind of authenticated first frame first touch can admit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadyAccess {
+    Ordinary,
+    MaintenanceOnly,
+}
 
 impl AtReady {
     #[must_use]
     pub fn new(touch: impl Fn() -> Result<(), FirstTouchError> + Send + Sync + 'static) -> Self {
+        Self::with_access(move || touch().map(|()| ReadyAccess::Ordinary))
+    }
+
+    #[must_use]
+    pub fn with_access(
+        touch: impl Fn() -> Result<ReadyAccess, FirstTouchError> + Send + Sync + 'static,
+    ) -> Self {
         Self(Box::new(touch))
     }
 
@@ -853,7 +869,7 @@ impl AtReady {
     ///
     /// # Errors
     /// Why first touch refused.
-    pub fn run(&self) -> Result<(), FirstTouchError> {
+    pub fn run(&self) -> Result<ReadyAccess, FirstTouchError> {
         (self.0)()
     }
 }
@@ -1751,6 +1767,12 @@ impl LinkHandle {
         self.shared.restart.load(Ordering::SeqCst)
     }
 
+    /// Whether a restarting link has reaped its own brain child.
+    #[must_use]
+    pub fn restart_reaped(&self) -> bool {
+        self.shared.restart_reaped.load(Ordering::Acquire)
+    }
+
     /// Why the latest attempt failed, until an attempt connects.
     #[must_use]
     pub fn reason(&self) -> Option<Refusal> {
@@ -1808,7 +1830,7 @@ impl LinkHandle {
     }
 
     /// Whether [`LinkHandle::retry`] can start another attempt after `Failed`: false for a link
-    /// with no worker, and for the drawing replay's, which ends on its first failure.
+    /// with no worker, a drawing replay or an owned launch with a live request cap.
     #[must_use]
     pub fn retries(&self) -> bool {
         self.retry_sender().is_some()
@@ -2377,8 +2399,7 @@ struct Link {
     shared: Arc<Shared>,
     relaunch: Relaunch,
     at_ready: Option<AtReady>,
-    /// What a child brain is started to serve; only a `first-light` debug build asks for the drawing replay.
-    mode: StartMode,
+    start: ParentBoundStart,
 }
 
 /// A link that hasn't started connecting, so the UI can arm the keyboard first. Dropping it
@@ -2414,7 +2435,7 @@ pub fn prepare(
     let route = Route {
         relaunch: Relaunch::Ordinary,
         at_ready: None,
-        mode: StartMode::Normal,
+        start: StartMode::Normal.into(),
     };
     let link = linked(
         &events,
@@ -2431,8 +2452,8 @@ pub fn prepare(
 pub(crate) const NORMAL_OWNED: Relaunch = Relaunch::Ordinary;
 
 /// Prepares a link that owns its brain as a child in the caller's `audio` session: `at_ready`
-/// runs at each child's READY, before the instance item is read. Its child brain serves `mode`:
-/// the configured engines, or the offline drawing replay, which never restarts.
+/// runs at each child's READY, before the instance item is read. Replay and capped starts never
+/// restart, so a fresh brain cannot reset a session's cap.
 ///
 /// # Errors
 /// `Unsupported`, before any worker, unless this host may own a brain child as this edition;
@@ -2442,11 +2463,11 @@ pub fn prepare_owned(
     audio: AudioSession,
     narration: Narration,
     at_ready: AtReady,
-    mode: StartMode,
+    launch: ParentBoundStart,
 ) -> std::io::Result<(LinkHandle, LinkStart)> {
     let route = owned(
         at_ready,
-        mode,
+        launch,
         kumochi_protocol::constants::ProductIdentity::ACTIVE,
         NORMAL_OWNED,
     )?;
@@ -2466,28 +2487,31 @@ pub fn prepare_owned(
 pub(crate) struct Route {
     relaunch: Relaunch,
     at_ready: Option<AtReady>,
-    mode: StartMode,
+    start: ParentBoundStart,
 }
 
 /// An owned link's route. The host's admission comes first, whatever the policy, so no policy
-/// lets a host that can't own a brain child reach one. Draw never relaunches; Normal runs `normal`.
+/// lets a host that can't own a brain child reach one. Only an uncapped Normal runs `normal`.
 pub(crate) fn owned(
     at_ready: AtReady,
-    mode: StartMode,
+    start: ParentBoundStart,
     identity: kumochi_protocol::constants::ProductIdentity,
     normal: Relaunch,
 ) -> std::io::Result<Route> {
     if !platform::admits_owned(identity) {
         return Err(std::io::ErrorKind::Unsupported.into());
     }
-    let relaunch = match mode {
-        StartMode::Draw => Relaunch::Never,
-        StartMode::Normal => normal,
+    let relaunch = match start {
+        ParentBoundStart {
+            mode: StartMode::Normal,
+            live_budget: None,
+        } => normal,
+        _ => Relaunch::Never,
     };
     Ok(Route {
         relaunch,
         at_ready: Some(at_ready),
-        mode,
+        start,
     })
 }
 
@@ -2528,7 +2552,7 @@ fn linked(
             route.relaunch
         },
         at_ready: route.at_ready,
-        mode: route.mode,
+        start: route.start,
     })
 }
 
@@ -2599,7 +2623,7 @@ pub(crate) fn start_scripted_with(
         shared: Arc::new(Shared::default()),
         relaunch,
         at_ready: None,
-        mode: StartMode::Normal,
+        start: StartMode::Normal.into(),
     };
     let (handle, start) = start(link, events);
     let word = Arc::clone(&start.link.shared.spawn);
@@ -2736,7 +2760,7 @@ impl Link {
                 },
                 |_| drawing.clone(),
                 self.at_ready.as_ref(),
-                self.mode,
+                self.start,
             )
         });
     }
@@ -2815,6 +2839,14 @@ impl Link {
                 self.shared.set_reason(Some(Refusal::Lost));
             }
             let settled = child.map(platform::ChildOwner::settle);
+            let restart = self.relaunch == Relaunch::Ordinary
+                && attempt.generation.get().is_some_and(|&generation| {
+                    self.shared.erase_owed.on(generation)
+                        && self.shared.erase_fence.load(Ordering::SeqCst) != generation
+                });
+            if restart && matches!(settled, Some(platform::Settled::Reaped(_))) {
+                self.shared.restart_reaped.store(true, Ordering::Release);
+            }
             if self.quitting() {
                 if let Some(settled) = settled {
                     let _first = self.shared.quit_end.set(QuitEnd {
@@ -2825,12 +2857,7 @@ impl Link {
                 return;
             }
             // An erase unanswered on an ordinary connection outranks every reason it ended.
-            if self.relaunch == Relaunch::Ordinary
-                && attempt.generation.get().is_some_and(|&generation| {
-                    self.shared.erase_owed.on(generation)
-                        && self.shared.erase_fence.load(Ordering::SeqCst) != generation
-                })
-            {
+            if restart {
                 self.shared.restart.store(true, Ordering::SeqCst);
                 let _notified = events.send_blocking(LinkEvent::State(LinkState::Restarting));
                 return;

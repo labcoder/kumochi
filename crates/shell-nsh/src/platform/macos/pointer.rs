@@ -100,6 +100,10 @@ impl Regions {
             .chain([(&mut self.approach, PanelInput::HoverOnly)])
     }
 
+    fn accepts_rectangles(&self, shown: &Self) -> bool {
+        self == shown
+    }
+
     fn hovers(&self, at: [i32; 2], target: Option<Press>) -> bool {
         target.is_some() || self.approach.is_some_and(|rect| contains(rect, at))
     }
@@ -112,6 +116,10 @@ impl Regions {
     reason = "the Mac display scale is a positive integer converted from u16"
 )]
 fn whole_points([x, y, width, height]: [i32; 4], scale: f32) -> [i32; 4] {
+    assert!(
+        scale >= 1.0 && scale.fract() == 0.0,
+        "Mac display scale must be a positive integer"
+    );
     let step = scale as i32;
     let down = |n: i32| n - n.rem_euclid(step);
     let up = |n: i32| n + (-n).rem_euclid(step);
@@ -629,7 +637,7 @@ mod native {
 
     mod alpha;
 
-    /// Rebuild with `false` if `WindowServer` stops routing clicks by backing alpha.
+    /// Rebuild with `false` if `WindowServer` swallows clicks in the clear frame.
     const ALPHA_PANEL: bool = true;
 
     thread_local! {
@@ -804,8 +812,9 @@ mod native {
         let accepted = if ALPHA_PANEL {
             alpha::show(mtm, &mut panels[0], g, rects, primary) || rects.bounds.is_none()
         } else {
+            let wanted = rects;
             rectangles(mtm, &mut panels, g, &mut rects, primary);
-            true
+            wanted.accepts_rectangles(&rects)
         };
         PANELS.with_borrow_mut(|slots| *slots = panels);
         let at = g
@@ -814,6 +823,8 @@ mod native {
         accepted.then_some((rects, at))
     }
 
+    // shortcut: the fallback takes clicks in the clear card corners; replace it if macOS
+    // offers an exact native input region.
     fn rectangles(
         mtm: MainThreadMarker,
         panels: &mut [Option<Retained<NSPanel>>; 4],

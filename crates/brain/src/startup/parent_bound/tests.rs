@@ -615,7 +615,10 @@ fn ordinary_is_ready_only_where_parent_bound_is_supported() {
     } else {
         Err(NotReady)
     };
-    assert_eq!(Ordinary::production(StartMode::Normal).ready(), expected);
+    assert_eq!(
+        Ordinary::production(StartMode::Normal.into()).ready(),
+        expected
+    );
 }
 
 /// Production's budget with no live-budget variable, as the Mac shell starts the brain: run in a
@@ -628,7 +631,7 @@ fn an_ordinary_start_allows_every_model_request_of_one_run() {
     ) {
         return;
     }
-    let ordinary = Ordinary::production(StartMode::Normal);
+    let ordinary = Ordinary::production(StartMode::Normal.into());
     let shared = ordinary.budget.clone();
     // OSC-1795's shape: the drawing round, then the round carrying its tool result.
     assert!(ordinary.budget.reserve(), "the drawing round");
@@ -1380,7 +1383,7 @@ fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
 #[test]
 fn normal_production_keeps_the_erase_owed_refusal_until_custody_is_bound() {
     assert!(
-        Ordinary::production(StartMode::Normal)
+        Ordinary::production(StartMode::Normal.into())
             .erase_profile()
             .is_none()
     );
@@ -1428,6 +1431,159 @@ mod ordinary {
     /// Custody's bootstrap under a test's own Support folder.
     fn custody_at(support: &Path) -> Result<SessionCustody, CustodyError> {
         SessionCustody::bootstrap_at(support)
+    }
+
+    #[test]
+    fn live_erase_markers_never_land_in_a_replacement_product() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        use crate::erase::{self, Models};
+
+        let scratch = Scratch::trusted("erase-marker-custody");
+        let support = scratch.dir();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(support)
+            .expect("a private Support fixture");
+        let custody = custody_at(support).expect("fixture custody");
+        let profile = custody.lend().expect("its profile");
+        let local = profile.data_dir();
+        erase::mark_profile(&profile, Models::Keep).expect("record consent in the held profile");
+        erase::confirm_remote(&profile).expect("confirm for the held profile");
+        assert!(
+            matches!(erase::owed_profile(&profile), Ok(Some(owed)) if owed.models == Models::Keep)
+        );
+
+        let moved = support.join("moved");
+        std::fs::rename(local, &moved).expect("move the held profile");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(local)
+            .expect("a private replacement");
+        std::fs::write(local.join("sentinel"), b"replacement").expect("replacement only");
+
+        assert!(erase::mark_profile(&profile, Models::Remove).is_err());
+        assert!(erase::confirm_remote(&profile).is_err());
+        assert!(erase::owed_profile(&profile).is_err());
+        assert_eq!(
+            std::fs::read_dir(local)
+                .expect("replacement entries")
+                .count(),
+            1
+        );
+        assert_eq!(
+            std::fs::read(local.join("sentinel")).expect("replacement left alone"),
+            b"replacement"
+        );
+        assert!(matches!(erase::owed(&moved), Ok(Some(owed)) if owed.models == Models::Keep));
+    }
+
+    #[test]
+    fn moving_the_product_after_the_marker_read_does_not_sweep_its_replacement() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        use crate::connections::vault::fake::FakeStore;
+        use crate::erase::{self, Finalization, Models, Profile, Settings};
+        use crate::platform::credential::PasteStage;
+
+        let scratch = Scratch::trusted("erase-sweep-custody");
+        let support = scratch.dir();
+        let private = |path: &Path| std::fs::DirBuilder::new().mode(0o700).create(path);
+        private(support).expect("a private Support fixture");
+        let custody = custody_at(support).expect("fixture custody");
+        let profile = custody.lend().expect("its profile");
+        let local = profile.data_dir();
+        erase::mark_profile(&profile, Models::Remove).expect("an owed erase");
+        let moved = support.join("moved");
+        let result = erase::run(
+            &profile,
+            &Profile {
+                settings: Settings::Local,
+                claude: local.to_owned(),
+            },
+            Models::Keep,
+            FakeStore::default(),
+            PasteStage::Shared,
+            "erase-sweep-custody",
+            || {
+                std::fs::rename(local, &moved)?;
+                private(local)?;
+                std::fs::write(local.join("sentinel"), b"replacement")
+            },
+            &mut Finalization::default(),
+        );
+        assert!(
+            result.is_err(),
+            "a moved product cannot complete the handover"
+        );
+        assert_eq!(
+            std::fs::read_dir(local)
+                .expect("replacement entries")
+                .count(),
+            1
+        );
+        assert_eq!(
+            std::fs::read(local.join("sentinel")).expect("replacement left alone"),
+            b"replacement"
+        );
+        assert!(matches!(erase::owed(&moved), Ok(Some(owed)) if owed.models == Models::Remove));
+    }
+
+    #[test]
+    fn maintenance_proves_credentials_through_the_custody_bound_authority() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        use crate::connections::authority::Missing;
+        use crate::connections::vault::{Vault, fake::FakeStore};
+        use crate::erase::{self, Finalization, Models, Profile, Settings};
+        use crate::platform::credential::PasteStage;
+
+        if crate::test_support::ran_in_child(
+            "startup::parent_bound::tests::ordinary::maintenance_proves_credentials_through_the_custody_bound_authority",
+        ) {
+            return;
+        }
+        let scratch = Scratch::trusted("erase-held-authority");
+        let support = scratch.dir();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(support)
+            .expect("a private Support fixture");
+        let custody = custody_at(support).expect("fixture custody");
+        let profile = custody.lend().expect("its profile");
+        let store = FakeStore::default();
+        let service = "erase-held-authority";
+        let mut vault = Vault::with_lock(
+            store.clone(),
+            PasteStage::Shared,
+            service,
+            Arc::clone(&profile),
+            Missing::Create,
+        )
+        .expect("fixture authority");
+        vault.save_anthropic_key(b"fixture").expect("fixture key");
+        drop(vault);
+        assert_eq!(store.names().len(), 1);
+        erase::mark_profile(&profile, Models::Remove).expect("an owed erase");
+        assert_eq!(
+            erase::run(
+                &profile,
+                &Profile {
+                    settings: Settings::Local,
+                    claude: profile.data_dir().to_owned(),
+                },
+                Models::Keep,
+                store.clone(),
+                PasteStage::Shared,
+                service,
+                || Ok(()),
+                &mut Finalization::default(),
+            ),
+            Ok(0)
+        );
+        assert_eq!(store.names().len(), 0);
+        assert!(!profile.authority_path().exists());
+        assert!(matches!(erase::owed_profile(&profile), Ok(None)));
     }
 
     #[tokio::test]
@@ -1519,7 +1675,7 @@ mod ordinary {
         fn log(&mut self, custody: &SessionCustody) -> Result<LogStart, BrainError> {
             if self.logs {
                 let lock = custody.lock().expect("real custody");
-                drop(platform::brain_log(lock)?);
+                drop(platform::brain_log(lock, None)?);
             }
             Ok(LogStart::Done(ProcessInit::default()))
         }
@@ -1687,6 +1843,61 @@ mod ordinary {
 
     /// A signed-out root with no runs also gets settings at startup to record onboarding owed.
     const RAN: [&str; 4] = [SESSION_LOCK, STORE_FILE, AUTHORITY_FILE, CONFIG_FILE];
+
+    #[tokio::test]
+    async fn onboarding_save_never_touches_a_replacement_after_accounts_open() {
+        use std::fs;
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+
+        const TEST: &str = "startup::parent_bound::tests::ordinary::onboarding_save_never_touches_a_replacement_after_accounts_open";
+        if crate::test_support::ran_in_child(TEST) {
+            return;
+        }
+        let scratch = Scratch::trusted("onboarding-custody");
+        let private = |dir: &Path| fs::DirBuilder::new().mode(0o700).create(dir);
+        private(scratch.dir()).expect("private Support fixture");
+        let custody = custody_at(scratch.dir()).expect("fixture custody");
+        let mut opened = Ordinary::new(counted())
+            .open(&custody, &mut false)
+            .expect("ordinary profile, before accounts");
+        let local = opened.profile.data_dir().to_owned();
+        let moved = scratch.dir().join("moved");
+        let config = local.join(CONFIG_FILE);
+        let stage = local.join(format!("{CONFIG_FILE}.tmp"));
+        let bound = opened.bound.take();
+        let (accounts, _) = crate::startup::start_accounts(&mut opened, |_, _, profile| {
+            let accounts = held_accounts_until(profile, (), bound);
+            assert!(matches!(
+                accounts.view(),
+                kumochi_protocol::message::AccountView::SignedOut { .. }
+            ));
+            fs::rename(&local, &moved).expect("move the root after accounts opened");
+            private(&local).expect("a private replacement");
+            for (path, bytes) in [
+                (&config, &b"replacement = true\n"[..]),
+                (&stage, &b"staged replacement"[..]),
+            ] {
+                fs::write(path, bytes).expect("replacement bytes");
+                fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+                    .expect("valid private settings");
+            }
+            Ok((accounts, Arc::default()))
+        })
+        .expect("started accounts");
+        crate::runtime::close_unbuilt(accounts).await;
+        assert_eq!(
+            fs::read(&config).expect("config sentinel"),
+            b"replacement = true\n"
+        );
+        assert_eq!(
+            fs::read(&stage).expect("stage sentinel"),
+            b"staged replacement"
+        );
+        assert!(
+            !moved.join(CONFIG_FILE).exists(),
+            "moved custody refused the save"
+        );
+    }
 
     /// The files a store and an authority keep, by inode, to tell a reopen from a replacement.
     fn inodes(product: &Path) -> [u64; 2] {
@@ -2226,13 +2437,36 @@ mod ordinary {
         let opened = Ordinary::new(injected.clone())
             .open_lent(profile, &mut false)
             .expect("a lent profile opens");
-        assert!(opened.budget.reserve());
-        assert!(opened.budget.reserve());
+        assert!(opened.budgets.responses.reserve());
+        assert!(opened.budgets.responses.reserve());
         assert!(
-            !opened.budget.reserve(),
+            !opened.budgets.responses.reserve(),
             "the third request is past the cap"
         );
         assert_eq!(injected.spent(), 2);
+    }
+
+    #[test]
+    fn a_parent_bound_launch_uses_only_its_explicit_request_cap() {
+        for (live_budget, expected) in [(None, [true; 3]), (Some(2), [true, true, false])] {
+            let scratch = Scratch::new("parent-bound-launch-budget");
+            let profile = crate::profile_lock(&private_root(&scratch).join(SESSION_LOCK)).unwrap();
+            let opened = Ordinary::production(ParentBoundStart {
+                mode: StartMode::Normal,
+                live_budget,
+            })
+            .open_lent(profile, &mut false)
+            .expect("a lent profile opens");
+            let budgets = opened.budgets;
+            assert_eq!(
+                [
+                    budgets.responses.reserve(),
+                    budgets.messages.reserve(),
+                    budgets.responses.reserve(),
+                ],
+                expected
+            );
+        }
     }
 
     /// The draw replay's own receipt allows one run, whether the injected budget is unlimited or
@@ -2553,7 +2787,10 @@ mod ordinary {
         }
         let support = std::env::current_dir().unwrap();
         let custody = custody_at(&support).unwrap();
-        let mut pre = Ordinary::new(counted());
+        let mut pre = Ordinary::production(ParentBoundStart {
+            mode: StartMode::Normal,
+            live_budget: Some(2),
+        });
         let cleared = pre.clear(&custody).is_ok();
         let Ok(LogStart::Run(start)) = pre.log(&custody) else {
             std::process::exit(1);
@@ -2652,7 +2889,7 @@ mod ordinary {
     }
 
     /// The ordinary log runs the admitted logger in custody's `logs`: one `kumochi-brain` file
-    /// whose first line is the fixed start line, and no line names the Support folder.
+    /// whose first line includes the explicit cap, and no line names the Support folder.
     /// Mutation: the start writes no first line.
     #[test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
@@ -2670,7 +2907,7 @@ mod ordinary {
         let text = String::from_utf8(bytes).expect("text lines");
         let first = text.lines().next().unwrap_or_default();
         let fields = format!(
-            " INFO {BRAIN_EXE}: brain started build={:?} identity={DATA_DIR:?} edition={EDITION:?}",
+            " INFO {BRAIN_EXE}: brain started build={:?} identity={DATA_DIR:?} edition={EDITION:?} live_budget=2",
             kumochi_protocol::BUILD_ID
         );
         assert!(first.ends_with(&fields), "{first}");

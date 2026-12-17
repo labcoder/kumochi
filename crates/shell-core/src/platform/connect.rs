@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::BUILD_ID;
-use kumochi_protocol::constants::StartMode;
+use kumochi_protocol::constants::ParentBoundStart;
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
     AudioSession, ControlToBrain, ControlToShell, DataToBrain, Hello, IssueSession, ShellTuning,
@@ -307,7 +307,7 @@ pub(crate) fn connect(
         not(target_os = "macos"),
         expect(unused_variables, reason = "only the pair starts a child")
     )]
-    mode: StartMode,
+    start: ParentBoundStart,
 ) -> Result<(Connection, Option<super::ChildOwner>), Failed> {
     #[cfg(windows)]
     if kumochi_protocol::constants::SCOPED_GATE {
@@ -349,7 +349,7 @@ pub(crate) fn connect(
             deadline,
             text_metrics,
             at_ready,
-            mode,
+            start,
         )
         .map(|(connection, owner)| (connection, Some(owner)))
     }

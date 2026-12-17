@@ -198,7 +198,10 @@ pub(crate) trait Host {
     fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, Self::Held), ExitCode>;
 
     /// Prepares the root's link, which reports on `events`.
-    fn link(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)>;
+    fn link(
+        events: Sender<LinkEvent>,
+        live_budget: Option<u32>,
+    ) -> std::io::Result<(LinkHandle, LinkStart)>;
 
     /// The default model the shell sends on each open connection, for a brain this backend starts
     /// on the drawing replay with no settings file to name it; none where the launcher names it.
@@ -219,6 +222,11 @@ pub(crate) trait Host {
     /// The one quit's last step, off the engine thread: what the backend holds for the process is
     /// released. The quit writes nothing after it, and a later line from anywhere may be dropped.
     fn release();
+
+    /// Hands off an erase after the backend releases its process resources.
+    fn restart() {
+        std::process::exit(i32::from(kumochi_protocol::constants::SHELL_EXIT_RESTART));
+    }
 
     /// Registers the backend's marker components and runs `root` until the app quits.
     fn run(root: Root) -> ExitCode;
@@ -279,6 +287,16 @@ pub(crate) trait Keys {
 pub(crate) trait Log: Send + 'static {
     /// Writes fixed text with kinds and codes only, never content.
     fn log(self);
+}
+
+/// Writes a startup failure's log line off the UI and engine threads. The runtime's blocking
+/// pool can panic when the OS refuses a thread, so this warning is best-effort.
+pub(crate) fn note_failure(log: impl FnOnce() + Send + 'static) {
+    drop(
+        std::thread::Builder::new()
+            .name("kumochi-note".into())
+            .spawn(log),
+    );
 }
 
 /// Nothing to report, for a backend with nothing to clean up or watch.

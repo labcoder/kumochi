@@ -258,6 +258,14 @@ pub(super) fn delete(
 
 /// Whether every file of `part` under `models` has its manifest size.
 pub(crate) fn whole(models: &Path, part: VoicePart) -> Result<bool, ErrorKey> {
+    whole_with(models, part, platform::ModelFiles::open)
+}
+
+pub(crate) fn whole_with(
+    models: &Path,
+    part: VoicePart,
+    open: impl FnOnce(&Path, &[&str]) -> Result<platform::ModelFiles, Untrusted>,
+) -> Result<bool, ErrorKey> {
     let dir = models.join(part.dir());
     let pins = part
         .files()
@@ -265,7 +273,7 @@ pub(crate) fn whole(models: &Path, part: VoicePart) -> Result<bool, ErrorKey> {
         .chain(part.natives().iter().map(|file| (file.name, file.bytes)))
         .collect::<Vec<_>>();
     let names = pins.iter().map(|(name, _)| *name).collect::<Vec<_>>();
-    let held = match platform::ModelFiles::open(&dir, &names) {
+    let held = match open(&dir, &names) {
         Ok(held) => held,
         Err(Untrusted::Missing) => return Ok(false),
         Err(Untrusted::Reparse | Untrusted::Unsafe) => return Err(ErrorKey::VoiceModelPath),

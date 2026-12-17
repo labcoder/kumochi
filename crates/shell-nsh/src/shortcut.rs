@@ -306,9 +306,10 @@ pub(crate) fn section(
 }
 
 /// Input Monitoring's row for keys lost for want of it, shown only then and drawn afresh from each
-/// row: Allow while no attempt is open and the read isn't on, disabled while one checks or
-/// launches; Show System Settings once System Settings was opened; Not now whenever an attempt is
-/// open. Each press carries the revision and attempt it was drawn with, and its section's claim.
+/// row: Allow while a prompt may still be possible, otherwise Open Settings if access isn't on.
+/// Checking and launching disable the action; an open handoff offers Show System Settings.
+/// Not now is offered throughout the attempt. Each press carries the revision and attempt it was
+/// drawn with, and its section's claim.
 fn allow(
     model: Signal<Section>,
     strings: &Strings,
@@ -323,6 +324,7 @@ fn allow(
     });
     let labels = [
         Text::ShortcutAllow,
+        Text::GrantOpenSettings,
         Text::ShortcutShowSettings,
         Text::ShortcutNotNow,
     ]
@@ -331,7 +333,7 @@ fn allow(
         let Some(row) = row.get() else {
             return view().into_element();
         };
-        let [allow, show, not_now] = labels.clone();
+        let [allow, settings, show, not_now] = labels.clone();
         let pressed = |how| {
             let ask = ask.clone();
             let visit = visit.clone();
@@ -345,18 +347,22 @@ fn allow(
             }
         };
         let open = row.open;
-        let allows = match open {
-            None => row.seen.access != Access::On,
-            Some((_, state)) => matches!(state, Open::Checking | Open::Launching),
+        let primary = match open {
+            None if row.seen.access == Access::On => None,
+            None if row.failed || (row.seen.access == Access::Off && !row.prompt) => {
+                Some((settings, How::Settings, false))
+            }
+            None => Some((allow, How::Main, false)),
+            Some((_, Open::Checking | Open::Launching)) => Some((allow, How::Main, true)),
+            Some(_) => None,
         };
         let dismiss = ask.clone();
         view()
             .flex_row()
             .flex_wrap()
             .gap(px(8.0))
-            .children(allows.then(|| {
-                action_button(allow, Kind::Primary, move || open.is_some())
-                    .on_press(pressed(How::Main))
+            .children(primary.map(|(label, how, disabled)| {
+                action_button(label, Kind::Primary, move || disabled).on_press(pressed(how))
             }))
             .children(matches!(open, Some((_, Open::Settings(_)))).then(|| {
                 action_button(show, Kind::Primary, || false).on_press(pressed(How::Settings))
@@ -870,28 +876,33 @@ pub(super) mod tests {
 
     /// The buttons a mount shows, by label, each with whether it's disabled.
     fn buttons(items: &[MountItem]) -> Vec<(&'static str, bool)> {
-        ["Allow Input Monitoring…", "Show System Settings", "Not now"]
-            .into_iter()
-            .filter(|label| {
-                items
-                    .iter()
-                    .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == *label))
-            })
-            .map(|label| {
-                let button = control(items, label);
-                let disabled = items
-                    .iter()
-                    .rev()
-                    .find_map(|item| match item {
-                        MountItem::ViewProps { id, props } if *id == button => {
-                            Some(props.accessibility.state.disabled)
-                        }
-                        _ => None,
-                    })
-                    .expect("the button's state");
-                (label, disabled)
-            })
-            .collect()
+        [
+            "Allow Input Monitoring…",
+            "Open Settings",
+            "Show System Settings",
+            "Not now",
+        ]
+        .into_iter()
+        .filter(|label| {
+            items
+                .iter()
+                .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == *label))
+        })
+        .map(|label| {
+            let button = control(items, label);
+            let disabled = items
+                .iter()
+                .rev()
+                .find_map(|item| match item {
+                    MountItem::ViewProps { id, props } if *id == button => {
+                        Some(props.accessibility.state.disabled)
+                    }
+                    _ => None,
+                })
+                .expect("the button's state");
+            (label, disabled)
+        })
+        .collect()
     }
 
     fn allow(revision: u64) -> GrantPress {
@@ -926,6 +937,43 @@ pub(super) mod tests {
         assert!(core.component_event(button, EventKind::Press, &EventPayload::None));
         assert_eq!(ASKS.take(), [allow(idle.revision)]);
         assert_eq!(PRESSES.take(), [], "no editor action");
+    }
+
+    #[test]
+    fn only_settings_left_draws_and_sends_open_settings() {
+        let Rows { idle, .. } = rows();
+        for row in [
+            RowState {
+                seen: Seen {
+                    offer: Offer::Settings,
+                    ..idle.seen
+                },
+                prompt: false,
+                ..idle
+            },
+            RowState {
+                prompt: false,
+                ..idle
+            },
+            RowState {
+                failed: true,
+                ..idle
+            },
+        ] {
+            let (mut core, items) = mount(lost(row));
+            assert_eq!(buttons(&items), [("Open Settings", false)], "{row:?}");
+            let button = control(&items, "Open Settings");
+            assert!(core.component_event(button, EventKind::Press, &EventPayload::None));
+            assert_eq!(
+                ASKS.take(),
+                [GrantPress::Ask {
+                    grant: Grant::Keys,
+                    revision: row.revision,
+                    how: How::Settings,
+                    visit: SECTION_VISIT.with(Visit::claim),
+                }]
+            );
+        }
     }
 
     /// Each state draws its own buttons: none once the read is on, a disabled Allow with Not now

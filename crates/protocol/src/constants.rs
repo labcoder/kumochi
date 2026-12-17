@@ -282,6 +282,43 @@ pub const PARENT_BOUND: &str = "--parent-bound";
 /// `first-light` debug brain accepts it.
 pub const DRAW_REPLAY_ARG: &str = "--draw-replay";
 
+/// An optional count of model requests on a debug parent-bound launch.
+pub const LIVE_BUDGET_ARG: &str = "--live-budget=";
+
+/// What the shell starts its owned brain to serve, and its optional live request cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParentBoundStart {
+    /// Configured engines or the offline drawing replay.
+    pub mode: StartMode,
+    /// The positive model request limit for this launch; `None` is uncapped.
+    pub live_budget: Option<u32>,
+}
+
+impl From<StartMode> for ParentBoundStart {
+    fn from(mode: StartMode) -> Self {
+        Self {
+            mode,
+            live_budget: None,
+        }
+    }
+}
+
+/// Reads a positive request count. The legacy environment reader still maps invalid or zero to zero.
+#[must_use]
+pub fn live_budget_count(value: &str) -> Option<u32> {
+    value
+        .trim()
+        .parse::<std::num::NonZeroU32>()
+        .ok()
+        .map(std::num::NonZeroU32::get)
+}
+
+/// The explicit argument carrying an approved cap to the next process.
+#[must_use]
+pub fn live_budget_arg(count: u32) -> String {
+    format!("{LIVE_BUDGET_ARG}{count}")
+}
+
 /// The model slug the offline drawing replay answers as, on the `ChatGpt` connection.
 pub const DRAW_REPLAY_MODEL: &str = "draw-replay";
 
@@ -310,6 +347,9 @@ pub const BRAIN_EXIT_STORE_FULL: u8 = 77;
 /// The shell's exit code after an erase it asked for: the brain starts a fresh shell, with no
 /// crash backoff and no drawing clear.
 pub const SHELL_EXIT_RESTART: u8 = 76;
+
+/// Grace a parent shell gives its owned brain before forcing retirement.
+pub const BRAIN_CHILD_QUIT_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The shell's exit code when it refused to start before linking, since it must draw and its
 /// drawing owner didn't start: the brain counts no crash, clears no drawing and relaunches nothing.

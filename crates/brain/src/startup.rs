@@ -15,7 +15,7 @@ use kumochi_protocol::message::{
 use crate::config::Config;
 use crate::config::tuning::{OAuthTuning, TokenTuning};
 use crate::connections::authority::{Authority, BoundOpen};
-use crate::connections::model::budget::Budget;
+use crate::connections::model::budget::{Budget, HostedBudgets};
 #[cfg(draw_replay)]
 use crate::connections::model::text_observation::Observation;
 use crate::erase;
@@ -49,7 +49,7 @@ struct OpenedState {
     config: Config,
     replay: Option<Selected>,
     /// The model requests the account engine may send.
-    budget: Budget,
+    budgets: HostedBudgets,
 }
 
 /// What the shared startup stages made so far; every mode's root owns one.
@@ -478,7 +478,7 @@ impl Stages {
             Some(replay) => replay,
             None => engine(
                 opened.config.model_tuning(),
-                std::mem::take(&mut opened.budget),
+                std::mem::take(&mut opened.budgets.responses),
             )?,
         };
         let OpenedState {
@@ -490,7 +490,7 @@ impl Stages {
             scenes,
             config,
             replay: _,
-            budget: _,
+            budgets: HostedBudgets { messages, .. },
         } = self.opened.take().expect("opened state");
         match Brain::new(
             store,
@@ -501,6 +501,7 @@ impl Stages {
             engine,
             config,
             self.accounts.take().expect("started accounts"),
+            messages,
             std::mem::take(&mut self.epochs),
         ) {
             Ok(brain) => {
@@ -575,8 +576,7 @@ fn attempts(
                 remaining.add(Category::Other);
                 return EraseState::Incomplete { remaining };
             }
-            let remote_confirmed =
-                *remote_confirmed.get_or_init(|| erase::remote_confirmed(lock.data_dir()));
+            let remote_confirmed = *remote_confirmed.get_or_init(|| erase::remote_confirmed(&lock));
             let mut finalization = finalization
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -598,7 +598,7 @@ fn erase_profile(
     models: erase::Models,
     finalization: &mut erase::Finalization,
 ) -> Result<u32, Remaining> {
-    if let Some(result) = finalization.resume(lock.data_dir()) {
+    if let Some(result) = finalization.resume(lock, models) {
         return result;
     }
     let credentials = platform::credential::admitted_store();
@@ -670,7 +670,7 @@ fn open_state(
         || super::open_held(profile, store).map(|(profile, store)| (profile, store, None)),
         platform::config_dir,
         replay,
-        Budget::from_env(),
+        HostedBudgets::detached(),
         acquired,
     )
 }
@@ -703,7 +703,7 @@ fn open_state_held(
         },
         || Some(folder),
         replay,
-        budget,
+        HostedBudgets::shared(budget),
         acquired,
     )
 }
@@ -734,7 +734,7 @@ impl OpenedState {
             || super::open_profile(path).map(|(profile, store)| (profile, store, None)),
             config_dir,
             replay,
-            Budget::from_env(),
+            HostedBudgets::detached(),
             acquired,
         )
     }
@@ -744,7 +744,7 @@ impl OpenedState {
         open: impl FnOnce() -> Result<OpenedProfile, BrainError>,
         config_dir: impl FnOnce() -> Option<PathBuf>,
         replay: Option<Selected>,
-        budget: Budget,
+        budgets: HostedBudgets,
         acquired: &mut bool,
     ) -> Result<Self, BrainError> {
         let (profile, mut store, bound) = open().inspect_err(|error| {
@@ -789,7 +789,7 @@ impl OpenedState {
             scenes,
             config,
             replay,
-            budget,
+            budgets,
         })
     }
 }
@@ -817,6 +817,6 @@ fn start_accounts(
     )?;
     opened
         .config
-        .count_in_use(&account.view(), opened.high_water.1);
+        .count_in_use(&account.view(), opened.high_water.1, &opened.profile);
     Ok((account, vault_held))
 }

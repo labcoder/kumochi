@@ -240,6 +240,7 @@ fn brain_with_github_owner(scratch: &Scratch, account: crate::runtime::account::
         Selected::Fixture(Box::new(Fixture::parse("").unwrap())),
         scratch.config(),
         account,
+        crate::connections::model::budget::Budget::messages_from_env(),
         crate::runtime::IssueEpochs::default(),
     )
     .unwrap()

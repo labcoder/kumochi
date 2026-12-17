@@ -93,8 +93,8 @@ async fn replacement_deadline_bounds_reservation_and_the_last_connect_poll() {
 #[cfg(windows)]
 #[test]
 fn native_route_is_served_with_os_roots() {
-    let native =
-        Transport::native(ModelTuning::default()).expect("production serves the key route");
+    let native = Transport::native(ModelTuning::default(), Budget::default())
+        .expect("production serves the key route");
     assert!(matches!(native.connector, RouteConnector::Native(Some(_))));
 }
 
@@ -165,6 +165,75 @@ async fn a_failed_start_is_not_refunded() {
         Err(Failure::Spent)
     ));
     assert_eq!(peer.0.lock().expect("peer").starts, 1);
+}
+
+#[tokio::test]
+async fn a_capped_launch_counts_responses_and_messages_against_one_allowance() {
+    use crate::connections::model::{self, ResponsesBody};
+
+    for messages_first in [false, true] {
+        let caps =
+            crate::connections::model::budget::HostedBudgets::shared(Budget::limited(Some(1)));
+        let responses_peer = Scripted::default();
+        let messages_peer = Scripted::default();
+        let route = Transport {
+            messages: caps.messages,
+            ..Transport::offline(messages_peer.clone(), 0, u32::MAX)
+        };
+        let client = ModelClient::new(responses_peer.clone());
+        let responses = ResponsesBody::new(&json!({"store": false, "stream": true})).unwrap();
+        let bearer = Secret::new(Zeroizing::new("synthetic".to_owned()));
+        let authority = Verified::synthetic(key(), 801).expect("nonzero");
+        let fence = Fence::default();
+        let body = body();
+        let run = Budget::limited(Some(2));
+        let send_responses = || {
+            model::stream(
+                &client,
+                &responses,
+                &bearer,
+                ready(Some(())),
+                &caps.responses,
+                |_: &SseEvent| {},
+            )
+        };
+        let send_messages = || {
+            route.messages(
+                &authority,
+                Offer {
+                    tag: authority.tag,
+                    body: &body,
+                    fence: &fence,
+                    budget: &run,
+                },
+                ready(Some(())),
+                Capture::Nothing,
+                |_: &SseEvent| {},
+            )
+        };
+
+        if messages_first {
+            assert!(matches!(send_messages().await, Err(Failure::Transport)));
+            assert!(matches!(
+                send_responses().await,
+                Err(model::error::Failure::Spent)
+            ));
+        } else {
+            assert!(matches!(
+                send_responses().await,
+                Err(model::error::Failure::Transport)
+            ));
+            assert_eq!(send_messages().await, Err(Failure::Spent));
+        }
+        assert_eq!(
+            responses_peer.0.lock().unwrap().starts,
+            usize::from(!messages_first)
+        );
+        assert_eq!(
+            messages_peer.0.lock().unwrap().starts,
+            usize::from(messages_first)
+        );
+    }
 }
 
 #[tokio::test]

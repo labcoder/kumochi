@@ -68,7 +68,9 @@ use crate::platform::shortcut::{
     keys_wired_for,
 };
 use crate::platform::welcome_view::WelcomeInput;
-use crate::platform::{EscapeSource, Host as _, Keys as _, Login as _, LoginState, Os, Watch as _};
+use crate::platform::{
+    EscapeSource, Grants as _, Host as _, Keys as _, Login as _, LoginState, Os, Watch as _,
+};
 use crate::ui::theme::Backdrop;
 
 /// How long a request that asks the UI thread for something new, a bind or a place, waits for its
@@ -974,7 +976,7 @@ impl Shell {
 
     fn with_chat(link: LinkHandle, chat: chat::Chat, cuts: CutView) -> Self {
         let prefs = Settings::default();
-        let grants = Self::usable_grants(<crate::platform::Os as crate::platform::Host>::REPORT);
+        let grants = Self::usable_grants(Os::GATED, Os::REPORT);
         let shortcut = ShortcutSection::project(&prefs.shortcut, KeysState::Armed)
             .granting(grants.row(kumochi_shell_core::grants::Grant::Keys));
         Self {
@@ -1163,7 +1165,7 @@ impl Shell {
     pub(crate) fn start(&mut self, report: Report, now: Instant) -> Option<Post> {
         if !keys_wired_for(report) {
             self.keys.state = KeysState::Unwired;
-            self.grants = Self::usable_grants(report);
+            self.grants = Self::usable_grants(Os::GATED, report);
             self.shortcut = ShortcutSection::project(&self.prefs.shortcut, self.keys.state)
                 .voicing(self.voice_over);
         }
@@ -3309,11 +3311,12 @@ pub(crate) fn linked<D>(
 /// nothing then holds the sender, so no clone of it outlives the link.
 pub(crate) fn started(
     profiles: Option<impl FnMut(Instant) -> DrawingText + Send + 'static>,
+    live_budget: Option<u32>,
 ) -> (Option<LinkHandle>, Receiver<LinkEvent>) {
     // Unbounded and always drained: a stopped link can't strand the pump behind its own events.
     let (sender, events) = async_channel::unbounded();
     let link = kumochi_scene::deferred::start()
-        .and_then(|()| Os::link(sender))
+        .and_then(|()| Os::link(sender, live_budget))
         .and_then(|(link, start)| {
             let mut profiles = profiles;
             let sample = move |now| {
