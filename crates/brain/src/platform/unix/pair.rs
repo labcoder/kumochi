@@ -21,7 +21,7 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
-use super::stream::{RecordReader, RecordWriter};
+use super::stream::{self, RecordReader, RecordWriter};
 use crate::ipc;
 use crate::runtime::{Brain, Ended, Terminal};
 use crate::shell_process::ShellProcess;
@@ -138,6 +138,11 @@ pub(crate) struct InheritedPair {
 }
 
 impl InheritedPair {
+    /// Whether the shell closed either leg, seen without reading it.
+    fn closed(&self) -> bool {
+        stream::peer_closed(&self.control) || stream::peer_closed(&self.data)
+    }
+
     /// Hands both ends to tokio. Must run inside a runtime with I/O enabled.
     ///
     /// # Errors
@@ -169,6 +174,14 @@ impl AdmissionPair for InheritedPair {
 
     fn key(self, key: &[u8; SECRET_LEN]) -> Option<KeyedPair> {
         self.keyed(key).ok()
+    }
+
+    fn closed(pair: &Self) -> bool {
+        pair.closed()
+    }
+
+    fn closed_greeted(greeted: &Greeted) -> bool {
+        greeted.pair.closed()
     }
 
     async fn admit(
@@ -528,6 +541,11 @@ pub(crate) struct AuthenticatedPair {
 }
 
 impl AuthenticatedPair {
+    /// Whether the shell closed either leg, seen without reading it.
+    fn closed(&self) -> bool {
+        self.control.peer_closed() || self.data.peer_closed()
+    }
+
     /// Refuses unless `proof` names both of `session`'s openers.
     fn new(
         session: Session,
@@ -686,6 +704,10 @@ mod admission_tests;
 #[cfg(test)]
 #[path = "pair_admit_tests.rs"]
 mod admit_tests;
+
+/// The shell's own pair, for tests outside this module.
+#[cfg(test)]
+pub(crate) use admit_tests::inherited;
 
 #[cfg(test)]
 #[path = "pair_serve_tests.rs"]

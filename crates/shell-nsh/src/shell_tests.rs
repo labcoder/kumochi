@@ -13,6 +13,7 @@ use kumochi_scene::text::Bounded;
 use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::role::Role;
+use kumochi_shell_core::presence::wanted::Landing;
 use kumochi_shell_core::presenter::fixture::{commit_frame, header, rect};
 use kumochi_shell_core::speaker::Command;
 
@@ -1877,6 +1878,30 @@ fn chat_classifies_early_stream_credit_and_does_not_remap_on_text_growth() {
     shell.chat.read(|_, _, shown| assert_eq!(shown, None));
 }
 
+/// The tray's Settings item opens the window at the row it names. Mutation: drop the target and
+/// open the tab alone.
+#[test]
+fn the_trays_settings_destination_opens_the_window_on_its_row() {
+    use kumochi_shell_core::presence::navigation::{Row, SettingsTarget};
+
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).0)), now);
+    assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+    let target = SettingsTarget::Row(Row::ShowScreen);
+    assert!(pick(&mut shell, Pick::Settings(target), now).is_none());
+    let window = shell
+        .popout()
+        .expect("the tray's Settings opens the window");
+    assert!(shell.owed.iter().any(|owed| matches!(
+        owed,
+        Owed::Next(Next::Window(WindowAsk::Show {
+            generation,
+            landing: Landing::Settings(landed),
+        })) if *generation == window.generation && *landed == target
+    )));
+}
+
 #[test]
 fn only_the_explicit_request_opens_the_panel() {
     let now = Instant::now();
@@ -1913,7 +1938,7 @@ fn a_minimized_popout_restores_on_chat_and_a_refused_back_keeps_it() {
     assert!(!window.shown);
     assert!(shell.owed.iter().any(|owed| matches!(
         owed,
-        Owed::Next(Next::Window(WindowAsk::Show { generation: current, tab: Tab::Settings })) if *current == generation
+        Owed::Next(Next::Window(WindowAsk::Show { generation: current, landing: Landing::Tab(Tab::Settings), .. })) if *current == generation
     )));
     shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
     assert!(shell.panel().is_none(), "window took the foreground");
@@ -1930,7 +1955,7 @@ fn a_minimized_popout_restores_on_chat_and_a_refused_back_keeps_it() {
     shell.native(NativeEvent::Picked(Pick::Open), now);
     assert!(shell.owed.iter().any(|owed| matches!(
         owed,
-        Owed::Next(Next::Window(WindowAsk::Show { generation: current, tab: Tab::Chat })) if *current == generation
+        Owed::Next(Next::Window(WindowAsk::Show { generation: current, landing: Landing::Tab(Tab::Chat), .. })) if *current == generation
     )));
     shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
     shell.owed.clear();

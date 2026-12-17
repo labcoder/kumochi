@@ -17,10 +17,28 @@ pub enum Section {
     About,
 }
 
-/// Where a link into Settings lands: a section, or later a row that implies its section.
+/// A Settings row a link can name. Its section is where the row lives, so the two can't
+/// disagree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    /// Privacy's "Kumo can see what you see" switch.
+    ShowScreen,
+}
+
+impl Row {
+    #[must_use]
+    pub fn section(self) -> Section {
+        match self {
+            Self::ShowScreen => Section::Privacy,
+        }
+    }
+}
+
+/// Where a link into Settings lands: a section, or a row that implies its section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsTarget {
     Section(Section),
+    Row(Row),
 }
 
 /// How a tab came to be pressed.
@@ -38,6 +56,7 @@ pub enum Focus {
     Composer,
     Tabs,
     Section(Section),
+    Row(Row),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,11 +97,19 @@ impl Navigation {
 
     /// Opens Settings at `target` (Ctrl+, opens it at the current section), from any tab.
     pub fn settings(&mut self, target: Option<SettingsTarget>) -> Focus {
-        if let Some(SettingsTarget::Section(section)) = target {
-            self.section = section;
-        }
+        let focus = match target {
+            Some(SettingsTarget::Section(section)) => {
+                self.section = section;
+                Focus::Section(section)
+            }
+            Some(SettingsTarget::Row(row)) => {
+                self.section = row.section();
+                Focus::Row(row)
+            }
+            None => Focus::Section(self.section),
+        };
         self.tab = Tab::Settings;
-        Focus::Section(self.section)
+        focus
     }
 }
 
@@ -129,6 +156,28 @@ mod tests {
             at.settings(None),
             Focus::Section(Section::Privacy),
             "from Tasks too"
+        );
+    }
+
+    #[test]
+    fn a_row_target_lands_in_its_section() {
+        let mut at = Navigation::default();
+        assert_eq!(
+            at.settings(Some(SettingsTarget::Row(Row::ShowScreen))),
+            Focus::Row(Row::ShowScreen)
+        );
+        assert_eq!(
+            at.section(),
+            Section::Privacy,
+            "the row implies its section"
+        );
+        assert_eq!(at.tab(), Tab::Settings);
+        assert_eq!(Row::ShowScreen.section(), Section::Privacy);
+        at.choose(Tab::Chat, Intent::Activated);
+        assert_eq!(
+            at.choose(Tab::Settings, Intent::Activated),
+            Focus::Section(Section::Privacy),
+            "a plain tab press keeps the section the row left"
         );
     }
 }

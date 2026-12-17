@@ -7,8 +7,8 @@ use kumochi_shell_core::settings::{
 use kumochi_shell_core::strings::Text;
 use nsh_base::{progress, theme};
 use nsh_core::element::{
-    Accessible as _, ElementRef, ElementTarget, IntoElement, ParentElement, Signal, Styled,
-    computed, dynamic, font_scale, px, view, when,
+    Accessible as _, Element, ElementRef, ElementTarget, IntoElement, ParentElement, Signal,
+    Styled, computed, dynamic, element_ref, font_scale, px, view, when,
 };
 
 use super::super::erase::Screen;
@@ -272,6 +272,7 @@ pub(super) fn content(
         .child(toggle(
             local(Text::VoiceUse),
             line(move || (!use_voice().read_only).then(|| local(Text::VoiceUseHelp))),
+            element_ref(),
             use_voice,
             move |on| listen(VoicePress::UseVoice(on)),
         ))
@@ -300,6 +301,7 @@ pub(super) fn content(
                             .then(|| local(Text::SpokenRepliesRestartToHear))
                     })
                 })),
+            element_ref(),
             speak_answers,
             move |on| speak(VoicePress::SpeakAnswers(on)),
         ))
@@ -535,6 +537,7 @@ pub(super) fn feedback<T>(value: &Preference<T>) -> Option<String> {
 pub(super) fn toggle(
     label: String,
     note: impl IntoElement,
+    control: ElementRef,
     read: impl Fn() -> Preference<bool> + Copy + 'static,
     set: impl Fn(bool) + 'static,
 ) -> impl IntoElement {
@@ -551,6 +554,7 @@ pub(super) fn toggle(
                 },
                 set,
             )
+            .element_ref(&control)
             .accessibility_described_by(move || Option::<ElementTarget>::from(notes))
         },
     )
@@ -713,7 +717,7 @@ fn idle(screen: Signal<Screen>, press: impl Fn(VoicePress) + Clone + 'static) ->
 
 #[cfg(test)]
 mod tests {
-    use nsh_core::element::{Component, NoEvent, Root, Scope, signal};
+    use nsh_core::element::{Component, NoEvent, Root, Scope, element_ref, signal};
     use nsh_core::tailwind::state;
     use nsh_core::{AccessibilityRole, ApproxTextEngine, Core, MountItem, Points, Size};
 
@@ -801,6 +805,7 @@ mod tests {
                 .child(toggle(
                     local(Text::SpeakAnswersAloud),
                     caption(local(Text::SpokenRepliesRestartToHear)),
+                    element_ref(),
                     saving,
                     |_| {},
                 ))

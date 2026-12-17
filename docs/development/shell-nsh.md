@@ -1494,8 +1494,9 @@ current icon. If the executable lacks its icons the tray falls back to `IDI_APPL
 activation toggles the panel. The surface reducer joins a tray click and the panel's departure
 within 250 ms in either order so one click cannot close and reopen the panel. Secondary activation
 opens the system menu. **Open Kumochi** opens Chat on the dock or returns to the existing pop-out;
-**Open as window** opens Chat in the pop-out; **Settings** opens the pop-out on Settings. Its
-tooltip joins the display name to the localized state word, never a task title or error detail.
+**Open as window** opens Chat in the pop-out; **Settings** opens the pop-out on Settings, at
+Privacy's screen switch. Its tooltip joins the display name to the localized state word, never a
+task title or error detail.
 The secondary menu anchors to the registered icon rectangle, including on keyboard activation.
 If Explorer cannot report that rectangle, the menu does not open at an unrelated screen point.
 Explorer re-adds the latest wording on restart. A refused icon leaves the dock without a tray and is
@@ -1577,7 +1578,9 @@ every opening starts on Chat with the cursor in the field. The tabs take no inpu
 does nothing, until the opening is activated. Input admission ends when the opening starts to
 close. Arrowing onto a tab selects it and keeps focus on the tabs; a click, or Enter or Space
 on the selected tab, moves focus to the Chat field, the Tasks tab, or the current Settings
-section. Ctrl+, focuses that section even when Settings is already selected. Escape from
+section. Ctrl+, focuses that section even when Settings is already selected. A Settings
+destination may name a row instead of a section: the row implies its section, and arriving at it
+scrolls it into view and focuses its control. Escape from
 the header, Settings controls or the field goes through the shell-core Escape decision; IME
 composition and an open overlay take their own Escape first. Only `Dismiss` reaches presence
 to close the panel and apply the opening's foreground-restore policy.
@@ -3216,7 +3219,9 @@ a link that couldn't start. The first ask goes on and later asks do nothing:
 
 1. It switches the backstop to the quit grace, and sends the pump `QuitBegun`: the drawing owner
    retires the host for the last time and holds the sender it carries until that retire is
-   answered.
+   answered. The quit is an ending, not a failure: after it the owner refuses no drawing, so a
+   last retire that can no longer show them, or a receipt that faults on the way out, reports no
+   failed scene; the scenes go with the session.
 2. It calls `LinkHandle::begin_quit`.
 3. It waits for `finish_quit` on NativeShell's blocking pool, since that can take 13 s and quit
    hooks get 200 ms. A link that never started has nothing to wait for. However that wait

@@ -1157,6 +1157,52 @@ fn an_admitted_quit_retires_the_host_before_its_message_arrives() {
     );
 }
 
+/// The link admitted the quit before the root's `QuitBegun`: a settle in that window refuses
+/// nothing, since the scenes go with the session. Mutation: start `quitting` only at `QuitBegun`.
+#[test]
+fn a_settle_after_link_quit_admission_refuses_no_drawing() {
+    let mut rig = Rig::drawn();
+    rig.answer(Outcome::Presented);
+    rig.heard();
+    rig.link.begin_quit();
+    rig.driver().settle();
+    assert_eq!(
+        failures(&rig.heard()),
+        0,
+        "the quit ends its scenes, it doesn't fail them"
+    );
+}
+
+/// The quit reports no drawing as failed, whichever path produced the failure: what the
+/// watchdog or a refusal would send is dropped once the quit began, whether the link admitted it
+/// or the root asked. Mutation: report it anyway.
+#[test]
+fn the_quit_reports_no_drawing_as_failed() {
+    fn failed() -> Vec<Effect> {
+        vec![Effect::Control(ControlToBrain::SceneFailed { scene: A })]
+    }
+    let mut rig = Rig::new();
+    owner::scene_effects_at(&mut rig.driver(), Ok(failed()), Instant::now());
+    assert_eq!(failures(&rig.heard()), 1, "without a quit it is reported");
+
+    rig.driver().quit(async_channel::bounded(1).0);
+    owner::scene_effects_at(&mut rig.driver(), Ok(failed()), Instant::now());
+    assert_eq!(
+        failures(&rig.heard()),
+        0,
+        "after QuitBegun the quit ends its scenes, it doesn't fail them"
+    );
+
+    let mut rig = Rig::new();
+    rig.link.begin_quit();
+    owner::scene_effects_at(&mut rig.driver(), Ok(failed()), Instant::now());
+    assert_eq!(
+        failures(&rig.heard()),
+        0,
+        "after the link admitted the quit, before QuitBegun"
+    );
+}
+
 #[test]
 fn the_current_anchors_coalesced_restack_answers_for_it() {
     let mut rig = Rig::drawn();
@@ -1199,10 +1245,11 @@ fn the_quit_holds_its_proof_until_the_retire_answers_and_opens_nothing_after() {
     let [request] = retires(&rig.stage().controls())[..] else {
         panic!("the quit retires the host");
     };
+    let heard = rig.heard();
     assert_eq!(
-        failures(&rig.heard()),
-        1,
-        "refused while the proof is withheld"
+        failures(&heard),
+        0,
+        "the quit ends its scenes, it doesn't fail them: {heard:?}"
     );
     assert_eq!(proof.try_recv(), Err(TryRecvError::Empty));
     let retired = rig.stage().report(Report::Retired {
@@ -1218,7 +1265,11 @@ fn the_quit_holds_its_proof_until_the_retire_answers_and_opens_nothing_after() {
     rig.work();
     rig.driver().settle();
     assert_eq!(opens(&rig.stage().controls()), []);
-    assert_eq!(failures(&rig.heard()), 1, "the new drawing is refused");
+    assert_eq!(
+        failures(&rig.heard()),
+        0,
+        "a drawing after the quit goes with it"
+    );
 }
 
 #[test]

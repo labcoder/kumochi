@@ -223,6 +223,8 @@ pub(crate) struct Drawings {
     refuse: bool,
     /// The quit's wait for the host's proof: dropped once no retire is out.
     proved: Option<Sender<()>>,
+    /// The quit began: the host is retired for the last time and no drawing is refused again.
+    quitting: bool,
     /// A cut is owed to the painter. Owing one twice owes one.
     cut: bool,
     /// The dock's last settled placement, which drawings keep clear of.
@@ -302,6 +304,7 @@ impl Drawings {
             restack: Restack::None,
             refuse: false,
             proved: None,
+            quitting: false,
             cut: false,
             dock: None,
             placed: None,
@@ -840,6 +843,7 @@ impl Driver<'_> {
     /// The quit began: the host is retired for the last time, and `proved` is held until its
     /// proof, so the quit can wait for it.
     pub(crate) fn quit(&mut self, proved: Sender<()>) {
+        self.drawings.quitting = true;
         self.retire_last();
         self.drawings.proved = self.drawings.host.awaiting().then_some(proved);
     }

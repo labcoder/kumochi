@@ -11,10 +11,10 @@ use kumochi_protocol::message::MicPcm;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::Positions;
-use crate::platform::macos::ring::Ring;
 use crate::platform::microphone::{
     Format, Generation, MicError, PacketBoundary, PacketStatus, Packetizer,
 };
+use crate::platform::unix::ring::Ring;
 
 /// The capture worker's drain state for one hold: one pinned cycle of staging and the next
 /// position each cycle must reach.
@@ -97,10 +97,10 @@ mod tests {
     use kumochi_protocol::message::{GestureId, MicPcm};
 
     use super::Drain;
-    use crate::platform::macos::ring::{Produced, Ring, Stamp};
     use crate::platform::microphone::{
         CollectionGate, Format, Generation, MicError, PacketBoundary, Packetizer, Sample,
     };
+    use crate::platform::unix::ring::{Produced, Ring, Stamp};
 
     const FORMAT: Format = Format {
         rate: 8_000,
