@@ -10,7 +10,8 @@ use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::platform::microphone::MicOwner;
 use kumochi_shell_core::presence::wanted::Generation;
 use kumochi_shell_core::settings::{
-    Microphone, MicrophoneDevice, Save, VoiceAction, VoiceHost, VoicePlatformAction,
+    Microphone, MicrophoneAccess, MicrophoneDevice, Save, VoiceAction, VoiceHost,
+    VoicePlatformAction,
 };
 
 use super::{Act, Next, Owed, Shell};
@@ -27,7 +28,7 @@ pub(crate) enum Observation {
     Blocked,
     Available {
         devices: Arc<[MicrophoneDevice]>,
-        access_unverified: bool,
+        access: MicrophoneAccess,
     },
 }
 
@@ -69,13 +70,10 @@ impl MicrophoneView {
             Observation::Blocked => Microphone::Blocked {
                 settings_available: true,
             },
-            Observation::Available {
-                devices,
-                access_unverified,
-            } => Microphone::Available {
+            Observation::Available { devices, access } => Microphone::Available {
                 devices,
                 selected: self.selected.as_ref(),
-                access_unverified: *access_unverified,
+                access: *access,
             },
         }
     }
@@ -560,7 +558,7 @@ mod tests {
             shell.devices = devices;
             shell.devices.observed = Observation::Available {
                 devices: Arc::new([]),
-                access_unverified: false,
+                access: MicrophoneAccess::Allowed,
             };
             shell.microphone_view().can_check()
         };

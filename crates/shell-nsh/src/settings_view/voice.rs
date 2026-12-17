@@ -214,7 +214,7 @@ impl VoiceDisplay {
                         id: MicrophoneId::new("usb").expect("a valid id"),
                         name: "USB".to_owned(),
                     }]),
-                    access_unverified: false,
+                    access: kumochi_shell_core::settings::MicrophoneAccess::Allowed,
                 },
                 revision: 1,
                 selected: None,
@@ -751,7 +751,7 @@ mod tests {
                             id: id("usb"),
                             name: "USB".to_owned(),
                         }]),
-                        access_unverified: false,
+                        access: kumochi_shell_core::settings::MicrophoneAccess::Allowed,
                     },
                     revision: 1,
                     selected: Some(id("gone")),
@@ -1061,6 +1061,7 @@ mod tests {
                 text_id(&items, words);
             }
             // The Mac's microphone row is on: before its first read, it hasn't been checked.
+            text_id(&items, "Microphone access could not be checked.");
             assert!(!items.iter().any(|item| matches!(
                 item,
                 MountItem::Text { text, .. } if &*text.text == "Microphone access isn’t available in this build."

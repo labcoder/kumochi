@@ -41,6 +41,17 @@ pub struct MicrophoneDevice {
     pub name: String,
 }
 
+/// What the system said of the app's microphone access when its devices were listed. Listing
+/// devices never proves permission to open a stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicrophoneAccess {
+    Allowed,
+    /// Never asked: the system asks when a feature first needs the microphone.
+    Unasked,
+    /// The check failed or couldn't say.
+    Unverified,
+}
+
 #[derive(Clone, Copy, Default)]
 pub enum Microphone<'a> {
     #[default]
@@ -54,8 +65,7 @@ pub enum Microphone<'a> {
         devices: &'a [MicrophoneDevice],
         /// `None` selects the system default.
         selected: Option<&'a MicrophoneId>,
-        /// Desktop endpoint enumeration doesn't prove permission to open a stream.
-        access_unverified: bool,
+        access: MicrophoneAccess,
     },
 }
 
@@ -67,10 +77,17 @@ impl Microphone<'_> {
             Self::Blocked { .. } => Some(Text::VoiceMicrophoneBlocked),
             Self::Unknown
             | Self::Available {
-                access_unverified: true,
+                access: MicrophoneAccess::Unverified,
                 ..
             } => Some(Text::VoiceMicrophoneUnknown),
-            Self::Available { .. } => None,
+            Self::Available {
+                access: MicrophoneAccess::Unasked,
+                ..
+            } => Some(Text::VoiceMicrophoneUnasked),
+            Self::Available {
+                access: MicrophoneAccess::Allowed,
+                ..
+            } => None,
         }
     }
 }

@@ -563,6 +563,7 @@ voice-download-offline = Connect to the internet to download this model.
 voice-microphone = Microphone
 voice-microphone-default = System default
 voice-microphone-unknown = Microphone access could not be checked.
+voice-microphone-unasked = Microphone access will be asked for when a feature first needs it.
 voice-microphone-unavailable = No microphone available
 voice-microphone-blocked = Microphone access is blocked.
 voice-microphone-selected-unavailable = The saved microphone is not connected.

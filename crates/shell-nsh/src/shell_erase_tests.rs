@@ -1800,17 +1800,17 @@ fn first_light_voice_refuses_old_presses_without_starting_work_or_changing_choic
         );
     }
     assert_eq!(sent(&heard), []);
-    // The Mac lists microphones, but its capture can't run a check, even once one is listed.
-    let ticket = microphone_check_ticket(&mut shell);
     assert!(!shell.owed.iter().any(|work| matches!(
         work,
-        Owed::Next(Next::Microphone(_) | Next::Check(_)) | Owed::Act(Act::Preview(..))
+        Owed::Next(Next::Check(_)) | Owed::Act(Act::Preview(..))
     )));
+    // The Mac lists microphones, but its capture can't run a check, even once one is listed.
+    let ticket = microphone_check_ticket(&mut shell);
     shell.microphone_observed(
         ticket,
         super::voice_settings::Observation::Available {
             devices: std::sync::Arc::new([]),
-            access_unverified: false,
+            access: kumochi_shell_core::settings::MicrophoneAccess::Allowed,
         },
     );
     press(
@@ -2226,7 +2226,7 @@ fn microphone_found(
             name: "friendly-sentinel".into(),
         }]
         .into(),
-        access_unverified: true,
+        access: kumochi_shell_core::settings::MicrophoneAccess::Unverified,
     }
 }
 

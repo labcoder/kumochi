@@ -23,6 +23,7 @@ use windows::core::{BSTR, HSTRING, PWSTR, w};
 
 use crate::platform::microphones::{self, Access, Device};
 use crate::platform::shell::{NativeEvent, voice_settings::Observation, voice_settings::Work};
+use kumochi_shell_core::settings::MicrophoneAccess;
 
 fn access() -> Access {
     access_of(
@@ -36,11 +37,11 @@ fn access() -> Access {
 /// is undecided.
 fn access_of(status: Option<AppCapabilityAccessStatus>) -> Access {
     match status {
-        Some(AppCapabilityAccessStatus::Allowed) => Access::Allowed,
+        Some(AppCapabilityAccessStatus::Allowed) => Access::Listed(MicrophoneAccess::Allowed),
         Some(
             AppCapabilityAccessStatus::DeniedBySystem | AppCapabilityAccessStatus::DeniedByUser,
         ) => Access::Denied,
-        _ => Access::Undecided,
+        _ => Access::Listed(MicrophoneAccess::Unverified),
     }
 }
 
@@ -153,7 +154,7 @@ impl Drop for EndpointId {
 
 #[cfg(test)]
 mod tests {
-    use super::{Access, AppCapabilityAccessStatus as Status, access_of};
+    use super::{Access, AppCapabilityAccessStatus as Status, MicrophoneAccess, access_of};
 
     /// The shared tests cover the row; this is Windows' own read. Mutation: count an undecided
     /// check as a refusal, or a denial as undecided.
@@ -170,10 +171,10 @@ mod tests {
             ]
             .map(access_of),
             [
-                Access::Undecided,
-                Access::Undecided,
-                Access::Undecided,
-                Access::Allowed,
+                Access::Listed(MicrophoneAccess::Unverified),
+                Access::Listed(MicrophoneAccess::Unverified),
+                Access::Listed(MicrophoneAccess::Unverified),
+                Access::Listed(MicrophoneAccess::Allowed),
                 Access::Denied,
                 Access::Denied,
             ]

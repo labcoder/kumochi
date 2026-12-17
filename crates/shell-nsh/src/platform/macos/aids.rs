@@ -22,6 +22,7 @@ use crate::platform::app::ask;
 use crate::platform::microphones::{self, Access, Device};
 use crate::platform::shell::voice_settings::{Observation, Work};
 use crate::platform::shell::{Announcement, NativeEvent};
+use kumochi_shell_core::settings::MicrophoneAccess;
 
 impl Aids for Mac {
     const MICROPHONES: bool = true;
@@ -97,11 +98,11 @@ fn observed(read: Option<Permission>, list: impl FnOnce() -> Option<Vec<Device>>
     }
 }
 
-/// `AVFAudio`'s undetermined is unanswered, not refused.
+/// `AVFAudio`'s undetermined is never asked: neither a refusal nor a failed check.
 fn access(permission: Permission) -> Access {
     match permission {
-        Permission::Granted => Access::Allowed,
-        Permission::Undetermined => Access::Undecided,
+        Permission::Granted => Access::Listed(MicrophoneAccess::Allowed),
+        Permission::Undetermined => Access::Listed(MicrophoneAccess::Unasked),
         Permission::Denied => Access::Denied,
     }
 }
@@ -134,7 +135,7 @@ fn speaks(said: &Announcement, link: Option<&LinkHandle>, shown: Option<NonZeroU
 mod tests {
     use super::*;
 
-    /// Mutation: read the unanswered prompt as a refusal.
+    /// Mutations: read the unanswered prompt as a refusal, or as a failed check.
     #[test]
     fn only_a_denial_blocks_the_microphone_row() {
         assert_eq!(
@@ -144,7 +145,11 @@ mod tests {
                 Permission::Denied
             ]
             .map(access),
-            [Access::Allowed, Access::Undecided, Access::Denied]
+            [
+                Access::Listed(MicrophoneAccess::Allowed),
+                Access::Listed(MicrophoneAccess::Unasked),
+                Access::Denied
+            ]
         );
     }
 
