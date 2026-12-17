@@ -3818,8 +3818,9 @@ field focused in a menu mounted in a hidden or minimized window while another wi
 other window keeps the keyboard until the field's window shows and becomes key, and then a key
 the app hands out reaches the field with no click. It needs a real window, so it runs on the
 process's main thread without libtest's harness and puts small windows on the screen for a few
-seconds (the typing and Hide cases activate the app):
-`cargo test -p nsh-platform-macos --test hidden_window_popups`. The macOS workflow runs it.
+seconds: `cargo test -p nsh-platform-macos --test hidden_window_popups`, which the macOS workflow
+runs. The typing cases need the app in front, which a hosted runner refuses, so they run only
+when named, on a Mac nobody is using: add `-- typing_hidden typing_minimized`.
 
 The macOS patch implements `sensitive::Editors` for a single line. `Surface::new` installs the
 main-thread handler; a ticket finds a mounted editor by node and process-wide epoch, not by

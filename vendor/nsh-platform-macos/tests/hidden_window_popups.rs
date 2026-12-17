@@ -7,16 +7,20 @@
 //! is hidden or in the Dock shows there alone: the overlay of such a window
 //! shows when the window does, as on Windows. A real `AppView` in a window
 //! made as a host app makes one. Each case waits for the menu's panel to be
-//! attached before it says anything of the screen, and nothing in it needs
-//! AppKit's event dispatcher: the run loop alone runs. AppKit windows live
-//! on the main thread, so this test runs without libtest's harness, on the
-//! process's own, and it puts a window on the screen. A field focused in
-//! the menu of a window off the screen takes typing once the window shows
-//! and becomes key, with no click, while another window keeps the keyboard
-//! until then; those cases activate the app, and their keys go through the
-//! app's own `sendEvent:`. Its arguments pick the cases to run (`hidden`,
-//! `minimized`, `hides`, `minimizes`, `typing_hidden`,
-//! `typing_minimized`, `app_hidden`); none runs all.
+//! attached before it says anything of the screen. AppKit windows live on
+//! the main thread, so this test runs without libtest's harness, on the
+//! process's own, and it puts a window on the screen. Its arguments pick
+//! the cases to run (`hidden`, `minimized`, `hides`, `minimizes`,
+//! `app_hidden`, `typing_hidden`, `typing_minimized`); none runs all but
+//! the typing cases.
+//!
+//! The typing cases: a field focused in the menu of a window off the screen
+//! takes typing once the window shows and becomes key, with no click, while
+//! another window keeps the keyboard until then. They need the app in
+//! front, which a hosted macOS runner refuses, so they run only when named:
+//! `cargo test -p nsh-platform-macos --test hidden_window_popups --
+//! typing_hidden typing_minimized`, on a Mac at a desk nobody is using. Their
+//! keys go through the app's own `sendEvent:`.
 
 #[cfg(target_os = "macos")]
 fn main() {
@@ -386,7 +390,8 @@ mod macos {
         let mtm = MainThreadMarker::new().expect("the main thread");
         let _app = NSApplication::sharedApplication(mtm);
         let cases: Vec<String> = std::env::args().skip(1).collect();
-        let runs = |case: &str| cases.is_empty() || cases.iter().any(|c| c == case);
+        let named = |case: &str| cases.iter().any(|c| c == case);
+        let runs = |case: &str| cases.is_empty() || named(case);
         if runs("hidden") {
             hidden(mtm);
         }
@@ -399,10 +404,10 @@ mod macos {
         if runs("minimizes") {
             minimizes(mtm);
         }
-        if runs("typing_hidden") {
+        if named("typing_hidden") {
             typing(mtm, "typing_hidden", |_| {}, |w| w.makeKeyAndOrderFront(None));
         }
-        if runs("typing_minimized") {
+        if named("typing_minimized") {
             typing(
                 mtm,
                 "typing_minimized",
