@@ -321,15 +321,19 @@ fn legacy_authenticated_pair_still_admits_and_stops_a_typed_run() {
             break view.main_thread;
         }
     };
-    assert!(pipe.handle.send_data(
-        &session,
-        DataToBrain::TextSubmit {
-            turn: 1,
-            thread: Some(thread),
-            screen: ScreenChoice::None,
-            text: "legacy turn".into(),
-        }
-    ));
+    assert!(
+        pipe.handle
+            .send_data(
+                &session,
+                DataToBrain::TextSubmit {
+                    turn: 1,
+                    thread: Some(thread),
+                    screen: ScreenChoice::None,
+                    text: "legacy turn".into(),
+                }
+            )
+            .is_ok()
+    );
     let run = loop {
         if let LinkEvent::RunState {
             run, phase, origin, ..
@@ -1436,10 +1440,13 @@ fn an_exhausted_stop_refuses_the_old_session_at_once_and_a_replacement_works(
         );
         assert!(!owner.link.send_control(&old, brain_stop(7)), "no control");
         assert!(
-            !owner.link.send_data(
-                &old,
-                kumochi_protocol::message::DataToBrain::Credit { bytes: 1 }
-            ),
+            owner
+                .link
+                .send_data(
+                    &old,
+                    kumochi_protocol::message::DataToBrain::Credit { bytes: 1 }
+                )
+                .is_err(),
             "no data"
         );
     });

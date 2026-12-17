@@ -166,7 +166,7 @@ fn commit_cuts_only_main_output_and_completion_leaves_new_chat_alone() {
             run: RunId(5)
         }
     );
-    runs.confirm_task_replacement(offer, draft, AudioSession::Legacy, |_| true)
+    runs.confirm_task_replacement(offer, draft, AudioSession::Legacy, |_| Ok(()))
         .unwrap();
     runs.apply_state(
         RunId(6),

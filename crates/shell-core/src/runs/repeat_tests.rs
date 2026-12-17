@@ -50,7 +50,7 @@ fn a_press_sends_the_event_once_and_its_refusal_puts_nothing_back() {
     assert_eq!(
         runs.decide_repeat(Admission::Proceed, &page, None, |message| {
             sent.push(message);
-            true
+            Ok(())
         }),
         RepeatDecision::Sent
     );
@@ -83,7 +83,7 @@ fn its_runs_first_state_settles_the_row() {
     assert!(runs.ask_repeat(EVENT, RepeatHow::AskAgain));
     let page = page(Some(RepeatHow::AskAgain));
     assert_eq!(
-        runs.decide_repeat(Admission::Proceed, page, None, |_| true),
+        runs.decide_repeat(Admission::Proceed, page, None, |_| Ok(())),
         RepeatDecision::Sent
     );
     assert_eq!(runs.asking(EVENT), Asking::Sending);
@@ -170,6 +170,29 @@ fn each_check_at_the_decision_refuses_with_its_reason_and_uses_the_press_up() {
 }
 
 #[test]
+fn a_send_says_whether_the_pair_refused_or_is_gone() {
+    use crate::link::SendDenied;
+    for (denied, why) in [
+        (SendDenied::Busy, RepeatRefusal::Busy),
+        (SendDenied::Offline, RepeatRefusal::Offline),
+    ] {
+        let mut runs = ready();
+        assert!(runs.ask_repeat(EVENT, RepeatHow::TryAgain));
+        assert_eq!(
+            runs.decide_repeat(
+                Admission::Proceed,
+                page(Some(RepeatHow::TryAgain)),
+                None,
+                |_| Err(denied)
+            ),
+            RepeatDecision::Refused(why),
+            "{denied:?}"
+        );
+        assert_eq!(runs.asking(EVENT), Asking::Refused(why), "{denied:?}");
+    }
+}
+
+#[test]
 fn a_wait_keeps_the_press_and_a_working_task_is_asked_about_first() {
     let mut runs = ready();
     let page = page(Some(RepeatHow::AskAgain));
@@ -193,7 +216,7 @@ fn a_wait_keeps_the_press_and_a_working_task_is_asked_about_first() {
     assert_eq!(
         runs.decide_repeat(Admission::Proceed, &page, Some(working), |message| {
             sent.push(message);
-            true
+            Ok(())
         }),
         RepeatDecision::Sent
     );
