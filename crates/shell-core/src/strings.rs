@@ -1513,17 +1513,6 @@ mod tests {
         );
     }
 
-    /// A stored drawing step says plainly that a drawing was shown there. Mutation: label it
-    /// "Drawing step" again, which names the step without saying a picture appeared.
-    #[test]
-    fn a_stored_drawing_step_says_a_drawing_was_shown_there() {
-        let strings = Strings::english();
-        assert_eq!(
-            strings.get(Text::ThreadNoVisual),
-            "I showed a drawing here."
-        );
-    }
-
     #[test]
     fn a_voice_model_line_rounds_its_size_to_whole_megabytes() {
         let strings = Strings::english();

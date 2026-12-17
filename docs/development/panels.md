@@ -210,9 +210,9 @@ retained `presence/messages.rs` conversation component:
   The messages are the user's turns, the stored answers and the drawing steps; a Stop's record
   of which steps stayed isn't listed, since the steps themselves are.
 
-History labels a stored drawing marker “I showed a drawing here”, saying plainly that a drawing
-was shown there without redrawing it. A step whose scene has a frame on the shown overlay says
-“Drawing shown on screen” instead.
+History labels stored drawing markers “I made a drawing here” without claiming they appeared on
+screen. A step whose scene has a frame on the shown overlay says “Drawing shown on screen”
+instead.
 `Presenter::on_screen` names those scenes the way the painter selects them: during a handoff
 the frozen pictures rather than the successor, and never an empty or failed frame. Presence
 copies them into a `Threads` model when its panel opens, and again when they change while
