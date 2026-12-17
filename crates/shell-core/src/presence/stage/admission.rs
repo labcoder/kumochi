@@ -60,15 +60,15 @@ impl Wait {
         now: Instant,
         site: Site,
         current: u64,
-        presented: Option<u64>,
-        clear: bool,
+        presented_clear: Option<u64>,
     ) -> Option<Permit> {
-        (now >= self.due || (clear && current > self.before && presented == Some(current)))
-            .then_some(Permit {
+        (now >= self.due || (current > self.before && presented_clear == Some(current))).then_some(
+            Permit {
                 opening: self.opening,
                 due: self.due,
                 site,
-            })
+            },
+        )
     }
 }
 
@@ -105,11 +105,11 @@ mod tests {
             panel: [480, 100, 480, 600],
             ..site
         };
-        assert_eq!(wait.allow(at, site, 7, Some(7), true), None);
-        assert_eq!(wait.allow(at, site, 9, Some(8), true), None);
-        assert_eq!(wait.allow(at, site, 9, Some(9), false), None);
+        assert_eq!(wait.allow(at, site, 7, Some(7)), None);
+        assert_eq!(wait.allow(at, site, 9, Some(8)), None);
+        assert_eq!(wait.allow(at, site, 9, None), None);
         let proof = wait
-            .allow(at, site, 9, Some(9), true)
+            .allow(at, site, 9, Some(9))
             .expect("the wanted pose is clear");
         assert!(proof.allows(15, site, at));
         assert!(!proof.allows(15, moved, at + Duration::from_millis(99)));

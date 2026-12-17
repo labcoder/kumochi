@@ -759,11 +759,11 @@ mod tests {
         let wait = Wait::new(5, now, 0);
         let mut old = placed.panel_site();
         old.work[2] += 128;
-        let stale = wait.allow(now, old, 1, Some(1), true).expect("old proof");
+        let stale = wait.allow(now, old, 1, Some(1)).expect("old proof");
         assert_eq!(admit_placed_panel(5, placed.position, Some(stale)), None);
         assert_eq!(heard_placements(&heard), []);
         let current = wait
-            .allow(now, placed.panel_site(), 2, Some(2), true)
+            .allow(now, placed.panel_site(), 2, Some(2))
             .expect("current proof");
         let admitted = DockGeometry {
             panel: Some(5),

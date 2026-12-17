@@ -75,8 +75,8 @@ impl Shell {
         let pending = self.panel_placement.as_ref()?;
         let site = drawings.panel_site()?;
         let current = drawings.presenter().frames().borrow().placements();
-        let clear = presented.is_some() && drawings.panel_clear(site.bounds());
-        let Some(permit) = pending.wait.allow(now, site, current, presented, clear) else {
+        let presented_clear = presented.filter(|_| drawings.panel_clear(site.bounds()));
+        let Some(permit) = pending.wait.allow(now, site, current, presented_clear) else {
             return Some(pending.wait.due());
         };
         let pending = self.panel_placement.take().expect("the opening waited");
