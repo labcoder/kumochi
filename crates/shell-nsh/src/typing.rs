@@ -772,9 +772,8 @@ fn question(
     when(asking, move || {
         // The question's identity: the row is keyed by the offer, so a replaced question is
         // remade and each press carries the offer it was drawn with.
-        let offer = computed(move || {
-            composer.with(|c| c.asking.as_ref().and_then(|asking| asking.offer))
-        });
+        let offer =
+            computed(move || composer.with(|c| c.asking.as_ref().and_then(|asking| asking.offer)));
         dynamic(move || {
             let offer = offer.get();
             replace_question(
@@ -1920,8 +1919,8 @@ mod tests {
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
             use nsh_base::button;
 
-            let (first, second) = REPLACED
-                .with(|offers| offers.borrow().expect("the offers are set"));
+            let (first, second) =
+                REPLACED.with(|offers| offers.borrow().expect("the offers are set"));
             let composer = signal(compose::Composer {
                 online: true,
                 asking: Some(Asking {
@@ -1936,18 +1935,14 @@ mod tests {
             };
             view()
                 .size_full()
-                .child(
-                    button()
-                        .accessibility_label("Replace")
-                        .on_press(move || {
-                            composer.update(|c| {
-                                c.asking = Some(Asking {
-                                    task: Some("Pricing notes".into()),
-                                    offer: Some(second),
-                                });
-                            });
-                        }),
-                )
+                .child(button().accessibility_label("Replace").on_press(move || {
+                    composer.update(|c| {
+                        c.asking = Some(Asking {
+                            task: Some("Pricing notes".into()),
+                            offer: Some(second),
+                        });
+                    });
+                }))
                 .child(field(
                     element_ref(),
                     state,
@@ -1996,7 +1991,10 @@ mod tests {
             thread: ThreadId(8),
             run: RunId(run),
         };
-        let (first, second) = (offer(&mut custody, working(1)), offer(&mut custody, working(2)));
+        let (first, second) = (
+            offer(&mut custody, working(1)),
+            offer(&mut custody, working(2)),
+        );
         assert_ne!(first, second);
         REPLACED.with(|offers| *offers.borrow_mut() = Some((first, second)));
         HEARD.with(|heard| heard.borrow_mut().clear());

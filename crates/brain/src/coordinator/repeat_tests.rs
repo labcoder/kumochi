@@ -371,7 +371,9 @@ fn a_stop_while_the_repeat_waits_is_noted_with_its_ending() {
         .expect("the live run is stopped");
     let ending = effects
         .iter()
-        .position(|effect| matches!(effect, Effect::Store(StoreOp::EndRun { run, .. }) if *run == other))
+        .position(
+            |effect| matches!(effect, Effect::Store(StoreOp::EndRun { run, .. }) if *run == other),
+        )
         .expect("its outcome is written");
     let note = effects
         .iter()
