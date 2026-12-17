@@ -205,8 +205,12 @@ it's for, and a line and buttons for its state:
 | Checking or launching | Name and purpose | **Allow**, disabled, and **Not now** |
 | macOS's own question is up | Answer macOS's question | **Not now** |
 | System Settings was opened | Dashed: finish in System Settings, and the path | **Show System Settings**, **Ask macOS instead** while macOS can still ask, **Not now** |
-| On | Allowed | None |
+| On | Allowed, with a decorative check | None |
 | On, the keys lost for want of it | Allowed. Quit and reopen Kumochi to use it | None |
+
+Permission rows put multiple actions in a wrapping strip below the description, so the pane
+path and controls stay visible in a narrow Welcome window. One action stays beside the
+description at the normal text size.
 
 Every section that draws rows holds a `Visit` from `grants_view::visit`, the shortcut editor
 too. Showing it, or its window taking focus again, sends `Check`, and the pump reads every row
