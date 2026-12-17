@@ -529,10 +529,7 @@ impl Stored {
         }
         let source = Source {
             scene: self.scene,
-            header: self
-                .header
-                .take()
-                .expect("chunk zero carries the header"),
+            header: self.header.take().expect("chunk zero carries the header"),
             revision: descriptor.revision,
             committed: descriptor.committed,
             log: std::mem::take(&mut self.log),

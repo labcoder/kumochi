@@ -452,12 +452,18 @@ impl Shell {
         escape::local_decision(activity, panel, presenter)
     }
 
-    /// Esc's clear of an idle drawing: the presenter's own clear when it holds the scenes, which
-    /// tells the brain, else the runs' `ClearDrawing`.
+    /// Esc's clear of an idle drawing: a stored drawing shown again goes first; else the
+    /// presenter's own clear when it holds the scenes, which tells the brain, else the runs'
+    /// `ClearDrawing`.
     fn clear_drawings(&mut self) {
         let Scenes::Drawn(drawings) = &self.scenes else {
             return;
         };
+        // A stored drawing shown again is never live, so Esc takes it down without a clear.
+        if drawings.presenter().preview().is_some() {
+            self.hide_drawing();
+            return;
+        }
         let cleared = escape::clear(&mut self.chat.runs_mut(), drawings.presenter());
         self.drive(|driver| {
             driver.grant(cleared.credit);

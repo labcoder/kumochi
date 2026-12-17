@@ -858,3 +858,111 @@ fn rejected_staged_and_undelivered_snapshot_owners_retire_off_thread() {
         assert!(drained(&probe, 1));
     }
 }
+
+type Took = Result<Option<(SceneId, u32, u32, Vec<SceneEvent>)>, Broken>;
+
+fn took(result: Result<Option<Deferred<Source>>, Broken>) -> Took {
+    result.map(|source| {
+        source.map(|source| {
+            (
+                source.scene,
+                source.revision,
+                source.committed,
+                source.log.clone(),
+            )
+        })
+    })
+}
+
+fn preview(
+    described: Option<SceneDescriptorV1>,
+    ordinal: u16,
+    events: Vec<SceneEvent>,
+    last: bool,
+) -> ScenePreviewChunk {
+    ScenePreviewChunk {
+        descriptor: described,
+        chunk: snapshot_chunk(5, 3, ordinal, events, last),
+    }
+}
+
+#[test]
+fn a_stored_log_takes_its_descriptor_in_chunk_zero_only() {
+    let named = Some(descriptor(5, 3, 3));
+    let mut stored = Stored::new(SceneId(5));
+    assert_eq!(
+        took(stored.chunk(&preview(None, 0, vec![event(1)], false), 100)),
+        Err(Broken::Sequence),
+        "chunk zero names its counts"
+    );
+    let mut stored_again = Stored::new(SceneId(5));
+    stored_again
+        .chunk(&preview(named, 0, vec![event(1)], false), 100)
+        .expect("chunk zero");
+    assert_eq!(
+        took(stored_again.chunk(&preview(named, 1, vec![event(2)], false), 100)),
+        Err(Broken::Sequence),
+        "a later chunk names none"
+    );
+    let mut other = Stored::new(SceneId(5));
+    let mut moved = descriptor(5, 3, 3);
+    moved.revision = 2;
+    assert_eq!(
+        took(other.chunk(&preview(Some(moved), 0, vec![event(1)], false), 100)),
+        Err(Broken::Sequence),
+        "its revision is the chunk's"
+    );
+
+    stored
+        .chunk(&preview(named, 0, vec![event(1)], false), 100)
+        .expect("chunk zero after a refused one");
+    assert_eq!(
+        took(stored.chunk(&preview(None, 1, vec![event(2)], false), 100)),
+        Ok(None)
+    );
+    assert_eq!(
+        took(stored.chunk(&preview(None, 2, vec![event(3)], true), 100)),
+        Ok(Some((SceneId(5), 3, 3, vec![event(1), event(2), event(3)])))
+    );
+}
+
+#[test]
+fn a_stored_log_ends_exactly_at_its_entries_with_a_step_kept() {
+    let named = Some(descriptor(5, 3, 3));
+    assert_eq!(
+        took(
+            Stored::new(SceneId(5)).chunk(&preview(named, 0, vec![event(1), event(2)], true), 100)
+        ),
+        Err(Broken::Counts),
+        "last before its entries"
+    );
+    let mut stored = Stored::new(SceneId(5));
+    stored
+        .chunk(&preview(named, 0, vec![event(1), event(2)], false), 100)
+        .expect("chunk zero");
+    assert_eq!(
+        took(stored.chunk(&preview(None, 1, vec![event(3)], false), 100)),
+        Err(Broken::Counts),
+        "not last at its entries"
+    );
+
+    let mut gone = descriptor(5, 3, 4);
+    gone.committed = 0;
+    let stop = SceneEvent::Stop(StopCut {
+        activated: 0,
+        revealed: Bounded::default(),
+    });
+    assert_eq!(
+        took(Stored::new(SceneId(5)).chunk(
+            &preview(
+                Some(gone),
+                0,
+                vec![event(1), event(2), event(3), stop],
+                true
+            ),
+            100
+        )),
+        Err(Broken::Counts),
+        "every step cut: nothing to show"
+    );
+}

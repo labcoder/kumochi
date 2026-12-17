@@ -263,6 +263,14 @@ thread-user = You
 thread-assistant = { $assistant }
 thread-no-visual = I made a drawing here.
 thread-drawing-shown = Drawing shown on screen
+# A stored drawing shown again from a work row: one button per drawing, numbered when it has several.
+thread-drawing-show = { $count ->
+    [0] Show drawing
+   *[other] Show drawing { $count }
+}
+thread-drawing-asking = Getting the drawing…
+thread-drawing-hide = Hide drawing
+thread-drawing-unavailable = Couldn't show that drawing.
 thread-issue-title = Issue: { $title }
 
 # Saved issue states never authorize a send without explicit confirmation.

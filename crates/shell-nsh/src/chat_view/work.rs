@@ -2,14 +2,17 @@
 //! the notes and calls are read only while it is open, and only notes are model text.
 
 use kumochi_shell_core::runs::turn::{Entry, WorkGroup};
-use kumochi_shell_core::threads::chat::{RowKey, WorkRow, stored_work};
+use kumochi_shell_core::strings::Text;
+use kumochi_shell_core::threads::Preview;
+use kumochi_shell_core::threads::chat::{RowDrawing, RowKey, WorkRow, stored_work};
 use nsh_base::{button, collapsible, theme};
 use nsh_core::element::{
     AccessibilityRole, Accessible, IntoElement, ParentElement, Styled, View, dynamic, px, relative,
     signal, text, view,
 };
 
-use super::{Conversation, List};
+use super::{Conversation, Input, List};
+use crate::ui::button::{Kind, compact};
 use crate::ui::control::{Pressable, clear};
 use crate::ui::theme::{Size, length};
 
@@ -35,7 +38,8 @@ pub(super) fn row(list: List, key: RowKey, work: WorkRow) -> View {
             .max_w(relative(0.85))
             .px(px(6.0))
             .py(px(2.0))
-            .child(caption(line));
+            .child(caption(line))
+            .child(drawings(list, work));
     }
     let visit = list.visit.get();
     let trigger = button()
@@ -61,23 +65,68 @@ pub(super) fn row(list: List, key: RowKey, work: WorkRow) -> View {
                 .child(caption(move || if open.get() { "▾" } else { "▸" }))
                 .child(caption(line)),
         );
-    view().self_start().max_w(relative(0.85)).child(
-        collapsible()
-            .open(open)
-            .content(
-                view()
-                    .pl(px(20.0))
-                    .pt(px(4.0))
-                    .gap(px(4.0))
-                    .child(dynamic(move || {
-                        if open.get() {
-                            entries(c, key, work)
-                        } else {
-                            view()
-                        }
-                    })),
+    view()
+        .self_start()
+        .max_w(relative(0.85))
+        .child(
+            collapsible()
+                .open(open)
+                .content(
+                    view()
+                        .pl(px(20.0))
+                        .pt(px(4.0))
+                        .gap(px(4.0))
+                        .child(dynamic(move || {
+                            if open.get() {
+                                entries(c, key, work)
+                            } else {
+                                view()
+                            }
+                        })),
+                )
+                .child(trigger),
+        )
+        .child(drawings(list, work))
+}
+
+/// A Show drawing per stored drawing the work made; the one asked for reads how far it got.
+fn drawings(list: List, work: WorkRow) -> View {
+    let strings = list.conversation.strings.get();
+    let shown: Vec<RowDrawing> = work.drawings.into_iter().flatten().collect();
+    let numbered = shown.len() > 1;
+    let visit = list.visit.get();
+    shown.into_iter().zip(1u32..).fold(
+        view().flex_row().flex_wrap().items_center().gap(px(6.0)),
+        |row, (drawing, n)| {
+            let show = strings.counted(Text::ThreadDrawingShow, if numbered { n } else { 0 });
+            let (label, input) = match drawing.preview {
+                Some(Preview::Asking) => (strings.get(Text::ThreadDrawingAsking), None),
+                Some(Preview::Ready) => (
+                    strings.get(Text::ThreadDrawingHide),
+                    Some(Input::HideDrawing),
+                ),
+                Some(Preview::Unavailable) | None => {
+                    (show, Some(Input::ShowDrawing(drawing.scene)))
+                }
+            };
+            let row = if drawing.preview == Some(Preview::Unavailable) {
+                row.child(caption(strings.get(Text::ThreadDrawingUnavailable)))
+            } else {
+                row
+            };
+            row.child(
+                compact(label, Kind::Link, move || {
+                    input.is_none() || !list.active.get()
+                })
+                .on_press(move || {
+                    if let Some(input) = input
+                        && list.accepts(visit)
+                    {
+                        list.send(input);
+                    }
+                }),
             )
-            .child(trigger),
+        },
     )
 }
 

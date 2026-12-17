@@ -615,7 +615,16 @@ impl Presenter {
 
     /// The scenes whose pictures a shown overlay paints now.
     pub fn on_screen(&self) -> [Option<SceneId>; MAX_VISIBLE_SCENES] {
-        self.frames.borrow().on_screen()
+        let mut scenes = self.frames.borrow().on_screen();
+        // A stored drawing shown again is never live membership.
+        if let Some(preview) = &self.preview {
+            for scene in &mut scenes {
+                if *scene == Some(preview.scene) {
+                    *scene = None;
+                }
+            }
+        }
+        scenes
     }
 
     /// Samples every scene's view at `now_ms`. A scene whose frame its view refuses is
@@ -688,7 +697,11 @@ impl Presenter {
         let mut out = Out::default();
         let failed = self.frames.borrow().failed();
         for id in failed.into_iter().flatten() {
-            if self.preview.as_ref().is_some_and(|preview| preview.scene == id) {
+            if self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| preview.scene == id)
+            {
                 self.end_preview();
                 continue;
             }

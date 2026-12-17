@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{
-    ConnectionKind, DataToShell, DraftId, EventId, ModelInfo, PageEventKind, Phase, RunId,
+    ConnectionKind, DataToShell, DraftId, EventId, ModelInfo, PageEventKind, Phase, RunId, SceneId,
     SettingsView, TaskRun, TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
 };
 use kumochi_shell_core::custody::Veto;
@@ -92,6 +92,10 @@ pub(crate) enum Input {
     ),
     /// Carry on, on Kumo's note that the user's turn stopped a task.
     CarryOn(EventId),
+    /// A work row's Show drawing, for a stored drawing its work made.
+    ShowDrawing(SceneId),
+    /// Hide drawing, for the one shown again.
+    HideDrawing,
     /// A saved issue's Dismiss.
     IssueDismiss(DraftId),
     /// A saved issue's Check again, for an outcome it couldn't confirm.
@@ -641,6 +645,8 @@ impl Chat {
             Input::Retry => m.conversation().retry_chat_history(),
             Input::Repeat(..)
             | Input::CarryOn(_)
+            | Input::ShowDrawing(_)
+            | Input::HideDrawing
             | Input::PickModel
             | Input::IssueDismiss(_)
             | Input::IssueCheckAgain(_)
@@ -849,6 +855,7 @@ pub(super) fn takes(message: &DataToShell) -> bool {
             | DataToShell::IssueCardsDone { .. }
             | DataToShell::IssueReview { .. }
             | DataToShell::EventsChanged { .. }
+            | DataToShell::ScenePreview { .. }
     )
 }
 
@@ -892,6 +899,83 @@ impl Shell {
         }
     }
 
+    /// A work row's Show drawing: asks the brain again for a stored drawing of the history the
+    /// row is in, while a drawing owner can show it.
+    fn show_drawing(&mut self, visit: &Visit, scene: SceneId) {
+        if !self.admits_chat(visit.host()) || !matches!(self.scenes, Scenes::Drawn(_)) {
+            return;
+        }
+        let Some(session) = self.session.as_ref().filter(|s| s.open()) else {
+            return;
+        };
+        let mut guard = self.chat.0.borrow_mut();
+        let m = &mut *guard;
+        let threads = if m.visit.as_ref() == Some(visit) {
+            &mut m.threads
+        } else if m.tasks.as_ref() == Some(visit) {
+            &mut m.browse
+        } else {
+            return;
+        };
+        let Some(ask) = threads.ask_drawing(scene) else {
+            return;
+        };
+        if self.link.send_data(session, ask).is_err() {
+            threads.dismiss_drawing();
+        }
+        m.version = m.version.wrapping_add(1);
+        m.project = true;
+        m.changed = true;
+    }
+
+    /// Hide drawing, or Esc while one is shown: the drawing asked for goes from both histories.
+    pub(super) fn hide_drawing(&mut self) {
+        {
+            let mut m = self.chat.0.borrow_mut();
+            m.threads.dismiss_drawing();
+            m.version = m.version.wrapping_add(1);
+            m.project = true;
+            m.changed = true;
+        }
+        self.follow_preview();
+    }
+
+    /// Hands a stored drawing's whole log to the drawing owner once, takes down a shown one the
+    /// histories no longer want, and marks the ask unavailable when it can't be or stops being
+    /// shown: refused, a failed replay, or live work taking the host.
+    fn follow_preview(&mut self) {
+        let (stored, wanted) = {
+            let mut m = self.chat.0.borrow_mut();
+            (m.threads.take_drawing(), m.threads.wanted_drawing())
+        };
+        let Some(wanted) = wanted else {
+            self.drive(|driver| {
+                if driver.preview().is_some() {
+                    driver.end_preview();
+                }
+            });
+            return;
+        };
+        let shown = self.drive(|driver| {
+            if let Some(stored) = stored
+                && driver.show_preview(stored).is_err()
+            {
+                return false;
+            }
+            if driver.preview().is_some_and(|shown| shown != wanted) {
+                driver.end_preview();
+            }
+            driver.preview() == Some(wanted)
+        });
+        if shown != Some(true) {
+            let mut m = self.chat.0.borrow_mut();
+            m.threads.drawing_failed(wanted);
+            m.version = m.version.wrapping_add(1);
+            m.project = true;
+            m.changed = true;
+        }
+    }
+
     fn admits_chat(&self, host: Host) -> bool {
         !self.quit
             && !self.inert()
@@ -912,6 +996,10 @@ impl Shell {
             self.repeat(visit, event, how);
         } else if let Input::CarryOn(event) = input {
             self.carry_on_from_chat(&visit, event);
+        } else if let Input::ShowDrawing(scene) = input {
+            self.show_drawing(&visit, scene);
+        } else if let Input::HideDrawing = input {
+            self.hide_drawing();
         } else if let Input::PickModel = input {
             if self.chat.card() == Some(Card::PlanUsedUp { pick: true }) {
                 let pick = compose::Input::Pick(pick::PickInput::Open);
@@ -953,6 +1041,7 @@ impl Shell {
 
     pub(super) fn chat_settle(&mut self, now: Instant) {
         self.model_settle(now);
+        self.follow_preview();
         self.follow_drawn();
         self.pace(now);
         // A host lost this turn moves the target first, so custody follows where input is now.
@@ -1147,6 +1236,7 @@ impl Shell {
             | DataToShell::PageFailed { request }
             | DataToShell::IssueCardRead { request, .. }
             | DataToShell::IssueCardsDone { request, .. }
+            | DataToShell::ScenePreview { request, .. }
                 if m.threads.owns_request(request) =>
             {
                 let credit = m.threads.receive(message, bytes);
@@ -1159,6 +1249,7 @@ impl Shell {
             | DataToShell::PageFailed { request }
             | DataToShell::IssueCardRead { request, .. }
             | DataToShell::IssueCardsDone { request, .. }
+            | DataToShell::ScenePreview { request, .. }
                 if m.browse.owns_request(request) =>
             {
                 m.requests = true;

@@ -19,8 +19,8 @@ use kumochi_scene::{
 };
 
 use super::{
-    Effect, LAYOUT_VERSION, Presenter, RecoveryJob, paint::Frames,
-    placement, recovery::Phase, screen::on_screen,
+    Effect, LAYOUT_VERSION, Presenter, RecoveryJob, paint::Frames, placement, recovery::Phase,
+    screen::on_screen,
 };
 use crate::threads::StoredDrawing;
 
@@ -83,7 +83,7 @@ impl Presenter {
         ))])
     }
 
-    /// Whether \`id\` is the preview's replay.
+    /// Whether `id` is the preview's replay.
     pub(super) fn previews(&self, id: u64) -> bool {
         self.preview
             .as_ref()
@@ -190,3 +190,7 @@ impl Presenter {
         true
     }
 }
+
+#[cfg(test)]
+#[path = "preview_tests.rs"]
+mod tests;

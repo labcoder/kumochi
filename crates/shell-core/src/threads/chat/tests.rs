@@ -1381,6 +1381,72 @@ fn a_row_of_stored_steps_follows_whether_its_drawing_is_on_screen() {
     );
 }
 
+/// A stored row offers each drawing its steps made once, oldest first, except one on screen now,
+/// and reads how far the one asked for has got. Mutations: offer a drawing per step; offer the one
+/// on screen; never read the ask.
+#[test]
+fn a_row_offers_each_stored_drawing_once_but_not_one_on_screen() {
+    let mut threads = open();
+    let (id, _) = request(&mut threads);
+    let run = RunId(9);
+    let step = |id, scene| PageEvent {
+        text: String::new(),
+        ..of_run(
+            run,
+            id,
+            PageEventKind::NoVisual {
+                scene: SceneId(scene),
+            },
+        )
+    };
+    let stored = vec![
+        of_run(run, 6, PageEventKind::AssistantText),
+        step(5, 7),
+        step(4, 7),
+        step(3, 8),
+        of_run(run, 2, PageEventKind::AssistantText),
+        event(1, 4),
+    ];
+    page(&mut threads, id, stored, None);
+    let mut chat = ChatRows::default();
+    let drawings = |chat: &ChatRows| {
+        chat.rows()
+            .iter()
+            .find_map(|(_, row)| match row {
+                Row::Work(work) => Some(work.drawings),
+                _ => None,
+            })
+            .expect("one work row")
+    };
+    let offered = |scene, preview| {
+        Some(RowDrawing {
+            scene: SceneId(scene),
+            preview,
+        })
+    };
+    update(&mut chat, &threads);
+    assert_eq!(
+        drawings(&chat),
+        [offered(8, None), offered(7, None), None, None]
+    );
+    let Some(DataToBrain::ScenePreviewRequest { .. }) = threads.ask_drawing(SceneId(8)) else {
+        panic!("the row's drawing is asked for");
+    };
+    let mut drawn = [None; MAX_VISIBLE_SCENES];
+    drawn[0] = Some(SceneId(7));
+    assert!(threads.follow_drawn(drawn));
+    update(&mut chat, &threads);
+    assert_eq!(
+        drawings(&chat),
+        [
+            offered(8, Some(crate::threads::Preview::Asking)),
+            None,
+            None,
+            None
+        ]
+    );
+}
+
 fn of_run(run: RunId, id: u64, kind: PageEventKind) -> PageEvent {
     PageEvent {
         run: Some(run),

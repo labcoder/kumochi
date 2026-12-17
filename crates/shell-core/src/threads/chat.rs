@@ -99,8 +99,8 @@ pub struct WorkRow {
     pub opens: bool,
     /// A stored row's first and last event, read again for its entries.
     pub events: Option<(EventId, EventId)>,
-    /// The stored drawings its work made, oldest first, each shown again on its own. A live row
-    /// names none: its drawings are on screen.
+    /// The stored drawings its work made, oldest first, each shown again on its own. Drawings on
+    /// screen now, and a live row's, aren't offered.
     pub drawings: [Option<RowDrawing>; MAX_VISIBLE_SCENES],
 }
 
@@ -556,7 +556,9 @@ fn fold_work(rows: &mut Vec<(RowKey, Row)>, group: &[PageEvent], threads: &Threa
         if let PageEventKind::NoVisual { scene } = event.kind {
             work.tally.on_screen |= threads.drawing_label(scene) == Text::ThreadDrawingShown;
         }
-        if let Some((_, scene)) = super::drawing_group(event) {
+        if let Some((_, scene)) = super::drawing_group(event)
+            && threads.drawing_label(scene) != Text::ThreadDrawingShown
+        {
             let preview = threads.drawing_preview(scene);
             drew(&mut work.drawings, RowDrawing { scene, preview });
         }
@@ -602,11 +604,9 @@ fn take_drawn_steps(rows: &mut Vec<(RowKey, Row)>, group: &[PageEvent]) {
     if let Some((_, Row::Work(row))) = rows.last_mut() {
         row.tally.steps = row.tally.steps.saturating_add(steps.steps);
         row.tally.on_screen |= steps.on_screen;
-        let mut merged = drawings;
-        for drawing in row.drawings.into_iter().flatten() {
-            drew(&mut merged, drawing);
+        for drawing in drawings.into_iter().flatten() {
+            drew(&mut row.drawings, drawing);
         }
-        row.drawings = merged;
     }
 }
 

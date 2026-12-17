@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use kumochi_protocol::message::{ScenePreviewPart, SceneId, ThreadId};
+use kumochi_protocol::message::{SceneId, ScenePreviewPart, ThreadId};
 use kumochi_scene::deferred::Deferred;
 
 use super::View;
@@ -163,7 +163,11 @@ impl Previews {
     }
 
     pub(super) fn revoke_thread(&mut self, thread: ThreadId) {
-        if self.ask.as_ref().is_some_and(|ask| ask.key.thread == thread) {
+        if self
+            .ask
+            .as_ref()
+            .is_some_and(|ask| ask.key.thread == thread)
+        {
             self.ask = None;
         }
     }

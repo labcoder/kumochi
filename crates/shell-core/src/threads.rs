@@ -24,6 +24,8 @@ pub use rename::Rename;
 mod task_window;
 pub use task_window::{Paging, Turn};
 #[cfg(test)]
+mod preview_tests;
+#[cfg(test)]
 mod tests;
 
 const HISTORY_ROWS: usize = 4 * MAX_PAGE_ROWS;
@@ -1302,15 +1304,15 @@ impl Threads {
         self.reads.borrow_mut().previews.revoke();
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the data frame router lists every message kind"
-    )]
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn apply(&mut self, message: DataToShell) {
         self.apply_sized(message, 0);
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the data frame router lists every message kind"
+    )]
     fn apply_sized(&mut self, message: DataToShell, bytes: u32) {
         if let DataToShell::ScenePreview {
             request,

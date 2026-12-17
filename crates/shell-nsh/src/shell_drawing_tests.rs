@@ -244,7 +244,7 @@ fn seed_admission(shell: &mut Shell, at: Instant) {
 }
 
 /// The opens the stage was asked for, other requests dropped.
-fn opens(stage: &fixture::Stage) -> Vec<(HostId, RequestId)> {
+pub(super) fn opens(stage: &fixture::Stage) -> Vec<(HostId, RequestId)> {
     let asked = stage.controls().into_iter();
     let opens = asked.filter_map(|asked| match asked {
         Asked::Open { host, request, .. } => Some((host, request)),
@@ -829,7 +829,7 @@ fn answered_paint(
 
 /// A placed drawing shell connected on generation 1 over a link that records controls, its
 /// preparations queued in `jobs` and its stage kept for the test's life.
-fn escapable(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
+pub(super) fn escapable(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
     escapable_with(jobs, WIRED)
 }
 
@@ -916,7 +916,7 @@ fn stopped(scene: SceneId, activated: u32) -> ControlToBrain {
 }
 
 /// Runs every job asked off the UI thread, and those their completions ask, inline: how many.
-fn prepare(shell: &mut Shell, jobs: &Jobs) -> usize {
+pub(super) fn prepare(shell: &mut Shell, jobs: &Jobs) -> usize {
     let mut ran = 0;
     loop {
         let asked: Vec<_> = jobs.borrow_mut().drain(..).collect();
