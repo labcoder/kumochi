@@ -249,7 +249,11 @@ impl Prerequisites for Scripted<'_> {
         Ok((accounts, Arc::default()))
     }
 
-    fn containment(&mut self, _: &SessionCustody) -> Result<Option<HelpersGate>, BrainError> {
+    fn containment(
+        &mut self,
+        _: &SessionCustody,
+        _: crate::platform::LeafLaunch,
+    ) -> Result<Option<HelpersGate>, BrainError> {
         self.calls.push("containment");
         Ok(self.helpers.take())
     }

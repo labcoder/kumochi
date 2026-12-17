@@ -120,6 +120,16 @@ jobs:
             -p kumochi-brain --lib platform::unix::process:: 2>&1 \
             | tee "$RUNNER_TEMP/worker-custody.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/worker-custody.log"
+      - name: macOS leaf admission tests
+        run: |
+          set -o pipefail
+          cargo test --locked --offline --no-fail-fast \
+            -p kumochi-brain --lib -- platform::macos::leaf:: platform::macos::parent:: 2>&1 \
+            | tee "$RUNNER_TEMP/worker-admission.log"
+          grep -qE 'leaf::tests::wrong_or_unreadable_peer_never_reaches_code_validation \.\.\. ok' \
+            "$RUNNER_TEMP/worker-admission.log"
+          grep -qE 'parent::tests::the_deciding_queue_sees_exit_and_exec_without_a_lifetime_thread \.\.\. ok' \
+            "$RUNNER_TEMP/worker-admission.log"
       - name: Mac model facade, model download and GPU voice load tests
         run: |
           set -o pipefail

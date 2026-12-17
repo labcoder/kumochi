@@ -573,13 +573,14 @@ impl<K: Kind> Worker<K> {
             Some(container) => Job::spawn_contained(exe, K::ARG, &jobs, container),
             None => Job::spawn_piped(exe, K::ARG, &jobs),
         };
-        let (process, mut pipes) = spawned.map_err(|error| {
+        let (mut process, mut pipes) = spawned.map_err(|error| {
             if jobs.iter().any(|job| job.is_shut_down()) {
                 SpawnFailure::ShutDown
             } else {
                 SpawnFailure::Failed(error)
             }
         })?;
+        let admitted = process.admit();
         let (writes, requests) = blocking::sync_channel::<(u64, K::Request)>(QUEUE);
         let (replies, reads) = mpsc::channel(QUEUE);
         let mut worker = Self {
@@ -588,6 +589,7 @@ impl<K: Kind> Worker<K> {
             reads,
             _limit: limit,
         };
+        admitted.map_err(|error| worker.abandon(error))?;
         let errors = replies.clone();
         drop(
             std::thread::Builder::new()
