@@ -209,6 +209,20 @@ pub(super) fn content(
             );
         }
     });
+    // Leaving a section, by the sidebar or a link from elsewhere such as Chat's Open Connections,
+    // ends a permission handoff it began; losing focus doesn't.
+    let leave = preference.clone();
+    let shown_section = std::cell::Cell::new(None);
+    effect(move || {
+        let now = selected_section.get();
+        if shown_section
+            .replace(Some(now))
+            .is_some_and(|was| was != now)
+            && let Some(generation) = displayed_generation.get_untracked()
+        {
+            leave(generation, PreferencePress::Grant(GrantPress::Dismissed));
+        }
+    });
     let login_offered = computed(move || screen.with(|s| s.general.login.offered));
     let read_login = preference.clone();
     effect(move || {

@@ -48,6 +48,7 @@ use crate::platform::backstop::{Backstop, Order};
 use crate::platform::capture::{Answer, Ask, Held, Op, Reply};
 use crate::platform::chat_view::LINK_SCHEMES;
 use crate::platform::erase::{self as erase_view, Page, Press, Screen};
+use crate::platform::grant_helper::Helper as GrantHelper;
 use crate::platform::grants_view;
 use crate::platform::quit_question;
 use crate::platform::settings_view::{Document, Settings};
@@ -143,7 +144,7 @@ pub(crate) fn app_capabilities() -> Capabilities {
     let mut windows = WindowsGrant::default();
     windows.overlay = true;
     windows.kinds = vec![WindowKind::Normal, WindowKind::Panel, WindowKind::Dialog];
-    windows.max = Some(5);
+    windows.max = Some(6);
     let mut capabilities = Capabilities::default();
     capabilities.application = true;
     capabilities.clipboard = true;
@@ -198,17 +199,18 @@ pub(crate) fn shortcut_section(ask: Rc<dyn Fn(GrantPress)>) -> AnyElement {
 }
 
 /// Carries out the permissions machine's `effect`; the backend tells `natives`.
-fn grant(effect: Effect, natives: &Sender<NativeEvent>) {
+fn grant(effect: Effect, natives: &Sender<NativeEvent>, helper: &GrantHelper) {
     let natives = natives.clone();
     let tell = move |report| drop(natives.try_send(NativeEvent::Grant(report)));
     match effect {
         Effect::Read(grant, id) => Os::read(tell, grant, id),
         Effect::Ask(id, grant, how) => Os::ask(tell, id, grant, how),
+        Effect::Follow(id) => Os::follow(tell, id),
         Effect::Show(id) => Os::show(id),
         Effect::Release(id, _) => Os::retire(id),
-        // shortcut: no helper follows System Settings and no row announces yet; both come with
-        // the Privacy rows and the helper beside System Settings.
-        Effect::Follow(_) | Effect::Helper(_) | Effect::Say(..) => {}
+        Effect::Helper(shown) => helper.set(shown),
+        // The pump keeps `Say` for the rows view that shows the row.
+        Effect::Say(..) => {}
     }
 }
 
@@ -364,6 +366,7 @@ impl Component for EmptyApp {
             },
         );
         let quit_question = quit_question::QuitQuestion::new(root, natives.clone());
+        let grant_helper = GrantHelper::new(root, natives.clone(), Os::helper_shown);
         let owner = Rc::new(Quit::new(backstop.clone(), link.clone()));
         let asker = |owner: &Rc<Quit>| {
             let owner = Rc::clone(owner);
@@ -506,7 +509,13 @@ impl Component for EmptyApp {
                 }
                 Next::Microphone(work) if Os::MICROPHONES => Os::microphones(&poster, work),
                 Next::Microphone(_) => {}
-                Next::Grant(effect) => grant(effect, &poster),
+                Next::Grant(effect) => grant(effect, &poster, &grant_helper),
+                Next::GrantAnchor(id, anchor) => grant_helper.anchor(id, anchor),
+                Next::GrantPoll(id, grant, read) => {
+                    let natives = poster.clone();
+                    let tell = move |report| drop(natives.try_send(NativeEvent::Grant(report)));
+                    Os::poll(tell, id, grant, read);
+                }
                 Next::Document(document) => open_document(root, document, &poster),
                 Next::Login(change) => {
                     let route = poster.clone();

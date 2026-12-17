@@ -625,10 +625,14 @@ type PositionUpdate = Box<dyn FnOnce(&mut Prefs)>;
 thread_local! {
     /// The appearance changes `BareSettings` was asked to save.
     static CHOSEN: std::cell::Cell<Vec<AppearanceChange>> = const { std::cell::Cell::new(Vec::new()) };
+    /// The permission presses `BareSettings` sent, with the settings view each was made on.
+    static GRANT_PRESSES: std::cell::RefCell<Vec<(u64, crate::platform::shell::GrantPress)>> = const { std::cell::RefCell::new(Vec::new()) };
     /// General's presses in `BareSettings`, with the settings view each was made on.
     static GENERAL_PRESSES: std::cell::RefCell<Vec<(u64, GeneralPress)>> = const { std::cell::RefCell::new(Vec::new()) };
     static WARNING_REPLIES: std::cell::RefCell<Option<async_channel::Sender<()>>> = const { std::cell::RefCell::new(None) };
     static POSITION_UPDATES: std::cell::Cell<Option<async_channel::Receiver<PositionUpdate>>> = const { std::cell::Cell::new(None) };
+    /// Moves `BareSettings` to a section without the sidebar, in the engine's turn.
+    static SECTION_MOVES: std::cell::Cell<Option<async_channel::Sender<Section>>> = const { std::cell::Cell::new(None) };
 }
 
 fn bare_position_prefs<const CUSTOM_POSITION: bool>() -> Prefs {
@@ -747,6 +751,13 @@ impl<
         } else {
             Section::Appearance
         });
+        let (move_to, moves) = async_channel::unbounded();
+        SECTION_MOVES.set(Some(move_to));
+        drop(nsh_core::element::spawn(async move {
+            while let Ok(target) = moves.recv().await {
+                section.set(target);
+            }
+        }));
         let refs = settings_view::section_refs();
         settings_view::content(
             settings,
@@ -767,6 +778,9 @@ impl<
                                 .pending = true;
                         });
                     }
+                }
+                if let PreferencePress::Grant(press) = &press {
+                    GRANT_PRESSES.with_borrow_mut(|all| all.push((generation, press.clone())));
                 }
                 if let PreferencePress::Appearance(change) = press {
                     CHOSEN.with(|chosen| {
@@ -1562,6 +1576,49 @@ fn only_the_active_body_is_exposed_to_a_screen_reader() {
     mounted.extend(core.commit().expect("Settings selected").items);
     assert!(hidden(&field, &mounted), "inactive Chat is not exposed");
     assert!(!hidden(&appearance, &mounted), "active Settings is exposed");
+}
+
+/// Picking another section tells the pump, which ends a permission handoff the section began;
+/// pressing the shown section's tab again says nothing. Mutation: send nothing on a section change.
+#[test]
+fn picking_another_section_dismisses_a_permission_handoff() {
+    use crate::platform::shell::GrantPress;
+
+    let (mut core, items) = mount::<BareSettings>();
+    GRANT_PRESSES.take();
+    let press = |core: &mut Core<TextEngine>, label| {
+        assert!(core.component_event(
+            tab_node(&items, label),
+            EventKind::Press,
+            &EventPayload::Press(PressEvent {
+                clicks: 1,
+                ..PressEvent::default()
+            })
+        ));
+        core.commit().expect("the section shown");
+        GRANT_PRESSES
+            .take()
+            .into_iter()
+            .filter(|(_, press)| *press == GrantPress::Dismissed)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(press(&mut core, "Appearance"), [], "already shown");
+    assert_eq!(press(&mut core, "Privacy"), [(1, GrantPress::Dismissed)]);
+}
+
+/// A section changed from elsewhere, as Chat's Open Connections does without the sidebar, ends a
+/// permission handoff the same way. Mutation: send the end only on a sidebar press.
+#[test]
+fn a_section_opened_from_elsewhere_dismisses_a_permission_handoff() {
+    use crate::platform::shell::GrantPress;
+
+    let (mut core, _) = mount::<BareSettings>();
+    GRANT_PRESSES.take();
+    let moves = SECTION_MOVES.take().expect("the section's mover");
+    assert!(moves.try_send(Section::Connections).is_ok());
+    core.run_component_tasks();
+    core.commit().expect("Connections shown");
+    assert_eq!(GRANT_PRESSES.take(), [(1, GrantPress::Dismissed)]);
 }
 
 #[test]

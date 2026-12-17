@@ -1,0 +1,267 @@
+//! The helper beside System Settings during a handoff: what to do in the pane, a quieter line
+//! about Touch ID, and **Not now**. A panel that never takes the keyboard or brings Kumochi
+//! forward, floating on System Settings' Space, placed under its window by `grants::place`, and
+//! shown only while the follow says where that window is. How it fits:
+//! docs/development/permissions.md.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use async_channel::Sender;
+use kumochi_shell_core::grants::place::{Area, place};
+use kumochi_shell_core::grants::{AttemptId, Grant, Guide};
+use kumochi_shell_core::strings::Text;
+use nsh_base::theme;
+use nsh_core::desktop::{
+    WindowAttributes, WindowFrame, WindowFrameStyle, WindowKind, WindowLevel, WindowPosition,
+    Workspaces,
+};
+use nsh_core::element::desktop::{WindowRef, displays, open_window, window};
+use nsh_core::element::{
+    IntoElement, Owner, ParentElement, SharedString, Signal, SignalEquals, Styled, effect, point,
+    px, signal, signal_with, size, untracked, view,
+};
+
+use crate::platform::shell::NativeEvent;
+use crate::ui::button::{Kind, action};
+use crate::ui::text::{body, caption};
+use crate::words::catalog;
+
+/// The helper's size in points: room for two lines and a button.
+pub(crate) const SIZE: [f32; 2] = [340.0, 116.0];
+
+/// The handoff's helper, as the machine and the follow last said.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Wanted {
+    attempt: AttemptId,
+    guide: Guide,
+    /// Where System Settings' window is, still and in front; none while it isn't.
+    anchor: Option<Area>,
+}
+
+/// Where the helper's window should be.
+#[derive(Debug, PartialEq)]
+enum Target {
+    /// No handoff: closed.
+    Closed,
+    /// A handoff, but nowhere to show: hidden, or not opened yet.
+    Hidden,
+    /// Shown, its top left here.
+    At([f32; 2]),
+}
+
+/// The target for what's wanted, on the displays' visible areas.
+fn target(wanted: Option<Wanted>, displays: &[Area]) -> Target {
+    match wanted {
+        None => Target::Closed,
+        Some(wanted) => wanted
+            .anchor
+            .and_then(|anchor| place(anchor, SIZE, displays))
+            .map_or(Target::Hidden, Target::At),
+    }
+}
+
+/// The panel's frame: never focused or activating, above System Settings on its Space only.
+pub(crate) fn attributes() -> WindowAttributes {
+    let mut attributes = WindowAttributes::default();
+    attributes.title = Some(catalog().get(Text::GrantKeys));
+    attributes.frame = Some(WindowFrameStyle::None);
+    for off in [
+        &mut attributes.focusable,
+        &mut attributes.activate,
+        &mut attributes.resizable,
+        &mut attributes.movable,
+        &mut attributes.minimizable,
+        &mut attributes.maximizable,
+        &mut attributes.taskbar,
+        &mut attributes.close_on_press,
+        &mut attributes.close_on_escape,
+    ] {
+        *off = Some(false);
+    }
+    attributes.shadow = Some(true);
+    attributes.level = Some(WindowLevel::Floating);
+    attributes.workspaces = Some(Workspaces::Current);
+    attributes
+}
+
+/// The root's helper window, opened for a handoff and closed when it ends.
+pub(crate) struct Helper {
+    natives: Sender<NativeEvent>,
+    wanted: Signal<Option<Wanted>>,
+    window: RefCell<Option<WindowRef>>,
+    /// The attempt whose helper was last placed to show, written at every placing; none while
+    /// it's hidden or closed.
+    placed: Signal<Option<AttemptId>>,
+    /// Told whether the attempt's helper shows, which is what lets the grant be read while it
+    /// does: shown once placed and the system reports its window on screen, and not shown at once
+    /// when it's hidden, has no room or its open was refused.
+    shown: Box<dyn Fn(AttemptId, bool)>,
+}
+
+impl Helper {
+    /// Under `root`, which also places the helper again when the displays change.
+    pub(crate) fn new(
+        root: Owner,
+        natives: Sender<NativeEvent>,
+        shown: impl Fn(AttemptId, bool) + 'static,
+    ) -> Rc<Self> {
+        let helper = Rc::new(Self {
+            natives,
+            wanted: root.run(|| signal(None)),
+            window: RefCell::default(),
+            placed: root.run(|| signal_with(None, SignalEquals::Never)),
+            shown: Box::new(shown),
+        });
+        let (placing, seeing) = (Rc::clone(&helper), Rc::clone(&helper));
+        root.run(|| {
+            effect(move || {
+                let areas = areas();
+                untracked(|| placing.place(&areas));
+            });
+            // Each placing waits for the system's word that the window is on screen; a window
+            // the system hides or minimizes later stops the reads.
+            effect(move || {
+                let Some(attempt) = seeing.placed.get() else {
+                    return;
+                };
+                let window = seeing.window.borrow().clone();
+                let on_screen = window
+                    .and_then(|window| window.state())
+                    .is_some_and(|state| state.visible && !state.minimized);
+                untracked(|| (seeing.shown)(attempt, on_screen));
+            });
+        });
+        helper
+    }
+
+    /// The machine's helper for an attempt, or none once the handoff ends.
+    pub(crate) fn set(&self, helper: Option<(AttemptId, Grant, Guide)>) {
+        let next = helper.map(|(attempt, _, guide)| Wanted {
+            attempt,
+            guide,
+            anchor: None,
+        });
+        self.wanted.set(next);
+        self.place(&untracked(areas));
+    }
+
+    /// Where System Settings' window is for `attempt`, or nowhere to show.
+    pub(crate) fn anchor(&self, attempt: AttemptId, anchor: Option<Area>) {
+        let Some(wanted) = self
+            .wanted
+            .get_untracked()
+            .filter(|wanted| wanted.attempt == attempt)
+        else {
+            return;
+        };
+        self.wanted.set(Some(Wanted { anchor, ..wanted }));
+        self.place(&untracked(areas));
+    }
+
+    fn place(&self, displays: &[Area]) {
+        let wanted = self.wanted.get_untracked();
+        let target = target(wanted, displays);
+        let window = self.window.borrow().clone();
+        let placed = match (target, window) {
+            (Target::At([x, y]), None) => {
+                self.open(x, y);
+                self.window.borrow().is_some()
+            }
+            (Target::At([x, y]), Some(window)) => {
+                window.set_bounds(WindowFrame {
+                    x: Some(px(x)),
+                    y: Some(px(y)),
+                    ..WindowFrame::default()
+                });
+                window.show();
+                true
+            }
+            (Target::Hidden, Some(window)) => {
+                window.hide();
+                false
+            }
+            (Target::Closed, Some(window)) => {
+                self.window.take();
+                window.close();
+                false
+            }
+            (Target::Hidden | Target::Closed, None) => false,
+        };
+        let placed = wanted.filter(|_| placed).map(|wanted| wanted.attempt);
+        if let (None, Some(wanted)) = (placed, wanted) {
+            (self.shown)(wanted.attempt, false);
+        }
+        self.placed.set(placed);
+    }
+
+    /// Opens the panel at `x`, `y`; a refused open means no helper, and the row has everything.
+    fn open(&self, x: f32, y: f32) {
+        let (wanted, natives) = (self.wanted, self.natives.clone());
+        let [width, height] = SIZE;
+        let opened = open_window(
+            window()
+                .id("grant-helper")
+                .kind(WindowKind::Panel)
+                .attributes(attributes())
+                .default_size(size(px(width), px(height)))
+                .default_position(WindowPosition::At(point(px(x), px(y))))
+                .content(move || content(wanted, natives.clone())),
+        );
+        self.window.replace(opened);
+    }
+}
+
+/// The displays' visible areas, in desktop points; reading them subscribes to their changes.
+fn areas() -> Vec<Area> {
+    displays()
+        .into_iter()
+        .map(|display| {
+            let bounds = display.visible_bounds;
+            Area {
+                x: bounds.origin.x.0,
+                y: bounds.origin.y.0,
+                width: bounds.size.width.0,
+                height: bounds.size.height.0,
+            }
+        })
+        .collect()
+}
+
+/// The helper's words for `wanted`, and Not now for the attempt it shows for when pressed.
+fn content(wanted: Signal<Option<Wanted>>, natives: Sender<NativeEvent>) -> impl IntoElement {
+    let strings = catalog();
+    let said = Rc::clone(&strings);
+    let line = move || -> SharedString {
+        let text = match wanted.get().map(|wanted| wanted.guide) {
+            Some(Guide::List) => Text::GrantHelperList,
+            Some(Guide::Switch) => Text::GrantHelperSwitch,
+            Some(Guide::None) | None => return SharedString::default(),
+        };
+        said.with_app(text).into()
+    };
+    let not_now = action(
+        strings.get(Text::ShortcutNotNow),
+        Kind::Secondary,
+        || false,
+        move || {
+            if let Some(wanted) = wanted.get_untracked() {
+                drop(natives.try_send(NativeEvent::GrantNotNow(wanted.attempt)));
+            }
+        },
+    );
+    view()
+        .size_full()
+        .p(px(14.0))
+        .flex_col()
+        .gap(px(6.0))
+        .bg(|| theme().background)
+        .rounded(px(10.0))
+        .child(body(line))
+        .child(caption(strings.get(Text::GrantHelperPassword)))
+        .child(view().flex_row().justify_end().child(not_now))
+}
+
+#[cfg(test)]
+#[path = "grant_helper_tests.rs"]
+mod tests;
