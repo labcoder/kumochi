@@ -527,6 +527,57 @@ fn a_quit_from_a_placed_idle_dock_asks_the_retire_and_nothing_else() {
 }
 
 #[test]
+fn a_dock_the_system_dropped_is_asked_back_to_its_place_once() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    assert_eq!(shell.placing.shown(), Shown::At(Position::Center));
+    let back = shell
+        .native(NativeEvent::DockPlaced(None), now)
+        .expect("nobody asked it hidden: its place is asked again");
+    assert_eq!(
+        (back.request.op, back.due),
+        (Op::Place(Position::Center), Some(now + ANSWER))
+    );
+    assert!(
+        shell.native(NativeEvent::DockPlaced(None), now).is_none(),
+        "one request is out"
+    );
+    let failed = back.request.answer(Outcome::Failed(Failure::Os));
+    assert!(shell.native(NativeEvent::Receipt(failed), now).is_none());
+    assert_eq!(shell.placing.shown(), Shown::Uncertain);
+    assert!(
+        shell.native(NativeEvent::DockPlaced(None), now).is_none(),
+        "a place that failed is not asked a second time"
+    );
+}
+
+/// Once a quit is accepted nothing asks the dock back, before the root's `QuitBegun` or after:
+/// the quit retires it, and a dock shown again would take input the shell no longer paints.
+/// Mutation: ask a dropped dock back until the retire.
+#[test]
+fn a_dock_dropped_after_the_quit_is_accepted_is_not_asked_back() {
+    for begun in [false, true] {
+        let now = Instant::now();
+        let (mut shell, _) = placed(LinkHandle::detached(), now);
+        assert!(pick(&mut shell, Pick::Quit, now).is_none());
+        assert_eq!(owed(&mut shell), ["quit"]);
+        if begun {
+            let (proved, _proof) = async_channel::bounded(1);
+            assert!(shell.native(NativeEvent::QuitBegun(proved), now).is_none());
+        }
+        assert!(
+            shell.native(NativeEvent::DockPlaced(None), now).is_none(),
+            "begun {begun}: no place is asked on the way out"
+        );
+        let (told, _settled) = async_channel::bounded(1);
+        let retire = shell
+            .native(NativeEvent::Quitting(told), now)
+            .expect("the quit retires the binding");
+        assert_eq!(retire.request.op, Op::Retire, "begun {begun}");
+    }
+}
+
+#[test]
 fn a_due_place_fails_through_the_pump_and_a_hide_goes_behind_it() {
     let now = Instant::now();
     let mut shell = Shell::new(LinkHandle::detached());
@@ -1509,7 +1560,12 @@ fn a_preview_cannot_confirm_a_saved_place_and_a_stale_release_cannot_write() {
         preview: Some(visual.position),
         ..visual
     };
-    shell.placing.refreshed(Shown::Uncertain);
+    let back = shell
+        .placing
+        .refreshed(Shown::Uncertain, &mut shell.dock, now)
+        .expect("a dropped dock is asked back");
+    let failed = back.answer(Outcome::Failed(Failure::Os));
+    assert!(shell.native(NativeEvent::Receipt(failed), now).is_none());
     let held = hold_tests::listening(&mut shell, GestureId(9), now);
     owed(&mut shell);
     controls(&heard);
@@ -3596,6 +3652,10 @@ fn a_named_recovery_that_loses_its_dock_quits_and_ends_the_pump() {
             ["waiting", "quit"],
             "{lost}, quit first {quit_first}"
         );
+        assert!(
+            (posts.borrow().iter()).all(|post| !matches!(post.request.op, Op::Place(_))),
+            "{lost}, quit first {quit_first}: the lost dock isn't asked back on the way out"
+        );
     }
 }
 
@@ -3625,6 +3685,10 @@ fn a_terminal_before_the_links_end_still_ends_the_pump() {
             "{lost}: no wait for the link's end"
         );
         assert_eq!(*acts.borrow(), ["waiting", "quit"], "{lost}");
+        assert!(
+            (posts.borrow().iter()).all(|post| !matches!(post.request.op, Op::Place(_))),
+            "{lost}: the lost dock isn't asked back on the way out"
+        );
         drop(links);
     }
 }

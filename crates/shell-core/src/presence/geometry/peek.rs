@@ -180,7 +180,9 @@ impl Position {
         }
         let bar_span = top.map_or(span, |t| t.width);
         let center = along_center(bar_span, scale, permille);
-        let bar_start = |size: i32| (center - size / 2).clamp(0, bar_span - size);
+        // Each shape is a window's frame or is laid out from one.
+        let whole = |along: i32| whole(along, scale);
+        let bar_start = |size: i32| whole(center - size / 2).clamp(0, bar_span - size);
         let pill_span = px(64.0).min(bar_span);
         let offset = top.map_or(0, |_| x);
         let rise = match top {
@@ -210,7 +212,8 @@ impl Position {
             return None;
         }
 
-        let start = |size: i32| (center - size / 2 - offset).clamp(margin, span - size - margin);
+        let start =
+            |size: i32| (whole(center - size / 2) - offset).clamp(margin, span - size - margin);
         let band_span = px(96.0).min(bar_span);
         let band_start = bar_start(band_span) - offset;
         let rect = |[along, inward, span, depth]: [i32; 4]| match edge {
@@ -230,7 +233,7 @@ impl Position {
             22.0 * scale,
         );
         let [card_x, card_y, card_width, _] = card.rect;
-        let kumo_x = card_x.checked_add((card_width - kumo) / 2)?;
+        let kumo_x = card_x.checked_add(whole((card_width - kumo) / 2))?;
         kumo_x.checked_add(kumo)?;
         Some(Shapes {
             pill: RoundedRect::new(
@@ -252,6 +255,20 @@ impl Position {
             corridor: rect([band_start, -rise, band_span, card_inset + rise]),
         })
     }
+}
+
+/// `along` on the nearest whole logical pixel where the scale has them, the only place a Mac's
+/// window sits; unmoved at any other scale.
+fn whole(along: i32, scale: f64) -> i32 {
+    let step = if scale.fract() == 0.0 {
+        rounded(scale)
+    } else {
+        1
+    };
+    along
+        .saturating_add(step / 2)
+        .div_euclid(step)
+        .saturating_mul(step)
 }
 
 impl Shapes {
@@ -429,11 +446,81 @@ fn span([x, y, width, height]: [i32; 4], row: i32) -> Option<[i32; 2]> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Action, Click, DockEdge, DockPosition, Escape, Hit, Position, Press, RoundedRect, RowSpans,
-        Shapes, Visibility,
+        Action, Click, DisplayTop, DockArea, DockEdge, DockPosition, Escape, Hit, Position, Press,
+        RoundedRect, RowSpans, Shapes, Visibility,
     };
 
     const NONE: RowSpans = [None; 4];
+
+    /// A Mac's window sits only on whole logical pixels: `AppKit` floors a frame's half point,
+    /// so a dock laid out on an odd pixel at 2x never read back where it was asked and its drag
+    /// ended (OSC-1746). The areas, in logical pixels: the display that was seen on, with the
+    /// system's dock on the left and the menu under a camera housing; two short ones that clip
+    /// a side's panel to an odd height, 599 and 479, whose half is no whole pixel; an odd width
+    /// under a housing; and one narrow enough to clip the card to an odd width under Kumo.
+    /// Mutations: start each shape, or Kumo on its card, where its centre and half its size fall.
+    #[test]
+    fn at_a_whole_scale_every_place_puts_every_shape_on_whole_logical_pixels() {
+        let areas = [
+            ([62, 33, 1666, 1084], 1728, Some([771, 956, 32])),
+            ([0, 24, 1280, 647], 1280, None),
+            ([0, 24, 800, 527], 800, None),
+            ([0, 38, 1441, 862], 1441, Some([650, 791, 32])),
+            ([0, 24, 301, 647], 301, None),
+        ];
+        for (scale, factor) in [(2, 2.0), (3, 3.0)] {
+            for (work, width, cutout) in areas {
+                let area = DockArea {
+                    work: work.map(|side| side * scale),
+                    top: Some(DisplayTop {
+                        width: width * scale,
+                        cutout: cutout.map(|housing| housing.map(|side| side * scale)),
+                    }),
+                };
+                let named = [
+                    Position::TopLeft,
+                    Position::TopCenter,
+                    Position::TopRight,
+                    Position::MiddleLeft,
+                    Position::Center,
+                    Position::MiddleRight,
+                    Position::BottomLeft,
+                    Position::BottomCenter,
+                    Position::BottomRight,
+                ];
+                let along = [
+                    DockEdge::Top,
+                    DockEdge::Bottom,
+                    DockEdge::Left,
+                    DockEdge::Right,
+                ]
+                .into_iter()
+                .flat_map(|edge| {
+                    (0..=DockPosition::MAX_PERMILLE)
+                        .map(move |permille| Position::Along { edge, permille })
+                });
+                for position in named.into_iter().chain(along) {
+                    let shapes = position.peek_shapes(area, factor).expect("fits");
+                    let bounds = area.envelope_bounds(position);
+                    for rect in [
+                        shapes.pill.rect,
+                        shapes.card.rect,
+                        shapes.kumo,
+                        shapes.panel.rect,
+                        shapes.band,
+                        shapes.corridor,
+                        shapes.envelope(bounds, factor),
+                        shapes.panel_envelope(bounds, factor),
+                    ] {
+                        assert!(
+                            rect.iter().all(|side| side % scale == 0),
+                            "{position:?} in {work:?} at {scale}x: {rect:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_owned_rects_are_the_band_at_rest_and_the_corridor_and_card_open_and_hold_every_row() {
