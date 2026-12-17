@@ -2905,6 +2905,54 @@ fn esc_in_the_rename_editor_follows_the_pumps_order() {
     );
 }
 
+/// A recovering drawing is still a drawing for Esc while a rename is open: the press clears it
+/// and keeps the editor, as the typing panel's own order has it. Mutation: decide the press as
+/// the rename layer alone, as passing Rename to the decision did.
+#[test]
+fn a_recovering_drawing_clears_before_the_rename_cancels() {
+    use kumochi_render::fixture as scenes;
+    use kumochi_shell_core::presenter::owner::Port;
+    use kumochi_shell_core::presenter::{fixture as present, owner};
+
+    let (mut shell, visit, _sent, _heard) = openable();
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    let jobs = crate::drawing::tests::Jobs::default();
+    let (painter, _stage) = scenes::painter();
+    let drawings = Drawings::new(
+        crate::drawing::tests::staged(),
+        painter,
+        crate::drawing::tests::queued(&jobs),
+        crate::drawing::tests::system_dark,
+    );
+    shell.scenes = Scenes::Drawn(Box::new(drawings));
+    let now = Instant::now();
+    let held = shell
+        .drive(|driver| {
+            let result = present::arrive(
+                driver.presenter(),
+                present::snapshot(SceneId(1), present::rect("held")),
+                now,
+            );
+            owner::scene_effects_at(driver, result, now);
+            driver.presenter().holds_recovery()
+        })
+        .unwrap_or(false);
+    assert!(held, "the snapshot's chunks are held");
+    rename_started(&mut shell, &visit, ThreadId(4));
+    assert!(!shell.escape(kumochi_shell_core::escape::Panel::Open, now));
+    assert_eq!(renames_closed(&mut shell), [], "the editor keeps its draft");
+    assert!(
+        shell
+            .drive(|driver| !driver.presenter().holds_recovery())
+            .unwrap_or(false),
+        "the recovering drawing cleared"
+    );
+}
+
 /// Esc on a card's question closes it as its Not now does: task 4 keeps working, nothing is sent,
 /// the words stay, input returns to Kumo, and a late Send and stop it sends nothing. Only the next
 /// Esc stops task 4. Mutation: leave a card's question out of Esc's order.

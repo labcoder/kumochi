@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::{RunId, ThreadId};
+use kumochi_protocol::message::RunId;
 use kumochi_shell_core::escape::{
     self, Activity, AfterClear, AfterPull, Escape, Panel, SpeechEscapeOwner, SpeechPress,
     SpeechRoute, SpeechStop,
@@ -61,17 +61,6 @@ impl Shell {
     /// first. True when the press dismisses the panel.
     pub(super) fn escape(&mut self, panel: Panel, now: Instant) -> bool {
         matches!(self.escape_at(panel, now), (Escape::Dismiss, _))
-    }
-
-    /// Esc in the Tasks rename editor: the one order decides, so what moves goes first and the
-    /// editor keeps its draft; a press that reaches the editor closes it, answered for its own
-    /// thread alone.
-    pub(super) fn rename_escape(&mut self, thread: ThreadId, now: Instant) {
-        let (decision, reached) = self.escape_at(Panel::Rename, now);
-        debug_assert_ne!(decision, Escape::Dismiss, "an edit's press never dismisses");
-        if (decision, reached) == (Escape::CancelEdit, Panel::Rename) {
-            self.owed.push(Owed::Next(Next::Renamed(thread, None)));
-        }
     }
 
     /// [`Self::escape`]'s body, with the decision and the layer it was made for: an edit's cancel
