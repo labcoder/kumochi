@@ -99,6 +99,13 @@ jobs:
         run: >-
           cargo test --locked --offline --no-fail-fast
           -p kumochi-shell-core --lib platform::microphone::
+      - name: Shell-core POSIX ring tests
+        run: |
+          set -o pipefail
+          cargo test --locked --offline --no-fail-fast \
+            -p kumochi-shell-core --lib platform::unix::ring:: 2>&1 \
+            | tee "$RUNNER_TEMP/unix-ring.log"
+          grep -qE 'running [1-9][0-9]* tests' "$RUNNER_TEMP/unix-ring.log"
       - name: macOS TLS boundary tests (offline)
         run: >-
           cargo test --locked --offline --no-fail-fast
