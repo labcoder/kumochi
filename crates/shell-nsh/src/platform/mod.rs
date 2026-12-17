@@ -482,6 +482,8 @@ pub(crate) enum GrantReport {
     Gone(AttemptId),
     /// The helper shows, and the grant is due a read.
     Due(AttemptId),
+    /// The helper's tile ended its drag; not a permission result.
+    Dropped(AttemptId),
     /// A periodic read that didn't run: the helper it was for no longer showed.
     Unread(Grant, ReadId),
 }
@@ -614,6 +616,9 @@ pub(crate) const PANEL_MARKER: &str = "shell/panel-marker";
 
 /// The dock's marker, which the root's dock window mounts.
 pub(crate) const DOCK_MARKER: &str = "shell/marker";
+
+pub(crate) const GRANT_TILE: &str = "shell/grant-tile";
+pub(crate) const GRANT_TILE_ENDED: &str = "ended";
 
 /// The quit question's marker, which its window mounts.
 pub(crate) const QUIT_MARKER: &str = "shell/quit-marker";

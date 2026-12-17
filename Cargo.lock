@@ -4394,6 +4394,7 @@ dependencies = [
  "nsh-core",
  "nsh-platform-macos",
  "nsh-platform-windows",
+ "objc2-app-kit 0.3.2",
  "objc2-quartz-core 0.3.2",
  "thiserror 2.0.21",
  "time",

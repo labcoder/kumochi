@@ -900,6 +900,8 @@ grant-ask-macos = Ask macOS instead
 # The helper beside System Settings, for a pane with a list Kumochi can be added to, and for one
 # with a switch only.
 grant-helper-list = Turn on { $app } in the list. If it isn't there, add it with +.
+grant-helper-tile = Turn on { $app } in the list. If it isn't there, drag it in or add it with +.
+grant-drag-app = Drag { $app }
 grant-helper-switch = Turn on { $app } in the list.
 grant-helper-password = macOS may ask for Touch ID or your password.
 shortcut-unwired = This build of { $app } doesn’t listen for a shortcut yet.

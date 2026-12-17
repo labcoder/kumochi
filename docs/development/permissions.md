@@ -117,11 +117,12 @@ tells nothing. Show presses behind a busy worker queue one reopen of the link, n
 read is `CGPreflightListenEventAccess` for the access and `IOHIDCheckAccess` for whether macOS
 can still show its alert. A press asks:
 
-| Pressed | macOS can still ask | It does | It reports |
+| Pressed | Condition | It does | It reports |
 | --- | --- | --- | --- |
-| Allow, or Ask macOS instead | Yes | `CGRequestListenEventAccess` | `Handed` |
-| Allow, or Open or Show System Settings | No, or any for Settings | Input Monitoring's link | `Settings(List)`, or `Refused(Unopened)` when it didn't open |
-| Ask macOS instead | No | Nothing | `Refused(Spent)` |
+| Allow | Running in Kumochi's Dev app bundle | Input Monitoring's link | `Settings(Tile)`, or `Refused(Unopened)` |
+| Allow without a tile, or Ask macOS instead | macOS can still ask | `CGRequestListenEventAccess` | `Handed` |
+| Open or Show System Settings, or Allow without a tile | Any for Settings; macOS can't ask for Allow | Input Monitoring's link | `Settings(Tile)` for the bundle, `Settings(Switch)` without it, or `Refused(Unopened)` |
+| Ask macOS instead | macOS can't ask | Nothing | `Refused(Spent)` |
 
 The links are constants in shell-core's `platform/macos/privacy.rs`; Chat's link allowlist isn't
 widened. A link that opened means a handler took it, not that the pane showed. The microphone's
@@ -188,6 +189,18 @@ reopen. The root carries out `Follow` through the backend and `Helper` with the 
 The follow's `Anchor` reaches the root only for the open attempt, `Gone` ends the attempt as
 `Gone`, which reads the row once more, and `Due` polls the attempt's own row while that attempt
 is open: the machine's `due` reads it only when no read is in flight and queues none behind it.
+The helper tile's native drag end sends `Dropped` for the attempt the helper was mounted for.
+It makes a read immediately, or queues one read behind an in-flight read. A cancelled drag,
+a drop on a different target, and a drop on System Settings all mean the same thing to the
+machine: read again, never assume access. A removed or replaced attempt ignores the report.
+
+The tile is a Mac native component. It uses the running Dev app's own file bundle URL; it accepts
+no source path, URL or file data from the view. AppKit writes that URL as a file drag and permits
+only a copy outside Kumochi. The source stays alive until AppKit ends its session; the helper
+never takes focus or tries to move System Settings forward. The visual tile is not a button.
+The same result is available through the system pane's **+** control and the originating row
+still offers **Ask macOS instead** when available. Showing or clicking the tile does not start
+a drag; native pointer movement does. The helper adds no animation for the tile.
 
 ## The rows
 

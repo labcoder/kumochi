@@ -310,6 +310,7 @@ impl Shell {
                 self.publish_shortcut();
                 return;
             }
+            GrantReport::Dropped(id) => self.grants.dropped(id),
             GrantReport::Unread(grant, read) => self.grants.unread(grant, read),
         };
         self.grant_effects(effects);
@@ -613,6 +614,25 @@ mod tests {
             shell.owed.is_empty(),
             "a stale attempt's reports change nothing"
         );
+    }
+
+    #[test]
+    fn a_tile_end_refreshes_only_its_handoff_and_is_not_permission() {
+        let (mut shell, page) = shell();
+        let attempt = handed(&mut shell, page);
+        shell.grant_told(GrantReport::Dropped(attempt));
+        let [Effect::Read(Grant::Keys, read)] = effects(&mut shell)[..] else {
+            panic!("one read for this handoff");
+        };
+        assert_eq!(open(&shell), Some((attempt, Open::Settings(Guide::List))));
+        shell.grant_told(GrantReport::Read(Grant::Keys, read, Some(OFF)));
+        assert_eq!(effects(&mut shell), []);
+        assert_eq!(open(&shell), Some((attempt, Open::Settings(Guide::List))));
+        shell.grant_helper_dismissed(attempt);
+        effects(&mut shell);
+        shell.grant_told(GrantReport::Dropped(attempt));
+        assert_eq!(effects(&mut shell), []);
+        assert_eq!(open(&shell), None);
     }
 
     /// A handoff ends when the page that pressed it is dismissed, another of its host's sections

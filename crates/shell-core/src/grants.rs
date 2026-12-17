@@ -57,6 +57,8 @@ pub enum Guide {
     Switch,
     /// Turn on the entry in the list, or add it.
     List,
+    /// Turn on the entry in the list, or drag the app into it.
+    Tile,
 }
 
 /// What an ask led to, as the backend reports it.
@@ -383,7 +385,7 @@ impl Grants {
                 Ok(Route::Handed) => grants.finish(End::Handed, effects),
                 Ok(Route::Settings(guide)) => {
                     let guide = match (attempt.grant, guide) {
-                        (Grant::Microphone, Guide::List) => Guide::Switch,
+                        (Grant::Microphone, Guide::List | Guide::Tile) => Guide::Switch,
                         (_, guide) => guide,
                     };
                     grants.set_phase(Phase::Out(Some(Route::Settings(guide))));
