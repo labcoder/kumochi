@@ -2004,6 +2004,15 @@ mod tests {
     }
 
     #[test]
+    fn the_clear_confirmation_says_old_copies_may_stay() {
+        assert_eq!(
+            Strings::english().with_names(Text::ClearChatHelp, "Kumo"),
+            "Deletes every message in Kumo’s chat. Tasks stay. Old copies may stay on this \
+             computer until cleanup can run."
+        );
+    }
+
+    #[test]
     fn issue_history_fills_the_title_without_interpreting_it() {
         let title = "Fix {layout} — 窓";
         let shown = Strings::english().issue_title(title);

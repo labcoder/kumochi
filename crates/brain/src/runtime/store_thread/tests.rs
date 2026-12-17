@@ -50,6 +50,7 @@ fn spawn_with_room(
         first_retry: Duration::from_millis(20),
         last_retry: Duration::from_millis(20),
         free_space,
+        store_swap: crate::platform::STORE_SWAP,
         attempts: Some(heard),
         observed: None,
         gates: None,
@@ -67,6 +68,20 @@ pub(super) fn next(attempts: &std_mpsc::Receiver<Attempt>) -> Attempt {
     attempts
         .recv_timeout(PATIENCE)
         .expect("the store's thread tried the purge")
+}
+
+/// Waits for one store reply, but only `within`, so a reply that waits for a timer fails.
+fn reply_within(replies: &mut mpsc::UnboundedReceiver<Input>, within: Duration) -> Input {
+    let end = Instant::now() + within;
+    loop {
+        match replies.try_recv() {
+            Ok(reply) => return reply,
+            Err(mpsc::error::TryRecvError::Empty) if Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("no reply within {within:?}: {error}"),
+        }
+    }
 }
 
 /// Waits out repeats a retry already under way can add, then expects the purge to finish.
@@ -1282,8 +1297,11 @@ fn a_main_clear_is_answered_on_a_host_without_a_swap_before_a_busy_run_ends() {
             outcome: ClearChatOutcome::CleanupPending { last_run: None },
         }
     );
-    purger.start(&mut store);
-    assert_eq!(next(&attempts), Attempt::Unsupported);
+    assert_eq!(
+        next(&attempts),
+        Attempt::Unsupported,
+        "the commit settles the purge without asking the busy run"
+    );
     assert_eq!(
         replies.try_recv().unwrap(),
         Input::MainChatUnsupported { key, thread },
@@ -1321,6 +1339,45 @@ fn a_main_clear_is_answered_on_a_host_without_a_swap_before_a_busy_run_ends() {
         },
         "a clear after the purge was found unsupported is answered at once"
     );
+}
+
+#[test]
+fn a_clear_is_answered_at_once_on_a_host_without_a_swap() {
+    let scratch = Scratch::new("clear-unsupported-now");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    store.recover().expect("recover");
+    let thread = store.main_thread().expect("main thread");
+    let (acks, mut replies) = mpsc::unbounded_channel();
+    let (heard, _attempts) = std_mpsc::channel();
+    let schedule = Schedule {
+        // Long enough that only the commit's own answer can arrive in time.
+        quiet: Duration::from_secs(60),
+        free_space: |_| panic!("a host without a swap never asks for room"),
+        store_swap: false,
+        attempts: Some(heard),
+        ..Schedule::default()
+    };
+    let custody = crate::test_support::custody(&store);
+    let store_thread = StoreThread::spawn(store, custody, acks, schedule).expect("thread");
+    let key = ClearMainKey {
+        epoch: 2,
+        request: 3,
+    };
+    assert!(store_thread.send(StoreOp::ClearMain { key, thread }));
+    let patient = Duration::from_secs(5);
+    assert_eq!(
+        reply_within(&mut replies, patient),
+        Input::MainChatStored {
+            key,
+            outcome: ClearChatOutcome::CleanupPending { last_run: None },
+        }
+    );
+    assert_eq!(
+        reply_within(&mut replies, patient),
+        Input::MainChatUnsupported { key, thread },
+        "the disk answer doesn't wait for the quiet timer"
+    );
+    store_thread.close().blocking_recv().expect("closed");
 }
 
 #[test]

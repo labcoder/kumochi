@@ -57,6 +57,8 @@ pub(crate) struct Schedule {
     pub(crate) last_retry: Duration,
     /// The volume's free space for a folder.
     pub(crate) free_space: fn(&Path) -> io::Result<u64>,
+    /// Whether this host can swap the store; tests override the platform's answer.
+    pub(crate) store_swap: bool,
     /// Hears every attempt's outcome.
     #[cfg(test)]
     pub(crate) attempts: Option<mpsc::Sender<Attempt>>,
@@ -103,6 +105,7 @@ impl Default for Schedule {
             first_retry: Duration::from_secs(60),
             last_retry: Duration::from_mins(30),
             free_space: crate::platform::free_space,
+            store_swap: crate::platform::STORE_SWAP,
             #[cfg(test)]
             attempts: None,
             #[cfg(test)]
@@ -196,6 +199,7 @@ impl Purger {
     /// Due at once when a purge is owed or its files are left from an earlier session.
     fn new(schedule: Schedule, store: &Store) -> Self {
         let due = store.purge_pending() || store.leftovers().exist();
+        let store_swap = schedule.store_swap;
         Self {
             retry: schedule.first_retry,
             next: due.then(Instant::now),
@@ -206,7 +210,7 @@ impl Purger {
             main_clear: None,
             history_cleanup: watch::channel(due).0,
             unsupported: false,
-            store_swap: crate::platform::STORE_SWAP,
+            store_swap,
         }
     }
 
@@ -765,6 +769,11 @@ fn serve_op(
                 purger.publish_cleanup(true);
             }
             answer(acks, Input::MainChatStored { key, outcome });
+            // A host that can't swap the store owes no quiet wait: say now that the disk
+            // copies stay.
+            if !purger.store_swap {
+                purger.settle(Attempt::Unsupported, store);
+            }
             purger.op_arrived(store);
             false
         }
