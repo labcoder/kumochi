@@ -2339,8 +2339,16 @@ read is out or a delete waits. A failed read keeps the shown page and adds "Coul
 page." (a polite live region) and Retry, which sends that read again with a new request. A turn
 that goes or is disabled while it holds the focus hands the focus to the Tasks tab.
 
-shortcut: card times refresh with each change or visit, not on a timer. The turns are buttons
-only; reaching a page's end by scrolling reads nothing (OSC-1586's reader-scroll follow-up).
+A reader's own scroll also turns the page (`tasks_view/reader.rs`): a signed movement into the
+list's real end turns to the page after it, and one at its start turns back. The turn goes
+through the same `Pager`, so a read that is out, a delete that waits, a page whose read failed
+(Retry is the way on) or a turn already out still stops it, and no turn is taken while an editor
+or a question holds words. The pump keeps the seek that turn reads: the pager carries it while
+the read is out, and projects it once as landed when it is. The list is then revealed from its
+leading boundary, or from its end for a step back, in the next frame, once the new page is laid
+out. A failed read, another page landing or the page going drops the turn without a reveal.
+
+shortcut: card times refresh with each change or visit, not on a timer.
 
 #### Tasks in a wide window
 
@@ -3099,6 +3107,11 @@ applies each call's steps at once.
   owner holds no hold for that gesture (a refusal, a failure or an end), the pump gives it back
   once: `Next::TalkEscape(g)`, then `Keys::release_talk` on the UI thread, which lets it go only
   while that gesture's keys still hold it, so a newer hold keeps its own.
+- **A host that can't hear.** `Settings::hold_to_talk_notice` takes the host's `VoiceModels`
+  (`Host::VOICE_MODELS`) and asks it before the setting or the brain's model state, since neither
+  can change it. A host with no speech input, the Mac until its speech worker lands, refuses
+  every hold with the sentence Settings → Voice shows for it, "Speech input isn't available in
+  this build." That notice ends `Failed`, so the peek shows it for the failure's linger.
 - **Gates.** Key-down warms a gate. The dispatcher runs after the event that poked it, or at the
   gates' deadline through the pump's `Wake`; every `Tick` pokes it.
 - **The screen.** At `Effect::Listening` the keys freeze the chord's published screen offer

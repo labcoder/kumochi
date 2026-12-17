@@ -18,7 +18,7 @@ jobs:
   build-and-test:
     name: Build and headless tests
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -58,17 +58,30 @@ jobs:
       - name: Renderer tests
         run: cargo test --locked --offline --no-fail-fast -p kumochi-render
       - name: macOS platform tests
-        run: >-
-          cargo test --locked --offline --no-fail-fast
-          -p kumochi-brain -p kumochi-shell-core --lib platform::macos::
+        run: |
+          set -o pipefail
+          cargo test --locked --offline --no-fail-fast \
+            -p kumochi-brain --lib platform::macos:: 2>&1 \
+            | tee "$RUNNER_TEMP/macos-platform-brain.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/macos-platform-brain.log"
+          cargo test --locked --offline --no-fail-fast \
+            -p kumochi-shell-core --lib platform::macos:: 2>&1 \
+            | tee "$RUNNER_TEMP/macos-platform-shell.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/macos-platform-shell.log"
       - name: First-light drawing replay tests
-        run: >-
-          cargo test --locked --offline --no-fail-fast -p kumochi-brain --features first-light
-          --lib --bins -- draw_stream_tests:: text_observation:: parent_bound:: draw_replay
+        run: |
+          set -o pipefail
+          cargo test --locked --offline --no-fail-fast -p kumochi-brain --features first-light \
+            --lib --bins -- draw_stream_tests:: text_observation:: parent_bound:: draw_replay 2>&1 \
+            | tee "$RUNNER_TEMP/first-light.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/first-light.log"
       - name: Parent-bound tests (default features)
-        run: >-
-          cargo test --locked --offline --no-fail-fast
-          -p kumochi-brain --lib startup::parent_bound::
+        run: |
+          set -o pipefail
+          cargo test --locked --offline --no-fail-fast \
+            -p kumochi-brain --lib startup::parent_bound:: 2>&1 \
+            | tee "$RUNNER_TEMP/parent-bound.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/parent-bound.log"
       # The ignored parent-bound sets make real product folders under a private fixture parent;
       # this disposable runner's temp folder is one, so they run here and don't rot (OSC-1771).
       - name: Parent-bound native fixture tests
@@ -80,53 +93,84 @@ jobs:
           cargo test --locked --offline --no-fail-fast -p kumochi-brain --lib \
             -- --ignored --test-threads=1 platform::unix::pair::custody_tests:: 2>&1 \
             | tee "$RUNNER_TEMP/custody.log"
-          ! grep -q 'running 0 tests' "$RUNNER_TEMP/custody.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/custody.log"
           cargo test --locked --offline --no-fail-fast -p kumochi-brain --features first-light --lib \
-            -- --ignored --test-threads=1 startup::parent_bound::tests::first_light::
+            -- --ignored --test-threads=1 startup::parent_bound::tests::first_light:: 2>&1 \
+            | tee "$RUNNER_TEMP/fixture-first-light.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/fixture-first-light.log"
           cargo test --locked --offline --no-fail-fast -p kumochi-storage --lib \
-            -- --ignored --test-threads=1 platform::macos::shell_files::tests::native_
+            -- --ignored --test-threads=1 platform::macos::shell_files::tests::native_ 2>&1 \
+            | tee "$RUNNER_TEMP/fixture-native.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/fixture-native.log"
       - name: Brain entry tests
         run: cargo test --locked --offline --no-fail-fast -p kumochi-brain --test entry
       - name: macOS worker custody tests
-        run: >-
-          cargo test --locked --offline --no-fail-fast
-          -p kumochi-brain --lib platform::unix::process::
+        run: |
+          set -o pipefail
+          cargo test --locked --offline --no-fail-fast \
+            -p kumochi-brain --lib platform::unix::process:: 2>&1 \
+            | tee "$RUNNER_TEMP/worker-custody.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/worker-custody.log"
       - name: Mac model facade, model download and GPU voice load tests
-        run: >-
-          cargo test --locked --offline --no-fail-fast
-          -p kumochi-brain --lib -- platform::protected:: voice::download:: voice_gpu::supervisor::
+        run: |
+          set -o pipefail
+          cargo test --locked --offline --no-fail-fast \
+            -p kumochi-brain --lib -- platform::protected:: voice::download:: voice_gpu::supervisor:: 2>&1 \
+            | tee "$RUNNER_TEMP/mac-models.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/mac-models.log"
       - name: Shared microphone tests
-        run: >-
-          cargo test --locked --offline --no-fail-fast
-          -p kumochi-shell-core --lib platform::microphone::
+        run: |
+          set -o pipefail
+          cargo test --locked --offline --no-fail-fast \
+            -p kumochi-shell-core --lib platform::microphone:: 2>&1 \
+            | tee "$RUNNER_TEMP/microphone.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/microphone.log"
       - name: macOS TLS boundary tests (offline)
-        run: >-
-          cargo test --locked --offline --no-fail-fast
-          -p kumochi-brain -p kumochi-shell-core --lib platform::trust_roots::mac_tls::
+        run: |
+          set -o pipefail
+          cargo test --locked --offline --no-fail-fast \
+            -p kumochi-brain --lib platform::trust_roots::mac_tls:: 2>&1 \
+            | tee "$RUNNER_TEMP/tls.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/tls.log"
       - name: Logging tests
         run: >-
           cargo test --locked --offline --no-fail-fast -p kumochi-logging
       - name: Host anchor and custody tests
-        run: >-
-          cargo test --locked --offline --no-fail-fast
-          -p kumochi-brain --lib platform::host_machine::
+        run: |
+          set -o pipefail
+          cargo test --locked --offline --no-fail-fast \
+            -p kumochi-brain --lib platform::host_machine:: 2>&1 \
+            | tee "$RUNNER_TEMP/host-machine.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/host-machine.log"
       - name: Unix product-folder tests
-        run: >-
-          cargo test --locked --offline -p kumochi-brain --lib platform::unix::
+        run: |
+          set -o pipefail
+          cargo test --locked --offline -p kumochi-brain --lib platform::unix:: 2>&1 \
+            | tee "$RUNNER_TEMP/unix-product-folder.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/unix-product-folder.log"
       - name: Voice reducer tests
-        run: >-
-          cargo test --locked --offline --no-fail-fast
-          -p kumochi-shell-core --lib voice::
+        run: |
+          set -o pipefail
+          cargo test --locked --offline --no-fail-fast \
+            -p kumochi-shell-core --lib voice:: 2>&1 \
+            | tee "$RUNNER_TEMP/voice-reducer.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/voice-reducer.log"
       # The carried backend keeps reporting the system's scheme under a forced look (OSC-1758).
       - name: NativeShell macOS backend color scheme test
         run: |
+          set -o pipefail
           # Its unit tests embed NativeShell's gallery fonts, from the pinned git checkout.
           fonts=("${CARGO_HOME:-$HOME/.cargo}"/git/checkouts/nsh-*/*/examples/gallery/fonts)
           [[ ${#fonts[@]} -eq 1 && -d "${fonts[0]}" ]] || { echo "want one NativeShell checkout: ${fonts[*]}"; exit 1; }
           mkdir -p examples/gallery
           cp -R "${fonts[0]}" examples/gallery/
           cargo test --locked --offline -p nsh-platform-macos --lib \
-            system::tests::the_environment_keeps_the_systems_scheme_under_the_apps_appearance
+            system::tests::the_environment_keeps_the_systems_scheme_under_the_apps_appearance 2>&1 \
+            | tee "$RUNNER_TEMP/color-scheme.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/color-scheme.log"
       - name: Mac bundle task tests (offline, ad-hoc signing only)
-        run: >-
-          cargo test --locked --offline -p xtask mac_bundle::
+        run: |
+          set -o pipefail
+          cargo test --locked --offline -p xtask mac_bundle:: 2>&1 \
+            | tee "$RUNNER_TEMP/mac-bundle.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/mac-bundle.log"

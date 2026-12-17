@@ -1,7 +1,7 @@
 use kumochi_protocol::message::{ErrorKey, PartState, SttUnload, UserError, VoiceView};
 use kumochi_protocol::voice::VoicePart::{self, SpeechInput, SpokenReplies, SpokenRepliesGpu};
 
-use super::{Pending, Settings, SettingsOp, Slot};
+use super::{Pending, Settings, SettingsOp, Slot, VoiceModels};
 use crate::link::output::Denied;
 use crate::strings::Text;
 
@@ -66,7 +66,13 @@ pub(super) const fn part_index(part: VoicePart) -> usize {
 }
 
 impl Settings {
-    pub fn hold_to_talk_notice(&self) -> Option<Text> {
+    /// Why a hold would be refused now, or `None` when it may begin. A `host` that can't start
+    /// speech input answers first, with Settings' sentence for it: no setting or brain state
+    /// changes that, so neither is asked.
+    pub fn hold_to_talk_notice(&self, host: VoiceModels) -> Option<Text> {
+        if !host.speech_input {
+            return Some(Text::VoiceInputUnsupported);
+        }
         if !self.hold_to_talk_enabled() {
             return Some(if self.view.is_some() {
                 Text::HoldDisabled

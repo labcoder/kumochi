@@ -2347,6 +2347,7 @@ fn refused_with_voice(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>) {
         "the peek offers the drawing's stop"
     );
     shell.link.output().begin_quiet(1);
+    shell.voice_models = kumochi_shell_core::settings::VoiceModels::BOTH;
     let ready = kumochi_protocol::message::PartState::Ready;
     let view = kumochi_protocol::message::VoiceView {
         speech_input: ready,

@@ -9,10 +9,10 @@ use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{Ago, Group, List, Open, Pending, Sleeping, Tally, ago};
 use nsh_base::{button, theme};
 use nsh_core::element::{
-    Accessible, AdaptiveColor, Element, ElementRef, FontWeight, IntoElement, IntoReactive,
-    ParentElement, ReadSignal, SharedString, Signal, StyleRefinement, Styled, cleanup, computed,
-    each, effect, element_ref, provide_context, px, request_animation_frame, scroll, signal,
-    stored, text, untracked, use_context, view, when,
+    Accessible, AdaptiveColor, Element, ElementRef, FontWeight, Interactive, IntoElement,
+    IntoReactive, ParentElement, ReadSignal, SharedString, Signal, StyleRefinement, Styled,
+    cleanup, computed, each, effect, element_ref, provide_context, px, request_animation_frame,
+    scroll, signal, stored, text, untracked, use_context, view, when,
 };
 use nsh_core::{LiveRegion, SubmitBehavior};
 
@@ -52,6 +52,8 @@ pub(crate) struct TasksState {
     pub(crate) renaming: Signal<Option<(ThreadId, Option<Text>)>>,
     /// The words typed for it.
     pub(crate) name: Signal<String>,
+    /// This mount's reader scope: native scroll samples name the session they moved in.
+    pub(crate) reader: u64,
 }
 
 impl TasksState {
@@ -65,6 +67,7 @@ impl TasksState {
             asking: signal(None),
             renaming: signal(None),
             name: signal(String::new()),
+            reader: reader::next_scope(),
         }
     }
 
@@ -175,6 +178,9 @@ pub(crate) fn content(
     let strings = catalog();
     let TasksState { cards, search, .. } = state;
     let home = focus::home();
+    // A reader reaching the shown list's edge turns its page; the landed page is revealed.
+    let seam = reader::Seam::new(state);
+    let page_at = element_ref();
     // Crossing the width swaps the list for the board; the focus in the one that goes moves to the tab.
     let (listed, on_board) = (element_ref(), element_ref());
     let boarding = move || wide() && cards.with(|c| !c.groups.is_empty());
@@ -255,65 +261,75 @@ pub(crate) fn content(
         )
         .child(when(empty, move || none_view(begin.clone())))
         .child(
-            scroll()
-                .flex_1()
-                .min_h(px(0.0))
-                .style_with(hidden_when_empty)
-                .child(
-                    view()
-                        .flex_col()
-                        .gap(px(20.0))
-                        .pb(px(12.0))
-                        .child(first)
-                        .child(second)
-                        .child(
-                            view()
-                                .flex_col()
-                                .gap(px(20.0))
-                                .element_ref(&listed)
-                                .style_with(move |s| if wide() { s.hidden() } else { s })
-                                .child(each(
-                                    move || {
-                                        if wide() {
-                                            Vec::new()
-                                        } else {
-                                            cards.with(|c| c.groups.clone())
-                                        }
-                                    },
-                                    |(group, _)| *group,
-                                    move |item, _| {
-                                        group_view(item, (state, hide.clone()), &named, Face::List)
-                                    },
-                                )),
-                        )
-                        .child(when(boarding, move || {
-                            board::board(state, laid.clone(), &boarded, on_board)
-                        }))
-                        .child(when(
-                            move || hidden() > 0,
-                            move || {
-                                let (strings, show) = (Rc::clone(&strings), show.clone());
-                                view().items_center().child(
-                                    action_button(
-                                        move || strings.counted(Text::TasksShowSleeping, hidden()),
-                                        Kind::Link,
-                                        || false,
-                                    )
-                                    .on_press(move || show(TasksInput::Sleeping(Sleeping::Shown))),
+            seam.bind(
+                scroll()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .style_with(hidden_when_empty)
+                    // Names the viewport for native code, as the reader's samples carry it.
+                    .native_id("tasks:page")
+                    .element_ref(&page_at),
+                page_at,
+                cards,
+                state,
+                |open| open == Open::Overview,
+                turn.clone(),
+            )
+            .child(
+                view()
+                    .flex_col()
+                    .gap(px(20.0))
+                    .pb(px(12.0))
+                    .child(first)
+                    .child(second)
+                    .child(
+                        view()
+                            .flex_col()
+                            .gap(px(20.0))
+                            .element_ref(&listed)
+                            .style_with(move |s| if wide() { s.hidden() } else { s })
+                            .child(each(
+                                move || {
+                                    if wide() {
+                                        Vec::new()
+                                    } else {
+                                        cards.with(|c| c.groups.clone())
+                                    }
+                                },
+                                |(group, _)| *group,
+                                move |item, _| {
+                                    group_view(item, (state, hide.clone()), &named, Face::List)
+                                },
+                            )),
+                    )
+                    .child(when(boarding, move || {
+                        board::board(state, laid.clone(), &boarded, on_board)
+                    }))
+                    .child(when(
+                        move || hidden() > 0,
+                        move || {
+                            let (strings, show) = (Rc::clone(&strings), show.clone());
+                            view().items_center().child(
+                                action_button(
+                                    move || strings.counted(Text::TasksShowSleeping, hidden()),
+                                    Kind::Link,
+                                    || false,
                                 )
-                            },
+                                .on_press(move || show(TasksInput::Sleeping(Sleeping::Shown))),
+                            )
+                        },
+                    ))
+                    .child(when(unhidable, move || {
+                        let hide = unhide.clone();
+                        view().items_center().child(action(
+                            footed.get(Text::TasksHideSleepingAll),
+                            Kind::Link,
+                            || false,
+                            move || hide(TasksInput::Sleeping(Sleeping::Hidden)),
                         ))
-                        .child(when(unhidable, move || {
-                            let hide = unhide.clone();
-                            view().items_center().child(action(
-                                footed.get(Text::TasksHideSleepingAll),
-                                Kind::Link,
-                                || false,
-                                move || hide(TasksInput::Sleeping(Sleeping::Hidden)),
-                            ))
-                        }))
-                        .child(pager::pager(cards, |open| open == Open::Overview, turn)),
-                ),
+                    }))
+                    .child(pager::pager(cards, |open| open == Open::Overview, turn)),
+            ),
         )
 }
 
@@ -1038,6 +1054,9 @@ mod board;
 #[path = "tasks_view/pager.rs"]
 mod pager;
 pub(crate) use board::sidebar;
+
+#[path = "tasks_view/reader.rs"]
+mod reader;
 
 #[path = "tasks_view/stopped.rs"]
 mod stopped;

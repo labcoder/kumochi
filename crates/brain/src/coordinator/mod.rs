@@ -895,7 +895,8 @@ struct Run {
     /// The round's current build; the engine starts once it's admitted.
     build: Option<admission::Build>,
     /// The sign-in each kind had ready when the run's turn arrived; a kind's entry goes when that
-    /// kind changes before the first build.
+    /// kind changes before the first build, except the local one, kept so that build can refuse a
+    /// moved task.
     arrived: availability::Arrived,
     /// What the run answers on, from its first admitted build on.
     route: Option<crate::context::Route>,

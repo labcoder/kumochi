@@ -88,7 +88,10 @@ pub(super) struct Local {
     generation: u64,
     /// Kept through failures, conflicts and removals, so a tag never names a second server in this
     /// process; across restarts that's the saver's to keep.
-    // shortcut: one entry per tag checked, never dropped; bound it if checks ever come unprompted.
+    // shortcut: one entry per tag checked, never dropped, so a session that changes the local
+    // endpoint or model leaks one small entry per change; once the saver exists, store each tag's
+    // endpoint and model with it and refuse a mismatched bind instead of keeping this list
+    // (OSC-1134).
     claims: Vec<(ConnectionTag, LoopbackEndpoint, ModelSlug)>,
 }
 
@@ -131,6 +134,9 @@ impl Brain {
                 Budget::default(),
                 server.fence.clone(),
             )),
+            None if tag.is_some() => Box::new(engines::Unserved(engines::EngineFailure::Access(
+                Some(ErrorKey::LocalMoved.into()),
+            ))),
             None => Box::new(engines::Unserved::model_unavailable()),
         }
     }

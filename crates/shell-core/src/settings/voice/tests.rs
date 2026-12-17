@@ -4,7 +4,7 @@ use kumochi_protocol::message::{
 };
 use kumochi_protocol::voice::VoicePart::{SpeechInput, SpokenReplies};
 
-use super::super::{Settings, SettingsOp, Update};
+use super::super::{Settings, SettingsOp, Update, VoiceModels};
 use crate::strings::Text;
 
 fn input_view(speech_input: PartState) -> VoiceView {
@@ -49,10 +49,38 @@ fn ready_loading_and_unloaded_input_permit_a_deliberate_hold() {
     let mut state = connected();
     for input in [PartState::Ready, PartState::Loading, PartState::Unloaded] {
         assert!(state.receive_voice(Some(7), 7, input_view(input)));
-        assert_eq!(state.hold_to_talk_notice(), None);
+        assert_eq!(state.hold_to_talk_notice(VoiceModels::BOTH), None);
     }
     state.disconnected();
-    assert_eq!(state.hold_to_talk_notice(), Some(Text::VoiceStatusUnknown));
+    assert_eq!(
+        state.hold_to_talk_notice(VoiceModels::BOTH),
+        Some(Text::VoiceStatusUnknown)
+    );
+}
+
+/// A host that can't start speech input refuses every hold with Settings' sentence for it: with
+/// no brain, with hold-to-talk off and with its model ready, since none of those can change it. A
+/// host without spoken replies still hears. Mutations: ask the host after the setting, or after
+/// the model's state.
+#[test]
+fn a_host_without_speech_input_refuses_every_hold_as_unsupported() {
+    let deaf = VoiceModels {
+        speech_input: false,
+        spoken_replies: true,
+    };
+    let mute = VoiceModels {
+        speech_input: true,
+        spoken_replies: false,
+    };
+    let unsupported = Some(Text::VoiceInputUnsupported);
+    assert_eq!(Settings::default().hold_to_talk_notice(deaf), unsupported);
+    let mut state = connected();
+    assert!(state.receive_voice(Some(7), 7, input_view(PartState::Ready)));
+    assert_eq!(state.hold_to_talk_notice(deaf), unsupported);
+    assert_eq!(state.hold_to_talk_notice(mute), None);
+    assert!(state.send_hold_to_talk(false, |_| true));
+    assert_eq!(state.hold_to_talk_notice(mute), Some(Text::HoldDisabled));
+    assert_eq!(state.hold_to_talk_notice(deaf), unsupported);
 }
 
 #[test]
