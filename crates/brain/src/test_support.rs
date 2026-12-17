@@ -301,25 +301,38 @@ pub(crate) fn files(dir: &Path) -> std::collections::BTreeMap<std::ffi::OsString
 }
 
 /// Runs the test `name` again alone in a child process, for a test whose process-wide state (the
-/// drawing receipt's observation, a long hold of the spawn lock, or the process's logger) must not
-/// reach the tests beside it; true in the parent, once the child passed. An ignored test's child
-/// runs too.
+/// drawing receipt's observation, a long hold of the spawn lock, the process's logger, or a held
+/// store) must not reach the tests beside it; true in the parent, once the child passed. An ignored
+/// test's child runs too.
+#[cfg(any(windows, target_os = "macos", all(draw_replay, debug_assertions)))]
+pub(crate) fn ran_in_child(name: &str) -> bool {
+    in_child(name, "1")
+}
+
+/// [`ran_in_child`] for one `case` of the test `name`, where each case holds its own process-wide
+/// state: true where the caller skips the case, in the parent once that case's child passed and in
+/// the other cases' children.
+#[cfg(all(target_os = "macos", feature = "first-light"))]
+pub(crate) fn ran_case_in_child(name: &str, case: usize) -> bool {
+    in_child(name, &format!("case {case}"))
+}
+
 #[cfg(any(windows, target_os = "macos", all(draw_replay, debug_assertions)))]
 #[expect(
     clippy::disallowed_methods,
     reason = "the isolated fixture child is spawned under the shared spawn lock"
 )]
-pub(crate) fn ran_in_child(name: &str) -> bool {
+fn in_child(name: &str, case: &str) -> bool {
     use std::process::{Command, Stdio};
 
     const CHILD: &str = "KUMOCHI_ISOLATED_TEST_CHILD";
-    if std::env::var_os(CHILD).as_deref() == Some(std::ffi::OsStr::new("1")) {
-        return false;
+    if let Some(running) = std::env::var_os(CHILD) {
+        return running != case;
     }
     let spawn = crate::platform::spawn_lock();
     let child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "--include-ignored", name])
-        .env(CHILD, "1")
+        .env(CHILD, case)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

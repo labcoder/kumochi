@@ -35,6 +35,10 @@ pub fn config_dir() -> Option<PathBuf> {
 /// Fails with `AlreadyExists` when `to` exists, or when the rename fails.
 #[cfg(unix)]
 pub(crate) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if super::macos::held_store::bound() {
+        return super::macos::held_store::publish_file(from, to);
+    }
     rustix::fs::renameat_with(
         rustix::fs::CWD,
         from,
@@ -51,6 +55,10 @@ pub(crate) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
 /// Fails as `std::fs::symlink_metadata` does: `NotFound` only when nothing is named `path`.
 #[cfg(unix)]
 pub(crate) fn entry_is_file(path: &Path) -> io::Result<bool> {
+    #[cfg(target_os = "macos")]
+    if super::macos::held_store::bound() {
+        return super::macos::held_store::entry_is_file(path);
+    }
     std::fs::symlink_metadata(path).map(|metadata| metadata.is_file())
 }
 
@@ -60,6 +68,10 @@ pub(crate) fn entry_is_file(path: &Path) -> io::Result<bool> {
 /// Fails as `std::fs::metadata` does, with `NotFound` when nothing is there.
 #[cfg(unix)]
 pub(crate) fn len(path: &Path) -> io::Result<u64> {
+    #[cfg(target_os = "macos")]
+    if super::macos::held_store::bound() {
+        return super::macos::held_store::len(path);
+    }
     std::fs::metadata(path).map(|metadata| metadata.len())
 }
 
@@ -69,6 +81,10 @@ pub(crate) fn len(path: &Path) -> io::Result<u64> {
 /// Fails as `std::fs::remove_file` does, with `NotFound` when nothing is there.
 #[cfg(unix)]
 pub(crate) fn remove_file(path: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if super::macos::held_store::bound() {
+        return super::macos::held_store::remove_file(path);
+    }
     std::fs::remove_file(path)
 }
 
@@ -80,6 +96,10 @@ pub(crate) fn remove_file(path: &Path) -> io::Result<()> {
 pub(crate) fn create_new_file(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
+    #[cfg(target_os = "macos")]
+    if super::macos::held_store::bound() {
+        return super::macos::held_store::create_new_file(path);
+    }
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -91,6 +111,10 @@ pub(crate) fn create_new_file(path: &Path) -> io::Result<()> {
 /// Flushes a just-written file's contents and metadata to disk.
 #[cfg(unix)]
 pub(crate) fn flush_file(path: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if super::macos::held_store::bound() {
+        return super::macos::held_store::flush_file(path);
+    }
     std::fs::OpenOptions::new()
         .write(true)
         .open(path)?
@@ -105,6 +129,10 @@ pub(crate) fn flush_file(path: &Path) -> io::Result<()> {
 /// Fails when `path` has no folder, or the folder can't be opened or synced.
 #[cfg(unix)]
 pub(crate) fn confirm_file(path: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if super::macos::held_store::bound() {
+        return super::macos::held_store::confirm_file(path);
+    }
     let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let folder = if folder.as_os_str().is_empty() {
         Path::new(".")

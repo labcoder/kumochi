@@ -2,7 +2,8 @@
 
 use std::fs::{File, Metadata};
 use std::io::{self, Write as _};
-use std::os::fd::AsRawFd as _;
+use std::os::fd::{AsFd, AsRawFd as _};
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
@@ -14,6 +15,7 @@ use rustix::fs::{AtFlags, Stat, fstat, statat};
 use sha2::{Digest as _, Sha256};
 
 use super::{ANCHOR, Folder, stage_name};
+use crate::platform::macos::held_store;
 
 /// A dataless file placeholder, from Darwin's sys/stat.h.
 const SF_DATALESS: u32 = 0x4000_0000;
@@ -45,6 +47,10 @@ impl Held {
     ) -> Option<Self> {
         let authority_parent = authority_path.parent()?.to_path_buf();
         let authority_chain = hold_private_chain(root, &authority_parent).ok()?;
+        // A held store's authority is in the bound product folder, never one at its old name.
+        if held_store::bound() && !held_store::is_product(authority_chain.last()?) {
+            return None;
+        }
         let authority_name = authority_path.file_name()?.to_os_string();
         let mut directory_chain = if folder == Folder::Create {
             create_private_dir(root, directory_path)
@@ -99,6 +105,11 @@ impl Held {
 }
 
 pub(in crate::platform::host_machine) fn admitted_path(path: &Path) -> bool {
+    if held_store::bound() {
+        return held_store::resolve_path(path).is_ok_and(|(folder, name)| {
+            admitted(folder, std::ffi::OsStr::from_bytes(name.as_bytes())).is_some()
+        });
+    }
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return false;
     };
@@ -107,8 +118,8 @@ pub(in crate::platform::host_machine) fn admitted_path(path: &Path) -> bool {
 
 /// The authority's name in its held folder, if it names this user's one-link regular file there,
 /// not writable by others and not a dataless placeholder.
-fn admitted(parent: &File, name: &std::ffi::OsStr) -> Option<Stat> {
-    let named = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+fn admitted(parent: impl AsFd, name: &std::ffi::OsStr) -> Option<Stat> {
+    let named = statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
     let folder = fstat(parent).ok()?;
     (named.st_mode & libc::S_IFMT == libc::S_IFREG
         && named.st_nlink == 1
