@@ -68,7 +68,7 @@ fn a_recorded_erase_discards_a_refused_first_sign_in_without_revoking_it() {
         let stored = names(&h);
         h.state.discard_held_after_erase();
         assert!(!h.state.held(), "the old runtime can settle its lane");
-        assert!(h.revoking.is_empty());
+        assert_eq!(h.revoking.len(), 0, "no revocation was requested");
         assert_eq!(names(&h), stored, "maintenance owns durable deletion");
     }
 }
