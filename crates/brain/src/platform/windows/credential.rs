@@ -371,9 +371,19 @@ mod tests {
         let nonce = getrandom::u64().expect("random test service");
         let target = format!("{CREDENTIAL_SERVICE}-credential-test-{nonce:016x}");
         let other = format!("{target}-other");
-        let _fixture = Fixture::new(vec![target.clone(), other.clone()]);
+        let prefix = format!("{target}/");
+        let listed = [format!("{prefix}b"), format!("{prefix}a")];
+        let mut names = vec![target.clone(), other.clone()];
+        names.extend(listed.iter().cloned());
+        let _fixture = Fixture::new(names);
         conformance::refuses_invalid_input(&WindowsCredentialStore, &target);
         conformance::round_trip(&WindowsCredentialStore, &target, &other);
+        conformance::lists_owned(
+            &WindowsCredentialStore,
+            &prefix,
+            [&listed[0], &listed[1]],
+            &other,
+        );
     }
 
     #[test]

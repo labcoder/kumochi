@@ -101,7 +101,10 @@ impl Brain {
         }
         // An erase that couldn't finish is never recorded; one that removes the models can be.
         if models == Models::Keep
-            && !crate::erase::can_keep_models(self.profile.data_dir(), &roots.roaming)
+            && !crate::erase::can_keep_models(
+                self.profile.data_dir(),
+                roots.settings.dir(self.profile.data_dir()),
+            )
         {
             return answer(request, EraseState::SettingsUnreadable);
         }

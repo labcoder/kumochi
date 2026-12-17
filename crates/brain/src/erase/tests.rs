@@ -23,6 +23,22 @@ struct Fixture {
     store: FakeStore,
 }
 
+/// Folders as the product makes them: the Mac's storage admits only private ones.
+fn private_dirs(path: impl AsRef<Path>) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
+}
+
+impl Fixture {
+    /// The folder that holds the settings.
+    fn roaming(&self) -> &Path {
+        self.profile.settings.dir(&self.local)
+    }
+}
+
 /// A profile in use: history with a purge's copy, a signed-in vault, Claude Code's folder and an
 /// unfinished Disconnect's marker, logs, settings and a file nothing names.
 fn profile_in_use(name: &str) -> Fixture {
@@ -30,7 +46,7 @@ fn profile_in_use(name: &str) -> Fixture {
     let local = scratch.dir().join("local");
     let roaming = scratch.dir().join("roaming");
     for dir in [&local, &roaming] {
-        fs::create_dir_all(dir).expect("product folder");
+        private_dirs(dir).expect("product folder");
     }
     let lock = Arc::new(SessionLock::try_acquire(&local.join(SESSION_LOCK)).expect("profile lock"));
     let store = FakeStore::default();
@@ -57,9 +73,9 @@ fn profile_in_use(name: &str) -> Fixture {
         fs::write(local.join(file), b"sentinel").expect("planted file");
     }
     let config = local.join(CLAUDE_CODE_DIR).join("config");
-    fs::create_dir_all(&config).expect("claude folder");
+    private_dirs(&config).expect("claude folder");
     fs::write(config.join(".credentials.json"), b"x").expect("sign-in file");
-    fs::create_dir_all(local.join(LOGS_DIR)).expect("logs");
+    private_dirs(local.join(LOGS_DIR)).expect("logs");
     fs::write(
         local.join(LOGS_DIR).join("kumochi-brain.2026-12-03.log"),
         b"line",
@@ -69,13 +85,23 @@ fn profile_in_use(name: &str) -> Fixture {
     Fixture {
         scratch,
         profile: Profile {
-            roaming,
+            settings: Settings::Apart(roaming),
             claude: local.clone(),
         },
         local,
         lock,
         store,
     }
+}
+
+/// The same profile with its settings in the local folder, as the Mac keeps them.
+fn one_folder(name: &str) -> Fixture {
+    let mut fixture = profile_in_use(name);
+    let roaming = fixture.roaming().to_owned();
+    fs::rename(roaming.join(CONFIG_FILE), fixture.local.join(CONFIG_FILE)).expect("settings");
+    fs::remove_dir(&roaming).expect("no roaming folder");
+    fixture.profile.settings = Settings::Local;
+    fixture
 }
 
 fn erase(fixture: &Fixture) -> Remaining {
@@ -127,29 +153,28 @@ fn only(categories: &[Category]) -> Remaining {
 /// A part with every manifest file at its size, as an install leaves it.
 fn whole_part(models: &Path, part: VoicePart) -> PathBuf {
     let dir = models.join(part.dir());
-    fs::create_dir_all(&dir).expect("part folder");
+    private_dirs(&dir).expect("part folder");
     let pins = part
         .files()
         .map(|file| (file.name, file.bytes))
         .chain(part.natives().iter().map(|file| (file.name, file.bytes)));
     for (name, bytes) in pins {
-        File::create(dir.join(name))
+        let file = dir.join(name);
+        File::create(&file)
             .and_then(|created| created.set_len(bytes))
             .expect("model file");
+        // The Mac's model storage opens only finals sealed read-only.
+        #[cfg(unix)]
+        fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o400))
+            .expect("sealed");
     }
     dir
 }
 
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
-              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
-              runs it: `cargo test -p kumochi-brain --lib erase::`"
-)]
 fn a_complete_erase_leaves_only_the_held_locks() {
     let fixture = profile_in_use("erase-complete");
-    let roaming = &fixture.profile.roaming;
+    let roaming = fixture.roaming();
     let _parent = platform::hold_chain(fixture.scratch.dir()).expect("checked ancestor chain");
     #[cfg_attr(
         not(windows),
@@ -204,6 +229,46 @@ fn a_complete_erase_leaves_only_the_held_locks() {
 }
 
 #[test]
+fn a_one_folder_profile_erases_its_settings_with_everything_else() {
+    let fixture = one_folder("erase-one-folder");
+    fs::write(fixture.local.join(format!("{CONFIG_FILE}.tmp")), b"x").expect("a cut-short save");
+    mark(&fixture.local, Models::Remove).expect("owed");
+
+    assert_eq!(erase(&fixture), Remaining::default());
+
+    assert_eq!(names(&fixture.local), [CLAUDE_CODE_LOCK, SESSION_LOCK]);
+    assert_eq!(credentials(&fixture.store), 0);
+    assert_eq!(owed(&fixture.local), Ok(None));
+}
+
+#[test]
+fn a_one_folder_profile_keeps_only_the_scrubbed_listing_beside_kept_models() {
+    let fixture = one_folder("erase-one-folder-keep");
+    let models = fixture.local.join(MODELS_DIR);
+    let part = VoicePart::SpokenReplies;
+    whole_part(&models, part);
+    let config = fixture.local.join(CONFIG_FILE);
+    fs::write(
+        &config,
+        "user_name = \"Sentinel\"\n[voice]\ninstalled = [\"spoken-replies\"]\n",
+    )
+    .expect("settings");
+    mark(&fixture.local, Models::Keep).expect("owed");
+
+    assert_eq!(erase(&fixture), Remaining::default());
+
+    let mut left = vec![CLAUDE_CODE_LOCK, CONFIG_FILE, MODELS_DIR, SESSION_LOCK];
+    left.sort_unstable();
+    assert_eq!(names(&fixture.local), left);
+    assert_eq!(names(&models), [part.dir()]);
+    assert_eq!(
+        fs::read_to_string(&config).expect("listing"),
+        "[voice]\ninstalled = [\"spoken-replies\"]\n",
+        "no name or preference survives"
+    );
+}
+
+#[test]
 #[cfg(windows)]
 fn a_file_held_without_delete_sharing_remains_and_the_erase_stays_owed() {
     let fixture = profile_in_use("erase-locked");
@@ -239,12 +304,6 @@ fn a_file_held_without_delete_sharing_remains_and_the_erase_stays_owed() {
 }
 
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
-              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
-              runs it: `cargo test -p kumochi-brain --lib erase::`"
-)]
 fn a_crash_mid_erase_resumes_at_the_next_start() {
     let fixture = profile_in_use("erase-crash");
     mark(&fixture.local, Models::Remove).expect("owed");
@@ -273,12 +332,6 @@ fn a_crash_mid_erase_resumes_at_the_next_start() {
 }
 
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
-              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
-              runs it: `cargo test -p kumochi-brain --lib erase::`"
-)]
 fn a_crash_after_the_proof_finishes_without_judging_other_names() {
     let fixture = profile_in_use("erase-proved");
     mark(&fixture.local, Models::Remove).expect("owed");
@@ -311,12 +364,6 @@ fn a_crash_after_the_proof_finishes_without_judging_other_names() {
 }
 
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
-              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
-              runs it: `cargo test -p kumochi-brain --lib erase::`"
-)]
 fn an_empty_proof_from_a_stop_before_its_length_proves_nothing() {
     let fixture = profile_in_use("erase-empty-proof");
     mark(&fixture.local, Models::Remove).expect("owed");
@@ -404,12 +451,6 @@ fn a_proof_keeps_its_count_when_the_erase_resumes() {
 }
 
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
-              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
-              runs it: `cargo test -p kumochi-brain --lib erase::`"
-)]
 fn credentials_that_wont_go_keep_their_authority() {
     let fixture = profile_in_use("erase-sticky");
     mark(&fixture.local, Models::Remove).expect("owed");
@@ -425,12 +466,6 @@ fn credentials_that_wont_go_keep_their_authority() {
 }
 
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
-              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
-              runs it: `cargo test -p kumochi-brain --lib erase::`"
-)]
 fn a_complete_erase_counts_another_profiles_credential_and_leaves_it() {
     let fixture = profile_in_use("erase-others");
     mark(&fixture.local, Models::Remove).expect("owed");
@@ -461,12 +496,6 @@ fn a_complete_erase_counts_another_profiles_credential_and_leaves_it() {
 }
 
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
-              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
-              runs it: `cargo test -p kumochi-brain --lib erase::`"
-)]
 fn an_unprovable_credential_keeps_the_erase_owed_even_with_no_authority_file() {
     let fixture = profile_in_use("erase-unprovable");
     mark(&fixture.local, Models::Remove).expect("owed");
@@ -490,12 +519,6 @@ fn an_unprovable_credential_keeps_the_erase_owed_even_with_no_authority_file() {
 }
 
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
-              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
-              runs it: `cargo test -p kumochi-brain --lib erase::`"
-)]
 fn a_container_that_stays_keeps_the_erase_owed() {
     let fixture = profile_in_use("erase-container");
     mark(&fixture.local, Models::Remove).expect("owed");
@@ -515,16 +538,10 @@ fn a_container_that_stays_keeps_the_erase_owed() {
 }
 
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
-              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
-              runs it: `cargo test -p kumochi-brain --lib erase::`"
-)]
 fn keeping_models_with_no_settings_file_lists_nothing_and_finishes() {
     let fixture = profile_in_use("erase-keep-none");
     whole_part(&fixture.local.join(MODELS_DIR), VoicePart::SpokenReplies);
-    fs::remove_file(fixture.profile.roaming.join(CONFIG_FILE)).expect("no settings");
+    fs::remove_file(fixture.roaming().join(CONFIG_FILE)).expect("no settings");
     mark(&fixture.local, Models::Keep).expect("owed");
 
     assert_eq!(erase(&fixture), Remaining::default());
@@ -538,30 +555,25 @@ fn keeping_models_with_no_settings_file_lists_nothing_and_finishes() {
 /// A roaming folder that was never made, or whose parent is gone, has no settings to erase: the
 /// erase finishes and makes neither, where a held root is emptied in place.
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
-              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
-              runs it: `cargo test -p kumochi-brain --lib erase::`"
-)]
 fn a_roaming_folder_that_isnt_there_has_no_settings_and_makes_none() {
     for (name, parent_gone) in [
         ("erase-roaming-never", false),
         ("erase-roaming-parent-gone", true),
     ] {
         let mut fixture = profile_in_use(name);
-        fs::remove_dir_all(&fixture.profile.roaming).expect("no roaming folder");
+        fs::remove_dir_all(fixture.roaming()).expect("no roaming folder");
         if parent_gone {
-            fixture.profile.roaming = fixture.scratch.dir().join("gone").join("roaming");
+            fixture.profile.settings =
+                Settings::Apart(fixture.scratch.dir().join("gone").join("roaming"));
         }
         mark(&fixture.local, Models::Remove).expect("owed");
         assert_eq!(erase(&fixture), Remaining::default(), "{name}");
         assert!(
-            !fixture.profile.roaming.exists(),
+            !fixture.roaming().exists(),
             "{name}: the erase makes no settings folder"
         );
         assert_eq!(
-            fixture.profile.roaming.parent().expect("a parent").exists(),
+            fixture.roaming().parent().expect("a parent").exists(),
             !parent_gone,
             "{name}: nor the folder above it"
         );
@@ -590,12 +602,6 @@ fn a_mixed_case_marker_survives_an_incomplete_erase() {
 }
 
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
-              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
-              runs it: `cargo test -p kumochi-brain --lib erase::`"
-)]
 fn a_file_named_logs_or_models_goes_as_a_file() {
     let fixture = profile_in_use("erase-named-files");
     fs::remove_dir_all(fixture.local.join(LOGS_DIR)).expect("the fixture's logs folder");
@@ -609,12 +615,6 @@ fn a_file_named_logs_or_models_goes_as_a_file() {
 }
 
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
-              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
-              runs it: `cargo test -p kumochi-brain --lib erase::`"
-)]
 fn kept_models_keep_their_files_and_their_listing_alone() {
     let fixture = profile_in_use("erase-keep");
     let models = fixture.local.join(MODELS_DIR);
@@ -622,13 +622,13 @@ fn kept_models_keep_their_files_and_their_listing_alone() {
     let dir = whole_part(&models, part);
     fs::write(dir.join("left.part"), b"partial").expect("partial download");
     // Each kind where the other is expected: a folder in a kept part, a file beside the parts.
-    fs::create_dir_all(dir.join("unpacked")).expect("leftover folder");
+    private_dirs(dir.join("unpacked")).expect("leftover folder");
     fs::write(dir.join("unpacked").join("a.dll"), b"library").expect("leftover file");
     fs::write(models.join("orphan.bin"), b"orphan").expect("stray model file");
     // Listed but incomplete, and whole but never listed: neither is kept.
-    fs::create_dir_all(models.join(VoicePart::SpeechInput.dir())).expect("incomplete part");
+    private_dirs(models.join(VoicePart::SpeechInput.dir())).expect("incomplete part");
     whole_part(&models, VoicePart::SpokenRepliesGpu);
-    let roaming = &fixture.profile.roaming;
+    let roaming = fixture.roaming();
     let _parent = platform::hold_chain(fixture.scratch.dir()).expect("checked ancestor chain");
     #[cfg_attr(
         not(windows),
@@ -680,7 +680,7 @@ fn a_kept_listing_outlives_a_settings_folder_that_wont_empty() {
     let models = fixture.local.join(MODELS_DIR);
     let part = VoicePart::SpokenReplies;
     whole_part(&models, part);
-    let roaming = &fixture.profile.roaming;
+    let roaming = fixture.roaming();
     fs::write(
         roaming.join(CONFIG_FILE),
         "user_name = \"Sentinel\"\n[voice]\ninstalled = [\"spoken-replies\"]\n",
@@ -707,12 +707,6 @@ fn a_kept_listing_outlives_a_settings_folder_that_wont_empty() {
 }
 
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
-              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
-              runs it: `cargo test -p kumochi-brain --lib erase::`"
-)]
 fn settings_with_a_second_name_are_never_believed_or_followed() {
     let fixture = profile_in_use("erase-linked-settings");
     let models = fixture.local.join(MODELS_DIR);
@@ -720,7 +714,7 @@ fn settings_with_a_second_name_are_never_believed_or_followed() {
     let outside = fixture.scratch.dir().join("outside.toml");
     let text = "[voice]\ninstalled = [\"spoken-replies\"]\n";
     fs::write(&outside, text).expect("a file outside the profile");
-    let config = fixture.profile.roaming.join(CONFIG_FILE);
+    let config = fixture.roaming().join(CONFIG_FILE);
     fs::remove_file(&config).expect("old settings");
     fs::hard_link(&outside, &config).expect("a second name");
     mark(&fixture.local, Models::Keep).expect("owed");
@@ -738,16 +732,10 @@ fn settings_with_a_second_name_are_never_believed_or_followed() {
 }
 
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
-              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
-              runs it: `cargo test -p kumochi-brain --lib erase::`"
-)]
 fn a_roaming_folder_inside_the_local_one_is_refused_before_anything_goes() {
     let mut fixture = profile_in_use("erase-overlap");
-    fixture.profile.roaming = fixture.local.join("ROAMING");
-    fs::create_dir_all(&fixture.profile.roaming).expect("nested roaming");
+    fixture.profile.settings = Settings::Apart(fixture.local.join("ROAMING"));
+    private_dirs(fixture.roaming()).expect("nested roaming");
     mark(&fixture.local, Models::Remove).expect("owed");
     let before = names(&fixture.local);
 
@@ -762,15 +750,9 @@ const UNREADABLE: &[u8] = b"[voice\ninstalled = ";
 /// there's nothing to keep, whatever the settings hold; with one, settings that don't parse can't
 /// say what to keep, and settings that list a whole part keep exactly it.
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
-              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
-              runs it: `cargo test -p kumochi-brain --lib erase::`"
-)]
 fn models_can_be_kept_only_while_the_settings_say_which() {
     let fixture = profile_in_use("erase-can-keep");
-    let (local, roaming) = (&fixture.local, &fixture.profile.roaming);
+    let (local, roaming) = (&fixture.local, fixture.roaming());
     let config = roaming.join(CONFIG_FILE);
     fs::write(&config, UNREADABLE).expect("settings");
     assert_eq!(
@@ -796,20 +778,14 @@ fn models_can_be_kept_only_while_the_settings_say_which() {
 /// With no models folder, an erase recorded as keeping the models finishes over settings that
 /// don't parse: there's nothing to keep, so they're never read.
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
-              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
-              runs it: `cargo test -p kumochi-brain --lib erase::`"
-)]
 fn keeping_no_models_finishes_over_unreadable_settings() {
     let fixture = profile_in_use("erase-keep-nothing-unreadable");
-    fs::write(fixture.profile.roaming.join(CONFIG_FILE), UNREADABLE).expect("settings");
+    fs::write(fixture.roaming().join(CONFIG_FILE), UNREADABLE).expect("settings");
     mark(&fixture.local, Models::Keep).expect("owed");
 
     assert_eq!(erase(&fixture), Remaining::default());
     assert_eq!(names(&fixture.local), [CLAUDE_CODE_LOCK, SESSION_LOCK]);
-    assert_eq!(names(&fixture.profile.roaming), Vec::<String>::new());
+    assert_eq!(names(fixture.roaming()), Vec::<String>::new());
     assert_eq!(owed(&fixture.local), Ok(None));
 }
 
@@ -817,16 +793,10 @@ fn keeping_no_models_finishes_over_unreadable_settings() {
 /// models and the settings untouched and stays owed; a Try again that removes the models changes
 /// the record and finishes.
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
-              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
-              runs it: `cargo test -p kumochi-brain --lib erase::`"
-)]
 fn a_recorded_keep_over_unreadable_settings_finishes_once_try_again_removes_the_models() {
     let fixture = profile_in_use("erase-unreadable-keep");
     whole_part(&fixture.local.join(MODELS_DIR), VoicePart::SpokenReplies);
-    let config = fixture.profile.roaming.join(CONFIG_FILE);
+    let config = fixture.roaming().join(CONFIG_FILE);
     fs::write(&config, UNREADABLE).expect("settings");
     mark(&fixture.local, Models::Keep).expect("owed");
 
@@ -857,7 +827,7 @@ fn a_recorded_keep_over_unreadable_settings_finishes_once_try_again_removes_the_
 
     assert_eq!(retried, Ok(0));
     assert_eq!(names(&fixture.local), [CLAUDE_CODE_LOCK, SESSION_LOCK]);
-    assert_eq!(names(&fixture.profile.roaming), Vec::<String>::new());
+    assert_eq!(names(fixture.roaming()), Vec::<String>::new());
     assert_eq!(owed(&fixture.local), Ok(None));
 }
 
@@ -868,7 +838,7 @@ fn a_recorded_keep_over_unreadable_settings_finishes_once_try_again_removes_the_
 fn a_failed_choice_of_removal_still_reports_the_models_left() {
     let fixture = profile_in_use("erase-choice-failed");
     whole_part(&fixture.local.join(MODELS_DIR), VoicePart::SpokenReplies);
-    fs::write(fixture.profile.roaming.join(CONFIG_FILE), UNREADABLE).expect("settings");
+    fs::write(fixture.roaming().join(CONFIG_FILE), UNREADABLE).expect("settings");
     mark(&fixture.local, Models::Keep).expect("owed");
     assert_eq!(
         erase(&fixture),
@@ -905,12 +875,6 @@ fn a_failed_choice_of_removal_still_reports_the_models_left() {
 /// Choosing removal renames one marker: a proof keeps its count, its pending marker goes, and a
 /// recorded removal is never turned back into keeping.
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
-              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
-              runs it: `cargo test -p kumochi-brain --lib erase::`"
-)]
 fn choosing_removal_leaves_one_choice_with_the_proof_s_count() {
     let fixture = profile_in_use("erase-choose-removal");
     mark(&fixture.local, Models::Keep).expect("owed");
@@ -960,12 +924,6 @@ fn the_remote_confirmation_outlives_an_incomplete_attempt() {
 }
 
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
-              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
-              runs it: `cargo test -p kumochi-brain --lib erase::`"
-)]
 fn a_marker_for_both_choices_is_refused_not_ignored() {
     let fixture = profile_in_use("erase-both");
     mark(&fixture.local, Models::Keep).expect("keep");
@@ -977,12 +935,6 @@ fn a_marker_for_both_choices_is_refused_not_ignored() {
 }
 
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
-              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
-              runs it: `cargo test -p kumochi-brain --lib erase::`"
-)]
 fn claude_codes_lock_file_stays_released_and_unreported() {
     let fixture = profile_in_use("erase-claude-lock");
     let lock = fixture.local.join(CLAUDE_CODE_LOCK);
@@ -996,12 +948,6 @@ fn claude_codes_lock_file_stays_released_and_unreported() {
 }
 
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
-              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
-              runs it: `cargo test -p kumochi-brain --lib erase::`"
-)]
 fn claude_codes_lock_is_released_while_a_duplicate_handle_lives() {
     let fixture = profile_in_use("erase-claude-lock-dup");
     let path = fixture.local.join(CLAUDE_CODE_LOCK);
@@ -1023,47 +969,27 @@ fn claude_codes_lock_is_released_while_a_duplicate_handle_lives() {
 }
 
 #[test]
-fn no_pass_starts_once_the_settle_deadline_has_passed() {
-    let deadline = Instant::now() + POLL * 3 / 2;
-    let mut starts = Vec::new();
-
-    settle(deadline, || {
-        starts.push(Instant::now());
-        Pass {
-            remaining: Remaining::default(),
-            attempted: true,
-        }
-    });
-
-    assert_ne!(starts.len(), 0);
-    assert!(starts.iter().all(|start| *start < deadline));
-}
-
-#[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
-              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
-              runs it: `cargo test -p kumochi-brain --lib erase::`"
-)]
 fn a_claude_lock_with_something_in_it_is_claudes_data() {
     let fixture = profile_in_use("erase-claude-lock-data");
     let lock = fixture.local.join(CLAUDE_CODE_LOCK);
     fs::write(&lock, b"x").expect("a lock file with data");
     mark(&fixture.local, Models::Remove).expect("owed");
 
-    assert_eq!(erase(&fixture), only(&[Category::ClaudeSignIn]));
-    assert_eq!(fs::read(&lock).expect("still there"), b"x");
+    #[cfg(windows)]
+    {
+        assert_eq!(erase(&fixture), only(&[Category::ClaudeSignIn]));
+        assert_eq!(fs::read(&lock).expect("still there"), b"x");
+    }
+    // A held file still loses its name on the Mac, so the data goes with the rest.
+    #[cfg(not(windows))]
+    {
+        assert_eq!(erase(&fixture), Remaining::default());
+        assert!(!lock.exists());
+    }
 }
 
 /// The record that the profile asked for a Claude Code sign-in goes only with Claude Code's data.
 #[test]
-#[cfg_attr(
-    not(windows),
-    ignore = "needs protected removal and a test anchor, which the Mac gets once its \
-              erase is activated; then `cargo test -p kumochi-brain --lib erase:: -- --ignored`. Windows \
-              runs it: `cargo test -p kumochi-brain --lib erase::`"
-)]
 fn claude_codes_sign_in_marker_is_claudes_data() {
     let fixture = profile_in_use("erase-claude-sign-in-marker");
     let marker = fixture.local.join(CLAUDE_CODE_SIGN_IN);

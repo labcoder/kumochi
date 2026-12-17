@@ -123,6 +123,15 @@ jobs:
             -p kumochi-brain --lib -- platform::protected:: voice::download:: voice_gpu::supervisor:: 2>&1 \
             | tee "$RUNNER_TEMP/mac-models.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/mac-models.log"
+      - name: Delete everything tests
+        run: |
+          set -o pipefail
+          export STORAGE_ADMISSION_FIXTURE_PARENT="$RUNNER_TEMP/erase-fixture-parent"
+          mkdir -m 700 "$STORAGE_ADMISSION_FIXTURE_PARENT"
+          cargo test --locked --offline --no-fail-fast \
+            -p kumochi-brain --lib -- erase:: connections::vault::tests::erase:: 2>&1 \
+            | tee "$RUNNER_TEMP/erase.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/erase.log"
       - name: Shared microphone tests
         run: |
           set -o pipefail
