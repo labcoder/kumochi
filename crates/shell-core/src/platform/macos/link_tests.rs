@@ -106,6 +106,10 @@ impl Os for Child {
             .map_or(Observation::Running, Observation::Reaped)
     }
 
+    fn exit_watch(&mut self) -> Option<crate::platform::child::ExitWatch> {
+        None
+    }
+
     fn kill(&mut self) -> io::Result<()> {
         let blocks = self.script().kill_blocks.take();
         if let Some(blocks) = blocks {

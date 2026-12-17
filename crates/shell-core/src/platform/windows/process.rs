@@ -1,6 +1,7 @@
 //! Starting the brain.
 
 use std::io;
+use std::os::windows::io::{AsHandle as _, AsRawHandle as _};
 use std::os::windows::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -8,12 +9,13 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use kumochi_protocol::constants::{GATE_SHELL_ARG, PARENT_BOUND};
-use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE};
 use windows::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, INFINITE,
+    WaitForSingleObject,
 };
 
-use crate::platform::child::{ChildOwner, Exit, Observation, Os, Report, SpawnWord};
+use crate::platform::child::{ChildOwner, Exit, ExitWatch, Observation, Os, Report, SpawnWord};
 use crate::platform::{Failed, LinkError, Unconnected};
 
 struct GateChild {
@@ -52,6 +54,21 @@ impl Os for GateChild {
             }),
             Err(_) => Observation::Lost,
         }
+    }
+
+    fn exit_watch(&mut self) -> Option<ExitWatch> {
+        // Its own handle, so the owner's reap can close the child's while this one waits.
+        let process = self
+            .process
+            .as_ref()?
+            .as_handle()
+            .try_clone_to_owned()
+            .ok()?;
+        Some(Box::new(move || {
+            // SAFETY: the handle is open for the wait, which only reads it.
+            let _signalled =
+                unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), INFINITE) };
+        }))
     }
 
     fn kill(&mut self) -> io::Result<()> {

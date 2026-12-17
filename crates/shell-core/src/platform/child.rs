@@ -5,11 +5,12 @@
 use std::io;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// How often the owner observes its child. A poll period, not a scheduling bound.
+/// How often the owner observes a child the platform can't watch for its exit, or one whose
+/// watch already fired. A poll period, not a scheduling bound.
 const POLL: Duration = Duration::from_millis(20);
 /// What retirement allows past the owner's own waits for a slow poll or kill.
 const SETTLE_SLACK: Duration = Duration::from_secs(1);
@@ -24,14 +25,37 @@ const QUIT: u8 = 1 << 1;
 
 /// Orders Quit against the spawn claim. Both operations act on this one word, so they're totally
 /// ordered: a claim that lands first owns whatever its spawn produced, and after Quit no claim
-/// succeeds.
+/// succeeds. Quit also wakes every live owner and watchdog that listens, so none polls for it.
 #[derive(Debug, Default)]
-pub(crate) struct SpawnWord(AtomicU8);
+pub(crate) struct SpawnWord(AtomicU8, Mutex<Vec<Weak<Heard>>>);
+
+/// What a custody listening on the word does when Quit is marked. Never waits.
+type Heard = dyn Fn() + Send + Sync;
 
 impl SpawnWord {
-    /// Marks Quit for good. Never waits.
+    /// Marks Quit for good and wakes the custodies listening. Never waits.
     pub(crate) fn quit(&self) {
         self.0.fetch_or(QUIT, Ordering::SeqCst);
+        let listening = std::mem::take(&mut *self.listening());
+        for heard in listening.iter().filter_map(Weak::upgrade) {
+            heard();
+        }
+    }
+
+    /// Runs `heard` once Quit is marked, at once if it already is, for as long as it's held.
+    fn on_quit(&self, heard: &Arc<Heard>) {
+        {
+            let mut listening = self.listening();
+            listening.retain(|listener| listener.strong_count() > 0);
+            listening.push(Arc::downgrade(heard));
+        }
+        if self.quitting() {
+            heard();
+        }
+    }
+
+    fn listening(&self) -> MutexGuard<'_, Vec<Weak<Heard>>> {
+        self.1.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Takes the one spawn permit, only while neither Quit nor another claim is set.
@@ -91,8 +115,27 @@ pub(crate) trait Os: Send + 'static {
     fn spawn(&mut self) -> io::Result<()>;
     /// Waits on the child's exact pid without blocking, retrying interruptions.
     fn poll(&mut self) -> Observation;
+    /// A wait that blocks until the child may have exited, run on a thread of its own; it never
+    /// reaps, so the owner's `poll` stays the one that does. Asked once, right after the spawn
+    /// and before any poll, while the pid is surely still this child's. None when the platform
+    /// can't watch, and the owner polls instead.
+    fn exit_watch(&mut self) -> Option<ExitWatch>;
     /// Requests forced retirement while this owner still has custody.
     fn kill(&mut self) -> io::Result<()>;
+}
+
+/// Blocks until the child may have exited.
+pub(crate) type ExitWatch = Box<dyn FnOnce() + Send>;
+
+/// What wakes the owner before its next deadline.
+#[derive(Clone, Copy, Debug)]
+enum Wake {
+    /// The link retired the child.
+    Retire,
+    /// Quit was marked on the word.
+    Quit,
+    /// The exit watch returned: the child may have exited.
+    Exited,
 }
 
 /// What the owner tells the link, in order: one spawn report, then at most one settlement.
@@ -154,9 +197,7 @@ impl Settled {
 /// does.
 #[derive(Debug)]
 pub(crate) struct ChildOwner {
-    retire: Sender<()>,
-    /// Arms the watchdog from the caller's side, so a stalled owner can't delay it.
-    arm: Sender<()>,
+    wake: Sender<Wake>,
     reports: Receiver<Report>,
     word: Arc<SpawnWord>,
     terminal: Arc<Terminal>,
@@ -168,6 +209,9 @@ pub(crate) struct ChildOwner {
 struct Ending {
     winner: Option<Settled>,
     hook: Option<Box<dyn FnOnce(Settled) + Send>>,
+    /// Retirement began, by the link or Quit: the watchdog's bound runs from the spawn's
+    /// confirmation or from now, whichever is later.
+    armed: bool,
 }
 
 /// Custody's one terminal point, shared by the owner, its watchdog and the link.
@@ -180,6 +224,12 @@ struct Terminal {
 impl Terminal {
     fn lock(&self) -> MutexGuard<'_, Ending> {
         self.ending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Arms the watchdog from the caller's side, so a stalled owner can't delay it. Never waits.
+    fn arm(&self) {
+        self.lock().armed = true;
+        self.ended.notify_all();
     }
 
     /// Ends custody once, as `settled`: under the lock, only a reap frees the claim, so after
@@ -215,6 +265,12 @@ impl Terminal {
     }
 }
 
+impl Drop for ChildOwner {
+    fn drop(&mut self) {
+        self.retire();
+    }
+}
+
 impl std::fmt::Debug for Ending {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Ending")
@@ -231,25 +287,42 @@ impl ChildOwner {
     /// # Errors
     /// Fails when the thread can't start; then nothing was claimed or spawned.
     pub(crate) fn start(os: impl Os, word: Arc<SpawnWord>, wait: Duration) -> io::Result<Self> {
-        let (retire, retires) = mpsc::channel();
+        let (wake, wakes) = mpsc::channel();
         let (report, reports) = mpsc::channel();
-        let (arm, armed) = mpsc::channel();
         let (confirm, confirmed) = mpsc::channel();
         let terminal = Arc::<Terminal>::default();
-        let (watched, watching, watch_report) =
-            (Arc::clone(&word), Arc::clone(&terminal), report.clone());
+        // Held by both threads, so Quit reaches them for as long as either runs.
+        let heard: Arc<Heard> = {
+            let (wake, terminal) = (wake.clone(), Arc::clone(&terminal));
+            Arc::new(move || {
+                let _gone = wake.send(Wake::Quit);
+                terminal.arm();
+            })
+        };
+        word.on_quit(&heard);
+        let (watched, watching, watch_report, listening) = (
+            Arc::clone(&word),
+            Arc::clone(&terminal),
+            report.clone(),
+            Arc::clone(&heard),
+        );
         // Ends once custody has.
         thread::Builder::new()
             .name("brain child watchdog".to_owned())
-            .spawn(move || watch(&confirmed, &armed, &watched, &watching, &watch_report, wait))?;
-        let (owned, ends) = (Arc::clone(&word), Arc::clone(&terminal));
+            .spawn(move || {
+                let _listening = listening;
+                watch(&confirmed, &watched, &watching, &watch_report, wait);
+            })?;
+        let (owned, ends, exited) = (Arc::clone(&word), Arc::clone(&terminal), wake.clone());
         // Detached: after Unsettled it keeps reaping for as long as the shell lives.
         thread::Builder::new()
             .name("brain child".to_owned())
-            .spawn(move || own(os, &owned, wait, retires, &report, &confirm, &ends))?;
+            .spawn(move || {
+                let _listening = heard;
+                own(os, &owned, wait, (&wakes, exited), &report, &confirm, &ends);
+            })?;
         Ok(Self {
-            retire,
-            arm,
+            wake,
             reports,
             word,
             terminal,
@@ -289,9 +362,9 @@ impl ChildOwner {
     /// Starts bounded retirement of a live child, and its bound once the child is confirmed.
     /// Never waits.
     pub(crate) fn retire(&self) {
-        // A finished owner or watchdog has nothing left to retire or bound.
-        let _bounded = self.arm.send(());
-        let _settled = self.retire.send(());
+        self.terminal.arm();
+        // A finished owner has nothing left to retire.
+        let _settled = self.wake.send(Wake::Retire);
     }
 
     /// The spawn report, which the owner sends right after its single spawn attempt.
@@ -340,7 +413,7 @@ fn own(
     mut os: impl Os,
     word: &SpawnWord,
     wait: Duration,
-    retires: Receiver<()>,
+    (wakes, exited): (&Receiver<Wake>, Sender<Wake>),
     report: &Sender<Report>,
     confirm: &Sender<()>,
     terminal: &Terminal,
@@ -356,7 +429,16 @@ fn own(
     let _unheard = report.send(Report::Spawned);
     // Only a confirmed child is bounded; a watchdog that's gone has nothing left to bound.
     let _bounded = confirm.send(());
-    let mut retires = Some(retires);
+    // Until its watch returns, the owner sleeps between deadlines instead of polling.
+    let mut watched = os.exit_watch().is_some_and(|watch| {
+        thread::Builder::new()
+            .name("brain child exit".to_owned())
+            .spawn(move || {
+                watch();
+                let _gone = exited.send(Wake::Exited);
+            })
+            .is_ok()
+    });
     let mut retiring = false;
     let mut retirement_refused = false;
     let mut phase = Phase::Watching;
@@ -393,26 +475,31 @@ fn own(
             }
             phase => phase,
         };
-        match retires.as_ref().map(|retires| retires.recv_timeout(POLL)) {
-            Some(Ok(())) => retiring = true,
-            Some(Err(RecvTimeoutError::Timeout)) => {}
-            Some(Err(RecvTimeoutError::Disconnected)) => {
-                retiring = true;
-                retires = None;
+        let woke = match phase {
+            Phase::Grace(deadline) | Phase::Killed(deadline) => {
+                wakes.recv_timeout(deadline.saturating_duration_since(Instant::now()))
             }
-            None => thread::sleep(POLL),
+            _ if watched => wakes.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            _ => wakes.recv_timeout(POLL),
+        };
+        match woke {
+            Ok(Wake::Retire) => retiring = true,
+            Ok(Wake::Exited) => watched = false,
+            Ok(Wake::Quit) | Err(RecvTimeoutError::Timeout) => {}
+            // The listener holds a sender while this thread runs, so this can't come; if it
+            // did, polling on is the safe side.
+            Err(RecvTimeoutError::Disconnected) => thread::sleep(POLL),
         }
     }
 }
 
 /// Bounds retirement of a confirmed child without the owner. It waits for the owner to confirm
 /// the spawn and ends quietly when the spawn is refused or the owner ends first. Then, armed by
-/// the caller's retire, a dropped owner handle or Quit seen on the word, it ends custody as
+/// the caller's retire, a dropped owner handle or Quit on the word, it ends custody as
 /// `Unsettled` if custody is still open at [`retirement`]'s bound, even while the owner is
-/// stuck in a poll or a kill.
+/// stuck in a poll or a kill. It sleeps until one of those, or the end of custody, wakes it.
 fn watch(
     confirmed: &Receiver<()>,
-    armed: &Receiver<()>,
     word: &SpawnWord,
     terminal: &Terminal,
     report: &Sender<Report>,
@@ -421,16 +508,16 @@ fn watch(
     if confirmed.recv().is_err() {
         return;
     }
-    loop {
-        // shortcut: Quit is seen by polling the shared word, since its setter never waits;
-        // a per-owner wake would avoid the poll if the link ever holds many children.
-        match armed.recv_timeout(POLL) {
-            Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) if terminal.lock().winner.is_some() => return,
-            Err(RecvTimeoutError::Timeout) if word.quitting() => break,
-            Err(RecvTimeoutError::Timeout) => {}
-        }
+    let ending = terminal
+        .ended
+        .wait_while(terminal.lock(), |ending| {
+            ending.winner.is_none() && !ending.armed
+        })
+        .unwrap_or_else(PoisonError::into_inner);
+    if ending.winner.is_some() {
+        return;
     }
+    drop(ending);
     let by = Instant::now() + retirement(wait);
     let ending = terminal.lock();
     let (ending, _timeout) = terminal
@@ -512,11 +599,14 @@ mod tests {
         killable: bool,
         kill_fails: bool,
         lost: bool,
+        /// The exit watch returns at once, as a failed platform wait does.
+        watch_fails: bool,
         spawn_gate: Option<Gate>,
         poll_gate: Option<Gate>,
         kill_gate: Option<Gate>,
         auto_reaps_gate: Option<Gate>,
         spawns: u32,
+        polls: u32,
         kills: u32,
         killed_at: Option<Instant>,
         reaped: bool,
@@ -624,6 +714,7 @@ mod tests {
             let gate = self.script().poll_gate.take();
             Self::pass(gate);
             let mut script = self.script();
+            script.polls += 1;
             if script.reaped {
                 script.forbidden += 1;
                 return Observation::Lost;
@@ -642,6 +733,24 @@ mod tests {
             } else {
                 Observation::Running
             }
+        }
+
+        /// Returns once the scripted exit is due, the wait fails, or the test let the fake go.
+        fn exit_watch(&mut self) -> Option<ExitWatch> {
+            let script = Arc::downgrade(&self.0);
+            Some(Box::new(move || {
+                while let Some(script) = script.upgrade() {
+                    {
+                        let script = script.lock().unwrap_or_else(PoisonError::into_inner);
+                        let due = script.exits.is_some_and(|(at, _)| Instant::now() >= at);
+                        if due || script.lost || script.reaped || script.watch_fails {
+                            return;
+                        }
+                    }
+                    drop(script);
+                    thread::sleep(Duration::from_millis(2));
+                }
+            }))
         }
 
         fn kill(&mut self) -> io::Result<()> {
@@ -843,6 +952,67 @@ mod tests {
         assert_eq!((script.kills, script.forbidden), (0, 0), "never signalled");
         drop(script);
         assert!(claimable(&word), "the claim is free after the reap");
+    }
+
+    /// A running child the platform watches is looked at once, then not again until something
+    /// happens: its exit wakes the owner, which reaps it at once. Mutations: poll on a period
+    /// while watched; sleep through the watch's wake.
+    #[test]
+    fn a_watched_child_is_polled_only_when_something_happens() {
+        let word = Arc::new(SpawnWord::default());
+        let fake = Fake::default();
+        let owner = started(&fake, &word);
+        thread::sleep(WAIT * 5);
+        assert_eq!(
+            fake.script().polls,
+            1,
+            "one look after the spawn, then none"
+        );
+        fake.script().exits = Some((Instant::now(), Exit::Code(0)));
+        let report = owner.next(Instant::now() + WAIT * 2);
+        assert!(
+            matches!(
+                report,
+                Some(Report::Settled(Settled::Reaped(Exit::Code(0))))
+            ),
+            "{report:?}"
+        );
+        assert_eq!(fake.script().polls, 2, "the exit's one look reaped it");
+    }
+
+    /// A watch that ends while the child runs leaves the owner polling, so a later exit is still
+    /// reaped. Mutation: keep sleeping on the watch after it returned.
+    #[test]
+    fn a_watch_that_ends_early_falls_back_to_polling() {
+        let word = Arc::new(SpawnWord::default());
+        let fake = Fake::with(|s| s.watch_fails = true);
+        let owner = started(&fake, &word);
+        thread::sleep(WAIT);
+        fake.script().exits = Some((Instant::now(), Exit::Code(3)));
+        let report = owner.next(Instant::now() + WAIT * 2);
+        assert!(
+            matches!(
+                report,
+                Some(Report::Settled(Settled::Reaped(Exit::Code(3))))
+            ),
+            "{report:?}"
+        );
+    }
+
+    /// Quit wakes an owner asleep on its child's watch, which then retires the child itself.
+    /// Mutation: Quit arms only the watchdog, which ends custody unsettled at its bound.
+    #[test]
+    fn a_quit_wakes_a_watched_owner_to_retire_its_child() {
+        let word = Arc::new(SpawnWord::default());
+        let fake = Fake::with(|s| s.killable = true);
+        let owner = started(&fake, &word);
+        thread::sleep(WAIT);
+        word.quit();
+        assert!(matches!(
+            next(&owner),
+            Report::Settled(Settled::Reaped(Exit::Signal(9)))
+        ));
+        assert_eq!(fake.script().kills, 1);
     }
 
     #[test]
@@ -1068,6 +1238,9 @@ mod tests {
         }
         fn poll(&mut self) -> Observation {
             self.0.poll()
+        }
+        fn exit_watch(&mut self) -> Option<ExitWatch> {
+            self.0.exit_watch()
         }
         fn kill(&mut self) -> io::Result<()> {
             self.0.kill()
@@ -1357,13 +1530,11 @@ mod tests {
             terminal.end(Settled::Reaped(Exit::Code(0)), None, &word),
             (Settled::Reaped(Exit::Code(0)), true)
         );
-        let (retire, _retires) = mpsc::channel();
-        let (arm, _armed) = mpsc::channel();
+        let (wake, _wakes) = mpsc::channel();
         let (report, reports) = mpsc::channel::<Report>();
         drop(report);
         let owner = ChildOwner {
-            retire,
-            arm,
+            wake,
             reports,
             word: Arc::clone(&word),
             terminal,
@@ -1405,13 +1576,11 @@ mod tests {
 
     #[test]
     fn settle_with_its_owner_thread_gone_is_unsettled_at_once() {
-        let (retire, _retires) = mpsc::channel();
+        let (wake, _wakes) = mpsc::channel();
         let (report, reports) = mpsc::channel::<Report>();
         drop(report);
-        let (arm, _armed) = mpsc::channel();
         let owner = ChildOwner {
-            retire,
-            arm,
+            wake,
             reports,
             word: Arc::default(),
             terminal: Arc::default(),
