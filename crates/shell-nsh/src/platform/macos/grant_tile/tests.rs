@@ -7,10 +7,6 @@ use nsh_platform_macos::objc2_app_kit::NSPasteboardWriting as _;
 use super::*;
 
 #[path = "../../../../../../tests/support/scratch.rs"]
-#[expect(
-    clippy::print_stderr,
-    reason = "the shared fixture reports cleanup failures during unwind"
-)]
 mod scratch;
 
 #[test]
