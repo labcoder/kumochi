@@ -239,8 +239,10 @@ open, and the band alone once a panel grew from the peek. Only the pill's rectan
 beyond the work area. The wider band or corridor stops at the menu bar and any side Dock.
 Kumo's illustration adds no hit pixels. A short press released in the gap
 below the mark reports the leave skipped during the press, starting the usual hover grace.
-Each placement updates the same panel's frame and mask before reporting the geometry. A hidden
-or misframed panel owns nothing. Its view takes the first click without activating the app and tracks the
+The input panel keeps the full open extent even at rest: on a resize, AppKit can report a new
+frame before the next click uses it. A presentation displays and flushes the changed pixels
+before reporting the geometry. Hide clears the pixels before ordering the panel out.
+A hidden or misframed panel owns nothing. Its view takes the first click without activating the app and tracks the
 pointer while another app is active. Each move, press, drag and release goes through the shared
 `PeekPointer` over shell-core's `hit_with_action`, as on Windows: entering and leaving the owned
 shapes tell `HoverEntered` and `HoverLeft`, a click on the card or corridor `PeekClicked`, and one

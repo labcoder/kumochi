@@ -123,7 +123,7 @@ fn the_mask_matches_the_shared_rows_including_every_card_corner() {
                 let g = DockGeometry::new(position, area, scale, Some(visibility)).unwrap();
                 let regions = Regions::requested(Some(&g));
                 let [x, y, width, height] = g.shapes.bounds();
-                let bounds = regions.bounds().expect("visible mask");
+                let bounds = regions.bounds.expect("visible mask");
                 let mut painted = vec![false; usize::try_from(width + 2).unwrap()];
                 for row in y - 1..=y + height {
                     painted.fill(false);
@@ -162,6 +162,38 @@ fn a_tracking_notice_checks_the_live_point_not_the_rectangle_it_crossed() {
 }
 
 #[test]
+fn the_mask_changes_without_resizing_the_input_window() {
+    for scale in [1.0, 2.0] {
+        for position in [
+            Position::TopCenter,
+            Position::BottomRight,
+            Position::MiddleLeft,
+        ] {
+            let mut g =
+                DockGeometry::new(position, WITH_MENU, scale, Some(Visibility::Open)).unwrap();
+            let open = Regions::requested(Some(&g));
+            let [x, y, width, height] = g.shapes.card().rect;
+            let card = [x + width / 2, y + height / 2];
+            let painted = |regions: Regions, g: &DockGeometry| {
+                regions
+                    .spans(g, card[1])
+                    .any(|[l, r]| (l..r).contains(&card[0]))
+            };
+            assert!(painted(open, &g));
+            g.visibility = Some(Visibility::Rest);
+            let rest = Regions::requested(Some(&g));
+            assert!(!painted(rest, &g));
+            assert_eq!(rest.bounds, open.bounds, "only the pixels change");
+            g.visibility = Some(Visibility::Open);
+            g.panel = Some(1);
+            let grown = Regions::requested(Some(&g));
+            assert!(!painted(grown, &g));
+            assert_eq!(grown.bounds, open.bounds);
+        }
+    }
+}
+
+#[test]
 fn a_stationary_point_loses_the_card_when_the_mask_shrinks() {
     let mut pointer = Pointer::default();
     let open = placed(Visibility::Open);
@@ -174,7 +206,7 @@ fn a_stationary_point_loses_the_card_when_the_mask_shrinks() {
     assert_eq!(pointer.regions.spans(&grown, CARD[1]).next(), None);
     assert_eq!(pointer.to(Some(open), Some(CARD)), ENTERED);
     assert_eq!(pointer.to(None, Some(CARD)), LEFT);
-    assert_eq!(pointer.regions.bounds(), None);
+    assert_eq!(pointer.regions.bounds, None);
 }
 
 /// The top-centre bar let go where it stays, under `stamp`.
@@ -276,7 +308,7 @@ fn approaching_either_side_of_the_cutout_reveals_the_peek_without_taking_menu_cl
                 })
                 .collect::<Vec<_>>();
             assert_eq!(covering, [PanelInput::HoverOnly]);
-            assert!(contains(pointer.regions.bounds().unwrap(), edge));
+            assert!(contains(pointer.regions.bounds.unwrap(), edge));
             assert_eq!(pointer.regions.spans(&g, edge[1]).next(), None);
             assert_eq!(pointer.target(edge), None);
             assert_eq!(pointer.at(Contact::Moved(outside), AWAY), LEFT);
@@ -346,6 +378,7 @@ fn a_hidden_or_misframed_panel_cannot_synthesize_hover_beside_a_live_card() {
             confirmed(card, frame(card), Some(frame(card))),
         ],
         approach: None,
+        bounds: None,
     };
     let mut pointer = Pointer::default();
     assert_eq!(pointer.to(Some(g), Some([1000, 2])), ENTERED);

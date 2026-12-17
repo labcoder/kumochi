@@ -48,26 +48,10 @@ enum PanelInput {
 struct Regions {
     clicks: [Option<[i32; 4]>; 3],
     approach: Option<[i32; 4]>,
+    bounds: Option<[i32; 4]>,
 }
 
 impl Regions {
-    fn bounds(&self) -> Option<[i32; 4]> {
-        self.clicks
-            .into_iter()
-            .chain([self.approach])
-            .flatten()
-            .reduce(|[x, y, w, h], [a, b, c, d]| {
-                let left = x.min(a);
-                let top = y.min(b);
-                [
-                    left,
-                    top,
-                    (x + w).max(a + c) - left,
-                    (y + h).max(b + d) - top,
-                ]
-            })
-    }
-
     /// Intersect the shared rows with the Mac's menu and side Dock limits. Never paint the
     /// hover-only approach. The mark can overlap the clipped band; the painter copies alpha.
     fn spans(&self, g: &DockGeometry, y: i32) -> impl Iterator<Item = [i32; 2]> {
@@ -84,12 +68,28 @@ impl Regions {
     }
 
     fn requested(g: Option<&DockGeometry>) -> Self {
-        let Some(g) = g else {
+        let Some(g) = g.filter(|g| g.visibility.is_some()) else {
             return Self::default();
         };
+        // A resized window can still receive a click in its old frame after AppKit reports
+        // the new one. Keep the full extent even at rest and change only its pixels.
+        let mut bounds = g.shapes.bounds();
+        let approach = approach(g);
+        if let Some([a, b, c, d]) = approach {
+            let [x, y, w, h] = bounds;
+            let left = x.min(a);
+            let top = y.min(b);
+            bounds = [
+                left,
+                top,
+                (x + w).max(a + c) - left,
+                (y + h).max(b + d) - top,
+            ];
+        }
         Self {
             clicks: owned(g),
-            approach: approach(g),
+            approach: approach.filter(|_| g.preview.is_none() && g.panel.is_none()),
+            bounds: Some(bounds),
         }
     }
 
@@ -106,10 +106,6 @@ impl Regions {
 }
 
 fn approach(g: &DockGeometry) -> Option<[i32; 4]> {
-    g.visibility?;
-    if g.preview.is_some() || g.panel.is_some() {
-        return None;
-    }
     let top = g.area.top?;
     let [left, right, bottom] = top.cutout?;
     let [_, y, width, height] = g.shapes.pill().rect;
@@ -589,7 +585,8 @@ mod native {
     use nsh_platform_macos::objc2_app_kit::{
         NSApplication, NSBackingStoreType, NSColor, NSEvent, NSEventMask,
         NSEventTrackingRunLoopMode, NSPanel, NSResponder, NSStatusWindowLevel, NSTrackingArea,
-        NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
+        NSTrackingAreaOptions, NSView, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
+        NSWindowStyleMask,
     };
     use nsh_platform_macos::objc2_foundation::{
         NSDate, NSObject, NSObjectNSDelayedPerforming, NSPoint, NSRect,
@@ -761,6 +758,7 @@ mod native {
         let view = view(mtm, input);
         if ALPHA_PANEL {
             view.setWantsLayer(true);
+            panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
             panel.setAcceptsMouseMovedEvents(true);
         } else {
             panel.setIgnoresMouseEvents(input == PanelInput::HoverOnly);

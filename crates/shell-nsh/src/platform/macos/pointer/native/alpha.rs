@@ -53,6 +53,21 @@ pub(super) fn draw(view: &NSView) {
     }
 }
 
+fn display(panel: &NSPanel, view: &NSView, mask: Option<Mask>) {
+    MASK.set(mask);
+    view.setNeedsDisplay(true);
+    view.displayIfNeeded();
+    panel.display();
+    CATransaction::flush();
+}
+
+fn hide(panel: &NSPanel) {
+    if let Some(view) = panel.contentView() {
+        display(panel, &view, None);
+    }
+    panel.orderOut(None);
+}
+
 pub(super) fn show(
     mtm: MainThreadMarker,
     slot: &mut Option<Retained<NSPanel>>,
@@ -62,7 +77,7 @@ pub(super) fn show(
 ) -> bool {
     let wanted = g
         .zip(primary)
-        .zip(regions.bounds())
+        .zip(regions.bounds)
         .and_then(|((dock, primary), bounds)| {
             let frame = dock::frame(bounds, dock.scale, primary)?;
             Some((
@@ -76,9 +91,8 @@ pub(super) fn show(
             ))
         });
     let Some((mask, frame, visual)) = wanted else {
-        MASK.set(None);
         if let Some(panel) = slot {
-            panel.orderOut(None);
+            hide(panel);
         }
         return false;
     };
@@ -87,10 +101,8 @@ pub(super) fn show(
         panel.orderOut(None);
         return false;
     };
-    CATransaction::begin();
-    CATransaction::setDisableActions(true);
-    MASK.set(Some(mask));
     if panel.frame() != frame {
+        MASK.set(None);
         panel.setFrame_display(frame, false);
     }
     if let Some(previous) = APPROACH.take() {
@@ -104,16 +116,15 @@ pub(super) fn show(
             NSTrackingAreaOptions::MouseEnteredAndExited | NSTrackingAreaOptions::ActiveAlways,
         )));
     }
-    view.setNeedsDisplay(true);
-    view.displayIfNeeded();
-    panel.orderWindow_relativeTo(NSWindowOrderingMode::Below, visual);
-    CATransaction::commit();
-    CATransaction::flush();
+    if !panel.isVisible() {
+        panel.orderWindow_relativeTo(NSWindowOrderingMode::Below, visual);
+    }
+    display(panel, &view, Some(mask));
     if !panel.isVisible()
         || panel.frame() != frame
         || panel.backingScaleFactor().to_bits() != f64::from(mask.dock.scale).to_bits()
     {
-        panel.orderOut(None);
+        hide(panel);
         return false;
     }
     true
