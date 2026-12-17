@@ -77,7 +77,7 @@ fn an_unanswered_erase_fences_every_write_and_a_restart_is_no_lost_brain() {
         thread: Some(ThreadId(1)),
         text: "after the erase".into(),
     };
-    assert!(!link.handle.send_data(&session, turn));
+    assert!(link.handle.send_data(&session, turn).is_err());
     let (_, mut history) = crate::threads::Threads::bounded_pair();
     history.connected();
     history.show_for(Some(ThreadId(1)));

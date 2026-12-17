@@ -57,13 +57,6 @@ mod logging;
 #[expect(unsafe_code, reason = "reads the Core Audio host clock")]
 pub mod microphone;
 mod pair;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Mac capture reads the permission from its own pull request"
-    )
-)]
 #[expect(
     unsafe_code,
     reason = "reads the microphone permission through AVFAudio"

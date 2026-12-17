@@ -719,6 +719,9 @@ pub enum ClearChatOutcome {
     },
     /// The clean copy is installed and leftover files have been removed.
     Complete,
+    /// The chat's rows are gone, but this build can't remove its remaining copies from the
+    /// disk. They stay until a build that can purge removes them.
+    CleanupUnsupported,
 }
 
 /// What a thread's delete came to.

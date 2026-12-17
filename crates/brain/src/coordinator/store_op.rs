@@ -1,8 +1,8 @@
 //! What the core loop asks of the store thread, and the answer a failed write gets.
 
 use kumochi_protocol::message::{
-    ClearChatOutcome, Content, DataToShell, Deleted, EventId, HeldScreen, ModelChoice, PageOf,
-    RunId, SceneId, Step, ThreadId, ThreadTitle, WorkingTask,
+    Content, DataToShell, Deleted, EventId, HeldScreen, ModelChoice, PageOf, RunId, SceneId, Step,
+    ThreadId, ThreadTitle, WorkingTask,
 };
 
 use std::{fmt, ops::Deref};
@@ -285,7 +285,7 @@ fn unspoken_chat_debug_redacts_text_and_bytes() {
     crate::test_support::assert_no_preview(&printed, MARKER);
 }
 
-use super::Input;
+use super::{Input, MainChatStored};
 use crate::store::{Generation, RunEnd, SceneTarget, TitleSource};
 
 /// The local server a turn arrived under.
@@ -685,7 +685,7 @@ impl StoreOp {
             },
             Self::ClearMain { key, .. } => Input::MainChatStored {
                 key: *key,
-                outcome: ClearChatOutcome::Failed,
+                outcome: MainChatStored::Failed,
             },
             Self::EraseAdmits { key } => Input::EraseChecked {
                 key: *key,

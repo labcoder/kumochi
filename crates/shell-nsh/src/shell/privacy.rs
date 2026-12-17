@@ -77,6 +77,7 @@ impl Shell {
             None | Some(ClearChatUpdate::Complete) => return,
             Some(ClearChatUpdate::Busy) => Some(Text::ClearChatBusy),
             Some(ClearChatUpdate::Failed) => Some(Text::ClearChatFailed),
+            Some(ClearChatUpdate::CleanupUnsupported) => Some(Text::ClearChatRemnantsStay),
             Some(ClearChatUpdate::CleanupPending { thread, credit }) => {
                 if credit != 0
                     && let Some(session) = &self.session

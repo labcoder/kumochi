@@ -680,6 +680,10 @@ impl MicOwner {
         Self::start_reserved(generation.reserve()?, session)
     }
 
+    /// Whether this system can capture at all; everywhere else `start_reserved` refuses with
+    /// `Unsupported`.
+    pub const CAPTURES: bool = cfg!(windows);
+
     /// Starts a generation whose single start was claimed (see [`Generation::reserve`]).
     #[cfg(windows)]
     pub fn start_reserved(

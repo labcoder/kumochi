@@ -45,8 +45,8 @@ impl AppearanceFields {
 use voice::VoiceFeedback;
 pub use voice::{STT_UNLOAD_OPTIONS, VoiceAction, VoiceIntent};
 pub use voice_section::{
-    Microphone, MicrophoneDevice, VoiceHost, VoiceModel, VoiceModels, VoicePlatformAction,
-    VoicePreference, VoiceSection,
+    Microphone, MicrophoneAccess, MicrophoneDevice, VoiceHost, VoiceModel, VoiceModels,
+    VoicePlatformAction, VoicePreference, VoiceSection,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,6 +241,7 @@ pub struct Settings {
     stt_send_failed: bool,
     hold_to_talk_send_error: Option<Text>,
     talk_back_send_error: Option<Text>,
+    show_screen_send_error: Option<Text>,
     talk_back_deferred: bool,
     appearance_send_failed: Option<AppearanceChange>,
     /// Each catalog on offer, in picker order.
@@ -923,9 +924,16 @@ impl Settings {
         self.stt_send_failed = false;
         self.hold_to_talk_send_error = None;
         self.talk_back_send_error = None;
+        self.show_screen_send_error = None;
         self.talk_back_deferred = false;
         self.appearance_send_failed = None;
         self.pending.clear();
+        if self
+            .notice_slot
+            .is_some_and(|slot| matches!(slot, Slot::ShowScreen(_)))
+        {
+            self.clear_notice();
+        }
         self.quit_warning_answer = None;
         self.quit_warning_error = None;
         self.models.clear();

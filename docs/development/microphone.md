@@ -359,7 +359,10 @@ the microphone permission before it creates any audio object.
 granted; undetermined, denied and any unknown value end the hold as
 `MicError::Permission`, and on macOS 13 and older the class is absent and capture
 refuses the same way. The voice reducer shows that as the existing microphone
-unavailable text. Nothing calls it yet: Mac capture adopts it in its own change.
+unavailable text. Capture doesn't call it yet: Mac capture adopts it in its own change.
+`permission::read` is the same read without that fallback: none when the class is absent or
+the value undocumented. The Voice settings' microphone row shows that as unsupported, and
+System Settings' Microphone pane opens only for a real denial.
 
 Compilation, native permissions/device/rate/stop behavior and hot-path allocation,
 latency and memory measurements still require their separately approved checks.

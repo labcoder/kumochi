@@ -97,6 +97,7 @@ fn run_with(
         first_retry: Duration::from_secs(600),
         last_retry: Duration::from_secs(600),
         free_space: |_| Ok(u64::MAX),
+        store_swap: crate::platform::STORE_SWAP,
         attempts: Some(heard),
         observed: Some(observed),
         gates: Some(gates_heard),

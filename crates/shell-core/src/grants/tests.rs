@@ -784,3 +784,15 @@ fn the_revision_rises_only_when_the_row_changes() {
     press(&mut grants, Grant::Keys, How::Main);
     assert_eq!(revision(&grants, Grant::Keys), drawn + 1);
 }
+
+/// The machine names its open attempt for whichever row, until it ends. Mutation: name the
+/// attempt only for one grant, or keep it after it ends.
+#[test]
+fn the_open_attempt_is_named_until_it_ends() {
+    let mut grants = read_as(Grant::Keys, OFF);
+    assert_eq!(grants.open(), None);
+    let (id, _) = press(&mut grants, Grant::Keys, How::Main);
+    assert_eq!(grants.open(), Some(id));
+    grants.end(id, End::NotNow);
+    assert_eq!(grants.open(), None);
+}
