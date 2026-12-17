@@ -24,6 +24,7 @@ const INSTRUCTIONS: &str = include_str!("../../prompts/instructions.md");
 const REPAIR_NOTES: &str = include_str!("../../prompts/repair-notes.md");
 const KUMO_ROLE: &str = include_str!("../../prompts/kumo.md");
 const TASK_ROLE: &str = include_str!("../../prompts/task.md");
+const HELP: &str = include_str!("../../prompts/help.md");
 
 /// The round being built.
 #[derive(Clone, Copy, Debug)]
@@ -649,7 +650,7 @@ fn quote(
     }))
 }
 
-/// The instructions for `run`: its names and role, read once when the run started.
+/// The instructions for `run`: its names, help and role, read once when the run started.
 pub(super) fn instructions(run: &RunSnapshot) -> String {
     let role = match run.origin {
         Origin::Kumo => KUMO_ROLE,
@@ -661,7 +662,7 @@ pub(super) fn instructions(run: &RunSnapshot) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     let role = role.lines().collect::<Vec<_>>().join("\n");
-    fill(
+    let mut instructions = fill(
         &template,
         &[
             ("{product}", DISPLAY_NAME),
@@ -669,7 +670,12 @@ pub(super) fn instructions(run: &RunSnapshot) -> String {
             ("{user}", run.user.as_ref().map_or("", |user| user.as_str())),
             ("{role}", role.trim_end()),
         ],
-    )
+    );
+    if let Some(help) = &run.help_instructions {
+        instructions.push_str("\n\n");
+        instructions.push_str(fill(HELP, &[("{help}", help.as_str())]).trim_end());
+    }
+    instructions
 }
 
 fn turn_instructions(run: &RunSnapshot, tools: &[super::ToolSchema]) -> String {

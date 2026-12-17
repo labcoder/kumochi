@@ -4,9 +4,9 @@ use std::collections::VecDeque;
 use std::fmt;
 
 use kumochi_protocol::message::{
-    AssistantName, ConnectionKind, DockPosition, ErrorKey, MaxFrameRate, MicrophoneId, ModelChoice,
-    ModelInfo, NameError, OnboardingStep, SettingsOp, SettingsView, SttUnload, UserError, UserName,
-    VoiceView,
+    AssistantName, ConnectionKind, DockPosition, ErrorKey, HelpError, HelpInstructions,
+    MaxFrameRate, MicrophoneId, ModelChoice, ModelInfo, NameError, OnboardingStep, SettingsOp,
+    SettingsView, SttUnload, UserError, UserName, VoiceView,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -78,6 +78,8 @@ enum Draft {
 pub enum Error {
     #[error("{0}")]
     Validation(NameError),
+    #[error("{0}")]
+    Help(HelpError),
     #[error("the brain refused the settings change")]
     Brain(UserError),
     #[error("the brain is offline")]
@@ -90,6 +92,7 @@ impl Error {
             Self::Validation(NameError::Empty) => strings.get(Text::RenameEmpty),
             Self::Validation(NameError::TooLong) => strings.get(Text::RenameNameTooLong),
             Self::Validation(NameError::NotOneLine) => strings.get(Text::RenameOneLine),
+            Self::Help(error) => strings.help_error(*error),
             Self::Brain(error) => strings.error(error),
             Self::Offline => strings.get(Text::SettingsUnavailable),
         }
@@ -149,6 +152,8 @@ enum Slot {
     Onboarding,
     /// `CompleteOnboardingStep`: no field, and never counted as the finish.
     OnboardingStep,
+    /// The help box, which has a draft of its own rather than a name [`Field`].
+    Help,
 }
 
 impl Slot {
@@ -169,7 +174,8 @@ impl Slot {
             | (Self::QuitWarning(_), Self::QuitWarning(_))
             | (Self::Model, Self::Model)
             | (Self::Onboarding, Self::Onboarding)
-            | (Self::OnboardingStep, Self::OnboardingStep) => true,
+            | (Self::OnboardingStep, Self::OnboardingStep)
+            | (Self::Help, Self::Help) => true,
             _ => false,
         }
     }
@@ -191,7 +197,8 @@ impl Slot {
             | Self::Voice(..)
             | Self::Model
             | Self::Onboarding
-            | Self::OnboardingStep => None,
+            | Self::OnboardingStep
+            | Self::Help => None,
         }
     }
 }
@@ -231,6 +238,8 @@ pub struct Settings {
     notice_slot: Option<Slot>,
     assistant: FieldState,
     user: FieldState,
+    /// The help box's draft, saved like a name but bounded as free text.
+    help: FieldState,
     pending: VecDeque<Pending>,
     quit_warning_answer: Option<QuitWarningAnswer>,
     quit_warning_error: Option<UserError>,
@@ -278,11 +287,48 @@ impl Settings {
                 state.error = None;
             }
         }
+        if self.help.error == Some(Error::Offline) {
+            self.help.error = None;
+        }
         self.view_generation = Some(generation);
         let _completion = self.set_view(view, update);
         true
     }
 
+    /// Keeps the help box's saved text current, leaving an unsaved draft or a save in flight.
+    fn sync_help(&mut self, view: &SettingsView) {
+        let sync = !self.help.saving && !self.help_editing();
+        view.help_instructions
+            .as_ref()
+            .map_or("", HelpInstructions::as_str)
+            .clone_into(&mut self.help.authoritative);
+        if sync {
+            self.help.value.clone_from(&self.help.authoritative);
+        }
+    }
+
+    /// Settles an answered help save; true when `pending` was the help box's. A refused save keeps
+    /// the draft so it can be retried, and only a saved one or Esc restores the saved text.
+    fn settle_help(&mut self, pending: &Pending) -> bool {
+        if pending.slot != Slot::Help {
+            return false;
+        }
+        let state = &mut self.help;
+        state.saving = false;
+        if pending.reset_draft && !pending.failed {
+            state.value.clone_from(&state.authoritative);
+        }
+        if !pending.failed && (pending.reset_draft || matches!(state.error, Some(Error::Brain(_))))
+        {
+            state.error = None;
+        }
+        true
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one ordered pass over every field a view can change"
+    )]
     pub fn set_view(&mut self, view: SettingsView, update: Update) -> Option<Completion> {
         let sync_assistant = !self.assistant.saving && !self.editing(Field::Assistant);
         let sync_user = !self.user.saving && !self.editing(Field::User);
@@ -301,6 +347,7 @@ impl Settings {
         if sync_user {
             self.user.value.clone_from(&self.user.authoritative);
         }
+        self.sync_help(&view);
         if view.hold_to_talk {
             let feedback = &mut self.voice_feedback[voice::part_index(VoicePart::SpeechInput)];
             if feedback.error.as_ref().map(UserError::key) == Some(ErrorKey::HoldToTalkOff) {
@@ -366,6 +413,9 @@ impl Settings {
                 .is_some_and(|slot| slot.same_setting(pending.slot))
         {
             self.clear_notice();
+        }
+        if self.settle_help(&pending) {
+            return None;
         }
         let field = pending.slot.field()?;
         let state = self.field_mut(field);
@@ -607,6 +657,98 @@ impl Settings {
         )
     }
 
+    /// The help box's draft.
+    pub fn help_value(&self) -> &str {
+        &self.help.value
+    }
+
+    /// Whether the help box holds text the saved instructions don't.
+    pub fn help_editing(&self) -> bool {
+        self.help.value != self.help.authoritative
+    }
+
+    /// Whether a help save is out and unanswered.
+    pub fn help_saving(&self) -> bool {
+        self.help.saving
+    }
+
+    /// Saving and error lines under the help box, as [`Self::field_status`] for a name.
+    pub fn help_status(&self, strings: &Strings) -> (Option<String>, Option<String>) {
+        let error = self
+            .help
+            .error
+            .as_ref()
+            .map(|error| error.field_text(strings));
+        (
+            self.help.saving.then(|| strings.get(Text::SettingsSaving)),
+            error,
+        )
+    }
+
+    /// Updates the help box's draft, clearing its error and keeping a queued save's draft.
+    pub fn change_help(&mut self, value: &str) {
+        if self.help.value == value {
+            return;
+        }
+        value.clone_into(&mut self.help.value);
+        self.help.error = None;
+        for pending in &mut self.pending {
+            if pending.slot == Slot::Help {
+                pending.reset_draft = false;
+            }
+        }
+    }
+
+    /// Drops the help box's draft back to the saved instructions, unless a save is out.
+    pub fn cancel_help(&mut self) {
+        if self.help.saving {
+            return;
+        }
+        let value = self.help.authoritative.clone();
+        self.change_help(&value);
+    }
+
+    /// Saves the help box's draft through [`HelpInstructions`]' one rule, or clears the
+    /// instructions when the draft is blank.
+    ///
+    /// # Errors
+    /// False when it's already saved, a save is out, the text breaks its rule (its error is
+    /// set), or the brain is offline.
+    pub fn save_help(&mut self, send: impl FnOnce(SettingsOp) -> bool) -> bool {
+        if self.help.saving {
+            return false;
+        }
+        // The raw draft goes through the rule, so a control character trimming would hide is
+        // refused, never read as an empty box.
+        let op = match HelpInstructions::new(&self.help.value) {
+            Ok(help) if help.as_str() == self.help.authoritative => {
+                self.help.value.clone_from(&self.help.authoritative);
+                return false;
+            }
+            Ok(help) => SettingsOp::SetHelpInstructions(Some(help)),
+            Err(HelpError::Empty) if self.help.authoritative.is_empty() => {
+                self.help.value.clear();
+                return false;
+            }
+            Err(HelpError::Empty) => SettingsOp::SetHelpInstructions(None),
+            Err(error) => {
+                self.help.error = Some(Error::Help(error));
+                return false;
+            }
+        };
+        if self.view.is_none() || !send(op) {
+            self.help.error = Some(Error::Offline);
+            return false;
+        }
+        self.help.saving = true;
+        self.pending.push_back(Pending {
+            slot: Slot::Help,
+            failed: false,
+            reset_draft: true,
+        });
+        true
+    }
+
     /// The newest frame rate cap the user chose: the last one queued, else the saved one.
     pub fn max_frame_rate_choice(&self) -> Option<MaxFrameRate> {
         let queued = self
@@ -629,7 +771,8 @@ impl Settings {
                 | Slot::Voice(..)
                 | Slot::Model
                 | Slot::Onboarding
-                | Slot::OnboardingStep => None,
+                | Slot::OnboardingStep
+                | Slot::Help => None,
             });
         queued.or(self.view.as_ref().map(|view| view.max_frame_rate))
     }
@@ -902,6 +1045,10 @@ impl Settings {
         if let Slot::Voice(part, _) = pending.slot {
             self.voice_feedback[voice::part_index(part)].error = Some(error.clone());
         }
+        if pending.slot == Slot::Help {
+            self.help.error = Some(Error::Brain(error));
+            return None;
+        }
         let field = pending.slot.field()?;
         self.field_mut(field).error = Some(Error::Brain(error));
         Some(field)
@@ -940,6 +1087,7 @@ impl Settings {
         self.model_queued = None;
         self.assistant.saving = false;
         self.user.saving = false;
+        self.help.saving = false;
     }
 }
 

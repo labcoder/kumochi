@@ -23,6 +23,7 @@ fn defaults() -> RunSnapshot {
         user: None,
         choice: Some(choice("captured", Effort::High)),
         connection: ConnectionTag(99),
+        help_instructions: None,
     }
 }
 

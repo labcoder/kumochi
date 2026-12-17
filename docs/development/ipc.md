@@ -394,8 +394,8 @@ the window.
 
 `HeldScreen::Unsent` (tag 4) is appended for history only: a held turn whose picture never left,
 since no request carrying it was written. It replaces the cleared mark, so a page reads it as a
-held turn with no picture icon and no line, and a repeat of it says Try again without the
-screenshot. No `HoldScreen` carries it, and an older reader can't decode the nested tag; the
+held turn with no picture icon and no line, and a Try again repeat of it says Try again without
+the screenshot. No `HoldScreen` carries it, and an older reader can't decode the nested tag; the
 build-id handshake keeps those binaries apart.
 
 `SettingsOp::SetShowScreen` (tag 15) is appended and `SettingsView` gains `show_screen`, under
@@ -842,7 +842,10 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   Appearance in both settings snapshots and never enters the tap payload or diagnostics.
   `SettingsOp::SetWarnOnWorkingQuit` appends tag 22. The confirmed preference follows the saved
   microphone choice in `SettingsView`, before the existing `Settings.answer` bit in that envelope.
-  The settings exchanges still carry only name and length in KTAP v2.
+  `SettingsOp::SetHelpInstructions` appends tag 23, and `SettingsView.help_instructions` follows
+  the working-quit warning in both settings snapshots. An older brain ends the connection on the
+  unknown tag instead of reading it as another setting, and the existing build check refuses a
+  mixed pair first. The settings exchanges still carry only name and length in KTAP v2.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
   Greeting at 4–6, then Voice at 7. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.
@@ -964,8 +967,9 @@ The pipe tap records only the operation and length. See [Reply mood](reply-mood.
 `DataToBrain::Repeat { turn, thread, event, how, working }` appends data-to-brain tag 12. It
 sends a stored message again as a new turn ([runs](runs.md#repeating-a-message)). It carries
 ids only: the brain reads the words from the store, and no screenshot goes. It's counted and
-answered like `TextSubmit`, with one run state or one `TurnRefused`, in the same FIFO of turns,
-and `working` is `ReplaceTask`'s replacement consent. A queued (audio-registration) pair
+answered like `TextSubmit`, with one run state or one `TurnRefused`, in the same FIFO of turns.
+`working` is `None` from the shell now: a repeat never stops a task, and one pressed while a
+task works is refused as `TaskWorking` instead of being asked about. A queued (audio-registration) pair
 admits it as it admits `TextSubmit`: after its registration, through the same turn queue.
 `RepeatHow` is `TryAgain` (0) or `AskAgain` (1). A turn the store
 can't repeat fails its run with the appended `ErrorKey::NotRepeatable` (tag 59).

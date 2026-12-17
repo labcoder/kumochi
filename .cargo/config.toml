@@ -1,2 +1,8 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+[env]
+# The checkout a build runs from, resolved from this file, so a build script's cached output
+# from another worktree sharing the target dir reruns instead of stamping the wrong commit
+# (OSC-1810).
+KUMOCHI_CHECKOUT = { value = ".", relative = true }

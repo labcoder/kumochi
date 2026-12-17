@@ -2435,6 +2435,7 @@ impl Shell {
             }
             LinkEvent::SpokenRepliesDefaulted { generation, view } => {
                 self.receive_settings(generation, view, Update::SpokenRepliesDefaulted);
+                self.offer_deferred_talk_back(generation);
                 None
             }
             // A refused save on this connection puts the dock back where the brain holds it.

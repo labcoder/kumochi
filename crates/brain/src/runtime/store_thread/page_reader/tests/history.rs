@@ -174,6 +174,7 @@ fn active_on(
         user: None,
         choice: None,
         connection: ConnectionTag(0),
+        help_instructions: None,
     });
     assert!(running.thread.send(StoreOp::BuildContext(build)));
     let reply = running.ack();

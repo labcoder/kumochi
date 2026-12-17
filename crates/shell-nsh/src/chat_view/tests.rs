@@ -3197,7 +3197,7 @@ fn a_pressed_repeat_reads_sending_disabled_and_a_refusal_shows_its_reason_beside
     assert!(m.props[&sending].accessibility.state.disabled);
     assert_eq!(m.control(&format!("Ask again: {MINE}")), None);
     m.chat.fixture_update(|_, runs| {
-        runs.decide_repeat(Admission::Proceed, |_| None, None, |_| panic!("refused"));
+        runs.decide_repeat(Admission::Proceed, |_| None, |_| panic!("refused"));
     });
     m.change(Change::Publish);
     let again = m
@@ -3231,7 +3231,7 @@ fn a_refusal_shows_its_reason_on_a_message_that_no_longer_offers_the_repeat() {
     ]);
     m.chat.fixture_update(|_, runs| {
         assert!(runs.ask_repeat(EventId(1), RepeatHow::AskAgain));
-        runs.decide_repeat(Admission::Proceed, |_| None, None, |_| panic!("refused"));
+        runs.decide_repeat(Admission::Proceed, |_| None, |_| panic!("refused"));
     });
     m.change(Change::Publish);
     assert_eq!(

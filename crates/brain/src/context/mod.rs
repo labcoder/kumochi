@@ -91,6 +91,9 @@ pub(crate) struct RunSnapshot {
     pub(crate) origin: Origin,
     pub(crate) assistant: AssistantName,
     pub(crate) user: Option<UserName>,
+    /// The person's own instructions for how the assistant should help them, read with the
+    /// names when the run started.
+    pub(crate) help_instructions: Option<kumochi_protocol::message::HelpInstructions>,
     /// The thread's model, else the default; `None` until a catalog has been read. The fixture
     /// engine needs none, and a real engine (PR 13a) refuses a request without one.
     pub(crate) choice: Option<ModelChoice>,
