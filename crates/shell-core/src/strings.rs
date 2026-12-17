@@ -482,6 +482,8 @@ texts! {
     VoiceMicrophoneSelectedUnavailable => "voice-microphone-selected-unavailable",
     VoiceMicrophoneActionFailed => "voice-microphone-action-failed",
     VoiceMicrophoneOpenWindowsSettings => "voice-microphone-open-windows-settings",
+    VoiceMicrophoneOpenSystemSettings => "voice-microphone-open-system-settings",
+    VoiceMicrophoneUnasked => "voice-microphone-unasked",
     VoiceKumo => "voice-kumo",
     VoiceJuniper => "voice-juniper",
     VoicePlay => "voice-play",

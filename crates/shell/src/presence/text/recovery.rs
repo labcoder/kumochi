@@ -84,7 +84,7 @@ impl Presence {
                     self.runs.retry(run, &draft, |turn| {
                         session
                             .as_ref()
-                            .is_some_and(|session| link.send_data(session, turn))
+                            .is_some_and(|session| link.send_data(session, turn).is_ok())
                     })
                 };
                 let previous_error = self.error.clone();

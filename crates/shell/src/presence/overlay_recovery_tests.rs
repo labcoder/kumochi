@@ -1623,15 +1623,19 @@ fn queued_scene_escape(case: EscScene, cx: &mut gpui_kit::TestAppContext) {
         assert!(Instant::now() < deadline, "the exact queued ACK arrived");
         std::thread::sleep(Duration::from_millis(2));
     }
-    assert!(pipe.handle.send_data(
-        &session,
-        DataToBrain::TextSubmit {
-            turn: 1,
-            thread: Some(main),
-            screen: ScreenChoice::None,
-            text: "arm the scene fixture".into(),
-        }
-    ));
+    assert!(
+        pipe.handle
+            .send_data(
+                &session,
+                DataToBrain::TextSubmit {
+                    turn: 1,
+                    thread: Some(main),
+                    screen: ScreenChoice::None,
+                    text: "arm the scene fixture".into(),
+                }
+            )
+            .is_ok()
+    );
     let run = loop {
         if let LinkEvent::RunState {
             run,

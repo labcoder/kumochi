@@ -7,9 +7,11 @@ use kumochi_protocol::message::{
     ControlToBrain, MicrophoneId, RunId, VoicePreviewAction, VoicePreviewState,
 };
 use kumochi_shell_core::onboarding::Welcome;
+use kumochi_shell_core::platform::microphone::MicOwner;
 use kumochi_shell_core::presence::wanted::Generation;
 use kumochi_shell_core::settings::{
-    Microphone, MicrophoneDevice, Save, VoiceAction, VoiceHost, VoicePlatformAction,
+    Microphone, MicrophoneAccess, MicrophoneDevice, Save, VoiceAction, VoiceHost,
+    VoicePlatformAction,
 };
 
 use super::{Act, Next, Owed, Shell};
@@ -26,7 +28,7 @@ pub(crate) enum Observation {
     Blocked,
     Available {
         devices: Arc<[MicrophoneDevice]>,
-        access_unverified: bool,
+        access: MicrophoneAccess,
     },
 }
 
@@ -51,11 +53,13 @@ pub(crate) struct MicrophoneView {
     pub(crate) selected: Option<MicrophoneId>,
     pub(crate) busy: bool,
     pub(crate) failed: bool,
+    /// This system's capture can run a check; listing a microphone doesn't prove it.
+    pub(crate) captures: bool,
 }
 
 impl MicrophoneView {
     pub(crate) fn can_check(&self) -> bool {
-        matches!(self.observed, Observation::Available { .. })
+        self.captures && matches!(self.observed, Observation::Available { .. })
     }
 
     pub(crate) fn current(&self) -> Microphone<'_> {
@@ -64,15 +68,12 @@ impl MicrophoneView {
             Observation::Unsupported => Microphone::Unsupported,
             Observation::Unavailable => Microphone::Unavailable,
             Observation::Blocked => Microphone::Blocked {
-                windows_settings_available: true,
+                settings_available: true,
             },
-            Observation::Available {
-                devices,
-                access_unverified,
-            } => Microphone::Available {
+            Observation::Available { devices, access } => Microphone::Available {
                 devices,
                 selected: self.selected.as_ref(),
-                access_unverified: *access_unverified,
+                access: *access,
             },
         }
     }
@@ -142,20 +143,22 @@ pub(super) struct Devices {
     refresh: Option<Admission>,
     launching: Option<(u64, Admission)>,
     failed: bool,
+    captures: bool,
 }
 
 impl Devices {
     pub(super) fn for_host() -> Self {
-        Self::with_microphones::<{ Os::MICROPHONES }>()
+        Self::with::<{ Os::MICROPHONES }, { MicOwner::CAPTURES }>()
     }
 
-    fn with_microphones<const AVAILABLE: bool>() -> Self {
+    pub(super) fn with<const AVAILABLE: bool, const CAPTURES: bool>() -> Self {
         Self {
             observed: if AVAILABLE {
                 Observation::Unknown
             } else {
                 Observation::Unsupported
             },
+            captures: CAPTURES,
             ..Self::default()
         }
     }
@@ -399,6 +402,7 @@ impl Shell {
             selected: self.prefs.view().and_then(|view| view.microphone.clone()),
             busy: self.microphone_busy(),
             failed: self.devices.failed || self.prefs.microphone_not_saved(),
+            captures: self.devices.captures,
         }
     }
 
@@ -546,10 +550,26 @@ mod tests {
 
     use super::*;
 
+    /// Mutation: let a listed microphone alone offer the check.
+    #[test]
+    fn a_listed_microphone_offers_a_check_only_where_capture_runs() {
+        let mut shell = Shell::new(LinkHandle::detached());
+        let listed = |shell: &mut Shell, devices: Devices| {
+            shell.devices = devices;
+            shell.devices.observed = Observation::Available {
+                devices: Arc::new([]),
+                access: MicrophoneAccess::Allowed,
+            };
+            shell.microphone_view().can_check()
+        };
+        assert!(!listed(&mut shell, Devices::with::<true, false>()));
+        assert!(listed(&mut shell, Devices::with::<true, true>()));
+    }
+
     #[test]
     fn scoped_gate_voice_settings_cannot_probe_or_open_system_settings() {
         let mut shell = Shell::new(LinkHandle::detached());
-        shell.devices = Devices::with_microphones::<false>();
+        shell.devices = Devices::with::<false, true>();
         let admission = Admission {
             host: SettingsHost::Panel(1),
             generation: 1,

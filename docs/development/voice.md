@@ -1669,7 +1669,8 @@ session or deadline ends quietly, a closed or missing microphone shows
 
 In NativeShell the pump (`shell/check.rs`) holds the check, its `MicOwner` until the running
 receipt is decided, and the `CheckView` the Voice rows show. **Check microphone** appears only
-while the Voice rows report a microphone available, so the Mac shows none until capture lands. A
+while the Voice rows list a microphone and this system's capture can run (`MicOwner::CAPTURES`),
+so the Mac, which lists its microphones, shows none until its capture lands. A
 press stops the sample and opens the check; Play ends it. The root (`check_source.rs`) watches
 the running receipt, then runs `hear` off the engine and tells the pump `Heard` once and the
 receipt. A check whose start deadline passed before it listened shows
