@@ -1,8 +1,11 @@
 //! The box's Stop on typed work (OSC-1666): it stops only what it was pressed for. The run it
 //! stops is resolved at delivery from proof, and later turns and newer waiting sends keep going.
 
+use kumochi_shell_core::threads::chat::RowKey;
+
 use super::*;
 use crate::platform::shell::chat::compose;
+use crate::platform::shell::chat::{Input as ChatInput, PreviewShown};
 
 impl Opened {
     /// The box's Stop as its button posts it now, through the shared handoff.
@@ -133,4 +136,51 @@ fn a_stale_stop_keeps_a_later_turn_s_words() {
         })
         .collect();
     assert_eq!(homes, ["second"], "turn 2's words come home once");
+}
+
+/// A Stop pressed on the box retires the open visit's previews: the card it shows goes, and
+/// the fetch in flight is cancelled. Mutation: drop `retire_previews` from `stop_for`.
+#[test]
+fn a_stop_retires_the_open_visits_previews() {
+    let mut chat = chat_open();
+    let _ = chat.send("first");
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Thinking));
+    let key = RowKey::Answer(RunId(5));
+    let url = "https://example.com/page";
+    let _ = chat.shell.native(
+        NativeEvent::Chat(
+            chat.visit.clone(),
+            ChatInput::LoadPreview {
+                key,
+                url: url.to_owned(),
+            },
+        ),
+        Instant::now(),
+    );
+    assert_eq!(
+        chat.shell.chat.previews(key),
+        vec![(url.to_owned(), PreviewShown::Loading)],
+        "the clicked link shows its card while the brain fetches it"
+    );
+    let request = controls_of(&chat.controls)
+        .into_iter()
+        .find_map(|control| match control {
+            ControlToBrain::LinkPreview { request, .. } => Some(request),
+            _ => None,
+        })
+        .expect("the click asks the brain for the preview");
+
+    let stop = chat.stop_press();
+    chat.ask(stop);
+
+    assert_eq!(
+        chat.shell.chat.previews(key),
+        [],
+        "the stopped answer's card is gone"
+    );
+    let cancels: Vec<_> = controls_of(&chat.controls)
+        .into_iter()
+        .filter(|control| matches!(control, ControlToBrain::CancelLinkPreview { .. }))
+        .collect();
+    assert_eq!(cancels, [ControlToBrain::CancelLinkPreview { request }]);
 }
