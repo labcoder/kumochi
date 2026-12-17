@@ -1,6 +1,8 @@
 use kumochi_shell_core::grants::{Grants, How};
-use nsh_core::desktop::WindowState;
-use nsh_core::element::{Component, Environment, NoEvent, Root, Scope};
+use nsh_core::desktop::{Display, DisplayId, WindowState};
+use nsh_core::element::{Component, Environment, NoEvent, Owner, Root, Scope};
+use nsh_core::geometry::Bounds;
+use nsh_core::platform::Os;
 use nsh_core::{ApproxTextEngine, Core, EventKind, EventPayload, MountItem, Points, Size};
 
 use super::*;
@@ -145,4 +147,63 @@ fn the_helper_says_what_to_do_and_not_now_ends_its_attempt() {
         told.try_recv(),
         Ok(NativeEvent::GrantNotNow(id)) if id == shown.attempt
     ));
+}
+
+thread_local! {
+    static SHOWN: std::cell::RefCell<Vec<(AttemptId, bool)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A root that makes the helper, as the app's does, and runs one handoff through it: shown
+/// without an anchor, then beside System Settings, then ended. `SHOWN` gets what it says.
+struct Host;
+
+impl Component for Host {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (natives, _) = async_channel::unbounded();
+        let helper = Helper::new(Owner::current(), natives, |id, shows| {
+            SHOWN.with_borrow_mut(|shown| shown.push((id, shows)));
+        });
+        let id = attempt();
+        helper.set(Some((id, Grant::Keys, Guide::List)));
+        helper.anchor(id, Some(SETTINGS));
+        helper.set(None);
+        view()
+    }
+}
+
+fn told(os: Option<Os>) -> Vec<(AttemptId, bool)> {
+    let mut core = Core::new(ApproxTextEngine, Size::new(Points(340.0), Points(116.0)));
+    if let Some(os) = os {
+        core.set_environment(Environment {
+            os,
+            ..Environment::default()
+        });
+    }
+    let mut display = Display::default();
+    display.id = DisplayId::from_name(b"primary");
+    display.primary = true;
+    display.visible_bounds = Bounds::new(
+        point(px(DISPLAY.x), px(DISPLAY.y)),
+        size(px(DISPLAY.width), px(DISPLAY.height)),
+    );
+    display.bounds = display.visible_bounds;
+    core.set_displays(vec![display].into());
+    core.mount_root(&Root::new::<Host>(|| ()));
+    core.commit().expect("the host mounted");
+    SHOWN.take()
+}
+
+/// A helper with nowhere to show, or whose window the system refused, says it doesn't show, so
+/// nothing reads the grant on its behalf; one that opened says it shows; a closed one says nothing
+/// more. Mutations: say it shows once placed, whether it opened or not; report for a closed
+/// handoff.
+#[test]
+fn a_helper_that_cannot_show_says_so_for_its_attempt() {
+    let id = attempt();
+    assert_eq!(told(None), [(id, false), (id, false)], "the open refused");
+    assert_eq!(told(Some(Os::MacOs)), [(id, false), (id, true)]);
 }

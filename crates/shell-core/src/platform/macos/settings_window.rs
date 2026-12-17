@@ -1,12 +1,20 @@
 //! System Settings' windows, as the system's window list gives them without a permission: each
-//! window's id, layer, bounds and on-screen flag, for the process whose bundle is System Settings.
-//! Never a title, an owner name or pixels. Also the workspace's notices that it came forward or
-//! stepped back. How it fits: docs/development/permissions.md.
+//! window's id, layer, bounds and on-screen flag, for System Settings' own process only. Another
+//! app's entry is dropped once its owner is read, before any other field. Never a title, an owner
+//! name or pixels. Also the workspace's notices that it came forward or stepped back, that the Mac
+//! sleeps, that an app quit, and that Reduce Motion changed. How it fits:
+//! docs/development/permissions.md.
 
+use std::rc::Rc;
+
+use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSRunningApplication, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
-    NSWorkspaceDidActivateApplicationNotification, NSWorkspaceDidHideApplicationNotification,
+    NSRunningApplication, NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+    NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidActivateApplicationNotification,
+    NSWorkspaceDidHideApplicationNotification, NSWorkspaceDidTerminateApplicationNotification,
     NSWorkspaceDidUnhideApplicationNotification, NSWorkspaceDidWakeNotification,
+    NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
+    NSWorkspaceWillSleepNotification,
 };
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType,
@@ -25,27 +33,32 @@ const SETTINGS: &str = "com.apple.systempreferences";
 
 type Entry = CFDictionary<CFString, CFType>;
 
-/// Every window System Settings has; none when it isn't running or the list is unavailable.
-pub fn windows() -> Option<Vec<Window>> {
-    let owner = process()?;
-    let list = CGWindowListCopyWindowInfo(CGWindowListOption::ExcludeDesktopElements, 0)?;
-    Some(
-        entries(list)
-            .into_iter()
-            .filter(|&(pid, _)| pid == owner)
-            .map(|(_, window)| window)
-            .collect(),
-    )
+/// System Settings' process id, while it runs.
+pub fn owner() -> Option<i32> {
+    NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(SETTINGS))
+        .firstObject()
+        .map(|app| app.processIdentifier())
+        .filter(|&pid| pid > 0)
 }
 
-/// Window `id`, while it's listed and System Settings' own.
-pub fn window(id: u32) -> Option<Window> {
-    let owner = process()?;
+/// Whether process `owner` still runs.
+pub fn running(owner: i32) -> bool {
+    NSRunningApplication::runningApplicationWithProcessIdentifier(owner)
+        .is_some_and(|app| !app.isTerminated())
+}
+
+/// Every window of process `owner`; none when the list is unavailable.
+pub fn windows(owner: i32) -> Option<Vec<Window>> {
+    let list = CGWindowListCopyWindowInfo(CGWindowListOption::ExcludeDesktopElements, 0)?;
+    Some(owned(list, owner))
+}
+
+/// Window `id`, while it's listed and `owner`'s.
+pub fn window(owner: i32, id: u32) -> Option<Window> {
     let list = CGWindowListCopyWindowInfo(CGWindowListOption::OptionIncludingWindow, id)?;
-    entries(list)
+    owned(list, owner)
         .into_iter()
-        .find(|&(pid, window)| pid == owner && window.id == id)
-        .map(|(_, window)| window)
+        .find(|window| window.id == id)
 }
 
 /// Whether System Settings is the front app.
@@ -56,75 +69,113 @@ pub fn in_front() -> bool {
         .is_some_and(|bundle| bundle.to_string() == SETTINGS)
 }
 
-/// The workspace's notices that the front app changed, an app hid or came back, the Space changed
-/// or the Mac woke: each calls `heard` on the main thread while the watch lives, with whether the
-/// screen may have changed under a front app that stayed in front: a Space change or a wake.
+/// Whether Reduce Motion is on.
+pub fn reduce_motion() -> bool {
+    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+/// What the workspace said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// The front app may have changed; `fresh` when the screen may have changed under a front
+    /// app that stayed in front: a Space change or a wake.
+    Front { fresh: bool },
+    /// The Mac or its screens are going to sleep.
+    Asleep,
+    /// An app quit; whose isn't read here.
+    Quit,
+    /// Reduce Motion may have changed.
+    Motion,
+}
+
+/// The workspace's notices, heard on the main thread while the watch lives.
 pub struct Watch(#[expect(dead_code, reason = "held for its drop")] Vec<Observer>);
 
-/// Watches from the main thread, which the observers' queue is.
-pub fn watch(heard: impl Fn(bool) + Clone + 'static) -> Watch {
+/// Watches on the main thread, the observers' queue, which `mtm` proves this is.
+pub fn watch(heard: impl Fn(Notice) + 'static, mtm: MainThreadMarker) -> Watch {
     let center = NSWorkspace::sharedWorkspace().notificationCenter();
-    // SAFETY: each is a constant name AppKit exports.
-    let names = unsafe {
-        [
-            (NSWorkspaceDidActivateApplicationNotification, false),
-            (NSWorkspaceDidHideApplicationNotification, false),
-            (NSWorkspaceDidUnhideApplicationNotification, false),
-            (NSWorkspaceActiveSpaceDidChangeNotification, true),
-            (NSWorkspaceDidWakeNotification, true),
-        ]
-    };
+    // SAFETY: a constant AppKit exports.
+    let activated = unsafe { NSWorkspaceDidActivateApplicationNotification };
+    // SAFETY: a constant AppKit exports.
+    let hid = unsafe { NSWorkspaceDidHideApplicationNotification };
+    // SAFETY: a constant AppKit exports.
+    let unhid = unsafe { NSWorkspaceDidUnhideApplicationNotification };
+    // SAFETY: a constant AppKit exports.
+    let space = unsafe { NSWorkspaceActiveSpaceDidChangeNotification };
+    // SAFETY: a constant AppKit exports.
+    let woke = unsafe { NSWorkspaceDidWakeNotification };
+    // SAFETY: a constant AppKit exports.
+    let screens_woke = unsafe { NSWorkspaceScreensDidWakeNotification };
+    // SAFETY: a constant AppKit exports.
+    let sleeps = unsafe { NSWorkspaceWillSleepNotification };
+    // SAFETY: a constant AppKit exports.
+    let screens_sleep = unsafe { NSWorkspaceScreensDidSleepNotification };
+    // SAFETY: a constant AppKit exports.
+    let quit = unsafe { NSWorkspaceDidTerminateApplicationNotification };
+    // SAFETY: a constant AppKit exports.
+    let display = unsafe { NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification };
+    let notices = [
+        (activated, Notice::Front { fresh: false }),
+        (hid, Notice::Front { fresh: false }),
+        (unhid, Notice::Front { fresh: false }),
+        (space, Notice::Front { fresh: true }),
+        (woke, Notice::Front { fresh: true }),
+        (screens_woke, Notice::Front { fresh: true }),
+        (sleeps, Notice::Asleep),
+        (screens_sleep, Notice::Asleep),
+        (quit, Notice::Quit),
+        (display, Notice::Motion),
+    ];
+    let heard = Rc::new(heard);
     Watch(
-        names
+        notices
             .into_iter()
-            .map(|(name, fresh)| {
-                let heard = heard.clone();
-                Observer::new(&center, name, move |_| heard(fresh))
+            .map(|(name, notice)| {
+                let heard = Rc::clone(&heard);
+                Observer::new(&center, name, move |_| heard(notice), mtm)
             })
             .collect(),
     )
 }
 
-/// System Settings' process id, while it runs.
-fn process() -> Option<i32> {
-    NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(SETTINGS))
-        .firstObject()
-        .map(|app| app.processIdentifier())
-        .filter(|&pid| pid > 0)
-}
-
-/// Each listed window with its owner's process id. An entry missing a field is skipped.
-fn entries(list: CFRetained<CFArray>) -> Vec<(i32, Window)> {
+/// `owner`'s listed windows. Each entry's owner is read first, and another app's entry is
+/// dropped there, so nothing else of it is decoded. An entry missing a field is skipped.
+fn owned(list: CFRetained<CFArray>, owner: i32) -> Vec<Window> {
     // SAFETY: the window list is an array of dictionaries keyed by strings.
     let list = unsafe { CFRetained::cast_unchecked::<CFArray<Entry>>(list) };
     (0..list.len())
         .filter_map(|index| list.get(index))
-        .filter_map(|entry| entry_of(&entry))
+        .filter_map(|entry| window_of(owner, |key| entry.get(key)))
         .collect()
 }
 
-fn entry_of(entry: &Entry) -> Option<(i32, Window)> {
-    // SAFETY: each key is a constant string Quartz exports.
-    let (owner, number, layer, bounds, on_screen) = unsafe {
-        (
-            kCGWindowOwnerPID,
-            kCGWindowNumber,
-            kCGWindowLayer,
-            kCGWindowBounds,
-            kCGWindowIsOnscreen,
-        )
-    };
-    let number_at = |key: &CFString| entry.get(key)?.downcast::<CFNumber>().ok();
-    let window = Window {
+/// The window an entry describes, if `owner`'s, reading its fields through `field`.
+fn window_of(
+    owner: i32,
+    field: impl Fn(&CFString) -> Option<CFRetained<CFType>>,
+) -> Option<Window> {
+    // SAFETY: a constant string Quartz exports.
+    let owner_key = unsafe { kCGWindowOwnerPID };
+    let number_at = |key: &CFString| field(key)?.downcast::<CFNumber>().ok();
+    if number_at(owner_key)?.as_i32()? != owner {
+        return None;
+    }
+    // SAFETY: a constant string Quartz exports.
+    let number = unsafe { kCGWindowNumber };
+    // SAFETY: a constant string Quartz exports.
+    let layer = unsafe { kCGWindowLayer };
+    // SAFETY: a constant string Quartz exports.
+    let bounds = unsafe { kCGWindowBounds };
+    // SAFETY: a constant string Quartz exports.
+    let on_screen = unsafe { kCGWindowIsOnscreen };
+    Some(Window {
         id: u32::try_from(number_at(number)?.as_i64()?).ok()?,
         layer: number_at(layer)?.as_i32()?,
-        bounds: area(entry.get(bounds)?.downcast::<CFDictionary>().ok()?)?,
-        on_screen: entry
-            .get(on_screen)
+        bounds: area(field(bounds)?.downcast::<CFDictionary>().ok()?)?,
+        on_screen: field(on_screen)
             .and_then(|flag| flag.downcast::<CFBoolean>().ok())
             .is_some_and(|flag| flag.as_bool()),
-    };
-    Some((number_at(owner)?.as_i32()?, window))
+    })
 }
 
 /// The window's bounds, in desktop points with y growing down.
@@ -150,4 +201,35 @@ fn area(bounds: CFRetained<CFDictionary>) -> Option<Area> {
         width: side("Width")?,
         height: side("Height")?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    /// The keys an entry was asked for, and what it holds: only its owner's process id.
+    fn asked(owner: i32, listed: i32) -> (Option<Window>, Vec<String>) {
+        let keys = RefCell::new(Vec::new());
+        let window = window_of(owner, |key| {
+            keys.borrow_mut().push(key.to_string());
+            // SAFETY: a constant string Quartz exports.
+            let owner_key = unsafe { kCGWindowOwnerPID };
+            (key == owner_key).then(|| CFNumber::new_i32(listed).into())
+        });
+        (window, keys.into_inner())
+    }
+
+    /// Another app's entry is dropped after its owner is read, with nothing else of it decoded;
+    /// System Settings' own goes on to its fields. Mutation: decode the fields before the owner.
+    #[test]
+    fn another_app_s_window_is_dropped_at_its_owner() {
+        let (window, keys) = asked(1, 2);
+        assert_eq!(window, None);
+        assert_eq!(keys, ["kCGWindowOwnerPID"]);
+        let (window, keys) = asked(1, 1);
+        assert_eq!(window, None, "its number is missing");
+        assert_eq!(keys, ["kCGWindowOwnerPID", "kCGWindowNumber"]);
+    }
 }

@@ -74,6 +74,10 @@ pub struct Follow {
     /// When to look next; none while the followed app isn't in front or after the end.
     at: Option<Instant>,
     told: Option<Area>,
+    /// Whether the helper said it shows where it was last told.
+    visible: bool,
+    /// Reduce Motion: the helper hides while the window moves and returns once it's still.
+    still_only: bool,
     /// When the grant was last due a read.
     read: Option<Instant>,
 }
@@ -85,20 +89,62 @@ impl Follow {
             stage: Stage::Finding { scans: 0 },
             at: Some(now),
             told: None,
+            visible: false,
+            still_only: false,
             read: None,
         }
     }
 
-    /// Show System Settings was pressed: a window never found is looked for again from now.
+    /// System Settings came forward for Show System Settings: a window never found is looked for
+    /// again, and one no longer looked at, minimized or behind, is looked at now.
     pub fn show(&mut self, now: Instant) {
-        if matches!(self.stage, Stage::Abandoned) {
-            *self = Self::new(now);
+        match self.stage {
+            Stage::Abandoned => {
+                *self = Self {
+                    still_only: self.still_only,
+                    ..Self::new(now)
+                };
+            }
+            Stage::Gone => {}
+            _ if self.at.is_none() => self.at = Some(now),
+            _ => {}
         }
+    }
+
+    /// System Settings quit: the window is gone with it, whatever was being looked for.
+    pub fn ended(&mut self) -> Option<Told> {
+        if matches!(self.stage, Stage::Gone) {
+            return None;
+        }
+        self.stage = Stage::Gone;
+        self.at = None;
+        self.told = None;
+        self.visible = false;
+        Some(Told::Gone)
+    }
+
+    /// The helper shows where it was told, or doesn't: no room, a refused open, or hidden.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "what the helper says is one yes or no"
+    )]
+    pub fn visible(&mut self, shows: bool) {
+        self.visible = shows && self.told.is_some();
+    }
+
+    /// Reduce Motion on or off, from now.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the system's preference is one yes or no"
+    )]
+    pub fn reduce_motion(&mut self, on: bool) {
+        self.still_only = on;
     }
 
     /// Whether the grant is due a read: only while the helper shows, at most every `READ_EVERY`.
     pub fn due(&mut self, now: Instant) -> bool {
-        let due = self.told.is_some()
+        let due = self.visible
+            && self.told.is_some()
             && self
                 .read
                 .is_none_or(|read| now.duration_since(read) >= READ_EVERY);
@@ -189,7 +235,8 @@ impl Follow {
         } else {
             now
         };
-        let shown = shown || now.duration_since(changed) >= SETTLE;
+        let settled = now.duration_since(changed) >= SETTLE;
+        let shown = settled || (shown && !self.still_only);
         self.stage = Stage::Tracking {
             id,
             frame: Some(window.bounds),
@@ -216,6 +263,10 @@ impl Follow {
     fn pause(&mut self, now: Instant, at: Option<Instant>) -> Option<Told> {
         if matches!(self.stage, Stage::Abandoned | Stage::Gone) {
             return None;
+        }
+        // A lost window's bounded scans go on wherever the app is, so its end is always told.
+        if matches!(self.stage, Stage::Replacing { .. }) {
+            return self.tell(None);
         }
         if let Stage::Tracking { id, .. } = self.stage {
             self.stage = Stage::Tracking {
@@ -253,6 +304,7 @@ impl Follow {
     fn tell(&mut self, anchor: Option<Area>) -> Option<Told> {
         (self.told != anchor).then(|| {
             self.told = anchor;
+            self.visible = false;
             Told::Anchor(anchor)
         })
     }

@@ -796,3 +796,30 @@ fn the_open_attempt_is_named_until_it_ends() {
     grants.end(id, End::NotNow);
     assert_eq!(grants.open(), None);
 }
+
+/// The helper's periodic read: one for the handoff's row while none is in flight, nothing queued
+/// behind one, and none once the attempt ends. A read that didn't run leaves the row as it was
+/// and lets a read wanted meanwhile go. Mutations: queue `again` behind a due read; let an
+/// unread read mark the row failed; drop the wanted read.
+#[test]
+fn a_due_read_never_queues_another_and_an_unread_one_changes_nothing() {
+    let (mut grants, id) = following();
+    let [Effect::Read(Grant::Keys, due)] = grants.due(id)[..] else {
+        panic!("one read");
+    };
+    assert_eq!(grants.due(id), [], "one in flight");
+    let row = state(&grants, Grant::Keys);
+    assert_eq!(grants.unread(Grant::Keys, due), []);
+    assert_eq!(state(&grants, Grant::Keys).seen, row.seen);
+    assert!(!state(&grants, Grant::Keys).failed);
+    let [Effect::Read(Grant::Keys, due)] = grants.due(id)[..] else {
+        panic!("one read again");
+    };
+    assert_eq!(grants.refresh(), [], "wanted behind the due read");
+    let [Effect::Read(Grant::Keys, _)] = grants.unread(Grant::Keys, due)[..] else {
+        panic!("the wanted read goes");
+    };
+    let (mut ended, id) = following();
+    ended.end(id, End::NotNow);
+    assert_eq!(ended.due(id), []);
+}

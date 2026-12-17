@@ -736,6 +736,12 @@ pub(crate) enum Next {
         kumochi_shell_core::grants::AttemptId,
         Option<kumochi_shell_core::grants::place::Area>,
     ),
+    /// The open attempt's periodic read, run only while its helper still shows.
+    GrantPoll(
+        kumochi_shell_core::grants::AttemptId,
+        kumochi_shell_core::grants::Grant,
+        kumochi_shell_core::grants::ReadId,
+    ),
     Shortcut(ShortcutSection),
     /// Hold plain Esc for a shown drawing, or give it back.
     Escape(EscapeAsk),
@@ -1260,6 +1266,12 @@ impl Shell {
                 None
             }
             NativeEvent::QuitBegun(proved) => {
+                let released = self.grants_quit();
+                self.owed.extend(
+                    released
+                        .into_iter()
+                        .map(|effect| Owed::Next(Next::Grant(effect))),
+                );
                 self.voice.quit();
                 self.quit_pull(now);
                 self.drive(|driver| driver.quit(proved));
@@ -2312,6 +2324,17 @@ impl Shell {
             LinkEvent::Connected(session) if session.open() => self.linked = LinkState::Connected,
             LinkEvent::State(state) => self.linked = *state,
             _ => {}
+        }
+        let replaced = match &event {
+            LinkEvent::Connected(session) => self
+                .session
+                .as_ref()
+                .is_some_and(|old| old.generation() != session.generation()),
+            LinkEvent::State(_) => self.session.is_some(),
+            _ => false,
+        };
+        if replaced {
+            self.grant_end_open(kumochi_shell_core::grants::End::Invalid);
         }
         let act = match event {
             LinkEvent::Connected(session) => {

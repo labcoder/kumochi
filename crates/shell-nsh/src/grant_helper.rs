@@ -90,15 +90,23 @@ pub(crate) struct Helper {
     natives: Sender<NativeEvent>,
     wanted: Signal<Option<Wanted>>,
     window: RefCell<Option<WindowRef>>,
+    /// Told after each placing whether the attempt's helper shows, which is what lets the grant
+    /// be read while it does.
+    shown: Box<dyn Fn(AttemptId, bool)>,
 }
 
 impl Helper {
     /// Under `root`, which also places the helper again when the displays change.
-    pub(crate) fn new(root: Owner, natives: Sender<NativeEvent>) -> Rc<Self> {
+    pub(crate) fn new(
+        root: Owner,
+        natives: Sender<NativeEvent>,
+        shown: impl Fn(AttemptId, bool) + 'static,
+    ) -> Rc<Self> {
         let helper = Rc::new(Self {
             natives,
             wanted: root.run(|| signal(None)),
             window: RefCell::default(),
+            shown: Box::new(shown),
         });
         let placed = Rc::clone(&helper);
         root.run(|| {
@@ -135,10 +143,14 @@ impl Helper {
     }
 
     fn place(&self, displays: &[Area]) {
-        let target = target(self.wanted.get_untracked(), displays);
+        let wanted = self.wanted.get_untracked();
+        let target = target(wanted, displays);
         let window = self.window.borrow().clone();
-        match (target, window) {
-            (Target::At([x, y]), None) => self.open(x, y),
+        let shows = match (target, window) {
+            (Target::At([x, y]), None) => {
+                self.open(x, y);
+                self.window.borrow().is_some()
+            }
             (Target::At([x, y]), Some(window)) => {
                 window.set_bounds(WindowFrame {
                     x: Some(px(x)),
@@ -146,13 +158,21 @@ impl Helper {
                     ..WindowFrame::default()
                 });
                 window.show();
+                true
             }
-            (Target::Hidden, Some(window)) => window.hide(),
+            (Target::Hidden, Some(window)) => {
+                window.hide();
+                false
+            }
             (Target::Closed, Some(window)) => {
                 self.window.take();
                 window.close();
+                false
             }
-            (Target::Hidden | Target::Closed, None) => {}
+            (Target::Hidden | Target::Closed, None) => false,
+        };
+        if let Some(wanted) = wanted {
+            (self.shown)(wanted.attempt, shows);
         }
     }
 

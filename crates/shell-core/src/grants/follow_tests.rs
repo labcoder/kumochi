@@ -248,6 +248,7 @@ fn the_grant_is_due_a_read_twice_a_second_only_while_the_helper_shows() {
     follow.scanned(start, Some(&[window(7, SETTINGS)]));
     assert!(!follow.due(start), "not shown yet");
     let mut follow = shown(start);
+    follow.visible(true);
     let due: Vec<u64> = (0..=10)
         .map(|tick| 1000 + tick * 200)
         .filter(|&after| follow.due(ms(start, after)))
@@ -273,4 +274,106 @@ fn show_looks_again_for_a_window_never_found() {
     let before = tracked.next();
     tracked.show(ms(start, 5000));
     assert_eq!(tracked.next(), before);
+}
+
+/// The helper may be told where to go and still not show: no room beside the window, or its open
+/// refused. Only its own word that it shows makes the grant due, and each new place waits for it
+/// again. Mutations: read on the anchor alone; keep the helper's word across a move.
+#[test]
+fn the_grant_is_due_a_read_only_once_the_helper_says_it_shows() {
+    let start = Instant::now();
+    let mut follow = shown(start);
+    assert!(!follow.due(ms(start, 200)), "told, but not shown");
+    follow.visible(false);
+    assert!(!follow.due(ms(start, 300)), "no room or refused");
+    follow.visible(true);
+    assert!(follow.due(ms(start, 400)));
+    assert_eq!(
+        follow.looked(ms(start, 1000), Some(window(7, MOVED))),
+        Some(Told::Anchor(Some(MOVED)))
+    );
+    assert!(!follow.due(ms(start, 1000)), "moved, not shown there yet");
+    follow.visible(true);
+    assert!(follow.due(ms(start, 1033)));
+    follow.behind(ms(start, 1100));
+    follow.visible(true);
+    assert!(!follow.due(ms(start, 1700)), "nothing to show beside");
+}
+
+/// With Reduce Motion the helper doesn't move with the window: it hides at the first move and
+/// comes back beside the window once it's still. Mutation: follow the move as without it.
+#[test]
+fn with_reduce_motion_the_helper_hides_while_the_window_moves() {
+    let start = Instant::now();
+    let mut follow = shown(start);
+    follow.reduce_motion(true);
+    assert_eq!(
+        follow.looked(ms(start, 200), Some(window(7, SETTINGS))),
+        None
+    );
+    assert_eq!(
+        follow.looked(ms(start, 400), Some(window(7, MOVED))),
+        Some(Told::Anchor(None))
+    );
+    assert_eq!(follow.looked(ms(start, 433), Some(window(7, MOVED))), None);
+    assert_eq!(
+        follow.looked(ms(start, 520), Some(window(7, MOVED))),
+        Some(Told::Anchor(Some(MOVED)))
+    );
+}
+
+/// Show System Settings brings back a minimized window while System Settings stays in front, with
+/// no workspace notice: the follow looks again at once. Mutation: rearm only an abandoned follow.
+#[test]
+fn show_looks_again_at_a_window_no_longer_looked_at() {
+    let start = Instant::now();
+    let mut follow = shown(start);
+    let minimized = Window {
+        on_screen: false,
+        ..window(7, SETTINGS)
+    };
+    follow.looked(ms(start, 200), Some(minimized));
+    assert_eq!(follow.next(), None);
+    follow.show(ms(start, 900));
+    assert_eq!(follow.next(), Some((ms(start, 900), Look::Window(7))));
+    assert_eq!(
+        follow.looked(ms(start, 900), Some(window(7, SETTINGS))),
+        None
+    );
+    assert_eq!(
+        follow.looked(ms(start, 1020), Some(window(7, SETTINGS))),
+        Some(Told::Anchor(Some(SETTINGS)))
+    );
+}
+
+/// System Settings quitting ends the follow wherever it was, paused behind another app included,
+/// and says so once. Mutations: ignore the quit while paused; tell Gone twice.
+#[test]
+fn system_settings_quitting_ends_the_follow_once() {
+    let start = Instant::now();
+    let mut follow = shown(start);
+    follow.behind(ms(start, 200));
+    assert_eq!(follow.ended(), Some(Told::Gone));
+    assert_eq!(follow.next(), None);
+    assert_eq!(follow.ended(), None);
+    assert_eq!(follow.front(ms(start, 300)), None);
+    let mut abandoned = Follow::new(start);
+    for scan in 0..30 {
+        abandoned.scanned(ms(start, scan * 100), Some(&[]));
+    }
+    assert_eq!(abandoned.ended(), Some(Told::Gone));
+}
+
+/// A window lost just as another app comes forward still ends within its bounded scans.
+/// Mutation: pause the replacement scans behind another app.
+#[test]
+fn a_lost_window_ends_even_behind_another_app() {
+    let start = Instant::now();
+    let mut follow = shown(start);
+    follow.looked(ms(start, 200), None);
+    assert_eq!(follow.behind(ms(start, 210)), None, "already hidden");
+    assert_eq!(follow.next(), Some((ms(start, 200), Look::Scan)));
+    assert_eq!(follow.scanned(ms(start, 200), Some(&[])), None);
+    assert_eq!(follow.scanned(ms(start, 700), Some(&[])), None);
+    assert_eq!(follow.scanned(ms(start, 1200), Some(&[])), Some(Told::Gone));
 }

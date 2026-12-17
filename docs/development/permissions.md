@@ -93,8 +93,11 @@ no rows and never calls it. Each call returns at once:
 - `ask` carries out one press the pump admitted, reading the system afresh first, and tells
   `Asked` once with the route or why nothing was asked, unless the attempt was retired first;
 - `follow` follows the System Settings window the attempt opened and tells `Anchor` when where
-  the helper can show changes, `Gone` once when the window is gone, and `Due` when the grant is
-  due a read while the helper shows;
+  the helper can show changes, `Gone` once when the window or System Settings is gone, and `Due`
+  when the grant is due a read while the helper shows;
+- `helper_shown` hears from the helper window whether it shows where it was told, and `poll`
+  runs the read `Due` asked for only if the helper still shows as the read starts, else tells
+  `Unread`, which leaves the row as it was;
 - `show` opens the attempt's fixed link again, and `retire` marks the attempt dead and ends its
   follow. Neither tells anything.
 
@@ -118,12 +121,19 @@ and Screen Recording's arms come with their consumers.
 
 The Mac's follow runs `Follow` on a thread of its own, one per attempt, which sleeps until the
 follow's next look or a wake. Its samples come from shell-core's `platform/macos/settings_window.rs`:
-`CGWindowListCopyWindowInfo` for the windows of the process whose bundle is System Settings, read
-for their id, layer, bounds and on-screen flag only, which needs no permission. Its wakes are the
-workspace's notices, observed on the main thread: an app activated, hid or came back, which hides
-or returns the helper only when System Settings' place in front changed; and a Space change or a
-wake, which looks afresh. Show System Settings wakes it too, to look again for a window never
-found. The follow starts, and ends with `retire`, on the main thread, in the order the pump
+`CGWindowListCopyWindowInfo`, read for the windows of one process, which needs no permission. The
+follow keeps the System Settings process it first found, so one launched later is never taken for
+it. Each entry's owner is read first and another app's entry is dropped there, so only System
+Settings' windows are decoded, for their id, layer, bounds and on-screen flag. Its wakes are the
+workspace's notices, observed on the main thread, which `watch` takes a `MainThreadMarker` to
+prove: an app activated, hid or came back, which hides or returns the helper only when System
+Settings' place in front changed; a Space change or a wake, which looks afresh; sleep, which hides
+it; an app quitting, which ends the follow if it was the System Settings followed, in front or
+not; and Reduce Motion changing. The follow starts from where System Settings is seen, not where
+the link was expected to bring it: behind another app, it looks at nothing until it comes forward.
+A Show System Settings whose link opened wakes it to look again at once, which brings back a
+window minimized while System Settings stayed in front. The helper window tells it whether it
+shows. The follow starts, and ends with `retire`, on the main thread, in the order the pump
 asked; the thread ends when the window is gone or the follow is let go.
 
 ## The pump
@@ -142,15 +152,19 @@ the same settings view and session, with the shell neither quitting nor erasing.
 its page and claim until its ask goes out, and its check read is admitted against both again just
 before anything is asked: a revoked claim, a page that closed, or Welcome's Shortcut page being
 left ends it `Invalid`. The section's `Left`, when its host passes it on, ends the check at once.
-Once the ask is out, the handoff outlives the page, since System Settings or macOS's alert takes
-the focus. The quit ends the open attempt, and so does the link's end, whose release goes straight
-to the root, so the backend stops serving it. The section draws Input Monitoring's row for keys
+Once the ask is out, the handoff outlives the page losing the keyboard, since System Settings or
+macOS's alert takes the focus, but not the page itself: Welcome's Shortcut page left by Continue,
+Back or closing Welcome, or the pressing Settings host dismissed by Esc, Back to the dock or its
+window's close, ends it `Dismissed`. A new or lost session, and an erase once it's asked, end it
+`Invalid`. The quit ends the open attempt as it begins, before the link closes, and so does the
+link's end, whose release goes straight to the root, so the backend stops serving it. The section draws Input Monitoring's row for keys
 lost as `NotGranted`: **Allow Input Monitoring…** while no attempt is open and the row doesn't read
 on, disabled while one checks or launches, then **Show System Settings** once System Settings was
 opened, and **Not now** whenever an attempt is open. The keys' own line says where the switch is and that Kumochi needs a
 reopen. The root carries out `Follow` through the backend and `Helper` with the helper window.
 The follow's `Anchor` reaches the root only for the open attempt, `Gone` ends the attempt as
-`Gone`, which reads the row once more, and `Due` reads the rows while that attempt is open.
+`Gone`, which reads the row once more, and `Due` polls the attempt's own row while that attempt
+is open: the machine's `due` reads it only when no read is in flight and queues none behind it.
 
 ## The rows
 
@@ -211,16 +225,19 @@ never a title, an owner name or pixels. Times come in as `Instant`s, so the test
 | Finding, after the pane opens | A scan every 100 ms, at most 30 | The largest ordered-in normal-layer window, or nothing after the 30th scan |
 | Tracking one window id | That window, 30 a second while its frame changed in the last 300 ms, else 5 a second | Lost from the list |
 | Replacing a lost window | A scan every 500 ms, at most 3 | A replacement, tracked by its own id, or `Gone`, told once |
-| Behind, minimized or another Space | None | `front`, which looks at once |
+| Behind, minimized or another Space | None, except a lost window's bounded scans | `front`, or Show System Settings, which look at once |
+| System Settings quit | None | `Gone`, told once, from any stage |
 
 The helper first shows once the frame has been still for 120 ms, and again after every return to
-the front. After that, each change of frame is told as it happens. Only changes are told, because
+the front. After that, each change of frame is told as it happens; with Reduce Motion the helper
+hides at the first change and returns once the frame is still for 120 ms again. Only changes are told, because
 the pump's channel is unbounded. A red-button close leaves System Settings running, so the follow
 ends on the window, not the process. A window whose bounds aren't numbers is never picked and
 counts as lost. A window never found stays quiet; Show System Settings starts a
 new follow.
 While the helper shows, the grant is due a read at most twice a second, so the row turns allowed
-soon after the switch does.
+soon after the switch does. Showing is the helper's own word, given after each placing: an anchor
+with no room beside it, or a refused open, reads nothing.
 
 ## The helper
 
@@ -230,7 +247,7 @@ While both are there and `place` finds room, the helper shows there, 340 by 116 
 do in the pane (turn Kumochi on in the list, and for a list pane, add it with + if it isn't
 there), that macOS may ask for Touch ID or a password, and **Not now**, which ends the attempt it
 shows for. Without an anchor, or without room, it hides; when the handoff ends, it closes. The
-displays changing places it again.
+displays changing places it again. After each placing it tells the backend whether it shows.
 
 It's a NativeShell panel, set explicitly to never take the keyboard (`focusable` off; NativeShell's
 panels are focusable by default) or bring Kumochi forward (`activate` off), at the floating level

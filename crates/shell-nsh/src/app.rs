@@ -362,7 +362,7 @@ impl Component for EmptyApp {
             },
         );
         let quit_question = quit_question::QuitQuestion::new(root, natives.clone());
-        let grant_helper = GrantHelper::new(root, natives.clone());
+        let grant_helper = GrantHelper::new(root, natives.clone(), Os::helper_shown);
         let owner = Rc::new(Quit::new(backstop.clone(), link.clone()));
         let asker = |owner: &Rc<Quit>| {
             let owner = Rc::clone(owner);
@@ -507,6 +507,11 @@ impl Component for EmptyApp {
                 Next::Microphone(_) => {}
                 Next::Grant(effect) => grant(effect, &poster, &grant_helper),
                 Next::GrantAnchor(id, anchor) => grant_helper.anchor(id, anchor),
+                Next::GrantPoll(id, grant, read) => {
+                    let natives = poster.clone();
+                    let tell = move |report| drop(natives.try_send(NativeEvent::Grant(report)));
+                    Os::poll(tell, id, grant, read);
+                }
                 Next::Document(document) => open_document(root, document, &poster),
                 Next::Login(change) => {
                     let route = poster.clone();

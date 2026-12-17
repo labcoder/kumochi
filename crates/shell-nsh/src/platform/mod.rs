@@ -457,6 +457,8 @@ pub(crate) enum GrantReport {
     Gone(AttemptId),
     /// The helper shows, and the grant is due a read.
     Due(AttemptId),
+    /// A periodic read that didn't run: the helper it was for no longer showed.
+    Unread(Grant, ReadId),
 }
 
 /// The system's permissions, read and asked for by a backend that has any. Each call returns at
@@ -483,6 +485,24 @@ pub(crate) trait Grants {
     /// Follows the System Settings window the attempt opened, telling `Anchor`, `Gone` and `Due`
     /// within the follow's bounds. Called on the UI thread.
     fn follow(_tell: impl Fn(GrantReport) + Clone + Send + 'static, _id: AttemptId) {}
+
+    /// The read `Due` asked for, as `read` does, but only while attempt `id`'s helper still shows
+    /// as it starts; else it tells `Unread`.
+    fn poll(
+        tell: impl Fn(GrantReport) + Clone + Send + 'static,
+        _id: AttemptId,
+        grant: Grant,
+        read: ReadId,
+    ) {
+        Self::read(tell, grant, read);
+    }
+
+    /// Whether attempt `id`'s helper shows where it was last told. Called on the UI thread.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "what the helper says is one yes or no"
+    )]
+    fn helper_shown(_id: AttemptId, _shows: bool) {}
 
     /// Opens the attempt's fixed link again.
     fn show(_id: AttemptId) {}
