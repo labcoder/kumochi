@@ -477,9 +477,9 @@ fn a_return_to_the_tab_posts_the_overview_again_so_its_times_are_read_then() {
 
 #[cfg(windows)]
 #[test]
-fn an_unchanged_page_is_compared_without_copying_it_and_a_visit_still_posts() {
+fn an_unchanged_page_is_compared_without_copying_it() {
     use crate::platform::counting;
-    let (mut shell, visit, _sent) = tasks_shown();
+    let (mut shell, _visit, _sent) = tasks_shown();
     let now = wall_ms();
     let rows: Vec<ThreadRow> = (2..10)
         .map(|id| task(id, TaskState::Done, now - 10))
@@ -491,7 +491,8 @@ fn an_unchanged_page_is_compared_without_copying_it_and_a_visit_still_posts() {
     std::hint::black_box(posted[0].clone());
     let copy = counting::made() - before;
 
-    // The same page read again: nothing changed, so nothing posts.
+    // The same page read again: nothing changed, so nothing posts and nothing is copied. The
+    // projection costs a little over one copy, so a second copy would push it past two.
     let _ = shell.apply(LinkEvent::ThreadsChanged);
     shell.chat_settle(Instant::now());
     listed(&mut shell, 2, rows.clone());
@@ -502,38 +503,21 @@ fn an_unchanged_page_is_compared_without_copying_it_and_a_visit_still_posts() {
         "nothing changed"
     );
     let unchanged = counting::made() - before;
-
-    // One card moves: the page posts and keeps a copy as what it told.
-    let _ = shell.apply(LinkEvent::ThreadsChanged);
-    shell.chat_settle(Instant::now());
-    let mut moved = rows;
-    moved[0] = task(2, TaskState::Done, now - 1000);
-    listed(&mut shell, 3, moved);
-    let before = counting::made();
-    assert_eq!(
-        cards_posted(&mut shell, Instant::now()).len(),
-        1,
-        "a change posts"
-    );
-    let changed = counting::made() - before;
-
     assert!(
         unchanged < copy * 2,
         "an unchanged page skips the whole-page copy: unchanged {unchanged}, one copy {copy}"
     );
 
-    // A visit posts the same page again, so its times are read at the new time.
-    let _ = shell.native(NativeEvent::Tasks(visit, TasksInput::Leave), Instant::now());
-    let back = Visit::new(Host::Panel(1));
-    let _ = shell.native(
-        NativeEvent::Tasks(back, TasksInput::Enter(String::new())),
-        Instant::now(),
-    );
-    assert_eq!(
-        cards_posted(&mut shell, Instant::now()).len(),
-        1,
-        "a visit posts the page again"
-    );
+    // One card moves: the page posts, stamped now rather than with the time last told.
+    let _ = shell.apply(LinkEvent::ThreadsChanged);
+    shell.chat_settle(Instant::now());
+    let mut moved = rows;
+    moved[0] = task(2, TaskState::Done, now - 1000);
+    listed(&mut shell, 3, moved);
+    let at = wall_ms();
+    let posted = cards_posted(&mut shell, Instant::now());
+    assert_eq!(posted.len(), 1, "a change posts");
+    assert!(posted[0].shown_ms >= at, "a changed page is stamped now");
 }
 
 #[test]
