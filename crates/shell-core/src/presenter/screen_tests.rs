@@ -7,7 +7,12 @@ use kumochi_protocol::message::{
     ControlToBrain, DataToShell, RunId, SceneHeader, SceneId, SceneSnapshotChunk,
 };
 use kumochi_scene::{
-    Record, SceneEvent, Step, parse_screen_draw_record, record::ScreenDisplay, screen,
+    Record, SceneEvent, Step,
+    geom::{Rect, Vec2},
+    layout::CardRect,
+    parse_screen_draw_record,
+    record::ScreenDisplay,
+    screen,
     text::Bounded,
 };
 
@@ -290,6 +295,43 @@ fn a_first_mark_is_shown_while_nothing_changed_since_the_release() {
     assert_eq!(only_job(effects).scene(), MARKS);
     assert_eq!(presenter.marks_skipped(), None);
     assert_eq!(counts(&log), (1, 0));
+}
+
+#[test]
+fn cards_follow_the_shown_slots_without_giving_screen_marks_a_card() {
+    let (mut presenter, now, _log, effects) = shown();
+    presenter.set_stage(Rect {
+        origin: Vec2::default(),
+        size: Vec2::new(400.0, 300.0),
+    });
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepared mark");
+    presenter.advance(GENERATION, now).expect("activate marks");
+    begin(&mut presenter, SECOND, now);
+    let effects = commit_as(&mut presenter, AFTER, SECOND, 0, rect("a"), now).expect("overlay");
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepared overlay");
+    presenter
+        .consume_ready(SECOND, 0, now, 0, 0)
+        .expect("activate overlay");
+    presenter.sample_at(now).expect("sample");
+    presenter.frames.borrow_mut().shown = true;
+    assert_eq!(
+        presenter.on_screen(),
+        [Some(MARKS), Some(SECOND), None, None]
+    );
+    let card = CardRect(Rect {
+        origin: Vec2::new(122.0, 72.0),
+        size: Vec2::new(156.0, 156.0),
+    });
+    let mut cards = [Some(card); 4];
+    presenter.cards(&mut cards);
+    assert_eq!(cards, [None, Some(card), None, None]);
+    presenter.frames.borrow_mut().hide();
+    presenter.cards(&mut cards);
+    assert_eq!(cards, [None; 4]);
 }
 
 #[test]

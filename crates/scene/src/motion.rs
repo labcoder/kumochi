@@ -362,6 +362,11 @@ struct Timing {
     enter: Enter,
     flow: u32,
 }
+impl Timing {
+    fn appearance(self, deadline: u64) -> u64 {
+        self.start.min(deadline)
+    }
+}
 const DONE: Timing = Timing {
     start: 0,
     end: 0,
@@ -896,8 +901,24 @@ impl SceneView {
             .iter()
             .map(|&index| &self.nodes[index])
             .filter(|node| node.fresh)
-            .map(|node| node.timing.start.min(self.deadline))
+            .map(|node| node.timing.appearance(self.deadline))
             .min()
+    }
+
+    /// Whether a sample at `now` would select a 2D paint item, including a zero-alpha entrance.
+    pub fn selects_ink_at(&self, now: u64) -> bool {
+        self.placed()
+            && self.paint.iter().any(|&index| {
+                let mut ancestor = Some(index);
+                while let Some(index) = ancestor {
+                    let node = &self.nodes[index];
+                    if now < node.timing.appearance(self.deadline) {
+                        return false;
+                    }
+                    ancestor = node.parent;
+                }
+                true
+            })
     }
 
     /// When the last object this view's step put finishes entering, after parent gating and
