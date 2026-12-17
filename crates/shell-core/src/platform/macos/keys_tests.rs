@@ -7,29 +7,11 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::GestureId;
 
-use super::{
-    Ask, Flags, KeysRefused, MacKeys, Port, Raw, Tap, admit, ask_for, exact, keyboard_ticks,
-};
+use super::{Flags, KeysRefused, MacKeys, Port, Raw, Tap, admit, exact, keyboard_ticks};
 use crate::input::hold::{Fence, Intent};
 use crate::input::{Edge, Event, Gesture, Key};
 use crate::platform::delivery::{EventTime, Refusal};
 use crate::platform::microphone::CollectionGate;
-
-/// A press prompts only while the user hasn't answered, since macOS prompts once; granted, denied
-/// or an unknown answer opens the list instead. Mutation: prompt whatever the answer.
-#[test]
-fn only_an_unanswered_grant_prompts_and_any_other_opens_the_list() {
-    assert_eq!(
-        [0, 1, 2, 3, u32::MAX].map(ask_for),
-        [
-            Ask::OpenSettings,
-            Ask::OpenSettings,
-            Ask::Prompt,
-            Ask::OpenSettings,
-            Ask::OpenSettings,
-        ]
-    );
-}
 
 #[test]
 fn the_keyboard_clock_is_nonzero_and_counts_nanoseconds() {

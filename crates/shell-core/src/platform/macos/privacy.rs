@@ -8,7 +8,7 @@ use objc2_foundation::{NSString, NSURL};
 use super::permission::{Permission, permission};
 
 /// Input Monitoring's list.
-pub(crate) const INPUT_MONITORING: &str =
+const INPUT_MONITORING: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent";
 /// The Microphone pane's switches.
 const MICROPHONE: &str =
@@ -18,6 +18,12 @@ const MICROPHONE: &str =
 pub(crate) fn open(link: &str) -> bool {
     NSURL::URLWithString(&NSString::from_str(link))
         .is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url))
+}
+
+/// Opens Input Monitoring's list, where only the person can add or turn on Kumochi. False when
+/// nothing opened.
+pub fn open_input_monitoring() -> bool {
+    open(INPUT_MONITORING)
 }
 
 /// Opens the Microphone pane only while access reads denied afresh, where the person's switch is

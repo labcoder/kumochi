@@ -28,7 +28,6 @@ use objc2_core_graphics::{
 use objc2_foundation::NSNotificationCenter;
 
 use super::desktop::Observer;
-use super::privacy;
 use crate::input::shortcut;
 use crate::platform::delivery::{Deliver, Refusal};
 use crate::platform::mac_focused::{self, Focused, Seen};
@@ -56,37 +55,27 @@ const LISTEN_EVENT: u32 = 1;
 /// `kIOHIDAccessTypeUnknown`: the user hasn't answered Input Monitoring's prompt.
 const UNANSWERED: u32 = 2;
 
-/// What a user's press asks of the system for Input Monitoring.
+/// Input Monitoring for this process, read without prompting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ask {
-    /// The system's own prompt.
-    Prompt,
-    /// Input Monitoring's list, where only the user can turn it on.
-    OpenSettings,
+pub struct ListenAccess {
+    pub granted: bool,
+    /// The user hasn't answered macOS's alert, which it shows once.
+    pub unanswered: bool,
 }
 
-/// The prompt while the user hasn't answered it, since macOS shows it once; else the list.
-fn ask_for(access: u32) -> Ask {
-    if access == UNANSWERED {
-        Ask::Prompt
-    } else {
-        Ask::OpenSettings
+/// Reads Input Monitoring now; any thread, never prompts.
+pub fn listen_access() -> ListenAccess {
+    ListenAccess {
+        granted: CGPreflightListenEventAccess(),
+        // SAFETY: a plain query that takes a request type and never prompts.
+        unanswered: unsafe { IOHIDCheckAccess(LISTEN_EVENT) } == UNANSWERED,
     }
 }
 
-/// Asks for Input Monitoring. Only a user's press calls this: the tap only ever reads the grant.
-pub fn ask() {
-    // SAFETY: a plain query that takes a request type and never prompts.
-    match ask_for(unsafe { IOHIDCheckAccess(LISTEN_EVENT) }) {
-        Ask::Prompt => {
-            CGRequestListenEventAccess();
-        }
-        Ask::OpenSettings => {
-            if !privacy::open(privacy::INPUT_MONITORING) {
-                tracing::warn!("Input Monitoring's settings didn't open");
-            }
-        }
-    }
+/// Shows macOS's own Input Monitoring alert. Only a user's press calls this: the tap only ever
+/// reads the grant.
+pub fn request_listen() {
+    CGRequestListenEventAccess();
 }
 
 /// The tap's event mask: key down, key up and flags changed.
