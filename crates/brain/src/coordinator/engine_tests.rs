@@ -265,8 +265,6 @@ fn arguments_for_a_call_never_started_fail_the_run() {
     );
 }
 
-/// OSC-722: a round's usage is one debug line of its run, its round and its counts, changes
-/// nothing else, and carries none of the round's text.
 #[test]
 fn a_failed_run_logs_its_kind_and_the_line_that_ended_it_and_no_content() {
     const SENTINEL: &str = "zqxprivatefailure";
@@ -293,6 +291,8 @@ fn a_failed_run_logs_its_kind_and_the_line_that_ended_it_and_no_content() {
     crate::test_support::assert_no_preview(&text, SENTINEL);
 }
 
+/// OSC-722: a round's usage is one debug line of its run, its round and its counts, changes
+/// nothing else, and carries none of the round's text.
 #[test]
 fn a_rounds_usage_is_logged_as_counts_only() {
     const SENTINEL: &str = "zqxprivateusage";
