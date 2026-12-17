@@ -941,7 +941,8 @@ round's calls and results, which the store takes only as its calls answered once
 endpoint, model, a generation tag and a fence. Its tag is the local route's `ConnectionTag`, so a
 local run is pinned to it at arrival like any route, and a new endpoint or model is a new server
 under a fresh tag. Replacing or removing the server revokes the old fence first, then reports the
-new availability: `Coordinator::available` ends a run bound to the old tag, a grant under it is
+new availability: `Coordinator::available` ends a run bound to the old tag with
+`ErrorKey::LocalMoved`, since a task never moves to another server, a grant under it is
 refused, and a model the server no longer offers takes no send even under the same tag. The
 dispatcher builds a `LocalEngine` only for the server whose tag the current run's route carries,
 so an engine built after a replacement never carries an old task to the new endpoint. Inside the
@@ -963,7 +964,7 @@ a cloud recovery:
 | `Failure` | Error |
 |---|---|
 | `Dormant` | `LocalOff` |
-| `Retired` | `ModelUnavailable` |
+| `Retired` | `LocalMoved` |
 | `Request` | `RequestRefused` |
 | `Spent` | `LiveBudgetSpent` |
 | `AuthRequired`, `Refused`, `Provider` | `LocalRefused` |
@@ -1054,8 +1055,7 @@ The settings writer must store each endpoint and model with its tag, keep the ta
 both are unchanged, and draw a fresh one for any change (clearing and re-adding one included).
 It must also store whether the user said the model takes pictures, which isn't in any settings
 file yet: the new field needs a check that a build that doesn't know it reads the file, and that
-such a build, which sends no picture to a local server, can't widen it. A moved task's refusal still uses
-`ModelUnavailable`'s account copy, which activation must replace. Pictures also need:
+such a build, which sends no picture to a local server, can't widen it. Pictures also need:
 
 - **The waits, from the recordings.** On the reference machine, a warm 2 MiB pictured round
   got its head in 0.25 s (`llama-server`) and 1.8 s (Ollama), its first token in 1.4 to 1.8 s,
