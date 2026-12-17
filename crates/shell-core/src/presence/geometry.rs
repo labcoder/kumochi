@@ -1,6 +1,6 @@
 //! Physical work-area geometry shared by the dock, its overlay and its panel.
 
-use kumochi_protocol::message::{DockEdge, DockPosition};
+use kumochi_protocol::message::{DockEdge, DockPosition, Permille};
 
 pub mod peek;
 
@@ -19,7 +19,7 @@ pub enum Position {
     BottomRight,
     Along {
         edge: DockEdge,
-        permille: u16,
+        permille: Permille,
     },
 }
 
@@ -48,7 +48,7 @@ impl Position {
             Self::BottomCenter => (1, 2),
             Self::BottomRight => (2, 2),
             Self::Along { edge, permille } => {
-                let column = match permille {
+                let column = match permille.get() {
                     0..=250 => 0,
                     251..=750 => 1,
                     _ => 2,
@@ -130,15 +130,15 @@ impl Position {
         area: [i32; 4],
         scale: f32,
     ) -> Option<DockPosition> {
-        const END: u16 = DockPosition::MAX_PERMILLE;
+        const END: Permille = Permille::MAX;
         let [x, y, width, height] = area;
-        let (origin, span, named): (i32, i32, &[(u16, DockPosition)]) = match edge {
+        let (origin, span, named): (i32, i32, &[(Permille, DockPosition)]) = match edge {
             DockEdge::Top => (
                 x,
                 width,
                 &[
-                    (0, DockPosition::TopLeft),
-                    (END / 2, DockPosition::TopCenter),
+                    (Permille::ZERO, DockPosition::TopLeft),
+                    (Permille::MID, DockPosition::TopCenter),
                     (END, DockPosition::TopRight),
                 ],
             ),
@@ -146,20 +146,21 @@ impl Position {
                 x,
                 width,
                 &[
-                    (0, DockPosition::BottomLeft),
-                    (END / 2, DockPosition::BottomCenter),
+                    (Permille::ZERO, DockPosition::BottomLeft),
+                    (Permille::MID, DockPosition::BottomCenter),
                     (END, DockPosition::BottomRight),
                 ],
             ),
-            DockEdge::Left => (y, height, &[(END / 2, DockPosition::MiddleLeft)]),
-            DockEdge::Right => (y, height, &[(END / 2, DockPosition::MiddleRight)]),
+            DockEdge::Left => (y, height, &[(Permille::MID, DockPosition::MiddleLeft)]),
+            DockEdge::Right => (y, height, &[(Permille::MID, DockPosition::MiddleRight)]),
         };
         if span <= 0 || !scale.is_finite() || scale <= 0.0 {
             return None;
         }
         let scale = f64::from(scale);
         let place = |permille| along_exact(span, scale, permille);
-        let along = (f64::from(centre) - f64::from(origin)).clamp(place(0), place(END));
+        let along =
+            (f64::from(centre) - f64::from(origin)).clamp(place(Permille::ZERO), place(END));
         let nearest = named
             .iter()
             .map(|&(permille, named)| ((along - place(permille)).abs(), named))
@@ -176,7 +177,7 @@ impl Position {
     }
 }
 
-pub(super) fn permille(along: f64, span: i32, scale: f64) -> u16 {
+pub(super) fn permille(along: f64, span: i32, scale: f64) -> Permille {
     let margin = end_margin(span, scale);
     let usable = f64::from(span) - 2.0 * margin;
     let fraction = if usable > 0.0 {
@@ -184,8 +185,9 @@ pub(super) fn permille(along: f64, span: i32, scale: f64) -> u16 {
     } else {
         0.5
     };
-    u16::try_from(rounded(fraction * f64::from(DockPosition::MAX_PERMILLE)))
-        .expect("a clamped permille fits u16")
+    let thousandths = u16::try_from(rounded(fraction * f64::from(Permille::MAX.get())))
+        .expect("a clamped permille fits u16");
+    Permille::new(thousandths).expect("a clamped permille is within the span")
 }
 
 impl From<DockPosition> for Position {
@@ -212,14 +214,13 @@ fn end_margin(span: i32, scale: f64) -> f64 {
 }
 
 /// Where a place's centre falls along its edge, in unrounded physical pixels.
-fn along_exact(span: i32, scale: f64, permille: u16) -> f64 {
+fn along_exact(span: i32, scale: f64, permille: Permille) -> f64 {
     let end_margin = end_margin(span, scale);
-    let along =
-        f64::from(permille.min(DockPosition::MAX_PERMILLE)) / f64::from(DockPosition::MAX_PERMILLE);
+    let along = f64::from(permille.get()) / f64::from(Permille::MAX.get());
     end_margin + along * (f64::from(span) - 2.0 * end_margin)
 }
 
-fn along_center(span: i32, scale: f64, permille: u16) -> i32 {
+fn along_center(span: i32, scale: f64, permille: Permille) -> i32 {
     rounded(along_exact(span, scale, permille))
 }
 
@@ -283,7 +284,7 @@ fn contains([x, y, width, height]: [i32; 4], [px, py]: [i32; 2]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{DockEdge, PanelVisibility, Position};
+    use super::{DockEdge, PanelVisibility, Permille, Position};
 
     #[test]
     fn every_saved_position_maps_to_its_tray_and_geometry_entry() {
@@ -371,7 +372,7 @@ mod tests {
         ] {
             let position = Position::Along {
                 edge,
-                permille: 237,
+                permille: Permille::new(237).expect("within the span"),
             };
             assert_eq!(
                 position
@@ -383,7 +384,7 @@ mod tests {
         }
         let short = Position::Along {
             edge: DockEdge::Bottom,
-            permille: 1000,
+            permille: Permille::MAX,
         };
         assert_eq!(
             short
@@ -400,7 +401,10 @@ mod tests {
             TopLeft, TopRight,
         };
 
-        let along = |edge, permille| DockPosition::Along { edge, permille };
+        let along = |edge, permille| DockPosition::Along {
+            edge,
+            permille: Permille::new(permille).expect("a test permille is within the span"),
+        };
         let (top, bottom, left, right) = (
             DockEdge::Top,
             DockEdge::Bottom,

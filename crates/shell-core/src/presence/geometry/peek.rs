@@ -1,6 +1,6 @@
 //! Settled placement and pointer ownership for the bare dock peek.
 
-use kumochi_protocol::message::{DockEdge, DockPosition};
+use kumochi_protocol::message::{DockEdge, Permille};
 
 use super::{Position, along_center, rounded};
 use crate::escape::Escape;
@@ -139,16 +139,16 @@ impl DockArea {
 }
 
 impl Position {
-    fn edge_place(self) -> (DockEdge, u16) {
-        let end = DockPosition::MAX_PERMILLE;
+    fn edge_place(self) -> (DockEdge, Permille) {
+        let (end, mid) = (Permille::MAX, Permille::MID);
         match self {
-            Self::TopLeft => (DockEdge::Top, 0),
-            Self::TopCenter | Self::Center => (DockEdge::Top, end / 2),
+            Self::TopLeft => (DockEdge::Top, Permille::ZERO),
+            Self::TopCenter | Self::Center => (DockEdge::Top, mid),
             Self::TopRight => (DockEdge::Top, end),
-            Self::MiddleLeft => (DockEdge::Left, end / 2),
-            Self::MiddleRight => (DockEdge::Right, end / 2),
-            Self::BottomLeft => (DockEdge::Bottom, 0),
-            Self::BottomCenter => (DockEdge::Bottom, end / 2),
+            Self::MiddleLeft => (DockEdge::Left, mid),
+            Self::MiddleRight => (DockEdge::Right, mid),
+            Self::BottomLeft => (DockEdge::Bottom, Permille::ZERO),
+            Self::BottomCenter => (DockEdge::Bottom, mid),
             Self::BottomRight => (DockEdge::Bottom, end),
             Self::Along { edge, permille } => (edge, permille),
         }
@@ -446,11 +446,16 @@ fn span([x, y, width, height]: [i32; 4], row: i32) -> Option<[i32; 2]> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Action, Click, DisplayTop, DockArea, DockEdge, DockPosition, Escape, Hit, Position, Press,
+        Action, Click, DisplayTop, DockArea, DockEdge, Escape, Hit, Permille, Position, Press,
         RoundedRect, RowSpans, Shapes, Visibility,
     };
+    use kumochi_protocol::message::DockPosition;
 
     const NONE: RowSpans = [None; 4];
+
+    fn place(value: u16) -> Permille {
+        Permille::new(value).expect("a test permille is within the span")
+    }
 
     /// A Mac's window sits only on whole logical pixels: `AppKit` floors a frame's half point,
     /// so a dock laid out on an odd pixel at 2x never read back where it was asked and its drag
@@ -496,8 +501,10 @@ mod tests {
                 ]
                 .into_iter()
                 .flat_map(|edge| {
-                    (0..=DockPosition::MAX_PERMILLE)
-                        .map(move |permille| Position::Along { edge, permille })
+                    (0..=Permille::MAX.get()).map(move |permille| Position::Along {
+                        edge,
+                        permille: Permille::new(permille).expect("within the span"),
+                    })
                 });
                 for position in named.into_iter().chain(along) {
                     let shapes = position.peek_shapes(area, factor).expect("fits");
@@ -1030,7 +1037,7 @@ mod tests {
                 desk,
                 1.0,
                 DockEdge::Left,
-                0,
+                Permille::ZERO,
                 [5, 44, 6, 64],
                 [168, 0, 64, 64],
                 [30, 64, 340, 92],
@@ -1040,7 +1047,7 @@ mod tests {
                 desk,
                 1.0,
                 DockEdge::Right,
-                DockPosition::MAX_PERMILLE,
+                Permille::MAX,
                 [1429, 792, 6, 64],
                 [1208, 714, 64, 64],
                 [1070, 778, 340, 92],
@@ -1050,7 +1057,7 @@ mod tests {
                 above_left,
                 1.5,
                 DockEdge::Right,
-                0,
+                Permille::ZERO,
                 [-17, -1284, 9, 96],
                 [-348, -1350, 96, 96],
                 [-555, -1254, 510, 138],
@@ -1060,7 +1067,7 @@ mod tests {
                 above_left,
                 1.5,
                 DockEdge::Left,
-                DockPosition::MAX_PERMILLE,
+                Permille::MAX,
                 [-2152, -162, 9, 96],
                 [-1908, -279, 96, 96],
                 [-2115, -183, 510, 138],
@@ -1070,7 +1077,7 @@ mod tests {
             let shapes = Position::Along { edge, permille }
                 .peek_shapes(area, scale)
                 .expect("desktop fits");
-            let at = format!("{edge:?} at {permille}, scale {scale}");
+            let at = format!("{edge:?} at {permille:?}, scale {scale}");
             assert_eq!(shapes.kumo(), kumo, "{at}");
             assert_eq!(shapes.card().rect, card, "{at}");
             assert_eq!(shapes.pill().rect, pill, "{at}");
@@ -1144,7 +1151,7 @@ mod tests {
     fn an_along_place_moves_the_pill_card_and_hit_rows_at_fractional_scale() {
         let shapes = Position::from(DockPosition::Along {
             edge: DockEdge::Left,
-            permille: 237,
+            permille: place(237),
         })
         .peek_shapes([-1800, -1125, 1800, 1125], 1.25)
         .expect("desktop fits");
@@ -1254,7 +1261,7 @@ mod tests {
         let area = [0, i32::MIN, 1440, 900];
         let shapes = Position::Along {
             edge: DockEdge::Left,
-            permille: 0,
+            permille: Permille::ZERO,
         }
         .peek_shapes(area, 1.0)
         .expect("fits");

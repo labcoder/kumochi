@@ -76,9 +76,6 @@ pub(crate) enum ConfigError {
     /// A repository default must belong to a positive GitHub account ID.
     #[error("github default account must be positive")]
     InvalidGitHubAccount,
-    /// An along-edge position must fit within the usable span.
-    #[error("dock position is outside its edge")]
-    InvalidDockPosition,
     /// A voice install, remove or cancel, which this build refuses until its installer lands.
     #[error("voice can't be installed or removed yet")]
     VoiceUnavailable,
@@ -89,11 +86,9 @@ impl ConfigError {
     pub(crate) fn key(&self) -> ErrorKey {
         match self {
             Self::Unreadable => ErrorKey::ConfigUnreadable,
-            Self::NoHome
-            | Self::Write(_)
-            | Self::Unconfirmed
-            | Self::InvalidGitHubAccount
-            | Self::InvalidDockPosition => ErrorKey::SettingsRefused,
+            Self::NoHome | Self::Write(_) | Self::Unconfirmed | Self::InvalidGitHubAccount => {
+                ErrorKey::SettingsRefused
+            }
             Self::VoiceUnavailable => ErrorKey::VoiceUnavailable,
         }
     }
@@ -506,9 +501,6 @@ impl Config {
                 table.insert(DEFAULT_MODEL.to_owned(), value);
             }
             SettingsOp::SetDockPosition(position) => {
-                if !position.is_valid() {
-                    return Err(ConfigError::InvalidDockPosition);
-                }
                 let value = Value::try_from(position)
                     .expect("a dock position is a string or an edge and integer");
                 table.insert(DOCK_POSITION.to_owned(), value);
@@ -807,7 +799,6 @@ fn view_of(table: &Table, main_thread: ThreadId, in_use: bool) -> SettingsView {
                 .clone()
                 .try_into::<DockPosition>()
                 .ok()
-                .filter(|position| position.is_valid())
                 .or_else(|| invalid(DOCK_POSITION))
         })
         .unwrap_or_default();
