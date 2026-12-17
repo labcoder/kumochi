@@ -846,6 +846,25 @@ shortcut-not-granted = Turn on { $app } in Privacy & Security › Input Monitori
 shortcut-allow = Allow Input Monitoring…
 shortcut-show-settings = Show System Settings
 shortcut-not-now = Not now
+
+# A permission row in Settings › Privacy: the permission's name as System Settings shows it, what
+# it's for, and where it lives. The path is always shown when System Settings is involved, since an
+# opened link proves only that something handled it.
+grant-keys = Input Monitoring
+grant-keys-purpose = Lets { $app } hear the talk shortcut while you're in another app.
+grant-keys-path = It's in System Settings › Privacy & Security › Input Monitoring.
+# What a screen reader hears when the permission turns on while its row shows.
+grant-keys-allowed = Input Monitoring allowed
+grant-unchecked = { $app } couldn't check this.
+grant-off = Off
+grant-question = Answer macOS's question.
+grant-finish = Finish in System Settings.
+grant-allowed = Allowed
+grant-reopen = Allowed. Quit and reopen { $app } to use it.
+grant-allow = Allow
+grant-open-settings = Open Settings
+grant-check-again = Check again
+grant-ask-macos = Ask macOS instead
 shortcut-unwired = This build of { $app } doesn’t listen for a shortcut yet.
 shortcut-global-unavailable = The custom shortcut is saved, but isn’t active outside this control.
 shortcut-old-value = The saved combination isn’t supported. The profile uses the default choice.

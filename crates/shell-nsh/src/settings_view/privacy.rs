@@ -1,4 +1,5 @@
-//! Settings → Privacy: whether Kumo sees your screen, what stays and what leaves, then Your data.
+//! Settings → Privacy: whether Kumo sees your screen, what stays and what leaves, the permission
+//! rows, then Your data.
 
 use std::rc::Rc;
 
@@ -133,6 +134,7 @@ pub(super) fn content(
     screen: Signal<Screen>,
     press: impl Fn(PrivacyPress) + 'static,
     (clear, delete): (impl Fn() + 'static, impl Fn() + 'static),
+    grants: impl IntoElement,
 ) -> impl IntoElement {
     let strings = catalog();
     let press = Rc::new(press);
@@ -161,6 +163,7 @@ pub(super) fn content(
                 .child(said(Text::PrivacyLeaves, Text::PrivacyLeavesHelp))
                 .child(said(Text::PrivacyTracking, Text::PrivacyTrackingHelp)),
         )
+        .child(grants)
         .child(your_data(screen, &assistant, clear, delete))
         .child(your_files(screen, move || {
             open_folder(PrivacyPress::OpenFolder);

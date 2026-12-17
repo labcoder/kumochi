@@ -22,6 +22,7 @@ use nsh_core::geometry::Axis;
 use super::erase::Screen;
 use super::shell::chat::pick::PickInput;
 use super::shell::connections::{Input, Projection};
+use crate::platform::grants_view;
 use crate::platform::shell::GrantPress;
 use crate::ui::dropdown::dropdown;
 use crate::ui::radio::card;
@@ -267,6 +268,12 @@ pub(super) fn content(
                         Section::Privacy => {
                             let generation = displayed_generation.get();
                             let preference = preference.clone();
+                            let granting = preference.clone();
+                            let ask: Rc<dyn Fn(GrantPress)> = Rc::new(move |press| {
+                                if let Some(generation) = generation {
+                                    granting(generation, PreferencePress::Grant(press));
+                                }
+                            });
                             privacy::content(
                                 screen,
                                 move |press| {
@@ -275,6 +282,7 @@ pub(super) fn content(
                                     }
                                 },
                                 (clear, delete),
+                                when(visible, move || grants_view::rows(screen, Rc::clone(&ask))),
                             )
                             .into_element()
                         }

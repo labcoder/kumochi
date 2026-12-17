@@ -846,6 +846,8 @@ pub(crate) struct Shell {
     grants: kumochi_shell_core::grants::Grants,
     /// The open attempt's press, and the page and section that drew it.
     pressed: Option<grants::Pressed>,
+    /// How many attempts ended allowed, and the last one's grant, for the rows that announce it.
+    allowed: (u64, Option<kumochi_shell_core::grants::Grant>),
     /// The link's state as its events last told it.
     linked: LinkState,
     /// Kumo's facts as the root last heard them.
@@ -947,6 +949,7 @@ impl Shell {
             check: check::CheckOwner::default(),
             grants,
             pressed: None,
+            allowed: (0, None),
             linked: Told::UNLINKED.facts.link,
             kumo: Told::UNLINKED,
             heard: None,

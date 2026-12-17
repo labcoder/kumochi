@@ -5,13 +5,14 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use kumochi_shell_core::grants::{AttemptId, Effect, End, Grant, Grants, How, Open, Page};
+use kumochi_shell_core::grants::{Access, AttemptId, Effect, End, Grant, Grants, How, Open, Page};
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::role::Report;
 
 use super::voice_settings::Admission;
-use super::{Next, Owed, Shell};
+use super::{KeysLoss, KeysState, Next, Owed, Shell};
 use crate::platform::erase::Page as Shown;
+use crate::platform::grants_view::{GrantRow, GrantsDisplay};
 use crate::platform::shortcut::keys_wired_for;
 use crate::platform::{GrantReport, Grants as _, Os};
 
@@ -82,6 +83,8 @@ pub(crate) enum GrantPress {
     NotNow(AttemptId),
     /// The section's `visit` unmounted or its window lost focus.
     Left(u64),
+    /// A page with rows showed or its window took focus again, or Check again: read every row.
+    Check,
 }
 
 /// The page whose row was pressed, which must still be shown until the attempt's ask goes out.
@@ -164,6 +167,7 @@ impl Shell {
                 Some((grant, visit)),
             ),
             GrantPress::NotNow(id) => (self.grants.end(id, End::NotNow), None),
+            GrantPress::Check => (self.grants.refresh(), None),
             GrantPress::Left(_) => return,
         };
         if self.pressed.is_none()
@@ -244,12 +248,32 @@ impl Shell {
         {
             self.pressed = None;
         }
-        self.owed.extend(
-            effects
-                .into_iter()
-                .map(|effect| Owed::Next(Next::Grant(effect))),
-        );
+        for effect in effects {
+            if let Effect::Say(grant, Access::On) = effect {
+                self.allowed = (self.allowed.0 + 1, Some(grant));
+            } else {
+                self.owed.push(Owed::Next(Next::Grant(effect)));
+            }
+        }
         self.publish_shortcut();
+    }
+
+    /// The rows every page with rows draws, each with the feature's own fact its words need.
+    pub(super) fn grants_display(&self) -> GrantsDisplay {
+        let reopen = self.keys.state == KeysState::Lost(KeysLoss::NotGranted);
+        GrantsDisplay {
+            rows: [Grant::Microphone, Grant::Keys, Grant::Screen]
+                .into_iter()
+                .filter_map(|grant| {
+                    Some(GrantRow {
+                        grant,
+                        state: self.grants.row(grant)?,
+                        reopen: grant == Grant::Keys && reopen,
+                    })
+                })
+                .collect(),
+            allowed: self.allowed,
+        }
     }
 }
 
@@ -633,6 +657,7 @@ mod tests {
                 _ => None,
             })
             .expect("Allow");
+        assert_eq!(SENT.take(), [GrantPress::Check], "showing reads the rows");
         assert!(core.component_event(allow, EventKind::Press, &EventPayload::None));
         let [pressed] = SENT.take().try_into().expect("one press");
         shell.grant_pressed(page, pressed);
@@ -650,5 +675,59 @@ mod tests {
             effects(&mut shell),
             [Effect::Release(attempt, End::Invalid)]
         );
+    }
+
+    /// A page with rows reads every row when it shows, only while it's admitted, and never asks.
+    /// Mutations: read for a page no longer shown; ask on a read.
+    #[test]
+    fn a_shown_page_reads_its_rows_and_asks_nothing() {
+        let (mut shell, page) = shell();
+        shell.grant_pressed(page, GrantPress::Check);
+        let [Effect::Read(Grant::Keys, read)] = effects(&mut shell)[..] else {
+            panic!("one read");
+        };
+        shell.grant_told(GrantReport::Read(Grant::Keys, read, Some(OFF)));
+        assert_eq!(effects(&mut shell), []);
+        assert_eq!(open(&shell), None);
+
+        shell.page = Shown::Hidden;
+        shell.grant_pressed(page, GrantPress::Check);
+        assert_eq!(effects(&mut shell), []);
+    }
+
+    /// An attempt that ends allowed is counted for the rows, which say it, and its `Say` never
+    /// reaches the root; the keys lost for want of the grant mark the row for a reopen. Mutations:
+    /// hand `Say` to the root; leave the count; mark the row whatever the keys say.
+    #[test]
+    fn an_allowed_attempt_is_counted_for_the_rows_and_marks_a_needed_reopen() {
+        let on = Seen {
+            access: Access::On,
+            offer: Offer::Settings,
+        };
+        let (mut shell, page) = shell();
+        assert_eq!(shell.grants_display().allowed, (0, None));
+        let [Effect::Read(Grant::Keys, read)] = press(&mut shell, page, How::Main)[..] else {
+            panic!("one read");
+        };
+        let (attempt, _) = open(&shell).expect("an open attempt");
+        shell.grant_told(GrantReport::Read(Grant::Keys, read, Some(on)));
+        assert_eq!(
+            effects(&mut shell),
+            [Effect::Release(attempt, End::Allowed)]
+        );
+        let display = shell.grants_display();
+        assert_eq!(display.allowed, (1, Some(Grant::Keys)));
+        let [row] = display.rows[..] else {
+            panic!("one row");
+        };
+        assert_eq!(
+            (row.grant, row.state.seen.access, row.reopen),
+            (Grant::Keys, Access::On, false)
+        );
+
+        shell.keys.state = KeysState::Lost(KeysLoss::NotGranted);
+        assert!(shell.grants_display().rows[0].reopen);
+        shell.keys.state = KeysState::Lost(KeysLoss::Failed);
+        assert!(!shell.grants_display().rows[0].reopen);
     }
 }

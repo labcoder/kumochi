@@ -117,8 +117,8 @@ consumers.
 `shell/grants.rs` keeps the machine for the rows `Os::GATED` names whose feature is wired: Input
 Monitoring's only while the build has keys. It owes each `Read`, `Ask`, `Show` and `Release` to the
 root, which hands it to the backend, and the backend's `GrantReport` comes back as a native
-event. A press comes from the shortcut section as `GrantPress`, only from a focused window, with
-the page that drew it: Settings' host and settings view, as Voice's presses carry them, or
+event. A press comes from a section that draws rows, the shortcut editor or Privacy, as
+`GrantPress`, only from a focused window, with the page that drew it: Settings' host and settings view, as Voice's presses carry them, or
 Welcome's window and view. It carries what the row drew: the revision for Allow and Show System
 Settings, the attempt for Not now, and a claim on the section's `Visit`, one per mount. The section
 revokes its visit itself when it unmounts or its window loses focus, so a host that drops the
@@ -134,8 +134,36 @@ to the root, so the backend stops serving it. The section draws Input Monitoring
 lost as `NotGranted`: **Allow Input Monitoring…** while no attempt is open and the row doesn't read
 on, disabled while one checks or launches, then **Show System Settings** once System Settings was
 opened, and **Not now** whenever an attempt is open. The keys' own line says where the switch is and that Kumochi needs a
-reopen. `Follow`, `Helper` and `Say` are carried out by nothing yet: they come with the Privacy
-rows and the helper.
+reopen. `Follow` and `Helper` are carried out by nothing yet: they come with the helper.
+
+## The rows
+
+`grants_view.rs` draws every row the pump keeps, in Settings › Privacy (the Welcome page will reuse
+it). The pump puts them on the screen as `GrantsDisplay`: each row's `RowState`, and for Input
+Monitoring whether the keys were lost for want of the grant. A row shows the grant's name, what
+it's for, and a line and buttons for its state:
+
+| The row | It says | Buttons |
+| --- | --- | --- |
+| No read yet | Name and purpose only | None |
+| The read failed | Kumochi couldn't check this, and the path | **Open Settings**, **Check again** |
+| Off, macOS can still ask | Off | **Allow** |
+| Off, macOS won't ask | Off, and the path | **Open Settings** |
+| Checking or launching | Name and purpose | **Allow**, disabled, and **Not now** |
+| macOS's own question is up | Answer macOS's question | **Not now** |
+| System Settings was opened | Dashed: finish in System Settings, and the path | **Show System Settings**, **Ask macOS instead** while macOS can still ask, **Not now** |
+| On | Allowed | None |
+| On, the keys lost for want of it | Allowed. Quit and reopen Kumochi to use it | None |
+
+Every section that draws rows holds a `Visit` from `grants_view::visit`, the shortcut editor
+too. Showing it, or its window taking focus again, sends `Check`, and the pump reads every row
+with `refresh`; nothing else reads, and a read never asks. Privacy mounts its rows only while
+Settings shows, so leaving it ends the visit. Its presses go out as the settings view's grant
+presses, which both Settings hosts gate as they gate every preference press.
+
+The machine's `Say` stays in the pump: an attempt that ends allowed raises the display's count,
+and a rows view that shows announces the grant once, so the announcement is scoped to the page
+that shows the row. A view mounted later doesn't repeat it.
 
 ## The helper's place
 
