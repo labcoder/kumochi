@@ -1514,9 +1514,12 @@ and an erase that couldn't be queued owes nothing. `Stop`, `StopScenes`, `ClearD
 `Erasing` or `Incomplete`, the first frame after `ShellTuning`, is the only thing that makes a
 maintenance connection: one later on the connection, or one that answers a request, changes
 nothing, and the unasked `Complete` an ordinary connection may get first is only a notice. On a maintenance connection, an `Incomplete` with
-its request lets the next Try again go out. `Restarting`, or that connection ending
-unanswered, ends the link: the shell exits with `SHELL_EXIT_RESTART` without sending `Quitting`,
-and the brain starts a fresh shell, so no state of the old profile outlives the erase. A link that
+its request lets the next Try again go out. `Restarting`, or an ordinary erase ending
+unanswered, ends the link without sending `Quitting`. On Windows the shell exits with
+`SHELL_EXIT_RESTART` and the brain starts a fresh shell. On the Mac, the shell first reaps
+its child and releases its own storage, then asks NativeShell to restart. If the link couldn't
+confirm the reap, the shell quits without starting another instance and leaves the erase owed.
+A link that
 never relaunches (the drawing replay's) ends lost instead, and a maintenance connection's Try again never
 restarts the shell. A `Complete` is only a notice.
 

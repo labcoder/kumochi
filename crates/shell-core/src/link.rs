@@ -807,6 +807,8 @@ struct Shared {
     erase_owed: erase::OwedErase,
     /// An erase ended an ordinary link: the shell exits with `SHELL_EXIT_RESTART`.
     restart: AtomicBool,
+    /// The terminal erase attempt's own child was reaped; only then can its shell relaunch itself.
+    restart_reaped: AtomicBool,
 }
 
 /// Why a link's latest attempt failed. First-touch and profile recovery refusals survive Quit.
@@ -1749,6 +1751,12 @@ impl LinkHandle {
     #[must_use]
     pub fn restarting(&self) -> bool {
         self.shared.restart.load(Ordering::SeqCst)
+    }
+
+    /// Whether a restarting link has reaped its own brain child.
+    #[must_use]
+    pub fn restart_reaped(&self) -> bool {
+        self.shared.restart_reaped.load(Ordering::Acquire)
     }
 
     /// Why the latest attempt failed, until an attempt connects.
@@ -2815,6 +2823,14 @@ impl Link {
                 self.shared.set_reason(Some(Refusal::Lost));
             }
             let settled = child.map(platform::ChildOwner::settle);
+            let restart = self.relaunch == Relaunch::Ordinary
+                && attempt.generation.get().is_some_and(|&generation| {
+                    self.shared.erase_owed.on(generation)
+                        && self.shared.erase_fence.load(Ordering::SeqCst) != generation
+                });
+            if restart && matches!(settled, Some(platform::Settled::Reaped(_))) {
+                self.shared.restart_reaped.store(true, Ordering::Release);
+            }
             if self.quitting() {
                 if let Some(settled) = settled {
                     let _first = self.shared.quit_end.set(QuitEnd {
@@ -2825,12 +2841,7 @@ impl Link {
                 return;
             }
             // An erase unanswered on an ordinary connection outranks every reason it ended.
-            if self.relaunch == Relaunch::Ordinary
-                && attempt.generation.get().is_some_and(|&generation| {
-                    self.shared.erase_owed.on(generation)
-                        && self.shared.erase_fence.load(Ordering::SeqCst) != generation
-                })
-            {
+            if restart {
                 self.shared.restart.store(true, Ordering::SeqCst);
                 let _notified = events.send_blocking(LinkEvent::State(LinkState::Restarting));
                 return;

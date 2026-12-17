@@ -185,6 +185,12 @@ impl Host for Mac {
         slot().end();
     }
 
+    fn restart() {
+        if LINK.get().is_some_and(LinkHandle::restart_reaped) {
+            nsh_core::element::desktop::restart();
+        }
+    }
+
     /// Starts the app on the main thread as an accessory until a normal window opens; a logout's
     /// quit ends the process in `AppKit` instead.
     fn run(root: Root) -> ExitCode {

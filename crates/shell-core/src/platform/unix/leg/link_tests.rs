@@ -170,6 +170,8 @@ enum Then {
     SeesShutdown,
     /// Completes maintenance but doesn't close data or exit until the shell closes control.
     CompletesErase,
+    /// Acknowledges a live erase, then exits only once control closes, if it can.
+    RecordsErase,
 }
 
 fn brain(child: &Child, then: Then) -> ShellEnds {
@@ -256,6 +258,19 @@ fn brain(child: &Child, then: Then) -> ShellEnds {
                 });
                 assert!(brain.shut_down_seen(), "the shell closes after Complete");
                 child.exits(Exit::Code(0));
+            }
+            Then::RecordsErase => {
+                let ControlToBrain::EraseProfile { request, .. } = brain.control_message() else {
+                    panic!("expected the erase request");
+                };
+                brain.control(&ControlToShell::ProfileErase {
+                    request: Some(request),
+                    state: EraseState::Restarting,
+                });
+                assert!(brain.shut_down_seen(), "the shell closes for restart");
+                if !child.script().kill_fails {
+                    child.exits(Exit::Code(0));
+                }
             }
             Then::Closes
             | Then::NoReady
@@ -819,6 +834,39 @@ fn maintenance_delivers_complete_before_the_queued_pair_and_child_retire() {
     assert!(!link.restarting());
     assert!(link.begin_quit());
     link.finish_quit();
+}
+
+#[test]
+fn an_owned_erase_restarts_only_after_its_child_was_reaped() {
+    for kill_fails in [false, true] {
+        let child = Child::default();
+        child.script().kill_fails = kill_fails;
+        let (link, states) = link(&child, Then::RecordsErase, |_, _| {
+            Err(LinkError::Rejected.into())
+        });
+        hang_guard(&states);
+        let session = loop {
+            if let LinkEvent::Connected(session) = states.recv_blocking().expect("a connection") {
+                break session;
+            }
+        };
+        assert!(link.send_control(
+            &session,
+            ControlToBrain::EraseProfile {
+                request: 1,
+                remove_models: false,
+            }
+        ));
+        until(&states, |event| {
+            matches!(event, LinkEvent::State(LinkState::Restarting))
+        });
+        assert!(link.restarting());
+        assert_eq!(
+            link.restart_reaped(),
+            !kill_fails,
+            "reap, not the erase receipt"
+        );
+    }
 }
 
 #[test]

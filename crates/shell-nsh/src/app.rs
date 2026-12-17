@@ -1040,7 +1040,7 @@ fn leave(
             if restart {
                 // `run_app` ends the process with 0 or 1 on its own, so the restart's code can't
                 // wait for it.
-                std::process::exit(i32::from(constants::SHELL_EXIT_RESTART));
+                Os::restart();
             }
             quit();
         })
