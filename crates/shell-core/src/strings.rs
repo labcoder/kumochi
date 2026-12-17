@@ -658,6 +658,8 @@ texts! {
     ShortcutRightCommand => "shortcut-right-command",
     ShortcutNotGranted => "shortcut-not-granted",
     ShortcutAllow => "shortcut-allow",
+    ShortcutShowSettings => "shortcut-show-settings",
+    ShortcutNotNow => "shortcut-not-now",
     // Delete everything
     EraseTooOld => "erase-too-old",
     EraseOthersLeft => "erase-others-left",

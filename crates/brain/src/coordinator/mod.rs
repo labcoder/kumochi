@@ -47,10 +47,9 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    ClearChatOutcome, ConnectionKind, Content, ControlToShell, Cursor, DataToShell, Deleted,
-    Effort, HeldScreen, Narration, OutputGeneration, PageOf, Phase, RunId, SceneId, SegmentId,
-    SpeechDecision, SpeechDispatch, SpeechRetirement, Step, ThreadId, ThreadOp, UserError,
-    WorkingTask,
+    ConnectionKind, Content, ControlToShell, Cursor, DataToShell, Deleted, Effort, HeldScreen,
+    Narration, OutputGeneration, PageOf, Phase, RunId, SceneId, SegmentId, SpeechDecision,
+    SpeechDispatch, SpeechRetirement, Step, ThreadId, ThreadOp, UserError, WorkingTask,
 };
 
 use crate::engines::{RunRequest, TurnEvent};
@@ -90,6 +89,21 @@ pub const MAX_TEXT: usize = 1024 * 1024;
 pub const MAX_DELTA: usize = 64 * 1024;
 /// How many characters of a new thread's first turn become its title [guess].
 const TITLE_CHARS: usize = 80;
+
+/// What the ordered store writer's Clear came to: the wire outcome without the two terminal
+/// disk answers, which only the later purge sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MainChatStored {
+    /// Work still owns the chat; nothing was erased.
+    Busy,
+    /// The transaction did not commit.
+    Failed,
+    /// The rows are gone. Disk cleanup is still owed.
+    Committed {
+        /// Newest removed run, so late frames from its generation can be discarded.
+        last_run: Option<RunId>,
+    },
+}
 
 /// Something that happened, for the coordinator to act on.
 #[derive(Clone, Debug, PartialEq)]
@@ -487,7 +501,7 @@ pub enum Input {
         /// The originating connection and request.
         key: ClearMainKey,
         /// Busy, failed, or committed with cleanup pending.
-        outcome: ClearChatOutcome,
+        outcome: MainChatStored,
     },
     /// The clean copy is installed and no disk copies remain.
     MainChatPurged {
@@ -905,6 +919,8 @@ struct Run {
     provider_calls: Vec<crate::dispatch::LedgerKey>,
     /// Why the run failed, for the shell.
     error: Option<UserError>,
+    /// The engine ending that failed it, as the `run failed` line names it.
+    finish: Option<crate::engines::FinishLog>,
     /// The run's tool calls, one entry per key.
     ledger: crate::dispatch::Ledger,
     activity: activity::Activity,
@@ -1874,6 +1890,7 @@ impl Coordinator {
             draw_failed: false,
             provider_calls: Vec::new(),
             error: None,
+            finish: None,
             ledger: crate::dispatch::Ledger::default(),
             activity: activity::Activity::default(),
             mcp: None,
@@ -1955,7 +1972,7 @@ impl Coordinator {
         let (id, thread) = (ended.id, ended.thread);
         let ending = ended.ending.as_mut().expect("an ending run has an Ending");
         if !ending.failed && !matches!(ending.outcome, RunEnd::Failed(_)) {
-            log_failure(id, Failure::Store);
+            log_failure(id, Failure::Store, None);
         }
         // A failed outcome was already told; any other ending now turns out failed. A quieting
         // one tells it once it's released.
@@ -2021,7 +2038,7 @@ impl Coordinator {
         effects: &mut Vec<Effect>,
     ) {
         if let RunEnd::Failed(failure) = outcome {
-            log_failure(run.id, failure);
+            log_failure(run.id, failure, run.finish);
         }
         run.progress.mood = reply_mood::Opening::default();
         run.retain_drawing_reply(&self.drawing);
@@ -2231,15 +2248,21 @@ fn title(text: &str) -> String {
 
 /// Logs `run`'s first turn to failure: its kind and the line that chose it, content-free.
 #[track_caller]
-fn log_failure(run: RunId, failure: Failure) {
+fn log_failure(run: RunId, failure: Failure, finish: Option<crate::engines::FinishLog>) {
     let at = std::panic::Location::caller();
     let file = source_path(at.file());
-    tracing::warn!(
-        run = run.0,
-        ?failure,
-        at = %format_args!("{file}:{}:{}", at.line(), at.column()),
-        "run failed"
-    );
+    let at = format_args!("{file}:{}:{}", at.line(), at.column());
+    if let Some(finish) = finish {
+        tracing::warn!(
+            run = run.0,
+            ?failure,
+            finish = %finish,
+            at = %at,
+            "run failed"
+        );
+    } else {
+        tracing::warn!(run = run.0, ?failure, at = %at, "run failed");
+    }
 }
 
 /// `file` from the crate's `src` folder on, `/`-separated, so no build's folders or user name

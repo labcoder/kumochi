@@ -39,10 +39,6 @@ use crate::launch::{Launch, LaunchError};
 mod aids;
 mod binding;
 mod dock;
-#[expect(
-    dead_code,
-    reason = "nothing reads or asks through it until the pump routes Allow Input Monitoring"
-)]
 mod grants;
 mod keys;
 mod login;
@@ -93,13 +89,6 @@ impl Keys for Mac {
         live: Option<Arc<AtomicBool>>,
     ) {
         shortcut::press(opening, node, serial, action, live);
-    }
-
-    /// The system's Input Monitoring alert, or its list once the alert was answered.
-    fn ask() {
-        if grants::press_keys().is_err() {
-            tracing::warn!("Input Monitoring's settings didn't open");
-        }
     }
 }
 
