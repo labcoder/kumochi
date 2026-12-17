@@ -79,7 +79,19 @@ impl Shell {
     fn escape_at(&mut self, panel: Panel, now: Instant) -> (Escape, Panel) {
         let taker = self.escape_taker(panel);
         let (decision, reached) = match taker {
-            EscapeTaker::Panel(reached) => (self.escape_decision(reached, now), reached),
+            EscapeTaker::Panel(reached) => {
+                let decision = if reached == Panel::Rename {
+                    // The host still says what's moving and what counts as a drawing; the
+                    // rename open in it is the layer a press that would dismiss reaches first.
+                    match self.escape_decision(panel, now) {
+                        Escape::Dismiss | Escape::Ignore => Escape::CancelEdit,
+                        decided => decided,
+                    }
+                } else {
+                    self.escape_decision(reached, now)
+                };
+                (decision, reached)
+            }
             _ => (Escape::Ignore, panel),
         };
         // Esc is a key like any other to screen marks: they go at every press, which was decided
@@ -118,10 +130,16 @@ impl Shell {
             Escape::Clear => self.clear_drawings(),
             Escape::Dismiss => return (Escape::Dismiss, reached),
             Escape::CancelEdit => {
-                for field in NAMES {
-                    self.prefs.cancel(field);
+                if reached == Panel::Rename {
+                    if let Some(thread) = self.chat.rename_cancelled() {
+                        self.owed.push(Owed::Next(Next::Renamed(thread, None)));
+                    }
+                } else {
+                    for field in NAMES {
+                        self.prefs.cancel(field);
+                    }
+                    self.prefs.cancel_help();
                 }
-                self.prefs.cancel_help();
             }
             Escape::CancelPull | Escape::Ignore => {}
         }
@@ -138,6 +156,10 @@ impl Shell {
             EscapeTaker::Question
         } else if self.sample_view().active {
             EscapeTaker::Sample
+        } else if self.chat.renaming().is_some() {
+            // An open rename is a layer of its own: the press reaches it whatever holds the
+            // focus, since the field lets a press blur it.
+            EscapeTaker::Panel(Panel::Rename)
         } else if NAMES
             .into_iter()
             .any(|field| self.prefs.editing(field) && !self.prefs.field(field).saving)

@@ -2,9 +2,10 @@
 //! the name's editor, each posting only what the pump decides on.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use kumochi_protocol::message::ThreadId;
-use nsh_core::element::{Component, NoEvent, Root, Scope};
+use nsh_core::element::{Component, NoEvent, Root, Scope, provide_context};
 use nsh_core::{
     Command, Core, EventKind, EventPayload, MountItem, NodeId, PayloadValue, Points, Size as Extent,
 };
@@ -12,12 +13,14 @@ use nsh_core::{
 use super::tests::{shown, texts};
 use super::*;
 use crate::platform::TextEngine;
+use crate::ui::focus;
 use crate::ui::theme as palette;
 
 thread_local! {
     static POSTED: RefCell<Vec<TasksInput>> = const { RefCell::new(Vec::new()) };
     static CONFIRMED: Cell<u32> = const { Cell::new(0) };
     static CARDS: RefCell<Option<Cards>> = const { RefCell::new(None) };
+    static ESCAPES: Cell<u32> = const { Cell::new(0) };
 }
 
 fn post(input: TasksInput) {
@@ -33,6 +36,9 @@ impl Component for Tab {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        provide_context(focus::Escape(Rc::new(|| {
+            ESCAPES.set(ESCAPES.get() + 1);
+        })));
         let state = TasksState::fixture();
         state.cards.set(CARDS.take().expect("cards for the tab"));
         view()
@@ -276,6 +282,12 @@ fn rename_edits_in_place_shows_the_pumps_refusal_and_gives_the_focus_back() {
     let rename = pressable(&items, "Rename");
     assert!(press(&mut core, rename));
     let opened = settled(&mut core, &mut items);
+    assert_eq!(
+        POSTED.take(),
+        [TasksInput::RenameStarted {
+            thread: ThreadId(4)
+        }]
+    );
     let name = field(&items, "Rename");
     assert_eq!(focused(&opened), [name], "the field takes the focus");
     let typed = EventPayload::Text {
@@ -316,19 +328,21 @@ fn escape(core: &mut Core<TextEngine>, field: NodeId) {
 }
 
 #[test]
-fn escape_reports_the_press_and_leaves_the_editor_to_the_pump() {
+fn escape_routes_to_the_host_and_leaves_the_editor_open() {
     let (mut core, mut items) = mount(task_open());
+    ESCAPES.set(0);
     assert!(press_on(&mut core, &items, "Rename"));
     let _opened = settled(&mut core, &mut items);
-    escape(&mut core, field(&items, "Rename"));
-    let _pressed = settled(&mut core, &mut items);
     assert_eq!(
         POSTED.take(),
-        [TasksInput::Escape {
+        [TasksInput::RenameStarted {
             thread: ThreadId(4)
         }],
-        "the field reports the press"
+        "the open editor is reported"
     );
+    escape(&mut core, field(&items, "Rename"));
+    let _pressed = settled(&mut core, &mut items);
+    assert_eq!(ESCAPES.get(), 1, "the host decides the press");
     assert!(
         texts(&items).contains(&"Save".to_owned()),
         "the editor stays for the pump's answer"
@@ -353,14 +367,24 @@ fn an_answer_closes_only_the_editor_it_names() {
 }
 
 #[test]
-fn cancel_closes_the_editor_and_posts_nothing() {
+fn cancel_closes_the_editor_and_posts_no_rename() {
     let (mut core, mut items) = mount(task_open());
     assert!(press_on(&mut core, &items, "Rename"));
     let _opened = settled(&mut core, &mut items);
     assert!(texts(&items).contains(&"Save".to_owned()));
     assert!(press_on(&mut core, &items, "Cancel"));
     let closed = settled(&mut core, &mut items);
-    assert_eq!(POSTED.take(), []);
+    assert_eq!(
+        POSTED.take(),
+        [
+            TasksInput::RenameStarted {
+                thread: ThreadId(4)
+            },
+            TasksInput::RenameEnded {
+                thread: ThreadId(4)
+            }
+        ]
+    );
     let said = texts(&items);
     assert!(!said.contains(&"Save".to_owned()), "the editor closed");
     assert!(

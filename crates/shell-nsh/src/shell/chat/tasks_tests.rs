@@ -2853,24 +2853,28 @@ fn esc_or_a_clear_takes_back_a_card_reply_waiting_for_its_pair() {
     }
 }
 
-/// Sends Esc from the rename editor as the field reports it, and returns what the press owes.
-fn rename_esc(shell: &mut Shell, visit: &Visit) -> Vec<Owed> {
+/// The shown task's rename editor opened, as the view reports it.
+fn rename_started(shell: &mut Shell, visit: &Visit, thread: ThreadId) {
+    let event = NativeEvent::Tasks(visit.clone(), TasksInput::RenameStarted { thread });
+    let _ = shell.native(event, Instant::now());
     shell.owed.clear();
-    let _ = shell.native(
-        NativeEvent::Tasks(
-            visit.clone(),
-            TasksInput::Escape {
-                thread: ThreadId(4),
-            },
-        ),
-        Instant::now(),
-    );
-    std::mem::take(&mut shell.owed)
 }
 
-/// Esc in the rename editor is one layer of the pump's order: a moving answer takes the press
-/// first and the editor keeps its draft, and only a press that reaches the editor closes it.
-/// Mutation: close the editor ahead of the order, as the field did.
+/// The tasks the pump answered a rename for in what it owes, draining it.
+fn renames_closed(shell: &mut Shell) -> Vec<ThreadId> {
+    std::mem::take(&mut shell.owed)
+        .into_iter()
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Renamed(thread, None)) => Some(thread),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Esc in the rename editor is one layer of the pump's order, whether or not the field has the
+/// focus: a moving answer takes the press first and the editor keeps its draft, only a press
+/// that reaches the editor closes it, and the panel dismisses after. Mutation: close the editor
+/// ahead of the order, or leave the editor out of the order once the field is unfocused.
 #[test]
 fn esc_in_the_rename_editor_follows_the_pumps_order() {
     let (mut shell, visit, _sent, heard) = openable();
@@ -2882,28 +2886,22 @@ fn esc_in_the_rename_editor_follows_the_pumps_order() {
     typed_in_box(&mut shell, "first");
     shell.chat_settle(Instant::now());
     let _ = shell.apply(first_turn_on(4, Phase::Thinking));
-    assert!(
-        !rename_esc(&mut shell, &visit)
-            .iter()
-            .any(|owed| matches!(owed, Owed::Next(Next::Renamed(..)))),
-        "a moving answer keeps the editor's draft"
-    );
+    rename_started(&mut shell, &visit, ThreadId(4));
+    // The first press goes to the moving answer: the editor keeps its draft.
+    assert!(!shell.escape(kumochi_shell_core::escape::Panel::Open, Instant::now()));
+    assert_eq!(renames_closed(&mut shell), []);
     assert!(
         std::iter::from_fn(|| heard.try_recv().ok())
             .any(|control| matches!(control, ControlToBrain::Stop { .. })),
         "the press stops the answer"
     );
-
-    let (mut shell, visit, _sent, _heard) = openable();
+    // The answer ends; the next press reaches the editor and closes it, not the panel.
+    let _ = shell.apply(first_turn_on(4, Phase::Done));
+    assert!(!shell.escape(kumochi_shell_core::escape::Panel::Open, Instant::now()));
+    assert_eq!(renames_closed(&mut shell), [ThreadId(4)]);
     assert!(
-        rename_esc(&mut shell, &visit)
-            .iter()
-            .any(|owed| matches!(owed, Owed::Next(Next::Renamed(ThreadId(4), None)))),
-        "an idle press closes the editor"
-    );
-    assert!(
-        shell.escape(kumochi_shell_core::escape::Panel::Threads, Instant::now()),
-        "the next press dismisses the panel"
+        shell.escape(kumochi_shell_core::escape::Panel::Open, Instant::now()),
+        "with the editor closed, the panel dismisses"
     );
 }
 

@@ -9,13 +9,14 @@ use kumochi_shell_core::tasks::Pending;
 use nsh_base::theme;
 use nsh_core::element::{
     Accessible, Element, FluentBuilder, IntoElement, ParentElement, Styled, effect, element_ref,
-    px, request_animation_frame, signal, view, when,
+    px, request_animation_frame, signal, use_context, view, when,
 };
 use nsh_core::{LiveRegion, SubmitBehavior};
 
 use super::{Face, TasksState, caption};
 use crate::platform::shell::chat::TasksInput;
 use crate::ui::button::{Kind, compact};
+use crate::ui::focus;
 use crate::ui::question::question;
 use crate::ui::text::{body, heading, muted_on_card};
 use crate::ui::theme::{Size, length, text_input};
@@ -64,6 +65,16 @@ pub(super) fn name_row(
         strings.get(Text::RenameThread),
         strings.get(Text::TasksDelete),
     );
+    let start = {
+        let report = send.clone();
+        move || {
+            if let Some((id, title)) = open() {
+                name.set(title);
+                renaming.set(Some((id, None)));
+                report(TasksInput::RenameStarted { thread: id });
+            }
+        }
+    };
     view()
         .flex_col()
         .gap(px(4.0))
@@ -82,12 +93,7 @@ pub(super) fn name_row(
                     .child(
                         compact(rename_label.clone(), Kind::Secondary, || false)
                             .element_ref(&rename)
-                            .on_press(move || {
-                                if let Some((id, title)) = open() {
-                                    name.set(title);
-                                    renaming.set(Some((id, None)));
-                                }
-                            }),
+                            .on_press(start.clone()),
                     )
                     .child(
                         compact(delete_label.clone(), Kind::Destructive, move || {
@@ -126,7 +132,8 @@ fn editor(
         field.focus();
         field.select_all();
     }));
-    let report = send.clone();
+    let escape = use_context::<focus::Escape>();
+    let ended = send.clone();
     let save = move || {
         if let Some(thread) = id() {
             send(TasksInput::Rename {
@@ -161,9 +168,9 @@ fn editor(
                         .on_submit(move |_: &str| save())
                         .on_key_press(move |key: &str| {
                             if key == "Escape"
-                                && let Some(thread) = id()
+                                && let Some(focus::Escape(escape)) = &escape
                             {
-                                report(TasksInput::Escape { thread });
+                                escape();
                             }
                         })
                         .flex_1()
@@ -179,8 +186,14 @@ fn editor(
                         .on_press(pressed),
                 )
                 .child(
-                    compact(strings.get(Text::CancelRename), Kind::Secondary, || false)
-                        .on_press(move || renaming.set(None)),
+                    compact(strings.get(Text::CancelRename), Kind::Secondary, || false).on_press(
+                        move || {
+                            if let Some(thread) = id() {
+                                ended(TasksInput::RenameEnded { thread });
+                            }
+                            renaming.set(None);
+                        },
+                    ),
                 ),
         )
         .child(
