@@ -6,6 +6,7 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::BUILD_ID;
+use rustix::net::{RecvFlags, recv};
 
 use crate::platform::unix::process::LeafRole;
 
@@ -52,8 +53,17 @@ impl Channel {
         let mut record = [0; N];
         let mut tail = &mut record[..];
         while !tail.is_empty() {
-            self.socket.set_read_timeout(Some(self.remaining()?))?;
-            match (&self.socket).read(tail) {
+            let read = match self.socket.set_read_timeout(Some(self.remaining()?)) {
+                Ok(()) => (&self.socket).read(tail),
+                // Darwin can refuse a timeout change after peer close but still has data or EOF.
+                Err(error) if error.raw_os_error() == Some(libc::EINVAL) => {
+                    recv(&self.socket, &mut *tail, RecvFlags::DONTWAIT)
+                        .map(|(_, count)| count)
+                        .map_err(io::Error::from)
+                }
+                Err(error) => return Err(error),
+            };
+            match read {
                 Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
                 Ok(read) => tail = &mut tail[read..],
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -141,6 +151,39 @@ pub(super) fn agreed(nonce: Nonce, role: LeafRole, record: Grant) -> Option<u64>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_peer_already_closed_before_the_read_yields_eof() {
+        let (brain, leaf) = UnixStream::pair().unwrap();
+        drop(leaf);
+        let received = Channel::new(brain, Instant::now() + ADMIT_WAIT).read::<1>();
+        assert_eq!(
+            received.map_err(|error| error.kind()),
+            Err(io::ErrorKind::UnexpectedEof)
+        );
+    }
+
+    #[test]
+    fn a_queued_ack_survives_peer_close_but_not_the_deadline() {
+        for timely in [true, false] {
+            let (brain, mut leaf) = UnixStream::pair().unwrap();
+            leaf.write_all(&[ADMITTED]).unwrap();
+            leaf.shutdown(Shutdown::Both).unwrap();
+            drop(leaf);
+            let by = Instant::now() + if timely { ADMIT_WAIT } else { Duration::ZERO };
+            let expected = if timely {
+                Ok([ADMITTED])
+            } else {
+                Err(io::ErrorKind::TimedOut)
+            };
+            assert_eq!(
+                Channel::new(brain, by)
+                    .read::<1>()
+                    .map_err(|error| error.kind()),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn the_ack_must_complete_before_the_absolute_deadline() {
