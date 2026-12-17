@@ -3520,6 +3520,125 @@ fn a_stopped_tasks_note_reads_its_words_and_carry_on_sends_its_event() {
 
 #[expect(
     clippy::too_many_lines,
+    reason = "one click in the second part of a stored answer, and which part shows it"
+)]
+#[test]
+fn a_multipart_answers_card_shows_only_under_the_part_that_linked_it() {
+    use kumochi_protocol::preview::PreviewText;
+    use kumochi_shell_core::threads::chat::RowKey;
+    use nsh_core::desktop::{DesktopCommand, MenuItem};
+    use nsh_core::keymap::Modifiers;
+    use nsh_core::{ContextMenuEvent, ROOT_ID};
+
+    use crate::platform::shell::chat::PreviewShown;
+
+    const LINK: &str = "https://start.example/guide";
+    let run = RunId(7);
+    let part = |id, text: &str| PageEvent {
+        id: EventId(id),
+        created_ms: 0,
+        run: Some(run),
+        kind: PageEventKind::AssistantText,
+        text: text.to_owned(),
+        cut: false,
+    };
+    let mut m = Mounted::new(0);
+    m.chat.fixture_update(|threads, _| {
+        let request = request(threads, &older(None));
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events: vec![
+                    part(1, "First the plan."),
+                    part(2, &format!("Then the link: [the guide]({LINK}).")),
+                ],
+                next: None,
+            },
+            1,
+        );
+    });
+    m.change(Change::Publish);
+    let link = m
+        .text
+        .values()
+        .flat_map(|t| {
+            t.link_hrefs.iter().map(move |href| {
+                (
+                    href.href.to_string(),
+                    t.links[usize::try_from(href.link).expect("a link index fits")].node,
+                )
+            })
+        })
+        .find_map(|(href, node)| (href == LINK).then_some(node))
+        .expect("the guide link is mounted");
+    let at = point(px(1.0), px(1.0));
+    assert!(m.core.component_event(
+        link,
+        EventKind::ContextMenu,
+        &EventPayload::ContextMenu(ContextMenuEvent::new(at, at, Modifiers::default(), None))
+    ));
+    let mut menu = None;
+    m.flush_with_mounts(Frames::Advance, |item| {
+        if let MountItem::Command {
+            command: Command::Desktop(command),
+            ..
+        } = item
+            && let DesktopCommand::PopupMenu { items, .. } = command.as_ref()
+        {
+            menu = Some(items.to_vec());
+        }
+    });
+    let wanted = crate::words::catalog().get(kumochi_shell_core::strings::Text::ChatLoadPreview);
+    let load = menu
+        .expect("the link's menu was asked of the platform")
+        .iter()
+        .find_map(|item| match item {
+            MenuItem::Action(action)
+                if {
+                    let label: &str = &action.label;
+                    label == wanted.as_str()
+                } =>
+            {
+                Some(action.id)
+            }
+            _ => None,
+        })
+        .expect("Load preview is in the menu");
+    assert!(m.core.component_event(
+        ROOT_ID,
+        EventKind::Menu,
+        &EventPayload::Map(vec![("id", PayloadValue::Number(f64::from(load)))])
+    ));
+    m.settle();
+    let key = RowKey::Event(EventId(2));
+    let Ok(Input::LoadPreview { key: asked, url }) = m.inputs.try_recv() else {
+        panic!("Load preview asks for the clicked link");
+    };
+    assert_eq!((asked, url.as_str()), (key, LINK));
+    m.chat.fixture_preview(
+        key,
+        LINK,
+        PreviewShown::Loaded(PreviewText {
+            title: Some("The guide".into()),
+            description: None,
+            host: Some("final.example".into()),
+        }),
+    );
+    m.change(Change::Publish);
+    let words = m.words();
+    assert_eq!(
+        words
+            .iter()
+            .filter(|word| **word == "final.example")
+            .count(),
+        1,
+        "one card, under the part that linked it: {words:?}"
+    );
+}
+
+#[expect(
+    clippy::too_many_lines,
     reason = "one click through the menu, one answer, and what the row shows"
 )]
 #[test]
