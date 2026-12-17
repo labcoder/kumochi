@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{
-    ConnectionKind, DataToShell, DraftId, EventId, ModelInfo, PageEventKind, Phase, RunId, SceneId,
-    SettingsView, TaskRun, TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
+    ConnectionKind, DataToShell, DraftId, EventId, GestureId, ModelInfo, PageEventKind, Phase,
+    RunId, SceneId, SettingsView, TaskRun, TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
 };
 use kumochi_shell_core::custody::Veto;
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
@@ -1017,6 +1017,59 @@ impl Shell {
         }
     }
 
+    /// Runs `edit` on the chat's model, then finishes a hold the edit's selection newly owed a
+    /// cancel for: Voice ends and its one cancel is drained before the event can send.
+    fn retarget<T>(&mut self, edit: impl FnOnce(&mut Model) -> T) -> T {
+        let (result, owed) = {
+            let mut model = self.chat.0.borrow_mut();
+            let before = model.runs.pending_hold_cancel();
+            let result = edit(&mut model);
+            (
+                result,
+                match (before, model.runs.pending_hold_cancel()) {
+                    (None, Some(gesture)) => Some(gesture),
+                    _ => None,
+                },
+            )
+        };
+        if let Some(gesture) = owed {
+            self.retire_selected_hold(gesture);
+        }
+        result
+    }
+
+    /// Finishes a hold a selection newly owed a cancel for, before anything else runs.
+    fn retire_new(&mut self, before: Option<GestureId>) {
+        let after = self.chat.0.borrow().runs.pending_hold_cancel();
+        if let (None, Some(gesture)) = (before, after) {
+            self.retire_selected_hold(gesture);
+        }
+    }
+
+    /// Lends input's target to `thread` for a card's reply or a Carry on, finishing the hold that
+    /// switch retired before anything sends. False, changing nothing, when another loan holds it,
+    /// `thread` is already the target, or the selection is refused; also false when the pair
+    /// closed while that hold retired.
+    fn lend_task(&mut self, thread: ThreadId, session: &Session) -> bool {
+        if !session.open() {
+            return false;
+        }
+        let lent = self.retarget(|m| {
+            if m.lent.is_some()
+                || m.runs.target() == Target::Task(thread)
+                || !m.runs.select_thread(Some(thread))
+            {
+                return false;
+            }
+            m.lent = Some(thread);
+            true
+        });
+        lent && self
+            .session
+            .as_ref()
+            .is_some_and(|current| current.generation() == session.generation() && current.open())
+    }
+
     pub(super) fn tasks_input(&mut self, visit: Visit, input: TasksInput, now: Instant) {
         // A card's field is a custody editor: its leave and write answers count whatever the
         // host, as the box's do, and `box_input` admits the rest itself.
@@ -1048,7 +1101,10 @@ impl Shell {
                 }
             }
             input => {
-                if let Some(at) = self.chat.tasks_input(visit, input, now) {
+                let before = self.chat.0.borrow().runs.pending_hold_cancel();
+                let at = self.chat.tasks_input(visit, input, now);
+                self.retire_new(before);
+                if let Some(at) = at {
                     self.owed.push(Owed::Next(Next::Wake(at)));
                 }
             }
@@ -1074,9 +1130,9 @@ impl Shell {
                 let cancels = model.previews.leave(visit.id());
                 model.retiring.waiting.extend(cancels);
             }
-            if tasks == Some(false) {
-                model.leave_tasks();
-            }
+        }
+        if tasks == Some(false) {
+            self.retarget(Model::leave_tasks);
         }
         // Taken down after the host checks, the host follows at once rather than at the next event.
         if self.follow_preview() {

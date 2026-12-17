@@ -441,7 +441,7 @@ impl Shell {
     /// Only a link event other than streamed data, a list reply or a Tasks input projects again.
     pub(super) fn tasks_settle(&mut self, now: Instant) {
         self.deletes_due(now);
-        let done = self.chat.0.borrow_mut().follow_intent();
+        let done = self.retarget(super::Model::follow_intent);
         if let Some(row) = done {
             self.acknowledge(&row);
         }
@@ -613,7 +613,7 @@ impl super::Model {
     /// Named, refused, unsent or dropped with the pair: input follows the tab's intent again,
     /// which compares the target first, so a move made meanwhile stays. Returns the open task's
     /// row while a completion it shows may still need acknowledging.
-    fn follow_intent(&mut self) -> Option<ThreadRow> {
+    pub(super) fn follow_intent(&mut self) -> Option<ThreadRow> {
         let stands = self.question_stands();
         if !stands && self.overview.asked.take().is_some() {
             self.overview.dirty = true;
@@ -768,7 +768,7 @@ impl super::Model {
     /// Whether a card's press goes on to custody: only from a Needs you card on the overview
     /// `visit` shows, with words. Otherwise why it goes nothing further: busy while another
     /// reply holds input's target, and nothing to say while its own question waits. It moves
-    /// nothing; [`Self::card_lend`] does once custody lets it go.
+    /// nothing; the shell lends the target once custody lets it go.
     pub(super) fn card_ready(
         &mut self,
         visit: &Visit,
@@ -792,20 +792,6 @@ impl super::Model {
             return Err(Some(Text::TurnBusy));
         }
         Ok(())
-    }
-
-    /// A card's reply custody let go or asks about lends input's target to its task until the
-    /// brain answers the turn, so the turn keeps its thread; a settle gives it back once nothing
-    /// holds it. False when the task can't be targeted.
-    pub(super) fn card_lend(&mut self, thread: ThreadId) -> bool {
-        if self.lent == Some(thread) {
-            return true;
-        }
-        let lends = self.lent.is_none() && self.runs.select_thread(Some(thread));
-        if lends {
-            self.lent = Some(thread);
-        }
-        lends
     }
 }
 

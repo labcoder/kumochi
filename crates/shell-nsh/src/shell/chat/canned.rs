@@ -150,13 +150,22 @@ impl Shell {
                 return;
             }
             // A lent target is the task's, so a press while it is lent goes nowhere.
-            if m.runs.target() != Target::Kumo || !m.runs.select_thread(Some(thread)) {
+            if m.runs.target() != Target::Kumo {
                 return m.refuse_canned(issuer, Some(Text::TurnBusy));
             }
-            m.lent = Some(thread);
-            m.refresh();
             thread
         };
+        if !self
+            .open_session()
+            .is_some_and(|pair| self.lend_task(thread, &pair))
+        {
+            return self
+                .chat
+                .0
+                .borrow_mut()
+                .refuse_canned(issuer, Some(Text::TurnBusy));
+        }
+        self.chat.0.borrow_mut().refresh();
         self.carry_on_in(visit.clone(), issuer, thread);
     }
 

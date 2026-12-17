@@ -652,6 +652,23 @@ pub(super) fn refusal(refused: Refused) -> Option<Text> {
     }
 }
 
+/// A press custody kept, or a lend it refused: its permit goes back and the box is told busy.
+fn kept_busy(m: &mut Model, pressed: Pressed, source: Source) -> Pressed {
+    let custody = &mut m.compose.boxes.custody;
+    match pressed {
+        Pressed::Send(permit) => {
+            let write = custody.unsent(permit);
+            m.box_write(write);
+            Pressed::Kept(custody::Keep::Busy)
+        }
+        Pressed::Asked(offer) => {
+            custody.decline(source, &offer);
+            Pressed::Kept(custody::Keep::Busy)
+        }
+        pressed => pressed,
+    }
+}
+
 pub(crate) fn kept(keep: custody::Keep) -> Text {
     match keep {
         custody::Keep::Offline => Text::TurnOffline,
@@ -780,6 +797,26 @@ impl Shell {
                     });
                 }
             }
+            Decided::Lent {
+                thread,
+                pressed,
+                press,
+                cut,
+                screen,
+            } => {
+                let lent = self
+                    .open_session()
+                    .is_some_and(|pair| self.lend_task(thread, &pair));
+                let mut m = self.chat.0.borrow_mut();
+                let pressed = if lent {
+                    pressed
+                } else {
+                    kept_busy(&mut m, pressed, press.source)
+                };
+                let decided = m.box_dispatch(self, pressed, press, cut, screen);
+                drop(m);
+                self.box_went(decided, now);
+            }
             Decided::Nothing => {}
         }
     }
@@ -878,24 +915,37 @@ impl Shell {
         // A lent target stays on its task until the brain answers the turn sent there, so only
         // the card that lent it presses meanwhile. A card lends it only once custody lets its
         // reply go or ask, so a reply custody keeps moves nothing.
-        let busy = match route {
-            Route::Box => m.lent.is_some(),
-            Route::Card(thread) => {
-                matches!(pressed, Pressed::Send(_) | Pressed::Asked(_)) && !m.card_lend(thread)
+        let lend = match route {
+            // This card already lent the target: its question or send goes on.
+            Route::Card(thread) if m.lent == Some(thread) => Some(false),
+            Route::Card(thread) if matches!(pressed, Pressed::Send(_) | Pressed::Asked(_)) => {
+                // Another loan, or the task already shown, is refused. A new loan waits for
+                // the hold it retires to finish before the press is dispatched.
+                if m.lent.is_some() || m.runs.target() == Target::Task(thread) {
+                    Some(true)
+                } else {
+                    return Decided::Lent {
+                        thread,
+                        pressed,
+                        press: Pressing {
+                            visit: visit.clone(),
+                            source,
+                            words,
+                            consent,
+                            route,
+                        },
+                        cut,
+                        screen,
+                    };
+                }
             }
+            Route::Box | Route::Card(_) => None,
         };
-        let custody = &mut m.compose.boxes.custody;
-        let pressed = match pressed {
-            Pressed::Send(permit) if busy => {
-                let write = custody.unsent(permit);
-                m.box_write(write);
-                Pressed::Kept(custody::Keep::Busy)
-            }
-            Pressed::Asked(offer) if busy => {
-                custody.decline(source, &offer);
-                Pressed::Kept(custody::Keep::Busy)
-            }
-            pressed => pressed,
+        let busy = lend.unwrap_or_else(|| matches!(route, Route::Box) && m.lent.is_some());
+        let pressed = if busy {
+            kept_busy(m, pressed, source)
+        } else {
+            pressed
         };
         let press = Pressing {
             visit: visit.clone(),
@@ -968,4 +1018,13 @@ enum Decided {
     Pictured(Covering),
     Drains(DrainSend, Option<(RunId, bool)>),
     Nothing,
+    /// A card press selected its task: the hold that switch retired finishes before the press
+    /// is dispatched.
+    Lent {
+        thread: ThreadId,
+        pressed: Pressed,
+        press: Pressing,
+        cut: Option<SpeechCut>,
+        screen: Option<ScreenCheck>,
+    },
 }

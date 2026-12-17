@@ -443,6 +443,11 @@ impl Runs {
             .map(|gesture| ControlToBrain::GestureCancel { gesture })
     }
 
+    /// The gesture a selection retired whose cancel isn't drained yet, without consuming it.
+    pub fn pending_hold_cancel(&self) -> Option<GestureId> {
+        self.hold_cancel
+    }
+
     pub(super) fn apply_hold_state(
         &mut self,
         run: RunId,
