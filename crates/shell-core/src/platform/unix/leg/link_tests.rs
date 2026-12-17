@@ -17,7 +17,7 @@ use kumochi_session::Channel;
 
 use super::super::child::NotStarted;
 use super::super::pair::ShellEnds;
-use super::tests::{Commit, SECRET, ends, respond, scripted};
+use super::tests::{Brain, Commit, SECRET, ends, respond, scripted};
 use crate::instance::FirstTouchError;
 use crate::link::{
     DrawingText, LinkEvent, LinkHandle, LinkState, QuitEnd, QuitEnding, QuitOutcome,
@@ -259,19 +259,7 @@ fn brain(child: &Child, then: Then) -> ShellEnds {
                 assert!(brain.shut_down_seen(), "the shell closes after Complete");
                 child.exits(Exit::Code(0));
             }
-            Then::RecordsErase => {
-                let ControlToBrain::EraseProfile { request, .. } = brain.control_message() else {
-                    panic!("expected the erase request");
-                };
-                brain.control(&ControlToShell::ProfileErase {
-                    request: Some(request),
-                    state: EraseState::Restarting,
-                });
-                assert!(brain.shut_down_seen(), "the shell closes for restart");
-                if !child.script().kill_fails {
-                    child.exits(Exit::Code(0));
-                }
-            }
+            Then::RecordsErase => record_erase(&mut brain, &child),
             Then::Closes
             | Then::NoReady
             | Then::ExitsBeforeReady(_)
@@ -285,6 +273,20 @@ fn brain(child: &Child, then: Then) -> ShellEnds {
         drop(brain);
     });
     shell
+}
+
+fn record_erase(brain: &mut Brain, child: &Child) {
+    let ControlToBrain::EraseProfile { request, .. } = brain.control_message() else {
+        panic!("expected the erase request");
+    };
+    brain.control(&ControlToShell::ProfileErase {
+        request: Some(request),
+        state: EraseState::Restarting,
+    });
+    assert!(brain.shut_down_seen(), "the shell closes for restart");
+    if !child.script().kill_fails {
+        child.exits(Exit::Code(0));
+    }
 }
 
 /// Holds `child`'s brain after commit until the returned sender is dropped, so the attempt hands

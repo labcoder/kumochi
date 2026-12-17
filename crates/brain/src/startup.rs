@@ -597,7 +597,7 @@ fn erase_profile(
     models: erase::Models,
     finalization: &mut erase::Finalization,
 ) -> Result<u32, Remaining> {
-    if let Some(result) = finalization.resume(lock) {
+    if let Some(result) = finalization.resume(lock, models) {
         return result;
     }
     let credentials = platform::credential::admitted_store();

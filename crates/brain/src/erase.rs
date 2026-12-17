@@ -32,6 +32,7 @@ const KEEP_PENDING: &str = "erase-keep-models.pending";
 const REMOVE_PENDING: &str = "erase-remove-models.pending";
 const KEEP_PROVED: &str = "erase-keep-models.proved";
 const REMOVE_PROVED: &str = "erase-remove-models.proved";
+const REMOVE_PROOF_STAGE: &str = "erase-remove-models.proof-stage";
 const MARKERS: [&str; 4] = [KEEP_PENDING, REMOVE_PENDING, KEEP_PROVED, REMOVE_PROVED];
 /// Made by the brain that accepted the erase once every remote sign-out confirmed; absent after a
 /// crash or a timeout, so the next start reports them unconfirmed. It outlives an incomplete
@@ -235,9 +236,33 @@ pub(crate) fn remote_confirmed(profile: &SessionLock) -> bool {
 pub(crate) struct Finalization(Option<(Models, u32)>);
 
 impl Finalization {
-    pub(crate) fn resume(&mut self, profile: &SessionLock) -> Option<Result<u32, Remaining>> {
-        self.0
-            .map(|_| self.finish(|name| EraseFiles(profile).unmark(name)))
+    pub(crate) fn resume(
+        &mut self,
+        profile: &SessionLock,
+        requested: Models,
+    ) -> Option<Result<u32, Remaining>> {
+        let (swept, others) = self.0?;
+        let files = EraseFiles(profile);
+        if swept == Models::Keep {
+            let Ok(_held) = files.hold_folder(files.local()) else {
+                return Some(Err(left(Category::Other)));
+            };
+            let Ok(owed) = owed_profile(profile) else {
+                return Some(Err(left(Category::Other)));
+            };
+            if requested == Models::Remove || owed.is_some_and(|owed| owed.models == Models::Remove)
+            {
+                if publish_remove_proof(&files, owed, others).is_err() {
+                    return Some(Err(left(Category::Models)));
+                }
+                self.0 = None;
+                return None;
+            }
+            if files.unmark(REMOVE_PROOF_STAGE).is_err() {
+                return Some(Err(left(Category::Other)));
+            }
+        }
+        Some(self.finish(|name| files.unmark(name)))
     }
 
     fn finish(
@@ -247,14 +272,41 @@ impl Finalization {
         let (models, others) = self.0.expect("the completed sweep left a proof");
         for name in [REMOTE_CONFIRMED, models.pending(), models.proved()] {
             if remove(name).is_err() {
-                let mut remaining = Remaining::default();
-                remaining.add(Category::Other);
-                return Err(remaining);
+                return Err(left(Category::Other));
             }
         }
         self.0 = None;
         Ok(others)
     }
+}
+
+/// Publishes the old credential proof with the new model choice before the second sweep.
+fn publish_remove_proof(
+    files: &EraseFiles<'_>,
+    owed: Option<Owed>,
+    others: u32,
+) -> Result<(), Untrusted> {
+    let len = u64::from(others) + 1;
+    match owed {
+        None => {
+            files.mark_len(REMOVE_PROOF_STAGE, len)?;
+            files.rename_marker(REMOVE_PROOF_STAGE, REMOVE_PROVED)
+        }
+        Some(Owed {
+            proved: Some(count),
+            ..
+        }) if count == others => {
+            choose_removal(files)?;
+            files.mark_len(REMOVE_PROVED, len)
+        }
+        _ => Err(Untrusted::Unsafe),
+    }
+}
+
+fn left(category: Category) -> Remaining {
+    let mut remaining = Remaining::default();
+    remaining.add(category);
+    remaining
 }
 
 /// Erases the profile `lock` holds, which must owe an erase, and removes its markers once
@@ -382,7 +434,7 @@ pub(crate) fn run<S: CredentialStore>(
         && let Some(others) = others
     {
         finalization.0 = Some((owed.models, others));
-        return finalization.resume(lock).expect("the proof was set");
+        return finalization.finish(|name| files.unmark(name));
     }
     Err(remaining)
 }
@@ -555,6 +607,10 @@ fn sweep_local(files: &EraseFiles<'_>, rules: &Rules<'_>, pass: &mut Pass) {
 }
 
 fn sweep_logs(files: &EraseFiles<'_>, logs: &Path, pass: &mut Pass) {
+    if matches!(files.plain(logs), Ok(Some(_))) {
+        pass.remove(files, logs, Category::Logs, Removal::ModelOrLog);
+        return;
+    }
     let _held = match files.hold_model_folder(logs) {
         Ok(held) => held,
         Err(Untrusted::Missing) => return,

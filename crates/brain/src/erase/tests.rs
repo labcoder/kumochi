@@ -207,9 +207,68 @@ fn retry_flushes_an_already_swept_profile_if_the_last_unlink_lost_its_marker() {
     });
     assert_eq!(result, Err(only(&[Category::Other])));
     assert_eq!(owed(&fixture.local), Ok(None));
-    assert_eq!(Finalization::default().resume(&fixture.lock), None);
-    assert_eq!(finalization.resume(&fixture.lock), Some(Ok(7)));
-    assert_eq!(finalization.resume(&fixture.lock), None);
+    assert_eq!(
+        Finalization::default().resume(&fixture.lock, Models::Keep),
+        None
+    );
+    assert_eq!(
+        finalization.resume(&fixture.lock, Models::Keep),
+        Some(Ok(7))
+    );
+    assert_eq!(finalization.resume(&fixture.lock, Models::Keep), None);
+}
+
+#[test]
+fn a_remove_retry_after_the_last_unlink_sweeps_the_previously_kept_models() {
+    let fixture = one_folder("erase-final-choice");
+    let files = EraseFiles(&fixture.lock);
+    let models = fixture.local.join(MODELS_DIR);
+    let part = VoicePart::SpokenReplies;
+    whole_part(&models, part);
+    fs::write(fixture.local.join(CONFIG_FILE), listing(&[part])).expect("the model listing");
+    mark(&fixture.local, Models::Keep).expect("keep");
+    assert_eq!(erase(&fixture), Remaining::default());
+    assert!(models.is_dir());
+    files
+        .mark_len(REMOVE_PROOF_STAGE, 1)
+        .expect("a leftover before proof publication");
+    assert_eq!(owed_profile(&fixture.lock), Ok(None));
+
+    let mut finalization = Finalization(Some((Models::Keep, 0)));
+    assert_eq!(
+        finalization.resume(&fixture.lock, Models::Remove),
+        None,
+        "the Remove request must get another sweep, not completion of Keep"
+    );
+    assert_eq!(
+        owed_profile(&fixture.lock),
+        Ok(Some(Owed {
+            models: Models::Remove,
+            proved: Some(0)
+        }))
+    );
+    assert_eq!(erase(&fixture), Remaining::default());
+    assert!(files.absent(&models));
+    assert!(files.absent(&fixture.local.join(CONFIG_FILE)));
+    assert!(files.absent(&fixture.local.join(REMOVE_PROOF_STAGE)));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn maintenance_removes_a_plain_file_named_logs() {
+    let scratch = Scratch::trusted("erase-plain-logs");
+    private_dirs(scratch.dir()).expect("a private Support fixture");
+    let custody = crate::startup::custody::SessionCustody::bootstrap_at(scratch.dir())
+        .expect("a real fixture custody lock");
+    let profile = custody.lend_fixture().expect("the borrowed product");
+    let files = EraseFiles(&profile);
+    let logs = profile.data_dir().join(LOGS_DIR);
+    fs::write(&logs, b"fixture").expect("a plain file where the logs directory would be");
+    let mut pass = Pass::default();
+    sweep_logs(&files, &logs, &mut pass);
+    assert_eq!(pass.remaining, Remaining::default());
+    assert!(pass.attempted);
+    assert!(files.absent(&logs));
 }
 
 #[test]

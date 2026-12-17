@@ -857,7 +857,10 @@ them confirmed. It goes first once the erase is complete, so it never vouches fo
 After an empty pass with durable credential proof, maintenance keeps the model choice and count
 in memory until all marker removals are durable. If the last unlink succeeds but its flush fails,
 Try again finishes those removals without opening the vault or repeating the sweep. Missing
-markers without that in-memory proof do not count as completion.
+markers without that in-memory proof do not count as completion. If Try again changes Keep to
+Remove, it publishes the same credential proof under the Remove marker before sweeping again.
+When the last Keep name is already gone, the new proof is written and flushed under a staging
+name before renaming it into place; an unpublished staging file never authorizes an erase.
 The settings, the authority and SQLite's side files must be plain files with one name before
 they're read or opened, and stay open while they are, so no one can put another file at that name
 in between: the settings are read through the handle that checked them, and the authority's files
@@ -881,6 +884,7 @@ for the one-key `config.toml` when there are models to keep. The local folder re
 profile lock and a running shell's instance lock, both empty and held, Claude Code's empty lock
 file, and any kept parts' manifest files. Parent-bound maintenance also keeps the shell's
 admitted `logs` directory, but sweeps all its entries: the next READY checks the retained
-directory identity and the fresh brain can open a new named log. Passes repeat until one finds nothing to
+directory identity and the fresh brain can open a new named log. A plain file at `logs` is removed
+instead, since it isn't an admitted directory. Passes repeat until one finds nothing to
 delete, for a bounded settle (2 s) after which no pass starts; what
 won't go is reported by category (`Remaining`), and the markers stay for the next start.
