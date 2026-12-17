@@ -173,6 +173,11 @@ pub struct Offer {
 }
 
 impl Offer {
+    /// Unique to the question it offers.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     pub fn working(&self) -> WorkingTask {
         self.working
     }
