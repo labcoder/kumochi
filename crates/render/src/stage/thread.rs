@@ -988,12 +988,12 @@ impl Stage {
         // A line refused leaves the slot empty; a loss fails the present after it.
         let written = line.get().is_some_and(|(points, born, _, width, _)| {
             self.mesh.hold_line(points, born, width).is_ok()
-                && gpu
-                    .write_line(&self.mesh, line.revision(), line.now())
-                    .is_ok()
+                && gpu.write_line(&self.mesh, line).is_ok()
         });
         if !written {
-            gpu.clear_line(line.revision());
+            // Nothing draws, and no revision is claimed: the acknowledgment says none, and the
+            // next frame tries the line again.
+            gpu.forget_line();
         }
     }
 

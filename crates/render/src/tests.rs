@@ -59,8 +59,8 @@ use kumochi_shell_core::presenter::{
 };
 
 use crate::{
-    BuildInput, Built, Cursor, Failure, FrameBuf, Layer, Mesh, Record, RenderCache, Shape, Sheet,
-    Stager,
+    BuildInput, Built, Cursor, Failure, FrameBuf, Layer, Mesh, Piece, Record, RenderCache, Shape,
+    Sheet, Stager,
     limits::{
         BATCH_TEXT_BYTES, INPUT_OBJECTS, INPUT_POINTS, INPUT_PRIMS, LABEL_TEXT_UNITS, PAGE_BYTES,
         RECORDS, ROUND_POINTS, TESSELLATOR_BYTES, UPLOADED,
@@ -530,7 +530,7 @@ fn four_views_at_the_global_object_cap_and_the_paint_caps_fit_one_batch_and_buil
     assert_eq!(
         mesh.pieces()
             .iter()
-            .filter(|piece| piece.layer == Layer::Halo)
+            .filter(|piece| piece.layer() == Layer::Halo)
             .count(),
         18 + 18,
         "a halo under each line and each box"
@@ -933,7 +933,7 @@ fn a_rect_builds_its_corners_at_the_scale_it_was_charged() {
     let body = mesh
         .pieces()
         .iter()
-        .position(|piece| piece.layer == Layer::Ink)
+        .position(|piece| piece.layer() == Layer::Ink)
         .expect("its fill, after its border's halo");
     assert_eq!(
         mesh.vertices()
@@ -960,7 +960,7 @@ fn strokes_reveal_and_dash_along_their_source_length() {
     let (mut input, mut mesh) = (BuildInput::new(), Mesh::new());
     build(&mut input, &mut mesh, &cache).expect("it builds");
     let wiggle = 500.0 * f64::from(0.04_f32);
-    let retrace: Vec<bool> = mesh.pieces().iter().map(|piece| piece.retrace).collect();
+    let retrace: Vec<bool> = mesh.pieces().iter().map(Piece::retrace).collect();
     assert_eq!(
         retrace,
         [false, false, false, false, true],
@@ -1114,7 +1114,7 @@ fn a_closed_line_lyon_keeps_two_points_of_goes_out_and_back() {
     let cache = cache(0, 1, &[closed_line(three)]);
     let (mut input, mut mesh) = (BuildInput::new(), Mesh::new());
     build(&mut input, &mut mesh, &cache).expect("it builds");
-    let legs: Vec<bool> = mesh.pieces().iter().map(|piece| piece.retrace).collect();
+    let legs: Vec<bool> = mesh.pieces().iter().map(Piece::retrace).collect();
     assert_eq!(legs, [false, true], "out, then back");
     let total = 2.0 * f64::from(17.01_f32);
     assert!((f64::from(mesh.pieces()[0].length) - total).abs() < 1e-5);

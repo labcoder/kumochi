@@ -66,17 +66,89 @@ impl fmt::Debug for Vertex {
 pub struct Piece {
     /// Its prepared paint.
     pub color: Color,
-    /// Painted in dashes.
-    pub dashed: bool,
-    /// Drawn in by the record's reveal: strokes and borders.
-    pub revealed: bool,
     /// A stroke's source length, which its reveal divides; 0 for any other piece.
     pub length: f32,
+    /// What it is drawn as: one bit each, so a piece stays sixteen bytes.
+    flags: u8,
+}
+
+/// What a piece is drawn as, one bit each.
+impl Piece {
+    /// Painted in dashes.
+    const DASHED: u8 = 1;
+    /// Drawn in by the record's reveal: strokes and borders.
+    const REVEALED: u8 = 2;
     /// The return leg of a closed line of two points, drawn over its outward leg: skip it when
     /// the line is drawn whole and undashed, as main draws that leg once.
-    pub retrace: bool,
+    const RETRACE: u8 = 4;
     /// Ink, or a halo under it, which a colour track fades but doesn't recolour.
-    pub layer: Layer,
+    const HALO: u8 = 8;
+    /// Drawn under the hold line's core: a sample of it the core covers is left, so the line
+    /// blends once.
+    const UNDER: u8 = 16;
+
+    /// A stroke's piece before its length is known.
+    fn stroke(color: Color, layer: Layer) -> Self {
+        let halo = match layer {
+            Layer::Ink => 0,
+            Layer::Halo => Self::HALO,
+        };
+        Self {
+            color,
+            length: 0.0,
+            flags: Self::REVEALED | halo,
+        }
+    }
+
+    /// The same piece, with `flags` set.
+    fn with(mut self, flags: u8) -> Self {
+        self.flags |= flags;
+        self
+    }
+
+    /// The same piece, with `flags` cleared.
+    fn without(mut self, flags: u8) -> Self {
+        self.flags &= !flags;
+        self
+    }
+
+    /// The same piece, drawn under the hold line's core.
+    fn under(self) -> Self {
+        self.with(Self::UNDER)
+    }
+
+    fn has(&self, flags: u8) -> bool {
+        self.flags & flags != 0
+    }
+
+    /// Whether it is painted in dashes.
+    pub fn dashed(&self) -> bool {
+        self.has(Self::DASHED)
+    }
+
+    /// Whether the record's reveal draws it in.
+    pub fn revealed(&self) -> bool {
+        self.has(Self::REVEALED)
+    }
+
+    /// Whether it is a closed line's return leg.
+    pub fn retrace(&self) -> bool {
+        self.has(Self::RETRACE)
+    }
+
+    /// Whether it is drawn under the hold line's core.
+    pub fn under_core(&self) -> bool {
+        self.has(Self::UNDER)
+    }
+
+    /// Whether it is the halo under ink, or the ink itself.
+    pub fn layer(&self) -> Layer {
+        if self.has(Self::HALO) {
+            Layer::Halo
+        } else {
+            Layer::Ink
+        }
+    }
 }
 
 /// What a piece paints: the drawing's ink, or the halo under ink with no backing.
@@ -260,10 +332,29 @@ impl Mesh {
             points,
             closed: false,
         };
-        HOLD_LINE.iter().try_for_each(|&(rgb, share)| {
-            let piece = stroke(Color { rgb, opacity: 1.0 }, Layer::Ink);
-            self.line(line, width * share, Ends::Round, piece, Some(born))
-        })
+        let [core, edge] = HOLD_LINE;
+        let core_half = width * core.1 / 2.0;
+        let paint = |rgb| stroke(Color { rgb, opacity: 1.0 }, Layer::Ink);
+        self.line(
+            line,
+            width * core.1,
+            Ends::Round,
+            paint(core.0),
+            Fading {
+                born: Some(born),
+                across: None,
+            },
+        )?;
+        self.line(
+            line,
+            width * edge.1,
+            Ends::Round,
+            paint(edge.0).under(),
+            Fading {
+                born: Some(born),
+                across: Some(core_half),
+            },
+        )
     }
 
     /// Every vertex, in primitive space.
@@ -350,16 +441,18 @@ impl Mesh {
                 ..
             } => {
                 let points = input.points(points).ok_or(Failure::Build)?;
-                let piece = Piece {
-                    dashed,
-                    ..stroke(halo, Layer::Halo)
+                let piece = Piece::stroke(halo, Layer::Halo);
+                let piece = if dashed {
+                    piece.with(Piece::DASHED)
+                } else {
+                    piece
                 };
                 self.line(
                     Polyline { points, closed },
                     width + HALO * 2.0,
                     Ends::Scene,
                     piece,
-                    None,
+                    Fading::default(),
                 )
             }
             _ => Ok(()),
@@ -416,11 +509,12 @@ impl Mesh {
                     Polyline { points, closed },
                     width,
                     ends,
-                    Piece {
-                        dashed,
-                        ..stroke(color, Layer::Ink)
+                    if dashed {
+                        Piece::stroke(color, Layer::Ink).with(Piece::DASHED)
+                    } else {
+                        Piece::stroke(color, Layer::Ink)
                     },
-                    None,
+                    Fading::default(),
                 )
             }
             Shape::Text { .. } => Ok(()),
@@ -438,7 +532,7 @@ impl Mesh {
         width: f32,
         ends: Ends,
         piece: Piece,
-        born: Option<&[u32]>,
+        fading: Fading<'_>,
     ) -> Result<(), Failure> {
         let points = line.points;
         let round = ends == Ends::Round;
@@ -461,32 +555,27 @@ impl Mesh {
         let Some((mut walk, turn)) = Walk::new(line, width) else {
             // The brain paints each pair: two points lyon merges still paint a disc.
             return if round && points.len() > 1 {
-                self.disc(line, &options, piece.color)
+                self.disc(line, &options, piece)
             } else {
                 Ok(())
             };
         };
-        let piece = Piece {
-            length: narrow(walk.total),
-            ..piece
-        };
+        let mut piece = piece;
+        piece.length = narrow(walk.total);
         let ends = index(points.len())?;
         let out = self.piece(piece)?;
-        self.stroke(walk.events(0..ends), line, &options, out, &mut walk, born)?;
+        self.stroke(walk.events(0..ends), line, &options, out, &mut walk, fading)?;
         let Some(turn) = turn else {
             return Ok(());
         };
-        let back = self.piece(Piece {
-            retrace: true,
-            ..piece
-        })?;
+        let back = self.piece(piece.with(Piece::RETRACE))?;
         self.stroke(
             walk.events([index(turn)?, ends].into_iter()),
             line,
             &options,
             back,
             &mut walk,
-            born,
+            fading,
         )
     }
 
@@ -497,14 +586,14 @@ impl Mesh {
         options: &StrokeOptions,
         piece: u32,
         walk: &mut Walk<'_>,
-        born: Option<&[u32]>,
+        fading: Fading<'_>,
     ) -> Result<(), Failure> {
         let mut sink = Sink::new(
             &mut self.vertices,
             &mut self.indices,
             piece,
             Some(walk),
-            born,
+            fading,
         );
         let result = self
             .stroke
@@ -518,16 +607,9 @@ impl Mesh {
         &mut self,
         line: Polyline<'_>,
         options: &StrokeOptions,
-        color: Color,
+        paint: Piece,
     ) -> Result<(), Failure> {
-        let piece = self.piece(Piece {
-            color,
-            dashed: false,
-            revealed: false,
-            length: 0.0,
-            retrace: false,
-            layer: Layer::Ink,
-        })?;
+        let piece = self.piece(paint.without(Piece::DASHED | Piece::REVEALED | Piece::RETRACE))?;
         let last = EndpointId(index(line.points.len())?.saturating_sub(1));
         let events = [
             IdEvent::Begin { at: EndpointId(0) },
@@ -541,7 +623,13 @@ impl Mesh {
                 close: false,
             },
         ];
-        let mut sink = Sink::new(&mut self.vertices, &mut self.indices, piece, None, None);
+        let mut sink = Sink::new(
+            &mut self.vertices,
+            &mut self.indices,
+            piece,
+            None,
+            Fading::default(),
+        );
         let result = self
             .stroke
             .tessellate_with_ids(events, &line, None, options, &mut sink);
@@ -560,15 +648,14 @@ impl Mesh {
         points: impl Iterator<Item = [f32; 2]> + Clone,
         color: Color,
     ) -> Result<(), Failure> {
-        let piece = self.piece(Piece {
-            color,
-            dashed: false,
-            revealed: false,
-            length: 0.0,
-            retrace: false,
-            layer: Layer::Ink,
-        })?;
-        let mut sink = Sink::new(&mut self.vertices, &mut self.indices, piece, None, None);
+        let piece = self.piece(Piece::stroke(color, Layer::Ink).without(Piece::REVEALED))?;
+        let mut sink = Sink::new(
+            &mut self.vertices,
+            &mut self.indices,
+            piece,
+            None,
+            Fading::default(),
+        );
         let result = tessellate_fill(&mut self.fill, points, &mut sink);
         finished(&result, &sink)
     }
@@ -586,14 +673,7 @@ impl Mesh {
         color: Color,
         layer: Layer,
     ) -> Result<(), Failure> {
-        let piece = self.piece(Piece {
-            color,
-            dashed: false,
-            revealed: true,
-            length: 0.0,
-            retrace: false,
-            layer,
-        })?;
+        let piece = self.piece(Piece::stroke(color, layer))?;
         let points = outer.len();
         if self.vertices.len() + 4 * points > MESH_VERTICES
             || self.indices.len() + 6 * points > MESH_INDICES
@@ -699,14 +779,7 @@ fn finished(result: &TessellationResult, sink: &Sink<'_, '_>) -> Result<(), Fail
 
 /// A stroke's piece before its length is known.
 fn stroke(color: Color, layer: Layer) -> Piece {
-    Piece {
-        color,
-        dashed: false,
-        revealed: true,
-        length: 0.0,
-        retrace: false,
-        layer,
-    }
+    Piece::stroke(color, layer)
 }
 
 /// A stroke's source points as lyon endpoints; endpoint `points.len()` is the first point again.
@@ -941,6 +1014,14 @@ pub(crate) fn earliest([a, b, c]: [f32; 3]) -> usize {
 }
 
 /// Writes lyon's output straight into the mesh's reserved buffers, refusing what wouldn't fit.
+/// What a hold line's vertices carry besides the path: when each was born, and the core half
+/// width their across distance is measured against.
+#[derive(Clone, Copy, Default)]
+struct Fading<'a> {
+    born: Option<&'a [u32]>,
+    across: Option<f32>,
+}
+
 struct Sink<'a, 'w> {
     vertices: &'a mut Vec<Vertex>,
     indices: &'a mut Vec<u32>,
@@ -950,6 +1031,9 @@ struct Sink<'a, 'w> {
     /// When each of the hold line's points is, in milliseconds from the line's start; none
     /// for any other stroke.
     born: Option<&'a [u32]>,
+    /// The hold line's core half width, when this stroke's across distance is measured against
+    /// it: the line's edge leaves what the core covers.
+    across: Option<f32>,
     mark: [usize; 2],
     full: bool,
     /// A closed line's first closing vertex and first opening vertex, once emitted. lyon
@@ -966,7 +1050,7 @@ impl<'a, 'w> Sink<'a, 'w> {
         indices: &'a mut Vec<u32>,
         piece: u32,
         walk: Option<&'a mut Walk<'w>>,
-        born: Option<&'a [u32]>,
+        fading: Fading<'a>,
     ) -> Self {
         let mark = [vertices.len(), indices.len()];
         Self {
@@ -974,7 +1058,8 @@ impl<'a, 'w> Sink<'a, 'w> {
             indices,
             piece,
             walk,
-            born,
+            born: fading.born,
+            across: fading.across,
             mark,
             full: false,
             seam: [None; 2],
@@ -1094,7 +1179,20 @@ impl StrokeGeometryBuilder for Sink<'_, '_> {
             let at = id.to_usize().min(born.len().saturating_sub(1));
             millis(born[at])
         });
+        let across = self.across.map(|core_half| {
+            let [x, y] = [
+                vertex.position().x - vertex.position_on_path().x,
+                vertex.position().y - vertex.position_on_path().y,
+            ];
+            let [nx, ny] = [vertex.normal().x, vertex.normal().y];
+            (x * nx + y * ny) / core_half
+        });
         let made = self.vertex(vertex.position().to_array(), distance, born)?;
+        if let Some(across) = across
+            && let Some(last) = self.vertices.last_mut()
+        {
+            last.reveal = across;
+        }
         let side = match seam {
             Seam::Away => return Ok(made),
             Seam::Closing => 0,

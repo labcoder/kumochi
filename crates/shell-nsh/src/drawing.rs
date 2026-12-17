@@ -527,6 +527,8 @@ impl Drawings {
         };
         let recorder = PathRecorder::new(origin, scale, display);
         self.line = Some(Sampler::fading(gesture, recorder));
+        // A fast second hold must not read the first one's shown ink.
+        self.painter.forget_shown();
         self.painter.want_tick();
     }
 
@@ -538,6 +540,7 @@ impl Drawings {
         if let Some(shown) = self.painter.shown_line() {
             sampler.shown(shown.points, shown.born, shown.now);
         }
+        self.painter.forget_shown();
         Some(sampler)
     }
 

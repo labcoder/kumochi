@@ -6,7 +6,7 @@ use std::{fmt, mem::size_of};
 
 use super::{Built, FORMAT, Gpu, GpuFailure, SAMPLES, Target, bytes, channels, label, scoped};
 use crate::limits::{DASH, HALO, STAGE_RECORDS};
-use crate::stage::{FrameBuf, LineBuf, Picture, Record};
+use crate::stage::{FrameBuf, Picture, Record};
 
 /// Words per encoded record: four rows of four.
 const RECORD_WORDS: usize = 16;
@@ -70,15 +70,6 @@ pub struct View {
     pub scale: f32,
 }
 
-/// A target's attachments: the multisampled colour, the multisampled stencil the hold line
-/// draws through, and the resolved colour.
-#[derive(Clone, Copy)]
-pub(super) struct Views<'a> {
-    pub samples: &'a wgpu::TextureView,
-    pub stencil: &'a wgpu::TextureView,
-    pub resolve: &'a wgpu::TextureView,
-}
-
 /// Where the drawing is looked at from is the drawing's: nothing.
 impl fmt::Debug for View {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -133,14 +124,10 @@ impl Gpu {
         let pictures = self.pictures(frame, picture, built)?;
         let (first, records) = frame.span(pictures);
         self.stage_records(first, records, view, target.size())?;
-        self.stage_line(frame.line(), target.size())?;
+        self.stage_line(target.size())?;
         let done = self.submitted + 1;
-        let views = Views {
-            samples: &target.samples,
-            stencil: &target.stencil,
-            resolve: &target.view,
-        };
-        let (encoder, drawn) = self.encode(views, frame, pictures, built, done);
+        let (encoder, drawn) =
+            self.encode(&target.samples, &target.view, frame, pictures, built, done);
         target.held.last.set(done);
         self.submit(Some(encoder))?;
         Ok(drawn)
@@ -189,7 +176,8 @@ impl Gpu {
     /// submission `done`.
     pub(super) fn encode(
         &self,
-        views: Views<'_>,
+        samples: &wgpu::TextureView,
+        resolve: &wgpu::TextureView,
         frame: &FrameBuf,
         pictures: &[Picture],
         built: &[&Built],
@@ -208,22 +196,15 @@ impl Gpu {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: views.samples,
+                    view: samples,
                     depth_slice: None,
-                    resolve_target: Some(views.resolve),
+                    resolve_target: Some(resolve),
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                         store: wgpu::StoreOp::Discard,
                     },
                 })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: views.stencil,
-                    depth_ops: None,
-                    stencil_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(0),
-                        store: wgpu::StoreOp::Discard,
-                    }),
-                }),
+                depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
@@ -278,13 +259,13 @@ impl Gpu {
     /// Stages the hold line's record for an image of `image` pixels while the line draws. Its
     /// opacity word carries the fade clock the line's vertices read as `now`, and its blue the
     /// fade's length, which the shader reads as `FADE`: the one owner of both is the shell's.
-    pub(super) fn stage_line(&self, line: &LineBuf, image: [u32; 2]) -> Result<(), GpuFailure> {
+    pub(super) fn stage_line(&self, image: [u32; 2]) -> Result<(), GpuFailure> {
         if self.line.len == 0 {
             return Ok(());
         }
         let mut words = record_words(&LINE, PIXELS, image);
-        words[RECORD_WORDS - 1] = whole(line.now());
-        words[RECORD_WORDS - 2] = whole(line.fade());
+        words[RECORD_WORDS - 1] = whole(self.line.now);
+        words[RECORD_WORDS - 2] = whole(self.line.fade);
         self.stage_words(LINE_AT, 1, words.into_iter())
     }
 
@@ -445,20 +426,7 @@ pub(super) fn pipeline(
             }],
         },
         primitive: wgpu::PrimitiveState::default(),
-        // Each sample of the line blends once: a fragment that finds its sample already drawn
-        // is dropped, so crossing strokes cannot stack one ink twice.
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Stencil8,
-            depth_write_enabled: Some(false),
-            depth_compare: Some(wgpu::CompareFunction::Always),
-            stencil: wgpu::StencilState {
-                front: ONE_INK,
-                back: ONE_INK,
-                read_mask: 0xFF,
-                write_mask: 0xFF,
-            },
-            bias: wgpu::DepthBiasState::default(),
-        }),
+        depth_stencil: None,
         multisample: wgpu::MultisampleState {
             count: SAMPLES,
             ..Default::default()
@@ -479,15 +447,6 @@ pub(super) fn pipeline(
     let labels = label::pipeline(device, &layout, &shader, options);
     (records, layout, pipeline, labels)
 }
-
-/// A line fragment passes where its sample holds no ink yet, and leaves it inked: the first
-/// fragment of a sample draws, every later one is dropped.
-const ONE_INK: wgpu::StencilFaceState = wgpu::StencilFaceState {
-    compare: wgpu::CompareFunction::Equal,
-    fail_op: wgpu::StencilOperation::Keep,
-    depth_fail_op: wgpu::StencilOperation::Keep,
-    pass_op: wgpu::StencilOperation::IncrementWrap,
-};
 
 /// A geometry's bind group: the shared records and its own pieces.
 pub(super) fn bind(

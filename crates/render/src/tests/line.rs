@@ -419,7 +419,7 @@ mod device {
             born: &born,
             now: 1_000,
             width: 4.0,
-            fade: fade(),
+            fade: super::fade(),
         }));
         let mut buf = FrameBuf::new();
         buf.set_line(&line);
@@ -569,7 +569,7 @@ mod device {
         );
         assert_eq!(
             ack.map(|ack| (ack.revision, ack.now)),
-            (1, super::NOW + 500),
+            Some((1, super::NOW + 500)),
             "the slot keeps its revision and draws at the new clock"
         );
     }
@@ -636,7 +636,7 @@ mod device {
             born: &super::BORN[..2],
             now: super::NOW,
             width: 4.0,
-            fade: fade(),
+            fade: super::fade(),
         }));
         trace();
         let (batch, from) = half(&rig, &one, &tall);

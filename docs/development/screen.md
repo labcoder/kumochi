@@ -519,8 +519,8 @@ is painted up to the edge. The line is 3 pixels of pink with a 1-pixel white edg
 fade. Each pixel blends once: it takes the strongest alpha of the segments covering it in the
 pink core, or else in the white edge, so a bend or a faded line leaves the picture as faint as
 it was on screen, and a segment touching a vanished point leaves nothing. The overlay draws
-each sample once too, through a stencil, its core before its edge: at a bend or a crossing it
-blends one fragment, as this paints one. A path of fewer than two points paints nothing. `ScreenContext` carries the painted
+each sample once too, its core before its edge and the edge only outside the core: at a bend
+it blends one fragment, as this paints one. A path of fewer than two points paints nothing. `ScreenContext` carries the painted
 pixels' bounding rectangle in image pixels, left out of its `Debug`, as `InkBounds`, whose
 `Debug` prints no numbers. `InkBounds` also holds `focus`, the pixel where the path's points
 are densest: the points inside the image are counted in 48-pixel cells [guess], and the focus is

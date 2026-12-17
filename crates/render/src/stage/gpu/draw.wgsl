@@ -10,6 +10,7 @@ const DASHED: u32 = 1u;
 const REVEALED: u32 = 2u;
 const RETRACE: u32 = 4u;
 const HALO: u32 = 8u;
+const UNDER: u32 = 16u;
 
 // pose: a, b, c, d to clip space; place: e, f, opacity, draw; dash: phase, override, the
 // target's width and height; over: the override's red, green, blue and opacity.
@@ -113,6 +114,12 @@ fn fragment(s: Sample) -> @location(0) vec4<f32> {
         }
     }
     if (piece.flags & RETRACE) != 0u && draw >= 1.0 && !dashed {
+        discard;
+    }
+    // The hold line's edge leaves every sample its core covers, so one sample blends one ink:
+    // its `reveal` is its distance from the path over the core's half width, and the core draws
+    // first.
+    if (piece.flags & UNDER) != 0u && abs(s.reveal) <= 1.0 {
         discard;
     }
     var color = piece.color;

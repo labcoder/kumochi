@@ -39,7 +39,7 @@ pub(crate) use shader::{assert_lost_shader_allocations, shader_device};
 pub use surface::{Released, Surface};
 
 use super::{
-    GeometryId, Layer, LineAck, Mesh, Piece, Record, Vertex,
+    GeometryId, Layer, LineAck, LineBuf, Mesh, Piece, Record, Vertex,
     mesh::{range, span},
     platform::{self, Watch},
 };
@@ -253,8 +253,8 @@ impl Gpu {
         })
     }
 
-    /// An image of `width` by `height` pixels to draw into, charged its multisampled and
-    /// resolved textures and the multisampled stencil the hold line draws through.
+    /// An image of `width` by `height` pixels to draw into, charged its multisampled and its
+    /// resolved texture.
     ///
     /// # Errors
     /// [`GpuFailure::Size`] for a zero side or one past the device's limit,
@@ -267,11 +267,9 @@ impl Gpu {
         if width == 0 || height == 0 || width > most || height > most {
             return Err(GpuFailure::Size);
         }
-        // The multisampled colour, its resolve, and the multisampled stencil the line's one
-        // composite per pixel reads.
         let bytes = u64::from(width)
             .checked_mul(u64::from(height))
-            .and_then(|pixels| pixels.checked_mul(4 * u64::from(SAMPLES + 1) + u64::from(SAMPLES)))
+            .and_then(|pixels| pixels.checked_mul(4 * u64::from(SAMPLES + 1)))
             .ok_or(GpuFailure::Budget)?;
         self.reserve(bytes)?;
         let size = wgpu::Extent3d {
@@ -301,31 +299,18 @@ impl Gpu {
             resolved
         };
         let made = scoped(&self.device, || {
-            let stencil = self
-                .device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: None,
-                    size,
-                    mip_level_count: 1,
-                    sample_count: SAMPLES,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Stencil8,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    view_formats: &[],
-                })
-                .create_view(&wgpu::TextureViewDescriptor::default());
-            let samples = image(SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT);
-            let resolve = image(1, resolved);
-            ([samples, resolve], stencil)
+            [
+                image(SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT),
+                image(1, resolved),
+            ]
         });
-        let ([(_, samples), (image, view)], stencil) = self
+        let [(_, samples), (image, view)] = self
             .live()
             .and(made)
             .inspect_err(|_| self.budget.refund(bytes))?;
         Ok(Target {
             device: self.id,
             samples,
-            stencil,
             image,
             view,
             held: Held::new(bytes, 0),
@@ -447,15 +432,11 @@ impl Gpu {
     /// # Errors
     /// [`GpuFailure::Budget`] for a line past the slot; [`GpuFailure::Refused`] and
     /// [`GpuFailure::Lost`] as an upload's writes answer them. The slot draws nothing then.
-    pub(crate) fn write_line(
-        &mut self,
-        mesh: &Mesh,
-        revision: u64,
-        now: u32,
-    ) -> Result<(), GpuFailure> {
+    pub(crate) fn write_line(&mut self, mesh: &Mesh, line: &LineBuf) -> Result<(), GpuFailure> {
         self.line.len = 0;
-        self.line.revision = Some(revision);
-        self.line.now = now;
+        self.line.revision = Some(line.revision());
+        self.line.now = line.now();
+        self.line.fade = line.fade();
         self.usable()?;
         if mesh.vertices().len() > LINE_VERTICES
             || mesh.indices().len() > LINE_INDICES
@@ -486,13 +467,6 @@ impl Gpu {
         }
     }
 
-    /// The hold line's slot draws nothing from the next submission on, holding `revision`.
-    pub(crate) fn clear_line(&mut self, revision: u64) {
-        self.line.len = 0;
-        self.line.revision = Some(revision);
-        self.line.now = 0;
-    }
-
     /// The line revision the slot holds, cleared or built: none until its first line.
     pub(crate) fn line_revision(&self) -> Option<u64> {
         self.line.revision
@@ -510,12 +484,14 @@ impl Gpu {
         self.line.len = 0;
         self.line.revision = None;
         self.line.now = 0;
+        self.line.fade = 0;
     }
 
     /// The line the slot last presented, for the owner's acknowledgment: its revision and the
-    /// clock it was drawn at.
+    /// clock it was drawn at. None while it draws nothing, so a refused line claims nothing.
     pub(crate) fn line_ack(&self) -> Option<LineAck> {
-        self.line.revision.map(|revision| LineAck {
+        let revision = self.line.revision?;
+        (self.line.len > 0).then_some(LineAck {
             revision,
             now: self.line.now,
         })
@@ -714,7 +690,6 @@ impl fmt::Debug for Gpu {
 pub struct Target {
     device: u64,
     samples: wgpu::TextureView,
-    stencil: wgpu::TextureView,
     image: wgpu::Texture,
     view: wgpu::TextureView,
     held: Held,
@@ -833,6 +808,8 @@ struct LineSlot {
     revision: Option<u64>,
     /// The clock that revision draws at.
     now: u32,
+    /// How long a point takes to fade out, in milliseconds.
+    fade: u32,
 }
 
 impl LineSlot {
@@ -868,6 +845,7 @@ impl LineSlot {
             len: 0,
             revision: None,
             now: 0,
+            fade: 0,
         }
     }
 }
@@ -967,6 +945,7 @@ const DASHED: u32 = 1;
 const REVEALED: u32 = 2;
 const RETRACE: u32 = 4;
 const HALO: u32 = 8;
+const UNDER: u32 = 16;
 
 /// A vertex as drawing reads it, field by field.
 fn vertex_words(vertex: &Vertex) -> [u32; VERTEX_WORDS] {
@@ -996,10 +975,11 @@ fn vertex_words(vertex: &Vertex) -> [u32; VERTEX_WORDS] {
 fn piece_words(piece: &Piece) -> [u32; PIECE_WORDS] {
     let [red, green, blue] = channels(piece.color.rgb).map(f32::to_bits);
     let flags = [
-        (piece.dashed, DASHED),
-        (piece.revealed, REVEALED),
-        (piece.retrace, RETRACE),
-        (piece.layer == Layer::Halo, HALO),
+        (piece.dashed(), DASHED),
+        (piece.revealed(), REVEALED),
+        (piece.retrace(), RETRACE),
+        (piece.layer() == Layer::Halo, HALO),
+        (piece.under_core(), UNDER),
     ]
     .into_iter()
     .filter_map(|(set, flag)| set.then_some(flag))
@@ -1145,6 +1125,14 @@ fn ready<T>(future: impl Future<Output = T>) -> Option<T> {
 
 #[cfg(all(test, windows))]
 impl Gpu {
+    /// The hold line's slot draws nothing from the next submission on, holding `revision`.
+    pub(crate) fn clear_line(&mut self, revision: u64) {
+        self.line.len = 0;
+        self.line.revision = Some(revision);
+        self.line.now = 0;
+        self.line.fade = 0;
+    }
+
     /// Opens Direct3D 12's software adapter, as every device test does.
     pub(crate) fn software(budget: u64) -> Result<Self, GpuFailure> {
         let options = wgpu::RequestAdapterOptions {

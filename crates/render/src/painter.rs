@@ -262,6 +262,8 @@ impl Painter {
 
     /// The line the stage last presented, at the clock it drew it: the line the user saw, which
     /// a release carries. None before the first show, and after a cleared line was shown.
+    ///
+    /// One hold's: [`Painter::forget_shown`] empties it when the next hold begins.
     #[must_use]
     pub fn shown_line(&self) -> Option<Line<'_>> {
         self.presented
@@ -273,6 +275,12 @@ impl Painter {
                 width,
                 fade,
             })
+    }
+
+    /// The hold's line is over, or a new one begins: the shown line belongs to neither.
+    pub fn forget_shown(&mut self) {
+        self.presented.set(None);
+        self.unacked = false;
     }
 
     /// Asks for one tick at the next refresh.

@@ -312,9 +312,8 @@ the stage side sits; off Windows the same names exist and `Visual::new` answers 
 
 - **Opening.** `Gpu::surface` refuses a zero side or one past the device's limit as `Size`, then
   makes the wgpu surface and answers `NoDevice` unless the adapter presents `Bgra8Unorm` with
-  premultiplied alpha first in first out. It charges 28 bytes a pixel, 16 for the samples, 8
-  for the two buffers and 4 for the stencil, then configures with a latency of one frame inside
-  both error scopes. On
+  premultiplied alpha first in first out. It charges 24 bytes a pixel, 16 for the samples and 8
+  for the two buffers, then configures with a latency of one frame inside both error scopes. On
   any error the surface is dropped there: it was never acquired, viewed or submitted to, and no
   image is ever asked of it.
 - **A frame.** `Gpu::present` stages the records as a draw does, takes the next image, draws
@@ -1584,13 +1583,14 @@ flowchart LR
   A["Painter::set_line"] -->|"one line out at a time"| B["FrameBuf line + revision"]
   B -->|"revision moved"| C["Mesh::hold_line"]
   C --> D["Gpu::write_line: revision and clock into the slot"]
-  D --> E["encode: one stenciled draw after the pictures"]
+  D --> E["encode: one indexed draw after the pictures"]
   D -->|"every present"| F["Report::Frame line: revision and clock"]
   F -->|"matches the line out"| G["Painter::shown_line: the release's snapshot"]
 ```
 
 - **Owner.** `Painter::set_line` copies the points, each point's time in whole milliseconds
-  from the line's start, and the frame's clock, into a buffer reserved at `ROUND_POINTS`.
+  from the line's start, the frame's clock and the fade's length, into a buffer reserved at
+  `ROUND_POINTS`.
   A line past `ROUND_POINTS` or `ROUND_WIDTH`, or with a point not finite, is no line. Its
   revision moves when the points, their times or the width do: the clock and the fade move
   without it, so a clock-only change reuses the tessellation. One line is out at a time: while
@@ -1618,10 +1618,11 @@ flowchart LR
   `write_line` only queues writes of the used part, so no mesh buffer is created or charged per
   tick; the 64-byte record is staged through `write_buffer_with` with each present whose clock
   moved. The line's record is the record buffer's last slot, an identity pose in target pixels.
-  Points are in the target's pixels, not world units. The line draws through the stencil: a
-  sample of the target blends one line fragment and no more, the first drawn, and the pink core
-  draws before the white edge, so it wins where both cover. A bend, a crossing or a faded line
-  therefore composites once, as the brain's painter composites it.
+  Points are in the target's pixels, not world units. The pink core draws first, then the white
+  edge, whose vertices carry their distance from the path over the core's half width: a sample
+  inside the core is discarded, so one sample blends one ink, as the brain's painter blends it.
+  A bend or a straight run therefore composites once; a self-crossing between two faded parts
+  of the trail can still blend twice, since no per-fragment rule sees the other stroke.
 
 ## What is charged and what is fixed
 
