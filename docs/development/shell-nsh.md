@@ -3628,6 +3628,15 @@ use, so Cargo runs its unit tests from the workspace. The tray tests run only on
 `cargo test -p nsh-platform-macos --lib tray::tests`. The patch also exports the backend's
 `LoginItem`, which the core reaches only asynchronously and without its approval wait.
 
+The macOS patch also turns AppKit's own window animation off for every window the backend makes,
+the main one included (`window::own_ordering`, OSC-1794). Kumochi draws a window's coming and
+going itself. Under AppKit's default behaviour its animation ran as well, and while it ran the
+window server held the main thread's layer commits back. On a 120 Hz MacBook Pro display the
+largest gap between frames was 67 ms while the typing panel closed and 100 ms while a window went
+back to the dock; with the animation off they are 19 ms and 20 ms. A panel opening as a window
+fell from 159 ms to 59 ms, and what is left there is its content's first frame, not the order.
+No unit test holds this: AppKit makes a window only on the main thread, where no test runs.
+
 The macOS patch implements `sensitive::Editors` for a single line. `Surface::new` installs the
 main-thread handler; a ticket finds a mounted editor by node and process-wide epoch, not by
 whichever window has focus. `text_input::sensitive` uses its own `NSView` responder in the
