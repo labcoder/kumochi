@@ -160,7 +160,6 @@ texts! {
     ChatSending => "chat-sending",
     ChatAskedAgainBelow => "chat-asked-again-below",
     ChatRepeatBusy => "chat-repeat-busy",
-    ChatRepeatTaskWorking => "chat-repeat-task-working",
     ChatRepeatSuperseded => "chat-repeat-superseded",
     ChatRepeatRefused => "chat-repeat-refused",
     ChatRepeatModelUnavailable => "chat-repeat-model-unavailable",

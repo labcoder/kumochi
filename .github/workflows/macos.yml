@@ -186,7 +186,8 @@ jobs:
             | tee "$RUNNER_TEMP/reader-rows.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/reader-rows.log"
       # The carried backend shows no overlay panel beside a window that is off the screen (OSC-1769).
-      # A main-thread test target: it puts a small window on the runner's screen.
+      # A main-thread test target: it puts a small window on the runner's screen. Its typing cases
+      # (OSC-1820) need the app in front, which the runner refuses; they run at a desk by name.
       - name: NativeShell macOS backend hidden window popup test
         run: cargo test --locked --offline -p nsh-platform-macos --test hidden_window_popups
       - name: Mac bundle task tests (offline, ad-hoc signing only)

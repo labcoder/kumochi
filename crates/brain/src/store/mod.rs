@@ -1060,6 +1060,22 @@ fn note_stopped_task(
     Ok(())
 }
 
+impl Store {
+    /// Kumo's note that a turn in `thread` stopped `task`'s working run, written after that
+    /// run's outcome is stored. Nothing is written unless the run is stored ended `replaced` in
+    /// a task thread and `thread` is Kumo's chat.
+    pub(crate) fn note_task_stopped(
+        &mut self,
+        thread: ThreadId,
+        task: ThreadId,
+        run: RunId,
+    ) -> Result<(), StoreError> {
+        let thread = sql_id(thread.0, StoreError::NoThread)?;
+        let stopped = WorkingTask { thread: task, run };
+        note_stopped_task(&self.conn, thread, Some(stopped), now_ms())
+    }
+}
+
 fn insert_event(
     conn: &Connection,
     thread: i64,

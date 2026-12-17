@@ -474,6 +474,62 @@ async fn a_turn_or_repeat_that_replaced_a_tasks_run_notes_it_in_kumos_chat() {
     }
 }
 
+/// The note an admitted repeat queues after the stopped run's ending is written once, and a note
+/// for a run that merely ended writes nothing: the stored run must be `replaced` in a task thread.
+#[tokio::test]
+async fn a_stopped_task_note_is_written_once_and_only_for_a_replaced_run() {
+    let scratch = Scratch::new("stopped-note-once");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    store.recover().expect("recovered");
+    let main = store.main_thread().expect("main");
+    let task = ThreadId(store.high_water().expect("ids").0.0 + 1);
+    let finished = ThreadId(task.0 + 1);
+    store
+        .begin_turn(task, Some("task"), RunId(1), "work")
+        .expect("task turn");
+    store
+        .end_run(
+            task,
+            RunId(1),
+            &[],
+            RunEnd::Interrupted(crate::store::Interruption::Replaced),
+        )
+        .expect("replaced");
+    store
+        .begin_turn(finished, Some("finished"), RunId(2), "work")
+        .expect("finished turn");
+    store
+        .end_run(finished, RunId(2), &[], RunEnd::Done)
+        .expect("done");
+    let (acks, _replies) = mpsc::unbounded_channel();
+    let custody = crate::test_support::custody(&store);
+    let thread = StoreThread::spawn(store, custody, acks, Schedule::default()).expect("thread");
+    // The op an admitted repeat queues after the stopped run's ending, and the same op for a run
+    // that finished on its own.
+    assert!(thread.send(StoreOp::NoteTaskStopped {
+        thread: main,
+        task,
+        run: RunId(1),
+    }));
+    assert!(thread.send(StoreOp::NoteTaskStopped {
+        thread: main,
+        task: finished,
+        run: RunId(2),
+    }));
+    thread.close().await.expect("closed");
+    let conn = Connection::open(scratch.db()).expect("raw open");
+    let mut notes = conn
+        .prepare("SELECT thread, body FROM events WHERE kind = 'task_stopped'")
+        .expect("query");
+    let notes: Vec<(i64, String)> = notes
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("rows")
+        .collect::<Result<_, _>>()
+        .expect("notes");
+    let expected = format!(r#"{{"thread":{},"run":1}}"#, task.0);
+    assert_eq!(notes, [(i64::try_from(main.0).expect("id"), expected)]);
+}
+
 /// No build serves a local server yet: a turn whose route is local, by the thread's own choice or
 /// by the default for a thread with none, keeps no text, title or thread. A cloud thread's turn
 /// under a local default is stored.

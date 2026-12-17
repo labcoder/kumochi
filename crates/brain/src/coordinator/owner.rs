@@ -54,6 +54,8 @@ pub(super) struct Repeat {
     pub(super) stored: bool,
     /// Its thread was deleted, so the stored begin is answered and never built.
     pub(super) doomed: bool,
+    /// The run it replaces, noted in the turn's thread once its outcome is written.
+    pub(super) stopped: Option<(ThreadId, RunId)>,
 }
 
 impl Owner {

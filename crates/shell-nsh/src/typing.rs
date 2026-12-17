@@ -770,16 +770,24 @@ fn question(
         },
     );
     when(asking, move || {
-        replace_question(
-            move || composer.with(|c| c.asking.as_ref().and_then(|asking| asking.task.clone())),
-            move || !admitted.get(),
-            not_now,
-            move || editor.not_now(),
-            move || editor.confirm(),
-        )
-        .element_ref(&row)
-        .mx(inset)
-        .mb(px(8.0))
+        // The question's identity: the row is keyed by the offer, so a replaced question is
+        // remade and each press carries the offer it was drawn with.
+        let offer =
+            computed(move || composer.with(|c| c.asking.as_ref().and_then(|asking| asking.offer)));
+        dynamic(move || {
+            let offer = offer.get();
+            replace_question(
+                move || composer.with(|c| c.asking.as_ref().and_then(|asking| asking.task.clone())),
+                move || !admitted.get(),
+                not_now,
+                move || editor.not_now(offer),
+                move || editor.confirm(offer),
+            )
+            .key(offer.map_or_else(|| "question".to_owned(), |offer| offer.id().to_string()))
+            .element_ref(&row)
+            .mx(inset)
+            .mb(px(8.0))
+        })
     })
 }
 
@@ -886,6 +894,7 @@ mod tests {
     use crate::platform::shell::chat::compose::Asking;
     use crate::platform::shortcut::names::{CTRL, SECOND, TALK};
     use crate::ui::theme::{self as palette, Look};
+    use kumochi_shell_core::custody::Offer;
 
     struct Composer;
 
@@ -1752,6 +1761,7 @@ mod tests {
             stops: false,
             asking: Some(Asking {
                 task: Some("Pricing notes".into()),
+                offer: None,
             }),
             ..compose::Composer::default()
         });
@@ -1782,6 +1792,7 @@ mod tests {
                 online: true,
                 asking: Some(Asking {
                     task: Some("Pricing notes".into()),
+                    offer: None,
                 }),
                 ..compose::Composer::default()
             });
@@ -1892,6 +1903,161 @@ mod tests {
         }
     }
 
+    thread_local! {
+        /// The offers the `Replaced` fixture shows, in order: the question, then its replacement.
+        static REPLACED: std::cell::RefCell<Option<(Offer, Offer)>> = const { std::cell::RefCell::new(None) };
+        static HEARD: std::cell::RefCell<Vec<BoxInput>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// The box asking a question, and a control outside it that replaces that question.
+    struct Replaced;
+
+    impl Component for Replaced {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            use nsh_base::button;
+
+            let (first, second) =
+                REPLACED.with(|offers| offers.borrow().expect("the offers are set"));
+            let composer = signal(compose::Composer {
+                online: true,
+                asking: Some(Asking {
+                    task: Some("Pricing notes".into()),
+                    offer: Some(first),
+                }),
+                ..compose::Composer::default()
+            });
+            let state = BoxState {
+                composer,
+                ..BoxState::fixture("hello", signal(true))
+            };
+            view()
+                .size_full()
+                .child(button().accessibility_label("Replace").on_press(move || {
+                    composer.update(|c| {
+                        c.asking = Some(Asking {
+                            task: Some("Pricing notes".into()),
+                            offer: Some(second),
+                        });
+                    });
+                }))
+                .child(field(
+                    element_ref(),
+                    state,
+                    || false,
+                    (),
+                    BoxEvents {
+                        changed: |_: &str| {},
+                        focused: || {},
+                        dismiss: || {},
+                        compose: |input| {
+                            if let compose::Input::Box(input) = input {
+                                HEARD.with(|heard| heard.borrow_mut().push(input));
+                            }
+                        },
+                    },
+                ))
+        }
+    }
+
+    /// A press on one question's button answers nothing once another question replaced it: each
+    /// offer's row is remade, so the release of the old press finds no listener.
+    /// Mutation: the row kept mounted, its press reading the offer when it fires.
+    #[test]
+    fn a_press_that_started_on_a_replaced_question_answers_nothing() {
+        use kumochi_protocol::message::{RunId, ThreadId, WorkingTask};
+        use kumochi_shell_core::custody::{Custody, Facts, Pressed, SlotKey};
+        use kumochi_shell_core::presence::typing::Admission;
+        use nsh_core::{EventKind, EventPayload};
+
+        let offer = |custody: &mut Custody, working| {
+            let facts = Facts {
+                pair: Some(1),
+                admission: Admission::Proceed,
+                main: Some(ThreadId(1)),
+                turn: 1,
+                working: Some(working),
+                needs_you: &[],
+            };
+            match custody.press_canned(SlotKey::Kumo, &facts) {
+                Pressed::Asked(offer) => offer,
+                other => panic!("no offer: {other:?}"),
+            }
+        };
+        let mut custody = Custody::default();
+        let working = |run| WorkingTask {
+            thread: ThreadId(8),
+            run: RunId(run),
+        };
+        let (first, second) = (
+            offer(&mut custody, working(1)),
+            offer(&mut custody, working(2)),
+        );
+        assert_ne!(first, second);
+        REPLACED.with(|offers| *offers.borrow_mut() = Some((first, second)));
+        HEARD.with(|heard| heard.borrow_mut().clear());
+
+        let mut core = Core::new(
+            TextEngine::default(),
+            Extent::new(Points(520.0), Points(600.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Replaced>(|| ()));
+        let mut items = core.commit().expect("the box mounted").items;
+        let button = |core: &Core<TextEngine>, items: &[MountItem], label: &str| {
+            let is_button = |node: &nsh_core::NodeId| {
+                items.iter().any(|item| {
+                    matches!(item, MountItem::ViewProps { id, props } if id == node
+                        && props.accessibility.role == nsh_core::AccessibilityRole::Button)
+                })
+            };
+            let named = items.iter().find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if props.accessibility.label.as_deref() == Some(label) && is_button(id) =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            });
+            named
+                .or_else(|| {
+                    let text = items.iter().find_map(|item| match item {
+                        MountItem::Text { id, text, .. } if text.text == label => Some(*id),
+                        _ => None,
+                    })?;
+                    let mut path = Vec::new();
+                    core.key_path(text, &mut path);
+                    path.into_iter().find(|node| is_button(node))
+                })
+                .unwrap_or_else(|| panic!("no button reads {label:?}"))
+        };
+        let old = button(&core, &items, "Send and stop it");
+        assert!(core.component_event(
+            button(&core, &items, "Replace"),
+            EventKind::Press,
+            &EventPayload::Press(nsh_core::PressEvent::default())
+        ));
+        let mut batch = core.commit().map_or_else(Vec::new, |batch| batch.items);
+        core.run_component_tasks();
+        core.run_frame(nsh_core::time::now());
+        core.run_component_tasks();
+        batch.extend(core.commit().map_or_else(Vec::new, |batch| batch.items));
+        items.extend(batch);
+        // The release of the press that went down on the old question.
+        let _ = core.component_event(
+            old,
+            EventKind::Press,
+            &EventPayload::Press(nsh_core::PressEvent::default()),
+        );
+        drop(core.commit());
+        HEARD.with(|heard| {
+            let heard = heard.borrow();
+            assert!(heard.is_empty(), "{heard:?}");
+        });
+    }
+
     /// An edit while a question shows tells the pump the words changed, and with no question it
     /// tells it nothing. Mutation: drop that in the field's `on_change`, or tell it without a
     /// question.
@@ -1903,6 +2069,7 @@ mod tests {
             (
                 Some(Asking {
                     task: Some("Pricing notes".into()),
+                    offer: None,
                 }),
                 vec!["Edited".to_owned()],
             ),

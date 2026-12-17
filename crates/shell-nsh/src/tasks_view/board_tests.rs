@@ -1044,6 +1044,7 @@ fn an_editor_keeps_the_view_instead_of_turning_it() {
             ThreadId(2),
             Asking {
                 task: Some("trip".into()),
+                offer: None,
             },
         )),
         ..paged(Open::Overview, paging)
