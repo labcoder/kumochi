@@ -20,12 +20,22 @@ use nsh_core::{
 use super::tests::{frame_of, parent_of, pressable, text_with, texts};
 use super::*;
 use crate::platform::TextEngine;
-use crate::platform::shell::chat::tasks::Pager;
+use crate::platform::shell::chat::compose::Asking;
+use crate::platform::shell::chat::tasks::{Pager, Turned};
 use crate::ui::theme as palette;
 
 const SHOWN_MS: i64 = 1_800_000_000_000;
 const MINUTE: i64 = 60_000;
 const DAY: i64 = 24 * 60;
+
+/// An editor holding words, as a mount opens it.
+#[derive(Clone, Copy, Debug)]
+enum Editor {
+    None,
+    Reply,
+    Rename,
+    Asking,
+}
 
 #[derive(Clone, Copy)]
 enum Part {
@@ -38,8 +48,8 @@ thread_local! {
     static MOUNT: RefCell<Option<(Cards, f32, Part)>> = const { RefCell::new(None) };
     static SENT: RefCell<Vec<TasksInput>> = const { RefCell::new(Vec::new()) };
     static NEXT: RefCell<Option<Receiver<Cards>>> = const { RefCell::new(None) };
-    /// The next mount opens a reply field on a card, holding words a page turn could take away.
-    static OPEN_REPLY: Cell<bool> = const { Cell::new(false) };
+    /// The next mount opens an editor holding words a page turn could take away.
+    static EDITOR: Cell<Editor> = const { Cell::new(Editor::None) };
 }
 
 /// `MOUNT`'s part of the tab, laid out for its width, telling `SENT` what it sends.
@@ -53,8 +63,11 @@ impl Component for Tab {
         let (cards, width, part) = MOUNT.take().expect("what to mount");
         let state = TasksState::fixture();
         state.cards.set(cards);
-        if OPEN_REPLY.replace(false) {
-            state.answering.set(Some(ThreadId(2)));
+        match EDITOR.replace(Editor::None) {
+            Editor::None => {}
+            Editor::Reply => state.answering.set(Some(ThreadId(2))),
+            Editor::Rename => state.renaming.set(Some((ThreadId(2), None))),
+            Editor::Asking => state.asking.set(Some(ThreadId(2))),
         }
         if let Some(next) = NEXT.take() {
             spawn(async move {
@@ -612,7 +625,7 @@ fn offered(previous: Option<TaskEdge>, next: Option<TaskEdge>) -> (Paging, Pagin
         0,
     );
     let paging = browse.task_paging().expect("a turn");
-    assert!(browse.turn_tasks(paging, Turn::More));
+    assert!(browse.turn_tasks(paging, Turn::More).is_some());
     let _ = browse.requests();
     let _ = browse.receive(DataToShell::PageFailed { request: 2 }, 0);
     (paging, browse.task_paging().expect("Retry"))
@@ -629,19 +642,42 @@ fn paged(open: Open, paging: Paging) -> Cards {
             open,
             paging,
             loading: false,
+            turned: None,
         })),
         ..cards
     }
 }
 
-/// Each turn sent, as the placement and page it was offered on and the turn pressed.
-fn turned(sent: Vec<TasksInput>) -> Vec<(Open, Paging, Turn)> {
+/// Each turn pressed on a control, as the placement and page it was offered on and the turn.
+fn pressed(sent: Vec<TasksInput>) -> Vec<(Open, Paging, Turn)> {
     sent.into_iter()
         .map(|input| match input {
             TasksInput::Page(pager, turn) => (pager.open, pager.paging, turn),
-            other => panic!("not a turn: {other:?}"),
+            other => panic!("not a pressed turn: {other:?}"),
         })
         .collect()
+}
+
+/// Each turn sent by a reader, as the placement and page it was offered on and the turn.
+fn turned(sent: Vec<TasksInput>) -> Vec<(Open, Paging, Turn)> {
+    sent.into_iter()
+        .map(|input| match input {
+            TasksInput::Scrolled(pager, turn) => (pager.open, pager.paging, turn),
+            other => panic!("not a reader's turn: {other:?}"),
+        })
+        .collect()
+}
+
+/// `cards` with its pager already turned, as the pump projects a reader's turn still out.
+fn turning(mut cards: Cards, turn: Turn) -> Cards {
+    let pager = cards.pager.as_mut().expect("a pager to turn");
+    let open = pager.open;
+    pager.turned = Some(Turned {
+        turn,
+        landed: false,
+        open,
+    });
+    cards
 }
 
 /// Mutations: offer the turns in both places; leave a turn pressable while its read is out.
@@ -657,7 +693,7 @@ fn the_page_turns_show_where_the_tab_is_and_send_the_turn_pressed() {
             "at {width}, under the overview"
         );
         assert_eq!(
-            turned(press(&mut core, &items, "More tasks")),
+            pressed(press(&mut core, &items, "More tasks")),
             [(Open::Overview, both, Turn::More)]
         );
     }
@@ -666,7 +702,7 @@ fn the_page_turns_show_where_the_tab_is_and_send_the_turn_pressed() {
     let open = Open::Task(ThreadId(2));
     let (mut core, items) = mounted(paged(open, both), 920.0, Part::Sidebar);
     assert_eq!(
-        turned(press(&mut core, &items, "Previous tasks")),
+        pressed(press(&mut core, &items, "Previous tasks")),
         [(open, both, Turn::Previous)],
         "with a task open, the sidebar turns the page"
     );
@@ -684,7 +720,7 @@ fn the_page_turns_show_where_the_tab_is_and_send_the_turn_pressed() {
         ]
     );
     assert_eq!(
-        turned(press(&mut core, &items, "Retry")),
+        pressed(press(&mut core, &items, "Retry")),
         [(Open::Overview, retry, Turn::Retry)]
     );
     let mut loading = paged(Open::Overview, both);
@@ -868,21 +904,51 @@ fn reader_scroll(
     )
 }
 
-/// Mutation: turn on any reader movement, not only a signed one into the real end.
+/// Mutation: turn on any reader movement, not only a signed one into the real end; or turn
+/// again while the turn's read is out.
 #[test]
 fn a_reader_at_the_lists_end_turns_to_the_page_after_it_once() {
     let (paging, _) = offered(Some(edge(9)), Some(edge(4)));
+    let (next, cards) = async_channel::unbounded();
+    NEXT.set(Some(cards));
     let (mut core, items) = mounted(paged(Open::Overview, paging), 920.0, Part::Overview);
     assert!(
         reader_scroll(&mut core, &items, "tasks:page", 600.0, 40.0, 1200.0, 600.0),
         "the sample reaches the list"
     );
     assert_eq!(turned(SENT.take()), [(Open::Overview, paging, Turn::More)]);
+    let cards = turning(paged(Open::Overview, paging), Turn::More);
+    next.try_send(cards).expect("the mounted tab listens");
+    core.run_component_tasks();
     let _ = reader_scroll(&mut core, &items, "tasks:page", 600.0, 40.0, 1200.0, 600.0);
     assert_eq!(
         SENT.take(),
         Vec::<TasksInput>::new(),
         "one edge sample turns one page"
+    );
+}
+
+/// Mutation: turn from a page whose read failed, instead of waiting for Retry.
+#[test]
+fn a_reader_on_a_failed_page_waits_for_retry() {
+    let (_, retry) = offered(Some(edge(9)), Some(edge(4)));
+    assert!(retry.retry, "the page offers Retry");
+    let (mut core, items) = mounted(paged(Open::Overview, retry), 920.0, Part::Overview);
+    let _ = reader_scroll(&mut core, &items, "tasks:page", 600.0, 40.0, 1200.0, 600.0);
+    assert_eq!(SENT.take(), Vec::<TasksInput>::new());
+}
+
+/// Mutation: turn the page from a list the shown target doesn't own.
+#[test]
+fn a_reader_turns_only_the_list_its_target_owns() {
+    let (paging, _) = offered(Some(edge(9)), Some(edge(4)));
+    let open = Open::Task(ThreadId(2));
+    let (mut core, items) = mounted(paged(open, paging), 920.0, Part::Overview);
+    let _ = reader_scroll(&mut core, &items, "tasks:page", 600.0, 40.0, 1200.0, 600.0);
+    assert_eq!(
+        SENT.take(),
+        Vec::<TasksInput>::new(),
+        "with a task open, the sidebar owns the turns"
     );
 }
 
@@ -946,14 +1012,36 @@ fn a_reader_sample_without_its_geometry_turns_nothing() {
     assert_eq!(SENT.take(), Vec::<TasksInput>::new());
 }
 
-/// Mutation: page a list out from under an open reply.
+/// Mutation: page a list out from under an editor holding words.
 #[test]
-fn an_open_reply_keeps_the_view_instead_of_turning_it() {
+fn an_editor_keeps_the_view_instead_of_turning_it() {
     let (paging, _) = offered(Some(edge(9)), Some(edge(4)));
-    OPEN_REPLY.set(true);
-    let (mut core, items) = mounted(paged(Open::Overview, paging), 920.0, Part::Overview);
+    for editor in [Editor::Reply, Editor::Rename, Editor::Asking] {
+        EDITOR.set(editor);
+        let (mut core, items) = mounted(paged(Open::Overview, paging), 920.0, Part::Overview);
+        let _ = reader_scroll(&mut core, &items, "tasks:page", 600.0, 40.0, 1200.0, 600.0);
+        assert_eq!(
+            SENT.take(),
+            Vec::<TasksInput>::new(),
+            "{editor:?} holds words"
+        );
+    }
+    let asking = Cards {
+        asking: Some((
+            ThreadId(2),
+            Asking {
+                task: Some("trip".into()),
+            },
+        )),
+        ..paged(Open::Overview, paging)
+    };
+    let (mut core, items) = mounted(asking, 920.0, Part::Overview);
     let _ = reader_scroll(&mut core, &items, "tasks:page", 600.0, 40.0, 1200.0, 600.0);
-    assert_eq!(SENT.take(), Vec::<TasksInput>::new());
+    assert_eq!(
+        SENT.take(),
+        Vec::<TasksInput>::new(),
+        "a card's one-task question holds words"
+    );
 }
 
 #[test]

@@ -54,10 +54,10 @@ pub struct Paging {
 }
 
 impl Paging {
-    /// Whether `other` is a turn on the same shown page: a failed read keeps its page and
-    /// offers Retry from it, while a page that lands is another.
-    pub fn same_page(self, other: Self) -> bool {
-        self.shown == other.shown
+    /// Whether a read landed since `earlier`: the shown page is another than it named. A
+    /// failed read keeps its page and offers Retry from it, so it is no landing.
+    pub fn landed_since(self, earlier: Self) -> bool {
+        self.shown != earlier.shown
     }
 }
 
@@ -274,6 +274,11 @@ impl Threads {
         }
     }
 
+    /// The seek of the page Browse shows; none before it reads tasks or after it went.
+    pub fn task_shown(&self) -> Option<TaskSeek> {
+        self.tasks.as_ref().map(|window| window.shown)
+    }
+
     /// The turns offered on the shown page; none while hidden, offline, narrowed or before a page
     /// lands.
     pub fn task_paging(&self) -> Option<Paging> {
@@ -291,13 +296,12 @@ impl Threads {
     }
 
     /// Turns the page `paging` was offered on; refused once another page or read replaced it.
-    pub fn turn_tasks(&mut self, paging: Paging, turn: Turn) -> bool {
+    /// Returns the seek the turn (or Retry) reads, the token of its own read.
+    pub fn turn_tasks(&mut self, paging: Paging, turn: Turn) -> Option<TaskSeek> {
         if self.listing() || self.tasks_held() || self.task_paging() != Some(paging) {
-            return false;
+            return None;
         }
-        let Some(window) = &mut self.tasks else {
-            return false;
-        };
+        let window = self.tasks.as_mut()?;
         let read = match turn {
             Turn::Previous => window.previous.map(|edge| {
                 window.turn = TaskSeek::Before(edge);
@@ -308,13 +312,11 @@ impl Threads {
                 Read::More
             }),
             Turn::Retry => window.failed,
-        };
-        let Some(read) = read else {
-            return false;
-        };
+        }?;
+        let seek = window.seek(read);
         window.failed = None;
         self.list_needed = Some(read);
-        true
+        Some(seek)
     }
 
     /// A list read failed while the shown page was current: Retry sends it again. Rows kept from

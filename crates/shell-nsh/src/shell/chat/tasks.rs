@@ -6,8 +6,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
 use kumochi_protocol::message::{
-    ControlToBrain, Deleted, Phase, RunId, TaskCounts, TaskRunOutcome, ThreadId, ThreadOp,
-    ThreadRow,
+    ControlToBrain, Deleted, Phase, RunId, TaskCounts, TaskRunOutcome, TaskSeek, ThreadId,
+    ThreadOp, ThreadRow,
 };
 use kumochi_shell_core::custody::{EditorId, Offer, Pane, Source};
 use kumochi_shell_core::link::{LinkEvent, Session};
@@ -17,7 +17,7 @@ use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::{
     self, Group, Line, List, Open, Overview, Pending, Sleeping, Tally,
 };
-use kumochi_shell_core::threads::Paging;
+use kumochi_shell_core::threads::{Paging, Turn};
 
 use super::super::{Next, Owed, Shell};
 use super::Visit;
@@ -47,6 +47,29 @@ pub(crate) struct Pager {
     pub(crate) paging: Paging,
     /// A read is queued or in flight, so every turn waits.
     pub(crate) loading: bool,
+    /// The reader's turn this page was sent for, until its read lands or ends.
+    pub(crate) turned: Option<Turned>,
+}
+
+/// A reader's turn as the view reads it: the page that lands is revealed from the edge it
+/// continued, once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Turned {
+    pub(crate) turn: Turn,
+    /// Whether the turn's own read landed: the reveal waits for it, never for another page.
+    pub(crate) landed: bool,
+    /// The placement the turn was offered in, so only that list reveals it.
+    pub(crate) open: Open,
+}
+
+/// The reader's turn whose read is out: what it turns, where it was offered, and the seek its
+/// read takes.
+#[derive(Clone, Copy)]
+struct Sent {
+    turn: Turn,
+    offered: Paging,
+    seek: TaskSeek,
+    open: Open,
 }
 
 /// What the Tasks tab shows, as the pump last projected it. Its Debug prints no task's words.
@@ -302,6 +325,8 @@ pub(super) struct Pump {
     /// The connection the unanswered deletes were last sent on, and when Browse's list stops
     /// waiting for their answers; none until a confirmed delete is sent.
     pub(super) held_until: Option<(u64, Instant)>,
+    /// The reader's turn whose read is out, until it lands or ends.
+    turned: Option<Sent>,
 }
 
 impl Pump {
@@ -358,6 +383,16 @@ impl Pump {
         }
     }
 
+    /// The reader turned to `seek` from `offered`: the page that lands is revealed, once.
+    pub(super) fn turning(&mut self, turn: Turn, offered: Paging, seek: TaskSeek, open: Open) {
+        self.turned = Some(Sent {
+            turn,
+            offered,
+            seek,
+            open,
+        });
+    }
+
     /// A visit shows the overview again, so its times are read now even if nothing else changed.
     /// A new visit may try a Done acknowledgment again, since the last one may have been lost.
     pub(super) fn entered(&mut self) {
@@ -397,6 +432,7 @@ impl Shell {
         {
             m.compose.carried = None;
         }
+        let pager = m.pager();
         let overview = tasks::overview(
             &m.browse,
             &self.attention,
@@ -408,7 +444,7 @@ impl Shell {
         // The candidate carries the time last told, so an unchanged page compares equal without a
         // copy; only a change or a visit stamps the current time.
         let mut cards = Cards {
-            pager: m.pager(),
+            pager,
             searched: m.browse.query().map(str::to_owned),
             too_long: m.browse.search_error.is_some(),
             sleeping: m.overview.sleeping,
@@ -463,15 +499,42 @@ impl super::Model {
     }
 
     /// No turn while a typed search waits to be read: the page it would turn is going.
-    pub(super) fn pager(&self) -> Option<Box<Pager>> {
+    pub(super) fn pager(&mut self) -> Option<Box<Pager>> {
         if self.overview.search_at.is_some() {
             return None;
         }
+        let paging = self.browse.task_paging()?;
+        let turned = self.turned();
         Some(Box::new(Pager {
-            paging: self.browse.task_paging()?,
+            paging,
             open: self.overview.open,
             loading: self.browse.listing() || self.browse.tasks_held(),
+            turned,
         }))
+    }
+
+    /// The reader's turn as the view reads it: out until its own read lands, then revealed once;
+    /// dropped when it fails, another page lands, or its page goes.
+    fn turned(&mut self) -> Option<Turned> {
+        let sent = self.overview.turned?;
+        let now = self.browse.task_paging();
+        if self.browse.task_shown() == Some(sent.seek) {
+            self.overview.turned = None;
+            return Some(Turned {
+                turn: sent.turn,
+                landed: true,
+                open: sent.open,
+            });
+        }
+        if now.is_none_or(|now| now.landed_since(sent.offered) || now.retry) {
+            self.overview.turned = None;
+            return None;
+        }
+        Some(Turned {
+            turn: sent.turn,
+            landed: false,
+            open: sent.open,
+        })
     }
 
     /// The open task's stopped line, from Browse's row and the replacement `Runs` recorded.

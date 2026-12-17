@@ -4,9 +4,11 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use kumochi_shell_core::tasks::Open;
-use kumochi_shell_core::threads::{Paging, Turn};
+use kumochi_shell_core::threads::Turn;
 use nsh_core::Points;
-use nsh_core::element::{ElementRef, ReaderScrollEvent, Scrollable, Signal, effect, signal};
+use nsh_core::element::{
+    ElementRef, ReaderScrollEvent, Scrollable, Signal, effect, request_animation_frame,
+};
 
 use super::TasksState;
 use crate::platform::shell::chat::TasksInput;
@@ -36,25 +38,23 @@ impl Edge {
     }
 }
 
-/// A mounted list's reader seam: the scope its native samples carry, and the page turn sent from
-/// it that hasn't landed, so the reveal waits for that page and not another.
+/// A mounted list's reader seam: the scope its native samples carry.
 #[derive(Clone, Copy)]
 pub(super) struct Seam {
     scope: u64,
-    sent: Signal<Option<(Edge, Paging)>>,
 }
 
 impl Seam {
     pub(super) fn new(state: TasksState) -> Self {
         Self {
             scope: state.reader,
-            sent: signal(None),
         }
     }
 
     /// Binds `list`'s reader scroll. At its end it turns to the page after, at its start to the
-    /// page before, while `placed` says the shown target owns those turns. Once a turned page
-    /// lands, it reveals that page's leading boundary, or the end a step back continues from.
+    /// page before, while `placed` says the shown target owns those turns. The pump holds each
+    /// turn: a page turned once waits for its own read, and the page that lands is revealed
+    /// from the edge it continued.
     pub(super) fn bind<S: Scrollable>(
         self,
         list: S,
@@ -64,27 +64,28 @@ impl Seam {
         placed: fn(Open) -> bool,
         send: impl Fn(TasksInput) + Clone + 'static,
     ) -> S {
-        let Self { scope, sent } = self;
+        let Self { scope } = self;
         effect(move || {
-            let pager = cards.with(|c| c.pager.clone());
-            let Some((edge, offered)) = sent.get() else {
+            let landed = cards.with(|c| {
+                c.pager
+                    .as_ref()
+                    .and_then(|pager| pager.turned)
+                    .filter(|turned| turned.landed && placed(turned.open))
+                    .map(|turned| turned.turn)
+            });
+            let Some(turn) = landed else {
                 return;
             };
-            let landed = pager
-                .as_ref()
-                .is_none_or(|pager| !pager.paging.same_page(offered));
-            if !landed {
-                return;
-            }
-            sent.set(None);
             // An editor took words since the turn: keep the view, and let the reader act.
             if editing(state, cards) {
                 return;
             }
-            match edge {
-                Edge::More => at.scroll_to_offset(Points(0.0), false),
-                Edge::Previous => at.scroll_to_end(false),
-            }
+            // A frame later, once the new page is laid out: its end is the new page's.
+            drop(request_animation_frame(move |_| match turn {
+                Turn::More => at.scroll_to_offset(Points(0.0), false),
+                Turn::Previous => at.scroll_to_end(false),
+                Turn::Retry => {}
+            }));
         });
         list.on_reader_scroll(Some(scope), move |event: &ReaderScrollEvent| {
             if event.scope != scope {
@@ -99,7 +100,8 @@ impl Seam {
             let Some(pager) = cards.with(|c| c.pager.clone()) else {
                 return;
             };
-            if pager.loading || !placed(pager.open) {
+            if pager.loading || pager.turned.is_some() || pager.paging.retry || !placed(pager.open)
+            {
                 return;
             }
             let offered = match edge {
@@ -109,13 +111,7 @@ impl Seam {
             if !offered {
                 return;
             }
-            let paging = pager.paging;
-            // The same page once more before its reply: one turn, not a run of them.
-            if sent.get_untracked().is_some_and(|(_, sent)| sent == paging) {
-                return;
-            }
-            send(TasksInput::Page(pager, edge.turn()));
-            sent.set(Some((edge, paging)));
+            send(TasksInput::Scrolled(pager, edge.turn()));
         })
     }
 }
