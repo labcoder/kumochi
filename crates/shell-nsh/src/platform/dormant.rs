@@ -255,7 +255,11 @@ impl<T: DormantPanels> Panels for T {
         false
     }
 
-    fn frame(_opening: u64, _position: Position) -> Option<Option<Placement>> {
+    fn frame(
+        _opening: u64,
+        _position: Position,
+        _permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
+    ) -> Option<Option<Placement>> {
         Some(None)
     }
 
@@ -330,7 +334,7 @@ mod tests {
             (
                 Idle::dock_geometry(4),
                 Idle::dock_busy(),
-                Idle::frame(4, Position::BottomCenter).map(|frame| frame.is_none()),
+                Idle::frame(4, Position::BottomCenter, None).map(|frame| frame.is_none()),
                 Idle::show(4),
                 Idle::lays_out_in_panel(nsh_core::ROOT_ID),
                 Idle::confirm_field(4),

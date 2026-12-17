@@ -121,6 +121,15 @@ pub(crate) struct DockGeometry {
 }
 
 impl DockGeometry {
+    pub(crate) fn panel_site(self) -> kumochi_shell_core::presence::stage::admission::Site {
+        kumochi_shell_core::presence::stage::admission::Site {
+            position: self.position,
+            work: self.area.work,
+            panel: self.shapes.panel().rect,
+            scale: self.scale.to_bits(),
+        }
+    }
+
     pub(crate) fn new(
         position: Position,
         area: impl Into<DockArea>,
@@ -514,6 +523,7 @@ impl Shell {
             return;
         }
         let inert = self.inert();
+        let waiting_panel = self.waiting_panel();
         let Some(peek) = &mut self.peek else { return };
         let position = self.placing.shown();
         if !peek.owns_input(event) {
@@ -536,6 +546,8 @@ impl Shell {
         {
             self.owed.push(Owed::Next(Next::Present(want)));
         }
+        let mut panel_open = None;
+        let mut cancel_wait = false;
         for effect in [native, waited].into_iter().flatten() {
             self.capture.revoke();
             let next = match effect {
@@ -545,7 +557,7 @@ impl Shell {
                     };
                     peek.hiding = None;
                     let opening = opening.id();
-                    Next::Typing(if ask.from == Asker::BackToDock {
+                    let ask = if ask.from == Asker::BackToDock {
                         TypingAsk::Back {
                             opening,
                             position,
@@ -564,9 +576,15 @@ impl Shell {
                         }
                     } else {
                         TypingAsk::Open { opening, position }
-                    })
+                    };
+                    panel_open = Some((ask, self.owed.len()));
+                    continue;
                 }
                 Effect::HidePanel { opening, restore } => {
+                    if waiting_panel == Some(opening.id()) {
+                        cancel_wait = true;
+                        continue;
+                    }
                     peek.hiding = Some(opening.id());
                     Next::Typing(TypingAsk::Hide {
                         opening: opening.id(),
@@ -596,6 +614,12 @@ impl Shell {
             && let Some(Effect::Wake(at)) = wake
         {
             self.owed.push(Owed::Next(Next::Wake(at)));
+        }
+        if cancel_wait {
+            self.cancel_panel_placement();
+        }
+        if let Some((ask, at)) = panel_open {
+            self.place_panel_before_open(ask, at, now);
         }
     }
 

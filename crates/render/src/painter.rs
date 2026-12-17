@@ -50,6 +50,7 @@ struct Flight {
     seq: u64,
     at: Instant,
     placed: u64,
+    whole: bool,
     tickets: [Option<(PaintTicket, GeometryId)>; PICTURES],
     parts: [Option<Mark>; PICTURES],
 }
@@ -72,6 +73,8 @@ pub struct Taken {
     pub failed: bool,
     /// A picture's paint counted: run `take_shown` and `begin_painted`.
     pub counted: bool,
+    /// Pose of a complete, current presentation with no handoff keeping an older picture.
+    pub presented_pose: Option<u64>,
     /// The waiting restack this event let go, now sent.
     pub restacked: Option<RequestId>,
 }
@@ -341,6 +344,7 @@ impl Painter {
                         seq: self.seq,
                         at: now,
                         placed: frames.placements(),
+                        whole: !failed && swap.is_none(),
                         tickets,
                         parts,
                     });
@@ -551,11 +555,15 @@ impl Painter {
                 Outcome::Presented => {}
             }
         }
+        let mut whole = flight.whole && !stale && flight.tickets[0].is_some();
         for (ticket, outcome) in answered() {
-            if let (Some((ticket, _)), Some(Outcome::Presented)) = (ticket, outcome) {
-                taken.counted |= frames.presented(*ticket);
+            if let Some((ticket, _)) = ticket {
+                let counted = outcome == Some(Outcome::Presented) && frames.presented(*ticket);
+                taken.counted |= counted;
+                whole &= counted;
             }
         }
+        taken.presented_pose = whole.then_some(flight.placed);
     }
 
     /// Copies the next part of a picture's geometry into the batch if the host lacks it. Nothing

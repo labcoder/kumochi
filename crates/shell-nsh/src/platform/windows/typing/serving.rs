@@ -45,18 +45,23 @@ thread_local! {
 /// `position` in the primary work area, at the dock's scale; `NotWin32` without the dock to
 /// measure, and `None` inside a dock turn or while the last opening holds or changes the
 /// foreground, to ask again.
-pub(super) fn frame(opening: u64, position: Position) -> Option<Result<Placement, WindowError>> {
+pub(super) fn frame(
+    opening: u64,
+    position: Position,
+    permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
+) -> Option<Result<Placement, WindowError>> {
     let continuity = Continuity {
         handoff: Handoff::new(transient::event_clock()),
         ..Continuity::default()
     };
-    SERVING
-        .with(|slot| shared::serve(slot, opening, dock::busy, continuity))
-        .then(|| {
-            dock::admit_panel(opening, position)
-                .map(Placement::from)
-                .ok_or(WindowError::NotWin32)
-        })
+    if !SERVING.with(|slot| shared::serve(slot, opening, dock::busy, continuity)) {
+        return None;
+    }
+    Some(
+        dock::admit_placed_panel(opening, position, permit)?
+            .map(Placement::from)
+            .ok_or(WindowError::NotWin32),
+    )
 }
 
 /// Installs the region of the placement the dock confirms for `opening` now, once the panel is

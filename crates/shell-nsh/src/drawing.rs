@@ -229,6 +229,7 @@ pub(crate) struct Drawings {
     cut: bool,
     /// The dock's last settled placement, which drawings keep clear of.
     dock: Option<DockGeometry>,
+    reserved_panel: Option<u64>,
     /// The stage drawings were last given, kept through a panel closing while they show.
     placed: Option<Placed>,
     /// The host and the scale it opened at, from its open's receipt.
@@ -307,6 +308,7 @@ impl Drawings {
             quitting: false,
             cut: false,
             dock: None,
+            reserved_panel: None,
             placed: None,
             host_scale: None,
             mismatch: None,
@@ -449,6 +451,33 @@ impl Drawings {
         &self.presenter
     }
 
+    pub(crate) fn panel_site(
+        &self,
+    ) -> Option<kumochi_shell_core::presence::stage::admission::Site> {
+        self.dock.map(DockGeometry::panel_site)
+    }
+
+    pub(crate) fn reserved_panel(&self) -> Option<u64> {
+        self.reserved_panel
+    }
+
+    pub(crate) fn overlaps_panel(&self, panel: kumochi_scene::geom::Rect) -> bool {
+        let mut cards = [None; kumochi_protocol::message::MAX_VISIBLE_SCENES];
+        self.presenter.cards(&mut cards);
+        cards
+            .into_iter()
+            .flatten()
+            .any(|card| card.0.intersects(panel))
+    }
+
+    pub(crate) fn panel_clear(&self, panel: kumochi_scene::geom::Rect) -> bool {
+        self.host.counted()
+            && self.scales_agree()
+            && !self.cut
+            && !self.refuse
+            && !self.overlaps_panel(panel)
+    }
+
     /// The stage drawings were last given.
     #[cfg(test)]
     pub(crate) fn stage(&self) -> Option<Rect> {
@@ -579,7 +608,7 @@ fn footprint(g: &DockGeometry) -> Layout {
 impl Driver<'_> {
     /// One of the stage thread's events: the painter settles it, a failed or counted paint is
     /// acknowledged, a tick draws a frame, and a barrier's report asks after an overdue host.
-    pub(crate) fn stage(&mut self, event: Event) {
+    pub(crate) fn stage(&mut self, event: Event) -> Option<u64> {
         let now = Instant::now();
         let frames = self.drawings.presenter.frames();
         let taken = self.drawings.painter.take(event, &frames.borrow(), now);
@@ -616,6 +645,7 @@ impl Driver<'_> {
             Some(Report::Warmed | Report::Stopped { .. }) => self.drawings.warmed = true,
             _ => {}
         }
+        taken.presented_pose
     }
 
     /// The pump's timer for [`Driver::settle`]'s deadline fired: the watchdog fires if its
@@ -819,8 +849,23 @@ impl Driver<'_> {
             return;
         }
         self.drawings.dock = Some(g);
+        if self.drawings.reserved_panel == g.panel && g.panel.is_some() {
+            self.drawings.reserved_panel = None;
+        }
         if self.restage() {
             owner::draw_changed(self);
+        }
+    }
+
+    pub(crate) fn reserve_panel(&mut self, opening: Option<u64>) {
+        if self.drawings.reserved_panel != opening {
+            self.drawings.reserved_panel = opening;
+            if opening.is_none() && self.drawings.dock.is_some_and(|g| g.panel.is_none()) {
+                self.drawings.placed = None;
+            }
+            if self.restage() {
+                owner::draw_changed(self);
+            }
         }
     }
 
@@ -834,7 +879,10 @@ impl Driver<'_> {
         let shown = drawings
             .placed
             .filter(|_| drawings.presenter.holds_scenes());
-        let panel = g.panel.map(|_| g.shapes.panel().rect);
+        let panel = g
+            .panel
+            .or(drawings.reserved_panel)
+            .map(|_| g.shapes.panel().rect);
         let placed = settle(shown, g.area.work, footprint(&g), g.scale, panel);
         drawings.placed = Some(placed);
         drawings.presenter.set_stage(placed.stage())

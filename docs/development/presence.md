@@ -136,9 +136,10 @@ usable band. A resize can refit the drawing within that same band rather than ju
 panel, even if the dock re-anchors after the resize arrives. A change to the work-area origin or
 scale starts with a fresh choice. If no band is usable, retry with only the dock and peek reserved,
 then use the inset work area as a last resort. On a display too small for both, an open panel
-can cover a drawing and its entrance can play unseen. Opening or closing a panel updates
-placement before the next paint;
-when the dock lands, panels re-anchor before the stage is recomputed. While a drawing is on
+can cover a drawing and its entrance can play unseen. NativeShell reserves overlapping Chat
+glass before admission, and `stage::admission` gives its new pose up to 100 ms to present
+([the typing panel](shell-nsh.md#the-typing-panel)). When the dock lands, panels re-anchor
+before the stage is recomputed. While a drawing is on
 screen it keeps its stage as long as that stage still fits inside the newly chosen one, or
 inside its own band's stage, for the same work area, dock layout and scale. The second check
 matters beside a corner dock, where closing a panel can make another band the largest. A drawing that stays put is easier to follow than one

@@ -159,6 +159,8 @@ mod grants;
 pub(crate) use grants::{GrantPress, Visit};
 #[path = "shell/hold.rs"]
 mod hold;
+#[path = "shell/panel_placement.rs"]
+mod panel_placement;
 pub(crate) use hold::{Join, Listen, MicEvent};
 #[path = "shell/peek.rs"]
 pub(crate) mod peek;
@@ -714,6 +716,10 @@ pub(crate) enum Next {
     TrayGiveBack,
     /// A request for the typing panel.
     Typing(TypingAsk),
+    TypingPlaced(
+        TypingAsk,
+        kumochi_shell_core::presence::stage::admission::Permit,
+    ),
     Window(WindowAsk),
     /// The start that owns the instance and an open profile reads the window the last run left
     /// open, once, and answers [`NativeEvent::ReopenWindow`] when the system brings it back.
@@ -838,6 +844,7 @@ pub(crate) struct Shell {
     /// The open connection; every grant and refusal goes through it.
     session: Option<Session>,
     scenes: Scenes,
+    panel_placement: Option<panel_placement::PendingPanel>,
     /// The draw-timing fixture's question, until it is asked.
     fixture: Option<&'static str>,
     /// The default model sent on each open connection, for a brain started on the drawing replay
@@ -972,6 +979,7 @@ impl Shell {
             pull_stamp: None,
             session: None,
             scenes: Scenes::Refused(Refuser::default()),
+            panel_placement: None,
             fixture: None,
             replay: Os::replay_model(),
             replay_owed: None,
@@ -1102,7 +1110,8 @@ impl Shell {
     /// One of the drawing stage's events; its warm, or its stop, may be what the replay's question
     /// waits for.
     pub(crate) fn stage(&mut self, event: StageEvent) {
-        self.drive(|driver| driver.stage(event));
+        let presented = self.drive(|driver| driver.stage(event)).flatten();
+        self.follow_panel_placement(Instant::now(), presented);
         self.ask_fixture();
     }
 
@@ -1119,6 +1128,7 @@ impl Shell {
     /// The drawing's deadline came.
     pub(crate) fn due(&mut self, now: Instant) {
         self.drive(|driver| driver.due(now));
+        self.follow_panel_placement(now, None);
     }
 
     /// What the drawing is owed after an event; the deadline to wake it at.
@@ -1131,6 +1141,9 @@ impl Shell {
         )]
         let at = self.drive(|driver| driver.settle());
         at.flatten()
+            .into_iter()
+            .chain(self.follow_panel_placement(Instant::now(), None))
+            .min()
     }
 
     /// Settles the stage's events the pump took but won't apply.
@@ -1309,7 +1322,13 @@ impl Shell {
                 }
                 match geometry {
                     Some(g) => self.drive(|driver| driver.docked(g)),
-                    None => self.drive(|driver| driver.anchored(None)),
+                    None => {
+                        if let Some(opening) = self.waiting_panel() {
+                            self.typed(TypingEvent::Refused(opening), now);
+                        }
+                        self.cancel_panel_placement();
+                        self.drive(|driver| driver.anchored(None))
+                    }
                 };
                 back
             }

@@ -646,7 +646,11 @@ pub(crate) trait Panels {
         clippy::option_option,
         reason = "`None` asks again after a dock turn; `Some(None)` refuses the opening"
     )]
-    fn frame(opening: u64, position: Position) -> Option<Option<Placement>>;
+    fn frame(
+        opening: u64,
+        position: Position,
+        permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
+    ) -> Option<Option<Placement>>;
 
     /// Installs the input shape of the placement the dock confirms for `opening`, once the panel
     /// is shown and moved to it; `Gone` once the opening, its placement or `due` is gone. `None`

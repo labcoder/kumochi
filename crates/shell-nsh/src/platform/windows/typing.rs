@@ -112,8 +112,12 @@ impl crate::platform::Panels for super::Windows {
         dock::busy()
     }
 
-    fn frame(opening: u64, position: Position) -> Option<Option<Placement>> {
-        serving::frame(opening, position).map(Result::ok)
+    fn frame(
+        opening: u64,
+        position: Position,
+        permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
+    ) -> Option<Option<Placement>> {
+        serving::frame(opening, position, permit).map(Result::ok)
     }
 
     fn ensure_shape(opening: u64, due: Instant) -> Option<Shaped> {

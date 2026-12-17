@@ -1639,6 +1639,17 @@ padding above and below the line keeps the editor centred in its minimum 44-poin
 The icon toggles; the menu command only opens. Dismissing an activated tray request does not
 restore focus to the taskbar.
 
+If the proposed glass crosses a visible live drawing card, the pump reserves the glass rectangle
+in the drawing stage before it asks the dock to admit the panel. The stage uses the confirmed work
+area and scale, just as it does after admission. Shell-core's `stage::admission` waits for a
+complete, positively presented frame of the new pose, with the live cards clear of the glass.
+Submission and dropped, partial or stale answers do not release it. Both native docks check the
+permit's opening and geometry before granting glass or input. The opening proceeds normally at
+100 ms even without proof; a geometry change or rendering interruption does not restart the
+deadline. Hide, loss of the dock and quit cancel the held opening. Disjoint cards and openings with
+no live drawing card take the usual immediate path. The receipt proves a successful surface
+present, not when the window system first composed the panel and drawing together on-screen.
+
 A 60-point header sits over the glass: Kumo's place (the overlay draws him there), the Chat,
 Tasks and Settings tabs as one nsh-base `Tabs` switch, and Kumo's state word, which says nothing
 while he is ready. Short of room, the state word gives way: it shrinks and is cut to one line

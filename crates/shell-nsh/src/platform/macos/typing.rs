@@ -161,10 +161,15 @@ impl crate::platform::Panels for super::Mac {
         dock::busy()
     }
 
-    fn frame(opening: u64, position: Position) -> Option<Option<Placement>> {
-        SERVING
-            .with(|slot| serving::serve(slot, opening, dock::busy, ()))
-            .then(|| dock::admit_panel(opening, position).map(Placement::from))
+    fn frame(
+        opening: u64,
+        position: Position,
+        permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
+    ) -> Option<Option<Placement>> {
+        if !SERVING.with(|slot| serving::serve(slot, opening, dock::busy, ())) {
+            return None;
+        }
+        Some(dock::admit_placed_panel(opening, position, permit)?.map(Placement::from))
     }
 
     fn ensure_shape(opening: u64, due: Instant) -> Option<Shaped> {
@@ -315,7 +320,9 @@ mod tests {
 
     #[test]
     fn every_typing_ask_waits_while_the_dock_is_busy() {
-        assert!(dock::while_placing(|| <Mac as Panels>::frame(1, Position::TopCenter)).is_none());
+        assert!(
+            dock::while_placing(|| <Mac as Panels>::frame(1, Position::TopCenter, None)).is_none()
+        );
         assert_eq!(dock::while_placing(|| <Mac as Panels>::show(1)), None);
         assert_eq!(
             dock::while_placing(|| <Mac as Panels>::hide(&hide(1))),
@@ -364,9 +371,11 @@ mod tests {
 
     #[test]
     fn a_frame_asks_again_while_the_dock_is_busy_and_is_refused_unplaced() {
-        assert!(dock::while_placing(|| <Mac as Panels>::frame(1, Position::TopCenter)).is_none());
+        assert!(
+            dock::while_placing(|| <Mac as Panels>::frame(1, Position::TopCenter, None)).is_none()
+        );
         assert!(matches!(
-            <Mac as Panels>::frame(1, Position::TopCenter),
+            <Mac as Panels>::frame(1, Position::TopCenter, None),
             Some(None)
         ));
     }

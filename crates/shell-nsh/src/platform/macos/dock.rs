@@ -198,6 +198,22 @@ pub(super) fn admit_panel(ticket: u64, position: Position) -> Option<DockGeometr
     panel_geometry(ticket).filter(|g| g.position == position)
 }
 
+pub(super) fn admit_placed_panel(
+    ticket: u64,
+    position: Position,
+    permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
+) -> Option<Option<DockGeometry>> {
+    if let Some(permit) = permit {
+        let Some(g) = PLACED.get() else {
+            return Some(None);
+        };
+        if !permit.allows(ticket, g.panel_site(), std::time::Instant::now()) {
+            return None;
+        }
+    }
+    Some(admit_panel(ticket, position))
+}
+
 /// The geometry the placed dock confirms for the typing panel's opening `ticket`.
 pub(super) fn panel_geometry(ticket: u64) -> Option<DockGeometry> {
     PLACED
@@ -726,6 +742,39 @@ mod tests {
         assert_eq!(heard_placements(&heard), [Some(admitted)]);
         assert_eq!(panel_geometry(5), Some(admitted));
         assert_eq!(panel_geometry(6), None);
+    }
+
+    #[test]
+    fn a_proof_for_a_different_work_area_does_not_admit_glass() {
+        use kumochi_shell_core::presence::stage::admission::Wait;
+        use std::time::{Duration, Instant};
+
+        let (placed, heard) = a_placed_dock();
+        present(Presentation {
+            panel: Some(5),
+            peek: Some(Visibility::Open),
+        });
+        assert_eq!(heard_placements(&heard), [Some(opened(placed, 1))]);
+        let now = Instant::now() + Duration::from_secs(30);
+        let wait = Wait::new(5, now, 0);
+        let mut old = placed.panel_site();
+        old.work[2] += 128;
+        let stale = wait.allow(now, old, 1, Some(1), true).expect("old proof");
+        assert_eq!(admit_placed_panel(5, placed.position, Some(stale)), None);
+        assert_eq!(heard_placements(&heard), []);
+        let current = wait
+            .allow(now, placed.panel_site(), 2, Some(2), true)
+            .expect("current proof");
+        let admitted = DockGeometry {
+            panel: Some(5),
+            visibility: Some(Visibility::Open),
+            ..placed
+        };
+        assert_eq!(
+            admit_placed_panel(5, placed.position, Some(current)),
+            Some(Some(admitted))
+        );
+        assert_eq!(heard_placements(&heard), [Some(admitted)]);
     }
 
     #[test]

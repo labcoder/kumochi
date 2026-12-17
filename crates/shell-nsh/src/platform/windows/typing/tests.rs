@@ -35,7 +35,7 @@ fn counted(tries: &Cell<u32>) -> impl Fn(HWND) -> Result<Option<Foreground>, Win
 
 /// Serves `opening`; the tests have no dock to measure.
 fn serve(opening: u64) {
-    let frame = frame(opening, Position::Center);
+    let frame = frame(opening, Position::Center, None);
     assert!(matches!(frame, Some(Err(WindowError::NotWin32))), "no dock");
 }
 
@@ -368,7 +368,7 @@ fn foreground_transaction_a_reopen_waits_for_the_deferred_native_retirement() {
         Outcome::Done
     );
     assert!(
-        frame(2, Position::Center).is_none(),
+        frame(2, Position::Center, None).is_none(),
         "the next frame cannot replace the unretired claim"
     );
     assert_eq!(
@@ -394,7 +394,7 @@ fn an_activation_that_asks_again_inside_it_is_not_repeated() {
             "retirement waits for the saved foreground"
         );
         assert!(
-            frame(2, Position::Center).is_none(),
+            frame(2, Position::Center, None).is_none(),
             "a superseding ticket cannot erase an in-flight claim"
         );
         inner.set(show(1, counted(&tries), || window.0));
@@ -462,7 +462,7 @@ fn a_typing_ask_inside_a_dock_turn_waits_for_it() {
         life: 1,
     };
     let turn = inside(surface, dock.0, Outcome::Done, || {
-        assert!(frame(1, Position::Center).is_none());
+        assert!(frame(1, Position::Center, None).is_none());
         assert_eq!(show(1, |_| Ok(None), || window.0), None);
         assert_eq!(hidden::<false>(1), None);
     });

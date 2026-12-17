@@ -1038,6 +1038,32 @@ fn the_successors_geometry_is_the_batchs_first_part() {
 }
 
 #[test]
+fn a_partial_presentation_counts_ink_but_cannot_prove_the_pose() {
+    let (mut presenter, frames, now) = presenter(&[OTHER, NEXT]);
+    let (mut painter, inbox) = painter();
+    shown_host(&mut painter, &inbox, &frames, now);
+    assert!(presenter.set_stage(Rect {
+        origin: Vec2::new(1.0, 0.0),
+        size: Vec2::new(400.0, 300.0),
+    }));
+    let frame = painted(&mut painter, &inbox, &frames, now);
+    assert_eq!(frame.buf.pictures().len(), 2);
+    let event = reply(
+        &inbox,
+        frame,
+        &[Outcome::Presented, Outcome::Dropped],
+        Some(2),
+    );
+    let taken = painter.take(event, &frames.borrow(), now);
+    assert!(taken.counted);
+    assert_eq!(taken.presented_pose, None);
+
+    painter.paint(&frames.borrow(), now);
+    let taken = painter.take(answer(&inbox, Outcome::Presented), &frames.borrow(), now);
+    assert_eq!(taken.presented_pose, Some(frames.borrow().placements()));
+}
+
+#[test]
 fn a_pose_failure_restarts_its_geometry_and_a_failed_build_is_not_copied_again() {
     let (mut presenter, frames, now) = two_long();
     let (mut painter, inbox) = painter();

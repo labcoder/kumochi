@@ -256,6 +256,14 @@ impl Panel {
     /// Carries out `ask`. A hide forgets the opening at once, so an open or show still on its way
     /// for it does nothing, and the window hides only if no later open took it meanwhile.
     pub(super) fn ask(self: &Rc<Self>, ask: TypingAsk) {
+        self.ask_placed(ask, None);
+    }
+
+    pub(super) fn ask_placed(
+        self: &Rc<Self>,
+        ask: TypingAsk,
+        permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
+    ) {
         let panel = Rc::clone(self);
         match ask {
             TypingAsk::Open { opening, position }
@@ -290,7 +298,7 @@ impl Panel {
                 });
                 let task = move || {
                     if arrival.live(Instant::now()) {
-                        Os::frame(opening, position)
+                        Os::frame(opening, position, permit)
                     } else {
                         Some(None)
                     }
