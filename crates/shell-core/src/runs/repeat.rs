@@ -2,7 +2,7 @@
 //! what the message's row shows while it goes. The page decides whether a message offers a
 //! repeat; this decides only what one click does.
 
-use kumochi_protocol::message::{DataToBrain, EventId, RepeatHow, WorkingTask};
+use kumochi_protocol::message::{DataToBrain, EventId, RepeatHow};
 
 use super::{Runs, Submitted};
 use crate::link::SendDenied;
@@ -121,7 +121,6 @@ impl Runs {
         &mut self,
         admission: Admission,
         offered: impl Fn(EventId) -> Option<RepeatHow>,
-        confirmed: Option<WorkingTask>,
         send: impl FnOnce(DataToBrain) -> Result<(), SendDenied>,
     ) -> RepeatDecision {
         let Some(Repeating::Asked {
@@ -164,13 +163,10 @@ impl Runs {
             thread,
             event,
             how,
-            working: confirmed,
+            working: None,
         };
         if let Err(denied) = send(message) {
             return self.refuse_repeat(event, denied.into());
-        }
-        if confirmed.is_some() {
-            self.forget_texts(|_| true);
         }
         self.submitted.push_back(Submitted {
             revision: self.revision,

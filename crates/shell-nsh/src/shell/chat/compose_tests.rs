@@ -417,6 +417,27 @@ fn a_repeat_that_would_stop_a_task_is_refused_without_asking() {
     assert_eq!(chat.repeats(), []);
 }
 
+#[test]
+fn a_refused_repeat_leaves_the_box_free_for_the_next_draft() {
+    let mut chat = chat_open();
+    let _ = chat.field();
+    chat.stored(PageEventKind::FailedUser);
+    chat.repeat();
+    drop(chat.step());
+    let _ = chat.shell.apply(LinkEvent::TurnRefused {
+        generation: 1,
+        turn: 1,
+        thread: Some(ThreadId(1)),
+    });
+    drop(chat.step());
+    chat.press("draft");
+    assert_eq!(
+        chat.turns().len(),
+        1,
+        "a refused repeat puts no empty unsent item in the slot"
+    );
+}
+
 /// A send's question asked about the box's words, so an edit closes it and stops nothing; a
 /// Carry on's asks about a stopped conversation, so typing leaves it open and its answer goes.
 /// Mutation: close any question on `Edited`.

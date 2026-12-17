@@ -4,7 +4,7 @@
 use kumochi_protocol::message::{RunId, ThreadId};
 
 use super::slot::{Claim, Slot};
-use super::{Custody, End, Heard, Kind, Provisional, Retirement, SlotKey, Ticket, Told, Why};
+use super::{Custody, End, Heard, Provisional, Retirement, SlotKey, Ticket, Told, Why};
 
 impl Custody {
     /// Settles one event.
@@ -158,7 +158,7 @@ impl Custody {
                 claim.slot = to;
             }
         }
-        if claim.kind == Kind::Canned {
+        if claim.kind.is_canned() {
             return;
         }
         let Some((slot, mint)) = self.minting(claim.slot) else {

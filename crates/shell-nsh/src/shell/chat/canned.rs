@@ -258,8 +258,7 @@ impl Shell {
                     Act::Repeat => {
                         m.project();
                         let offered = (m.runs.repeat_asked()).and_then(|e| m.member().1.offered(e));
-                        let confirmed = permit.replaces();
-                        Some(Claimed::Repeat { offered, confirmed })
+                        Some(Claimed::Repeat { offered })
                     }
                     Act::CarryOn(thread, action) => {
                         (m.carry_on_row(thread).cloned()).map(|task| Claimed::CarryOn {

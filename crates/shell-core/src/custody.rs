@@ -91,6 +91,14 @@ pub enum Kind {
     Repeat,
 }
 
+impl Kind {
+    /// Whether the press carries a control's own words, not the field's: a Carry on or a repeat.
+    #[must_use]
+    pub const fn is_canned(self) -> bool {
+        matches!(self, Self::Canned | Self::Repeat)
+    }
+}
+
 /// Why a press on a live editor sent nothing; its words stay in the field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Keep {
@@ -622,7 +630,7 @@ impl Custody {
             intent.id == id && intent.source.is_none() && intent.asking.is_none()
         };
         match self.pending.take_if(ours) {
-            Some(intent) => self.decide(intent.slot, None, Kind::Canned, facts, None),
+            Some(intent) => self.decide(intent.slot, None, intent.kind, facts, None),
             None => Pressed::Stale,
         }
     }
@@ -719,7 +727,7 @@ impl Custody {
             return Pressed::Stale;
         };
         // A canned press has its own words, so the field's unsent item or sent words don't hold it.
-        if matches!(kind, Kind::Plain | Kind::Pictured) {
+        if !kind.is_canned() {
             if slot.unsent.is_some() {
                 return Pressed::Kept(Keep::Held);
             }

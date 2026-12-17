@@ -5,7 +5,7 @@ use std::fmt;
 
 use kumochi_protocol::message::{
     AudioSession, DataToBrain, Phase, RepeatHow, RunId, RunOrigin, ScreenChoice, ThreadId,
-    ThreadRow, UserError, WorkingTask,
+    ThreadRow, UserError,
 };
 
 use super::{
@@ -29,10 +29,9 @@ pub enum Claimed {
         action: CarryOn,
         consent: Option<TaskReplacement>,
     },
-    /// The asked repeat, as its page offers it now, with the working task it stops confirmed.
+    /// The asked repeat, as its page offers it now.
     Repeat {
         offered: Option<RepeatHow>,
-        confirmed: Option<WorkingTask>,
     },
 }
 
@@ -74,8 +73,8 @@ impl Runs {
                 action,
                 consent,
             } => self.carry_on(&task, action, text, consent, audio, send)?,
-            Claimed::Repeat { offered, confirmed } => {
-                let decided = self.decide_repeat(Admission::Proceed, |_| offered, confirmed, send);
+            Claimed::Repeat { offered } => {
+                let decided = self.decide_repeat(Admission::Proceed, |_| offered, send);
                 if decided != RepeatDecision::Sent {
                     // Its row says why; one still asked was taken by a working task meanwhile.
                     self.refuse_asked_repeat(RepeatRefusal::Busy);
