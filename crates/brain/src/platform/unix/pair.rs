@@ -705,6 +705,10 @@ mod admission_tests;
 #[path = "pair_admit_tests.rs"]
 mod admit_tests;
 
+/// The shell's own pair, for tests outside this module.
+#[cfg(test)]
+pub(crate) use admit_tests::inherited;
+
 #[cfg(test)]
 #[path = "pair_serve_tests.rs"]
 mod serve_tests;

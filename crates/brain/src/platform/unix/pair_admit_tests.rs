@@ -31,7 +31,7 @@ use crate::shell_process::ShellProcess;
 use crate::shell_process::Verdict;
 use crate::startup::custody::{CustodyError, SessionCustody};
 use crate::startup::instance::{Added, InstanceStore};
-use crate::startup::parent_bound::{BEFORE_CLAIM, Root};
+use crate::startup::parent_bound::{AdmissionPair as _, BEFORE_CLAIM, Root};
 #[cfg(target_os = "macos")]
 use kumochi_protocol::message::IssueSession;
 
@@ -112,7 +112,7 @@ fn fixture() -> ShellProcess {
 }
 
 /// An adopted pair that tokio doesn't hold yet, and the shell's ends.
-pub(super) fn inherited() -> (InheritedPair, [UnixStream; 2]) {
+pub(crate) fn inherited() -> (InheritedPair, [UnixStream; 2]) {
     let (control, shell_control) = sockets();
     let (data, shell_data) = sockets();
     let pair = adopt(fd(control), fd(data)).expect("adopted");
@@ -488,6 +488,41 @@ async fn admission_publishes_before_ready_and_claims_after_the_greeting() {
     assert!(item.get().is_none());
 }
 
+/// The greeted pair's real legs, seen through their record adapters: open after the greeting,
+/// closed once the shell's ends are gone. The check between the greeting and the claim reads
+/// this answer, so a consuming read here would lose greeting bytes.
+#[tokio::test]
+async fn a_leg_closed_after_the_greeting_is_seen_through_the_record_adapters() {
+    let item = Item::default();
+    let shell = fixture();
+    let (pair, ends) = inherited();
+    let mut root = Root::new();
+    let (admitted, shell_ends) = bounded(async {
+        tokio::join!(
+            Box::pin(root.admit(pair, &shell, by(), custody, || Ok(item.clone()))),
+            async {
+                let mut greeter = parent(ends, &item).await;
+                greeter.hellos().await;
+                greeter.metrics().await;
+                greeter
+            },
+        )
+    })
+    .await;
+    let (greeted, _committed) = admitted.expect("admitted");
+    assert!(
+        !InheritedPair::closed_greeted(&greeted),
+        "both legs are open"
+    );
+    drop(shell_ends);
+    assert!(
+        InheritedPair::closed_greeted(&greeted),
+        "the shell's ends are gone"
+    );
+    drop(greeted);
+    assert_eq!(Box::pin(root.settle(None, ())).await.item, Stage::Confirmed);
+}
+
 #[tokio::test]
 async fn a_loss_between_the_last_fence_and_the_claim_refuses() {
     let item = Item::default();
@@ -653,6 +688,7 @@ fn only_an_installed_or_a_development_edition_has_a_session_channel() {
 /// report a leg open unless a read fails.
 #[tokio::test]
 async fn a_legs_close_is_seen_without_reading_it() {
+    use std::io::Read as _;
     let (pair, [control, _data]) = inherited();
     assert!(!pair.closed(), "both legs open");
     drop(control);
@@ -663,15 +699,20 @@ async fn a_legs_close_is_seen_without_reading_it() {
     assert!(pair.closed(), "the data leg's close");
 
     let (pair, [control, _data]) = inherited();
+    let control = control.into_std().expect("the std stream");
     control
-        .into_std()
-        .expect("the std stream")
         .shutdown(std::net::Shutdown::Write)
         .expect("half-close");
     assert!(pair.closed(), "a half-close");
+    drop(control);
 
     let (pair, [control, _data]) = inherited();
     control.writable().await.expect("writable");
     control.try_write(&[0x52]).expect("a byte");
     assert!(!pair.closed(), "a pending byte leaves it open");
+    let mut byte = [0u8; 1];
+    (&pair.control)
+        .read_exact(&mut byte)
+        .expect("the byte is still there");
+    assert_eq!(byte, [0x52], "the peek read nothing");
 }

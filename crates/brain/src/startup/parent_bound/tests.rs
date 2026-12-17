@@ -435,18 +435,43 @@ async fn a_pair_closed_during_the_log_start_refuses_before_the_start() {
     assert_eq!(pair.reached(), 2, "admitted, never served");
 }
 
-/// A raw leg close while the parent still lives refuses before custody or the store opens.
+/// The pair's legs close during the erase check: the fence after the clear refuses before the
+/// log, so nothing starts. Mutation: start the log with no fence after the clear.
+#[tokio::test]
+async fn a_pair_closed_during_the_erase_check_refuses_before_the_log() {
+    let scratch = Scratch::new("root-leg-closed-clear");
+    let shell = live();
+    let (mut pre, _holding) = Scripted::new(&scratch, Start::Held);
+    let pair = FakePair::default();
+    let closed = Arc::clone(&pair.closed);
+    pre.clear_run = Some(Box::new(move || {
+        closed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }));
+    let ran = Box::pin(run(
+        pair.clone(),
+        &shell,
+        later(),
+        &mut pre,
+        || Ok(SessionCustody::fixture(Arc::new(()))),
+        || Ok(Slot::default()),
+    ))
+    .await;
+    assert_eq!(ran, Err(ParentBoundError::Refused));
+    assert_eq!(pre.calls, ["clear"], "the log never ran");
+    assert_eq!(pair.reached(), 2, "admitted, never served");
+}
+
+/// A raw leg close while the parent still lives refuses before custody or the store opens. The
+/// fixture is the shell's own pair, SIGPIPE suppression included.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_closed_pair_refuses_before_custody() {
-    use std::os::unix::net::UnixStream;
     let scratch = Scratch::new("root-pair-closed");
     let shell = live();
     let (mut pre, _holding) = Scripted::new(&scratch, Start::Held);
-    let (control, shell_control) = UnixStream::pair().expect("socketpair");
-    let (data, _shell_data) = UnixStream::pair().expect("socketpair");
-    let pair = crate::platform::adopt(control.into(), data.into()).expect("adopted");
-    drop(shell_control);
+    let (pair, [control, data]) = crate::platform::inherited();
+    drop(control);
+    drop(data);
     let opened = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let witnessed = Arc::clone(&opened);
     let ran = Box::pin(run(

@@ -502,10 +502,10 @@ impl<S: InstanceStore> Root<S> {
             .await
             .ok_or(ParentBoundError::Refused)?;
         // No await from here to the claim, so a loss either lands before it or loses to it.
+        fence()?;
         if P::closed_greeted(&greeted) {
             return Err(ParentBoundError::Refused);
         }
-        fence()?;
         #[cfg(test)]
         if let Some(hook) = BEFORE_CLAIM.take() {
             hook();
@@ -606,6 +606,7 @@ impl<S: InstanceStore> Root<S> {
             .expect("admission holds the attempt before any stage starts")
             .custody();
         pre.clear(custody).map_err(refusal)?;
+        fence().map_err(|_| ParentBoundError::Refused)?;
         let init = match pre.log(custody).map_err(refusal)? {
             LogStart::Done(init) => init,
             LogStart::Run(start) => ProcessInit::logged(started(start).await.map_err(refusal)?),

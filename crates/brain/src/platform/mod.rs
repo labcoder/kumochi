@@ -106,9 +106,9 @@ impl crate::startup::parent_bound::AdmissionPair for InheritedPair {
 #[cfg(target_os = "macos")]
 pub(crate) use unix::pair::InheritedPair;
 
-/// Tests drive the real inherited pair without the Mac's entry.
+/// Tests drive the real inherited pair, SIGPIPE suppression included, without the Mac's entry.
 #[cfg(all(test, unix))]
-pub(crate) use unix::pair::adopt;
+pub(crate) use unix::pair::inherited;
 
 /// Readies a parent-bound process before admission; only macOS starts one.
 #[cfg(not(target_os = "macos"))]
