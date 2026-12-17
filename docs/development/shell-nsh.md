@@ -628,13 +628,13 @@ either closes the other, so neither ticks a model the other replaced. Drawing's 
 its setting (OSC-1539). About (`settings_view::about`) shows Kumo's plain face at rest (the idle and happy
 moves wait on the GPU Kumo, OSC-925), the name, the version from Cargo, and links: Help and Source
 code open their web addresses from the constants file, and License and Third-party notices open
-the files the Windows package places beside the executables (`constants::DOCUMENTS`: `LICENSE.txt`
-and the generated `third-party.txt`) in the system's viewer. A press names a `Document`, never a
-path; `Document` builds the path from the executable's folder and that bare name. When the
-backend's `DOCUMENTS` says the package places them, the root looks for both once at start on the
-blocking pool, and a press opens one with NativeShell's `open_path`, which hands it to the system
-off the UI thread. A document it didn't find isn't offered, so a dev build and the Mac, whose packaging hasn't placed
-them, show neither; a failed open says so until the next press or visit. What's new, the update
+two packaged files (`constants::DOCUMENTS`: `LICENSE.txt` and the generated `third-party.txt`)
+in the system's viewer. A press names a `Document`, never a path. The package puts those files
+beside the executable on Windows and under `Contents/Resources` in the Mac shell bundle.
+When the backend's `DOCUMENTS` says the package carries them, the root looks for both once at
+start on the blocking pool. A press opens the named file with NativeShell's `open_path`, off the
+UI thread. Missing documents aren't offered, so a loose build with no packaged documents shows
+neither; a failed open says so until the next press or visit. What's new, the update
 row and Report a problem wait for updates and problem reports. General (`settings_view::general`) draws Paper's rows from a `GeneralDisplay` the shell
 reads from the shared settings: both names as fields, which edit, save and cancel through
 shell-core's `Field` drafts as Welcome's do, with no Esc of their own: while a name is unsaved the
