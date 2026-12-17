@@ -616,7 +616,7 @@ fn a_press_while_a_question_stands_waits_for_it() {
 }
 
 #[test]
-fn a_box_press_leaves_a_repeats_question_to_the_repeat() {
+fn a_repeat_refused_for_a_working_task_leaves_the_box_its_own() {
     let mut chat = chat_open();
     chat.stored(PageEventKind::FailedUser);
     let (field, _) = chat.mount(1);
@@ -625,7 +625,7 @@ fn a_box_press_leaves_a_repeats_question_to_the_repeat() {
         .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
     chat.repeat();
     drop(chat.step());
-    assert!(chat.shell.asking(), "the repeat asks");
+    assert!(!chat.shell.asking(), "the repeat asks nothing");
     assert!(
         chat.boxed(BoxInput::Press {
             source: Source { edits: 1, ..field },
@@ -633,16 +633,19 @@ fn a_box_press_leaves_a_repeats_question_to_the_repeat() {
         })
         .is_empty()
     );
+    assert!(
+        chat.shell.asking(),
+        "the box's own press asks about the task"
+    );
     chat.ask(Input::Box(BoxInput::Confirm {
         source: Source { edits: 1, ..field },
         words: "hello".into(),
     }));
     drop(chat.step());
-    assert_eq!(
-        chat.repeats().len(),
-        1,
-        "the repeat's own answer still goes"
-    );
+    assert!(matches!(
+        &chat.turns()[..],
+        [DataToBrain::ReplaceTask { text, .. }] if text.as_str() == "hello"
+    ));
 }
 
 #[test]

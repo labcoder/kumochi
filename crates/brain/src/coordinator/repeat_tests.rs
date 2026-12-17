@@ -83,3 +83,46 @@ fn a_repeat_claiming_a_task_it_cant_replace_is_refused_before_it_gets_a_run() {
         })])
     );
 }
+
+/// The run another thread is answering, started on a fresh thread.
+fn other_run(core: &mut Coordinator) -> RunId {
+    let effects = core
+        .handle(Input::Turn {
+            turn: core.turns_read + 1,
+            thread: None,
+            text: "another".into(),
+        })
+        .expect("a turn starts");
+    effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Control(ControlToShell::RunState {
+                run,
+                phase: Phase::Thinking,
+                ..
+            }) => Some(*run),
+            _ => None,
+        })
+        .expect("the turn named its run")
+}
+
+#[test]
+fn a_repeat_is_refused_while_another_threads_run_is_current() {
+    let mut core =
+        Coordinator::ready_for_tests(kumochi_protocol::message::ThreadId(1), T, R, Vec::new());
+    let other = other_run(&mut core);
+    let working = core.working_task().expect("another thread works");
+    assert_eq!(
+        core.handle(repeat_turn(2, Some(working))),
+        Ok(vec![Effect::Control(ControlToShell::TurnRefused {
+            turn: 2,
+            thread: Some(T),
+        })]),
+        "the repeat is refused before it gets a run"
+    );
+    assert_eq!(
+        core.current_run(),
+        Some(other),
+        "the other run is untouched"
+    );
+}

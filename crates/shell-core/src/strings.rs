@@ -156,6 +156,8 @@ texts! {
     ChatAskAgain => "chat-ask-again",
     ChatSending => "chat-sending",
     ChatAskedAgainBelow => "chat-asked-again-below",
+    ChatRepeatBusy => "chat-repeat-busy",
+    ChatRepeatTaskWorking => "chat-repeat-task-working",
     ChatRepeatSuperseded => "chat-repeat-superseded",
     ChatRepeatRefused => "chat-repeat-refused",
     ChatUnavailable => "chat-unavailable",
