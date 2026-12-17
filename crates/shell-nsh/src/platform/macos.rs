@@ -899,6 +899,38 @@ mod tests {
         );
     }
 
+    struct RestartWithoutReap;
+
+    impl Component for RestartWithoutReap {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            Mac::restart();
+            view()
+        }
+    }
+
+    #[test]
+    fn mac_host_does_not_dispatch_restart_when_the_child_was_not_reaped() {
+        let link = LinkHandle::detached();
+        link.mark_restarting();
+        assert!(link.restarting());
+        assert!(!link.restart_reaped());
+        LINK.set(link).expect("this test owns the unstarted link");
+        let mut core = Core::new(
+            super::super::TextEngine::default(),
+            Size::new(Points(100.0), Points(100.0)),
+        );
+        core.mount_root(&Root::of::<RestartWithoutReap>());
+        let batch = core.commit().expect("mounted");
+        assert!(!batch.items.into_iter().any(|item| matches!(
+            item,
+            MountItem::Command { command: Command::Desktop(command), .. }
+                if *command == DesktopCommand::Restart
+        )));
+    }
+
     /// Each value of "Close windows when quitting an application", in a scratch suite of its
     /// own, which wins over the user's global setting and is removed after. Mutations: read the
     /// key inverted; read another key.

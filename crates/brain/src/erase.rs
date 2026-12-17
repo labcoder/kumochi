@@ -554,7 +554,12 @@ struct Pass {
 impl Pass {
     fn remove(&mut self, files: &EraseFiles<'_>, path: &Path, category: Category, mode: Removal) {
         self.attempted = true;
-        if files.remove(path, mode).is_err() || !files.absent(path) {
+        let removed = files.remove(path, mode);
+        #[cfg(all(test, target_os = "macos"))]
+        if removed.is_ok() {
+            platform::paused(path);
+        }
+        if removed.is_err() || !files.absent(path) {
             self.remaining.add(category);
         }
     }

@@ -273,6 +273,54 @@ fn maintenance_removes_a_plain_file_named_logs() {
 
 #[test]
 #[cfg(target_os = "macos")]
+fn a_product_move_mid_sweep_leaves_the_replacement_untouched_and_erase_owed() {
+    let scratch = Scratch::trusted("erase-move-mid-sweep");
+    private_dirs(scratch.dir()).expect("a private Support fixture");
+    let custody = crate::startup::custody::SessionCustody::bootstrap_at(scratch.dir())
+        .expect("a real fixture custody lock");
+    let profile = custody.lend_fixture().expect("the borrowed product");
+    let local = profile.data_dir().to_owned();
+    let moved = scratch.dir().join("moved");
+    let removed = local.join("erase-first");
+    fs::write(&removed, b"erase this").expect("one admitted removal");
+    mark_profile(&profile, Models::Remove).expect("record the erase");
+    platform::pause_after_check(
+        removed.clone(),
+        Box::new({
+            let local = local.clone();
+            let moved = moved.clone();
+            move || {
+                assert!(!removed.exists(), "the first unlink ran");
+                fs::rename(&local, moved).expect("move the product during the pass");
+                private_dirs(&local).expect("a private replacement");
+                fs::write(local.join("sentinel"), b"replacement").expect("replacement contents");
+            }
+        }),
+    );
+    let result = super::run(
+        &profile,
+        &Profile {
+            settings: Settings::Local,
+            claude: local.clone(),
+        },
+        Models::Keep,
+        FakeStore::default(),
+        PasteStage::Shared,
+        "erase-move-mid-sweep",
+        || Ok(()),
+        &mut Finalization::default(),
+    );
+    assert_eq!(result, Err(left(Category::Other)));
+    assert_eq!(names(&local), ["sentinel"]);
+    assert_eq!(
+        fs::read(local.join("sentinel")).expect("kept"),
+        b"replacement"
+    );
+    assert!(matches!(owed(&moved), Ok(Some(o)) if o.models == Models::Remove));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
 fn maintenance_never_completes_with_content_in_its_held_session_lock() {
     use std::os::unix::fs::OpenOptionsExt as _;
 
