@@ -1021,7 +1021,9 @@ mod tests {
         }
         let queued: Vec<_> = worker.try_iter().collect();
         assert_eq!(queued.len(), 2, "one queued job for each grant");
-        queued.into_iter().for_each(|read| read());
+        for read in queued {
+            read();
+        }
         let mut values: Vec<_> = heard.try_iter().collect();
         values.sort_unstable();
         assert_eq!(values, [2, 3], "only the newest read of each grant runs");
