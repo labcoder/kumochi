@@ -470,8 +470,8 @@ mod tests {
         assert_eq!(px, &[0x5E, 0x3A, 0x35, 0xFF]);
     }
 
-    /// The peek's 64 px at 100% is the smallest Kumo is drawn, and Thinking's lower lid must
-    /// read there: the ink down the right eye's middle is at least two pixels shorter.
+    /// Thinking's lower lid must read at the peek's 64 px at 100%: the ink down the right eye's
+    /// middle is at least two pixels shorter.
     #[test]
     fn thinkings_lower_lid_shows_by_two_pixels_at_the_peeks_size() {
         let size = 64;
