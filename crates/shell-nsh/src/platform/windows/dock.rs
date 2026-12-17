@@ -1550,7 +1550,7 @@ pub(super) mod tests {
                     dispatch_up();
                     REAL_MOUSE.set(true);
                 } else {
-                    queued_ticks(&tick);
+                    queued_ticks(tick);
                     dispatch_up();
                 }
             } else {
