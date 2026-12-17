@@ -276,7 +276,9 @@ fn a_failed_run_logs_its_kind_and_the_line_that_ended_it_and_no_content() {
         TurnEvent::TextDelta(SENTINEL.to_owned()),
     ))
     .expect("current");
-    let body = format!(r#"{{"error":{{"code":"invalid_request","message":"{SENTINEL}"}}}}"#);
+    let body = format!(
+        r#"{{"error":{{"code":"invalid_request_error","param":"reasoning","message":"{SENTINEL}"}}}}"#
+    );
     let refused = crate::connections::model::error::ProviderError::answered(400, body.as_bytes());
     let finish = TurnEvent::Finished(Finish::Failed(EngineFailure::Stream(Stream::Provider(
         refused,
@@ -289,7 +291,8 @@ fn a_failed_run_logs_its_kind_and_the_line_that_ended_it_and_no_content() {
         super::failure_lines(&text),
         [format!(
             "WARN kumochi_brain::coordinator: run failed run=10 failure=Engine \
-             finish=failed/provider status=400 at=coordinator/run.rs:{row}:{column}"
+             finish=failed/provider status=400 code=InvalidRequest param=Reasoning \
+             at=coordinator/run.rs:{row}:{column}"
         )]
     );
     crate::test_support::assert_no_preview(&text, SENTINEL);
