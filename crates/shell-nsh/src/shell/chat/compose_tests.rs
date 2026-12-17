@@ -389,9 +389,7 @@ fn offline_the_box_stays_and_a_send_goes_nowhere() {
 }
 
 #[test]
-fn a_repeat_that_would_stop_a_task_is_refused_without_asking() {
-    use kumochi_shell_core::runs::{Asking as RunsAsking, RepeatRefusal};
-
+fn a_repeat_that_would_stop_a_task_asks_first_and_send_and_stop_it_sends_the_event() {
     let mut chat = chat_open();
     let _ = chat.field();
     chat.stored(PageEventKind::FailedUser);
@@ -400,21 +398,31 @@ fn a_repeat_that_would_stop_a_task_is_refused_without_asking() {
         .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
     chat.repeat();
     let (composer, _) = chat.step();
-    assert_eq!(composer.and_then(|c| c.asking), None, "it asks nothing");
-    assert_eq!(chat.repeats(), [], "and sends nothing");
-    assert_eq!(
-        chat.shell.chat.runs_mut().asking(EventId(1)),
-        RunsAsking::Refused(RepeatRefusal::TaskWorking)
-    );
+    assert_eq!(composer.and_then(|c| c.asking).map(|a| a.task), Some(None));
+    assert_eq!(chat.repeats(), []);
+    chat.not_now();
+    chat.step();
+    chat.confirm("");
+    assert_eq!(chat.repeats(), [], "Not now spends the press");
 
     chat.repeat();
     let (composer, _) = chat.step();
-    assert_eq!(
-        composer.and_then(|c| c.asking),
-        None,
-        "pressed again, it still asks nothing"
+    assert!(
+        composer.and_then(|c| c.asking).is_some(),
+        "pressed again, it asks again"
     );
-    assert_eq!(chat.repeats(), []);
+    chat.confirm("");
+    chat.step();
+    assert_eq!(
+        chat.repeats(),
+        [DataToBrain::Repeat {
+            turn: 1,
+            thread: ThreadId(1),
+            event: EventId(1),
+            how: RepeatHow::AskAgain,
+            working: Some(TASK),
+        }]
+    );
 }
 
 #[test]
@@ -440,10 +448,10 @@ fn a_refused_repeat_leaves_the_box_free_for_the_next_draft() {
 }
 
 /// A send's question asked about the box's words, so an edit closes it and stops nothing; a
-/// Carry on's asks about a stopped conversation, so typing leaves it open and its answer goes.
-/// Mutation: close any question on `Edited`.
+/// repeat's and a Carry on's ask about a stopped conversation, so typing leaves them open and a
+/// repeat still goes on Send and stop it. Mutation: close any question on `Edited`.
 #[test]
-fn editing_the_box_closes_a_sends_question_and_leaves_a_carry_ons_open() {
+fn editing_the_box_closes_a_sends_question_and_leaves_a_repeat_or_carry_on_open() {
     let mut chat = chat_open();
     chat.asked("my words");
     chat.ask(Input::Edited);
@@ -453,6 +461,23 @@ fn editing_the_box_closes_a_sends_question_and_leaves_a_carry_ons_open() {
     assert_eq!(chat.turns(), []);
     chat.confirm("my words");
     assert_eq!(chat.turns(), [], "an answer after the edit is spent");
+
+    let mut chat = chat_open();
+    let _ = chat.field();
+    chat.stored(PageEventKind::FailedUser);
+    let _ = chat
+        .shell
+        .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
+    chat.repeat();
+    chat.step();
+    chat.ask(Input::Edited);
+    chat.confirm("");
+    chat.step();
+    assert_eq!(
+        chat.repeats().len(),
+        1,
+        "a repeat's question stays and its press goes"
+    );
 
     let mut chat = chat_open();
     let _ = chat.field();

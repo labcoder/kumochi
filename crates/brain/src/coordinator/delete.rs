@@ -287,6 +287,7 @@ impl Coordinator {
             replaced: None,
         };
         let live = self.current.take_live();
+        let stopped = live.as_ref().map(|run| (run.thread, run.id));
         self.current.set(super::owner::Current::Admitting(Box::new(
             super::owner::Admitting {
                 live,
@@ -298,6 +299,7 @@ impl Coordinator {
                     local,
                     stored: false,
                     doomed: false,
+                    stopped,
                 },
             },
         )));

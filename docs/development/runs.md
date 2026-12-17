@@ -319,12 +319,13 @@ repeat stops it once it's named.
 
 The shell's half is `Runs::ask_repeat` and `Runs::decide_repeat` (`runs/repeat.rs`). A press asks
 once; a second press while it's asked or sent does nothing. In NativeShell, input custody decides
-the press first: a repeat is a canned press that waits for its pair and never asks about a
-working task, since it can't stop one. Its `Send` goes as `Claimed::Repeat`, and the decision
-refuses with `TaskWorking` while a task works, and uses the ask up otherwise. Right before it sends it re-checks that
+the press first: a repeat is a canned press that waits for its pair, and it asks before
+stopping a working task: the row says "{ $task } is working. Sending this stops it." Its `Send`
+goes as `Claimed::Repeat`, and the decision answers `Ask(working)` until the answer confirms
+that task, sends with it, and uses the ask up otherwise. Right before it sends it re-checks that
 the pair it was pressed on is up, that no turn was sent since (a message typed meanwhile goes
-first: `Superseded`), that the selection hasn't moved and that the page still offers it that way
-(`Unrepeatable`). That last check narrows the case above to a page read before its message was
+first: `Superseded`), that the selection hasn't moved, that the page still offers it that way
+(`Unrepeatable`) and that a confirmed task is still the one working. That last check narrows the case above to a page read before its message was
 repeated. The repeat goes on the submitted turns with no words, so a refusal gives nothing back
 to the box; its run's first state settles it, and a `TurnRefused` leaves its reason on the
 message's row.

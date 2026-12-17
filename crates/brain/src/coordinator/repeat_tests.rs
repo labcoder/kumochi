@@ -182,6 +182,48 @@ fn the_store_accepting_the_repeat_ends_the_live_run_before_it_names_the_repeat()
 }
 
 #[test]
+fn a_promoted_repeat_notes_the_task_it_stopped_after_its_ending() {
+    let mut core =
+        Coordinator::ready_for_tests(kumochi_protocol::message::ThreadId(1), T, R, Vec::new());
+    let other = other_run(&mut core);
+    core.handle(Input::TurnStored { run: other })
+        .expect("the other turn is stored");
+    let working = core.working_task().expect("another thread works");
+    let repeat_run = RunId(other.0 + 1);
+    core.handle(Input::Repeat {
+        turn: 2,
+        thread: ThreadId(1),
+        event: EventId(5),
+        how: RepeatHow::AskAgain,
+        working: Some(working),
+    })
+    .expect("the repeat is admitted");
+    let effects = core
+        .handle(Input::TurnStored { run: repeat_run })
+        .expect("the store accepted it");
+    let ending = effects
+        .iter()
+        .position(|effect| {
+            matches!(
+                effect,
+                Effect::Store(StoreOp::EndRun { run, .. }) if *run == other
+            )
+        })
+        .expect("the run's outcome is written");
+    let note = effects
+        .iter()
+        .position(|effect| {
+            matches!(
+                effect,
+                Effect::Store(StoreOp::NoteTaskStopped { thread, task, run })
+                    if *thread == ThreadId(1) && *task == working.thread && *run == other
+            )
+        })
+        .expect("Kumo's note follows the outcome");
+    assert!(ending < note, "{effects:?}");
+}
+
+#[test]
 fn a_refused_repeat_is_answered_with_its_turn_and_reason_and_leaves_the_live_run_current() {
     let mut core =
         Coordinator::ready_for_tests(kumochi_protocol::message::ThreadId(1), T, R, Vec::new());

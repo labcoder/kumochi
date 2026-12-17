@@ -1793,6 +1793,13 @@ impl Coordinator {
         let Some((_, repeat)) = self.current.take_repeat() else {
             return;
         };
+        if let Some((task, run)) = repeat.stopped {
+            effects.push(Effect::Store(StoreOp::NoteTaskStopped {
+                thread: repeat.thread,
+                task,
+                run,
+            }));
+        }
         self.cancel_job(effects);
         let origin = kumochi_protocol::message::RunOrigin::Typed { turn: repeat.turn };
         let control = ReadControl::new(Instant::now() + self.tuning.wall_clock);

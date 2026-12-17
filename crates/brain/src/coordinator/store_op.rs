@@ -429,6 +429,16 @@ pub enum StoreOp {
         /// Indices of the steps that stayed.
         revealed: Vec<u32>,
     },
+    /// Kumo's note that a turn in `thread` stopped `task`'s working run, after that run's
+    /// outcome: nothing is written unless the run is stored ended `replaced`.
+    NoteTaskStopped {
+        /// The thread the turn was sent in.
+        thread: ThreadId,
+        /// The stopped run's thread.
+        task: ThreadId,
+        /// The stopped run.
+        run: RunId,
+    },
     /// Delete a thread whatever its state, in up to two transactions.
     Delete {
         /// The thread.
@@ -598,6 +608,7 @@ impl StoreOp {
             | Self::ReadModel(_)
             | Self::Heard { .. }
             | Self::GrantScreen { .. }
+            | Self::NoteTaskStopped { .. }
             | Self::RestoreScreen { .. }
             | Self::WithdrawScreen { .. }
             | Self::RepairScreen { .. }
@@ -718,6 +729,7 @@ impl StoreOp {
             Self::Heard { .. }
             | Self::WatchTaskAttention { .. }
             | Self::AcknowledgeTaskDone { .. }
+            | Self::NoteTaskStopped { .. }
             | Self::RestoreScreen { .. }
             | Self::WithdrawScreen { .. }
             | Self::RepairScreen { .. }

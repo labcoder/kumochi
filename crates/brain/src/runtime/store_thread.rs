@@ -962,6 +962,18 @@ fn serve_op(
             );
             false
         }
+        StoreOp::NoteTaskStopped { thread, task, run } => {
+            purger.op_arriving();
+            if store
+                .reconnect()
+                .and_then(|()| store.note_task_stopped(thread, task, run))
+                .is_err()
+            {
+                tracing::warn!("Kumo's note that a task stopped wasn't stored");
+            }
+            purger.op_arrived(store);
+            false
+        }
         StoreOp::RestoreScreen { run } => {
             purger.op_arriving();
             if store
