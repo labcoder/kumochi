@@ -74,7 +74,7 @@ mod listener;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg_attr(
-    not(any(windows, target_os = "macos", test)),
+    not(any(windows, target_os = "macos")),
     expect(
         dead_code,
         reason = "only Windows' and the Mac's backends read the microphone row"
@@ -418,6 +418,9 @@ pub(crate) trait Scheme {
 /// microphone's devices and Kumochi's own documents.
 pub(crate) trait Aids {
     const MICROPHONES: bool = false;
+
+    /// The blocked microphone's button, named for the settings it opens.
+    const MICROPHONE_SETTINGS: kumochi_shell_core::strings::Text;
 
     /// Whether this system's package places Kumochi's own documents beside the executable, for
     /// About to look for and open.

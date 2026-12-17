@@ -568,6 +568,7 @@ voice-microphone-blocked = Microphone access is blocked.
 voice-microphone-selected-unavailable = The saved microphone is not connected.
 voice-microphone-action-failed = The microphone action could not be completed.
 voice-microphone-open-windows-settings = Open Windows microphone settings
+voice-microphone-open-system-settings = Open System Settings
 voice-kumo = Kumo’s voice
 voice-juniper = Juniper
 voice-play = Play

@@ -48,7 +48,7 @@ pub enum Microphone<'a> {
     Unsupported,
     Unavailable,
     Blocked {
-        windows_settings_available: bool,
+        settings_available: bool,
     },
     Available {
         devices: &'a [MicrophoneDevice],
@@ -135,7 +135,7 @@ impl VoiceSection<'_> {
             (
                 VoicePlatformAction::OpenMicrophonePrivacy,
                 Microphone::Blocked {
-                    windows_settings_available: true,
+                    settings_available: true,
                 },
             ) => true,
             (VoicePlatformAction::PlayKumoVoice, _) => self.can_play,

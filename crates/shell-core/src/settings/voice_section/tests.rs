@@ -296,14 +296,14 @@ fn access_and_selection_follow_the_current_microphone_observation() {
         ),
         (
             Microphone::Blocked {
-                windows_settings_available: false,
+                settings_available: false,
             },
             Some(Text::VoiceMicrophoneBlocked),
             false,
         ),
         (
             Microphone::Blocked {
-                windows_settings_available: true,
+                settings_available: true,
             },
             Some(Text::VoiceMicrophoneBlocked),
             true,
@@ -341,7 +341,7 @@ fn access_and_selection_follow_the_current_microphone_observation() {
     );
     assert!(row(unplugged).platform_action(select).is_none());
     let blocked = Microphone::Blocked {
-        windows_settings_available: true,
+        settings_available: true,
     };
     assert!(row(blocked).platform_action(select).is_none());
 }

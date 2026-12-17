@@ -14,6 +14,7 @@ use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::surface::{Failure, Outcome, Receipt, Request};
+use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::gates::CutView;
 use nsh_core::NodeId;
 use nsh_core::desktop::{WindowAttributes, WindowPointerEvents};
@@ -165,6 +166,8 @@ impl<T: DormantLogin> super::Login for T {
 
 /// Nothing is said and no microphone is listed.
 impl<T: DormantAids> Aids for T {
+    const MICROPHONE_SETTINGS: Text = Text::VoiceMicrophoneOpenSystemSettings;
+
     // shortcut: no package places the documents beside the executable here, so About offers
     // neither; look for them once the Mac's packaging decides where they live.
     const DOCUMENTS: bool = false;

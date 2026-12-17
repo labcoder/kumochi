@@ -478,7 +478,8 @@ impl Component for EmptyApp {
                         route.try_send(NativeEvent::KeyWritten(job.run())).ok();
                     }));
                 }
-                Next::Microphone(work) => Os::microphones(&poster, work),
+                Next::Microphone(work) if Os::MICROPHONES => Os::microphones(&poster, work),
+                Next::Microphone(_) => {}
                 Next::Document(document) => open_document(root, document, &poster),
                 Next::Login(change) => {
                     let route = poster.clone();

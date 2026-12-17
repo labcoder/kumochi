@@ -158,7 +158,7 @@ mod tests {
     /// The shared tests cover the row; this is Windows' own read. Mutation: count an undecided
     /// check as a refusal, or a denial as undecided.
     #[test]
-    fn an_undecided_access_check_can_list_devices_without_claiming_permission() {
+    fn only_the_two_denials_refuse_and_only_allowed_verifies() {
         assert_eq!(
             [
                 None,

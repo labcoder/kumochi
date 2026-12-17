@@ -1,8 +1,7 @@
 //! The Mac's announcements: `NativeShell`'s accessibility announcement, which `VoiceOver` reads at
 //! medium priority, for the confirmed peek's status only. And the microphone row's reads: access
 //! from `AVFAudio` and the inputs from Core Audio, neither of which prompts or opens a stream, with
-//! Privacy's Microphone pane for a denial. The row stays off (`MICROPHONES`) until the Mac's
-//! capture can run a check (G4).
+//! Privacy's Microphone pane for a denial.
 
 use std::num::NonZeroU64;
 use std::time::Instant;
@@ -14,8 +13,9 @@ use nsh_core::element::{Owner, announce_for_accessibility, blocking, spawn};
 use super::Mac;
 use super::dock::{self, PeekOpening};
 use kumochi_shell_core::platform::macos::microphone::input_devices;
-use kumochi_shell_core::platform::macos::permission::{Permission, permission};
+use kumochi_shell_core::platform::macos::permission::{self, Permission};
 use kumochi_shell_core::platform::macos::privacy;
+use kumochi_shell_core::strings::Text;
 
 use crate::platform::Aids;
 use crate::platform::app::ask;
@@ -24,6 +24,10 @@ use crate::platform::shell::voice_settings::{Observation, Work};
 use crate::platform::shell::{Announcement, NativeEvent};
 
 impl Aids for Mac {
+    const MICROPHONES: bool = true;
+
+    const MICROPHONE_SETTINGS: Text = Text::VoiceMicrophoneOpenSystemSettings;
+
     // shortcut: no package places the documents beside the executable here, so About offers
     // neither; look for them once the Mac's packaging decides where they live.
     const DOCUMENTS: bool = false;
@@ -70,7 +74,7 @@ impl Aids for Mac {
 }
 
 fn observe() -> Observation {
-    microphones::observation(access(permission()), || {
+    observed(permission::read(), || {
         let inputs = input_devices()?;
         Some(
             inputs
@@ -82,6 +86,15 @@ fn observe() -> Observation {
                 .collect(),
         )
     })
+}
+
+/// A permission macOS can't read (before macOS 14, or an undocumented value) is unsupported, not
+/// a denial: capture refuses there, and the pane has no switch to fix it.
+fn observed(read: Option<Permission>, list: impl FnOnce() -> Option<Vec<Device>>) -> Observation {
+    match read {
+        Some(permission) => microphones::observation(access(permission), list),
+        None => Observation::Unsupported,
+    }
 }
 
 /// `AVFAudio`'s undetermined is unanswered, not refused.
@@ -132,6 +145,21 @@ mod tests {
             ]
             .map(access),
             [Access::Allowed, Access::Undecided, Access::Denied]
+        );
+    }
+
+    /// Mutation: read an unreadable permission as a denial.
+    #[test]
+    fn an_unreadable_permission_is_unsupported_without_listing() {
+        assert_eq!(
+            observed(None, || panic!("an unreadable permission lists nothing")),
+            Observation::Unsupported
+        );
+        assert_eq!(
+            observed(Some(Permission::Denied), || panic!(
+                "a denial lists nothing"
+            )),
+            Observation::Blocked
         );
     }
 
