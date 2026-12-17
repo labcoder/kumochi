@@ -1163,6 +1163,18 @@ flowchart LR
   since the stage answered the presented frame that counted the step. No other launch opens
   the file.
 
+### A stored drawing from history
+
+A work row offers Show drawing for each stored drawing it names (`chat_view/work.rs`), numbered
+when there are several. The press sends `chat::Input::ShowDrawing`, and `Shell::show_drawing`
+asks the history the row is in, the chat's or the open task's, and sends the request while a
+drawing owner is in place. `ScenePreview` parts go to whichever history owns the request.
+`follow_preview`, early in `chat_settle`, hands the whole log to `Driver::show_preview`, whose
+replay job runs like recovery's, takes the shown drawing down once the histories no longer want
+it, and marks the ask unavailable when the presenter refused it or stopped showing it. Hide
+drawing and Esc revoke the ask; Esc takes a shown stored drawing down before any clear, and tells
+the brain nothing. The rules are in [presence.md](presence.md#a-stored-drawing-shown-again).
+
 ## The hidden window's binding
 
 The backend's `Host::REPORT` fixes the roles' `Report`

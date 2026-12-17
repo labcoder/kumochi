@@ -1261,6 +1261,16 @@ sequenceDiagram
 - **Old readers.** Both tags are appended; an older build decoding one fails as for the tags
   above, and the handshake refuses a different build first. No recording format changes.
 
+In the shell, `Threads::ask_drawing` sends the request only while connected, for a scene a
+`NoVisual` event of the open history names, once while its ask stands, and never for a thread
+being deleted or cleared. Its read slot is the pages' and frees on the request's terminal part,
+whichever ask it belongs to. `threads/preview.rs` assembles the parts with the presenter's
+`snapshot::Stored`, which takes the descriptor in chunk 0 only, checks the ordinals, log length,
+revision and retained count against it, and refuses a log that keeps no step; any break, a
+part for another thread or `Refused` makes the ask unavailable. Switching threads, the thread's
+delete or main Clear, the connection's end and Hide or Esc revoke the ask, and the drawing owner
+takes the whole log once (`take_drawing`), see [presence.md](presence.md#a-stored-drawing-shown-again).
+
 ## Deleting a thread
 
 Clearing Kumo's chat is a separate, main-only operation: `ClearMainChat` (control to brain,

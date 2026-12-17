@@ -17,7 +17,12 @@ const SCENE: SceneId = SceneId(7);
 
 /// The chat history of `THREAD`, connected, naming `SCENE`'s drawing.
 fn named() -> Threads {
-    let (_, mut chat) = Threads::bounded_pair();
+    named_pair().1
+}
+
+/// [`named`], with the Tasks history sharing its reads.
+fn named_pair() -> (Threads, Threads) {
+    let (browse, mut chat) = Threads::bounded_pair();
     chat.connected();
     chat.show_for(Some(THREAD));
     chat.events = vec![PageEvent {
@@ -28,7 +33,7 @@ fn named() -> Threads {
         text: String::new(),
         cut: false,
     }];
-    chat
+    (browse, chat)
 }
 
 fn ask(threads: &mut Threads) -> u32 {
@@ -161,22 +166,23 @@ fn a_log_for_another_thread_is_unavailable() {
     assert!(threads.take_drawing().is_none());
 }
 
-/// Switching threads, deleting the thread, losing the connection and a dismissal each end the
-/// ask; a late terminal part still frees its slot. Mutations: drop any one revocation; keep the
-/// slot of a revoked ask.
+/// Switching threads, the thread's delete heard by either history, losing the connection and a
+/// dismissal each end the ask; a late terminal part still frees its slot. Mutations: drop any one
+/// revocation; keep the slot of a revoked ask.
 #[test]
 fn every_end_of_the_asks_right_revokes_it() {
-    let ends: [(&str, fn(&mut Threads)); 4] = [
-        ("select", |t| t.select(Some(ThreadId(4)))),
-        ("deleted", |t| t.deleted(THREAD)),
-        ("disconnected", Threads::disconnected),
-        ("dismissed", Threads::dismiss_drawing),
+    let ends: [(&str, fn(&mut Threads, &mut Threads)); 5] = [
+        ("select", |_, t| t.select(Some(ThreadId(4)))),
+        ("deleted", |_, t| t.deleted(THREAD)),
+        ("deleted in Tasks", |tasks, _| tasks.deleted(THREAD)),
+        ("disconnected", |_, t| t.disconnected()),
+        ("dismissed", |_, t| t.dismiss_drawing()),
     ];
     for (end, revoke) in ends {
-        let mut threads = named();
+        let (mut tasks, mut threads) = named_pair();
         let request = ask(&mut threads);
         threads.receive(whole(request, THREAD), 200);
-        revoke(&mut threads);
+        revoke(&mut tasks, &mut threads);
         assert_eq!(threads.wanted_drawing(), None, "{end}");
         assert!(threads.take_drawing().is_none(), "{end}");
     }

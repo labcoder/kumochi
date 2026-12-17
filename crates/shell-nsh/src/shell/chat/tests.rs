@@ -587,7 +587,11 @@ fn a_stored_drawing_from_history_is_shown_and_esc_takes_it_down() {
             })
             .expect("a drawing owner")
     };
-    shell.chat_data(1, whole, 200);
+    let _ = shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: whole,
+        bytes: 200,
+    });
     shell.chat_settle(Instant::now());
     assert_eq!(preview(&mut shell), (Some(request), false), "replaying");
     assert_eq!(prepare(&mut shell, &jobs), 1);

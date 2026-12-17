@@ -709,6 +709,25 @@ the answer text, and hands it the steps it lets through.
   and held chunks go.
 - Scene ids, revisions and counts are the only things it reports; its errors never carry labels.
 
+### A stored drawing shown again
+
+`presenter/preview.rs` shows one stored drawing from history ([the stream](ipc.md#a-stored-scene-for-history))
+with no fifth renderer slot. `Presenter::show_preview` takes the whole log only while nothing
+live owns the host: a connection in the live phase with no scene, admission, held frame,
+retirement or worker job, and the dropper running; otherwise it answers `Busy`. A log of another
+layout version or not an overlay is `Unshowable`. The log replays on recovery's own job, off the
+UI thread, and its final still installs only if the host is still idle and the still fits the
+same 64 MiB residency and paint limits a live scene gets; it paints at rest, beside nothing.
+
+- It is never live membership: `on_screen()` leaves it out, so no history row reads as shown,
+  and nothing about it reaches the brain, the model, speech or the logs.
+- Live work comes first. The first data frame naming a live scene, Clear (Esc's or the brain's),
+  a failed paint and the connection's end each end it; its replay is cancelled and its frame and
+  view go to the dropper. A replay answered after its end installs nothing.
+- The shell keeps it to what the histories want: an ask revoked by a thread switch, a delete, a
+  main Clear, an erase or the connection's end takes it down at the next settle, and one the
+  presenter ended or refused marks the row's ask unavailable.
+
 An Esc press that revoked a pending hold's input belongs to that hold, and to the run the
 hold became, once the hold is torn down. It never goes on to the ordinary Esc action, so it
 leaves the drawing up. The teardown can be applied before the press is:
