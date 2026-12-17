@@ -2305,7 +2305,7 @@ fn a_withdrawn_screen_is_stored_after_its_turn() {
 }
 
 #[test]
-fn an_unsent_screen_is_cleared_after_its_turn() {
+fn an_unsent_screen_is_recorded_after_its_turn() {
     use kumochi_protocol::message::HeldScreen;
     let scratch = Scratch::new("held-forget-op");
     let store = Store::open(&scratch.db()).expect("store");
@@ -2338,7 +2338,7 @@ fn an_unsent_screen_is_cleared_after_its_turn() {
     }));
     assert!(store.send(StoreOp::RepairScreen {
         run,
-        correction: UnsentScreen::Clear
+        correction: UnsentScreen::Unsent
     }));
     store.close().blocking_recv().expect("closed");
     let mut got = Vec::new();
@@ -2348,7 +2348,7 @@ fn an_unsent_screen_is_cleared_after_its_turn() {
     assert_eq!(
         got,
         [Input::TurnStored { run }, Input::TurnStored { run: other }],
-        "nothing answers the clear"
+        "nothing answers the correction"
     );
     let conn = rusqlite::Connection::open(scratch.db()).expect("raw open");
     let stored = |id: i64| -> Option<String> {
@@ -2357,7 +2357,7 @@ fn an_unsent_screen_is_cleared_after_its_turn() {
         })
         .expect("the run's row")
     };
-    assert_eq!(stored(1), None);
+    assert_eq!(stored(1).as_deref(), Some("unsent"));
     assert_eq!(stored(2).as_deref(), Some("pending_attached"));
 }
 
@@ -2388,7 +2388,7 @@ fn an_owed_picture_correction_refuses_new_authority_until_its_row_is_gone() {
         .conn_for_tests()
         .execute_batch(
             "CREATE TRIGGER refuse_late_clear BEFORE UPDATE OF screen ON runs
-         WHEN old.id = 1 AND new.screen IS NULL BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+         WHEN old.id = 1 AND new.screen = 'unsent' BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
         )
         .unwrap();
     let (acks, mut replies) = mpsc::unbounded_channel();
@@ -2409,7 +2409,7 @@ fn an_owed_picture_correction_refuses_new_authority_until_its_row_is_gone() {
         &mut repairs,
         StoreOp::RepairScreen {
             run: RunId(1),
-            correction: UnsentScreen::Clear,
+            correction: UnsentScreen::Unsent,
         },
     );
     super::serve_op(
@@ -2543,7 +2543,7 @@ fn an_invalid_picture_authorization_leaves_an_owed_correction_for_the_next_valid
         .conn_for_tests()
         .execute_batch(
             "CREATE TRIGGER refuse_late_clear BEFORE UPDATE OF screen ON runs
-         WHEN old.id = 1 AND new.screen IS NULL BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+         WHEN old.id = 1 AND new.screen = 'unsent' BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
         )
         .unwrap();
     let (acks, mut replies) = mpsc::unbounded_channel();
@@ -2555,10 +2555,10 @@ fn an_invalid_picture_authorization_leaves_an_owed_correction_for_the_next_valid
     };
     let repair = StoreOp::RepairScreen {
         run: RunId(1),
-        correction: UnsentScreen::Clear,
+        correction: UnsentScreen::Unsent,
     };
     assert_eq!(serve(&mut store, &mut repairs, repair), []);
-    let owed = BTreeMap::from([(RunId(1), UnsentScreen::Clear)]);
+    let owed = BTreeMap::from([(RunId(1), UnsentScreen::Unsent)]);
     assert_eq!(repairs, owed);
     store
         .conn_for_tests()
@@ -2618,7 +2618,7 @@ fn an_invalid_picture_authorization_leaves_an_owed_correction_for_the_next_valid
         ]
     );
     assert!(repairs.is_empty());
-    assert_eq!(screen(&store, 1), None);
+    assert_eq!(screen(&store, 1).as_deref(), Some("unsent"));
     assert_eq!(screen(&store, 2).as_deref(), Some("granted_screen"));
 }
 
