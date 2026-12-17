@@ -33,7 +33,10 @@ pub(crate) struct SpawnWord(AtomicU8, Mutex<Vec<Weak<Heard>>>);
 type Heard = dyn Fn() + Send + Sync;
 
 impl SpawnWord {
-    /// Marks Quit for good and wakes the custodies listening. Never waits.
+    /// Marks Quit for good and wakes the custodies listening. Safe on the UI thread: it takes the
+    /// listener lock and each listener the custody lock, and no holder of either blocks or waits
+    /// while holding it (`while_open`'s admit must not wait); the watchdog's condvar wait
+    /// releases the custody lock.
     pub(crate) fn quit(&self) {
         self.0.fetch_or(QUIT, Ordering::SeqCst);
         let listening = std::mem::take(&mut *self.listening());
@@ -477,7 +480,9 @@ fn own(
         };
         let woke = match phase {
             Phase::Grace(deadline) | Phase::Killed(deadline) => {
-                wakes.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                let left = deadline.saturating_duration_since(Instant::now());
+                // A spent watch can't wake the owner again, so it polls up to the deadline.
+                wakes.recv_timeout(if watched { left } else { left.min(POLL) })
             }
             _ if watched => wakes.recv().map_err(|_| RecvTimeoutError::Disconnected),
             _ => wakes.recv_timeout(POLL),
@@ -987,7 +992,8 @@ mod tests {
         let word = Arc::new(SpawnWord::default());
         let fake = Fake::with(|s| s.watch_fails = true);
         let owner = started(&fake, &word);
-        thread::sleep(WAIT);
+        // The spawn's look, then the one the watch's return asked for.
+        fake.until(|script| script.polls >= 2);
         fake.script().exits = Some((Instant::now(), Exit::Code(3)));
         let report = owner.next(Instant::now() + WAIT * 2);
         assert!(
@@ -999,6 +1005,33 @@ mod tests {
         );
     }
 
+    /// A watch that returns during retirement before the child can be reaped, as Darwin's can,
+    /// leaves the owner polling, so the exit is reaped within a poll, not at the grace's end.
+    /// Mutation: wait out the phase's deadline once the watch is spent.
+    #[test]
+    fn a_watch_spent_during_retirement_still_reaps_within_a_poll() {
+        let word = Arc::new(SpawnWord::default());
+        let fake = Fake::default();
+        let owner = ChildOwner::start(fake.clone(), Arc::clone(&word), BOUND).expect("owner");
+        assert!(matches!(next(&owner), Report::Spawned));
+        fake.until(|script| script.polls >= 1);
+        owner.retire();
+        fake.until(|script| script.polls >= 2);
+        fake.script().watch_fails = true;
+        // The look the watch's return asked for, which still sees the child running.
+        fake.until(|script| script.polls >= 3);
+        fake.script().exits = Some((Instant::now(), Exit::Code(5)));
+        let report = owner.next(Instant::now() + WAIT * 3);
+        assert!(
+            matches!(
+                report,
+                Some(Report::Settled(Settled::Reaped(Exit::Code(5))))
+            ),
+            "{report:?}"
+        );
+        assert_eq!(fake.script().kills, 0, "reaped inside the grace");
+    }
+
     /// Quit wakes an owner asleep on its child's watch, which then retires the child itself.
     /// Mutation: Quit arms only the watchdog, which ends custody unsettled at its bound.
     #[test]
@@ -1006,6 +1039,7 @@ mod tests {
         let word = Arc::new(SpawnWord::default());
         let fake = Fake::with(|s| s.killable = true);
         let owner = started(&fake, &word);
+        fake.until(|script| script.polls >= 1);
         thread::sleep(WAIT);
         word.quit();
         assert!(matches!(
@@ -1034,9 +1068,11 @@ mod tests {
     fn the_grace_starts_when_quit_is_seen_not_when_a_slow_poll_began() {
         let word = Arc::new(SpawnWord::default());
         let (gate, held) = gate();
-        let fake = Fake::with(|s| s.killable = true);
+        let fake = Fake::with(|s| {
+            s.killable = true;
+            s.poll_gate = Some(gate);
+        });
         let owner = started(&fake, &word);
-        fake.script().poll_gate = Some(gate);
         held.entered();
         thread::sleep(WAIT * 2);
         let quit_at = Instant::now();
@@ -1392,14 +1428,13 @@ mod tests {
     #[test]
     fn a_poll_that_never_returns_ends_custody_unsettled_at_the_retirement_bound() {
         let word = Arc::new(SpawnWord::default());
-        let fake = Fake::default();
+        let (poll_gate, held) = gate();
+        let fake = Fake::with(|s| s.poll_gate = Some(poll_gate));
         let owner = started(&fake, &word);
         let (hooked, hook_ran) = mpsc::channel();
         owner.on_settled(move || {
             let _unwatched = hooked.send(());
         });
-        let (poll_gate, held) = gate();
-        fake.script().poll_gate = Some(poll_gate);
         held.entered();
         let quit = Instant::now();
         word.quit();
@@ -1419,10 +1454,9 @@ mod tests {
     #[test]
     fn an_owner_that_resumes_after_the_unsettled_bound_only_reaps() {
         let word = Arc::new(SpawnWord::default());
-        let fake = Fake::default();
-        let owner = started(&fake, &word);
         let (poll_gate, held) = gate();
-        fake.script().poll_gate = Some(poll_gate);
+        let fake = Fake::with(|s| s.poll_gate = Some(poll_gate));
+        let owner = started(&fake, &word);
         held.entered();
         word.quit();
         assert!(matches!(next(&owner), Report::Settled(Settled::Unsettled)));
@@ -1431,9 +1465,9 @@ mod tests {
         fake.script().auto_reaps_gate = Some(auto_reaps_gate);
         held.release();
         deciding.entered();
-        deciding.release();
         let (poll_gate, polling) = gate();
         fake.script().poll_gate = Some(poll_gate);
+        deciding.release();
         polling.entered();
         polling.release();
         assert_eq!(fake.script().kills, 0, "no kill after the published end");
@@ -1457,9 +1491,9 @@ mod tests {
         assert!(!owner.has_ended(), "custody is open as the kill is decided");
         assert!(matches!(next(&owner), Report::Settled(Settled::Unsettled)));
         assert!(owner.has_ended(), "the outcome is published");
-        deciding.release();
         let (poll_gate, polling) = gate();
         fake.script().poll_gate = Some(poll_gate);
+        deciding.release();
         polling.entered();
         polling.release();
         assert_eq!(fake.script().kills, 0, "no kill admitted after the outcome");

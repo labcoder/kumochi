@@ -364,8 +364,8 @@ debug Dev NativeShell build with the `first-light` feature links, so only it sta
   with `NOTE_EXIT` on macOS, `WaitForSingleObject` on a cloned process handle on Windows), run on a
   thread of its own that wakes the owner when it returns; the owner then polls, and its poll stays
   the only reap. An adapter with no watch, or a watch that has returned, leaves the owner polling
-  every 20 ms, a poll period, not a scheduling bound: Darwin can report the exit to the watch a
-  moment before a wait can reap it. Retirement's grace and kill waits wake at
+  every 20 ms, in retirement too, a poll period, not a scheduling bound: Darwin can report the
+  exit to the watch a moment before a wait can reap it, and a spent watch never wakes it again. Retirement's grace and kill waits wake at
   their deadlines, and each deadline is acted on at the first poll at or after it. The kill is `killpg` on the private session the spawn created, after
   an exact-pid `waitid(P_PID, WEXITED | WNOHANG | WNOWAIT)` peek that reaps nothing
   (`platform/unix/brain_group.rs`), not a plain SIGKILL to the pid.
@@ -377,7 +377,9 @@ debug Dev NativeShell build with the `first-light` feature links, so only it sta
   every link it prepares claims against the same word. The owner claims it right before the spawn,
   only while both bits are clear, and `LinkHandle::begin_quit` sets QUIT on it. Quit first means
   no child from any link. Claim first means the owner holds whatever the spawn made, is woken by
-  QUIT and retires it. SPAWN is cleared only when the spawn made no child or the child
+  QUIT and retires it. Setting QUIT wakes each owner and arms its watchdog through two short
+  locks, the listener list's and custody's, whose holders never block or wait while holding them,
+  so `begin_quit` stays safe on the UI thread. SPAWN is cleared only when the spawn made no child or the child
   was reaped, so each replacement needs a fresh claim. QUIT is never cleared.
 - **Retirement.** On Quit, on `retire` (link loss, or startup cancelled before readiness) or when
   the link drops the owner, the owner waits for the child to exit, then sends one SIGKILL and

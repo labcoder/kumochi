@@ -530,21 +530,33 @@ mod tests {
     /// once; reap in the watch.
     #[test]
     fn the_exit_watch_returns_when_the_real_child_exits_and_reaps_nothing() {
-        let mut child = sh("sleep 0.3; exit 4");
+        let release = std::env::temp_dir().join(format!(
+            "kumochi-exit-watch-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::UNIX_EPOCH
+                .elapsed()
+                .map_or(0, |since| since.as_nanos())
+        ));
+        let script = format!(
+            "until [ -e '{}' ]; do sleep 0.01; done; exit 4",
+            release.display()
+        );
+        let mut child = sh(&script);
         child.spawn().expect("spawn");
-        let spawned = Instant::now();
         let watch = child.exit_watch().expect("a watch");
-        let (returned, at) = std::sync::mpsc::channel();
+        let (returned, seen) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             watch();
-            let _seen = returned.send(Instant::now());
+            let _seen = returned.send(());
         });
-        let at = at.recv_timeout(BOUND).expect("the watch returned");
         assert!(
-            at.duration_since(spawned) >= Duration::from_millis(250),
-            "not before the exit: {:?}",
-            at.duration_since(spawned)
+            seen.recv_timeout(Duration::from_millis(200)).is_err(),
+            "not before the child is released"
         );
+        std::fs::write(&release, b"").expect("release");
+        let returned = seen.recv_timeout(BOUND);
+        let _gone = std::fs::remove_file(&release);
+        assert_eq!(returned, Ok(()), "the watch returned on the exit");
         let by = Instant::now() + BOUND;
         let mut seen = child.poll();
         while seen == Observation::Running && Instant::now() < by {
