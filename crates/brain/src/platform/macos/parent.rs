@@ -15,6 +15,7 @@ const NOW: libc::timespec = libc::timespec {
     tv_sec: 0,
     tv_nsec: 0,
 };
+const LEAF_EVENTS: u32 = libc::NOTE_EXIT | libc::NOTE_EXEC;
 
 pub(crate) struct ParentWatch {
     verdict: watch::Receiver<Verdict>,
@@ -31,25 +32,24 @@ struct Armed {
 
 impl ParentWatch {
     pub(in crate::platform) fn arm() -> Result<(u32, Self), Unconfirmed> {
-        Self::arm_with(parent_id, |armed, verdict| {
+        Self::arm_events(parent_id, libc::NOTE_EXIT)
+    }
+
+    fn arm_events(parent: impl Fn() -> u32, events: u32) -> Result<(u32, Self), Unconfirmed> {
+        Self::start(parent, events, |armed, verdict| {
             thread::Builder::new()
                 .name("parent-watch".into())
                 .spawn(move || armed.run(&verdict, parent_id))
         })
     }
 
-    fn arm_with(
+    fn start(
         parent: impl Fn() -> u32,
+        events: u32,
         start: impl FnOnce(Armed, watch::Sender<Verdict>) -> io::Result<JoinHandle<()>>,
     ) -> Result<(u32, Self), Unconfirmed> {
         let pid = parent();
-        if pid <= 1 {
-            return Err(Unconfirmed::Lineage);
-        }
-
-        let queue = queue().map_err(|_| Unconfirmed::Watch)?;
-        let proc = change(pid_ident(pid), libc::EVFILT_PROC, libc::NOTE_EXIT);
-        receipt(&queue, &proc).map_err(|error| Unconfirmed::Register(error.raw_os_error()))?;
+        let queue = registered(pid, events)?;
         if parent() != pid {
             return Err(Unconfirmed::Lineage);
         }
@@ -119,6 +119,56 @@ impl ParentWatch {
     }
 }
 
+/// Only the admitting thread reads this queue; the lifetime watch cannot drain its evidence.
+#[cfg_attr(not(test), expect(dead_code, reason = "leaf entry stays dormant"))]
+pub(super) struct DecisionWatch {
+    pid: u32,
+    queue: OwnedFd,
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "leaf entry stays dormant"))]
+impl DecisionWatch {
+    pub(super) fn arm() -> Result<(Self, ParentWatch), Unconfirmed> {
+        let pid = parent_id();
+        let deciding = Self::for_pid(pid)?;
+        let (watched, lifetime) = ParentWatch::arm_events(parent_id, LEAF_EVENTS)?;
+        if watched != pid {
+            return Err(Unconfirmed::Lineage);
+        }
+        Ok((deciding, lifetime))
+    }
+
+    fn for_pid(pid: u32) -> Result<Self, Unconfirmed> {
+        Ok(Self {
+            pid,
+            queue: registered(pid, LEAF_EVENTS)?,
+        })
+    }
+
+    pub(super) const fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    pub(super) fn terminal(&self) -> Result<bool, Unconfirmed> {
+        match poll(&self.queue, None, &NOW) {
+            Ok(Some(note)) if ended(self.pid, &note) => Ok(true),
+            Ok(None) if parent_id() == self.pid => Ok(false),
+            Ok(None) => Err(Unconfirmed::Lineage),
+            _ => Err(Unconfirmed::Watch),
+        }
+    }
+}
+
+fn registered(pid: u32, events: u32) -> Result<OwnedFd, Unconfirmed> {
+    if pid <= 1 {
+        return Err(Unconfirmed::Lineage);
+    }
+    let queue = queue().map_err(|_| Unconfirmed::Watch)?;
+    let proc = change(pid_ident(pid), libc::EVFILT_PROC, events);
+    receipt(&queue, &proc).map_err(|error| Unconfirmed::Register(error.raw_os_error()))?;
+    Ok(queue)
+}
+
 impl Drop for ParentWatch {
     fn drop(&mut self) {
         if let Some((write, worker)) = self.stop.take() {
@@ -153,10 +203,7 @@ fn wait(
     loop {
         match event(if lineage_changed { &NOW } else { &TICK }) {
             Ok(Some(note)) if note.flags & libc::EV_ERROR == 0 => {
-                if note.ident == pid_ident(pid)
-                    && note.filter == libc::EVFILT_PROC
-                    && note.fflags & libc::NOTE_EXIT != 0
-                {
+                if ended(pid, &note) {
                     return Some(Verdict::Exited);
                 }
                 if note.ident == stop
@@ -174,6 +221,13 @@ fn wait(
         }
         lineage_changed = parent() != pid;
     }
+}
+
+fn ended(pid: u32, note: &libc::kevent) -> bool {
+    note.flags & libc::EV_ERROR == 0
+        && note.ident == pid_ident(pid)
+        && note.filter == libc::EVFILT_PROC
+        && note.fflags & LEAF_EVENTS != 0
 }
 
 fn parent_id() -> u32 {
