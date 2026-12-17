@@ -730,13 +730,14 @@ pub fn workers(presenter: &Presenter) -> usize {
 
 /// Shows `scene` at its rest with a fresh cache, as consumption will once it installs views.
 pub fn show_rest(presenter: &mut Presenter, scene: SceneId) {
+    let installed = presenter.scenes.get_mut(&scene).expect("scene");
+    let view = SceneView::new(&installed.rest, installed.state.view().activated());
     presenter
         .frames
         .borrow_mut()
-        .replaced(scene, Box::new(Charged(0)));
-    let scene = presenter.scenes.get_mut(&scene).expect("scene");
-    scene.view = SceneView::new(&scene.rest, scene.state.view().activated());
-    scene.view_bytes = scene.view.resident_bytes();
+        .replaced(scene, &view, Box::new(Charged(0)));
+    installed.view = view;
+    installed.view_bytes = installed.view.resident_bytes();
 }
 
 /// What the presenter charges against the prepared allowance.
