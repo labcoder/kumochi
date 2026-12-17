@@ -36,6 +36,7 @@ pub mod owner;
 mod paint;
 mod placement;
 mod prepare;
+mod preview;
 mod recovery;
 mod refuse;
 mod scene;
@@ -78,6 +79,7 @@ use activation::Activation;
 use admit::{Held, Lane};
 pub use paint::{Drawn, Frames, PaintTicket, Sample, SceneCache, Stage};
 pub use prepare::{AdmitJob, Completion, PrepareJob, RecoveryJob};
+pub use preview::PreviewRefused;
 use recovery::Phase;
 pub use refuse::{Disposal, Naming, Refuser};
 use scene::{Cut, Out, Ready, Running, Scene, Ticket};
@@ -196,6 +198,8 @@ pub struct Presenter {
     listening: bool,
     /// The display the overlay covers, where a screen scene's view is placed.
     display: Option<ScreenDisplay>,
+    /// A stored drawing shown again from history, never a mirrored scene.
+    preview: Option<preview::Preview>,
     /// This presenter's dropper liveness in tests; `None` asks the process-wide dropper.
     #[cfg(any(test, feature = "test-support"))]
     dropper: Option<bool>,
@@ -234,6 +238,7 @@ impl Presenter {
             changed: Changed::default(),
             listening: false,
             display: None,
+            preview: None,
             #[cfg(any(test, feature = "test-support"))]
             dropper: None,
         }
@@ -266,6 +271,7 @@ impl Presenter {
 
     /// The connection ended: every job is cancelled and every scene, charge and held frame goes.
     pub fn disconnected(&mut self) {
+        self.end_preview();
         self.conduction = None;
         self.ready.clear();
         self.discard_replacement();
@@ -359,6 +365,10 @@ impl Presenter {
     ) -> Result<Vec<Effect>, Broken> {
         let mut out = Out::default();
         let current = self.generation == Some(generation) && self.dropper_running();
+        if current && crate::link::scene_naming(&frame).is_some() {
+            // Live drawing comes first: a stored drawing never holds the host against it.
+            self.end_preview();
+        }
         if current {
             self.heed(now, &mut out)?;
             self.expire_marks(now, &mut out)?;
@@ -453,6 +463,15 @@ impl Presenter {
             } => {
                 drop(slot);
                 self.admitted(id, read, result, now, &mut out)?;
+            }
+            Completion::Recovered {
+                id,
+                scenes,
+                global,
+                slot,
+            } if self.previews(id) => {
+                drop((slot, global));
+                self.preview_recovered(id, scenes);
             }
             Completion::Recovered {
                 id,
@@ -714,6 +733,7 @@ impl Presenter {
     /// # Errors
     /// [`Broken`] when a held frame applied after clearing recovery can't be mirrored.
     pub fn clear(&mut self, now: Instant) -> Result<Vec<Effect>, Broken> {
+        self.end_preview();
         let successor = self.frames.borrow().successor();
         self.discard_replacement();
         self.stopped_begins = [None; MAX_VISIBLE_SCENES];

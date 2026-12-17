@@ -11,7 +11,8 @@ use kumochi_protocol::{
     frame::{HEADER_LEN, Pipe},
     message::{
         DATA_WINDOW, MAX_SCENE_LOG_ENTRIES, MAX_SCENE_SNAPSHOT_BYTES, MAX_SCENE_STAGING_BYTES,
-        MAX_VISIBLE_SCENES, SceneDescriptorV1, SceneHeader, SceneId, SceneSnapshotChunk,
+        MAX_VISIBLE_SCENES, SceneDescriptorV1, SceneHeader, SceneId, ScenePreviewChunk,
+        SceneSnapshotChunk,
     },
 };
 use kumochi_scene::{SceneEvent, deferred::Deferred, limits, text::Bounded};
@@ -434,12 +435,12 @@ fn committed(kept: &[bool; limits::MAX_STEPS]) -> u32 {
     u32::try_from(count).expect("at most MAX_STEPS steps are kept")
 }
 
-/// One stored scene's log, assembled from its own history stream. No descriptor comes first, so
-/// chunk zero's revision stands for one, and the last chunk must reach it with a step kept.
+/// One stored scene's log, assembled from its own history stream: chunk zero's descriptor gives
+/// the counts its last chunk must reach, as recovery's descriptor does, with a step kept.
 pub(crate) struct Stored {
     scene: SceneId,
     header: Option<SceneHeader>,
-    revision: u32,
+    descriptor: Option<SceneDescriptorV1>,
     log: Vec<SceneEvent>,
     ordinal: u16,
     stepped: u32,
@@ -463,7 +464,7 @@ impl Stored {
         Self {
             scene,
             header: None,
-            revision: 0,
+            descriptor: None,
             log: Vec::new(),
             ordinal: 0,
             stepped: 0,
@@ -476,9 +477,10 @@ impl Stored {
     /// A log that ends with no step kept would show nothing, so it is refused as well.
     pub(crate) fn chunk(
         &mut self,
-        chunk: &SceneSnapshotChunk,
+        part: &ScenePreviewChunk,
         bytes: u32,
     ) -> Result<Option<Deferred<Source>>, Broken> {
+        let chunk = &part.chunk;
         let size = usize::try_from(bytes).map_err(|_| Broken::Frame)?;
         if !(HEADER_LEN + 1..=MAX_FRAME_BYTES).contains(&size) {
             return Err(Broken::Frame);
@@ -487,22 +489,33 @@ impl Stored {
         if chunk.scene != self.scene || chunk.ordinal != self.ordinal {
             return Err(Broken::Sequence);
         }
-        if chunk.ordinal == 0 {
-            self.revision = chunk.revision;
-        } else if chunk.revision != self.revision {
+        let descriptor = match (part.descriptor, self.descriptor) {
+            (Some(descriptor), None) if chunk.ordinal == 0 => descriptor,
+            (None, Some(descriptor)) => descriptor,
+            _ => return Err(Broken::Sequence),
+        };
+        if descriptor.scene != chunk.scene || descriptor.revision != chunk.revision {
             return Err(Broken::Sequence);
         }
-        if self.log.len() + chunk.events.len() > MAX_SCENE_LOG_ENTRIES {
+        let count = self.log.len() + chunk.events.len();
+        if count > usize::from(descriptor.log_entries)
+            || chunk.last != (count == usize::from(descriptor.log_entries))
+        {
             return Err(Broken::Counts);
         }
         let bytes = self.bytes + size;
         if bytes > MAX_SCENE_SNAPSHOT_BYTES {
             return Err(Broken::Bytes);
         }
-        let (stepped, kept) = walk(&chunk.events, self.stepped, self.kept, self.revision)?;
-        if chunk.last && (stepped != self.revision || committed(&kept) == 0) {
+        let (stepped, kept) = walk(&chunk.events, self.stepped, self.kept, descriptor.revision)?;
+        if chunk.last
+            && (stepped != descriptor.revision
+                || committed(&kept) != descriptor.committed
+                || descriptor.committed == 0)
+        {
             return Err(Broken::Counts);
         }
+        self.descriptor = Some(descriptor);
         self.stepped = stepped;
         self.kept = kept;
         self.bytes = bytes;
@@ -520,8 +533,8 @@ impl Stored {
                 .header
                 .take()
                 .expect("chunk zero carries the header"),
-            revision: self.revision,
-            committed: committed(&self.kept),
+            revision: descriptor.revision,
+            committed: descriptor.committed,
             log: std::mem::take(&mut self.log),
         };
         Ok(Some(Deferred::new(source, std::mem::take(&mut self.bytes))))

@@ -94,7 +94,7 @@ impl Previews {
         bytes: u32,
     ) -> bool {
         let terminal = match part {
-            ScenePreviewPart::Chunk(chunk) => chunk.last,
+            ScenePreviewPart::Chunk(chunk) => chunk.chunk.last,
             ScenePreviewPart::Refused => true,
         };
         let Some(ask) = self.ask.as_mut().filter(|ask| ask.request == request) else {

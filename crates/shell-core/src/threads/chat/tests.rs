@@ -1149,6 +1149,7 @@ fn a_live_turn_puts_its_work_in_one_row_between_its_texts() {
             now,
             opens,
             events: None,
+            drawings: [None; MAX_VISIBLE_SCENES],
         })
     };
 
@@ -1169,6 +1170,7 @@ fn a_live_turn_puts_its_work_in_one_row_between_its_texts() {
                 now: Some(Tool::Draw),
                 opens: false,
                 events: None,
+                drawings: [None; MAX_VISIBLE_SCENES],
             })
         )
     );
@@ -1248,6 +1250,7 @@ fn a_reopened_turn_folds_its_notes_calls_and_steps_into_one_row() {
         now: None,
         opens: false,
         events: Some((EventId(3), EventId(7))),
+        drawings: [None; MAX_VISIBLE_SCENES],
     };
     assert_eq!(
         chat.rows()[2..],
@@ -1301,6 +1304,7 @@ fn a_row_of_drawing_steps_alone_says_them_once_and_has_nothing_to_open() {
         now: None,
         opens: false,
         events: Some((EventId(3), EventId(5))),
+        drawings: [None; MAX_VISIBLE_SCENES],
     };
     assert_eq!(
         chat.rows()[2..],
@@ -2008,6 +2012,7 @@ fn an_older_page_never_rekeys_a_later_work_row() {
                 now: None,
                 opens: false,
                 events: Some((EventId(7), EventId(7))),
+                drawings: [None; MAX_VISIBLE_SCENES],
             })
         )
     );

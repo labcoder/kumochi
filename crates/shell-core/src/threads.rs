@@ -17,6 +17,8 @@ use crate::strings::Text;
 mod cards;
 pub use cards::{Entry as IssueEntry, Feedback as IssueFeedback};
 pub mod chat;
+mod preview;
+pub use preview::{DrawingKey, Preview, StoredDrawing};
 mod rename;
 pub use rename::Rename;
 mod task_window;
@@ -132,6 +134,8 @@ struct Reads {
     counter: u32,
     pending: Vec<ReadSlot>,
     cards: cards::Cards,
+    /// The one stored drawing asked for again, across both views.
+    previews: preview::Previews,
     issue_confirmations: [Option<(DraftId, std::rc::Weak<std::cell::Cell<bool>>)>; 2],
     exhausted: bool,
 }
@@ -750,6 +754,7 @@ impl Threads {
         self.retire_issue_confirmation();
         let mut reads = self.reads.borrow_mut();
         reads.pending.clear();
+        reads.previews.revoke();
         for (_, live) in reads.issue_confirmations.iter().flatten() {
             if let Some(live) = live.upgrade() {
                 live.set(false);
@@ -840,6 +845,7 @@ impl Threads {
 
     pub fn select(&mut self, thread: Option<ThreadId>) {
         self.retire_issue_confirmation();
+        self.reads.borrow_mut().previews.revoke_view(self.view);
         self.open = thread;
         self.proven = None;
         self.settled = None;
@@ -866,7 +872,10 @@ impl Threads {
     /// Invalidates both history views for a committed or unanswered Clear. A fresh tail read
     /// still accounts for later writes; a retired request keeps its slot until its reply.
     pub fn invalidate_main_history(&mut self, main: ThreadId, why: MainHistoryInvalidation) {
-        self.reads.borrow_mut().cards.discard_thread(main);
+        let mut reads = self.reads.borrow_mut();
+        reads.cards.discard_thread(main);
+        reads.previews.revoke_thread(main);
+        drop(reads);
         self.cleared_main = (self.window.is_some()
             && why == MainHistoryInvalidation::CommittedClear)
             .then_some(main);
@@ -892,6 +901,7 @@ impl Threads {
     /// `thread` was hidden or removed: its row, its open messages and every read in flight
     /// about it go, so no reply sent before the brain hid it lands.
     pub fn deleted(&mut self, thread: ThreadId) {
+        self.reads.borrow_mut().previews.revoke_thread(thread);
         self.cached.remove(&thread);
         self.pages.remove(&thread);
         self.unconfirmed.remove(&thread);
@@ -1229,15 +1239,96 @@ impl Threads {
     /// Applies a page frame and returns its credit: the whole frame, used or dropped, since the
     /// brain counted all of it against the window.
     pub fn receive(&mut self, message: DataToShell, bytes: u32) -> u32 {
-        self.apply(message);
+        self.apply_sized(message, bytes);
         bytes
+    }
+
+    /// Asks again for a stored drawing the open history names, sharing the read slots pages use.
+    /// None while it can't be asked: not connected, its thread being deleted or cleared, not a
+    /// drawing of the open history, already asked, or every slot taken.
+    pub fn ask_drawing(&mut self, scene: SceneId) -> Option<DataToBrain> {
+        let thread = self.open?;
+        let named = self
+            .events
+            .iter()
+            .any(|event| drawing_group(event).is_some_and(|(_, named)| named == scene));
+        if !self.connected
+            || !named
+            || self.deleting.contains(&thread)
+            || self.cleared_main == Some(thread)
+        {
+            return None;
+        }
+        let key = DrawingKey { thread, scene };
+        let mut reads = self.reads.borrow_mut();
+        if reads.previews.asks(key) {
+            return None;
+        }
+        let request = reads.admit(self.view)?;
+        reads.previews.ask(request, key, self.view);
+        Some(DataToBrain::ScenePreviewRequest {
+            request,
+            thread,
+            scene,
+        })
+    }
+
+    /// What the open history's drawing `scene` shows, while it is the one asked for.
+    pub fn drawing_preview(&self, scene: SceneId) -> Option<Preview> {
+        let thread = self.open?;
+        self.reads
+            .borrow()
+            .previews
+            .shown(DrawingKey { thread, scene })
+    }
+
+    /// The whole stored log, once, for the drawing owner to show.
+    pub fn take_drawing(&mut self) -> Option<StoredDrawing> {
+        self.reads.borrow_mut().previews.take()
+    }
+
+    /// The request whose drawing may be shown now; the drawing owner ends any other.
+    pub fn wanted_drawing(&self) -> Option<u32> {
+        self.reads.borrow().previews.wanted()
+    }
+
+    /// The drawing owner couldn't show `request`.
+    pub fn drawing_failed(&mut self, request: u32) {
+        self.reads.borrow_mut().previews.failed(request);
+    }
+
+    /// Hide, Esc, an erase or the host's loss: the asked drawing goes, from either view.
+    pub fn dismiss_drawing(&mut self) {
+        self.reads.borrow_mut().previews.revoke();
     }
 
     #[expect(
         clippy::too_many_lines,
         reason = "the data frame router lists every message kind"
     )]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn apply(&mut self, message: DataToShell) {
+        self.apply_sized(message, 0);
+    }
+
+    fn apply_sized(&mut self, message: DataToShell, bytes: u32) {
+        if let DataToShell::ScenePreview {
+            request,
+            thread,
+            part,
+        } = &message
+        {
+            let mut reads = self.reads.borrow_mut();
+            if let Some(at) = reads.slot(*request, self.view)
+                && reads.previews.part(*request, *thread, part, bytes)
+            {
+                reads.pending.remove(at);
+            }
+            drop(reads);
+            let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+            drop(kumochi_scene::deferred::Deferred::new(message, bytes));
+            return;
+        }
         if let DataToShell::IssueCardRead { request, card } = message {
             self.reads.borrow_mut().cards.full(request, card);
             return;
