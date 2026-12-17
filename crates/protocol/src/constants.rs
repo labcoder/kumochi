@@ -337,8 +337,9 @@ pub const SHELL_APP_ID: &str = ProductIdentity::ACTIVE.shell_app_id;
 pub const VOICE_CONTAINER: &str = ProductIdentity::ACTIVE.voice_container;
 
 /// The credential store account under [`INSTANCE_SERVICE`] holding the capability. Windows
-/// appends the session id ([`instance_entry`]), since each session runs its own brain; macOS
-/// uses it as is.
+/// appends the session id ([`instance_entry`]), since each session runs its own brain; a Gate
+/// harness run appends its run id instead ([`run_instance_entry`]), so its item can never be a
+/// desk package's; macOS uses it as is.
 pub const INSTANCE_ACCOUNT: &str = "capability";
 
 /// The vault's maximum number of chunks in one record slot.
@@ -381,6 +382,21 @@ pub fn instance_entry(session: u32) -> String {
 pub fn instance_target(service: &str, session: u32) -> String {
     // keyring's Windows backend joins the account and service with a dot, not a slash.
     format!("{}.{service}", instance_entry(session))
+}
+
+/// The keyring account for a Gate harness run's capability: the run id alone scopes it, since
+/// one gate run runs at a time per user. A desk Gate package, Release and Dev use
+/// [`instance_entry`].
+#[must_use]
+pub fn run_instance_entry(run: &str) -> String {
+    format!("{INSTANCE_ACCOUNT}-run-{run}")
+}
+
+/// The Windows Credential Manager target used by keyring for a Gate harness run's capability.
+#[must_use]
+pub fn run_instance_target(service: &str, run: &str) -> String {
+    // keyring's Windows backend joins the account and service with a dot, not a slash.
+    format!("{}.{service}", run_instance_entry(run))
 }
 
 /// The `dwExtraInfo` the approved input-session harness puts on every input it injects, so the

@@ -228,4 +228,14 @@ fn instance_accounts_and_windows_targets_keep_their_spelling() {
         instance_target(ProductIdentity::DEV.instance_service, 7),
         "capability-7.Kumochi Dev instance"
     );
+    let run = "0123456789abcdef0123456789abcdef";
+    assert_eq!(run_instance_entry(run), format!("capability-run-{run}"));
+    assert_eq!(
+        run_instance_target(ProductIdentity::GATE.instance_service, run),
+        format!("capability-run-{run}.Kumochi Gate instance")
+    );
+    assert_ne!(
+        run_instance_target(ProductIdentity::GATE.instance_service, run),
+        instance_target(ProductIdentity::GATE.instance_service, 7)
+    );
 }

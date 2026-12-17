@@ -242,11 +242,12 @@ flowchart TD
    touched. If one of the run's processes still runs after that, the run deletes nothing and says
    so, naming the processes; they end with the job when xtask exits, and the next gate run deletes
    the generation entries they left. Otherwise the run:
-   - deletes no fixed Gate name. A forced kill can leave the session's
-     `capability-<session>.Kumochi Gate instance` entry behind, and nothing in xtask deletes it:
-     an operator's own check must refuse while it is there, a normal brain retracts its own
-     instance capability when it settles, and OSC-1781 will give harness runs their own
-     run-qualified namespace;
+   - deletes the run's own instance entry by its exact run-qualified name,
+     `capability-run-<run id>.Kumochi Gate instance`, which the run's marker records; recovery
+     of an interrupted run deletes the entry of the run its lock line names, the same way. A
+     forced kill thus leaves that entry, and a later run can remove it as its own. It deletes no
+     fixed Gate name: the desk package's `capability-<session>.Kumochi Gate instance` belongs
+     to the desk package, and a normal brain retracts its own entry when it settles;
    - reads each launch's own `credentials.db`. For a legacy authority it deletes the recorded
      `Kumochi Gate/gen/<kind>/<generation>/<n>` names (chunks 0 to 63), never by prefix or wildcard.
      For a v6 authority it deletes no generation targets: this tool can't prove the original
@@ -289,9 +290,11 @@ names only.
 
 ## What it still shares
 
-- The pipes and the instance capability are named by identity and Windows session and ignore the
-  environment. A gate brain can't meet a dev or release brain there, but two gate runs would, which
-  is why one runs at a time.
+- The pipes are named by identity and Windows session and ignore the environment. A gate brain
+  can't meet a dev or release brain there, but two gate runs would, which is why one runs at a
+  time. A harness run's instance capability is run-qualified
+  (`capability-run-<run id>.Kumochi Gate instance`), so it never meets the desk package's
+  `capability-<session>` entry; a desk Gate package, Release and Dev keep the session account.
 - `kumochi-gate-runs` and the run lock in the system's Local AppData, which hold only gate runs.
 - The Gate host anchor in non-roaming Local AppData, independently of each launch's profile.
 - Credential Manager as a store, under the gate's own names only.

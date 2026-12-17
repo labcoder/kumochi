@@ -24,7 +24,7 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, ensure};
-use kumochi_protocol::constants::{BRAIN_EXE, ProductIdentity, SHELL_EXE};
+use kumochi_protocol::constants::{BRAIN_EXE, GATE_RUN_ENV, ProductIdentity, SHELL_EXE};
 use kumochi_protocol::message::{ControlToShell, DataToBrain, DataToShell, Phase, RunId, ThreadId};
 
 use crate::hermetic::{self, Profile, Run};
@@ -124,6 +124,7 @@ fn prepare(only: Option<&str>) -> Result<()> {
         gate.args(["slice2-gate", INNER])
             .arg(run.root())
             .arg(run.id())
+            .env(GATE_RUN_ENV, run.id())
             .args(only);
         let ran = live::run_bounded(gate, GATE_LIMIT, "the gate")?;
         ensure!(ran.success(), "the gate failed");

@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use kumochi_protocol::constants::{
-    self, DATA_DIR, HOST_ANCHOR_DIR, LOGS_DIR, SCOPED_GATE, SCOPED_GATE_DIR, SHELL_LOCK,
+    self, DATA_DIR, GATE_IDENTITY, GATE_RUN_ENV, HOST_ANCHOR_DIR, LOGS_DIR, SCOPED_GATE,
+    SCOPED_GATE_DIR, SHELL_LOCK,
 };
 use windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData;
 
@@ -135,6 +136,44 @@ impl GateRun {
         let run = RUN.get().ok_or(INVALID)?;
         Ok(qualified(&base, run.label, run.shell))
     }
+
+    /// The account under [`constants::INSTANCE_SERVICE`] for this process's capability: a scoped
+    /// pair's claimed name, a Gate harness run's run-qualified name, or the Windows session's own.
+    ///
+    /// # Errors
+    /// Refuses a scoped process that hasn't claimed its run, or a malformed harness run id.
+    pub fn instance(session: u32) -> Result<String, AppDataError> {
+        if SCOPED_GATE {
+            return Self::name(constants::instance_entry(session));
+        }
+        match harness_run()? {
+            Some(run) => Ok(constants::run_instance_entry(&run)),
+            None => Ok(constants::instance_entry(session)),
+        }
+    }
+}
+
+/// The run id the gate driver set for this harness run, if any. Release and Dev builds never
+/// read it, so their names can't change.
+fn harness_run() -> Result<Option<String>, AppDataError> {
+    if !GATE_IDENTITY {
+        return Ok(None);
+    }
+    match std::env::var(GATE_RUN_ENV) {
+        Ok(id) => run_id(&id).map(Some),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(INVALID),
+    }
+}
+
+/// `id` when it is the gate driver's run id: 32 lowercase hexadecimal digits.
+fn run_id(id: &str) -> Result<String, AppDataError> {
+    (id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    .then(|| id.to_owned())
+    .ok_or(INVALID)
 }
 
 fn qualified(base: &str, label: NonZeroU128, shell: NonZeroU32) -> String {
@@ -146,13 +185,7 @@ pub(super) fn roots() -> Result<&'static Pair, AppDataError> {
 }
 
 fn validate(id: &str, local: &Path, pair: &Pair) -> Result<NonZeroU128, AppDataError> {
-    if id.len() != 32
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return Err(INVALID);
-    }
+    run_id(id)?;
     let root = local.join(SCOPED_GATE_DIR).join(id);
     if pair.local.as_os_str() != root.join("local").as_os_str()
         || pair.roaming.as_os_str() != root.join("roaming").as_os_str()
@@ -283,6 +316,22 @@ mod tests {
         ] {
             assert_eq!(qualified(&base, a, shell), format!("{base}-run-{id}-42"));
             assert_ne!(qualified(&base, a, shell), qualified(&base, b, shell));
+        }
+    }
+
+    #[test]
+    fn a_harness_run_id_is_thirty_two_lowercase_hex_digits() {
+        let id = "0123456789abcdef0123456789abcdef";
+        assert_eq!(run_id(id), Ok(id.to_owned()));
+        for bad in [
+            "",
+            &id[..31],
+            &format!("{id}0"),
+            &id.to_uppercase(),
+            "g123456789abcdef0123456789abcdef",
+            "0123456789abcdef0123456789abcde-",
+        ] {
+            assert_eq!(run_id(bad), Err(INVALID), "{bad:?}");
         }
     }
 

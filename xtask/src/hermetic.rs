@@ -14,8 +14,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use kumochi_protocol::constants::{
     ACCOUNT_MAX_CHUNKS, AUTHORITY_FILE, BRAIN_EXE, CONFIG_FILE, DRAW_REPLAY_MODEL, GATE_EDITION,
-    LOCAL_APPDATA_OVERRIDE, NSH_SHELL_EXE, ProductIdentity, ROAMING_APPDATA_OVERRIDE, SHELL_EXE,
-    generation_hex, generation_target,
+    GATE_RUN_ENV, INSTANCE_SERVICE, LOCAL_APPDATA_OVERRIDE, NSH_SHELL_EXE, ProductIdentity,
+    ROAMING_APPDATA_OVERRIDE, SHELL_EXE, generation_hex, generation_target, run_instance_target,
 };
 use kumochi_storage::checked::{Kind, Trusted, open_checked};
 use rusqlite::{Connection, OpenFlags};
@@ -269,6 +269,8 @@ fn drop_run_variables(cargo: &mut Command, names: impl IntoIterator<Item = std::
 pub(crate) struct Folders {
     pub(crate) local: PathBuf,
     roaming: PathBuf,
+    /// The gate run this launch belongs to, so its images name their own credential entries.
+    run: Option<String>,
 }
 
 impl Folders {
@@ -280,7 +282,18 @@ impl Folders {
             fs::create_dir_all(folder).with_context(|| format!("creating {}", folder.display()))?;
         }
         fs::write(settings.join(CONFIG_FILE), SETTINGS).context("writing the gate settings")?;
-        Ok(Self { local, roaming })
+        Ok(Self {
+            local,
+            roaming,
+            run: None,
+        })
+    }
+
+    /// Names the gate run this launch belongs to.
+    #[must_use]
+    pub(crate) fn run(mut self, run: &str) -> Self {
+        self.run = Some(run.to_owned());
+        self
     }
 
     /// The launch's own voice models folder, under its local half.
@@ -337,12 +350,17 @@ impl Folders {
         .context("writing the gate settings")
     }
 
-    /// Points `command`'s data and settings folders here through the override pair. It leaves
-    /// `LOCALAPPDATA` and `APPDATA` alone: a Gate image ignores them once the pair is set.
+    /// Points `command`'s data and settings folders here through the override pair, and names its
+    /// gate run when it has one. It leaves `LOCALAPPDATA` and `APPDATA` alone: a Gate image ignores
+    /// them once the pair is set.
     pub(crate) fn apply<'a>(&self, command: &'a mut Command) -> &'a mut Command {
-        command
+        let command = command
             .env(LOCAL_APPDATA_OVERRIDE, &self.local)
-            .env(ROAMING_APPDATA_OVERRIDE, &self.roaming)
+            .env(ROAMING_APPDATA_OVERRIDE, &self.roaming);
+        match &self.run {
+            Some(run) => command.env(GATE_RUN_ENV, run),
+            None => command,
+        }
     }
 }
 
@@ -413,7 +431,7 @@ impl Run {
     }
 
     pub(crate) fn folders(&self, name: &str) -> Result<Folders> {
-        Folders::create(&self.root.join(name))
+        Ok(Folders::create(&self.root.join(name))?.run(&self.id))
     }
 
     /// Ends the run with `result`. First ends every process the run started that is still
@@ -677,12 +695,16 @@ impl Credentials for CredentialManager {
     }
 }
 
-/// Deletes each launch's legacy generation targets and removes its folder unless kept. Inline
-/// authorities with cleanup still owed keep their folders and entries: this tool can't prove
-/// custody of those records. One refused launch does not stop cleanup of the others. Fixed Gate
-/// names outside these authorities are never deleted: a forced kill may leave them, and their
-/// owners retract them.
+/// Deletes the run's own run-qualified instance entry, each launch's legacy generation targets,
+/// and removes its folder unless kept. Inline authorities with cleanup still owed keep their
+/// folders and entries: this tool can't prove custody of those records. One refused launch does
+/// not stop cleanup of the others. Fixed Gate names are never deleted: they belong to the desk
+/// package or another owner.
 fn remove_entries(root: &Path, store: &mut impl Credentials, keep: Keep) -> Result<()> {
+    // The marker records the run id, so the entry's name is this run's own, never a shared one.
+    if let Some(run) = run_marker(root) {
+        store.delete(&run_instance_target(INSTANCE_SERVICE, &run))?;
+    }
     let mut kept = Vec::new();
     for launch in fs::read_dir(root)? {
         let launch = launch?.path();
@@ -706,6 +728,13 @@ fn remove_entries(root: &Path, store: &mut impl Credentials, keep: Keep) -> Resu
         fs::remove_file(marker)?;
     }
     fs::remove_dir(root).with_context(|| format!("deleting {}", root.display()))
+}
+
+/// The run id in `root`'s marker, only when it is whole: 32 hexadecimal digits. A torn or
+/// unreadable marker names nothing, so no credential is deleted for it.
+fn run_marker(root: &Path) -> Option<String> {
+    let id = fs::read_to_string(root.join(MARKER)).ok()?;
+    (id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
 }
 
 /// Deletes a launch's legacy generation targets, then, unless kept, its folders. A launch must
@@ -811,7 +840,7 @@ pub(crate) use tests::{assert_claim_after_refusal, image};
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use super::*;
     use crate::scratch;
@@ -1302,12 +1331,64 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_names_its_gate_run_in_its_environment() {
+        let dir = scratch::dir("gate-folders-run");
+        let folders = Folders::create(&dir).expect("folders").run(EARLIER_ID);
+        let mut command = Command::new("unused");
+        folders.apply(&mut command);
+        let envs: BTreeMap<_, _> = command
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(envs.len(), 3);
+        assert_eq!(envs.get(GATE_RUN_ENV), Some(&Some(EARLIER_ID.to_owned())));
+    }
+
+    #[test]
+    fn cleanup_deletes_only_the_runs_own_qualified_instance_entry() {
+        let root = scratch::dir("gate-instance");
+        let run = "0123456789abcdef0123456789abcdef";
+        let other = "fedcba9876543210fedcba9876543210";
+        fs::write(root.join(MARKER), run).expect("the run's marker");
+        let ours = run_instance_target(INSTANCE_SERVICE, run);
+        let others: BTreeSet<String> = [
+            run_instance_target(INSTANCE_SERVICE, other),
+            format!("capability-7.{INSTANCE_SERVICE}"),
+            format!("anthropic-key-staged.{}", GATE.credential_service),
+            format!("anthropic-key.{}", GATE.credential_service),
+            format!(
+                "anthropic-key.{}",
+                ProductIdentity::RELEASE.credential_service
+            ),
+        ]
+        .into();
+        let mut store = Fake(
+            std::iter::once(ours.clone())
+                .chain(others.iter().cloned())
+                .collect(),
+        );
+        remove_entries(&root, &mut store, Keep::Nothing).expect("cleaned up");
+        assert!(!store.0.contains(&ours), "the run's own entry is deleted");
+        assert_eq!(store.0, others, "a fixed name belongs to its owner");
+        assert!(!root.exists());
+    }
+
+    #[test]
     fn a_failed_run_deletes_its_entries_but_keeps_its_folders() {
         let root = scratch::dir("gate-failed");
         authority(&root.join("app"), &[[0x07; 16]]);
-        let mut store = Fake([HELD.to_owned()].into());
+        let run = "0123456789abcdef0123456789abcdef";
+        fs::write(root.join(MARKER), run).expect("the run's marker");
+        let ours = run_instance_target(INSTANCE_SERVICE, run);
+        let mut store = Fake([HELD.to_owned(), ours].into());
         remove_entries(&root, &mut store, Keep::Folders).expect("entries deleted");
         assert_eq!(store.0, BTreeSet::new());
+        assert!(root.join(MARKER).is_file());
         assert!(
             root.join("app/local/Kumochi Gate")
                 .join(AUTHORITY_FILE)
@@ -1405,7 +1486,13 @@ mod tests {
     fn a_run_cleans_up_after_an_interrupted_one_and_takes_only_a_new_folder() {
         let dir = scratch::local("gate-claim");
         let (earlier, line) = interrupted_run(&dir);
-        let mut store = Fake([HELD.to_owned()].into());
+        let mut store = Fake(
+            [
+                HELD.to_owned(),
+                run_instance_target(INSTANCE_SERVICE, EARLIER_ID),
+            ]
+            .into(),
+        );
         let path = dir.join("run.lock");
         fs::write(&path, line).expect("an interrupted run's lock");
         let mut lock = take(&path).expect("lock");
