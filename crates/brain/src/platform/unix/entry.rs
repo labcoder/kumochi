@@ -94,7 +94,7 @@ mod tests {
             .args([
                 "--ignored",
                 "--exact",
-                "platform::macos::entry::tests::harden_child",
+                "platform::unix::entry::tests::harden_child",
             ])
             .env_clear()
             .env(HARDEN_CHILD, "1")
@@ -134,7 +134,7 @@ mod tests {
             .args([
                 "--ignored",
                 "--exact",
-                "platform::macos::entry::tests::library_entry_child",
+                "platform::unix::entry::tests::library_entry_child",
             ])
             .env_clear()
             .env(ENTRY_CHILD, "1")

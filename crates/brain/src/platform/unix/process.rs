@@ -12,7 +12,7 @@ use std::ptr;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::{ChildPipes, Container};
+use crate::platform::process::{ChildPipes, Container};
 
 /// How often a wait looks at a child again.
 const POLL: Duration = Duration::from_millis(10);
@@ -537,5 +537,5 @@ mod faults {
 }
 
 #[cfg(test)]
-#[path = "macos_tests.rs"]
+#[path = "process_tests.rs"]
 mod tests;
