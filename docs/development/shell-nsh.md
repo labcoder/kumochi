@@ -97,7 +97,7 @@ Retry: its `Failed` quits, and so does an erase, which ends it `Lost`; the owner
 again (a `shortcut:` until a relaunch owner is chosen).
 
 `Mac::run` starts `run_app` on the main thread as an accessory app (no Dock icon or app menu),
-with NativeShell's image cache off and the dock's and the typing panel's markers as its native components.
+with NativeShell's image cache off and the dock's, the typing panel's and the pop-out's markers as its native components.
 The shared root supplies the app window (including Welcome) and the Chat/Settings pop-out to the
 Mac switcher. NativeShell's `taskbar` attribute alone doesn't put the app in the macOS Dock:
 the switcher asks AppKit for regular activation policy while either window is open, and accessory
@@ -1589,9 +1589,17 @@ An OS restore keeps its current tab and shows its contents even without foregrou
 
 The pop-out (`popout.rs`) is shared code. It reaches the system only through `platform::Panels`.
 `popout_hidden` confirms a hide, and `popout_restore` confirms a shortcut restore that is shown and
-in front. On Windows both read the window that `WINDOW_MARKER` binds. Where no backend runs, both
-answer `false`. A hide that's never confirmed takes the close path, and a restore that's never
-confirmed grants no tab.
+in front. On Windows both read the window that `WINDOW_MARKER` binds. On the Mac `popout_hidden`
+reads the window its `WINDOW_MARKER` sits in (`platform::macos::binding::popout`, never the
+host's, the dock's or the typing panel's): hidden is neither visible nor minimized, since AppKit
+calls a minimized window not visible. The Mac's `popout_restore` still answers `false`. Where no
+backend runs, both answer `false`. A hide that's never confirmed takes the close path, and a
+restore that's never confirmed grants no tab.
+
+A confirmed hide keeps the window and its mounted content, and the next Open as window shows that
+window again instead of opening a new one, so only the first open of a run mounts the content.
+The kept window is ordered out. It has no part in the Mac's switcher, Dock or Reopen, which read
+`Popout::switchable`: a pop-out that isn't `Shown` or `Minimized` isn't offered.
 
 The normal opaque window starts with a 920 × 720-point content area and a 520 × 480-point
 minimum. Under 720 points (`shell-core::tasks::wide`) it uses the panel's margins, 136-point Settings

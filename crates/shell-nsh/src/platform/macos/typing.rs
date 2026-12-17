@@ -121,7 +121,9 @@ impl crate::platform::Panels for super::Mac {
     }
 
     fn popout_hidden() -> bool {
-        false
+        MainThreadMarker::new()
+            .and_then(binding::popout)
+            .is_some_and(|window| binding::hidden(window.isVisible(), window.isMiniaturized()))
     }
 
     fn popout_restore(_current: impl Fn() -> bool) -> bool {

@@ -3,10 +3,11 @@
 //! dock mounts an empty marker view and the bind takes the window that view sits in, once, unless
 //! it's the host's. That window stays the surface's until its retire or the marker's end, and only
 //! while the marker still sits in it; nothing else finds it. The typing panel's marker names the
-//! panel's window the same way, never the host's or the dock's.
+//! panel's window the same way, never the host's or the dock's, and the pop-out's names its own.
 
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
+use std::thread::LocalKey;
 
 use async_channel::Sender;
 use kumochi_shell_core::presence::surface::{Failure, Op, Outcome, Receipt, Request, SurfaceId};
@@ -18,7 +19,7 @@ use nsh_platform_macos::{Components, NativeComponent, native_view};
 
 use super::dock;
 use crate::platform::shell::NativeEvent;
-use crate::platform::{DOCK_MARKER, PANEL_MARKER};
+use crate::platform::{DOCK_MARKER, PANEL_MARKER, WINDOW_MARKER};
 
 /// One marker's binding: asked once, then holding the window it bound until that surface retires.
 #[derive(Debug)]
@@ -81,21 +82,29 @@ struct Life {
     witness: Witness<Retained<NSWindow>>,
 }
 
+/// Where a naming marker's view is kept, while its first owner lives.
+type Named = LocalKey<RefCell<Option<Retained<NSView>>>>;
+
 thread_local! {
     static DOCK: RefCell<Option<Life>> = const { RefCell::new(None) };
-    /// The typing panel's marker view, while its first owner lives.
+    /// The typing panel's marker view.
     static PANEL: RefCell<Option<Retained<NSView>>> = const { RefCell::new(None) };
+    /// The pop-out's marker view.
+    static POPOUT: RefCell<Option<Retained<NSView>>> = const { RefCell::new(None) };
     /// Where the bound marker's end is told, once the root has handed it over.
     static NOTICES: OnceCell<Sender<NativeEvent>> = const { OnceCell::new() };
 }
 
-/// Registers the dock's and the typing panel's markers with the app's native components.
+/// Registers the dock's, the typing panel's and the pop-out's markers with the app's native
+/// components.
 pub(super) fn register(components: &Components, mtm: MainThreadMarker) {
     components.register(DOCK_MARKER, Rc::new(move |_| Box::new(Marker::new(mtm))));
-    components.register(
-        PANEL_MARKER,
-        Rc::new(move |_| Box::new(PanelMarker::new(mtm))),
-    );
+    for (name, named) in [(PANEL_MARKER, &PANEL), (WINDOW_MARKER, &POPOUT)] {
+        components.register(
+            name,
+            Rc::new(move |_| Box::new(NamingMarker::new(mtm, named))),
+        );
+    }
 }
 
 /// The typing panel's window: the one its marker sits in, unless that's the host's or the dock's.
@@ -106,8 +115,28 @@ pub(super) fn panel(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
     apart(window, [host.as_ref(), dock.as_ref()])
 }
 
+/// The pop-out's window: the one its marker sits in, unless that's the host's, the dock's or the
+/// typing panel's.
+pub(super) fn popout(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
+    let window = POPOUT.with_borrow(|view| view.as_ref()?.window());
+    let host = native_view(mtm, ROOT_ID).and_then(|root| root.window());
+    let dock = DOCK.with_borrow(|life| life.as_ref()?.view.window());
+    let panel = PANEL.with_borrow(|view| view.as_ref()?.window());
+    apart(window, [host.as_ref(), dock.as_ref(), panel.as_ref()])
+}
+
+/// Whether a window that is `visible` or `minimized` is hidden: only one that is neither, since
+/// `AppKit` calls a minimized window not visible.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the native visibility readback"
+)]
+pub(super) fn hidden(visible: bool, minimized: bool) -> bool {
+    !visible && !minimized
+}
+
 /// `window`, unless it's one of `others`.
-fn apart<W: PartialEq>(window: Option<W>, others: [Option<&W>; 2]) -> Option<W> {
+fn apart<W: PartialEq, const N: usize>(window: Option<W>, others: [Option<&W>; N]) -> Option<W> {
     window.filter(|window| !others.contains(&Some(window)))
 }
 
@@ -231,38 +260,40 @@ impl Drop for Marker {
     }
 }
 
-/// The typing panel's marker: an empty view that names the window it sits in. Only the first
-/// marker while one's owner lives counts.
-struct PanelMarker {
+/// The typing panel's or the pop-out's marker: an empty view that names the window it sits in.
+/// Only the first marker of its kind while one's owner lives counts.
+struct NamingMarker {
     view: Retained<NSView>,
+    named: &'static Named,
     owner: bool,
 }
 
-impl PanelMarker {
-    fn new(mtm: MainThreadMarker) -> Self {
+impl NamingMarker {
+    fn new(mtm: MainThreadMarker, named: &'static Named) -> Self {
         let view = NSView::new(mtm);
         let owner =
-            PANEL.with_borrow_mut(|panel| panel.is_none().then(|| *panel = Some(view.clone())));
+            named.with_borrow_mut(|held| held.is_none().then(|| *held = Some(view.clone())));
         Self {
             view,
+            named,
             owner: owner.is_some(),
         }
     }
 }
 
-impl NativeComponent for PanelMarker {
+impl NativeComponent for NamingMarker {
     fn view(&self) -> Retained<NSView> {
         self.view.clone()
     }
 
-    /// Windows' `ADOPTED` pin has no Mac step: the panel's window holds its marker from the start.
+    /// Windows' `ADOPTED` pin has no Mac step: the window holds its marker from the start.
     fn set_prop(&mut self, _name: &str, _value: Option<&JsonValue>) {}
 }
 
-impl Drop for PanelMarker {
+impl Drop for NamingMarker {
     fn drop(&mut self) {
         if self.owner {
-            PANEL.try_with(RefCell::take).ok();
+            self.named.try_with(RefCell::take).ok();
         }
     }
 }
@@ -312,6 +343,28 @@ mod tests {
         assert_eq!(apart(Some(1), [Some(&1), Some(&2)]), None);
         assert_eq!(apart(Some(2), [Some(&1), Some(&2)]), None);
         assert_eq!(apart(None, [Some(&1), Some(&2)]), None);
+    }
+
+    #[test]
+    fn the_popout_is_its_markers_window_unless_its_the_hosts_the_docks_or_the_panels() {
+        let others = [Some(&1), Some(&2), Some(&3)];
+        assert_eq!(apart(Some(4), others), Some(4));
+        assert_eq!(apart(Some(4), [None, None, None]), Some(4));
+        for taken in [1, 2, 3] {
+            assert_eq!(apart(Some(taken), others), None);
+        }
+        assert_eq!(apart(None, others), None);
+    }
+
+    #[test]
+    fn only_a_window_neither_shown_nor_minimized_is_hidden() {
+        assert!(hidden(false, false));
+        assert!(!hidden(true, false));
+        assert!(
+            !hidden(false, true),
+            "AppKit calls a minimized window not visible"
+        );
+        assert!(!hidden(true, true));
     }
 
     fn bound() -> Witness<u32> {
