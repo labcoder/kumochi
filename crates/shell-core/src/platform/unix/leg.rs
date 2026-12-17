@@ -561,7 +561,6 @@ pub(crate) fn initiate(
 }
 
 #[cfg(test)]
-#[path = "link_tests.rs"]
 mod link_tests;
 #[cfg(test)]
 #[path = "leg_tests.rs"]
