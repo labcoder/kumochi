@@ -697,6 +697,130 @@ fn welcome_s_shortcut_section_remounts_only_for_a_new_generation() {
     assert_eq!(show(shortcut_screen(2, "Kumo")), (2, 1), "a new generation");
 }
 
+thread_local! {
+    static PERMISSION_REPORTS: std::cell::RefCell<Option<async_channel::Receiver<kumochi_shell_core::grants::Access>>> = const { std::cell::RefCell::new(None) };
+    static PERMISSION_CHECKS: Cell<usize> = const { Cell::new(0) };
+}
+
+struct PermissionsPage;
+
+impl Component for PermissionsPage {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::grants_view::{GrantRow, GrantsDisplay};
+        use crate::platform::welcome_view::{Detail, WelcomeInput};
+        use kumochi_shell_core::grants::{
+            Access, Effect, Grant, Grants, Offer, Page as Reading, Seen,
+        };
+        use kumochi_shell_core::onboarding::{Welcome, WelcomePages};
+
+        let project = |access| {
+            let mut grants = Grants::new(&[Grant::Keys]);
+            let [Effect::Read(Grant::Keys, id)] = grants.refresh()[..] else {
+                panic!("one requested grant");
+            };
+            grants.read(
+                Grant::Keys,
+                id,
+                Some(Seen {
+                    access,
+                    offer: Offer::Prompt,
+                }),
+                Reading::Current,
+            );
+            Screen {
+                page: Page::Welcome(Welcome::Permissions),
+                welcome: Detail {
+                    generation: Some(1),
+                    pages: WelcomePages::WithPermissions,
+                    ..Detail::default()
+                },
+                grants: Arc::new(GrantsDisplay {
+                    rows: vec![GrantRow {
+                        grant: Grant::Keys,
+                        state: grants.row(Grant::Keys).expect("the row"),
+                        reopen: false,
+                    }],
+                    ..GrantsDisplay::default()
+                }),
+                ..Screen::default()
+            }
+        };
+        let screen = signal(project(Access::Off));
+        let reports = PERMISSION_REPORTS.take().expect("a report route");
+        spawn(async move {
+            while let Ok(access) = reports.recv().await {
+                screen.set(project(access));
+            }
+        });
+        super::super::welcome_view::welcome(
+            Welcome::Permissions,
+            0,
+            Settings {
+                screen,
+                ..Settings::new(super::super::shortcut_section)
+            },
+            |_| {},
+            |window, generation, step, input| {
+                assert_eq!((window, generation, step), (0, 1, Welcome::Permissions));
+                assert!(matches!(input, WelcomeInput::Grant(GrantPress::Check)));
+                PERMISSION_CHECKS.set(PERMISSION_CHECKS.get() + 1);
+            },
+            Rc::default(),
+        )
+    }
+}
+
+#[test]
+fn welcome_permissions_mounts_the_shared_live_rows_once_per_visit() {
+    use nsh_core::desktop::WindowState;
+    use nsh_core::element::Environment;
+
+    let (post, reports) = async_channel::bounded(1);
+    PERMISSION_REPORTS.set(Some(reports));
+    let mut core = Core::new(
+        crate::platform::TextEngine::default(),
+        Size::new(Points(440.0), Points(620.0)),
+    );
+    core.set_tokens(theme::tokens().expect("the product theme"));
+    let mut focused = WindowState::default();
+    focused.visible = true;
+    focused.focused = true;
+    core.set_environment(Environment {
+        window_state: Some(focused),
+        ..Environment::default()
+    });
+    core.mount_root(&Root::new::<PermissionsPage>(|| ()));
+    let shows = |items: &[MountItem], label: &str| {
+        items
+            .iter()
+            .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == label))
+    };
+    let first = core.commit().expect("the Permissions page");
+    for label in [
+        "Permissions",
+        "Input Monitoring",
+        "Off",
+        "Allow",
+        "Continue",
+    ] {
+        assert!(shows(&first.items, label), "missing {label}");
+    }
+    assert_eq!(PERMISSION_CHECKS.get(), 1);
+    post.try_send(kumochi_shell_core::grants::Access::On)
+        .expect("room for one report");
+    core.run_component_tasks();
+    let next = core.commit().expect("the grant changed");
+    assert!(shows(&next.items, "Allowed"));
+    assert_eq!(
+        PERMISSION_CHECKS.get(),
+        1,
+        "a status update doesn't remount the visit"
+    );
+}
+
 struct Greeting;
 
 impl Component for Greeting {

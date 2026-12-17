@@ -41,7 +41,7 @@ pub(crate) enum WelcomeInput {
     Name(String),
     SaveName,
     Finish,
-    /// A press on the Shortcut page's permission row.
+    /// A press on a Welcome permission row.
     Grant(GrantPress),
 }
 
@@ -117,7 +117,7 @@ pub(super) fn welcome(
                         },
                     ))
                     .into_element(),
-                Welcome::Permissions => view().into_element(),
+                Welcome::Permissions => permissions_page(settings, window, grant_onboard, &strings),
                 Welcome::Shortcut => view()
                     .gap(|| px(length(Size::GapGroupHeader, 8.0)))
                     .child({
@@ -160,6 +160,36 @@ pub(super) fn welcome(
             finish_later,
             &strings,
         ))
+}
+
+fn permissions_page(
+    settings: Settings,
+    window: u64,
+    onboard: impl Fn(u64, u64, Welcome, WelcomeInput) + Clone + 'static,
+    strings: &Strings,
+) -> nsh_core::element::AnyElement {
+    let screen = settings.screen;
+    let generation = computed(move || screen.with(|s| s.welcome.generation));
+    view()
+        .gap(|| px(length(Size::GapGroupHeader, 8.0)))
+        .child(muted(strings.get(Text::OnboardingPermissionsHelp)))
+        .child(dynamic(move || {
+            let ask = generation
+                .get()
+                .map(|generation| -> Rc<dyn Fn(GrantPress)> {
+                    let onboard = onboard.clone();
+                    Rc::new(move |press| {
+                        onboard(
+                            window,
+                            generation,
+                            Welcome::Permissions,
+                            WelcomeInput::Grant(press),
+                        );
+                    })
+                });
+            super::grants_view::rows(screen, ask, settings.announced)
+        }))
+        .into_element()
 }
 
 fn screen_disclosure(screen: Signal<Screen>, strings: &Rc<Strings>) -> nsh_core::element::View {

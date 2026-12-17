@@ -845,6 +845,7 @@ onboarding-your-name = Your name
 onboarding-connect = Connect
 onboarding-connect-help = Connect an account here, or continue and connect later in Settings.
 onboarding-permissions = Permissions
+onboarding-permissions-help = Allow what you want to use now, or change these permissions later in Settings.
 onboarding-shortcut-title = Shortcut
 onboarding-voice = Voice
 onboarding-voice-help = Optional. Choose how you talk with { $assistant }. Voice models are set up or removed in Settings.
