@@ -3021,13 +3021,13 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
         },
         screen: None,
     };
-    let mut m = stored(&[(unproven, MINE)]);
+    let m = stored(&[(unproven, MINE)]);
     let mut expected = vec![
         "Ask again",
         "Copy",
         "Jan 1, 1970",
         "Something went wrong. Kumo may already have started on this.",
-        "I ran out of test requests for this session. Relaunching resets it.",
+        "I ran out of model requests for this run.",
         MINE,
     ];
     expected.sort_unstable();
