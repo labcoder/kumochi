@@ -24,20 +24,19 @@ static WORKER: OnceLock<Option<mpsc::Sender<Job>>> = OnceLock::new();
 /// The attempt this backend serves.
 static ATTEMPTS: Attempts = Attempts::new();
 
-/// The newest read queued, so reads a newer one replaced do nothing on a stuck worker's queue.
-static READS: Reads = Reads(AtomicU64::new(0));
+/// The newest read per grant, so reads a newer one replaced do nothing on a stuck worker's
+/// queue.
+static READS: Reads = Reads::new();
 
 impl Grants for Mac {
     const GATED: &'static [Grant] = &[Grant::Keys];
 
     fn read(tell: impl Fn(GrantReport) + Clone + Send + 'static, grant: Grant, id: ReadId) {
         let report = tell.clone();
-        let ticket = READS.ask();
-        if !work(Box::new(move || {
-            if READS.newest(ticket) {
-                report(GrantReport::Read(grant, id, read_now(grant)));
-            }
-        })) {
+        let queued = READS.queued(grant, move || {
+            report(GrantReport::Read(grant, id, read_now(grant)));
+        });
+        if !work(Box::new(queued)) {
             tell(GrantReport::Read(grant, id, None));
         }
     }
@@ -145,19 +144,31 @@ impl Attempts {
     }
 }
 
-/// The newest read queued: only it still matters, since the machine keeps one read in flight
+/// The newest read per grant: only it still matters, since the machine keeps one read in flight
 /// per row, so an older queued read is replaced rather than run after a stuck worker recovers.
-struct Reads(AtomicU64);
+struct Reads([AtomicU64; GRANTS]);
+
+/// The grants a read can be for, as the index [`Reads`] uses; add a grant here with its variant.
+const GRANTS: usize = [Grant::Microphone, Grant::Keys, Grant::Screen].len();
 
 impl Reads {
-    /// A ticket for a read being queued.
-    fn ask(&self) -> u64 {
-        self.0.fetch_add(1, Ordering::AcqRel) + 1
+    const fn new() -> Self {
+        Self([AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)])
     }
 
-    /// Whether `ticket` is still the newest read, so an older queued one does nothing.
-    fn newest(&self, ticket: u64) -> bool {
-        self.0.load(Ordering::Acquire) == ticket
+    /// Wraps `job` so it runs only while its read is the newest for its grant.
+    fn queued(
+        &'static self,
+        grant: Grant,
+        job: impl FnOnce() + Send + 'static,
+    ) -> impl FnOnce() + Send + 'static {
+        let index = grant as usize;
+        let ticket = self.0[index].fetch_add(1, Ordering::Relaxed) + 1;
+        move || {
+            if self.0[index].load(Ordering::Relaxed) == ticket {
+                job();
+            }
+        }
     }
 }
 
@@ -390,15 +401,32 @@ mod tests {
         (asked, calls.into_inner())
     }
 
-    /// Mutation: run a read a newer one replaced, so stale reads drain before the current one.
+    /// Mutation: one ticket for every grant, so another grant's read replaces this one, or no
+    /// guard, so stale reads drain before the current one.
     #[test]
-    fn only_the_newest_queued_read_runs() {
-        let reads = Reads(AtomicU64::new(0));
-        let first = reads.ask();
-        assert!(reads.newest(first));
-        let second = reads.ask();
-        assert!(!reads.newest(first), "a replaced read does nothing");
-        assert!(reads.newest(second));
+    fn only_the_newest_queued_read_per_grant_runs() {
+        use std::sync::atomic::AtomicUsize;
+        let reads: &'static Reads = Box::leak(Box::new(Reads::new()));
+        let ran = Box::leak(Box::new(AtomicUsize::new(0)));
+        let count = move || {
+            ran.fetch_add(1, Ordering::Relaxed);
+        };
+        let first = reads.queued(Grant::Keys, count);
+        let second = reads.queued(Grant::Keys, count);
+        let other = reads.queued(Grant::Microphone, count);
+        first();
+        assert_eq!(
+            ran.load(Ordering::Relaxed),
+            0,
+            "a replaced read does nothing"
+        );
+        second();
+        other();
+        assert_eq!(
+            ran.load(Ordering::Relaxed),
+            2,
+            "the newest read of each grant runs"
+        );
     }
 
     /// An attempt retired before its job runs, or while its job reads, reaches nothing and tells

@@ -88,7 +88,8 @@ is admitted against the pressing page, not a revision.
 and ask for; with none, as on Windows, whose microphone stays in the Voice section, the pump has
 no rows and never calls it. Each call returns at once:
 
-- `read` reads one grant without prompting and tells `Read` once, with none when it failed;
+- `read` reads one grant without prompting and tells `Read` once for the newest read of that
+  grant, with none when it failed; a read a newer one replaced tells nothing;
 - `ask` carries out one press the pump admitted, reading the system afresh first, and tells
   `Asked` once with the route or why nothing was asked, unless the attempt was retired first;
 - `show` opens the attempt's fixed link again, and `retire` marks the attempt dead. Neither
