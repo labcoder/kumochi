@@ -17,8 +17,7 @@ pub(crate) use super::windows::WindowsCredentialStore as NativeCredentialStore;
 pub use super::windows::{delete_instance, store_instance};
 
 /// Whether this platform's store lists names, so an erase can find every credential it wrote.
-// shortcut: the Keychain adapter lists nothing yet; true there once its `owned` does.
-pub(crate) const LISTS_NAMES: bool = cfg!(windows);
+pub(crate) const LISTS_NAMES: bool = cfg!(any(windows, target_os = "macos"));
 
 /// Credential Manager refused an instance-capability operation.
 #[cfg(windows)]

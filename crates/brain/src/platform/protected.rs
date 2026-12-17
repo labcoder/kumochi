@@ -1,6 +1,5 @@
 //! The brain's protected operations, one set on every target: kumochi-storage's on Windows and
-//! the Mac, where the Mac's erase and marker operations still answer `Unsupported` until their
-//! activation; unsupported elsewhere. Every target shares storage's `Untrusted`.
+//! the Mac; unsupported elsewhere. Every target shares storage's `Untrusted`.
 
 pub(crate) use kumochi_storage::Untrusted;
 #[cfg(any(windows, target_os = "macos"))]
@@ -16,9 +15,10 @@ pub(crate) use kumochi_storage::{
 #[cfg(target_os = "macos")]
 pub(crate) use kumochi_storage::{
     check_model_final, create_model_dir, create_model_write, discard_model, discard_model_partial,
-    hold_chain, hold_model_chain, hold_model_creation, keep_model_final, model_file, model_final,
-    open_model_write, owner_only_dir, publish_model, remove_model_file, remove_model_tree,
-    resume_model_write, validate_model_path,
+    hold_chain, hold_model_chain, hold_model_creation, hold_or_create_plain, hold_plain,
+    keep_model_final, mark, mark_len, marker, model_file, model_final, open_model_write,
+    owner_only_dir, publish_model, remove_model_file, remove_model_tree, remove_tree,
+    resume_model_write, unmark, validate_model_path,
 };
 
 /// `owner_only_dir` already admits only mode 0700 with no ACL, which nothing inherits from.
@@ -202,22 +202,17 @@ pub(crate) use no_models::{
     validate_model_path,
 };
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod unsupported {
     use std::fs::File;
     use std::path::Path;
 
-    #[cfg(target_os = "macos")]
-    use kumochi_storage::Marker;
-
     use super::Untrusted;
 
     /// No partial is ever made where nothing can create one.
-    #[cfg(not(target_os = "macos"))]
     #[derive(Debug)]
     pub(crate) enum PartialFile {}
 
-    #[cfg(not(target_os = "macos"))]
     impl PartialFile {
         pub(crate) fn len(&self) -> std::io::Result<u64> {
             match *self {}
@@ -232,21 +227,18 @@ mod unsupported {
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
     impl std::io::Read for PartialFile {
         fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
             match *self {}
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
     impl std::io::Seek for PartialFile {
         fn seek(&mut self, _: std::io::SeekFrom) -> std::io::Result<u64> {
             match *self {}
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
     impl std::io::Write for PartialFile {
         fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
             match *self {}
@@ -258,7 +250,6 @@ mod unsupported {
     }
 
     /// What a refused publish left, as in storage.
-    #[cfg(not(target_os = "macos"))]
     pub(crate) enum Left {
         Partial(PartialFile),
         #[expect(
@@ -269,35 +260,29 @@ mod unsupported {
     }
 
     /// A refused publish and what it left, as in storage.
-    #[cfg(not(target_os = "macos"))]
     pub(crate) struct PublishRefused {
         pub(crate) why: Untrusted,
         pub(crate) left: Left,
     }
 
     /// No marker is ever found where nothing can read one.
-    #[cfg(not(target_os = "macos"))]
     #[derive(Debug)]
     pub(crate) enum Marker {}
 
-    #[cfg(not(target_os = "macos"))]
     impl Marker {
         pub(crate) fn len(&self) -> Result<u64, Untrusted> {
             match *self {}
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
     pub(crate) fn hold_chain(_: &Path) -> Result<Vec<File>, Untrusted> {
         Err(Untrusted::Unsupported)
     }
 
-    #[cfg(not(target_os = "macos"))]
     pub(crate) fn owner_only_dir(_: &Path) -> Result<File, Untrusted> {
         Err(Untrusted::Unsupported)
     }
 
-    #[cfg(not(target_os = "macos"))]
     pub(crate) fn private_dir(_: &File) -> Result<(), Untrusted> {
         Err(Untrusted::Unsupported)
     }
@@ -345,7 +330,6 @@ mod unsupported {
             let kept = root.join("keep");
             let absent = root.join("absent");
             std::fs::write(&kept, b"fixture").unwrap();
-            #[cfg(not(target_os = "macos"))]
             {
                 let file = File::open(&kept).unwrap();
                 assert_eq!(hold_chain(root.path()).err(), Some(Untrusted::Unsupported));
@@ -380,13 +364,11 @@ mod unsupported {
     }
 }
 
-#[cfg(not(windows))]
-pub(crate) use unsupported::{
-    hold_or_create_plain, hold_plain, mark, mark_len, marker, remove_tree, unmark,
-};
-
 #[cfg(not(any(windows, target_os = "macos")))]
-pub(crate) use unsupported::{Left, PartialFile, hold_chain, owner_only_dir, private_dir};
+pub(crate) use unsupported::{
+    Left, PartialFile, hold_chain, hold_or_create_plain, hold_plain, mark, mark_len, marker,
+    owner_only_dir, private_dir, remove_tree, unmark,
+};
 
 /// Deletes a model folder as a tree and anything else as one file. Each removal refuses the
 /// other kind on both platforms, so whatever is at a model name goes by its kind.
