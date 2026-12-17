@@ -1,7 +1,7 @@
-use std::time::Instant;
+use std::{sync::atomic::Ordering, time::Instant};
 
 use kumochi_protocol::message::{DataToShell, MAX_VISIBLE_SCENES, SceneId, ThreadId};
-use kumochi_scene::{SceneEvent, deferred::Deferred, record::Surface};
+use kumochi_scene::{SceneEvent, deferred::Deferred, limits::MAX_RESIDENT_BYTES, record::Surface};
 
 use super::super::fixture::{self, LIVE, Shaper};
 use super::super::snapshot::Source;
@@ -127,4 +127,69 @@ fn another_layout_or_surface_is_unshowable() {
         Some(PreviewRefused::Unshowable)
     );
     assert_eq!(presenter.preview(), None);
+}
+
+/// A still whose charge would pass the residency limit is dropped: nothing installs and the ask
+/// ends unavailable. Mutations: skip the charge check; keep the preview on a refused still.
+#[test]
+fn an_over_budget_still_is_dropped() {
+    let (mut presenter, now) = fixture::live();
+    let job = fixture::recovery(presenter.show_preview(stored()).expect("idle"));
+    presenter
+        .returned
+        .store(MAX_RESIDENT_BYTES, Ordering::Relaxed);
+    let effects = presenter
+        .completed(job.run(&mut Shaper), now)
+        .expect("the replay answers");
+    assert!(effects.is_empty(), "nothing reaches the brain");
+    assert_eq!(presenter.preview(), None);
+    assert!(!presenter.preview_shown());
+}
+
+/// A frozen picture keeps the host busy until its retirement expires, so a stored drawing is
+/// refused meanwhile. The retirement a real swap leaves is moved onto an idle host to show it
+/// alone refuses. Mutations: skip the retirement check in `idle`.
+#[test]
+fn a_frozen_picture_refuses_a_stored_drawing() {
+    let (mut presenter, now, job) = fixture::recovering(vec![(LIVE, fixture::rect("old"))]);
+    presenter
+        .completed(job.run(&mut Shaper), now)
+        .expect("recovery");
+    assert!(presenter.sample_at(now).expect("a sample").0.visible);
+    presenter.frames.borrow_mut().shown = true;
+    let next = SceneId(30);
+    let replace = DataToShell::ScenesReplaced {
+        scenes: vec![LIVE],
+        successor: next,
+    };
+    fixture::data(&mut presenter, replace, now).expect("replacement marker");
+    fixture::begin(&mut presenter, next, now);
+    let steps = [
+        fixture::step(r#"{"step":{"id":"empty","start":"now"}}"#),
+        fixture::step(
+            r#"{"step":{"id":"new","start":"now","put":[{"shape":{"id":"new","kind":"rect","box":[40,0,30,20],"enter":"none"}}]}}"#,
+        ),
+    ];
+    for (index, step) in (0u32..).zip(steps) {
+        let effects = fixture::commit_as(&mut presenter, fixture::RUN, next, index, step, now)
+            .expect("admitted");
+        let job = fixture::only_job(effects);
+        presenter
+            .completed(job.run(&mut Shaper), now)
+            .expect("prepared");
+    }
+    presenter
+        .advance(fixture::GENERATION, now)
+        .expect("empty activation");
+    assert!(presenter.frames.borrow().retirement_bytes() > 0, "frozen");
+    let frozen = presenter.frames.borrow_mut().retirement.take();
+    assert!(frozen.is_some(), "a retirement");
+    let (mut presenter, _) = fixture::live();
+    assert!(presenter.idle(), "the host is otherwise idle");
+    presenter.frames.borrow_mut().retirement = frozen;
+    assert!(!presenter.idle(), "the frozen picture alone is busy");
+    assert_eq!(
+        presenter.show_preview(stored()).err(),
+        Some(PreviewRefused::Busy)
+    );
 }
