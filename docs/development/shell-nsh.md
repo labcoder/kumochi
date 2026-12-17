@@ -217,32 +217,37 @@ window:
   a nested Place showed. A Present to a dock not placed is dropped. The peek's opening number is shared
   (`DockGeometry::confirmed_after`), so the announcer reads it the same way on both systems.
 
-**The dock's pointer.** The dock's window passes every click through. `macos/pointer.rs` owns
-up to three clear, non-activating click panels (`NSPanel`) at the dock's level on every workspace.
-They cover the band at rest, the corridor and the card when the peek is open, and the band alone
-once a panel grew from the peek. Only the pill's rectangle reaches beyond the work area.
-The wider band or corridor stops at the menu bar and any side Dock. Hover and clicks use only
-rectangles that read back visible at their requested frames. A short press released in the gap
+**The dock's pointer.** The visual window passes every click through. `macos/pointer.rs` keeps
+one non-activating input panel (`NSPanel`) at the dock's level on every workspace. It never sets
+`ignoresMouseEvents` on that panel: WindowServer tests the backing pixels for a first click.
+The view clears to zero alpha, then paints shell-core's physical `Shapes::row_spans` at 1/255
+without antialiasing. That's the band at rest, the corridor and rounded card when the peek is
+open, and the band alone once a panel grew from the peek. Only the pill's rectangle reaches
+beyond the work area. The wider band or corridor stops at the menu bar and any side Dock.
+Kumo's illustration adds no hit pixels. A short press released in the gap
 below the mark reports the leave skipped during the press, starting the usual hover grace.
-Each confirmed placement and Hide moves them with the dock, so a refused or hidden dock leaves
-nothing taking clicks. Their view takes the first click without activating the app and tracks the
+Each placement updates the same panel's frame and mask before reporting the geometry. A hidden
+or misframed panel owns nothing. Its view takes the first click without activating the app and tracks the
 pointer while another app is active. Each move, press, drag and release goes through the shared
 `PeekPointer` over shell-core's `hit_with_action`, as on Windows: entering and leaving the owned
 shapes tell `HoverEntered` and `HoverLeft`, a click on the card or corridor `PeekClicked`, and one
 on the peek's live button `Pick::Retry` or `Pick::Escape`. A mouse is never a touch, so the bar
 is never tapped. A new placement reads where the pointer is and tells it after `DockPlaced`, since
-the pump hears hover only over a dock it knows; a Hide tells the leave first. The panels are
-rectangles, where Windows' proxy has a per-pixel mask: the card's rounded corners take the pointer
-and do nothing. Everything else outside the band, corridor and card passes it through, Kumo
-included where it lies outside them.
+the pump hears hover only over a dock it knows; a Hide tells the leave first. AppKit's tracking
+notifications are rectangular, not evidence of ownership: the pointer checks the coordinates
+against the same shapes, including when a region changes under a stationary pointer.
 
-When a camera cutout pushes the centred bar down, a fourth, click-through panel tracks only
+Per-pixel mouse routing is undocumented. If a macOS update breaks it, set `ALPHA_PANEL` to
+`false` in the Mac pointer adapter and rebuild. That selects the previous rectangular panels,
+which also take clicks in the card's four clear corners. There is no runtime probe.
+
+When a camera cutout pushes the centred bar down, a click-through area tracks only
 entry and exit from the display top to the bottom of the mark. The centred bar is the one the
 shared layout gives the top centre, half a point off the middle of a display an odd number of
 points wide. It extends the band's usual
 16-point margin beyond each side of the cutout, so either approach can reveal the peek.
 Its `ActiveAlways` tracking area feeds the same hover decision, never a press or drag.
-The panel needs the same frame and visibility confirmation, and goes away on Hide, during a
+The area needs the same frame and visibility confirmation, and goes away on Hide, during a
 preview or when the typing panel grows. No pointer polling or global event monitor is needed.
 
 **The bar's drag on the Mac.** A press on the band or corridor also presses shell-core's
