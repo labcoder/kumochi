@@ -75,15 +75,15 @@ impl Regions {
         // the new one. Keep the full extent even at rest and change only its pixels.
         let mut bounds = g.shapes.bounds();
         let approach = approach(g);
-        if let Some([a, b, c, d]) = approach {
-            let [x, y, w, h] = bounds;
-            let left = x.min(a);
-            let top = y.min(b);
+        if let Some([ax, ay, aw, ah]) = approach {
+            let [x, y, width, height] = bounds;
+            let left = x.min(ax);
+            let top = y.min(ay);
             bounds = [
                 left,
                 top,
-                (x + w).max(a + c) - left,
-                (y + h).max(b + d) - top,
+                (x + width).max(ax + aw) - left,
+                (y + height).max(ay + ah) - top,
             ];
         }
         Self {

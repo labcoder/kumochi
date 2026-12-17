@@ -53,8 +53,8 @@ pub(super) fn draw(view: &NSView) {
     }
 }
 
-fn display(panel: &NSPanel, view: &NSView, mask: Option<Mask>) {
-    MASK.set(mask);
+fn display(panel: &NSPanel, view: &NSView, mask: Option<&Mask>) {
+    MASK.set(mask.copied());
     view.setNeedsDisplay(true);
     view.displayIfNeeded();
     panel.display();
@@ -119,7 +119,7 @@ pub(super) fn show(
     if !panel.isVisible() {
         panel.orderWindow_relativeTo(NSWindowOrderingMode::Below, visual);
     }
-    display(panel, &view, Some(mask));
+    display(panel, &view, Some(&mask));
     if !panel.isVisible()
         || panel.frame() != frame
         || panel.backingScaleFactor().to_bits() != f64::from(mask.dock.scale).to_bits()
