@@ -150,7 +150,7 @@
       "info": "#1A5DA5",
       "success": "#176B41",
       "glass": "rgb(250 249 255 / 86%)",
-      "glass-thin": "rgb(250 249 255 / 84%)",
+      "glass-thin": "rgb(250 249 255 / 80%)",
       "mark": "#6B5CF0",
       "mark-edge": "#FFFFFF",
       "mark-foreground": "#FFFFFF",

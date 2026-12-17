@@ -1544,7 +1544,7 @@ fn the_open_ground_follows_the_choice_and_the_system_in_place() {
     let dusk_blurred = (0x1212_18CC, true, true, GlassEffect::None);
     let day_blurred = (0xFAF9_FFDB, true, true, GlassEffect::None);
     let day_solid = (0xFAF9_FFFF, false, false, GlassEffect::None);
-    let day_glass = (0xFAF9_FFD6, false, false, GlassEffect::Regular);
+    let day_glass = (0xFAF9_FFCC, false, false, GlassEffect::Regular);
     assert_eq!(
         seen,
         [
