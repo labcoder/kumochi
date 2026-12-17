@@ -266,8 +266,8 @@ impl Reveal {
             let g = geometry.get().filter(|g| g.preview.is_none())?;
             let p = picture.get();
             let target = target.get();
-            // An asked surface stands on the bar before it moves, so its first layout and
-            // drawing are not a moving frame's.
+            // An asked surface has its starting bounds before it moves (the bar's, or the whole
+            // card's under reduced motion), so its first layout is not a moving frame's.
             let asked = matches!(target, Target::Peek | Target::Panel);
             if target == Target::Hidden || (p.visible <= 0.0 && !asked) {
                 return None;

@@ -789,7 +789,7 @@ fn the_dimmed_plain_kumo_has_darker_fills_and_stays_opaque() {
 #[test]
 fn a_moving_kumo_takes_a_frame_at_a_time_and_sends_the_renderer_one_new_layer_a_step() {
     let (mut peek, first) = mount("working", &[]);
-    assert_eq!(texts(&first), ["Working", "Voice on", "Example model"]);
+    assert_eq!(texts(&first), ["Voice on", "Working", "Example model"]);
     let [Some(mut shown)] = <[_; 1]>::try_from(layers(&first)).expect("one shader view") else {
         panic!("the cloud has a layer to draw");
     };
@@ -970,7 +970,7 @@ fn a_cold_start_cannot_spend_the_done_presets_visible_interval() {
     let (mut peek, first) = mount_after_launch("done:still", vec![], Duration::from_secs(10));
     assert_eq!(
         texts(&first),
-        ["Done · Example task", "Voice on", "Example model"]
+        ["Voice on", "Done · Example task", "Example model"]
     );
     let end = peek.at + Duration::from_millis(1500);
     assert_eq!(
@@ -1023,7 +1023,7 @@ fn a_still_done_turns_ready_at_its_deadline_and_a_peek_closed_before_it_drops_th
     );
     assert_eq!(
         texts(&first),
-        ["Done · Example task", "Voice on", "Example model"]
+        ["Voice on", "Done · Example task", "Example model"]
     );
     let sentence = first
         .iter()
@@ -1359,7 +1359,7 @@ fn reduced_motion_fades_the_full_card_for_120_ms_without_moving_it() {
 #[test]
 fn live_lines_are_passive_and_retry_is_centered_in_the_proxy_target() {
     let (_, items) = mount("", &[]);
-    assert_eq!(texts(&items), ["Test failure", "Retry"]);
+    assert_eq!(texts(&items), ["Retry", "Test failure"]);
     assert!(items.iter().any(|i| matches!(i, MountItem::ViewProps { props, .. }
         if props.accessibility.role == AccessibilityRole::Group && props.accessibility.label.as_deref() == Some("Kumo"))));
     let first = items
