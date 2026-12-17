@@ -8,6 +8,7 @@
 //! own deletion is used: the vault's sweep, the checked delete through handles, the model
 //! storage's unlink.
 
+use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -592,7 +593,20 @@ fn sweep_local(files: &EraseFiles<'_>, rules: &Rules<'_>, pass: &mut Pass) {
             }
         }
         let category = category(&name);
-        if (category == Category::Connections && !rules.proved)
+        let models = match files.named_entry(local, OsStr::new(&name), MODELS_DIR) {
+            Ok(models) => models,
+            Err(_) => {
+                pass.remaining.add(Category::Models);
+                continue;
+            }
+        };
+        if models || category == Category::Models {
+            if !models || matches!(rules.kept, Some([])) {
+                pass.remove(files, &path, Category::Models, Removal::ModelOrLog);
+            } else if let Some(kept) = rules.kept {
+                keep_only(files, &path, kept, pass);
+            }
+        } else if (category == Category::Connections && !rules.proved)
             || (category == Category::ClaudeSignIn && !rules.claude)
         {
             pass.remaining.add(category);
@@ -600,12 +614,6 @@ fn sweep_local(files: &EraseFiles<'_>, rules: &Rules<'_>, pass: &mut Pass) {
             sweep_setting(files, &path, rules.kept, pass);
         } else if is(&name, LOGS_DIR) && rules.logs == Logs::Empty {
             sweep_logs(files, &path, pass);
-        } else if is(&name, MODELS_DIR) {
-            match rules.kept {
-                None => {}
-                Some([]) => pass.remove(files, &path, category, Removal::ModelOrLog),
-                Some(kept) => keep_only(files, &path, kept, pass),
-            }
         } else {
             // A log another process still writes loses its name at once, as a model does.
             let removal = if is(&name, LOGS_DIR) {
@@ -629,7 +637,7 @@ fn keep_bookkeeping(
         .chain(MARKERS)
         .chain(rules.empty_claude_lock.then_some(CLAUDE_CODE_LOCK))
     {
-        if files.bookkeeping_alias(name, expected)? {
+        if files.named_entry(files.local(), OsStr::new(name), expected)? {
             return Ok(true);
         }
     }
@@ -685,12 +693,21 @@ fn keep_only(files: &EraseFiles<'_>, models: &Path, kept: &[VoicePart], pass: &m
             continue;
         };
         let path = models.join(&name);
-        let Some(kept) = kept
-            .iter()
-            .find(|kept| name.to_str().is_some_and(|name| is(name, kept.dir())))
-        else {
-            pass.remove(files, &path, Category::Models, Removal::ModelOrLog);
-            continue;
+        let kept = match match_model(
+            files,
+            models,
+            &name,
+            kept.iter().map(|part| (part.dir(), part)),
+        ) {
+            Ok(Some(kept)) => kept,
+            Ok(None) => {
+                pass.remove(files, &path, Category::Models, Removal::ModelOrLog);
+                continue;
+            }
+            Err(_) => {
+                pass.remaining.add(Category::Models);
+                continue;
+            }
         };
         let manifest: Vec<&str> = kept
             .files()
@@ -710,19 +727,32 @@ fn keep_only(files: &EraseFiles<'_>, models: &Path, kept: &[VoicePart], pass: &m
                 pass.remaining.add(Category::Models);
                 continue;
             };
-            if !name
-                .to_str()
-                .is_some_and(|name| manifest.iter().any(|kept| is(name, kept)))
-            {
-                pass.remove(
+            match match_model(files, &path, &name, manifest.iter().map(|&kept| (kept, ()))) {
+                Ok(Some(())) => {}
+                Ok(None) => pass.remove(
                     files,
                     &path.join(name),
                     Category::Models,
                     Removal::ModelOrLog,
-                );
+                ),
+                Err(_) => pass.remaining.add(Category::Models),
             }
         }
     }
+}
+
+fn match_model<'a, T>(
+    files: &EraseFiles<'_>,
+    folder: &Path,
+    listed: &OsStr,
+    candidates: impl Iterator<Item = (&'a str, T)>,
+) -> Result<Option<T>, Untrusted> {
+    for (name, matched) in candidates {
+        if files.named_entry(folder, listed, name)? {
+            return Ok(Some(matched));
+        }
+    }
+    Ok(None)
 }
 
 /// Empties the roaming folder in place, except for the kept models' listing. Settings whose

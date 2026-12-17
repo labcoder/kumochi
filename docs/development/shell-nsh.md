@@ -93,7 +93,8 @@ in the lock's storage, keeps both (`Admitted`) in the backend's slot and logs `s
 releases the lock at once, and the link ends `Failed`. The one exception is a checked plain file
 at `logs`: the slot keeps the lock and allows only authenticated maintenance, not ordinary
 settings. Its next READY checks the same lock and can start the deferred logger after maintenance
-removed the file. Otherwise a later READY just checks the held folders again (`InstanceLock::check`);
+removed the file. An existing logger checks its named log on the writer and reopens it if the old
+file has been unlinked or moved (see [logging](logging.md));
 a moved or replaced root refuses while the slot keeps the original lock. After quit nothing
 fills it. An uncapped Normal
 start relaunches a lost brain once and then offers Retry, as on Windows. A drawing replay or capped

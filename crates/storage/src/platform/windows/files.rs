@@ -206,15 +206,39 @@ pub fn unmark(marker: Marker) -> Result<(), Untrusted> {
 /// A marker must be a plain file with no other name, trusted like a held file.
 pub fn check_marker(marker: &File, path: &Path) -> Result<(), Untrusted> {
     check(marker, path, Kind::File, &Trusted::new()?)?;
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: `info` is writable and the handle is open for the call.
-    if unsafe { GetFileInformationByHandle(marker.as_raw_handle(), &raw mut info) } == 0 {
-        return Err(Untrusted::Io);
-    }
+    let info = file_info(marker)?;
     if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 || info.nNumberOfLinks != 1 {
         return Err(Untrusted::Unsafe);
     }
     Ok(())
+}
+
+/// Whether both spellings reach the same entry in a held folder, without following links.
+/// A multiply linked file can't prove that both spellings are the same directory entry.
+pub fn same_entry(listed: &Path, canonical: &Path) -> Result<bool, Untrusted> {
+    let canonical = match open(canonical, Kind::Folder, 0) {
+        Ok(file) => file,
+        Err(Untrusted::Missing) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let listed = open(listed, Kind::Folder, 0)?;
+    if file_id(&listed)? != file_id(&canonical)? {
+        return Ok(false);
+    }
+    let info = file_info(&listed)?;
+    if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 && info.nNumberOfLinks != 1 {
+        return Err(Untrusted::Unsafe);
+    }
+    Ok(true)
+}
+
+fn file_info(opened: &File) -> Result<BY_HANDLE_FILE_INFORMATION, Untrusted> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `info` is writable and the handle is open for the call.
+    if unsafe { GetFileInformationByHandle(opened.as_raw_handle(), &raw mut info) } == 0 {
+        return Err(Untrusted::Io);
+    }
+    Ok(info)
 }
 
 /// Deletes `path` and everything in it, a missing one included. Each entry is opened without

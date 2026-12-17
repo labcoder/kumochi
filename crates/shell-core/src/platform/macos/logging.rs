@@ -114,12 +114,27 @@ mod tests {
         let ready = admitted.retry_ready();
         tracing::info!("after the erase");
         let recovered = wait_for_line(&log, "after the erase");
+        let moved = product.join("moved.log");
+        fs::rename(&log, &moved).expect("move the open log out of logs");
+        let moved_ready = admitted.retry_ready();
+        tracing::info!("after the move");
+        let after_move = wait_for_line(&log, "after the move");
         drop(admitted);
+        let moved_log = fs::read_to_string(moved).expect("read the moved log");
         fs::remove_dir_all(&support).expect("remove the owned fixture");
 
         assert_eq!(ready, Ok(ReadyAccess::Ordinary));
         let recovered = recovered.expect("the new record reaches a named log");
         assert!(!recovered.contains("before the erase"));
+        assert_eq!(moved_ready, Ok(ReadyAccess::Ordinary));
+        assert!(
+            after_move.is_some(),
+            "new records reach the named log after a move"
+        );
+        assert_eq!(
+            moved_log, recovered,
+            "the moved log receives no more records"
+        );
     }
 
     fn wait_for_line(log: &Path, line: &str) -> Option<String> {

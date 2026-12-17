@@ -1462,6 +1462,11 @@ stays owed. It is `Clean` only when that pass finds nothing it may still owe and
 is Swept; the caller records that proof before it deletes `credentials.db`. A missing authority
 is never recreated.
 
+Keeping downloaded models preserves only the verified manifest, its folders and the scrubbed
+settings listing. A case or normalization variant is kept only when it reaches the same
+filesystem entry as the manifest name. A distinct entry is swept; an unverifiable entry leaves
+Models owed.
+
 Only a v6 authority is eligible for profile erase. Existing v5 rows have no custody, so a v5
 profile can't prove that all records under its authority are its own. The credential
 worker publishes which vault it opened (`Opened`: none, v5 or v6), and Delete everything refuses

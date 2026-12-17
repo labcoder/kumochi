@@ -273,6 +273,102 @@ fn maintenance_removes_a_plain_file_named_logs() {
 
 #[test]
 #[cfg(target_os = "macos")]
+#[ignore = "requires a private case-sensitive APFS STORAGE_ADMISSION_FIXTURE_PARENT; run cargo test -p kumochi-brain --lib keep_removes_distinct_case_variants -- --ignored"]
+fn keep_removes_distinct_case_variants() {
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+
+    let scratch = Scratch::trusted("erase-distinct-models");
+    private_dirs(scratch.dir()).expect("private fixture Support");
+    let custody = crate::startup::custody::SessionCustody::bootstrap_at(scratch.dir())
+        .expect("fixture custody");
+    let lock = custody.lend_fixture().expect("held product");
+    let local = lock.data_dir();
+    let models = local.join(MODELS_DIR);
+    let part = VoicePart::SpeechInput;
+    let model = whole_part(&models, part);
+    let stray = [
+        local.join(MODELS_DIR.to_ascii_uppercase()),
+        models.join(part.dir().to_ascii_uppercase()),
+        model.join("TOKENS.TXT"),
+    ];
+    for dir in &stray {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(dir)
+            .expect("a separate entry on the case-sensitive fixture");
+        let file = dir.join("not-a-model");
+        fs::write(&file, b"fixture").expect("stray data");
+        fs::set_permissions(file, fs::Permissions::from_mode(0o600)).expect("private stray file");
+    }
+    resume_held_keep(&lock, part);
+    for dir in stray {
+        assert!(
+            matches!(fs::symlink_metadata(dir), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        );
+    }
+    let files = EraseFiles(&lock);
+    assert!(
+        crate::runtime::voice::whole_with(&models, part, |dir, names| files
+            .model_files(dir, names))
+        .expect("read kept files")
+    );
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "requires a private case-insensitive APFS STORAGE_ADMISSION_FIXTURE_PARENT; run cargo test -p kumochi-brain --lib keep_preserves_a_normalized_model_name -- --ignored"]
+fn keep_preserves_a_normalized_model_name() {
+    let scratch = Scratch::trusted("erase-normalized-model");
+    private_dirs(scratch.dir()).expect("private fixture Support");
+    let custody = crate::startup::custody::SessionCustody::bootstrap_at(scratch.dir())
+        .expect("fixture custody");
+    let lock = custody.lend_fixture().expect("held product");
+    let models = lock.data_dir().join(MODELS_DIR);
+    let part = VoicePart::SpeechInput;
+    let dir = whole_part(&models, part);
+    let normalized = dir.join("to\u{212a}ens.txt");
+    let spare = dir.join("rename.tmp");
+    fs::rename(dir.join("tokens.txt"), &spare).expect("move out of the original name");
+    fs::rename(spare, normalized).expect("install the normalization variant");
+    let whole = || {
+        crate::runtime::voice::whole_with(&models, part, |dir, names| {
+            EraseFiles(&lock).model_files(dir, names)
+        })
+        .expect("read model files")
+    };
+    assert!(whole(), "the volume resolves the canonical name");
+    resume_held_keep(&lock, part);
+    assert!(whole(), "Keep preserves the model the filesystem resolved");
+}
+
+#[cfg(target_os = "macos")]
+fn resume_held_keep(lock: &Arc<SessionLock>, part: VoicePart) {
+    let local = lock.data_dir();
+    let files = EraseFiles(lock);
+    files
+        .replace_settings(&local.join(CONFIG_FILE), listing(&[part]).as_bytes())
+        .expect("private model listing");
+    files.mark_len(KEEP_PROVED, 1).expect("fixture erase proof");
+    assert_eq!(
+        run(
+            lock,
+            &Profile {
+                settings: Settings::Local,
+                claude: local.to_owned(),
+            },
+            Models::Keep,
+            FakeStore::default(),
+            PasteStage::Shared,
+            SERVICE,
+            || Ok(()),
+        ),
+        Ok(0),
+    );
+    assert_eq!(owed_profile(lock), Ok(None));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
 fn a_product_move_mid_sweep_leaves_the_replacement_untouched_and_erase_owed() {
     let scratch = Scratch::trusted("erase-move-mid-sweep");
     private_dirs(scratch.dir()).expect("a private Support fixture");
@@ -565,6 +661,40 @@ fn a_one_folder_profile_keeps_only_the_scrubbed_listing_beside_kept_models() {
         "[voice]\ninstalled = [\"spoken-replies\"]\n",
         "no name or preference survives"
     );
+}
+
+#[test]
+#[cfg(windows)]
+fn keep_preserves_real_case_insensitive_model_aliases() {
+    let fixture = profile_in_use("erase-model-aliases");
+    let part = VoicePart::SpeechInput;
+    let models = fixture.local.join(MODELS_DIR);
+    let dir = whole_part(&models, part);
+    let rename = |path: &Path, name: &str| {
+        let temporary = path.with_extension("rename");
+        let target = path.with_file_name(name);
+        fs::rename(path, &temporary).expect("rename through a different spelling");
+        fs::rename(temporary, target).expect("install the case variant");
+    };
+    rename(&dir.join("tokens.txt"), "TOKENS.TXT");
+    rename(&dir, &part.dir().to_ascii_uppercase());
+    rename(&models, &MODELS_DIR.to_ascii_uppercase());
+    fs::write(dir.join("stray.bin"), b"not a model")
+        .expect("stray data through canonical spelling");
+    fs::write(fixture.roaming().join(CONFIG_FILE), listing(&[part])).expect("settings");
+    mark(&fixture.local, Models::Keep).expect("owed");
+
+    assert_eq!(erase(&fixture), Remaining::default());
+    assert_eq!(owed(&fixture.local), Ok(None));
+    assert_eq!(names(&models), [part.dir().to_ascii_uppercase()]);
+    assert!(names(&dir).iter().any(|name| name == "TOKENS.TXT"));
+    assert!(
+        crate::runtime::voice::whole_with(&models, part, |dir, names| {
+            EraseFiles(&fixture.lock).model_files(dir, names)
+        })
+        .expect("read kept files")
+    );
+    assert!(!dir.join("stray.bin").exists());
 }
 
 #[test]

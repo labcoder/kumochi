@@ -1941,12 +1941,16 @@ mod ordinary {
             "the open created the authority"
         );
         assert_eq!(entries(&product), sorted(&RAN), "no file log, nothing else");
-        let mut beside = vec![DATA_DIR.to_owned(), format!("{DATA_DIR}.helpers.lock")];
+        let mut beside = vec![
+            DATA_DIR.to_owned(),
+            format!("{DATA_DIR}.helpers.lock"),
+            format!("{DATA_DIR}.instance.lock"),
+        ];
         beside.sort();
         assert_eq!(
             entries(&support),
             beside,
-            "the helpers gate opened the edition's lock beside the product folder"
+            "the edition's locks stay beside the product folder"
         );
         assert_eq!(
             budget.spent(),

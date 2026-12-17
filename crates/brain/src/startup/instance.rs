@@ -290,6 +290,7 @@ impl<S: InstanceStore> InstanceAttempt<S> {
         self.state = State::Settled(Stage::Failed); // Drops any key before the delete can start.
         self.state = State::Retiring(spawn(
             &self.store,
+            self.custody.retain_for_call(),
             Job::Delete,
             None,
             #[cfg(test)]
@@ -367,6 +368,7 @@ impl<S: InstanceStore> InstanceAttempt<S> {
         let entry = step_entry(step, shell, deadline, invalid);
         let handle = spawn(
             &self.store,
+            self.custody.retain_for_call(),
             job,
             entry,
             #[cfg(test)]
@@ -452,6 +454,7 @@ impl<S: InstanceStore> InstanceAttempt<S> {
                 step,
                 spawn(
                     &self.store,
+                    self.custody.retain_for_call(),
                     job,
                     None,
                     #[cfg(test)]
@@ -494,6 +497,7 @@ fn fenced<E>(deadline: Instant, shell: &ShellProcess) -> Result<(), Stop<E>> {
 
 fn spawn<S: InstanceStore>(
     store: &Arc<S>,
+    custody: Option<Arc<crate::platform::InstanceLock>>,
     job: Job,
     entry: Option<Entry>,
     #[cfg(test)] made: &Made,
@@ -502,6 +506,7 @@ fn spawn<S: InstanceStore>(
     #[cfg(test)]
     let made = Arc::clone(made);
     tokio::task::spawn_blocking(move || {
+        let _custody = custody;
         if let Some(entry) = entry
             && (Instant::now() >= entry.deadline
                 || entry.shell.fence().is_err()

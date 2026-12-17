@@ -35,7 +35,8 @@ flowchart LR
 - **Erase handoff.** The Mac shell that shows maintenance stays alive when it starts the next
   brain. Once the new brain sends READY, the link worker asks the logger to check its open file.
   The writer finishes earlier queued records on the old descriptor and reopens the same name in
-  the held `logs` folder only if the erase unlinked it. This does not reinstall the subscriber,
+  the held `logs` folder if it no longer names that descriptor's file. An unlinked or moved
+  file gets no records queued after this check succeeds. This does not reinstall the subscriber,
   copy erased records or check the filesystem on every write. A queue, deadline or file refusal
   fails first touch before the shell reads the instance item.
 - **Close.** Dropping the `Logger` stops intake, joins the writer and flushes, so it blocks: drop it
