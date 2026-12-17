@@ -2928,6 +2928,42 @@ fn a_cold_stopped_link_places_the_dock_where_it_goes_by_default_and_offers_retry
     }
 }
 
+/// A failed link's peek names its latest refusal's recovery, read once as Failed arrives; another
+/// failure with another reason says its own line, and a loss keeps the plain failure. Mutations:
+/// the peek says the plain failure whatever the reason; one word for every link failure.
+#[test]
+fn a_failed_links_peek_says_its_latest_refusals_recovery() {
+    let now = Instant::now();
+    let link = LinkHandle::detached();
+    let (mut shell, _) = placed(link.clone(), now);
+    let strings = kumochi_shell_core::strings::Strings::english();
+    for (reason, word) in [
+        (Some(LinkRefusal::FolderUntrusted), Text::PeekFailedFolder),
+        (Some(LinkRefusal::EraseOwed), Text::PeekFailedEraseOwed),
+        (
+            Some(LinkRefusal::StoreRetired),
+            Text::PeekFailedStoreRetired,
+        ),
+        (Some(LinkRefusal::Lost), Text::Failed),
+    ] {
+        link.set_reason(reason);
+        assert!(shell.apply(failed()).is_none(), "{reason:?}");
+        link.set_reason(None);
+        shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).1)), now);
+        assert_eq!(
+            shell.copy.status_word(),
+            word,
+            "{reason:?}: read as Failed arrived"
+        );
+        let expected = strings.get(word);
+        assert_eq!(
+            said(&mut shell),
+            (vec![expected.clone()], Some(expected)),
+            "{reason:?}: said in the same opening"
+        );
+    }
+}
+
 /// A dock that can't be placed for Retry ends the shell, refused or late. Mutation: wait on.
 #[test]
 fn a_cold_stopped_link_quits_when_its_dock_cannot_be_placed() {

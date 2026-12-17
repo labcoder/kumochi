@@ -32,21 +32,44 @@ fn os_code(error: &windows::core::Error) -> impl std::fmt::Display {
 }
 
 #[cfg(test)]
-#[cfg(feature = "first-light")]
-mod first_light_tests {
-    /// Windows has a transport and a session, so only first light's own guard refuses here.
+mod owned_link_tests {
+    use kumochi_protocol::constants::{ProductIdentity, StartMode};
+
+    use crate::link::{AtReady, Relaunch};
+
+    /// Windows has a transport and a session, so only the owned link's own guard refuses here,
+    /// for either mode and whatever the policy.
     #[test]
-    fn first_lights_link_is_unsupported_before_any_worker() {
-        let (events, _) = async_channel::unbounded();
-        let prepared = crate::link::prepare_first_light(
-            events,
-            kumochi_protocol::message::AudioSession::QueuedRequired,
-            crate::link::AtReady::new(|| Ok(())),
-            kumochi_protocol::constants::StartMode::Normal,
-        );
-        assert_eq!(
-            prepared.map(drop).map_err(|error| error.kind()),
-            Err(std::io::ErrorKind::Unsupported)
-        );
+    fn an_owned_link_is_unsupported_before_any_worker() {
+        for mode in [StartMode::Normal, StartMode::Draw] {
+            let (events, _) = async_channel::unbounded();
+            let prepared = crate::link::prepare_owned(
+                events,
+                kumochi_protocol::message::AudioSession::QueuedRequired,
+                kumochi_protocol::message::Narration::Plain,
+                AtReady::new(|| Ok(())),
+                mode,
+            );
+            assert_eq!(
+                prepared.map(drop).map_err(|error| error.kind()),
+                Err(std::io::ErrorKind::Unsupported),
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_relaunch_policy_admits_an_owned_link() {
+        for mode in [StartMode::Normal, StartMode::Draw] {
+            for normal in [Relaunch::Ordinary, Relaunch::Never] {
+                let route =
+                    crate::link::owned(AtReady::new(|| Ok(())), mode, ProductIdentity::DEV, normal);
+                assert_eq!(
+                    route.map(drop).map_err(|error| error.kind()),
+                    Err(std::io::ErrorKind::Unsupported),
+                    "{mode:?} {normal:?}"
+                );
+            }
+        }
     }
 }

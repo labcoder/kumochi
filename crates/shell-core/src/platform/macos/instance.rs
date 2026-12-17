@@ -175,6 +175,40 @@ mod tests {
         assert_eq!(after, Ok(()), "dropping it releases the lock");
     }
 
+    /// A later READY's check refuses a root that moved after first touch, and passes it back in
+    /// place. Mutation: the check answers Ok without inspecting.
+    #[test]
+    #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+    fn native_a_held_lock_refuses_its_root_once_moved() {
+        let support = support("moved");
+        let product = support.join(constants::DATA_DIR);
+        let aside = support.join("aside");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&product)
+            .expect("the brain's product folder");
+        let held = crate::instance::InstanceLock::try_acquire_existing(&support)
+            .expect("first touch takes the lock");
+        let before = held.check();
+        std::fs::rename(&product, &aside).expect("move the product folder aside");
+        let moved = held.check();
+        std::fs::rename(&aside, &product).expect("put the product folder back");
+        let back = held.check();
+        drop(held);
+        std::fs::remove_dir(product.join("logs")).expect("remove the fixture logs folder");
+        std::fs::remove_file(product.join(format!("{}.lock", constants::SHELL_LOCK)))
+            .expect("remove the fixture lock");
+        std::fs::remove_dir(&product).expect("remove the fixture product folder");
+        std::fs::remove_dir(&support).expect("remove the fixture anchor");
+        assert_eq!(before, Ok(()));
+        assert_eq!(moved, Err(FirstTouchError::Refused));
+        assert_eq!(
+            back,
+            Ok(()),
+            "the same folder, named where it was, passes again"
+        );
+    }
+
     #[test]
     fn a_missing_support_folder_is_refused_before_any_file() {
         assert!(matches!(

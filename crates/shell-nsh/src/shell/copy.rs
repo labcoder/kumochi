@@ -6,6 +6,7 @@ use std::fmt;
 use kumochi_protocol::message::{ErrorKey, PartState, ShortcutChord, WorkingTask};
 use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::input::shortcut;
+use kumochi_shell_core::link::Refusal;
 use kumochi_shell_core::presence::geometry::peek::Action;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::strings::{Strings, Text};
@@ -99,6 +100,7 @@ impl PeekCopy {
                 Some(ErrorKey::AnthropicCredit),
                 glance,
                 LinkState::Connected,
+                None,
                 KeysRole::default(),
                 Offer::None,
                 None,
@@ -204,6 +206,7 @@ impl<'a> Key<'a> {
         cause: Option<ErrorKey>,
         glance: Glance<'a>,
         link: LinkState,
+        reason: Option<Refusal>,
         keys: KeysRole,
         offer: Offer,
         hold: Option<Text>,
@@ -214,7 +217,7 @@ impl<'a> Key<'a> {
             key.first = match link {
                 LinkState::StoreFull => Text::PeekStoreFull,
                 LinkState::Busy => Text::PeekBusy,
-                LinkState::Failed => Text::Failed,
+                LinkState::Failed => failed_text(reason),
                 _ => match cause {
                     Some(ErrorKey::SessionEnded | ErrorKey::SignInNeeded) => {
                         Text::PeekChatGptSignedOut
@@ -409,6 +412,29 @@ impl<'a> Key<'a> {
                 destructive: self.destructive,
             }
         })
+    }
+}
+
+/// Whether `word` is what the peek says of a link that stopped.
+pub(super) fn link_failure(word: Text) -> bool {
+    matches!(
+        word,
+        Text::Failed
+            | Text::PeekFailedFolder
+            | Text::PeekFailedStoreRetired
+            | Text::PeekFailedEraseOwed
+            | Text::PeekStoreFull
+    )
+}
+
+/// What the peek says of a failed link, by its latest attempt's reason: a refusal with a recovery
+/// of its own names it, and anything else is the plain failure.
+fn failed_text(reason: Option<Refusal>) -> Text {
+    match reason {
+        Some(Refusal::FolderUntrusted) => Text::PeekFailedFolder,
+        Some(Refusal::StoreRetired) => Text::PeekFailedStoreRetired,
+        Some(Refusal::EraseOwed) => Text::PeekFailedEraseOwed,
+        _ => Text::Failed,
     }
 }
 

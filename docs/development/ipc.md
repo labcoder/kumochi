@@ -506,7 +506,7 @@ transport.
 
 On macOS a parent-bound brain uses two connected Unix stream pairs instead of the pipes. Only
 the debug Dev NativeShell build with the `first-light` feature starts one, through
-`prepare_first_light` ([shell-nsh.md](shell-nsh.md), "The Mac (first light)"); every other Mac
+`prepare_owned` ([shell-nsh.md](shell-nsh.md), "The Mac (first light)"); every other Mac
 build exits before it links. The shell makes both pairs, sets `SO_NOSIGPIPE` on all four
 ends, keeps one end of each and starts the brain with `--parent-bound` and the other ends on
 its descriptors 3 (control) and 4 (data); see [processes.md](processes.md), "The shell's brain
@@ -584,11 +584,16 @@ shell takes its lock in the product folder the brain made, never creating that f
 `logs` only once the lock is held (`InstanceLock::try_acquire_existing`). When `logs` fails the
 lock stays held, with no storage, so its owner keeps it through settlement. A refusal is
 `FirstTouch`, with no read and no byte written, and a busy exit from the child doesn't replace it.
-That link never relaunches: its first failed attempt or loss offers Failed without waiting, ends
-the link thread and keeps the kind as `LinkHandle::refusal` (a child's busy exit is `BrainBusy`,
-a timeout at the deadline `Expired`), and a Quit after a refused first touch keeps that refusal
-beside its own receipt. `prepare_first_light` takes the audio session from its caller, and
-refuses as `Unsupported`, before any worker, outside the macOS Dev edition. After first touch
+Each failed attempt or loss replaces `LinkHandle::reason` with its kind (a child's busy exit is
+`BrainBusy`, a timeout at the deadline `Expired`), the attempts after it keep it, and a connect
+clears it. A Quit keeps only a definitive refusal (a refused first touch, 75, 78, 79 or 80)
+beside its own receipt, never its own teardown, and a loss seen before the Quit stays `Lost`.
+`prepare_owned` takes the audio session from its caller and refuses as `Unsupported`, before any
+worker and whatever the policy, outside the macOS Dev edition. Draw never relaunches; Normal
+runs `NORMAL_OWNED`, which is `Never` for now, so the link's first failed attempt or loss offers
+Failed without waiting and ends the link thread. Ordinary owned links (tests only, until the
+spend change turns them on) reconnect after a first loss and wait for Retry as the Windows link
+does, running first touch again at every READY. After first touch
 the shell reads the instance item, admitted as
 `Role::Shell`, into a `Secret`: a boxed buffer, allocated before first touch's closing checks, that wipes itself when
 dropped, so a move copies only the pointer. The clock is checked before the read and again after

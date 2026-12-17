@@ -27,7 +27,8 @@ use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::input::shortcut::binding::{Listener, Target as ShortcutTarget};
 use kumochi_shell_core::key_paste::{Attempt, KeyWriteResult};
 use kumochi_shell_core::link::{
-    DrawingText, LinkEvent, LinkHandle, LinkState, Session, batch, policy, scene_naming,
+    DrawingText, LinkEvent, LinkHandle, LinkState, Refusal as LinkRefusal, Session, batch, policy,
+    scene_naming,
 };
 use kumochi_shell_core::onboarding::{NameAdvance, ThisRun, Welcome};
 use kumochi_shell_core::platform::clipboard::KeyClipboardResult;
@@ -849,6 +850,8 @@ pub(crate) struct Shell {
     allowed: (u64, Option<kumochi_shell_core::grants::Grant>),
     /// The link's state as its events last told it.
     linked: LinkState,
+    /// The link's reason, read once as it last reported Failed.
+    failed: Option<LinkRefusal>,
     /// Kumo's facts as the root last heard them.
     kumo: Told,
     /// The hold whose level the root last heard, if one was pending.
@@ -950,6 +953,7 @@ impl Shell {
             pressed: None,
             allowed: (0, None),
             linked: Told::UNLINKED.facts.link,
+            failed: None,
             kumo: Told::UNLINKED,
             heard: None,
             offer: Offer::None,
@@ -1594,6 +1598,7 @@ impl Shell {
             view.failure.and_then(|(_, cause)| cause),
             glance,
             self.linked,
+            self.failed,
             self.keys,
             self.offer,
             self.hold.failed(now).map(|(_, text)| text),
@@ -1611,9 +1616,7 @@ impl Shell {
                     announce::StatusEvent::Completion(session.generation(), completed.id)
                 }),
             (Text::PeekShortcutFailed, _) => Some(announce::StatusEvent::ShortcutFailed),
-            (word @ (Text::Failed | Text::PeekStoreFull), _) => {
-                Some(announce::StatusEvent::LinkFailure(word))
-            }
+            (word, _) if copy::link_failure(word) => Some(announce::StatusEvent::LinkFailure(word)),
             (_, Run::Failed(_)) if key.is_failure() => {
                 self.session
                     .as_ref()
@@ -2298,7 +2301,12 @@ impl Shell {
         );
         match &event {
             LinkEvent::Connected(session) if session.open() => self.linked = LinkState::Connected,
-            LinkEvent::State(state) => self.linked = *state,
+            LinkEvent::State(state) => {
+                self.linked = *state;
+                if *state == LinkState::Failed {
+                    self.failed = self.link.reason();
+                }
+            }
             _ => {}
         }
         let act = match event {

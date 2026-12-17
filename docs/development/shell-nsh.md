@@ -85,16 +85,21 @@ in a debug Dev build with this crate's `first-light` feature, which turns on she
 other build exits 69. With no log yet, a bad flag exits 1 unlogged. The backstop arms right after,
 at process start, since there's no lock to arm behind.
 
-`Mac::link` is shell-core's `prepare_first_light` with the ordinary queued speaker, on the
+`Mac::link` is shell-core's `prepare_owned` with the ordinary queued speaker, on the
 drawing replay when `--draw-timing` was given ([the flag](#the-draw-timing-flag)). Its first
 touch runs on the link's worker at the brain's READY: it takes the lock in the product folder the
 brain holds (`InstanceLock::try_acquire_existing`, which never creates it), starts the shell's log
 in the lock's storage, keeps both (`Admitted`) in the backend's slot and logs `shell started`
 (`main`'s line came before there was a log). A refused first touch leaves the slot empty and
-releases the lock at once, a log refusal's included, and the link ends `Failed`. The slot fills once:
-after that, or after the quit, nothing fills it again. The link never relaunches, so it offers no
-Retry: its `Failed` quits, and so does an erase, which ends it `Lost`; the owner opens the app
-again (a `shortcut:` until a relaunch owner is chosen).
+releases the lock at once, a log refusal's included, and the link ends `Failed`. The slot fills once.
+A later brain's READY checks the held lock's folders again (`InstanceLock::check`) instead: a root
+that still passes answers Ok with no second log or `shell started`, and a moved or replaced one
+refuses while the slot keeps the original lock. After the quit nothing fills it. For now a Normal
+start doesn't relaunch, so it offers no Retry: its `Failed` quits, and so does an erase, which
+ends it `Lost`; the owner opens the app again (a `shortcut:` until NativeShell's restart takes the
+erase). When the link reports `Failed`, the shell reads `LinkHandle::reason` once and the peek
+names a refusal that has its own recovery (78, 79, 80) with a short line from `locales/en/`;
+anything else keeps the plain failure line, and Busy and a full store keep their own states.
 
 `Mac::run` starts `run_app` on the main thread as an accessory app (no Dock icon or app menu),
 with NativeShell's image cache off and the dock's, the typing panel's and the pop-out's markers as its native components.
