@@ -2593,12 +2593,12 @@ fn top(items: &[MountItem], id: NodeId) -> f32 {
         .sum()
 }
 
-/// General's two name fields, Kumo's first.
+/// General's two name fields, Kumo's first, apart from the multiline help box.
 fn name_fields(items: &[MountItem]) -> [NodeId; 2] {
     let mut inputs: Vec<_> = items
         .iter()
         .filter_map(|item| match item {
-            MountItem::Input { id, .. } => Some(*id),
+            MountItem::Input { id, config } if !config.multiline => Some(*id),
             _ => None,
         })
         .collect();
@@ -2660,6 +2660,16 @@ fn general_shows_paper_s_rows_with_both_names_as_fields() {
         (Some(true), Some(false)),
         "a name takes no typing while its save is in flight"
     );
+    let (help, config) = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::Input { id, config } if config.multiline => Some((*id, &**config)),
+            _ => None,
+        })
+        .expect("the help box is the one multiline field");
+    assert_eq!(config.max_length, Some(2000), "bounded at the field");
+    assert_eq!(value(help), None, "empty until the person writes");
     let notes = items
         .iter()
         .rev()

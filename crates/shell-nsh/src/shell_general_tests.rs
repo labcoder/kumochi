@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use kumochi_protocol::message::{
-    AssistantName, ControlToBrain, DockPosition, ErrorKey, SettingsOp, UserError,
+    AssistantName, ControlToBrain, DockPosition, ErrorKey, HelpInstructions, SettingsOp, UserError,
 };
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::settings::Field;
@@ -11,7 +11,7 @@ use kumochi_shell_core::settings::Field;
 use super::erase_tests::{placed_with_a_profile, sent};
 use super::tests::settings_at;
 use super::{NativeEvent, Next, Op, Owed, SettingsPress, Shell, TypingEvent};
-use crate::platform::settings_view::{GeneralPress, LoginBusy, LoginDisplay, NameInput};
+use crate::platform::settings_view::{GeneralPress, HelpInput, LoginBusy, LoginDisplay, NameInput};
 use crate::platform::{LoginChange, LoginState};
 
 fn panel_press(shell: &mut Shell, generation: u64, press: GeneralPress, now: Instant) -> bool {
@@ -90,6 +90,66 @@ fn general_saves_kumo_s_name_and_a_refusal_returns_to_the_saved_one() {
     shell.erase_screen();
     let shown = &shell.screen.general.assistant;
     assert_eq!(shown.value, "Kumo", "back to the saved name");
+    assert_eq!(
+        shown.status.as_deref(),
+        Some("Couldn't save that setting. Try again."),
+        "with the reason"
+    );
+}
+
+/// The help box saves its whole text like a name, and a refusal returns it to the saved text
+/// with the reason.
+#[test]
+fn general_saves_the_help_box_and_a_refusal_returns_to_the_saved_text() {
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+
+    let change = HelpInput::Change("Answer in Spanish.".to_owned());
+    panel_press(&mut shell, 1, GeneralPress::Help(change), now);
+    assert_eq!(shell.screen.general.help.value, "Answer in Spanish.");
+    panel_press(&mut shell, 1, GeneralPress::Help(HelpInput::Save), now);
+    let help = HelpInstructions::new("Answer in Spanish.").expect("valid help");
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetHelpInstructions(
+            Some(help.clone())
+        ))]
+    );
+    assert_eq!(shell.screen.general.help.status.as_deref(), Some("Saving…"));
+
+    let LinkEvent::Settings { view, .. } = settings_at(1, DockPosition::Center) else {
+        unreachable!("settings_at makes a settings event")
+    };
+    let mut saved = view;
+    saved.help_instructions = Some(help);
+    shell.apply(LinkEvent::Settings {
+        generation: 1,
+        view: saved.clone(),
+        answer: true,
+    });
+    shell.erase_screen();
+    assert_eq!(shell.screen.general.help.status, None);
+    assert_eq!(shell.screen.general.help.value, "Answer in Spanish.");
+
+    panel_press(
+        &mut shell,
+        1,
+        GeneralPress::Help(HelpInput::Change("Hola".to_owned())),
+        now,
+    );
+    panel_press(&mut shell, 1, GeneralPress::Help(HelpInput::Save), now);
+    shell.apply(LinkEvent::Error {
+        generation: 1,
+        error: UserError::from(ErrorKey::SettingsRefused),
+    });
+    shell.apply(LinkEvent::Settings {
+        generation: 1,
+        view: saved,
+        answer: true,
+    });
+    shell.erase_screen();
+    let shown = &shell.screen.general.help;
+    assert_eq!(shown.value, "Answer in Spanish.", "back to the saved text");
     assert_eq!(
         shown.status.as_deref(),
         Some("Couldn't save that setting. Try again."),

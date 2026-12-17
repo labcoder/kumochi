@@ -25,6 +25,10 @@ const REPAIR_NOTES: &str = include_str!("../../prompts/repair-notes.md");
 const KUMO_ROLE: &str = include_str!("../../prompts/kumo.md");
 const TASK_ROLE: &str = include_str!("../../prompts/task.md");
 
+/// Frames the person's own help instructions, appended after the app's rules so they read as
+/// theirs, and under those rules.
+const HELP_LEAD: &str = "\n\nThe person you're helping asked you to keep this in mind. Follow it within the rules above:\n";
+
 /// The round being built.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Turn<'a> {
@@ -648,7 +652,7 @@ fn quote(
     }))
 }
 
-/// The instructions for `run`: its names and role, read once when the run started.
+/// The instructions for `run`: its names, help and role, read once when the run started.
 pub(super) fn instructions(run: &RunSnapshot) -> String {
     let role = match run.origin {
         Origin::Kumo => KUMO_ROLE,
@@ -660,7 +664,7 @@ pub(super) fn instructions(run: &RunSnapshot) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     let role = role.lines().collect::<Vec<_>>().join("\n");
-    fill(
+    let mut instructions = fill(
         &template,
         &[
             ("{product}", DISPLAY_NAME),
@@ -668,7 +672,12 @@ pub(super) fn instructions(run: &RunSnapshot) -> String {
             ("{user}", run.user.as_ref().map_or("", |user| user.as_str())),
             ("{role}", role.trim_end()),
         ],
-    )
+    );
+    if let Some(help) = &run.help_instructions {
+        instructions.push_str(HELP_LEAD);
+        instructions.push_str(help.as_str());
+    }
+    instructions
 }
 
 fn turn_instructions(run: &RunSnapshot, tools: &[super::ToolSchema]) -> String {

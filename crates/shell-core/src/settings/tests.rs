@@ -28,6 +28,7 @@ fn view(assistant: &str, user: Option<&str>) -> SettingsView {
         appearance: kumochi_protocol::message::AppearanceSettings::default(),
         microphone: None,
         warn_on_working_quit: true,
+        help_instructions: None,
     }
 }
 
@@ -68,6 +69,76 @@ fn only_the_shortcut_slots_paired_answer_can_activate_its_write() {
     assert_eq!(settings.shortcut.route().target, Target::Off);
     assert!(settings.receive(Some(5), 5, after, Update::Answer));
     assert_eq!(settings.shortcut.route().target, Target::Default);
+}
+
+#[test]
+fn help_saves_its_draft_once_bounded_and_completes_on_its_answer() {
+    use kumochi_protocol::message::{HelpInstructions, MAX_HELP_CHARS};
+
+    let mut state = connected();
+    let strings = crate::strings::Strings::english();
+    let mut ops = Vec::new();
+    state.change_help("  Answer in Spanish.  ");
+    assert!(state.help_editing());
+    assert!(state.save_help(|op| {
+        ops.push(op);
+        true
+    }));
+    assert_eq!(
+        ops,
+        [SettingsOp::SetHelpInstructions(Some(
+            HelpInstructions::new("Answer in Spanish.").expect("valid")
+        ))]
+    );
+    assert!(state.help_saving());
+    assert!(
+        !state.save_help(|op| {
+            ops.push(op);
+            true
+        }),
+        "one save at a time"
+    );
+
+    // A view arriving before the answer keeps the draft; the answer takes the saved text.
+    state.set_view(state.view().unwrap().clone(), Update::Unsolicited);
+    assert_eq!(
+        state.help_value(),
+        "  Answer in Spanish.  ",
+        "the draft stays"
+    );
+    let mut saved = state.view().unwrap().clone();
+    saved.help_instructions = Some(HelpInstructions::new("Answer in Spanish.").expect("valid"));
+    state.set_view(saved.clone(), Update::Answer);
+    assert!(!state.help_saving());
+    assert_eq!(state.help_value(), "Answer in Spanish.");
+
+    // An empty draft clears the instructions, and a draft over the bound sends nothing.
+    state.change_help("   ");
+    assert!(state.save_help(|op| {
+        ops.push(op);
+        true
+    }));
+    assert_eq!(ops.last(), Some(&SettingsOp::SetHelpInstructions(None)));
+    let mut cleared = saved.clone();
+    cleared.help_instructions = None;
+    state.set_view(cleared, Update::Answer);
+    assert_eq!(state.help_value(), "");
+    // Nothing saved and nothing typed sends nothing.
+    assert!(!state.save_help(|_| panic!("nothing to save")));
+    state.set_view(saved, Update::Unsolicited);
+
+    state.change_help(&"é".repeat(MAX_HELP_CHARS + 1));
+    assert!(!state.save_help(|op| {
+        ops.push(op);
+        true
+    }));
+    assert_eq!(
+        state.help_status(&strings).1.as_deref(),
+        Some("Use 2000 characters or fewer.")
+    );
+    state.cancel_help();
+    assert_eq!(state.help_value(), "Answer in Spanish.");
+    assert!(!state.help_editing());
 }
 
 #[test]

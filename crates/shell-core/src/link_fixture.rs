@@ -415,6 +415,7 @@ pub(super) fn settings_view() -> kumochi_protocol::message::SettingsView {
         appearance: kumochi_protocol::message::AppearanceSettings::default(),
         microphone: None,
         warn_on_working_quit: true,
+        help_instructions: None,
     }
 }
 

@@ -48,7 +48,9 @@ pub(crate) use about::{AboutDisplay, Document};
 use connections_view::Mode;
 #[cfg(test)]
 pub(crate) use general::NameDisplay;
-pub(crate) use general::{GeneralDisplay, GeneralPress, LoginBusy, LoginDisplay, NameInput};
+pub(crate) use general::{
+    GeneralDisplay, GeneralPress, HelpInput, LoginBusy, LoginDisplay, NameInput,
+};
 pub(crate) use privacy::{PrivacyDisplay, PrivacyPress};
 #[cfg(test)]
 pub(crate) use voice::Preference;

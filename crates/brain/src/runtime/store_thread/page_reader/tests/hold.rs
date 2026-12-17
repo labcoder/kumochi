@@ -31,6 +31,7 @@ fn prepare(core: &Coordinator, target: Option<ThreadId>) -> StoreOp {
             user: None,
             choice: Some(choice("default", Effort::Low)),
             connection: ConnectionTag(99),
+            help_instructions: None,
         },
         Arc::new(AtomicBool::new(false)),
     )
@@ -377,6 +378,7 @@ fn a_hold_reads_the_exact_saved_choice_on_any_connection() {
                         user: None,
                         choice: default.clone(),
                         connection: ConnectionTag(99),
+                        help_instructions: None,
                     },
                     Arc::new(AtomicBool::new(false)),
                 )

@@ -575,14 +575,15 @@ row and Report a problem wait for updates and problem reports. General (`setting
 reads from the shared settings: both names as fields, which edit, save and cancel through
 shell-core's `Field` drafts as Welcome's do, with no Esc of their own: while a name is unsaved the
 shell hands Esc's order `Panel::SettingsEdit`, so one Esc cancels the edit and the next follows the
-order (stop, clear, then dismiss); Language, English alone; Bar position, which takes the
-tray's position path and so moves the dock; and Quit, the tray's quit with its working-task
-question. The shared Settings picker projection separates exact named positions from custom
+order (stop, clear, then dismiss); the help box, which saves on leaving it, holds its own draft
+in shell-core's `Settings` (not a `Field`) with the same Esc cancel, refuses text over
+`MAX_HELP_CHARS` at the field, and shows a live count and the save's status; Language, English
+alone; Bar position, which takes the tray's position path and so moves the dock; and Quit, the
+tray's quit with its working-task question. The shared Settings picker projection separates exact named positions from custom
 points. A custom point shows **Custom position** and describes its nearest preset without
 selecting it; only an explicit pick requests a save. The projection follows pending and refused
-saves through the existing Settings state. A `GeneralPress` carries a name's text, so Settings
-presses aren't `Copy`, and its Debug
-prints only lengths. Show in the taskbar isn't drawn: NativeShell has no taskbar entry to show.
+saves through the existing Settings state. A `GeneralPress` carries a name's or the help box's
+text, so Settings presses aren't `Copy`, and its Debug prints only lengths. Show in the taskbar isn't drawn: NativeShell has no taskbar entry to show.
 **Open when Windows starts** is a switch over the system's own sign-in entry, its only record:
 nothing is saved beside it, so a choice the user made in Task Manager is what the row reads.
 

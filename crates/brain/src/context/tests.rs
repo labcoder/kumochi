@@ -2,8 +2,8 @@
 //! runs under an exact bound, and nothing raw in `Debug`.
 
 use kumochi_protocol::message::{
-    AssistantName, Effort, EventId, ModelChoice, ModelSlug, PageEventKind, RunId, ThreadId,
-    UserName,
+    AssistantName, Effort, EventId, HelpInstructions, MAX_HELP_CHARS, ModelChoice, ModelSlug,
+    PageEventKind, RunId, ThreadId, UserName,
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -172,7 +172,14 @@ fn snapshot(origin: Origin, user: Option<&str>) -> RunSnapshot {
             connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
         }),
         connection: ConnectionTag(7),
+        help_instructions: None,
     }
+}
+
+/// `snapshot` with the person's help instructions.
+fn with_help(mut snapshot: RunSnapshot, help: &str) -> RunSnapshot {
+    snapshot.help_instructions = Some(HelpInstructions::new(help).expect("valid help"));
+    snapshot
 }
 
 fn call(id: &str) -> CallId {
@@ -442,6 +449,66 @@ fn the_names_in_settings_win_over_names_in_earlier_turns() {
             "user: {instructions}"
         );
     }
+}
+
+#[test]
+fn the_help_box_joins_the_instructions_whole_and_an_empty_one_adds_nothing() {
+    use kumochi_protocol::message::ConnectionKind;
+
+    let mut world = world("ctx-help");
+    let main = world.main;
+    let (_, current) = world.run(Some(main), "ask", None);
+    // The Claude Code route adds no repair notes, so the two builds differ only by the help text.
+    let run = || {
+        let mut run = snapshot(Origin::Kumo, None);
+        run.choice.as_mut().expect("choice").connection = ConnectionKind::ClaudeCode;
+        run
+    };
+    let plain = world
+        .build(&run(), (main, current), Supplied::default(), BOUND)
+        .expect("built");
+    // Empty is no change: with none saved, the instructions carry no help at all.
+    assert!(
+        !plain.request.instructions.contains("keep this in mind"),
+        "no help framing without help"
+    );
+
+    let longest = "é".repeat(MAX_HELP_CHARS);
+    let helped = world
+        .build(
+            &with_help(run(), &longest),
+            (main, current),
+            Supplied::default(),
+            BOUND,
+        )
+        .expect("built");
+    let base = &plain.request.instructions;
+    let added = helped
+        .request
+        .instructions
+        .strip_prefix(base)
+        .expect("the app's instructions are unchanged and first");
+    assert_eq!(added.matches(&longest).count(), 1, "the whole text, once");
+    assert!(added.ends_with(&longest), "never cut: {added:?}");
+    assert!(!added.contains('{'), "no placeholder is read as one");
+
+    // A task's role gets it too, from the same builder.
+    let (task, task_run) = world.run(None, "task ask", None);
+    let tasked = world
+        .build(
+            &with_help(snapshot(Origin::Task(task), None), "Answer in Spanish."),
+            (task, task_run),
+            Supplied::default(),
+            BOUND,
+        )
+        .expect("built");
+    assert!(tasked.request.instructions.contains("Answer in Spanish."));
+    assert!(
+        tasked
+            .request
+            .instructions
+            .contains("This conversation is a task")
+    );
 }
 
 #[test]
@@ -2824,6 +2891,56 @@ fn a_screenshot_arrives_before_its_purpose_on_each_route() {
 
 /// What each route is sent of the drawing line, read from the bytes it sends: the Responses
 /// request's line, Claude Code's seed and the Anthropic key's Messages body.
+#[test]
+fn every_engine_carries_the_help_instructions() {
+    use crate::engines::{anthropic, chat, claude_code, responses};
+    use kumochi_protocol::message::ConnectionKind;
+
+    const FIRST: &str = "Answer in Spanish, briefly.";
+    const SECOND: &str = "Keep code in English.";
+    let request = |connection| {
+        let mut choice = snapshot(Origin::Kumo, None).choice.expect("choice");
+        choice.connection = connection;
+        ModelRequest {
+            choice: Some(choice),
+            instructions: format!("The app's rules.\n\n{FIRST}\n{SECOND}"),
+            input: vec![message(Role::User, "hola")],
+            tools: Vec::new(),
+        }
+    };
+    for connection in [
+        ConnectionKind::ChatGpt,
+        ConnectionKind::AnthropicKey,
+        ConnectionKind::ClaudeCode,
+        ConnectionKind::LocalChat,
+    ] {
+        let request = request(connection);
+        let wire = match connection {
+            ConnectionKind::ChatGpt => responses::body(&request)
+                .expect("Responses body")
+                .to_string(),
+            ConnectionKind::AnthropicKey => {
+                let (body, _) =
+                    anthropic::encode::body(&request, ConnectionTag(7)).expect("Messages body");
+                String::from_utf8(body.sent().to_vec()).expect("utf-8")
+            }
+            ConnectionKind::ClaudeCode => {
+                String::from_utf8(claude_code::seed::encode(&request)).expect("utf-8")
+            }
+            ConnectionKind::LocalChat => String::from_utf8(
+                chat::encode(&ModelSlug::new("local-model").expect("slug"), &request)
+                    .expect("chat body")
+                    .json()
+                    .to_vec(),
+            )
+            .expect("utf-8"),
+        };
+        for line in [FIRST, SECOND] {
+            assert_eq!(wire.matches(line).count(), 1, "{connection:?}: {line}");
+        }
+    }
+}
+
 #[test]
 fn a_route_without_screen_pictures_is_sent_no_screen_scene() {
     use kumochi_protocol::message::ConnectionKind;
