@@ -868,10 +868,13 @@ Where the settings live is the profile's `erase::Settings`: `Apart`, a roaming f
 on Windows, or `Local`, the local folder itself, on the Mac, where the configuration and data
 folders are one. Under `Local` the local sweep treats `config.toml` and its side files as the
 roaming sweep treats its folder: they go, except a kept models' listing, and stay, reported, while
-what's kept can't be told. On the Mac the checks go through storage's macOS file operations, which
-hold each folder's chain and work through its descriptor. A hold there doesn't stop a rename or a
-deletion, and closing one drops this process's record locks on that file, SQLite's included; an
-erase runs only under the profile lock, so no other process opens the authority meanwhile.
+what's kept can't be told. Mac maintenance borrows the same product directory the session
+locked. Marker writes, model and settings reads, replacement of the kept listing, the Claude
+Code lock and each sweep operation resolve names relative to that held folder. A rename can
+invalidate custody and stop the erase, but cannot redirect it into a new product at the old
+path. The held SQLite VFS also uses that directory for the authority and its side files.
+It owns their opens; the erase checks their metadata without closing a second file descriptor,
+which would release SQLite's record locks on macOS.
 
 A complete erase keeps the admitted roaming root in place. It must be readable and empty except
 for the one-key `config.toml` when there are models to keep. The local folder retains only the

@@ -1430,6 +1430,159 @@ mod ordinary {
         SessionCustody::bootstrap_at(support)
     }
 
+    #[test]
+    fn live_erase_markers_never_land_in_a_replacement_product() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        use crate::erase::{self, Models};
+
+        let scratch = Scratch::trusted("erase-marker-custody");
+        let support = scratch.dir();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(support)
+            .expect("a private Support fixture");
+        let custody = custody_at(support).expect("fixture custody");
+        let profile = custody.lend().expect("its profile");
+        let local = profile.data_dir();
+        erase::mark_profile(&profile, Models::Keep).expect("record consent in the held profile");
+        erase::confirm_remote(&profile).expect("confirm for the held profile");
+        assert!(
+            matches!(erase::owed_profile(&profile), Ok(Some(owed)) if owed.models == Models::Keep)
+        );
+
+        let moved = support.join("moved");
+        std::fs::rename(local, &moved).expect("move the held profile");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(local)
+            .expect("a private replacement");
+        std::fs::write(local.join("sentinel"), b"replacement").expect("replacement only");
+
+        assert!(erase::mark_profile(&profile, Models::Remove).is_err());
+        assert!(erase::confirm_remote(&profile).is_err());
+        assert!(erase::owed_profile(&profile).is_err());
+        assert_eq!(
+            std::fs::read_dir(local)
+                .expect("replacement entries")
+                .count(),
+            1
+        );
+        assert_eq!(
+            std::fs::read(local.join("sentinel")).expect("replacement left alone"),
+            b"replacement"
+        );
+        assert!(matches!(erase::owed(&moved), Ok(Some(owed)) if owed.models == Models::Keep));
+    }
+
+    #[test]
+    fn moving_the_product_after_the_marker_read_does_not_sweep_its_replacement() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        use crate::connections::vault::fake::FakeStore;
+        use crate::erase::{self, Finalization, Models, Profile, Settings};
+        use crate::platform::credential::PasteStage;
+
+        let scratch = Scratch::trusted("erase-sweep-custody");
+        let support = scratch.dir();
+        let private = |path: &Path| std::fs::DirBuilder::new().mode(0o700).create(path);
+        private(support).expect("a private Support fixture");
+        let custody = custody_at(support).expect("fixture custody");
+        let profile = custody.lend().expect("its profile");
+        let local = profile.data_dir();
+        erase::mark_profile(&profile, Models::Remove).expect("an owed erase");
+        let moved = support.join("moved");
+        let result = erase::run(
+            &profile,
+            &Profile {
+                settings: Settings::Local,
+                claude: local.to_owned(),
+            },
+            Models::Keep,
+            FakeStore::default(),
+            PasteStage::Shared,
+            "erase-sweep-custody",
+            || {
+                std::fs::rename(local, &moved)?;
+                private(local)?;
+                std::fs::write(local.join("sentinel"), b"replacement")
+            },
+            &mut Finalization::default(),
+        );
+        assert!(
+            result.is_err(),
+            "a moved product cannot complete the handover"
+        );
+        assert_eq!(
+            std::fs::read_dir(local)
+                .expect("replacement entries")
+                .count(),
+            1
+        );
+        assert_eq!(
+            std::fs::read(local.join("sentinel")).expect("replacement left alone"),
+            b"replacement"
+        );
+        assert!(matches!(erase::owed(&moved), Ok(Some(owed)) if owed.models == Models::Remove));
+    }
+
+    #[test]
+    fn maintenance_proves_credentials_through_the_custody_bound_authority() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        use crate::connections::authority::Missing;
+        use crate::connections::vault::{Vault, fake::FakeStore};
+        use crate::erase::{self, Finalization, Models, Profile, Settings};
+        use crate::platform::credential::PasteStage;
+
+        if crate::test_support::ran_in_child(
+            "startup::parent_bound::tests::ordinary::maintenance_proves_credentials_through_the_custody_bound_authority",
+        ) {
+            return;
+        }
+        let scratch = Scratch::trusted("erase-held-authority");
+        let support = scratch.dir();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(support)
+            .expect("a private Support fixture");
+        let custody = custody_at(support).expect("fixture custody");
+        let profile = custody.lend().expect("its profile");
+        let store = FakeStore::default();
+        let service = "erase-held-authority";
+        let mut vault = Vault::with_lock(
+            store.clone(),
+            PasteStage::Shared,
+            service,
+            Arc::clone(&profile),
+            Missing::Create,
+        )
+        .expect("fixture authority");
+        vault.save_anthropic_key(b"fixture").expect("fixture key");
+        drop(vault);
+        assert_eq!(store.names().len(), 1);
+        erase::mark_profile(&profile, Models::Remove).expect("an owed erase");
+        assert_eq!(
+            erase::run(
+                &profile,
+                &Profile {
+                    settings: Settings::Local,
+                    claude: profile.data_dir().to_owned(),
+                },
+                Models::Keep,
+                store.clone(),
+                PasteStage::Shared,
+                service,
+                || Ok(()),
+                &mut Finalization::default(),
+            ),
+            Ok(0)
+        );
+        assert_eq!(store.names().len(), 0);
+        assert!(!profile.authority_path().exists());
+        assert!(matches!(erase::owed_profile(&profile), Ok(None)));
+    }
+
     #[tokio::test]
     async fn an_erase_attempt_refuses_a_replacement_before_starting_the_worker() {
         use std::os::unix::fs::DirBuilderExt as _;

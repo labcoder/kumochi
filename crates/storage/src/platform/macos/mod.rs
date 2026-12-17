@@ -1,4 +1,5 @@
 mod anchored_models;
+mod erase;
 mod files;
 mod folders;
 mod instance;

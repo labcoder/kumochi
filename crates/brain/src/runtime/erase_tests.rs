@@ -218,8 +218,8 @@ async fn a_failed_marker_is_failed_only_when_none_was_written() {
     let mut brain = erasable(&scratch);
     let key = fenced(&mut brain, 5);
     assert_eq!(
-        brain.record_erase_by(key, |local, models| {
-            crate::erase::mark(local, models).expect("the marker is made");
+        brain.record_erase_by(key, |profile, models| {
+            crate::erase::mark_profile(profile, models).expect("the marker is made");
             Err(Untrusted::Io)
         }),
         [Effect::Control(answered(5, EraseState::Restarting))]

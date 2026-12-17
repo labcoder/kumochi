@@ -62,6 +62,11 @@ impl SessionCustody {
         Some(Arc::new(SessionLock::lent(Loan(Arc::clone(lock)))))
     }
 
+    #[cfg(test)]
+    pub(crate) fn lend_fixture(&self) -> Option<Arc<SessionLock>> {
+        self.lend()
+    }
+
     /// The held lock, for the erase gate's read and the log's folder; a token custody holds none.
     pub(in crate::startup) fn lock(&self) -> Option<&platform::InstanceLock> {
         self.held.as_deref()

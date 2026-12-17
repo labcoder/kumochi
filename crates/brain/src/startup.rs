@@ -575,8 +575,7 @@ fn attempts(
                 remaining.add(Category::Other);
                 return EraseState::Incomplete { remaining };
             }
-            let remote_confirmed =
-                *remote_confirmed.get_or_init(|| erase::remote_confirmed(lock.data_dir()));
+            let remote_confirmed = *remote_confirmed.get_or_init(|| erase::remote_confirmed(&lock));
             let mut finalization = finalization
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -598,7 +597,7 @@ fn erase_profile(
     models: erase::Models,
     finalization: &mut erase::Finalization,
 ) -> Result<u32, Remaining> {
-    if let Some(result) = finalization.resume(lock.data_dir()) {
+    if let Some(result) = finalization.resume(lock) {
         return result;
     }
     let credentials = platform::credential::admitted_store();
