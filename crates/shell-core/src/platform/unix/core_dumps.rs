@@ -36,7 +36,7 @@ fn set_zero() -> io::Result<()> {
 }
 
 /// `RLIMIT_CORE`'s soft and hard values.
-pub(super) fn core_limit() -> io::Result<(libc::rlim_t, libc::rlim_t)> {
+pub(in crate::platform) fn core_limit() -> io::Result<(libc::rlim_t, libc::rlim_t)> {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,

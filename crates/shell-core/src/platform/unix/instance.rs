@@ -14,7 +14,7 @@ use crate::platform::ProfileFolder;
 
 /// The profile's folder in Application Support, as [`profile_folder_in`] admits it.
 pub fn profile_folder() -> Option<ProfileFolder> {
-    profile_folder_in(&super::support_dir().ok()?)
+    profile_folder_in(&crate::platform::macos::support_dir().ok()?)
 }
 
 /// This product's folder in `support` when it's there and admitted: held through plain names
@@ -41,7 +41,7 @@ pub(crate) fn read_instance(into: &mut [u8; INSTANCE_LEN]) -> Result<(), ItemErr
 /// another shell of this user and identity holds it. The storage stays with the lock.
 pub(crate) fn try_acquire_instance_lock()
 -> Result<Option<(AdmittedLock, ShellStorage)>, SessionLockError> {
-    try_acquire_under(super::support_dir().ok())
+    try_acquire_under(crate::platform::macos::support_dir().ok())
 }
 
 /// Takes `<SHELL_LOCK>.lock` in the existing product folder under `support` without waiting,

@@ -63,9 +63,9 @@ pub(crate) use connect::{detached::open, handshake_pair};
 #[cfg(windows)]
 pub use kumochi_storage::GateRun;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::PipeClient;
-#[cfg(target_os = "macos")]
 pub use macos::session_id;
+#[cfg(target_os = "macos")]
+pub(crate) use unix::leg::PipeClient;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) use unsupported::PipeClient;
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -97,7 +97,7 @@ pub(crate) use windows::keys::raw::layout_current;
 /// the per-user data root, only while it's there and admitted, held as [`ProfileFolder`]. Reads
 /// the file system, so never on the UI thread.
 #[cfg(target_os = "macos")]
-pub use macos::profile_folder;
+pub use unix::instance::profile_folder;
 
 /// The profile's folder, for the system's file manager to open: this edition's product folder in
 /// the per-user data root, only while it's there and admitted, held as [`ProfileFolder`]. Reads

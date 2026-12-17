@@ -15,7 +15,7 @@ use kumochi_session::{
     BrainAwaitsInit, Channel, ENVELOPE_LEN, MAX_PLAINTEXT, SECRET_LEN, Session, SessionError,
 };
 
-use super::super::NotStarted;
+use super::super::child::NotStarted;
 use super::super::wipes;
 use super::*;
 use crate::instance::FirstTouchError;
@@ -714,7 +714,7 @@ fn a_bounded_write_ends_at_its_deadline_while_the_brain_drains_slowly() {
         (data.stream.as_raw_fd(), libc::SO_SNDBUF),
         (brain.data.as_raw_fd(), libc::SO_RCVBUF),
     ] {
-        super::super::child::set_socket_int(fd, buffer, 8192).expect("buffer size");
+        super::super::pair::set_socket_int(fd, buffer, 8192).expect("buffer size");
     }
     // Less than any send's worth per wake, for a second at most.
     let drained = thread::spawn(move || {
@@ -1094,7 +1094,7 @@ fn a_refused_first_touch_counts_only_within_the_deadline_and_custody() {
     nothing_written(&mut brain_control, &mut brain_data);
 }
 
-const CORE_DUMPS_ENTRY: &str = "platform::macos::leg::tests::core_dumps_entry";
+const CORE_DUMPS_ENTRY: &str = "platform::unix::leg::tests::core_dumps_entry";
 
 /// The re-exec child's exact arguments. The entry does nothing under any others, so a plain
 /// `--ignored` run never lowers the test process's own core limit.
@@ -1108,8 +1108,7 @@ const CORE_DUMPS_RAN: i32 = 87;
 #[test]
 #[ignore = "runs in a re-exec child: it lowers its process's core limit"]
 fn core_dumps_entry() {
-    use super::super::core_dumps::core_limit;
-    use super::super::limit_core_dumps;
+    use crate::platform::unix::core_dumps::{core_limit, limit_core_dumps};
 
     if !std::env::args_os()
         .skip(1)
