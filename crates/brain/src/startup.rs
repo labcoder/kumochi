@@ -294,7 +294,11 @@ impl Lifecycle {
     async fn maintain(
         &mut self,
         profile: &Arc<SessionLock>,
-        erase: impl Fn(&Arc<SessionLock>, erase::Models) -> Result<u32, Remaining>
+        erase: impl Fn(
+            &Arc<SessionLock>,
+            erase::Models,
+            &mut erase::Finalization,
+        ) -> Result<u32, Remaining>
         + Clone
         + Send
         + 'static,
@@ -311,7 +315,11 @@ impl Lifecycle {
     async fn serve_erase(
         &mut self,
         profile: &Arc<SessionLock>,
-        erase_profile: impl Fn(&Arc<SessionLock>, erase::Models) -> Result<u32, Remaining>
+        erase_profile: impl Fn(
+            &Arc<SessionLock>,
+            erase::Models,
+            &mut erase::Finalization,
+        ) -> Result<u32, Remaining>
         + Clone
         + Send
         + 'static,
@@ -544,29 +552,55 @@ enum Checkpoint {
 /// recorded them.
 fn attempts(
     profile: &Arc<SessionLock>,
-    erase_profile: impl Fn(&Arc<SessionLock>, erase::Models) -> Result<u32, Remaining>
+    erase_profile: impl Fn(
+        &Arc<SessionLock>,
+        erase::Models,
+        &mut erase::Finalization,
+    ) -> Result<u32, Remaining>
     + Clone
     + Send
     + 'static,
 ) -> impl FnMut(erase::Models) -> tokio::task::JoinHandle<EraseState> {
-    let remote_confirmed = erase::remote_confirmed(profile.data_dir());
+    let remote_confirmed = Arc::new(std::sync::OnceLock::new());
+    let finalization = Arc::new(std::sync::Mutex::new(erase::Finalization::default()));
     let lock = Arc::clone(profile);
     move |models| {
         let lock = Arc::clone(&lock);
         let erase_profile = erase_profile.clone();
-        tokio::task::spawn_blocking(move || match erase_profile(&lock, models) {
-            Ok(others) => EraseState::Complete {
-                remote_confirmed,
-                others,
-            },
-            Err(remaining) => EraseState::Incomplete { remaining },
+        let remote_confirmed = Arc::clone(&remote_confirmed);
+        let finalization = Arc::clone(&finalization);
+        tokio::task::spawn_blocking(move || {
+            if lock.custody().is_some_and(|custody| !custody.intact()) {
+                let mut remaining = Remaining::default();
+                remaining.add(Category::Other);
+                return EraseState::Incomplete { remaining };
+            }
+            let remote_confirmed =
+                *remote_confirmed.get_or_init(|| erase::remote_confirmed(lock.data_dir()));
+            let mut finalization = finalization
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match erase_profile(&lock, models, &mut finalization) {
+                Ok(others) => EraseState::Complete {
+                    remote_confirmed,
+                    others,
+                },
+                Err(remaining) => EraseState::Incomplete { remaining },
+            }
         })
     }
 }
 
 /// Erases the profile `lock` holds, with the platform's credential store, folders and container,
 /// removing the models when `models` is `Remove`.
-fn erase_profile(lock: &Arc<SessionLock>, models: erase::Models) -> Result<u32, Remaining> {
+fn erase_profile(
+    lock: &Arc<SessionLock>,
+    models: erase::Models,
+    finalization: &mut erase::Finalization,
+) -> Result<u32, Remaining> {
+    if let Some(result) = finalization.resume(lock.data_dir()) {
+        return result;
+    }
     let credentials = platform::credential::admitted_store();
     match (erase_roots(lock.data_dir()), credentials) {
         (Ok(profile), Ok(credentials)) => {
@@ -579,6 +613,7 @@ fn erase_profile(lock: &Arc<SessionLock>, models: erase::Models) -> Result<u32, 
                 stage,
                 CREDENTIAL_SERVICE,
                 || platform::Container::delete(VOICE_CONTAINER),
+                finalization,
             )
         }
         (roots, credentials) => {
@@ -650,9 +685,8 @@ fn open_state_held(
     acquired: &mut bool,
 ) -> Result<OpenedState, BrainError> {
     let folder = profile.data_dir().to_owned();
-    // shortcut: a parent-bound start can't run an owed erase, so it refuses to open; run it here
-    // when this platform's credential store can name every entry. Custody's loan reads through
-    // its held chain, as the erase gate did; a test's own lock reads its folder by pathname.
+    // The ordinary open rechecks for an erase recorded after the startup gate. Custody reads
+    // through its held chain; a test's own lock reads its folder by pathname.
     parent_bound::erase_gate(
         &profile
             .custody()
