@@ -24,6 +24,8 @@ mod tests {
     use crate::speech::wire::{SpeechFault, SpeechReply};
     use crate::supervise::write_message;
 
+    const NO_BYTES: [u8; 0] = [];
+
     fn frame(request: &SpeechRequest) -> Vec<u8> {
         let mut bytes = Vec::new();
         write_message(&mut bytes, 7, request, Speech::MAX_REQUEST).unwrap();
@@ -50,7 +52,7 @@ mod tests {
                 read_request(&mut reply, Speech::MAX_REPLY).unwrap(),
                 Some((7, SpeechReply::Unloaded))
             );
-            assert_eq!(reply, &[] as &[u8]);
+            assert_eq!(reply, NO_BYTES);
         }
     }
 
@@ -72,7 +74,7 @@ mod tests {
                 serve(&mut frame(&request).as_slice(), &mut output),
                 Err(FrameError::Io(error)) if error.kind() == io::ErrorKind::InvalidData
             ));
-            assert_eq!(output, [] as [u8; 0]);
+            assert_eq!(output, NO_BYTES);
         }
     }
 }
