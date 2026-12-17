@@ -1,10 +1,11 @@
 //! The stage thread's host on the Mac (docs/development/render.md): a generation of the stage's
 //! one `Remote`, kept in a stage-thread local so its generations and its occlusion outlive each
 //! host, the `CAMetalLayer` wgpu's surface draws to, and the transaction it is made and its
-//! surface configured in. Every op on the panel itself runs on main. No Mac build opens one yet.
+//! surface configured in. Every op on the panel itself runs on main.
 
 use std::{
     cell::{Cell, RefCell},
+    marker::PhantomData,
     time::Instant,
 };
 
@@ -24,10 +25,10 @@ use crate::stage::{HostFailure, OpenFailure, Opened, Stack};
 #[cfg(test)]
 mod tests;
 
-/// Whether this build may open a host panel. None does until first light's checklist
-/// (docs/development/render.md) has run on the window server; until then every open answers
-/// `Window`, with nothing made and nothing posted to main.
-pub(crate) const HOSTING: bool = false;
+/// Whether this build may open a host panel: on since first light's replay drew through one
+/// (docs/development/render.md). While it is false every open answers `Window`, with nothing made
+/// and nothing posted to main.
+pub(crate) const HOSTING: bool = true;
 
 /// No panel was made, or none is left.
 const WINDOW: OpenFailure = OpenFailure {
@@ -103,8 +104,9 @@ pub(crate) fn surface(
 }
 
 /// Runs `configure` once, on this thread, so the caller's error scope sees its errors, inside one
-/// explicit transaction with implicit actions off, as every write this thread makes to the layer
-/// is: it has no run loop to commit an implicit one. After it, and inside the transaction, the layer's acquire is bounded.
+/// explicit transaction with implicit actions off, as every property write this thread makes to
+/// the layer is: it has no run loop to commit an implicit one. After it, and inside the
+/// transaction, the layer's acquire is bounded.
 pub(crate) fn configure(surface: &wgpu::Surface<'_>, configure: impl FnOnce()) {
     let _committed = Transaction::begin();
     configure();
@@ -112,13 +114,14 @@ pub(crate) fn configure(surface: &wgpu::Surface<'_>, configure: impl FnOnce()) {
 }
 
 /// An explicit transaction with implicit actions off, committed when it drops, an unwind's
-/// included, so no path leaves this thread's transaction open.
-struct Transaction;
+/// included, so no path leaves this thread's transaction open. Not `Send`: a transaction is its
+/// thread's, so the commit runs where the begin did.
+struct Transaction(PhantomData<*const ()>);
 
 impl Transaction {
     fn begin() -> Self {
         panel::begin();
-        Self
+        Self(PhantomData)
     }
 }
 
