@@ -610,8 +610,11 @@ authentication and billing categories, instead of deriving a cause from the noti
 The Messages 401 keeps the post's exact send key as it retires the credential. Claude Code's
 sign-out is only a confirmed Status result after the seed.
 
-A dev build caps its requests with `KUMOCHI_LIVE_BUDGET` (`Budget::from_env`); a release build
-has no cap. Each round is one start; the coordinator's tool loop starts the next, unless a clean
+A dev build caps its requests with `KUMOCHI_LIVE_BUDGET` (`Budget::from_env`), except the macOS
+first-light start, whose brain has an empty environment and so no cap; a release build has none
+either. A round refused for a spent budget is saved with the `LiveBudgetSpent` cause, on every
+route and for inline compaction too, and never claims a delivery the run can't prove. Each round
+is one start; the coordinator's tool loop starts the next, unless a clean
 draw-only round ended the run (runs.md, "The tool loop").
 
 ## The Claude Code stream

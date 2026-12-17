@@ -670,6 +670,52 @@ fn a_refused_anthropic_compaction_fails_the_run_with_its_reason() {
     );
 }
 
+/// A compaction refused for a spent budget keeps the budget as history's cause, and its summary
+/// text is never taken as delivery of the user's turn.
+#[test]
+fn a_spent_compaction_keeps_the_budget_cause_and_no_user_delivery() {
+    use kumochi_protocol::message::{DeliveryProof, HistoryFailure, HistoryFailureCause};
+
+    use crate::connections::model::error::Failure as Responses;
+    use crate::engines::EngineFailure;
+
+    let mut core = compacting();
+    assert_eq!(core.handle(ready(2)), Ok(granted(2)));
+    assert_eq!(
+        core.handle(engine(
+            super::engine_key(&core, R),
+            TurnEvent::TextDelta("a summary so far".into()),
+        )),
+        Ok(Vec::new())
+    );
+    let effects = core
+        .handle(engine(
+            super::engine_key(&core, R),
+            TurnEvent::Finished(Finish::Failed(EngineFailure::Stream(Responses::Spent))),
+        ))
+        .expect("the current run");
+    let ended = effects
+        .iter()
+        .find(|effect| {
+            matches!(
+                effect,
+                Effect::Store(crate::coordinator::StoreOp::EndRun { .. })
+            )
+        })
+        .expect("the run ends");
+    assert_eq!(
+        ended,
+        &super::end_run(
+            None,
+            None,
+            super::RunEnd::Failed(Failure::Connection(HistoryFailure {
+                cause: HistoryFailureCause::LiveBudgetSpent,
+                delivery: DeliveryProof::NotSent,
+            }))
+        )
+    );
+}
+
 /// OSC-840: a key the account found refused ends the run compacting on it with the rejected-key
 /// notice, whether the account's word or the round's own 401 comes first; the route change after
 /// it is quiet.

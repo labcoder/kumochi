@@ -3002,11 +3002,6 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
             "I’ve been signed out of Claude Code.",
             Some("Sign in again"),
         ),
-        (
-            HistoryFailureCause::LiveBudgetSpent,
-            "The test request budget for this session is used up. Relaunch to reset it.",
-            None,
-        ),
     ] {
         let mut m = stored(&[(not_accepted(cause), MINE)]);
         let mut expected = vec!["Copy", "Jan 1, 1970", MINE, "Not delivered", sentence];
@@ -3019,6 +3014,24 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
             assert!(m.inputs.is_empty(), "{fix} asks the core for nothing");
         }
     }
+    let unproven = PageEventKind::ConnectionFailed {
+        failure: HistoryFailure {
+            cause: HistoryFailureCause::LiveBudgetSpent,
+            delivery: DeliveryProof::Unproven,
+        },
+        screen: None,
+    };
+    let mut m = stored(&[(unproven, MINE)]);
+    let mut expected = vec![
+        "Ask again",
+        "Copy",
+        "Jan 1, 1970",
+        "Something went wrong. Kumo may already have started on this.",
+        "I ran out of test requests for this session. Relaunching resets it.",
+        MINE,
+    ];
+    expected.sort_unstable();
+    assert_eq!(m.words(), expected, "a spent budget keeps its cause");
     let m = stored(&[(PageEventKind::FailedUser, MINE)]);
     assert_eq!(
         m.words(),
