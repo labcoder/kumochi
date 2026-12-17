@@ -88,7 +88,7 @@ jobs:
       - name: macOS worker custody tests
         run: >-
           cargo test --locked --offline --no-fail-fast
-          -p kumochi-brain --lib platform::process::
+          -p kumochi-brain --lib platform::unix::process::
       - name: Mac model facade, model download and GPU voice load tests
         run: >-
           cargo test --locked --offline --no-fail-fast
