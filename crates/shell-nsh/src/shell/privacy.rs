@@ -85,6 +85,7 @@ impl Shell {
                     session.grant(credit);
                 }
                 self.chat.main_cleared(thread);
+                self.send_preview_cancels();
                 self.typed_gave_way(Instant::now());
                 Some(Text::ClearChatDone)
             }

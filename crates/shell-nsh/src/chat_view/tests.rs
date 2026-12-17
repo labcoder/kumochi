@@ -285,7 +285,7 @@ impl Mounted {
                 );
             }
         });
-        chat.fixture_input(Input::Enter);
+        chat.fixture_input(&Input::Enter);
         let (changes, feed) = async_channel::unbounded();
         let (send, inputs) = async_channel::unbounded();
         let connections = Rc::new(Cell::new(0));
@@ -606,7 +606,7 @@ impl Mounted {
                 edge, expected,
                 "an unmarked cell still reports the reader's edge"
             );
-            self.chat.fixture_input(input);
+            self.chat.fixture_input(&input);
             input = self
                 .inputs
                 .try_recv()
@@ -624,7 +624,7 @@ impl Mounted {
             self.inputs.is_empty(),
             "no duplicate reading for this scroll"
         );
-        self.chat.fixture_input(input);
+        self.chat.fixture_input(&input);
         at
     }
 
@@ -646,7 +646,7 @@ impl Mounted {
             self.inputs.is_empty(),
             "no anchor until fresh geometry arrives"
         );
-        self.chat.fixture_input(input);
+        self.chat.fixture_input(&input);
     }
 
     fn stale_size_reading(&mut self, sample: ReaderScrollEvent) -> HistoryAnchor {
@@ -701,6 +701,37 @@ impl Mounted {
             .collect();
         words.sort_unstable();
         words
+    }
+
+    /// The mounted text node whose words contain `needle`.
+    fn word(&self, needle: &str) -> NodeId {
+        self.text
+            .iter()
+            .find_map(|(&id, text)| {
+                (!text.text.is_empty()
+                    && self.core.measure(id).is_some()
+                    && text.text.contains(needle))
+                .then_some(id)
+            })
+            .unwrap_or_else(|| panic!("no mounted text has {needle:?}"))
+    }
+
+    /// `node` and each ancestor above it, nearest first.
+    fn above(&self, node: NodeId) -> Vec<NodeId> {
+        let mut chain = vec![node];
+        while let Some(parent) = self.parents.get(chain.last().expect("a node")) {
+            chain.push(*parent);
+        }
+        chain
+    }
+
+    /// The nearest ancestor `a` shares with `b`.
+    fn shared(&self, a: NodeId, b: NodeId) -> NodeId {
+        let above = self.above(b);
+        self.above(a)
+            .into_iter()
+            .find(|node| above.contains(node))
+            .expect("a mounted tree reaches one root")
     }
 
     fn button(&self, label: &str) -> Option<NodeId> {
@@ -1274,7 +1305,7 @@ fn latest_returns_to_the_true_end_without_following_a_reader_near_it() {
     m.press("Kumo is answering ↓");
     let input = m.inputs.try_recv().expect("Latest requests the true end");
     assert!(matches!(input, Input::Latest));
-    m.chat.fixture_input(input);
+    m.chat.fixture_input(&input);
     assert!(
         m.inputs.is_empty(),
         "one request to return to the newest page"
@@ -1297,7 +1328,7 @@ fn latest_returns_to_the_true_end_without_following_a_reader_near_it() {
         .try_recv()
         .expect("Latest changes the history owner's reading intent");
     assert!(matches!(input, Input::Latest));
-    m.chat.fixture_input(input);
+    m.chat.fixture_input(&input);
     m.chat.fixture_update(|threads, _| {
         assert!(
             threads.requests().is_empty(),
@@ -1370,7 +1401,7 @@ fn arrived(m: &mut Mounted) {
         panic!("arriving at the end follows it");
     };
     assert!(m.inputs.is_empty(), "one arrival");
-    m.chat.fixture_input(input);
+    m.chat.fixture_input(&input);
 }
 
 struct ThumbHost {
@@ -1609,7 +1640,7 @@ fn a_failed_history_read_offers_retry_until_the_page_is_read_or_history_goes_off
     let retry = m.inputs.try_recv().expect("Try again retries history");
     assert!(matches!(retry, Input::Retry));
     assert!(m.inputs.is_empty());
-    m.chat.fixture_input(retry);
+    m.chat.fixture_input(&retry);
     m.change(Change::Publish);
     assert_eq!(m.words(), ["Loading messages…"]);
     m.chat
@@ -1876,7 +1907,7 @@ fn an_unmarked_native_gesture_remeasures_before_the_scroll_report_and_keeps_its_
     );
     while let Ok(input) = m.inputs.try_recv() {
         assert!(!matches!(input, Input::Scrolled(_, Reading::Following, _)));
-        m.chat.fixture_input(input);
+        m.chat.fixture_input(&input);
     }
     check_unmarked_gestures_in_stored_answer(&mut m);
 }
@@ -1969,7 +2000,7 @@ fn two_unmeasured_gestures_across_a_row_boundary_cannot_advance_the_verified_fal
         assert!(
             matches!(input, Input::Scrolled(map, Reading::Paused, HistoryEdge::Inside) if map == mapping)
         );
-        m.chat.fixture_input(input);
+        m.chat.fixture_input(&input);
     }
     assert!(
         m.inputs.is_empty(),
@@ -2023,7 +2054,7 @@ fn page_down_walks_an_evicted_edge_but_follows_at_the_true_end() {
             ),
             "PageDown at the true end cannot pause the reader"
         );
-        m.chat.fixture_input(input);
+        m.chat.fixture_input(&input);
     }
     m.chat.fixture_update(|_, runs| {
         runs.apply_state(RunId(7), MAIN, Phase::Answering, None);
@@ -2077,7 +2108,7 @@ fn page_down_walks_an_evicted_edge_but_follows_at_the_true_end() {
                         "PageDown cannot request older history"
                     );
                 }
-                m.chat.fixture_input(input);
+                m.chat.fixture_input(&input);
             }
             if let Some(reading) = edge_reading {
                 return reading;
@@ -2152,7 +2183,7 @@ fn older_pages_through_a_short_notice_only_window_then_a_short_message_window() 
         input,
         Input::Scrolled(_, Reading::Paused, HistoryEdge::Older)
     ));
-    m.chat.fixture_input(input);
+    m.chat.fixture_input(&input);
     m.chat
         .fixture_update(|threads, _| reply(threads, &older(Some(80)), 79..=79, Some(79)));
     m.change(Change::Publish);
@@ -2177,7 +2208,7 @@ fn older_pages_through_a_short_notice_only_window_then_a_short_message_window() 
             )
         );
         assert!(m.inputs.is_empty(), "one receipt at each stage");
-        m.chat.fixture_input(input);
+        m.chat.fixture_input(&input);
     };
     accept(&mut m, HistoryEdge::Inside);
     m.press("Older messages");
@@ -2205,7 +2236,7 @@ fn retiring_hidden_chat_drops_mounted_history_and_live_text_without_a_display_fr
     });
     m.change(Change::Publish);
     m.change(Change::Active(false));
-    m.chat.fixture_input(Input::Leave);
+    m.chat.fixture_input(&Input::Leave);
     let sensitive = [
         "Row 7 with text that wraps at a narrow width.",
         "private preview",
@@ -2740,7 +2771,7 @@ pub(crate) fn stored_chat(events: &[(PageEventKind, &str)]) -> Chat {
         threads.connected();
         threads.show_for(Some(MAIN));
     });
-    chat.fixture_input(Input::Enter);
+    chat.fixture_input(&Input::Enter);
     chat.fixture_update(|threads, _| page(threads, events));
     chat
 }
@@ -3516,4 +3547,261 @@ fn a_stopped_tasks_note_reads_its_words_and_carry_on_sends_its_event() {
     m.chat.note_refused_for_tests(EventId(2), refused);
     m.change(Change::Publish);
     assert!(m.words().contains(&busy));
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one click in the second part of a stored answer, and which part shows it"
+)]
+#[test]
+fn a_multipart_answers_card_shows_only_under_the_part_that_linked_it() {
+    use kumochi_protocol::preview::PreviewText;
+    use kumochi_shell_core::threads::chat::RowKey;
+    use nsh_core::desktop::{DesktopCommand, MenuItem};
+    use nsh_core::keymap::Modifiers;
+    use nsh_core::{ContextMenuEvent, ROOT_ID};
+
+    use crate::platform::shell::chat::PreviewShown;
+
+    const LINK: &str = "https://start.example/guide";
+    let run = RunId(7);
+    let part = |id, text: &str| PageEvent {
+        id: EventId(id),
+        created_ms: 0,
+        run: Some(run),
+        kind: PageEventKind::AssistantText,
+        text: text.to_owned(),
+        cut: false,
+    };
+    let mut m = Mounted::new(0);
+    m.chat.fixture_update(|threads, _| {
+        let request = request(threads, &older(None));
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events: vec![
+                    part(1, "First the plan."),
+                    part(2, &format!("Then the link: [the guide]({LINK}).")),
+                ],
+                next: None,
+            },
+            1,
+        );
+    });
+    m.change(Change::Publish);
+    let link = m
+        .text
+        .values()
+        .flat_map(|t| {
+            t.link_hrefs.iter().map(move |href| {
+                (
+                    href.href.to_string(),
+                    t.links[usize::try_from(href.link).expect("a link index fits")].node,
+                )
+            })
+        })
+        .find_map(|(href, node)| (href == LINK).then_some(node))
+        .expect("the guide link is mounted");
+    let at = point(px(1.0), px(1.0));
+    assert!(m.core.component_event(
+        link,
+        EventKind::ContextMenu,
+        &EventPayload::ContextMenu(ContextMenuEvent::new(at, at, Modifiers::default(), None))
+    ));
+    let mut menu = None;
+    m.flush_with_mounts(Frames::Advance, |item| {
+        if let MountItem::Command {
+            command: Command::Desktop(command),
+            ..
+        } = item
+            && let DesktopCommand::PopupMenu { items, .. } = command.as_ref()
+        {
+            menu = Some(items.to_vec());
+        }
+    });
+    let wanted = crate::words::catalog().get(kumochi_shell_core::strings::Text::ChatLoadPreview);
+    let load = menu
+        .expect("the link's menu was asked of the platform")
+        .iter()
+        .find_map(|item| match item {
+            MenuItem::Action(action)
+                if {
+                    let label: &str = &action.label;
+                    label == wanted.as_str()
+                } =>
+            {
+                Some(action.id)
+            }
+            _ => None,
+        })
+        .expect("Load preview is in the menu");
+    assert!(m.core.component_event(
+        ROOT_ID,
+        EventKind::Menu,
+        &EventPayload::Map(vec![("id", PayloadValue::Number(f64::from(load)))])
+    ));
+    m.settle();
+    let key = RowKey::Event(EventId(2));
+    let Ok(Input::LoadPreview { key: asked, url }) = m.inputs.try_recv() else {
+        panic!("Load preview asks for the clicked link");
+    };
+    assert_eq!((asked, url.as_str()), (key, LINK));
+    m.chat.fixture_preview(
+        key,
+        LINK,
+        PreviewShown::Loaded(PreviewText {
+            title: Some("The guide".into()),
+            description: None,
+            host: Some("final.example".into()),
+        }),
+    );
+    m.change(Change::Publish);
+    let words = m.words();
+    assert_eq!(
+        words
+            .iter()
+            .filter(|word| **word == "final.example")
+            .count(),
+        1,
+        "one card, under the part that linked it: {words:?}"
+    );
+    let owner = m.shared(m.word("final.example"), m.word("Then the link"));
+    assert!(
+        !m.above(m.word("First the plan.")).contains(&owner),
+        "the card is under part 2's row, not part 1's"
+    );
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one click through the menu, one answer, and what the row shows"
+)]
+#[test]
+fn a_load_preview_click_shows_the_answered_host_and_title_without_remounting_its_row() {
+    use kumochi_protocol::preview::PreviewText;
+    use kumochi_shell_core::strings::Text;
+    use kumochi_shell_core::threads::chat::RowKey;
+    use nsh_core::desktop::{DesktopCommand, MenuItem};
+    use nsh_core::keymap::Modifiers;
+    use nsh_core::{ContextMenuEvent, ROOT_ID};
+
+    use crate::platform::shell::chat::PreviewShown;
+    use crate::words::catalog;
+
+    const LINK: &str = "https://start.example/guide";
+    let row = || PageEvent {
+        id: EventId(1),
+        created_ms: 0,
+        run: None,
+        kind: PageEventKind::AssistantText,
+        text: format!("Read [the guide]({LINK}) today."),
+        cut: false,
+    };
+    let page_with_link = |threads: &mut Threads| {
+        let request = request(threads, &older(None));
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events: vec![row()],
+                next: None,
+            },
+            1,
+        );
+    };
+    let mut m = Mounted::new(0);
+    m.chat.fixture_update(|threads, _| page_with_link(threads));
+    m.change(Change::Publish);
+    let link = m
+        .text
+        .values()
+        .flat_map(|t| {
+            t.link_hrefs.iter().map(move |href| {
+                (
+                    href.href.to_string(),
+                    t.links[usize::try_from(href.link).expect("a link index fits")].node,
+                )
+            })
+        })
+        .find_map(|(href, node)| (href == LINK).then_some(node))
+        .expect("the guide link is mounted");
+
+    // A right click on the link asks the platform for its menu; choose Load preview.
+    let at = point(px(1.0), px(1.0));
+    assert!(
+        m.core.component_event(
+            link,
+            EventKind::ContextMenu,
+            &EventPayload::ContextMenu(ContextMenuEvent::new(at, at, Modifiers::default(), None))
+        ),
+        "the link opens its menu"
+    );
+    let mut menu = None;
+    m.flush_with_mounts(Frames::Advance, |item| {
+        if let MountItem::Command {
+            command: Command::Desktop(command),
+            ..
+        } = item
+            && let DesktopCommand::PopupMenu { items, .. } = command.as_ref()
+        {
+            menu = Some(items.to_vec());
+        }
+    });
+    let wanted = catalog().get(Text::ChatLoadPreview);
+    let load = menu
+        .expect("the link's menu was asked of the platform")
+        .iter()
+        .find_map(|item| match item {
+            MenuItem::Action(action)
+                if {
+                    let label: &str = &action.label;
+                    label == wanted.as_str()
+                } =>
+            {
+                Some(action.id)
+            }
+            _ => None,
+        })
+        .expect("Load preview is in the menu");
+    assert!(
+        m.core.component_event(
+            ROOT_ID,
+            EventKind::Menu,
+            &EventPayload::Map(vec![("id", PayloadValue::Number(f64::from(load)))])
+        ),
+        "the menu reports the choice"
+    );
+    m.settle();
+    let key = RowKey::Event(EventId(1));
+    let Ok(Input::LoadPreview { key: asked, url }) = m.inputs.try_recv() else {
+        panic!("Load preview asks for the clicked link");
+    };
+    assert_eq!((asked, url.as_str()), (key, LINK));
+
+    // The answer arrives later, as the brain sends it, and the mounted row shows it.
+    let answer = |m: &mut Mounted, shown: PreviewShown| {
+        m.chat.fixture_preview(key, LINK, shown);
+        m.change(Change::Publish);
+    };
+    answer(&mut m, PreviewShown::Loading);
+    let loading = catalog().get(Text::ChatLoadingPreview);
+    assert!(
+        m.words().contains(&loading.as_str()),
+        "the click shows its request waiting"
+    );
+    answer(
+        &mut m,
+        PreviewShown::Loaded(PreviewText {
+            title: Some("The guide".into()),
+            description: None,
+            host: Some("final.example".into()),
+        }),
+    );
+    let words = m.words();
+    assert!(
+        words.contains(&"final.example"),
+        "the final host shows: {words:?}"
+    );
+    assert!(words.contains(&"The guide"), "the title shows: {words:?}");
 }

@@ -197,6 +197,7 @@ async fn show_screen_off_stops_the_claude_question_that_read_its_picture() {
                 0,
                 &mut link,
                 &mut None,
+                &mut crate::runtime::preview::PreviewWork::default(),
             )
             .expect("connected Show Screen Off"),
         None

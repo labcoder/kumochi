@@ -253,6 +253,7 @@ impl Presence {
                 }
                 LinkEvent::MainChatCleared { .. }
                 | LinkEvent::HistoryCleanupPending { .. }
+                | LinkEvent::LinkPreview { .. }
                 | LinkEvent::VoicePreview { .. }
                 | LinkEvent::VoicePreviewReady { .. } => {}
                 LinkEvent::TurnRefused {

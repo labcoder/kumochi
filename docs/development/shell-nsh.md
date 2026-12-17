@@ -709,6 +709,20 @@ both use `foreground` at 75% opacity at rest and in full under the pointer or wi
 A press says Copied or Couldn't copy in the answer's note. On the pinned text view the button
 itself can't say it, and it has no focus ring of its own (OSC-1477).
 
+A link's context menu also offers Load preview: only that click starts a request for that link,
+and nothing is fetched before it. The brain loads it and the answer's preview area, a dynamic
+child of the row, shows the host the page was finally read from (after redirects) with its title
+and description under the text, or Loading preview… while it waits and Preview unavailable when
+it couldn't load. The request is
+numbered on the open pair; an answer from another pair is dropped with its generation. Previews
+belong to the conversation's reading and to the visit that asked: leaving the view, clearing the
+chat, deleting it or a replaced history cancels its fetches and drops its cards, so a late
+answer is discarded, and a disconnect forgets the requests still out (the brain aborts them with
+the connection). A fetch the brain still runs is cancelled by `CancelLinkPreview`; one that is
+gone is bounded at 10 seconds anyway.
+// shortcut: nsh shows an app's menu item everywhere in the view, so Load preview also appears on
+// plain text, where it does nothing, until OSC-1803 scopes items to a hit-tested link.
+
 A token is named for its role, never its look or the component that first used it
 (`attention`, not `peach`). Dusk and Day define the same names. A new need adds its token to the
 file and to `Tone` or `Size` first, then uses it. Tests fail when NativeShell's reader reports
