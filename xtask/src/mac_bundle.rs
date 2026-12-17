@@ -329,9 +329,7 @@ fn roles(ids: &AppleIds, kind: Shell, shell: Profile, brain: Profile) -> [Role<'
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let (mut identity, mut shell, mut brain, mut out) = (None, None, None, None);
     let mut mode = Mode::Dev;
-    let mut first_light = false;
-    let mut key_paste = false;
-    let mut speech_leaf_fixture = false;
+    let (mut first_light, mut key_paste, mut speech_leaf_fixture) = (false, false, false);
     let mut live_budget = None;
     let mut shell_kind = None;
     while let Some(flag) = args.next() {
