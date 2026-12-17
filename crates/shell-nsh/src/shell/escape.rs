@@ -145,10 +145,6 @@ impl Shell {
             EscapeTaker::Question
         } else if self.sample_view().active {
             EscapeTaker::Sample
-        } else if self.chat.renaming().is_some() {
-            // An open rename is a layer of its own: the press reaches it whatever holds the
-            // focus, since the field lets a press blur it.
-            EscapeTaker::Panel(Panel::Rename)
         } else if NAMES
             .into_iter()
             .any(|field| self.prefs.editing(field) && !self.prefs.field(field).saving)
@@ -157,6 +153,10 @@ impl Shell {
             // An unsaved name in either Settings host is the host's edit, which Esc's order
             // cancels before it dismisses anything; one already saving can't be cancelled.
             EscapeTaker::Panel(Panel::SettingsEdit)
+        } else if self.chat.renaming().is_some() {
+            // The Tasks visit's open rename is a layer of its own: the press reaches it whatever
+            // holds the focus, since the field lets a press blur it, but only while Tasks shows.
+            EscapeTaker::Panel(Panel::Rename)
         } else {
             EscapeTaker::Panel(panel)
         }

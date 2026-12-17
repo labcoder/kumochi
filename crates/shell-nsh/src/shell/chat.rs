@@ -444,9 +444,11 @@ impl Model {
 }
 
 impl Chat {
-    /// The task whose open rename editor Esc reaches.
+    /// The task whose open rename editor Esc reaches: only while the Tasks visit is the one
+    /// showing, since a hidden editor is not a layer of the press.
     pub(super) fn renaming(&self) -> Option<ThreadId> {
-        self.0.borrow().overview.renaming()
+        let m = self.0.borrow();
+        m.tasks.is_some().then(|| m.overview.renaming())?
     }
 
     /// Takes that editor, for Esc's cancel of it.

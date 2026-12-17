@@ -2905,6 +2905,26 @@ fn esc_in_the_rename_editor_follows_the_pumps_order() {
     );
 }
 
+/// A rename hidden with the Tasks tab is not Esc's layer: the press dismisses Chat instead of
+/// discarding the draft, which is still in the editor on return. Mutation: keep the rename layer
+/// while the visit is not current.
+#[test]
+fn a_hidden_rename_is_not_escs_layer() {
+    let (mut shell, visit, _sent, _heard) = openable();
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    rename_started(&mut shell, &visit, ThreadId(4));
+    let _ = intend(&mut shell, &visit, TasksInput::Leave);
+    assert!(
+        shell.escape(kumochi_shell_core::escape::Panel::Open, Instant::now()),
+        "Chat dismisses"
+    );
+    assert_eq!(renames_closed(&mut shell), [], "the draft stays");
+}
+
 /// A recovering drawing is still a drawing for Esc while a rename is open: the press clears it
 /// and keeps the editor, as the typing panel's own order has it. Mutation: decide the press as
 /// the rename layer alone, as passing Rename to the decision did.
