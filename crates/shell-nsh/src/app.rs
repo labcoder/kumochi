@@ -57,7 +57,7 @@ use crate::platform::shell::{
 use crate::platform::shortcut::{self, Section as ShortcutSection};
 use crate::platform::{
     Aids as _, DOCK_MARKER, Dock, Grants as _, Host as _, Keys, Log as _, Login as _, Os,
-    Panels as _, Scheme as _, Surfaces, Watch as _,
+    Scheme as _, Surfaces, Watch as _,
 };
 use crate::platform::{
     check_source, clipboard, dock_view, hold_source, panel, popout, surface_view,
@@ -877,7 +877,7 @@ fn reopen_left_window(natives: &Sender<NativeEvent>) {
     Storage::remove_item(WINDOW_OPEN);
     let natives = natives.clone();
     drop(blocking(move || {
-        if Os::popout_reopens() {
+        if <Os as crate::platform::Panels>::popout_reopens() {
             natives.try_send(NativeEvent::ReopenWindow).ok();
         }
     }));
