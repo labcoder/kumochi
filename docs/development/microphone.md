@@ -287,8 +287,14 @@ proc, and any status but `noErr` becomes a fixed error kind that is never
 logged. The block is registered with no dispatch queue, so it runs on the IO
 thread. Core Audio keeps its own copy of the block until the proc is destroyed.
 The proc's stream usage turns every output stream off and the one input stream
-on, then is read back. Only device ids, rates, formats and flags are read: no
-device names or UIDs.
+on, then is read back. Capture reads only device ids, rates, formats and flags:
+no device names or UIDs.
+
+`input_devices` is the Voice settings row's inventory, also over Core Audio:
+every live device that isn't hidden and has an input stream, by UID and name.
+It needs no permission, opens no stream and logs nothing; `InputDevice`'s Debug
+prints neither field. A device that can't be read, such as one unplugged
+mid-list, is left out, and a system list that can't be read is `None`.
 
 Nothing builds a `Source` in product builds yet: `MicOwner::start_reserved`
 still refuses on macOS.

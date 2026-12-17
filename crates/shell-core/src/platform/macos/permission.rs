@@ -7,7 +7,7 @@ use objc2_avf_audio::{AVAudioApplication, AVAudioApplicationRecordPermission};
 use crate::platform::microphone::MicError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Permission {
+pub enum Permission {
     Granted,
     Undetermined,
     Denied,
@@ -15,7 +15,7 @@ pub(crate) enum Permission {
 
 /// The current permission. Before macOS 14 `AVAudioApplication` doesn't exist, so it reads as
 /// denied rather than guessed.
-pub(crate) fn permission() -> Permission {
+pub fn permission() -> Permission {
     if AnyClass::get(c"AVAudioApplication").is_none() {
         return Permission::Denied;
     }

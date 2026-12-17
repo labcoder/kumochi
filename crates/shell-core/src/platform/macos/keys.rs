@@ -25,9 +25,10 @@ use objc2_core_graphics::{
     CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType,
     CGPreflightListenEventAccess, CGRequestListenEventAccess,
 };
-use objc2_foundation::{NSNotificationCenter, NSString, NSURL};
+use objc2_foundation::NSNotificationCenter;
 
 use super::desktop::Observer;
+use super::privacy;
 use crate::input::shortcut;
 use crate::platform::delivery::{Deliver, Refusal};
 use crate::platform::mac_focused::{self, Focused, Seen};
@@ -54,9 +55,6 @@ unsafe extern "C" {
 const LISTEN_EVENT: u32 = 1;
 /// `kIOHIDAccessTypeUnknown`: the user hasn't answered Input Monitoring's prompt.
 const UNANSWERED: u32 = 2;
-/// Privacy & Security's Input Monitoring list in System Settings.
-const INPUT_MONITORING: &str =
-    "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent";
 
 /// What a user's press asks of the system for Input Monitoring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,9 +82,7 @@ pub fn ask() {
             CGRequestListenEventAccess();
         }
         Ask::OpenSettings => {
-            let opened = NSURL::URLWithString(&NSString::from_str(INPUT_MONITORING))
-                .is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url));
-            if !opened {
+            if !privacy::open(privacy::INPUT_MONITORING) {
                 tracing::warn!("Input Monitoring's settings didn't open");
             }
         }
