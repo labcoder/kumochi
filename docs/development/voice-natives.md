@@ -81,15 +81,21 @@ libraries extracted from `sherpa-onnx-v2.0.1-osx-arm64-shared-lib.tar.bz2` from 
 release. The archive SHA-256 is
 `e2d57ad9c83803d6c48f259caa66e44879bd4c4724c61f0d51a277b411bffb1d`. The fixture checks each
 library's own byte count and SHA-256 while copying into a fresh private APFS directory. It
-loads only the sealed, reverified copies, ONNX Runtime first, and checks the mapped paths of
-both exports. A nonprivate stage parent or same-size library with the wrong hash must refuse.
+checks the sealed files before loading the staged paths, ONNX Runtime first, then checks the
+pathnames reported for both exports. A nonprivate stage parent or same-size library with the
+wrong hash must refuse.
 The normal arm64 Mac CI runs those two refusal tests with local scratch and synthetic bytes.
 It does not need the vendor archive or run the native load.
 
 With the pins already extracted, build the brain test binary with
 `cargo test --locked --offline -p kumochi-brain --lib --no-run`. Run the reported executable
 alone with a clean environment (Cargo itself may add `DYLD_*` settings). `fixture_parent`
-must be a fresh 0700 directory under an owned local APFS folder, outside an app profile:
+must be the physical (canonical) path to a fresh 0700 directory under a trusted local APFS
+folder, outside an app profile. Use `pwd -P` inside it to resolve any symlinks.
+Run under a trusted account with the fixture as the only writer to its scratch tree. The
+held files are checked before `dlopen`, but `dlopen` uses their pathnames. The later `dladdr`
+checks compare pathnames, not file identity. This does not protect against a concurrent
+same-user rename or replacement.
 
 ```sh
 env -i KUMOCHI_ARM64_SPEECH_LIBS="$extracted_lib_dir" \

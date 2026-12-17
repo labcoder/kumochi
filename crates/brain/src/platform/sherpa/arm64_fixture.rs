@@ -129,7 +129,7 @@ fn assert_image(lib: &Library, symbol: &CStr, path: &Path) {
     assert_eq!(
         image.to_bytes(),
         path.as_os_str().as_bytes(),
-        "export came from the private staged copy"
+        "the export's mapped pathname matches the staged pathname"
     );
 }
 
