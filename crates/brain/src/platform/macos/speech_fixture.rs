@@ -13,16 +13,13 @@ use rustix::fs::{Mode, OFlags, openat};
 use tokio::sync::oneshot;
 
 use super::leaf::{admit, channel};
+use crate::ParentBoundError::{self, Incomplete, Refused, Unsupported};
 use crate::platform::unix::process::LeafRole;
 use crate::platform::{LeafLaunch, admits_parent_bound};
 use crate::shell_process::{ShellProcess, Verdict};
 use crate::speech::{DEADLINES, Generation, SpeechSupervisor};
 use crate::startup::parent_bound::HELPER_TARGET;
 use crate::startup::parent_bound::gate::{GATE_RETRY, HelpersGate, admitting};
-
-const UNAVAILABLE: u8 = 69;
-const INCOMPLETE: u8 = 70;
-const REFUSED: u8 = 76;
 
 /// Runs the headless fixture parent, not the normal parent-bound startup.
 pub const CHECK_ARG: &str = "--speech-leaf-check";
@@ -47,23 +44,23 @@ pub fn serve_leaf(socket: OwnedFd) -> Result<(), FrameError> {
 /// shared supervisor's return, not just the Security framework call.
 ///
 /// # Errors
-/// Exit status: unsupported edition (69), refusal before opening the gate (76), or failed
-/// exchange/settlement (70). No diagnostic contains a path, PID or bootstrap record.
-pub fn check(scratch: &Path) -> Result<Duration, u8> {
+/// Unsupported edition, refusal before opening the gate, or incomplete exchange/settlement.
+/// No diagnostic contains a path, PID or bootstrap record.
+pub fn check(scratch: &Path) -> Result<Duration, ParentBoundError> {
     if !admits_parent_bound(ProductIdentity::ACTIVE) {
-        return Err(UNAVAILABLE);
+        return Err(Unsupported);
     }
-    let shell = ShellProcess::arm_parent().map_err(|_| REFUSED)?;
-    let file = scratch_lock(scratch).map_err(|_| REFUSED)?;
-    let image = std::env::current_exe().map_err(|_| REFUSED)?;
+    let shell = ShellProcess::arm_parent().map_err(|_| Refused)?;
+    let file = scratch_lock(scratch).map_err(|_| Refused)?;
+    let image = std::env::current_exe().map_err(|_| Refused)?;
     let launch = claim(&shell)?;
     tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
-        .map_err(|_| REFUSED)?
+        .map_err(|_| Refused)?
         .block_on(async {
             let gate = HelpersGate::open(admitting(file, image.clone(), launch), GATE_RETRY)
-                .map_err(|_| REFUSED)?;
+                .map_err(|_| Refused)?;
             let (send, started) = oneshot::channel();
             gate.when_open(Box::new(move |job| {
                 let before = Instant::now();
@@ -75,25 +72,25 @@ pub fn check(scratch: &Path) -> Result<Duration, u8> {
             let exchange = async {
                 let (speech, elapsed) = tokio::time::timeout(DEADLINES.unload, started)
                     .await
-                    .map_err(|_| INCOMPLETE)?
-                    .map_err(|_| INCOMPLETE)?
-                    .map_err(|_| INCOMPLETE)?;
-                if speech.unload_generation().await.map_err(|_| INCOMPLETE)? != Generation(0) {
-                    return Err(INCOMPLETE);
+                    .map_err(|_| Incomplete)?
+                    .map_err(|_| Incomplete)?
+                    .map_err(|_| Incomplete)?;
+                if speech.unload_generation().await.map_err(|_| Incomplete)? != Generation(0) {
+                    return Err(Incomplete);
                 }
                 Ok(elapsed)
             };
             let mut loss = shell.loss();
             let result = tokio::select! {
                 biased;
-                _ = Verdict::lost(&mut loss) => Err(INCOMPLETE),
+                _ = Verdict::lost(&mut loss) => Err(Incomplete),
                 result = exchange => result,
             };
-            let job = gate.stop().ok_or(INCOMPLETE)?;
+            let job = gate.stop().ok_or(Incomplete)?;
             let retired = job.retire_by(Instant::now() + HELPER_TARGET);
             let reaped = job.all_reaped();
-            retired.and(reaped).map_err(|_| INCOMPLETE)?;
-            shell.fence().map_err(|_| INCOMPLETE)?;
+            retired.and(reaped).map_err(|_| Incomplete)?;
+            shell.fence().map_err(|_| Incomplete)?;
             result
         })
 }
@@ -123,16 +120,16 @@ pub fn check_foreign_parent(image: &Path, scratch: &Path) -> io::Result<()> {
         return Err(io::ErrorKind::TimedOut.into());
     }
     job.all_reaped()?;
-    if !refused? || helper.exit_code()? != u32::from(REFUSED) || pipes.stdout.read(&mut [0])? != 0 {
+    if !refused? || helper.exit_code()? != 76 || pipes.stdout.read(&mut [0])? != 0 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(())
 }
 
-fn claim(shell: &ShellProcess) -> Result<LeafLaunch, u8> {
-    let incarnation = Incarnation(getrandom::u64().map_err(|_| REFUSED)?);
-    shell.fence().map_err(|_| REFUSED)?;
-    let committed = shell.claim_commit().ok_or(REFUSED)?;
+fn claim(shell: &ShellProcess) -> Result<LeafLaunch, ParentBoundError> {
+    let incarnation = Incarnation(getrandom::u64().map_err(|_| Refused)?);
+    shell.fence().map_err(|_| Refused)?;
+    let committed = shell.claim_commit().ok_or(Refused)?;
     Ok(LeafLaunch::committed(committed, incarnation))
 }
 

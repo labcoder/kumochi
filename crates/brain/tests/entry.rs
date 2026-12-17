@@ -186,34 +186,18 @@ fn speech_fixture_refuses_the_real_leaf_under_a_foreign_parent() {
 #[test]
 #[ignore = "requires a separately authorized signed Dev fixture and private APFS scratch: see docs/development/mac-dev-bundle.md"]
 fn speech_fixture_signed_nested_brain_round_trip() {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::process::Stdio;
 
     use kumochi_brain::platform::speech_fixture::CHECK_ARG;
-    use kumochi_protocol::constants::BRAIN_EXE;
+    use kumochi_protocol::constants::BRAIN_HELPER;
 
     let brain =
         PathBuf::from(std::env::var_os("SIGNED_SPEECH_FIXTURE_BRAIN").expect("nested brain"));
     let scratch =
         PathBuf::from(std::env::var_os("SIGNED_SPEECH_FIXTURE_SCRATCH").expect("private scratch"));
     assert!(brain.is_absolute());
-    assert_eq!(
-        brain.file_name().and_then(|name| name.to_str()),
-        Some(BRAIN_EXE)
-    );
-    let contents = brain
-        .parent()
-        .and_then(Path::parent)
-        .expect("brain Contents");
-    assert!(brain.parent().unwrap().ends_with("Contents/MacOS"));
-    assert_eq!(
-        contents
-            .parent()
-            .and_then(Path::parent)
-            .and_then(Path::file_name)
-            .and_then(|name| name.to_str()),
-        Some("Helpers")
-    );
+    assert!(brain.ends_with(PathBuf::from("Contents").join(BRAIN_HELPER)));
     #[expect(
         clippy::disallowed_methods,
         reason = "runs only the commissioned headless signed fixture"

@@ -224,7 +224,7 @@ fn speech_leaf_check(path: &std::path::Path) -> u8 {
                 INCOMPLETE
             }
         }
-        Err(code) => code,
+        Err(error) => parent_bound_exit(Err(error)),
     }
 }
 
