@@ -28,6 +28,7 @@ mod allocation;
 mod scratch;
 
 pub mod accounts;
+pub mod app_switch;
 pub mod attach;
 pub mod button;
 pub mod chat_notice;

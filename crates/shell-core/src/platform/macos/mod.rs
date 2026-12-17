@@ -22,6 +22,11 @@ pub mod desktop;
     reason = "holds plain Esc as a Carbon hot key and hears its presses"
 )]
 pub mod escape;
+#[expect(
+    unsafe_code,
+    reason = "reads AppKit's frontmost-application notice and constant"
+)]
+pub mod foreground;
 #[cfg_attr(
     not(any(test, feature = "key-paste-acceptance")),
     expect(

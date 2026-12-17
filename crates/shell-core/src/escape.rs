@@ -312,6 +312,26 @@ pub fn clear(runs: &mut Runs, presenter: &Presenter) -> Cleared {
     }
 }
 
+/// Settle only the presenter's cleared IDs in the runs. Esc's unscoped clear would also cancel
+/// a hold, forget typed recovery and clear unrelated snapshots.
+pub(crate) fn app_switched(
+    runs: &mut Runs,
+    presenter: &mut Presenter,
+    now: Instant,
+) -> Result<Vec<Effect>, Broken> {
+    let mut effects = presenter.app_switched(now)?;
+    let mut credit = 0;
+    for effect in &effects {
+        if let Effect::Control(ControlToBrain::ClearDrawing { scene_ids }) = effect {
+            credit += runs.remove_scenes(scene_ids);
+        }
+    }
+    if credit > 0 {
+        effects.insert(0, Effect::Credit(credit));
+    }
+    Ok(effects)
+}
+
 /// One exact run's stop at the presenter, for a press or a hold that names that run.
 pub struct OwnedStop {
     /// A drawing is on screen or still moving, so its `StopScenes` tells the brain and the
@@ -635,14 +655,14 @@ mod tests {
     use super::{
         Activity, AfterClear, AfterPull, Edit, Escape, EscapeHold, Interrupt, Lead, MarkedAnswer,
         MovingStop, Panel, PlainEscape, PlainMatch, Press, RunStop, SpeechEscapeOwner, SpeechPress,
-        SpeechRoute, SpeechStop, TalkEscape, TalkEscapeRefused, clear, decide, local_decision,
-        moving_run, run_stop, stop_drawing, stop_moving,
+        SpeechRoute, SpeechStop, TalkEscape, TalkEscapeRefused, app_switched, clear, decide,
+        local_decision, moving_run, run_stop, stop_drawing, stop_moving,
     };
     use crate::drawing::Chunk;
     use crate::link::output::ActiveRun;
     use crate::presenter::fixture::{
-        FRAME, arrive, begin, commit_as, controls, credit, described, live, presenter, rect,
-        scene_ids, snapshot,
+        FRAME, GENERATION, Shaper, arrive, begin, commit_as, controls, credit, described, live,
+        only_job, presenter, rect, scene_ids, snapshot,
     };
     use crate::runs::Runs;
     use crate::settings::Field;
@@ -789,6 +809,57 @@ mod tests {
         );
         assert_eq!(scene_ids(&presenter), Vec::<SceneId>::new());
         assert_eq!(typing_panel_decision(&runs, &presenter), Escape::Dismiss);
+    }
+
+    #[test]
+    fn an_app_switch_with_nothing_shown_does_nothing() {
+        let (mut presenter, now) = live();
+        let mut runs = Runs::default();
+        runs.apply_state(ANSWER, ThreadId(1), Phase::Answering, None);
+        let step = Step {
+            label: "drawing".into(),
+        };
+        let frame = DataToShell::StepCommit {
+            run: ANSWER,
+            scene: MARKED,
+            index: 0,
+            step,
+        };
+        runs.apply_data(frame, 40);
+        begin(&mut presenter, SceneId(8), now);
+        let effects = app_switched(&mut runs, &mut presenter, now).expect("a switch");
+        assert!(effects.is_empty());
+        assert_eq!(runs.escape_scenes(), Some([Some(MARKED), None, None, None]));
+        assert_eq!(scene_ids(&presenter), [SceneId(8)]);
+        assert_eq!(runs.stoppable(), Some(ANSWER));
+    }
+
+    #[test]
+    fn an_app_switch_mid_answer_clears_its_drawing_and_the_answer_goes_on_drawing() {
+        let mut runs = Runs::default();
+        let (mut presenter, now) = live();
+        runs.apply_state(ANSWER, ThreadId(1), Phase::Answering, None);
+        let draw = |presenter: &mut crate::presenter::Presenter, scene| {
+            begin(presenter, scene, now);
+            let step = commit_as(presenter, ANSWER, scene, 0, rect("a"), now).expect("a step");
+            presenter
+                .completed(only_job(step).run(&mut Shaper), now)
+                .expect("prepared");
+            presenter.advance(GENERATION, now).expect("activate");
+            assert!(presenter.sample_at(now).expect("sample").0.visible);
+            presenter.frames().borrow_mut().shown = true;
+            assert_eq!(presenter.on_screen(), [Some(scene), None, None, None]);
+        };
+        draw(&mut presenter, MARKED);
+        let effects = app_switched(&mut runs, &mut presenter, now).expect("a switch");
+        let clear = ControlToBrain::ClearDrawing {
+            scene_ids: vec![MARKED],
+        };
+        assert_eq!(effects.len(), 1);
+        assert_eq!(controls(&effects), [&clear], "a clear and no stop");
+        assert_eq!(scene_ids(&presenter), []);
+        assert_eq!(moving_run(&runs, &presenter, now), Some(ANSWER));
+        draw(&mut presenter, SceneId(8));
     }
 
     #[test]

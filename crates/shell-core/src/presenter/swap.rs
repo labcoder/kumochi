@@ -30,7 +30,13 @@ pub(super) struct Retirement {
     pub(super) epoch: Option<u64>,
     pub(super) pictures: [Option<FrozenPicture>; MAX_VISIBLE_SCENES],
     /// The scenes whose pictures were frozen; it outlives the handoff that drops the pictures.
-    kept: [Option<SceneId>; MAX_VISIBLE_SCENES],
+    kept: [Option<Kept>; MAX_VISIBLE_SCENES],
+}
+
+#[derive(Clone, Copy)]
+struct Kept {
+    id: SceneId,
+    surface: kumochi_scene::record::Surface,
 }
 
 /// A replacement waiting for its successor's first paint: the pictures it replaced stay on
@@ -99,7 +105,7 @@ impl Frames {
             .any(Option::is_some)
             .then_some(Replacement {
                 successor: retirement.successor,
-                replaced: retirement.kept,
+                replaced: retirement.kept.map(|kept| kept.map(|picture| picture.id)),
                 until: retirement.expires,
             })
     }
@@ -177,24 +183,57 @@ impl Frames {
         self.invalidated = true;
     }
 
+    /// The stage may retain the old pictures after handoff, until the successor actually paints.
+    pub(super) fn retains_overlay(&self) -> bool {
+        self.shown
+            && self.retirement.as_ref().is_some_and(|retirement| {
+                (retirement.epoch.is_none() || self.painted(retirement.successor).is_none())
+                    && retirement
+                        .kept
+                        .iter()
+                        .flatten()
+                        .any(|kept| kept.surface == kumochi_scene::record::Surface::Overlay)
+            })
+    }
+
     pub(super) fn retire_failed_pictures(&mut self) {
-        if let Some(retirement) = &mut self.retirement {
-            for picture in &mut retirement.pictures {
-                if picture.as_ref().is_some_and(|p| p.slot.failed.get()) {
-                    let picture = picture.take().expect("the failed picture was just read");
-                    for kept in &mut retirement.kept {
-                        kept.take_if(|kept| *kept == picture.id);
-                    }
+        self.retire_pictures(|_, picture| picture.is_some_and(|p| p.slot.failed.get()));
+    }
+
+    fn retire_pictures(&mut self, remove: impl Fn(Kept, Option<&FrozenPicture>) -> bool) -> bool {
+        let Some(retirement) = &mut self.retirement else {
+            return false;
+        };
+        let mut removed = false;
+        for (kept, picture) in retirement.kept.iter_mut().zip(&mut retirement.pictures) {
+            if kept.is_some_and(|entry| remove(entry, picture.as_ref())) {
+                *kept = None;
+                if let Some(picture) = picture.take() {
                     let bytes = picture.bytes;
                     drop(Deferred::new(picture, bytes));
-                    self.invalidated = true;
                 }
+                removed = true;
             }
         }
+        self.invalidated |= removed;
+        removed
     }
 }
 
 impl Presenter {
+    pub(super) fn clear_frozen_overlays(&mut self) {
+        let mut frames = self.frames.borrow_mut();
+        if frames.retire_pictures(|kept, _| kept.surface == kumochi_scene::record::Surface::Overlay)
+            && frames.swap().is_none()
+            && frames
+                .successor()
+                .is_some_and(|id| !self.scenes.contains_key(&id))
+        {
+            // Keep a live successor's first-paint guard even when no old pictures remain.
+            frames.discard_retirement();
+        }
+    }
+
     pub(super) fn replaced(
         &mut self,
         scenes: &[SceneId],
@@ -213,6 +252,10 @@ impl Presenter {
         {
             return Err(Broken::Scenes);
         }
+        if self.cleared.contains(&successor) {
+            // A selective clear can overtake a marker held behind its victim's admission.
+            return self.removed(scenes, now, out);
+        }
         self.frames.borrow_mut().discard_retirement();
         let effect = self.assembler.remove(scenes);
         let mut retirement = Retirement {
@@ -227,7 +270,7 @@ impl Presenter {
         if self.watch.replaced(scenes, successor) {
             super::screen::left();
         }
-        for (place, id) in retirement.pictures.iter_mut().zip(scenes) {
+        for (index, (place, id)) in retirement.pictures.iter_mut().zip(scenes).enumerate() {
             self.remember(*id);
             let Some(mut scene) = self.scenes.remove(id) else {
                 continue;
@@ -238,6 +281,7 @@ impl Presenter {
             usage.scenes = 0;
             let work = scene.paint;
             let screen = scene.screen;
+            let surface = scene.state.view().header().surface;
             let Scene {
                 state, rest, view, ..
             } = scene;
@@ -259,11 +303,10 @@ impl Presenter {
             } else {
                 drop(Deferred::new((rest, view, slot), bytes));
             }
+            if place.is_some() {
+                retirement.kept[index] = Some(Kept { id: *id, surface });
+            }
         }
-        retirement.kept = retirement
-            .pictures
-            .each_ref()
-            .map(|picture| picture.as_ref().map(|picture| picture.id));
         self.frames.borrow_mut().retirement = Some(retirement);
         self.make_room(self.residency(), self.paint_work());
         out.credit(effect.credit);
