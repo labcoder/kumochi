@@ -3,8 +3,48 @@
 //! plain connected Unix streams; the session handshake on top of them is what authenticates.
 
 use std::io;
-use std::os::fd::{AsRawFd as _, OwnedFd, RawFd};
+#[cfg(target_os = "macos")]
+use std::os::fd::AsRawFd as _;
+use std::os::fd::{OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
+
+const SOCKET_INT_LEN: libc::socklen_t = 4;
+
+/// Sets one integer `SOL_SOCKET` option on a socket.
+pub(super) fn set_socket_int(fd: RawFd, name: libc::c_int, value: libc::c_int) -> io::Result<()> {
+    // SAFETY: `value` is a valid c_int of the stated length for the duration of the call.
+    let set = unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            name,
+            (&raw const value).cast(),
+            SOCKET_INT_LEN,
+        )
+    };
+    if set != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// One integer `SOL_SOCKET` option, or None when it can't be read.
+#[cfg(test)]
+pub(super) fn socket_int(fd: RawFd, name: libc::c_int) -> Option<libc::c_int> {
+    let mut value: libc::c_int = 0;
+    let mut len = SOCKET_INT_LEN;
+    // SAFETY: `value` and `len` are valid for writes of the stated length.
+    let read = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            name,
+            (&raw mut value).cast(),
+            &raw mut len,
+        )
+    };
+    (read == 0).then_some(value)
+}
 
 /// The child's descriptor for the control leg.
 pub(super) const CONTROL_FD: RawFd = 3;
@@ -25,16 +65,20 @@ pub(crate) struct ChildEnds {
     pub(super) data: OwnedFd,
 }
 
-/// Makes both pairs, with `SO_NOSIGPIPE` on all four ends so a write to a closed peer fails
-/// with EPIPE instead of a signal.
+/// Makes both pairs, with `SO_NOSIGPIPE` on all four ends where the platform has it (the
+/// Mac), so a write to a closed peer fails with EPIPE instead of a signal.
 ///
 /// # Errors
 /// Fails when a socket can't be made or configured; nothing is left open.
 pub(crate) fn pairs() -> io::Result<(ShellEnds, ChildEnds)> {
     let (control, child_control) = UnixStream::pair()?;
     let (data, child_data) = UnixStream::pair()?;
+    // Darwin suppresses SIGPIPE per socket. Linux has no per-socket option: its process
+    // ignores SIGPIPE at startup.
+    // shortcut: no Linux SIGPIPE check, until a Linux entry exists
+    #[cfg(target_os = "macos")]
     for end in [&control, &child_control, &data, &child_data] {
-        super::child::no_sigpipe(end.as_raw_fd())?;
+        set_socket_int(end.as_raw_fd(), libc::SO_NOSIGPIPE, 1)?;
     }
     Ok((
         ShellEnds { control, data },
@@ -175,6 +219,7 @@ mod tests {
     #[test]
     fn both_pairs_are_connected_and_ignore_sigpipe() {
         let (shell, child) = pairs().expect("pairs");
+        #[cfg(target_os = "macos")]
         for fd in [
             shell.control.as_raw_fd(),
             shell.data.as_raw_fd(),
@@ -182,7 +227,7 @@ mod tests {
             child.data.as_raw_fd(),
         ] {
             assert!(
-                matches!(super::super::child::socket_int(fd, libc::SO_NOSIGPIPE), Some(on) if on != 0),
+                matches!(socket_int(fd, libc::SO_NOSIGPIPE), Some(on) if on != 0),
                 "SO_NOSIGPIPE on {fd}"
             );
         }

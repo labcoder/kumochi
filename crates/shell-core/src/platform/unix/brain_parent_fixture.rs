@@ -6,9 +6,10 @@ use std::thread;
 
 use super::super::*;
 use super::{BOUND, ExitWitness, read_before, timed};
+use crate::platform::unix::pair::{set_socket_int, socket_int};
 
-const OWNER: &str = "platform::macos::child::group_tests::parent::owner_entry";
-const WATCH: &str = "platform::macos::child::group_tests::parent::watch_entry";
+const OWNER: &str = "platform::unix::child::group_tests::parent::owner_entry";
+const WATCH: &str = "platform::unix::child::group_tests::parent::watch_entry";
 
 fn args(which: &str) -> [&str; 4] {
     ["--exact", which, "--ignored", "--nocapture"]
@@ -116,7 +117,7 @@ fn owner_entry() {
         .as_fd()
         .try_clone_to_owned()
         .expect("brain fixture socket");
-    no_sigpipe(ends.control.as_raw_fd()).expect("suppress SIGPIPE");
+    set_socket_int(ends.control.as_raw_fd(), libc::SO_NOSIGPIPE, 1).expect("suppress SIGPIPE");
     let entry = args(WATCH).map(OsStr::new);
     let os = Darwin::new(
         &std::env::current_exe().expect("fixture executable"),

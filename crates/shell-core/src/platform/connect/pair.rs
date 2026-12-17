@@ -55,10 +55,10 @@ pub(crate) fn connect_pair(
 ) -> Result<(Connection, crate::platform::child::ChildOwner), Failed> {
     check_attempt(Some(deadline)).map_err(not_spawned)?;
     connect_pair_with(
-        |by| crate::platform::macos::start_brain(brain, word, mode, by),
-        crate::platform::macos::limit_core_dumps,
+        |by| crate::platform::unix::child::start_brain(brain, word, mode, by),
+        crate::platform::unix::core_dumps::limit_core_dumps,
         || at_ready.map_or(Ok(()), AtReady::run),
-        crate::platform::macos::read_instance,
+        crate::platform::unix::instance::read_instance,
         channel,
         audio,
         repair_of,
@@ -84,9 +84,9 @@ pub(in crate::platform) fn connect_pair_with(
     ) -> Result<
         (
             crate::platform::child::ChildOwner,
-            crate::platform::macos::ShellEnds,
+            crate::platform::unix::pair::ShellEnds,
         ),
-        crate::platform::macos::NotStarted,
+        crate::platform::unix::child::NotStarted,
     >,
     harden: impl FnOnce() -> std::io::Result<()>,
     at_ready: impl FnOnce() -> Result<(), FirstTouchError>,
@@ -101,7 +101,7 @@ pub(in crate::platform) fn connect_pair_with(
 ) -> Result<(Connection, crate::platform::child::ChildOwner), Failed> {
     use crate::platform::child::Unconnected;
     let (owner, ends) = start(deadline).map_err(|error| {
-        let child = if matches!(error, crate::platform::macos::NotStarted::Pending) {
+        let child = if matches!(error, crate::platform::unix::child::NotStarted::Pending) {
             Unconnected::Pending
         } else {
             Unconnected::NotSpawned
@@ -196,7 +196,7 @@ fn shut_down(ends: &[std::os::unix::net::UnixStream; 2]) {
     reason = "the pair attempt's ends, identity, deadline, custody and its three platform calls"
 )]
 pub(in crate::platform) fn after_ready(
-    ends: crate::platform::macos::ShellEnds,
+    ends: crate::platform::unix::pair::ShellEnds,
     channel: kumochi_session::Channel,
     audio: AudioSession,
     repair_of: Option<IssueSession>,
@@ -216,7 +216,7 @@ pub(in crate::platform) fn after_ready(
         }
         Ok(())
     };
-    match crate::platform::macos::read_ready(&ends, deadline) {
+    match crate::platform::unix::leg::read_ready(&ends, deadline) {
         Ok(Some(SESSION_READY)) => {}
         Ok(_) => return Err(LinkError::Rejected),
         Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
@@ -231,7 +231,7 @@ pub(in crate::platform) fn after_ready(
     // The shell's own lock and log come before the item, so a refused first touch reads nothing.
     let touched = at_ready();
     // Before the fences, so an allocation that stalls past either can't start the read.
-    let mut secret = crate::platform::macos::Secret::zeroed();
+    let mut secret = crate::platform::unix::leg::Secret::zeroed();
     // First touch can outlast the attempt too, so its answer counts only within the fences.
     check_attempt(Some(deadline))?;
     in_custody()?;
@@ -255,11 +255,11 @@ pub(in crate::platform) fn after_ready(
 /// Why the attempt ends when no child started: a spawn report still pending at the attempt's
 /// deadline is that deadline, not a launch failure.
 pub(in crate::platform) fn not_started(
-    error: crate::platform::macos::NotStarted,
+    error: crate::platform::unix::child::NotStarted,
     deadline: Instant,
 ) -> LinkError {
     use crate::platform::child::Refusal;
-    use crate::platform::macos::NotStarted;
+    use crate::platform::unix::child::NotStarted;
     match error {
         NotStarted::Refused(Refusal::Quitting) => LinkError::Quitting,
         NotStarted::Refused(Refusal::Spawn(error)) => LinkError::Launch(error),
@@ -277,16 +277,16 @@ pub(in crate::platform) fn not_started(
 /// it's the attempt's completion point. It stays in the control leg, so the link reads it first
 /// and in order.
 pub(in crate::platform) fn over_pair(
-    ends: crate::platform::macos::ShellEnds,
-    secret: crate::platform::macos::Secret,
+    ends: crate::platform::unix::pair::ShellEnds,
+    secret: crate::platform::unix::leg::Secret,
     channel: kumochi_session::Channel,
     audio: AudioSession,
     repair_of: Option<IssueSession>,
     deadline: Instant,
     drawing: DrawingText,
 ) -> Result<Connection, LinkError> {
-    let (control, data) =
-        crate::platform::macos::initiate(ends, secret, channel, deadline).map_err(LinkError::Io)?;
+    let (control, data) = crate::platform::unix::leg::initiate(ends, secret, channel, deadline)
+        .map_err(LinkError::Io)?;
     let hello = Hello::session(BUILD_ID.to_owned());
     let connection = handshake_pair(
         control,

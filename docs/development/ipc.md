@@ -567,7 +567,7 @@ then `into_legs` hands the same advanced readers and writers to `serve_split`. T
 text metrics go on as a value; a frame the shell sent right after them stays in the data
 reader, and a replayed TextMetrics would end serving as Broken.
 
-The shell's side lives in `shell-core`'s `platform/macos/leg.rs` and `connect_pair`
+The shell's side lives in `shell-core`'s `platform/unix/leg.rs` and `connect_pair`
 (`platform/connect/pair.rs`). The link reaches them through `platform::connect`, and only first
 light's link runs on the Mac. On macOS `session_id` is 0, since the instance item and lock are per user,
 and the named-pipe connector isn't built. On macOS the
