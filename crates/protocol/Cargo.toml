@@ -12,6 +12,8 @@ publish.workspace = true
 # another manifest: a workspace build would then ship it.
 gate-identity = []
 scoped-gate = []
+mac-bundle-dev = []
+mac-bundle-release = []
 
 [dependencies]
 kumochi-scene.workspace = true

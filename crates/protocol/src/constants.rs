@@ -165,6 +165,29 @@ impl ProductIdentity {
     };
 }
 
+const _: () = {
+    if cfg!(feature = "mac-bundle-dev") {
+        require_bundle_identity(ProductIdentity::DEV);
+    }
+    if cfg!(feature = "mac-bundle-release") {
+        require_bundle_identity(ProductIdentity::RELEASE);
+    }
+};
+
+const fn require_bundle_identity(expected: ProductIdentity) {
+    let expected = expected.object_prefix.as_bytes();
+    let active = ProductIdentity::ACTIVE.object_prefix.as_bytes();
+    let mut matched = 0;
+    while matched < expected.len() && matched < active.len() && expected[matched] == active[matched]
+    {
+        matched += 1;
+    }
+    assert!(
+        matched == expected.len() && matched == active.len(),
+        "macOS bundle edition does not match the compiled product identity"
+    );
+}
+
 /// An edition's macOS bundle identifiers and group names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AppleIds {

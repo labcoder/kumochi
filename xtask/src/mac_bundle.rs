@@ -107,6 +107,13 @@ impl Mode {
             Self::Beta => "release",
         }
     }
+
+    fn identity_feature(self) -> &'static str {
+        match self {
+            Self::Dev => "kumochi-protocol/mac-bundle-dev",
+            Self::Beta => "kumochi-protocol/mac-bundle-release",
+        }
+    }
 }
 
 /// Whether a signature carries Apple's secure timestamp, which notarization requires.
@@ -846,6 +853,7 @@ fn build_args(shell: Shell, features: Option<&'static str>, mode: Mode) -> Vec<&
     if let Some(features) = features {
         args.extend(["--features", features]);
     }
+    args.extend(["--features", mode.identity_feature()]);
     args
 }
 
@@ -871,10 +879,11 @@ fn build(
     let shown = features.map_or_default(|list| format!(" --features {list}"));
     let package = shell.package().0;
     let profile = mode.build_profile();
+    let identity = mode.identity_feature();
     // Cargo's diagnostics name local paths, so `bounded` withholds them.
     let stdout = bounded("cargo build", &mut command, None, BUILD_WAIT).with_context(|| {
         format!(
-            "the bundle build failed; `cargo build --profile {profile} -p {package} -p kumochi-brain{shown}` shows why"
+            "the bundle build failed; `cargo build --profile {profile} -p {package} -p kumochi-brain --features {identity}{shown}` shows why"
         )
     })?;
     artifacts(&stdout, &members(&metadata)?, shell, mode)

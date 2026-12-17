@@ -533,6 +533,54 @@ fn the_bundle_refuses_a_helper_from_the_other_build_edition() {
 }
 
 #[test]
+fn packaging_refuses_when_protocol_alone_compiles_the_other_edition() {
+    let target = crate::scratch::dir("mac-bundle-protocol-edition");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let check = |mode: Mode, debug: bool| {
+        let profile = mode.build_profile();
+        Command::new(&cargo)
+            .current_dir(&root)
+            .args([
+                "check",
+                "--offline",
+                "--locked",
+                "--quiet",
+                "-j1",
+                "-p",
+                "kumochi-protocol",
+            ])
+            .args(["--profile", profile, "--features", mode.identity_feature()])
+            .arg("--target-dir")
+            .arg(target.path())
+            .args([
+                "--config",
+                &format!("profile.{profile}.package.kumochi-protocol.debug-assertions={debug}"),
+            ])
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .output()
+            .expect("Cargo checks protocol")
+    };
+    for (mode, dev) in [(Mode::Dev, true), (Mode::Beta, false)] {
+        let wrong = check(mode, !dev);
+        let diagnostics = String::from_utf8_lossy(&wrong.stderr);
+        assert_eq!(wrong.status.code(), Some(101), "{mode:?}: {diagnostics}");
+        assert!(
+            diagnostics
+                .contains("macOS bundle edition does not match the compiled product identity"),
+            "{mode:?}: {diagnostics}"
+        );
+        let matching = check(mode, dev);
+        assert!(
+            matching.status.success(),
+            "{mode:?}: {}",
+            String::from_utf8_lossy(&matching.stderr)
+        );
+    }
+}
+
+#[test]
 fn a_child_tool_runs_bounded_with_large_input_and_output_and_hides_its_errors() {
     let big = vec![b'k'; 300_000];
     assert_eq!(pipe("/bin/cat", &[], &big).expect("echoed"), big);
@@ -862,7 +910,9 @@ fn key_paste_adds_its_feature_only_to_a_first_light_build_given_at_most_once() {
             [
                 "--features",
                 "kumochi-brain/first-light,kumochi-shell-nsh/first-light,\
-                 kumochi-shell-nsh/key-paste-acceptance"
+                 kumochi-shell-nsh/key-paste-acceptance",
+                "--features",
+                "kumochi-protocol/mac-bundle-dev"
             ]
         );
         assert_eq!(
@@ -928,6 +978,8 @@ fn each_shell_builds_its_own_package_and_first_light_adds_both_features() {
             shell,
             "-p",
             "kumochi-brain",
+            "--features",
+            "kumochi-protocol/mac-bundle-dev",
         ]
     };
     assert_eq!(
@@ -940,15 +992,18 @@ fn each_shell_builds_its_own_package_and_first_light_adds_both_features() {
     );
     let mut release = dev("kumochi-shell-nsh");
     release[3] = "release";
+    release[10] = "kumochi-protocol/mac-bundle-release";
     assert_eq!(build_args(Shell::Nsh, None, Mode::Beta), release);
     assert_eq!(
         build_args(Shell::Nsh, Some(FIRST_LIGHT), Mode::Dev),
         [
-            &dev("kumochi-shell-nsh")[..],
+            &dev("kumochi-shell-nsh")[..9],
             &[
                 "--features",
-                "kumochi-brain/first-light,kumochi-shell-nsh/first-light"
-            ]
+                "kumochi-brain/first-light,kumochi-shell-nsh/first-light",
+                "--features",
+                "kumochi-protocol/mac-bundle-dev",
+            ],
         ]
         .concat()
     );

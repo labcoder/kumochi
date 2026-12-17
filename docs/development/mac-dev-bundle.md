@@ -92,8 +92,10 @@ flowchart LR
   opened was 66 ms and while the panel opened 36 ms, against 28 ms and 19 ms optimized. A cold
   build took about 5 minutes there at four jobs, inside the task's 30-minute limit, and its
   artifacts go to `target/bundle`, beside a dev build's rather than over it. `--beta` uses
-  `cargo build --profile release`; Cargo must report the expected debug assertions setting for
-  both executables before either is staged. A helper from the other edition is refused.
+  `cargo build --profile release`. The task selects a protocol feature for the expected edition;
+  protocol compares it with its compiled `ProductIdentity::ACTIVE`, including any per-package
+  overrides, and refuses mismatches before staging. Cargo must also report the expected
+  debug assertions setting for both executables.
 - **Layout.** `Kumochi Dev.app/Contents/MacOS/kumochi` for Dev, `Kumochi.app/Contents/MacOS/kumochi`
   for Release, with the brain nested at
   `Contents/Helpers/kumochid.app` as a background-only app (`LSBackgroundOnly`). In NativeShell
