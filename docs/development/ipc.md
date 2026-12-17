@@ -1434,17 +1434,19 @@ From the fence on, the brain refuses unapplied every control that reaches a prov
 credentials outside the coordinator (account, connection, GitHub and issue ops), live or drained
 after the pipe ends, and the owners hold what callbacks would start: `GitHub`'s automatic work
 and issuing requests until the erase lets go, `ChatGPT`'s refresh (a bearer still valid goes out
-unrenewed) and exchange (a callback ends its attempt), and the next voice download. Catalog
-reads and local-server probes create nothing remote and go on. Local writes go on too: the erasing
-start takes the profile lock before it reads the marker, and the old brain holds that lock until
-it exits, so whatever it writes is in the folder that start empties. A write to the profile folder
+unrenewed) and exchange (a callback ends its attempt), and the next voice download. After a
+successful marker write, before `Restarting`, the brain cancels pending browser sign-in, retires
+the old account's catalog, and stops the Claude Code lane. A definite marker refusal leaves that
+work alone. Local writes go on: the erasing start takes the profile lock before it reads the marker,
+and the old brain holds that lock until it exits, so whatever it writes is in the folder that start
+empties. A write to the profile folder
 that runs off the brain's thread, a settings write or a voice model delete, holds a clone of that
 lock until it ends. On Mac, the settings writer also uses the session's held directory to stage
 and replace the settings, so a queued write cannot enter a replacement at the old pathname.
 
 Once the marker may exist the brain ends as Quit however the pair ended, even when the answer
-couldn't be queued. The erase is local: it starts no provider sign-out or revocation. Windows'
-detached quit settles as any other. Then the
+couldn't be queued. The erase is local: it starts no provider sign-out or revocation. On Windows,
+the detached brain's quit settles like any other. Then the
 restart barrier: the shell that asked has exited, every shutdown stage settled, the capability is
 deleted, and the pipes and the profile lock are released. Only when all of that is shown within
 its wait does `main`, once the runtime is gone, start a fresh shell from the brain's sibling image
@@ -1527,12 +1529,7 @@ its child and releases its own storage, then asks NativeShell to restart. If the
 confirm the reap, the shell quits without starting another instance and leaves the erase owed.
 For a Mac bundle, NativeShell waits up to its exit limit for the old shell, then uses `open -n`
 with the same bundle. It forwards launch arguments after `--args` when present, and adds no
-`--args` otherwise. A recorded Mac erase sets one cutoff, one second from recording,
-for both revocation work and confirmation. Quit advances the sign-out first, then uses the
-remaining time on the same three-second close budget; it does not grant a second close budget.
-Unabortable local settlement still follows its usual rules and the parent can retire the child
-at its own deadline. The detached Windows wait stays 15 seconds. A sign-out not confirmed before
-its cutoff is reported unconfirmed.
+`--args` otherwise.
 
 A plain private file at the Mac's `logs` name leaves first touch holding its checked lock but
 without a logger. The pair must authenticate normally and its first frame must be maintenance's

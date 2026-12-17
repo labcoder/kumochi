@@ -536,6 +536,10 @@ async fn next(lane: &mut Lane) -> Done {
         .expect("the lane answers")
 }
 
+pub(crate) async fn result_or_stop(lane: &mut Lane) -> Option<Done> {
+    lane.done.recv().await
+}
+
 /// Runs `work` at generation 0, which every new lane admits.
 async fn call(lane: &mut Lane, work: Work) -> Result<Outcome, Failure> {
     assert!(lane.submit(0, work), "admitted");

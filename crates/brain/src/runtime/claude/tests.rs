@@ -275,6 +275,85 @@ async fn under_the_undecided_gate_connect_has_no_effect() {
     assert_eq!(brain.connections_frame(), before);
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn a_recorded_erase_cancels_queued_claude_login_before_quit() {
+    use kumochi_protocol::message::EraseState;
+    use tokio::sync::oneshot;
+
+    use crate::coordinator::{Effect as CoreEffect, EraseKey};
+    use crate::engines::claude_code::lane::tests::result_or_stop;
+    use crate::erase::Models;
+
+    let scratch = Scratch::trusted("erase-queued-claude-login");
+    let mut brain = test_support::brain(&scratch, "");
+    let base = Base::new("erase-queued-login");
+    let (host, _switches) = host(&base, "out");
+    brain.attach_claude(Claude::start(Lane::start(host).expect("lane"), SIGN_IN));
+    settle(&mut brain.claude).await;
+    assert_eq!(
+        brain.claude.view(),
+        ClaudeCodeView::SignedOut { version: V }
+    );
+
+    let wait = Duration::from_secs(10);
+    let (paused, entered) = oneshot::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    let leftover = base.owned().join("config").join("sessions").join("held");
+    std::fs::create_dir_all(&leftover).expect("a leftover session");
+    crate::platform::pause_after_check(
+        leftover,
+        Box::new(move || {
+            paused.send(()).expect("the test is waiting for the worker");
+            held.recv_timeout(wait)
+                .expect("the test releases the worker");
+        }),
+    );
+    let lane = brain.claude.lane.as_ref().expect("lane");
+    assert!(
+        lane.submit(brain.claude.generation, Work::Status),
+        "the queued status will hold the worker at its sweep"
+    );
+    timeout(wait, entered)
+        .await
+        .expect("worker reached sweep")
+        .unwrap();
+    brain
+        .claude_op(ConnectionOp::ConnectClaudeCode, None)
+        .expect("no link");
+    assert_eq!(brain.claude.view(), ClaudeCodeView::SigningIn);
+
+    assert!(
+        brain.account.fence_issuing(),
+        "a queued login has no permit"
+    );
+    assert_eq!(
+        brain.record_erase_by(
+            EraseKey {
+                epoch: 0,
+                request: 1,
+                models: Models::Remove,
+            },
+            crate::erase::mark_profile,
+        ),
+        [CoreEffect::Control(ControlToShell::ProfileErase {
+            request: Some(1),
+            state: EraseState::Restarting,
+        })]
+    );
+    release.send(()).expect("the queue is held");
+    let lane = brain.claude.lane.as_mut().expect("lane");
+    assert!(
+        timeout(wait, result_or_stop(lane))
+            .await
+            .expect("the lane should stop before Quit")
+            .is_none(),
+        "the queued login must never run"
+    );
+    assert_eq!(base.calls(), ["--version", "auth status --json"]);
+    assert_eq!(brain.close().await.claude, crate::runtime::Stage::Confirmed);
+}
+
 /// Claude Code is reported when it's attached, before any shell connects, so a turn never meets
 /// the coordinator's start placeholder: with no lane it reads not found at once.
 #[test]

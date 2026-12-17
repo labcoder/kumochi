@@ -78,8 +78,6 @@ pub(crate) struct Claude {
     cleaning: bool,
     /// The generation a Cancel started: its Status decides whether Kumochi's folder goes.
     cancelled: Option<u64>,
-    /// Whether the last deletion found that the profile may hold a sign-in; `None` while one is
-    /// out, after one failed, before the first, or once a sign-in was asked for since.
     /// The launches admitted, until each one's teardown is over and its report, if one is due,
     /// was heard.
     launches: Vec<Held>,

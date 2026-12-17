@@ -163,7 +163,8 @@ impl Brain {
             return answer(key.request, EraseState::Restarting);
         }
         tracing::info!("the erase is recorded; this brain exits");
-        self.account.discard_held_after_erase();
+        self.account.retire_after_erase();
+        self.claude.stop();
         self.erase.ending = Some(deadline);
         answer(key.request, EraseState::Restarting)
     }

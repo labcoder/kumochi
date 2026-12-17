@@ -154,6 +154,7 @@ struct Catalog {
     /// Moves whenever the account stops being usable; a read started before is dropped.
     epoch: u64,
     usable: bool,
+    stopped: bool,
     /// The read out, while it waits for the bearer, its client or the answer.
     read: Option<AbortHandle>,
     /// The last successful read, cleared as a unit when the account stops being usable.
@@ -186,6 +187,7 @@ impl Catalog {
         reason = "one predicate drives both the usability edge and the retained flag"
     )]
     fn set_usable(&mut self, usable: bool) {
+        let usable = usable && !self.stopped;
         if self.usable && !usable {
             self.epoch += 1;
             self.cancel();
@@ -415,8 +417,11 @@ impl Accounts {
         &self.state.gate
     }
 
-    pub(super) fn discard_held_after_erase(&mut self) {
-        self.state.discard_held_after_erase();
+    pub(super) fn retire_after_erase(&mut self) {
+        self.state.retire_sign_in_after_erase();
+        drop(self.listener.take());
+        self.catalog.stopped = true;
+        self.catalog.set_usable(false);
     }
 
     #[cfg_attr(

@@ -34,9 +34,6 @@ const KEEP_PROVED: &str = "erase-keep-models.proved";
 const REMOVE_PROVED: &str = "erase-remove-models.proved";
 const REMOVE_PROOF_STAGE: &str = "erase-remove-models.proof-stage";
 const MARKERS: [&str; 4] = [KEEP_PENDING, REMOVE_PENDING, KEEP_PROVED, REMOVE_PROVED];
-/// Made by the brain that accepted the erase once every remote sign-out confirmed; absent after a
-/// crash or a timeout, so the next start reports them unconfirmed. It outlives an incomplete
-/// attempt and goes first once the erase is complete, so it never vouches for a later erase.
 /// How long a file another process still holds may take to lose its name [guess]. It bounds
 /// when another pass starts, not one slow call.
 const SETTLE: Duration = Duration::from_secs(2);

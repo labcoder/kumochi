@@ -540,11 +540,13 @@ impl AccountState {
         matches!(self.lane, Lane::Owning { held: Some(_), .. })
     }
 
-    /// A recorded erase drops an unsaved set in memory rather than saving or revoking it.
-    pub(crate) fn discard_held_after_erase(&mut self) {
+    /// A recorded erase invalidates pending sign-in and drops an unsaved set in memory rather
+    /// than saving or revoking it.
+    pub(crate) fn retire_sign_in_after_erase(&mut self) {
         if self.held() {
             self.lane = Lane::Free;
         }
+        self.cancel_attempt();
     }
 
     pub(super) fn lane_attempt(&self) -> Option<u64> {

@@ -59,7 +59,9 @@ impl AccountState {
         if !owed {
             return;
         }
-        self.cancel_attempt(effects);
+        if self.cancel_attempt() {
+            effects.push(Effect::Close);
+        }
         self.moved(effects);
         self.loaded.account = None;
         self.loaded.notice = true;
@@ -71,13 +73,11 @@ impl AccountState {
         self.step(Job::Marker(MarkerUpdate::Promote(disposition)));
     }
 
-    fn cancel_attempt(&mut self, effects: &mut Vec<Effect>) {
+    pub(super) fn cancel_attempt(&mut self) -> bool {
         self.attempt += 1;
         self.admitting = None;
         self.deferred = None;
-        if self.live.take().is_some() {
-            effects.push(Effect::Close);
-        }
+        self.live.take().is_some()
     }
 
     /// The vault made the person's Forget durable as a `Discard` sign-out: it goes on as any
