@@ -24,6 +24,9 @@ pub(super) struct Deleting {
     /// How many submits this connection's shell sent before the delete; `None` until a
     /// connection after the one that sent it names it again.
     watermark: Option<u32>,
+    /// The newest run the shell was told about in this thread when the delete started: an
+    /// answer never fences below it, even after its ending is released.
+    named: Option<RunId>,
     /// A lease still carries the thread, so its op isn't sent yet.
     held: bool,
 }
@@ -141,7 +144,11 @@ impl Coordinator {
         if self.admits_typed(turn, thread, working) && !text.trim().is_empty() {
             self.turn(turn, thread, text, effects);
         } else {
-            let refused = ControlToShell::TurnRefused { turn, thread };
+            let refused = ControlToShell::TurnRefused {
+                turn,
+                thread,
+                reason: None,
+            };
             effects.push(Effect::Control(refused));
         }
     }
@@ -164,6 +171,7 @@ impl Coordinator {
         effects.push(Effect::Control(ControlToShell::TurnRefused {
             turn,
             thread,
+            reason: None,
         }));
         if let Some(reason) = owed {
             effects.push(Effect::Control(ControlToShell::CaptureFailed {
@@ -200,6 +208,7 @@ impl Coordinator {
             effects.push(Effect::Control(ControlToShell::TurnRefused {
                 turn,
                 thread,
+                reason: None,
             }));
             return;
         }
@@ -218,11 +227,10 @@ impl Coordinator {
         );
     }
 
-    /// A stored message sent again, admitted as a typed turn is, but never over a current run:
-    /// a repeat carries no screenshot and no answer of its own to lose, and stopping another
-    /// thread's run for one the store may refuse loses that run for nothing. Its words are the
-    /// store's to read: the store refuses the turn, failing its run, when `repeats` can't be
-    /// repeated.
+    /// A stored message sent again, admitted as a typed turn is. While another run is live, its
+    /// begin is written first and that run stays live until the store accepts the repeat, so a
+    /// refused repeat stops nothing. Its words are the store's to read: the store refuses the
+    /// turn when `repeats` can't be repeated.
     pub(super) fn repeated(
         &mut self,
         turn: u32,
@@ -234,12 +242,22 @@ impl Coordinator {
         if !self.count(effects) {
             return;
         }
-        if !self.admits_typed(turn, Some(thread), working) || self.current.occupied() {
+        if !self.admits_typed(turn, Some(thread), working)
+            || self
+                .current
+                .live()
+                .is_some_and(|current| current.thread == thread)
+        {
             let refused = ControlToShell::TurnRefused {
                 turn,
                 thread: Some(thread),
+                reason: None,
             };
             effects.push(Effect::Control(refused));
+            return;
+        }
+        if self.current.occupied() {
+            self.admit_repeat(turn, thread, repeats, effects);
             return;
         }
         let (event, how) = repeats;
@@ -250,6 +268,45 @@ impl Coordinator {
             super::Start::default(),
             effects,
         );
+    }
+
+    /// Writes a repeat's begin behind the live run's outcome: the run keeps going until the
+    /// store accepts the repeat, and its build waits for that run's outcome to be queued.
+    fn admit_repeat(
+        &mut self,
+        turn: u32,
+        thread: ThreadId,
+        repeats: (EventId, RepeatHow),
+        effects: &mut Vec<Effect>,
+    ) {
+        self.last_run = RunId(self.last_run.0 + 1);
+        let run = self.last_run;
+        let arrived = self.arrived_now();
+        let local = arrived.get(kumochi_protocol::message::ConnectionKind::LocalChat);
+        let begin = StoreOp::BeginRepeat {
+            thread,
+            run,
+            repeats,
+            local_default: self.local_default,
+            local: local.map(|tag| tag.0),
+            replaced: None,
+        };
+        let live = self.current.take_live();
+        self.current.set(super::owner::Current::Admitting(Box::new(
+            super::owner::Admitting {
+                live,
+                repeat: super::owner::Repeat {
+                    turn,
+                    thread,
+                    run,
+                    begin: Some(begin),
+                    local,
+                    stored: false,
+                    doomed: false,
+                },
+            },
+        )));
+        self.begin_turns(effects);
     }
 
     /// Classifies a typed turn just counted: its thread, the preview and its replacement
@@ -280,6 +337,7 @@ impl Coordinator {
     pub(super) fn admits(&mut self, thread: Option<ThreadId>) -> bool {
         let read = self.turns_read;
         let refused = self.erasing.is_some()
+            || self.current.repeat().is_some()
             || self.preview_busy()
             || thread.is_some_and(|thread| {
                 self.deleting_thread(thread)
@@ -329,6 +387,10 @@ impl Coordinator {
                 .owned()
                 .chain(&self.ending)
                 .any(|run| run.thread == thread || (run.key_granted && run.sent.contains(&thread)))
+            || self
+                .current
+                .repeat()
+                .is_some_and(|repeat| repeat.thread == thread)
             || self.leased().contains(&thread)
         {
             return vec![main_chat_answer(key, thread, ClearChatOutcome::Busy)];
@@ -462,10 +524,36 @@ impl Coordinator {
             let deleted = RunEnd::Interrupted(Interruption::Deleted);
             self.end(current, deleted, None, Notify::Shell, effects);
         }
+        // A repeat whose thread is deleted is answered once, and never built.
+        if self
+            .current
+            .repeat()
+            .is_some_and(|repeat| repeat.thread == thread)
+        {
+            if self
+                .current
+                .repeat()
+                .is_some_and(|repeat| repeat.begin.is_some())
+            {
+                if let Some((live, repeat)) = self.current.take_repeat() {
+                    if let Some(live) = live {
+                        self.current.set(super::owner::Current::Live(live));
+                    }
+                    let refused = ControlToShell::TurnRefused {
+                        turn: repeat.turn,
+                        thread: Some(repeat.thread),
+                        reason: None,
+                    };
+                    effects.push(Effect::Control(refused));
+                }
+            } else if let Some(repeat) = self.current.repeat_mut() {
+                repeat.doomed = true;
+            }
+        }
         let named = self
             .current
-            .owned()
-            .find(|current| current.key_granted && current.sent.contains(&thread))
+            .live()
+            .filter(|current| current.key_granted && current.sent.contains(&thread))
             .map(|current| current.id);
         if let Some(named) = named {
             self.fail(named, Failure::Engine, effects)
@@ -475,6 +563,7 @@ impl Coordinator {
         self.deleting.push(Deleting {
             thread,
             watermark: Some(after_turns),
+            named: self.newest_named(thread),
             held,
         });
         self.fence_mcp(effects);
@@ -497,7 +586,9 @@ impl Coordinator {
             .iter()
             .position(|entry| entry.thread == thread)
             .ok_or(Stale)?;
-        let Deleting { watermark, .. } = self.deleting.remove(at);
+        let Deleting {
+            watermark, named, ..
+        } = self.deleting.remove(at);
         if watermark.is_none() {
             self.crossed.push(thread);
         }
@@ -514,13 +605,7 @@ impl Coordinator {
         }
         self.drawing_deleted(thread, effects);
         // Before the runs retire: a turn still held behind an older outcome has no row yet.
-        let named = self
-            .current
-            .owned()
-            .chain(&self.ending)
-            .filter(|run| run.thread == thread)
-            .map(|run| run.id)
-            .max();
+        let named = self.newest_named(thread).max(named);
         if let Some(before) = watermark {
             self.fence_turns(thread, before, effects);
         }
@@ -528,11 +613,36 @@ impl Coordinator {
             self.current.owned().all(|run| run.thread != thread),
             "a turn naming a thread being deleted is refused"
         );
+        // The shell fences every run through `last_run`, whatever its thread: a fence above a
+        // still-live run, or above one whose ending the shell hasn't settled, would drop its
+        // text and its Stop. The store can name a run the shell never heard of (a repeat's
+        // begin), so the fence stops below the oldest run still owned or ending elsewhere.
+        let floor = self
+            .current
+            .live()
+            .map(|run| run.id)
+            .into_iter()
+            .chain(
+                self.ending
+                    .iter()
+                    .filter(|run| run.thread != thread)
+                    .map(|run| run.id),
+            )
+            .min();
+        let mut last_run = stored.max(named);
+        if let Some(stored) = stored
+            && Some(stored) > named
+            && let Some(floor) = floor
+            && stored >= floor
+        {
+            let below = RunId(floor.0.saturating_sub(1));
+            last_run = Some(named.map_or(below, |named| named.max(below)));
+        }
         let removed = self.remove_thread_scenes(thread);
         effects.push(Effect::Control(ControlToShell::ThreadDeleted {
             thread,
             outcome,
-            last_run: stored.max(named),
+            last_run,
         }));
         Self::revoke_thread_scenes(removed, effects);
         self.ending.retain(|run| {
@@ -545,6 +655,19 @@ impl Coordinator {
             false
         });
         Ok(())
+    }
+
+    /// The newest run the shell was told about in `thread`: a run that was never named, like a
+    /// repeat's store-only settlement, doesn't count.
+    fn newest_named(&self, thread: ThreadId) -> Option<RunId> {
+        self.current
+            .owned()
+            .chain(&self.ending)
+            .filter(|run| {
+                run.thread == thread && run.ending.as_ref().is_none_or(|ending| !ending.unnamed)
+            })
+            .map(|run| run.id)
+            .max()
     }
 
     fn fence_turns(&mut self, thread: ThreadId, before: u32, effects: &mut Vec<Effect>) {

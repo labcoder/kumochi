@@ -58,6 +58,14 @@ impl<P: AdmissionPair> AdmissionPair for Observed<P> {
         Some((P::admit(keyed, shell, by, reserve).await?, Some(seen)))
     }
 
+    fn closed(observed: &Self) -> bool {
+        P::closed(&observed.pair)
+    }
+
+    fn closed_greeted((greeted, _): &Self::Greeted) -> bool {
+        P::closed_greeted(greeted)
+    }
+
     fn cell((greeted, _): &Self::Greeted) -> watch::Receiver<bool> {
         P::cell(greeted)
     }

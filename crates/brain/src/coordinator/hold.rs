@@ -496,13 +496,30 @@ impl Coordinator {
         effects
     }
 
+    /// Whether the choice a pending hold was pinned to moved under it: a repeat is admitting
+    /// (which refuses the hold anyway) or another run took the slot it would replace. A run
+    /// that merely ends leaves the pin empty, and `submit_hold` answers that case itself.
+    pub(crate) fn hold_pin_moved(&self, snapshot: Option<&HoldSnapshot>) -> bool {
+        if self.current.repeat().is_some() {
+            return true;
+        }
+        let Some(snapshot) = snapshot else {
+            return false;
+        };
+        matches!(
+            self.replacement_for(snapshot.thread),
+            Some(working) if Some(working) != snapshot.working
+        )
+    }
+
     pub(crate) fn admits_hold(&self, snapshot: &HoldSnapshot) -> bool {
         !(snapshot.cancel.load(Ordering::SeqCst)
             || snapshot.thread.is_some() != snapshot.generation.is_some()
             || snapshot
                 .thread
                 .is_some_and(|thread| self.deleting_thread(thread))
-            || !self.answers(snapshot))
+            || !self.answers(snapshot)
+            || self.current.repeat().is_some())
     }
 
     /// Whether `hold` can still answer: its kind's sign-in from when it began is still ready, and

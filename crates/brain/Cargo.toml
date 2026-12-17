@@ -58,7 +58,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.191"
 kumochi-session = { path = "../session" }
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "net", "process"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 rustls-native-certs = "0.8"

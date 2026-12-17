@@ -57,10 +57,10 @@ fn controlled_slot_and_swap_waits_end_before_the_block_is_released() {
                 result
                     .recv_timeout(Duration::from_secs(10))
                     .expect("wait ends"),
-                Err(if cause == 2 {
-                    Error::Timeout
-                } else {
-                    Error::Ended
+                Err(match cause {
+                    2 => Error::Timeout,
+                    0 => Error::Cancelled,
+                    _ => Error::Ended,
                 })
             );
             drop(held);

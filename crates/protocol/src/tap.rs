@@ -17,7 +17,7 @@ use crate::message::{
 };
 
 /// The start of every recording, with the format's version.
-pub const MAGIC: [u8; 5] = *b"KTAP\x02";
+pub const MAGIC: [u8; 5] = *b"KTAP\x03";
 
 /// The longest op name.
 const MAX_OP: usize = 32;
@@ -222,7 +222,11 @@ impl Tapped for ControlToShell {
                     outcome: _,
                     last_run: _
                 }
-                | Self::TurnRefused { thread: _, turn: _ }
+                | Self::TurnRefused {
+                    thread: _,
+                    turn: _,
+                    reason: _
+                }
                 | Self::Error(_)
                 | Self::GitHubError(_)
                 | Self::ThreadsChanged

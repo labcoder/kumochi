@@ -794,6 +794,9 @@ pub enum ControlToShell {
         turn: u32,
         /// The thread the submit named.
         thread: Option<ThreadId>,
+        /// Why, when the brain can say: an admitted repeat the store refused, or whose thread
+        /// was deleted. `None` for a submit refused before a run.
+        reason: Option<UserError>,
     },
     /// The settings: once per connection before `Scenes`, once per
     /// [`ControlToBrain::Settings`] from this connection, in order, and after a change an earlier

@@ -9,7 +9,8 @@ use kumochi_shell_core::settings::{Settings as Prefs, VoicePreference};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    Accessible, IntoElement, ParentElement, Signal, Styled, dynamic, effect, px, signal, view, when,
+    Accessible, ElementRef, IntoElement, ParentElement, Signal, Styled, dynamic, effect, px,
+    signal, view, when,
 };
 
 use super::super::erase::{self, Screen, row};
@@ -135,6 +136,7 @@ pub(super) fn content(
     press: impl Fn(PrivacyPress) + 'static,
     (clear, delete): (impl Fn() + 'static, impl Fn() + 'static),
     grants: impl IntoElement,
+    control: ElementRef,
 ) -> impl IntoElement {
     let strings = catalog();
     let press = Rc::new(press);
@@ -158,6 +160,7 @@ pub(super) fn content(
             .child(toggle(
                 help_strings.with_names(Text::ShowScreen, &assistant()),
                 caption(help),
+                control,
                 move || screen.with(|screen| screen.privacy.show_screen.clone()),
                 move |on| press(PrivacyPress::ShowScreen(on)),
             ))

@@ -131,7 +131,7 @@ fn cancel_and_deadline_interrupt_sql_and_restore_the_connection() {
             Ok(Err(if timeout {
                 Error::Timeout
             } else {
-                Error::Ended
+                Error::Cancelled
             })),
             "timeout={timeout}"
         );

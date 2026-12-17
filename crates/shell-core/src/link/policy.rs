@@ -573,6 +573,7 @@ mod tests {
             generation: 1,
             turn: 2,
             thread: None,
+            reason: None,
         };
         assert!(!refused.stale(Some(1)));
         assert!(refused.stale(Some(2)));

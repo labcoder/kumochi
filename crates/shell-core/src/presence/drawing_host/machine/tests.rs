@@ -755,6 +755,11 @@ fn a_second_end_before_a_paint_counts_is_the_last_retire_and_refuses_every_later
         (LOST, vec![]),
         "refused before the proof, with no second retire"
     );
+    assert_eq!(
+        rig.overdue(2),
+        (true, vec![]),
+        "the last retire is still overdue outside a quit"
+    );
     assert_eq!(rig.retired(2, true), (OK, vec![Gone(2)]));
     assert_eq!(rig.state(), State::Lost { host: None });
     assert_eq!(

@@ -38,7 +38,7 @@ fn a_queued_window_restore_loses_authority_when_the_session_retires() {
             session.clone(),
         ),
         retired: Arc::default(),
-        tab: Tab::Chat,
+        landing: Landing::Tab(Tab::Chat),
     };
     REQUESTED.store(7, Ordering::SeqCst);
     ACTIVE.store(41, Ordering::SeqCst);
@@ -75,7 +75,7 @@ impl<const REFUSED_SHORTCUT: bool> Component for BackgroundRestore<REFUSED_SHORT
             generation,
             stage: Stage::Minimized,
         }));
-        let header = Header::mounted(view.selected(Tab::Tasks));
+        let header = Header::mounted(view.selected(Landing::Tab(Tab::Tasks)));
         popout.mounted.replace(Some(Rc::new(Mounted {
             header,
             field: element_ref(),
@@ -120,7 +120,7 @@ fn refuse_shortcut(popout: &Popout) {
             Session::detached(3, Incarnation(1)),
         ),
         retired: Arc::default(),
-        tab: Tab::Chat,
+        landing: Landing::Tab(Tab::Chat),
     };
     let serial = REQUESTED.swap(u64::MAX, Ordering::SeqCst);
     let active = ACTIVE.swap(41, Ordering::SeqCst);
@@ -366,8 +366,8 @@ impl Component for OpeningWithoutFocus {
             generation,
             stage: Stage::Opening,
         }));
-        popout.focus_tab.set(Some(Tab::Settings));
-        let header = Header::mounted(view.selected(Tab::Settings));
+        popout.focus_landing.set(Some(Landing::Tab(Tab::Settings)));
+        let header = Header::mounted(view.selected(Landing::Tab(Tab::Settings)));
         popout.mounted.replace(Some(Rc::new(Mounted {
             header,
             field: element_ref(),
@@ -390,8 +390,8 @@ impl Component for OpeningWithoutFocus {
             Some(Life { generation: current, stage: Stage::Shown }) if current == generation
         ));
         assert_eq!(
-            popout.focus_tab.get(),
-            Some(Tab::Settings),
+            popout.focus_landing.get(),
+            Some(Landing::Tab(Tab::Settings)),
             "the tab still waits for focus"
         );
         let mut focused = shown;
@@ -401,7 +401,7 @@ impl Component for OpeningWithoutFocus {
             reports.is_empty(),
             "focus after admission reports nothing more"
         );
-        assert_eq!(popout.focus_tab.get(), None);
+        assert_eq!(popout.focus_landing.get(), None);
         nsh_core::element::text("shown")
     }
 }
@@ -447,24 +447,223 @@ impl Component for ReusedWithoutFocus {
         popout
             .window
             .replace(Some(nsh_core::element::desktop::main_window()));
-        let header = Header::mounted(view.selected(Tab::Tasks));
+        let header = Header::mounted(view.selected(Landing::Tab(Tab::Tasks)));
         header.admitted.set(true);
         popout.mounted.replace(Some(Rc::new(Mounted {
             header,
             field: element_ref(),
             writer: Cell::default(),
         })));
-        popout.show(generation, Tab::Settings);
+        popout.show(generation, Landing::Tab(Tab::Settings));
         assert_eq!(header.navigation.get_untracked().tab(), Tab::Settings);
         assert!(header.admitted.get_untracked(), "the contents stay shown");
         assert_eq!(
-            popout.focus_tab.get(),
-            Some(Tab::Settings),
+            popout.focus_landing.get(),
+            Some(Landing::Tab(Tab::Settings)),
             "the field still waits for focus"
         );
         assert!(reports.is_empty(), "a reuse reports nothing new");
         nsh_core::element::text("reused")
     }
+}
+
+struct RefusedLandingThenRestore;
+
+impl Component for RefusedLandingThenRestore {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED, TEST_BINDING};
+        use kumochi_protocol::message::Incarnation;
+        use kumochi_shell_core::link::Session;
+        use kumochi_shell_core::presence::navigation::{Row, SettingsTarget};
+
+        let _fixture = TEST_BINDING.lock().expect("shortcut test fixture");
+        let (natives, _reports) = async_channel::unbounded();
+        let view = ViewState::new();
+        let popout = Popout::new(
+            Owner::detached(),
+            natives,
+            view,
+            signal(Mood::Ready),
+            Settings::new(crate::platform::shortcut_section),
+            HeaderKumo {
+                facts: computed(|| Told::UNLINKED),
+                spoken: VoiceLevel::default(),
+            },
+        );
+        let generation = generation();
+        popout.life.set(Some(Life {
+            generation,
+            stage: Stage::Shown,
+        }));
+        popout
+            .window
+            .replace(Some(nsh_core::element::desktop::main_window()));
+        let header = Header::mounted(view.selected(Landing::Tab(Tab::Chat)));
+        header.admitted.set(true);
+        popout.mounted.replace(Some(Rc::new(Mounted {
+            header,
+            field: element_ref(),
+            writer: Cell::default(),
+        })));
+        // The tray asks for a Settings row, but the window never gets focus.
+        let landing = Landing::Settings(SettingsTarget::Row(Row::ShowScreen));
+        popout.show(generation, landing);
+        let bounds = rect(100.0, 80.0, 920.0, 720.0);
+        let state = WindowState::new(bounds, WindowPlacement::new(WindowMode::Normal, bounds));
+        popout.report_state(Some(state));
+        assert_eq!(
+            popout.focus_landing.get(),
+            Some(landing),
+            "a refused focus keeps the landing"
+        );
+        // The window shortcut then owns the next focus.
+        let request = ShortcutRestore {
+            lease: PairedLease(
+                Lease {
+                    serial: 7,
+                    epoch: 41,
+                },
+                Session::detached(3, Incarnation(1)),
+            ),
+            retired: Arc::default(),
+            landing: Landing::Tab(Tab::Chat),
+        };
+        REQUESTED.store(7, Ordering::SeqCst);
+        ACTIVE.store(41, Ordering::SeqCst);
+        popout.restore_shortcut(generation, Landing::Tab(Tab::Chat), request.lease);
+        assert_eq!(
+            popout.focus_landing.get(),
+            None,
+            "the restore takes the landing"
+        );
+        let pending = popout.shortcut.borrow().clone().expect("the restore waits");
+        popout.finish_shortcut(&pending, Some(true));
+        let mut focused = state;
+        focused.focused = true;
+        popout.report_state(Some(focused));
+        ACTIVE.store(0, Ordering::SeqCst);
+        REQUESTED.store(0, Ordering::SeqCst);
+        assert_eq!(
+            header.navigation.get_untracked().tab(),
+            Tab::Chat,
+            "the shortcut's tab lands, not the refused row"
+        );
+        nsh_core::element::text("landed")
+    }
+}
+
+struct SettingsLandingBecomesRow;
+
+impl Component for SettingsLandingBecomesRow {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED, TEST_BINDING};
+        use kumochi_protocol::message::Incarnation;
+        use kumochi_shell_core::link::Session;
+        use kumochi_shell_core::presence::navigation::{Row, SettingsTarget};
+
+        let _fixture = TEST_BINDING.lock().expect("shortcut test fixture");
+        let (natives, _reports) = async_channel::unbounded();
+        let view = ViewState::new();
+        let popout = Popout::new(
+            Owner::detached(),
+            natives,
+            view,
+            signal(Mood::Ready),
+            Settings::new(crate::platform::shortcut_section),
+            HeaderKumo {
+                facts: computed(|| Told::UNLINKED),
+                spoken: VoiceLevel::default(),
+            },
+        );
+        let generation = generation();
+        popout.life.set(Some(Life {
+            generation,
+            stage: Stage::Shown,
+        }));
+        popout
+            .window
+            .replace(Some(nsh_core::element::desktop::main_window()));
+        let header = Header::mounted(view.selected(Landing::Tab(Tab::Chat)));
+        header.admitted.set(true);
+        popout.mounted.replace(Some(Rc::new(Mounted {
+            header,
+            field: element_ref(),
+            writer: Cell::default(),
+        })));
+        let landing = Landing::Settings(SettingsTarget::Row(Row::ShowScreen));
+        popout.show(generation, landing);
+        let bounds = rect(100.0, 80.0, 920.0, 720.0);
+        let mut focused =
+            WindowState::new(bounds, WindowPlacement::new(WindowMode::Normal, bounds));
+        focused.focused = true;
+        popout.report_state(Some(focused));
+        assert_eq!(
+            header.row.get(),
+            Some(Row::ShowScreen),
+            "a shown landing becomes the row focus"
+        );
+        header.row.set(None);
+        let request = ShortcutRestore {
+            lease: PairedLease(
+                Lease {
+                    serial: 7,
+                    epoch: 41,
+                },
+                Session::detached(3, Incarnation(1)),
+            ),
+            retired: Arc::default(),
+            landing,
+        };
+        REQUESTED.store(7, Ordering::SeqCst);
+        ACTIVE.store(41, Ordering::SeqCst);
+        popout.restore_shortcut(generation, landing, request.lease);
+        let pending = popout.shortcut.borrow().clone().expect("the restore waits");
+        popout.finish_shortcut(&pending, Some(true));
+        ACTIVE.store(0, Ordering::SeqCst);
+        REQUESTED.store(0, Ordering::SeqCst);
+        assert_eq!(
+            header.row.get(),
+            Some(Row::ShowScreen),
+            "a restored shortcut lands its row"
+        );
+        nsh_core::element::text("rowed")
+    }
+}
+
+/// A Settings landing becomes the row focus, both from a shown window and from a restored
+/// shortcut. Mutation: either `n.settings(Some(target))` becomes `n.settings(None)`.
+#[test]
+fn a_settings_landing_becomes_the_row_focus() {
+    let mut core = Core::new(
+        crate::platform::TextEngine::default(),
+        size(px(520.0), px(600.0)),
+    );
+    core.mount_root(&Root::new::<SettingsLandingBecomesRow>(|| ()));
+    let batch = core.commit().expect("the row landing fixture mounted");
+    assert!(batch.items.iter().any(|item| matches!(item,
+        MountItem::Text { text, .. } if text.text == "rowed"
+    )));
+}
+
+/// A refused landing is dropped when the window shortcut restores: the shortcut's tab lands,
+/// not the old row. Mutation: clear the tab alone, leaving the row pending.
+#[test]
+fn a_restored_shortcut_drops_a_refused_landing() {
+    let mut core = Core::new(
+        crate::platform::TextEngine::default(),
+        size(px(520.0), px(600.0)),
+    );
+    core.mount_root(&Root::new::<RefusedLandingThenRestore>(|| ()));
+    let batch = core.commit().expect("the restored landing fixture mounted");
+    assert!(batch.items.iter().any(|item| matches!(item,
+        MountItem::Text { text, .. } if text.text == "landed"
+    )));
 }
 
 /// A tray open that reuses a shown pop-out for another tab shows that tab at once, though focus

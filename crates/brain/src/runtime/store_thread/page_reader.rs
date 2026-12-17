@@ -242,7 +242,7 @@ pub(super) fn spawn_reader(
                 let open = admitted.is_ok();
                 let reply = match op {
                     StoreOp::ReadModel(read) => context::read_model(
-                        open.then_some(&*side),
+                        admitted.map(|()| &*side),
                         read,
                         #[cfg(test)]
                         || wait_at(gate, hooks.observed.as_ref()),

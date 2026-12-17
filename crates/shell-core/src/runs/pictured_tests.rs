@@ -102,7 +102,7 @@ fn a_refused_pictured_turn_gives_nothing_back_through_runs() {
     let pictured = Claimed::Pictured(Pictured(release()));
     runs.submit_claimed("look at this", AudioSession::Legacy, pictured, |_| Ok(()))
         .expect("sent");
-    assert_eq!(runs.refused(1, Some(ThreadId(1))), None);
+    assert_eq!(runs.refused(1, Some(ThreadId(1)), None), None);
 }
 
 #[test]

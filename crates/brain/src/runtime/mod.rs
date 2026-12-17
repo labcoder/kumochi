@@ -1676,22 +1676,14 @@ impl Brain {
             };
             #[cfg(test)]
             self.control_taken(&input);
-            let direct_turn = matches!(
-                input,
-                Input::Turn { .. }
-                    | Input::TypedPicture(_)
-                    | Input::ReplaceTask { .. }
-                    | Input::Repeat { .. }
-                    | Input::Ask { .. }
-            );
-            let Some(effects) = self.handle(input) else {
+            let owner = self.coordinator.owner_generation();
+            let (handled, hold_reply_failed) = self.handle_held(input, owner, &mut link);
+            let Some(effects) = handled else {
+                if hold_reply_failed {
+                    return Ended::Lost;
+                }
                 continue;
             };
-            let hold_reply_failed = direct_turn
-                && self.coordinator.current_run() != running
-                && self
-                    .hold_end(kumochi_protocol::message::HoldStatus::Cancelled, &mut link)
-                    .is_err();
             if self.coordinator.current_run().is_none() {
                 ping_sent = None;
             }

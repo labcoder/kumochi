@@ -138,6 +138,7 @@ fn old_connection_keys_cannot_touch_reused_turns_after_either_reconnect(cx: &mut
                     generation: 1,
                     turn: 1,
                     thread: None,
+                    reason: None,
                 },
                 LinkEvent::RunState {
                     generation: 1,
@@ -192,6 +193,7 @@ fn old_connection_keys_cannot_touch_reused_turns_after_either_reconnect(cx: &mut
                 generation: 2,
                 turn: 99,
                 thread: None,
+                reason: None,
             }],
             cx,
         );
