@@ -5,6 +5,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    marker::PhantomData,
     time::Instant,
 };
 
@@ -103,8 +104,9 @@ pub(crate) fn surface(
 }
 
 /// Runs `configure` once, on this thread, so the caller's error scope sees its errors, inside one
-/// explicit transaction with implicit actions off, as every write this thread makes to the layer
-/// is: it has no run loop to commit an implicit one. After it, and inside the transaction, the layer's acquire is bounded.
+/// explicit transaction with implicit actions off, as every property write this thread makes to
+/// the layer is: it has no run loop to commit an implicit one. After it, and inside the
+/// transaction, the layer's acquire is bounded.
 pub(crate) fn configure(surface: &wgpu::Surface<'_>, configure: impl FnOnce()) {
     let _committed = Transaction::begin();
     configure();
@@ -112,13 +114,14 @@ pub(crate) fn configure(surface: &wgpu::Surface<'_>, configure: impl FnOnce()) {
 }
 
 /// An explicit transaction with implicit actions off, committed when it drops, an unwind's
-/// included, so no path leaves this thread's transaction open.
-struct Transaction;
+/// included, so no path leaves this thread's transaction open. Not `Send`: a transaction is its
+/// thread's, so the commit runs where the begin did.
+struct Transaction(PhantomData<*const ()>);
 
 impl Transaction {
     fn begin() -> Self {
         panel::begin();
-        Self
+        Self(PhantomData)
     }
 }
 

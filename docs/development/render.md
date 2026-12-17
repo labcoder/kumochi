@@ -1149,14 +1149,16 @@ holds the object. No test makes a window or a panel.
 - **Screen changes.** The panel also observes `NSApplicationDidChangeScreenParametersNotification`.
   Its block counts the change in the lane and wakes the stage as a note does, so a display
   change ends the host on the next turn, as Windows' display message does.
-- **Configure.** wgpu's configure writes the layer from the stage thread, which has no run loop
-  to commit an implicit transaction. So `platform::configure` wraps it in one explicit
+- **Configure.** wgpu's configure writes the layer's properties from the stage thread, which has
+  no run loop to commit an implicit transaction. So `platform::configure` wraps it in one explicit
   transaction with implicit actions off, which a guard commits on every path, an unwind
   included, and after it, still inside, takes the layer's lock and sets
   `allowsNextDrawableTimeout = YES` (wgpu's configure turns it off, which would let an acquire
   wait for ever). wgpu's configure itself sets `opaque = NO` for the post-multiplied alpha. The
   surface is made on the layer with `CoreAnimationLayer`, and wgpu retains it. The layer is
-  made under the same guard, since `CAMetalLayer`'s init is a write too. One made outside a
+  made under the same guard, since `CAMetalLayer`'s init writes them too: every property write
+  the stage thread makes to the layer is inside one, and acquire and present, which write none,
+  run outside. One made outside a
   transaction on a thread with no run loop presents every frame without error and shows none:
   the window server composites the frame and background main commits, and no drawable (measured
   on macOS 26.5 with plain Metal and with wgpu; a `CATransaction` flush after the init also
