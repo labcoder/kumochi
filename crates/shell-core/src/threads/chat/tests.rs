@@ -788,53 +788,54 @@ fn delivery_cause_receipt_and_repeat_are_projected_independently_without_text() 
         }),
         None
     );
-    let mine = |id, delivery, cause, screenshot_left, asking| {
+    let mine = |id, delivery, cause, screen, asking| {
         (
             RowKey::Event(EventId(id)),
             Row::Mine(Mine {
                 delivery,
                 cause,
-                screenshot_left,
+                screen,
                 repeat: None,
                 asking,
                 asked_below: false,
             }),
         )
     };
+    let attached = Some(HeldScreen::Attached);
     assert_eq!(
         chat.rows(),
         [
             (RowKey::Day(Day(1)), Row::Day),
-            mine(1, Delivery::Failed(None), None, false, Asking::Idle),
+            mine(1, Delivery::Failed(None), None, None, Asking::Idle),
             mine(
                 2,
                 Delivery::Failed(Some(DeliveryProof::NotSent)),
                 Some(cause),
-                false,
+                Some(HeldScreen::NotIncluded(ScreenClass::NotReady)),
                 Asking::Sending
             ),
             mine(
                 3,
                 Delivery::Failed(Some(DeliveryProof::NotAccepted)),
                 Some(cause),
-                false,
+                None,
                 Asking::Idle
             ),
             mine(
                 4,
                 Delivery::Failed(Some(DeliveryProof::NotAccepted)),
                 Some(cause),
-                true,
+                attached,
                 Asking::Idle
             ),
             mine(
                 5,
                 Delivery::Failed(Some(DeliveryProof::PartialAnswer)),
                 Some(cause),
-                true,
+                Some(HeldScreen::Screen),
                 Asking::Refused(crate::runs::RepeatRefusal::Superseded)
             ),
-            mine(6, Delivery::Sent, None, true, Asking::Idle),
+            mine(6, Delivery::Sent, None, attached, Asking::Idle),
         ]
     );
     let debug = format!("{chat:?}");
@@ -1032,7 +1033,9 @@ fn only_a_picture_the_page_reads_as_sent_marks_a_message_and_a_reload_keeps_it()
         chat.rows()
             .iter()
             .filter_map(|row| match row {
-                (RowKey::Event(id), Row::Mine(mine)) => Some((id.0, mine.screenshot_left)),
+                (RowKey::Event(id), Row::Mine(mine)) => {
+                    Some((id.0, mine.screen.is_some_and(HeldScreen::is_picture)))
+                }
                 _ => None,
             })
             .collect::<Vec<_>>()

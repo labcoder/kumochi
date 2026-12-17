@@ -724,6 +724,38 @@ fn a_deferred_default_saves_on_unless_the_pair_is_busy() {
 }
 
 #[test]
+fn a_refused_deferred_default_leaves_nothing_for_a_later_batch() {
+    use crate::link::output::Denied;
+
+    let mut state = connected();
+    assert!(state.receive_voice(Some(7), 7, input_view(PartState::Ready)));
+    let mut on = saved(SttUnload::Kept);
+    on.talk_back = true;
+    assert!(state.receive(Some(7), 7, on.clone(), Update::SpokenRepliesDefaulted));
+    let mut sends = 0;
+    let mut offer = |state: &mut Settings| {
+        state.send_deferred_talk_back(|| {
+            sends += 1;
+            Err(Denied::Busy)
+        })
+    };
+    assert!(!offer(&mut state), "a busy pair takes no save");
+    // The snapshots that follow an Install's batch change nothing: the refusal was offered once.
+    assert!(state.receive(Some(7), 7, on.clone(), Update::Unsolicited));
+    assert!(state.receive(Some(7), 7, on, Update::Unsolicited));
+    assert!(
+        !state.talk_back_pending(),
+        "no save waits for a later batch to send"
+    );
+    assert_eq!(state.talk_back_send_error(), None, "no error is shown");
+    assert!(
+        state.talk_back_restart_needed(),
+        "the tab keeps asking for the restart"
+    );
+    assert_eq!(sends, 1, "the one offer the Install made");
+}
+
+#[test]
 fn show_screen_waits_for_its_own_answer_and_a_refusal_restores_the_saved_choice() {
     let mut saved = saved(SttUnload::Kept);
     saved.screen_holds = false;

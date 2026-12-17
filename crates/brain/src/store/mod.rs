@@ -732,7 +732,7 @@ impl Store {
                 reason,
                 now,
                 screen.is_some(),
-                screen.and_then(held::UnsentScreen::column)
+                screen.map(held::UnsentScreen::column)
             ],
         )?;
         if ended == 0 {

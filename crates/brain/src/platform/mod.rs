@@ -3,19 +3,19 @@
 pub mod credential;
 pub(crate) mod host_machine;
 
-/// A greeting read by its own authenticated pair. Only macOS has such a pair.
-#[cfg(not(target_os = "macos"))]
+/// A greeting read by its own authenticated pair. Only Unix has such a pair.
+#[cfg(not(unix))]
 pub(crate) enum BoundHello {}
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(unix))]
 impl BoundHello {
     pub(crate) fn into_greeting(self) -> kumochi_protocol::message::Hello {
         match self {}
     }
 }
 
-#[cfg(target_os = "macos")]
-pub(crate) use macos::pair::BoundHello;
+#[cfg(unix)]
+pub(crate) use unix::pair::BoundHello;
 
 /// Authorization selected by the local transport, not by the greeting's contents. It lives here
 /// because only macOS has a transport that authenticates the greeting itself.
@@ -25,7 +25,7 @@ pub(crate) enum PeerAuth<'a> {
         expected: &'a kumochi_protocol::message::Capability,
     },
     #[cfg_attr(
-        not(target_os = "macos"),
+        not(unix),
         expect(
             dead_code,
             reason = "only an authenticated pair reader can produce this greeting"
@@ -96,7 +96,7 @@ impl crate::startup::parent_bound::AdmissionPair for InheritedPair {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::pair::InheritedPair;
+pub(crate) use unix::pair::InheritedPair;
 
 /// Readies a parent-bound process before admission; only macOS starts one.
 #[cfg(not(target_os = "macos"))]

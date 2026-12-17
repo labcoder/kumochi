@@ -392,6 +392,12 @@ picks the display, the pointer's path over the hold, and the recognition's `noti
 writes it as `screen` ([store](store.md#tables)), so a turn stored as `attached` still reads as
 the window.
 
+`HeldScreen::Unsent` (tag 4) is appended for history only: a held turn whose picture never left,
+since no request carrying it was written. It replaces the cleared mark, so a page reads it as a
+held turn with no picture icon and no line, and a Try again repeat of it says Try again without
+the screenshot. No `HoldScreen` carries it, and an older reader can't decode the nested tag; the
+build-id handshake keeps those binaries apart.
+
 `SettingsOp::SetShowScreen` (tag 15) is appended and `SettingsView` gains `show_screen`, under
 the same handshake rule as `screen_holds`. It's a separate choice: `DEFAULT_SHOW_SCREEN` is on,
 a settings file without the key reads as that default unless it stores a refusal of
@@ -507,10 +513,11 @@ its descriptors 3 (control) and 4 (data); see [processes.md](processes.md), "The
 child". The sockets prove only that the two ends are connected; the session handshake on top of
 them authenticates.
 
-The brain's side lives in `platform/macos/pair.rs`, reached only by first light. `adopt` takes the two
+The brain's side lives in `platform/unix/pair.rs`, reached only by first light. `adopt` takes the two
 inherited descriptors and needs no runtime. It refuses unless each is a connected `AF_UNIX`
-stream with `SO_NOSIGPIPE` set and a stable identity: two `fstat` samples that agree and have a
-nonzero inode, because Darwin numbers a socket's inode lazily from zero. The two identities must
+stream with a stable identity: two `fstat` samples that agree and have a nonzero inode, because
+Darwin numbers a socket's inode lazily from zero. On macOS it also refuses an end without
+`SO_NOSIGPIPE`. The two identities must
 differ, so one socket can't pose as both legs. Darwin doesn't answer `SO_ACCEPTCONN` for a Unix
 socket, so a listener is refused because it has no peer, and a TCP stream because its peer isn't
 `AF_UNIX`. `adopt` then sets close-on-exec and non-blocking. Inside the runtime, `keyed` hands
@@ -957,8 +964,9 @@ The pipe tap records only the operation and length. See [Reply mood](reply-mood.
 `DataToBrain::Repeat { turn, thread, event, how, working }` appends data-to-brain tag 12. It
 sends a stored message again as a new turn ([runs](runs.md#repeating-a-message)). It carries
 ids only: the brain reads the words from the store, and no screenshot goes. It's counted and
-answered like `TextSubmit`, with one run state or one `TurnRefused`, in the same FIFO of turns,
-and `working` is `ReplaceTask`'s replacement consent. A queued (audio-registration) pair
+answered like `TextSubmit`, with one run state or one `TurnRefused`, in the same FIFO of turns.
+`working` is `None` from the shell now: a repeat never stops a task, and one pressed while a
+task works is refused as `TaskWorking` instead of being asked about. A queued (audio-registration) pair
 admits it as it admits `TextSubmit`: after its registration, through the same turn queue.
 `RepeatHow` is `TryAgain` (0) or `AskAgain` (1). A turn the store
 can't repeat fails its run with the appended `ErrorKey::NotRepeatable` (tag 59).

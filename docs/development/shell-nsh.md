@@ -418,9 +418,12 @@ the [pop-out](#open-as-window), the setup and maintenance host
 ([Delete everything](#delete-everything)), and the working-task quit question, a dialog.
 The dock starts hidden, with no taskbar entry,
 under the app id `SHELL_APP_ID` (`ai.kumochi.dev.shell`, `ai.kumochi.gate.shell`; release's
-`ai.kumochi.shell` stays unused while it's refused) and the title `DISPLAY_NAME`. NativeShell's
-image cache is off. The root runs on NativeShell's engine thread and does everything below in its
-own tasks there, and hands anything that waits to the blocking pool. If the dock fails to open,
+`ai.kumochi.shell` stays unused while it's refused) and the title `DISPLAY_NAME`. NativeShell
+keeps its own storage (window placement and web storage) in `WINDOW_STATE_DIR` inside the product
+folder in the local application data root, so a throwaway profile isolates it and
+[Delete everything](#delete-everything) removes it. NativeShell's image cache is off. The root
+runs on NativeShell's engine thread and does everything below in its own tasks there, and hands
+anything that waits to the blocking pool. If the dock fails to open,
 its bind refuses rather than treating the hidden host as the dock. Mounting alone doesn't disarm
 the backstop: only an open connection does.
 
@@ -843,7 +846,10 @@ three. Mac first light supplies none: the rows say so instead of showing downloa
 claiming no microphone was found. Saved choices remain visible but read-only. The pump checks
 support again before acting, including automatic microphone refresh. Only Welcome can start
 a microphone check, and only with an available device observation. Preview needs spoken
-replies, not speech input or a microphone.
+replies, not speech input or a microphone. When the first Spoken Replies install finishes, its
+defaulted snapshot makes the same single Talk-back offer the GPUI shell's presence makes,
+through the shared `Settings::send_deferred_talk_back`: an idle pair saves On, and a pair that
+refuses it is left alone, without an error and without a retry.
 
 With both models supported, each switch
 and the idle dropdown carry Paper's one-line description, and Settings ends the page with the note
@@ -1667,18 +1673,19 @@ recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, wit
 one mends it here: Sign in again (ChatGPT, Claude Code) or Open Connections (an Anthropic key
 refused or out of credit). Both open Settings › Connections through the header's navigation.
 A plan used up says so, and its moves are on the card below; no recorded cause adds nothing. The cause never offers a resend. A message whose screenshot left
-the machine (`Mine::screenshot_left`) has a small monitor mark after its Copy, in a 24-point
-square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
+the machine (`Mine::screen`, a picture the page reads as `Attached` or `Screen`) has a small
+monitor mark after its Copy, in a 24-point square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
 this message. Kumochi keeps no copy.", is its accessible name and its tooltip, which shows while the
 pointer rests on it or, on Windows, the keyboard focuses it (macOS tooltips follow only the
 pointer); like Copy it's a Tab stop only under the message cursor. A turn whose picture wasn't
-included, was withdrawn or wasn't sent yet when history was read has none, and the next read adds
-it.
+included, was withdrawn, never went (`Unsent`) or wasn't sent yet when history was read has none;
+a later read adds it only if a send may have written the picture.
 
 The thread's newest message, when its page says it failed in a way that allows it, offers a
 repeat on its delivery line: Try again for one that was never sent, whatever its hold held (a
-repeat carries no screenshot), and Ask again for one that may have been read (a broken-off
-answer, an unproven delivery, or no recorded delivery). Not delivered offers none: its cause's
+repeat carries no screenshot, and one whose hold reads `Unsent` is labelled Try again without the
+screenshot), and Ask again for one that may have been read (a broken-off answer, an unproven
+delivery, or no recorded delivery). Not delivered offers none: its cause's
 move mends it. The button's name is its label and the message's words. A press goes to the pump as
 `chat::Input::Repeat`, which asks `Runs` and presses it through custody as a canned press
 (`Custody::press_canned`, sent as `Claimed::Repeat`): it waits for its pair's `TextReady`, and
@@ -2830,9 +2837,9 @@ receipt. The drawing slot is the pump's (below), and every other slot answers th
   the quit. A lost route is final: an ask the UI thread drops unanswered revokes any lease, granted
   or not. An ask the UI thread never gets to isn't lost; the bound fails a snapshot or exclude, and
   a restore waits.
-- The pump wakes once for each instant, the bound and then the deadline. A tick from another
-  clock never arms an instant again; only the timer's own delivery before its instant is asked
-  for again.
+- Every scheduled pump wake arrives as `Woke`, identified only by its instant, and a tick from
+  another clock carries none: capture re-arms only the deadline its own wake matches, and asks
+  it again only when that delivery came before its instant.
 - `CaptureDone` or `CaptureFailed` for the lease's own connection and input releases it.
   `ExclusionLapsed` goes to the brain once, only for a lease a `ScreenRelease` named that stopped
   protecting capture before its capture ended.

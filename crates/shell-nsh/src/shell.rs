@@ -287,8 +287,7 @@ pub(crate) enum NativeEvent {
     ScreenWoke,
     /// Time passed: something due may now be, from any of the pump's clocks.
     Tick,
-    /// The one timer armed for this instant came, early or due: the capture exclusion's own wake
-    /// is the one that can tell, apart from an unrelated `Tick`.
+    /// A scheduled pump wake for this instant: only capture's own matching deadline re-arms it.
     Woke(Instant),
     /// The richest backdrop the system can draw now: Blurred on Windows 11 with transparency
     /// effects on.
@@ -2436,6 +2435,7 @@ impl Shell {
             }
             LinkEvent::SpokenRepliesDefaulted { generation, view } => {
                 self.receive_settings(generation, view, Update::SpokenRepliesDefaulted);
+                self.offer_deferred_talk_back(generation);
                 None
             }
             // A refused save on this connection puts the dock back where the brain holds it.

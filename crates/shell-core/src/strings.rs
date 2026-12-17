@@ -152,9 +152,12 @@ texts! {
     ChatOlderFailed => "chat-older-failed",
     ChatNewerFailed => "chat-newer-failed",
     ChatTryAgain => "chat-try-again",
+    ChatTryAgainWithoutScreenshot => "chat-try-again-without-screenshot",
     ChatAskAgain => "chat-ask-again",
     ChatSending => "chat-sending",
     ChatAskedAgainBelow => "chat-asked-again-below",
+    ChatRepeatBusy => "chat-repeat-busy",
+    ChatRepeatTaskWorking => "chat-repeat-task-working",
     ChatRepeatSuperseded => "chat-repeat-superseded",
     ChatRepeatRefused => "chat-repeat-refused",
     ChatUnavailable => "chat-unavailable",
@@ -932,7 +935,7 @@ impl Text {
             HeldScreen::NotIncluded(ScreenClass::Changed) => Self::ScreenHistoryChanged,
             HeldScreen::NotIncluded(class) => Self::screen_not_included(class),
             HeldScreen::Withdrawn => Self::ScreenNotIncludedTurnedOff,
-            HeldScreen::Attached | HeldScreen::Screen => return None,
+            HeldScreen::Attached | HeldScreen::Screen | HeldScreen::Unsent => return None,
         })
     }
 }
@@ -992,7 +995,9 @@ impl Strings {
         let text = match screen {
             HeldScreen::Attached => Text::ScreenHistoryAttached,
             HeldScreen::Screen => Text::ShowScreenHistory,
-            HeldScreen::NotIncluded(_) | HeldScreen::Withdrawn => return None,
+            HeldScreen::NotIncluded(_) | HeldScreen::Withdrawn | HeldScreen::Unsent => {
+                return None;
+            }
         };
         let mut args = FluentArgs::new();
         args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
@@ -1937,6 +1942,8 @@ mod tests {
                 Some("Screen not included: you turned screen sharing off"),
                 None,
             ),
+            // No request carried it, so there is no picture to speak of.
+            (HeldScreen::Unsent, None, None),
         ] {
             let shown = Text::held_screen(screen).map(|text| strings.get(text));
             assert_eq!(shown.as_deref(), line, "{screen:?}");

@@ -232,6 +232,10 @@ pub use draw_admission::{DrawRefusal, Side, StartMode, draw_admission};
 /// The log folder, in the [`DATA_DIR`] folder in the local application data root.
 pub const LOGS_DIR: &str = "logs";
 
+/// `NativeShell`'s own storage folder (window placement and web storage), in the [`DATA_DIR`]
+/// folder so a throwaway profile isolates it and an erase removes it.
+pub const WINDOW_STATE_DIR: &str = "window-state";
+
 /// The brain's SQLite store, in the [`DATA_DIR`] folder in the local application data root.
 pub const STORE_FILE: &str = "history.db";
 

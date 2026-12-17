@@ -298,20 +298,20 @@ was already enqueued.
 
 `DataToBrain::Repeat` sends a stored message again ([ipc](ipc.md#repeating-a-message)). The
 coordinator counts and admits it as a typed turn (`coordinator/delete.rs`): a delete pending or
-fenced, the preview, or replacement consent that doesn't match the working task answers
-`TurnRefused` before it gets a run, and so does a run already current in the thread, since
-replacing it could lose a repeat that's answering. Otherwise it starts a run in the message's thread with no
-words of its own. Its first store op is `StoreOp::BeginRepeat`, so the store decides whether
-the event can be repeated and copies its words ([store](store.md#repeats)). A refusal there
-fails the run with `NotRepeatable`, as a local turn the store refuses fails. A repeat carries no
-screenshot. Like a typed turn, a repeat replaces another thread's current run when it starts, so
-a repeat the store then refuses has still ended that run.
+fenced, the preview, replacement consent that doesn't match the working task, or any run
+already current answers `TurnRefused` before it gets a run. A repeat never replaces a current
+run: it carries no answer of its own to lose, and stopping another thread's run for a repeat the
+store may refuse would lose that run for nothing. Otherwise it starts a run in the message's
+thread with no words of its own. Its first store op is `StoreOp::BeginRepeat`, so the store
+decides whether the event can be repeated and copies its words ([store](store.md#repeats)). A
+refusal there fails the run with `NotRepeatable`, as a local turn the store refuses fails. A
+repeat carries no screenshot.
 
 The shell's half is `Runs::ask_repeat` and `Runs::decide_repeat` (`runs/repeat.rs`). A press asks
 once; a second press while it's asked or sent does nothing. In NativeShell, input custody decides
-the press first (a canned press: it waits for its pair or asks about a working task), and its
-`Send` goes as `Claimed::Repeat`, which decides with the working task custody confirmed. The
-decision uses the ask up unless it waits for its pair or asks about a working task, and right before it sends it re-checks that
+the press first: a repeat is a canned press that waits for its pair and never asks about a
+working task, since it can't stop one. Its `Send` goes as `Claimed::Repeat`, and the decision
+refuses with `TaskWorking` while a task works, and uses the ask up otherwise. Right before it sends it re-checks that
 the pair it was pressed on is up, that no turn was sent since (a message typed meanwhile goes
 first: `Superseded`), that the selection hasn't moved and that the page still offers it that way
 (`Unrepeatable`). That last check narrows the case above to a page read before its message was

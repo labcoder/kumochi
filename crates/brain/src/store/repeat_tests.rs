@@ -8,7 +8,9 @@ use kumochi_protocol::message::{
 use rusqlite::Connection;
 
 use super::context::Snapshot;
-use super::{Begun, EventKind, Failure, Interruption, NewEvent, RunEnd, Store, schema};
+use super::{
+    Begun, EventKind, Failure, Interruption, NewEvent, RunEnd, Store, UnsentScreen, schema,
+};
 use crate::context::Body;
 use crate::test_support::Scratch;
 
@@ -249,6 +251,49 @@ fn a_holds_repeat_carries_its_words_alone_and_its_original_keeps_what_it_was_sto
             screen: None,
         })
     );
+
+    // A held picture proved unsent: its mark stays, and the repeat still takes words alone.
+    let (thread, run) = next(&store);
+    store
+        .begin_held_turn(thread, Some("t"), run, WORDS, Some(HeldScreen::Screen))
+        .expect("turn");
+    let event = newest(&store, thread);
+    assert!(store.grant_screen(run).expect("authorized"));
+    store
+        .unsent_screen(run, UnsentScreen::Unsent)
+        .expect("proved unsent");
+    store
+        .end_run(
+            thread,
+            run,
+            &[],
+            RunEnd::Failed(Failure::Connection(not_sent)),
+        )
+        .expect("ended");
+    assert_eq!(
+        repeat(&mut store, thread, event, RepeatHow::TryAgain),
+        Begun::Stored
+    );
+    let (text, screen, ..) = newest_run(&store);
+    assert_eq!((text.as_str(), screen), (WORDS, None), "the words alone");
+    let (rows, _) = store.pages().events_page(thread, None, 10).expect("page");
+    let kinds: Vec<_> = rows
+        .iter()
+        .rev()
+        .map(|row| (row.id, row.kind.clone()))
+        .collect();
+    assert_eq!(
+        kinds[0],
+        (
+            event,
+            PageEventKind::Repeated {
+                how: RepeatHow::TryAgain,
+                failure: Some(not_sent),
+                screen: Some(HeldScreen::Unsent),
+            }
+        )
+    );
+    assert_eq!(kinds[1].1, PageEventKind::User, "the repeat, still active");
 }
 
 #[test]

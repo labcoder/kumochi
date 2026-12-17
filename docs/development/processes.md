@@ -335,7 +335,7 @@ SIGCHLD's disposition. On macOS the link's attempts go through `platform::connec
 Windows and Linux keep the detached route's `connect_brain` and get no owner. On macOS only the
 debug Dev NativeShell build with the `first-light` feature links, so only it starts a child.
 
-- **What the child inherits.** `start_brain` makes the two socket pairs (`platform/macos/pair.rs`)
+- **What the child inherits.** `start_brain` makes the two socket pairs (`platform/unix/pair.rs`)
   and spawns the brain with `--parent-bound` as its only argument, an empty environment and
   `POSIX_SPAWN_CLOEXEC_DEFAULT`, so the child gets only what the file actions name: the control
   end on descriptor 3, the data end on 4 and `/dev/null` on 0 to 2. Both ends first move above

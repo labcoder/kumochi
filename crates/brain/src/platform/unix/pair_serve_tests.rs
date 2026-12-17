@@ -24,6 +24,7 @@ use super::tests::{SHORT, bounded, by, hello};
 use crate::ParentBoundError;
 use crate::runtime::{Brain, Ended, Fatal, Seen, Terminal};
 use crate::shell_process::ShellProcess;
+#[cfg(target_os = "macos")]
 use crate::shell_process::Verdict;
 use crate::startup::custody::SessionCustody;
 use crate::startup::parent_bound::fixture::{Holding, Script, run_on_fixtures};
@@ -452,6 +453,8 @@ async fn a_writer_that_gets_room_after_the_deadline_writes_no_tuning() {
     Box::pin(root.settle(None, ())).await;
 }
 
+// The parent watch and the isolated child this needs are the Mac's.
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn a_parent_exit_during_a_pending_tuning_ends_fatal_with_nothing_written() {
     let scratch = Scratch::new("pair-tuning-exit");
@@ -561,6 +564,8 @@ async fn the_legs_stay_open_until_the_brain_settles_and_close_before_the_item() 
     assert!(item.get().is_none(), "settlement deleted the item");
 }
 
+// The parent watch and the isolated child this needs are the Mac's.
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn a_parent_exit_while_serving_refuses_and_settles_with_both_peer_ends_open() {
     let scratch = Scratch::new("pair-parent-exit");
