@@ -51,6 +51,8 @@ pub(crate) mod dock_view;
 mod dormant;
 #[path = "../erase.rs"]
 pub(crate) mod erase;
+#[path = "../grants_view.rs"]
+pub(crate) mod grants_view;
 #[path = "../hold_source.rs"]
 mod hold_source;
 #[cfg_attr(
