@@ -961,8 +961,7 @@ answered like `TextSubmit`, with one run state or one `TurnRefused`, in the same
 and `working` is `ReplaceTask`'s replacement consent. A queued (audio-registration) pair
 admits it as it admits `TextSubmit`: after its registration, through the same turn queue.
 `RepeatHow` is `TryAgain` (0) or `AskAgain` (1). A turn the store
-can't repeat fails its run with the appended `ErrorKey::NotRepeatable` (tag 59); when it was
-held for another thread's run, it instead gets `TurnRefused` and that run stays current.
+can't repeat fails its run with the appended `ErrorKey::NotRepeatable` (tag 59).
 
 History pages append `PageEventKind::Repeated { how, failure, screen }` (tag 12) for a failed
 user turn that a later turn repeated. It carries the failure and screen the turn was stored

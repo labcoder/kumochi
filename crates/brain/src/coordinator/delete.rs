@@ -213,9 +213,11 @@ impl Coordinator {
         );
     }
 
-    /// A stored message sent again, admitted as a typed turn is, but never over its own thread's
-    /// current run: replacing it would lose a repeat that's answering. Its words are the store's
-    /// to read: the store refuses the turn, failing its run, when `repeats` can't be repeated.
+    /// A stored message sent again, admitted as a typed turn is, but never over a current run:
+    /// a repeat carries no screenshot and no answer of its own to lose, and stopping another
+    /// thread's run for one the store may refuse loses that run for nothing. Its words are the
+    /// store's to read: the store refuses the turn, failing its run, when `repeats` can't be
+    /// repeated.
     pub(super) fn repeated(
         &mut self,
         turn: u32,
@@ -227,12 +229,7 @@ impl Coordinator {
         if !self.count(effects) {
             return;
         }
-        if !self.admits_typed(turn, Some(thread), working)
-            || self
-                .current
-                .as_ref()
-                .is_some_and(|current| current.thread == thread)
-        {
+        if !self.admits_typed(turn, Some(thread), working) || self.current.is_some() {
             let refused = ControlToShell::TurnRefused {
                 turn,
                 thread: Some(thread),
@@ -241,46 +238,13 @@ impl Coordinator {
             return;
         }
         let (event, how) = repeats;
-        // Another thread's run stays current until the store admits the repeat, so a refused
-        // repeat stops nothing.
-        let replacement = if self.current.is_some() {
-            super::Replacement::AfterStore
-        } else {
-            super::Replacement::Now
-        };
-        self.start_turn_deferring(
+        self.start_turn(
             RunOrigin::Typed { turn },
             Some(thread),
             super::Words::Repeat(event, how),
             super::Start::default(),
             effects,
-            replacement,
         );
-    }
-
-    /// The store admitted a deferred repeat: it may now stop the run it replaces and start.
-    pub(super) fn repeat_stored(&mut self, pending: super::Pending, effects: &mut Vec<Effect>) {
-        self.cancel_job(effects);
-        if let Some(current) = self.detach() {
-            let end = RunEnd::Interrupted(Interruption::Replaced);
-            self.end(current, end, None, Notify::Shell, effects);
-        }
-        let super::Pending { origin, mut run } = pending;
-        let (id, thread) = (run.id, run.thread);
-        run.turn_stored = true;
-        self.current = Some(run);
-        effects.push(Effect::Control(ControlToShell::RunState {
-            run: id,
-            thread,
-            phase: kumochi_protocol::message::Phase::Thinking,
-            error: None,
-            origin: Some(origin),
-        }));
-        effects.push(Effect::ArmDeadline {
-            run: id,
-            after: self.tuning.wall_clock,
-        });
-        self.build(id, 1, effects);
     }
 
     /// Classifies a typed turn just counted: its thread, the preview and its replacement
@@ -312,7 +276,6 @@ impl Coordinator {
         let read = self.turns_read;
         let refused = self.erasing.is_some()
             || self.preview_busy()
-            || self.pending.is_some()
             || thread.is_some_and(|thread| {
                 self.deleting_thread(thread)
                     || self
