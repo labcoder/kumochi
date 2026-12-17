@@ -81,18 +81,18 @@ impl Shell {
     /// and marks the ask unavailable when it was refused or stopped showing. Whether what the
     /// presenter holds changed.
     pub(in crate::platform::shell) fn follow_preview(&mut self) -> bool {
-        let owner = self.chat.0.borrow().drawing.clone();
-        let admitted = owner
+        let asker = self.chat.0.borrow().drawing.clone();
+        let admitted = asker
             .as_ref()
             .is_some_and(|visit| self.drawing_admitted(visit));
         let (stored, wanted) = {
             let mut m = self.chat.0.borrow_mut();
-            let owned = admitted
-                && owner
+            let allowed = admitted
+                && asker
                     .as_ref()
                     .and_then(|visit| m.drawing_owner(visit))
                     .is_some();
-            if !owned && m.drawing.take().is_some() {
+            if !allowed && m.drawing.take().is_some() {
                 m.threads.dismiss_drawing();
                 m.drawing_moved();
             }
