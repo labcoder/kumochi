@@ -1400,7 +1400,7 @@ sequenceDiagram
         B->>B: fence, store check, marker
         B->>S: ProfileErase Restarting
         S->>S: exits with SHELL_EXIT_RESTART, no Quitting
-        B->>B: remote sign-outs (capped), settle, restart barrier
+        B->>B: settle, restart barrier
         B->>F: launch, as its last act
         F->>N: start a brain
         N->>N: profile lock, marker found, first attempt, no log
@@ -1442,7 +1442,8 @@ lock until it ends. On Mac, the settings writer also uses the session's held dir
 and replace the settings, so a queued write cannot enter a replacement at the old pathname.
 
 Once the marker may exist the brain ends as Quit however the pair ended, even when the answer
-couldn't be queued. On Windows its quit settles as any other, with the remote sign-outs beside it. Then the
+couldn't be queued. The erase is local: it starts no provider sign-out or revocation. Windows'
+detached quit settles as any other. Then the
 restart barrier: the shell that asked has exited, every shutdown stage settled, the capability is
 deleted, and the pipes and the profile lock are released. Only when all of that is shown within
 its wait does `main`, once the runtime is gone, start a fresh shell from the brain's sibling image
@@ -1471,15 +1472,16 @@ checkbox. The brain converts the bit to its `erase::Models` once, where the fram
 shell's `runs::Models` does the same where it builds the frame. The retry's result goes to the
 connection that asked with its request, and a shell that reconnects is told the state as it stands, a finished retry's included, with no request.
 Each status write is bounded by the handshake timeout. The erase's result decides: on
-`Complete { remote_confirmed, others }` maintenance ends whether or not a shell heard it, its capability is
+`Complete` maintenance ends whether or not a shell heard it, its capability is
 deleted, and the same pipes serve the ordinary start, which publishes a new one. Nothing is logged
 or tapped until then, so an erase writes no new log. A start that can't read the markers refuses to
 open anything.
 
 The first ordinary connection after a completed erase in the same process gets
-`ProfileErase { request: None, state: Complete { remote_confirmed, others } }` as its first control frame,
-once. It's kept only in memory: a start that exits before a shell connects loses only that notice.
-A start that didn't erase never sends it.
+`ProfileErase { request: None, state: Complete { .. } }` as its first control frame, once. The
+receipt reports the number `others`; the former `remote_confirmed` bit remains false and ignored
+so existing recordings keep their layout. The notice is kept only in memory: a start that exits
+before a shell connects loses only that notice. A start that didn't erase never sends it.
 
 The Mac parent-bound maintenance path is tested but not enabled in production. An owed marker
 still refuses with `BRAIN_EXIT_ERASE_OWED` (80) before the brain log, ordinary store, settings

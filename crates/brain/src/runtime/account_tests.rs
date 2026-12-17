@@ -935,72 +935,59 @@ pub(super) fn seeded_on(
     )
 }
 
-#[cfg(target_os = "macos")]
 #[tokio::test]
-async fn an_owned_erase_cannot_start_revocation_after_its_sign_out_wait() {
-    use std::fs::DirBuilder;
-    use std::os::unix::fs::DirBuilderExt as _;
-    use std::time::Duration;
-
+async fn deleting_the_profile_never_contacts_the_provider_to_sign_out() {
     use crate::connections::http_client::ISSUER;
     use crate::coordinator::EraseKey;
-    use crate::erase::{Models, mark_profile, remote_confirmed};
-    use crate::startup::custody::SessionCustody;
+    use crate::erase::Models;
+    use std::time::Duration;
 
-    struct StalledDiscovery {
-        started: mpsc::UnboundedSender<Endpoint>,
-        release: Mutex<Option<oneshot::Receiver<()>>>,
-    }
+    struct ObserveRevocation(mpsc::UnboundedSender<()>);
 
-    impl Http for StalledDiscovery {
+    impl Http for ObserveRevocation {
         fn execute(
             &self,
             request: Request,
         ) -> impl Future<Output = Result<Response, HttpError>> + Send {
-            let _ = self.started.send(request.endpoint);
-            let release = self.release.lock().expect("discovery gate").take();
-            async move {
-                if let Some(release) = release {
-                    release.await.map_err(|_| HttpError::Transport)?;
+            let body = match request.endpoint {
+                Endpoint::Discovery => {
+                    let _observed = self.0.send(());
+                    json!({
+                        "issuer": ISSUER,
+                        "revocation_endpoint": format!("{ISSUER}/oauth/revoke")
+                    })
+                    .to_string()
                 }
-                let body = json!({
-                    "issuer": ISSUER,
-                    "revocation_endpoint": format!("{ISSUER}/oauth/revoke")
-                });
-                Ok(Response {
-                    status: 200,
-                    request_id: None,
-                    meta: crate::connections::http_client::ResponseMeta::default(),
-                    body: Secret::new(Zeroizing::new(
-                        serde_json::to_vec(&body).expect("discovery fixture"),
-                    )),
-                })
-            }
+                Endpoint::Revocation(_) => {
+                    let _observed = self.0.send(());
+                    String::new()
+                }
+                Endpoint::Models(_) => listing().1,
+                _ => String::new(),
+            };
+            std::future::ready(Ok(Response {
+                status: 200,
+                request_id: None,
+                meta: crate::connections::http_client::ResponseMeta::default(),
+                body: Secret::new(Zeroizing::new(body.into_bytes())),
+            }))
         }
     }
 
-    let scratch = Scratch::trusted("erase-stalled-discovery");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(scratch.dir())
-        .expect("private fixtures");
-    let custody = SessionCustody::bootstrap_at(scratch.dir()).expect("held product");
-    let (started, mut requests) = mpsc::unbounded_channel();
-    let (release, stalled) = oneshot::channel();
-    let http = SharedHttp::new(StalledDiscovery {
-        started,
-        release: Mutex::new(Some(stalled)),
-    });
-    let accounts = seeded(&scratch, &FakeStore::default(), http, 4_000_000_000);
+    let scratch = Scratch::new("erase-without-provider-sign-out");
+    let (sent, mut requests) = mpsc::unbounded_channel();
+    let http = SharedHttp::new(ObserveRevocation(sent));
+    let mut accounts = seeded(&scratch, &FakeStore::default(), http, LATER);
+    prove(&mut accounts).await;
+    assert!(matches!(accounts.view(), AccountView::SignedIn { .. }));
     let mut brain = test_support::brain_with(&scratch, "", accounts);
-    brain.profile = custody.lend_fixture().expect("session loan");
     let effects = brain.record_erase_by(
         EraseKey {
             epoch: 0,
             request: 1,
             models: Models::Remove,
         },
-        mark_profile,
+        |_, _| Ok(()),
     );
     assert!(matches!(
         effects.as_slice(),
@@ -1011,18 +998,14 @@ async fn an_owned_erase_cannot_start_revocation_after_its_sign_out_wait() {
             }
         )]
     ));
-    let ((), request) = tokio::join!(brain.finish_sign_outs(), timeout(PATIENCE, requests.recv()));
-    assert!(matches!(request, Ok(Some(Endpoint::Discovery))));
-    let _ = release.send(());
-    let late = timeout(Duration::from_millis(300), requests.recv()).await;
-    assert!(
-        !remote_confirmed(&brain.profile),
-        "the cutoff leaves sign-out unconfirmed"
+    let deadline = brain.erase_ended().expect("erase was recorded");
+    let (_, request) = tokio::join!(
+        brain.quit(deadline),
+        timeout(Duration::from_millis(250), requests.recv()),
     );
-    brain.close().await;
     assert!(
-        !matches!(late, Ok(Some(_))),
-        "a request started after the cutoff"
+        !matches!(request, Ok(Some(()))),
+        "an accepted erase started a provider sign-out"
     );
 }
 

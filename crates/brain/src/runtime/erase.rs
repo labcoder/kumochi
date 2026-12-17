@@ -1,31 +1,23 @@
 //! Delete everything's live phase (OSC-917): the fence, the store's check, the marker, then the
-//! answer. Once the marker may be made the brain stops serving and exits through Quit, and its
-//! last act starts a fresh shell; the remote sign-outs it started run beside that shutdown,
-//! bounded by their own cap, and only both confirmed are recorded for the next start to report.
+//! answer. Once the marker may be made the brain stops serving and exits through Quit. The next
+//! start finishes the local erase; the live brain does not sign out with providers.
 
 use std::path::Path;
-use std::time::Duration;
 
-use kumochi_protocol::constants::BRAIN_CHILD_QUIT_GRACE;
-use kumochi_protocol::message::{AccountView, ControlToShell, EraseState};
+use kumochi_protocol::message::{ControlToShell, EraseState};
 use tokio::time::Instant;
 
 use super::{Brain, close_wait};
-use crate::connections::account::Input as AccountInput;
 use crate::coordinator::{Effect, EraseKey, StoreOp};
 use crate::erase::Models;
 use crate::platform::SessionLock;
 use crate::voice::installer::Installer;
 
-/// How long the exit waits for the remote sign-outs once the erase is recorded (design v3, 6).
-const REMOTE_CAP: Duration = Duration::from_secs(15);
-const OWNED_REMOTE_CAP: Duration = BRAIN_CHILD_QUIT_GRACE.saturating_sub(super::CLOSE_WAIT);
-
 /// The brain's side of Delete everything.
 #[derive(Debug, Default)]
 pub(super) struct Live {
     /// An erase that ended serving.
-    ending: Option<Ending>,
+    ending: Option<Instant>,
     /// The connection whose one request was used, refused or not.
     pub(super) asked: Option<u64>,
     /// The folders a maintenance start erases, when the profile's are those, so a recorded erase
@@ -44,45 +36,11 @@ impl Live {
     }
 }
 
-/// An erase that ended serving: recorded, or maybe recorded when its marker failed.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Ending {
-    /// The Quit's deadline.
-    pub(super) deadline: Instant,
-    /// The sign-outs a recorded erase started; none when the marker failed.
-    remote: Option<Remote>,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Remote {
-    until: Instant,
-    /// Claude Code's Disconnect started, or there was nothing to sign out.
-    claude: bool,
-}
-
 fn answer(request: u32, state: EraseState) -> Vec<Effect> {
     vec![Effect::Control(ControlToShell::ProfileErase {
         request: Some(request),
         state,
     })]
-}
-
-#[cfg(test)]
-#[test]
-fn an_owned_erase_reserves_the_normal_shutdown_budget_before_the_parent_can_kill() {
-    assert_eq!(OWNED_REMOTE_CAP + super::CLOSE_WAIT, BRAIN_CHILD_QUIT_GRACE);
-    assert_eq!(OWNED_REMOTE_CAP, Duration::from_secs(1));
-}
-
-/// Whether `ChatGPT`'s sign-out ended, and whether its revocation was confirmed.
-fn chatgpt_signed_out(view: &AccountView) -> Option<bool> {
-    match view {
-        AccountView::Busy | AccountView::SigningOut { .. } => None,
-        AccountView::SignedOut {
-            revocation_unconfirmed,
-        } => Some(!revocation_unconfirmed),
-        _ => Some(false),
-    }
 }
 
 impl Brain {
@@ -201,32 +159,12 @@ impl Brain {
                 ?error,
                 "the erase may be recorded; this brain stops serving"
             );
-            self.erase.ending = Some(Ending {
-                deadline,
-                remote: None,
-            });
+            self.erase.ending = Some(deadline);
             return answer(key.request, EraseState::Restarting);
         }
         tracing::info!("the erase is recorded; this brain exits");
-        let owned = self.profile.custody().is_some();
-        let until = Instant::now() + if owned { OWNED_REMOTE_CAP } else { REMOTE_CAP };
-        if owned {
-            self.account.bound_erase_revocation(until);
-        }
-        let applied = self.account_input(AccountInput::Erase, None);
-        debug_assert!(applied.is_ok(), "applying without a shell can't fail");
-        let claude = self.claude.disconnect_for_erase();
-        self.claude_generation_moved();
-        let reported = self.claude_reported(None);
-        debug_assert!(reported.is_ok(), "applying without a shell can't fail");
-        self.erase.ending = Some(Ending {
-            deadline: if owned {
-                until + super::CLOSE_WAIT
-            } else {
-                deadline
-            },
-            remote: Some(Remote { until, claude }),
-        });
+        self.account.discard_held_after_erase();
+        self.erase.ending = Some(deadline);
         answer(key.request, EraseState::Restarting)
     }
 
@@ -250,48 +188,6 @@ impl Brain {
 
     /// The erase ended serving: the Quit's deadline.
     pub(crate) fn erase_ended(&self) -> Option<Instant> {
-        self.erase.ending.map(|ending| ending.deadline)
-    }
-
-    /// Whether a recorded erase's sign-outs are still owed, so nothing may stop Claude Code's lane.
-    pub(super) fn signing_out(&self) -> bool {
-        self.erase
-            .ending
-            .is_some_and(|ending| ending.remote.is_some())
-    }
-
-    /// Waits within the cap for the sign-outs a recorded erase started, then records them
-    /// confirmed only when both were; a timeout or a crash leaves them unconfirmed.
-    pub(super) async fn finish_sign_outs(&mut self) {
-        let Some(Remote { until, claude }) = self.erase.ending.and_then(|ending| ending.remote)
-        else {
-            return;
-        };
-        let confirmed = tokio::time::timeout_at(until, async {
-            loop {
-                let chatgpt = chatgpt_signed_out(&self.account.view());
-                if let (Some(chatgpt), Some(signed_out)) = (chatgpt, self.claude.erase_signed_out())
-                {
-                    return chatgpt && signed_out && claude;
-                }
-                tokio::select! {
-                    input = self.account.next() => {
-                        let applied = self.account_input(input, None);
-                        debug_assert!(applied.is_ok(), "applying without a shell can't fail");
-                    }
-                    done = self.claude.next() => {
-                        let applied = self.claude_done(done, None);
-                        debug_assert!(applied.is_ok(), "applying without a shell can't fail");
-                    }
-                }
-            }
-        })
-        .await
-        .unwrap_or(false);
-        if !confirmed || Instant::now() >= until {
-            tracing::warn!("the erase's remote sign-out wasn't confirmed");
-        } else if let Err(error) = crate::erase::confirm_remote(&self.profile) {
-            tracing::warn!(?error, "the erase's remote sign-out couldn't be recorded");
-        }
+        self.erase.ending
     }
 }

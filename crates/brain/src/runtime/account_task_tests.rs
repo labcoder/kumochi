@@ -34,7 +34,6 @@ async fn an_unproved_revocation_does_not_open_the_provider_connection() {
             [Duration::ZERO; 2],
             http,
             send,
-            watch::channel(None).1,
         )
         .await;
         assert!(!readiness.load(Ordering::Acquire), "{kind:?}");
@@ -381,7 +380,6 @@ async fn refresh_and_revocation_time_out_before_a_held_factory_can_dispatch() {
                     OAuthTuning::default().backoff,
                     factory,
                     events,
-                    watch::channel(None).1,
                 )
                 .await;
             }

@@ -16,7 +16,7 @@ use kumochi_protocol::message::{
     AccountOp, AccountRecovery, AccountView, Action, ConnectionKind, ControlToShell, DataToShell,
     ErrorKey, ModelInfo, ModelSlug, PlanState, ScreenHolds, ScreenOff, SettingsOp, UserError,
 };
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
 use zeroize::Zeroizing;
@@ -232,7 +232,6 @@ pub(crate) struct Accounts {
     events: mpsc::UnboundedReceiver<Input>,
     /// The live attempt; dropping it fences the opener and aborts the listener.
     listener: Option<Listening>,
-    erase_revoke_until: watch::Sender<Option<Instant>>,
     pub(super) net: Net,
     /// Callers waiting for the bearer, by ticket.
     tickets: HashMap<u64, oneshot::Sender<Access>>,
@@ -361,7 +360,6 @@ impl Accounts {
             events_tx,
             events,
             listener: None,
-            erase_revoke_until: watch::Sender::new(None),
             net,
             tickets: HashMap::new(),
             next_ticket: 0,
@@ -417,8 +415,8 @@ impl Accounts {
         &self.state.gate
     }
 
-    pub(super) fn bound_erase_revocation(&self, until: Instant) {
-        self.erase_revoke_until.send_replace(Some(until));
+    pub(super) fn discard_held_after_erase(&mut self) {
+        self.state.discard_held_after_erase();
     }
 
     #[cfg_attr(
@@ -845,7 +843,6 @@ impl Accounts {
                     self.oauth.backoff,
                     Arc::clone(&self.net.http),
                     self.events_tx.clone(),
-                    self.erase_revoke_until.subscribe(),
                 ))),
                 // Never aborted: the old token may already have rotated.
                 Effect::Refresh {
@@ -1261,37 +1258,14 @@ async fn revoke_task(
     backoff: [Duration; 2],
     http: HttpFactory,
     events: mpsc::UnboundedSender<Input>,
-    mut erase_cutoff: watch::Receiver<Option<Instant>>,
 ) {
     if !opened.may_revoke() {
         events.send(Input::Revoked(Vec::new())).ok();
         return;
     }
-    let deadline = erase_cutoff
-        .borrow()
-        .map_or(deadline, |until| until.min(deadline));
-    let erase_expired = async {
-        let cut = erase_cutoff
-            .wait_for(Option::is_some)
-            .await
-            .ok()
-            .and_then(|until| *until);
-        if let Some(cut) = cut {
-            tokio::time::sleep_until(cut).await;
-        } else {
-            std::future::pending::<()>().await;
-        }
-    };
-    let revoke = async {
-        match account_http(http, deadline, std::future::pending()).await {
-            Ok(http) if opened.may_revoke() => revoke(&http, entries, deadline, backoff).await,
-            _ => Vec::new(),
-        }
-    };
-    let confirmed = tokio::select! {
-        biased;
-        () = erase_expired => Vec::new(),
-        confirmed = revoke => confirmed,
+    let confirmed = match account_http(http, deadline, std::future::pending()).await {
+        Ok(http) if opened.may_revoke() => revoke(&http, entries, deadline, backoff).await,
+        _ => Vec::new(),
     };
     events.send(Input::Revoked(confirmed)).ok();
 }

@@ -48,8 +48,8 @@ fn signed_out_with(revocation_unconfirmed: bool) -> AccountView {
 }
 
 #[test]
-fn erase_revokes_a_first_sign_ins_held_set_or_latches_it_unconfirmed() {
-    for (signing_out_already, confirmed) in [(false, false), (false, true), (true, true)] {
+fn a_recorded_erase_discards_a_refused_first_sign_in_without_revoking_it() {
+    for signing_out_already in [false, true] {
         let mut h = Harness::new("erase-held-first-sign-in");
         h.op(AccountOp::SignIn);
         h.callback("client-issued");
@@ -65,22 +65,11 @@ fn erase_revokes_a_first_sign_ins_held_set_or_latches_it_unconfirmed() {
             h.state.gate.fence(),
             "a refused save doesn't block Delete everything"
         );
-        h.feed(Input::Erase);
-        assert_eq!(h.view(), &signing_out(Cleanup::Running, true));
-        assert_eq!(
-            h.revoking.len(),
-            1,
-            "revocation starts without another save"
-        );
-        assert_eq!(
-            tokens(&h.revoking[0]),
-            [("held-refresh".to_owned(), Origin::Exchange)]
-        );
-        h.store.0.lock().unwrap().refusing = false;
-        assert_eq!(answer(&mut h, confirmed, 0), 1);
-        assert_eq!(h.view(), &signed_out_with(!confirmed));
-        assert_eq!(names(&h), left(signing_out_already));
-        assert!(!h.state.held(), "the lane no longer owns the set");
+        let stored = names(&h);
+        h.state.discard_held_after_erase();
+        assert!(!h.state.held(), "the old runtime can settle its lane");
+        assert!(h.revoking.is_empty());
+        assert_eq!(names(&h), stored, "maintenance owns durable deletion");
     }
 }
 
