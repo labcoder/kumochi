@@ -441,6 +441,15 @@ fn comments_scripts_and_quoted_tags_are_not_metadata() {
 }
 
 #[test]
+fn a_mismatched_quote_does_not_loop() {
+    // The apostrophes run the tag past its own end; the stray `>` must still end the scan.
+    assert_eq!(
+        open_graph(r#"<meta name=description content=Bob's><p>Alice's page</p>"#),
+        PreviewText::default()
+    );
+}
+
+#[test]
 fn format_characters_do_not_reach_the_card() {
     assert_eq!(clean("a\u{202E}b\u{200B}c\u{FEFF}d", 20), "abcd");
 }

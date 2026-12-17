@@ -452,6 +452,11 @@ fn attributes(tag: &str) -> Vec<(&str, &str)> {
         while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
             i += 1;
         }
+        // A `>` inside a quoted value can end up here: it ends the tag, and looping on it
+        // would never advance.
+        if i >= bytes.len() || bytes[i] == b'>' {
+            break;
+        }
         let name_start = i;
         while i < bytes.len()
             && !bytes[i].is_ascii_whitespace()
