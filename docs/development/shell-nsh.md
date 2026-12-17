@@ -258,9 +258,11 @@ answers `eventHotKeyInvalidErr` (-9879) counts as given back; any other failure 
 drag gives Esc back, including a release the panels never hear (the screen locked mid-drag, for
 one): while the bar is held, the panel checks `AppKit`'s pressed mouse buttons every 0.1 s, and the
 shared rule in `shell/pointer.rs` ends the drag on the second check in a row that finds the left
-one up, whether or not its release is still waiting in the event queue (peeked, not taken). That
-bounds a release the main thread stays too busy to dispatch; once lost, it is dropped rather than
-replayed. When the system refuses Esc (another app holds it), the drag goes on without
+one up with no release waiting, or on the tenth that finds one still waiting in the event queue
+(peeked, not taken), so a real release has about a second to be dispatched. A check is not a
+deadline: the watch is a default-mode timer, so a modal or tracking loop that doesn't run it holds
+the drag until it returns. Once lost, the press is dropped rather than replayed. When the system
+refuses Esc (another app holds it), the drag goes on without
 it, unlike on Windows, whose drag is a capture that needs the hot key. Registering, the refusal
 while another process holds Esc, and registering again after a release are measured in a
 command-line process on macOS 26.5; the same in the app, and a press reaching it, wait for first
@@ -1270,9 +1272,12 @@ it checks whether the physical primary button is down, respecting swapped button
 up or cannot be read, the press stays an ordinary click: it cannot start a drag or save.
 Once a drag is admitted, a timer on the proxy (16 ms) and the Mac's watch (a tenth of a second)
 check the button independently of drawing. Both feed one rule in `shell/pointer.rs`: the check
-after the button first reads up gives a queued or late release time to arrive, and the next one
-in a row ends the press whether or not it is still queued, so neither waits more than two
-intervals. A check that finds the button down starts the count again. An unreadable state on
+after the button first reads up gives a late release time to arrive, and the next one in a row
+with nothing queued ends the press. A release still queued is real and only waits to be
+dispatched, which the Mac's default-mode watch can run ahead of, so it is given ten checks (about
+a second on the Mac, 160 ms on Windows) before it counts as lost. These are two consecutive
+observations, not a wall-clock deadline: a run loop that doesn't run the check holds the drag
+until it does. A check that finds the button down starts the count again. An unreadable state on
 Windows cancels at once; it cannot save, since Windows also returns zero when the foreground
 thread is inaccessible. Only the proxy's matching button-up is evidence for a drop. The watch
 ends with the press.

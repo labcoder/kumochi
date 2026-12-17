@@ -35,15 +35,21 @@ pub(crate) enum Left {
 }
 
 /// When a held press's release counts as lost, shared by both docks: the check after the button
-/// first reads up gives a queued or late release time to arrive, and the next one in a row ends
-/// the press whether or not it is still queued. A check that finds the button down, or a newer
-/// press, starts the count again. Each dock's own interval bounds the wait: 16 ms on Windows,
-/// 100 ms on the Mac.
+/// first reads up gives a late release time to arrive, and the next one in a row with nothing
+/// queued ends the press. A queued release is real and only waits to be dispatched, which a
+/// dock's timer can run ahead of (the Mac's default-mode watch does), so it gets
+/// `QUEUED_CHECKS` checks first. A check that finds the button down, or a newer press, starts
+/// the count again. Each dock's own interval bounds the wait: 16 ms on Windows, 100 ms on the
+/// Mac.
 #[derive(Default)]
 struct ReleaseWatch {
     /// The held drag's stamp and the checks in a row that found its button up.
     up: Option<(u64, u8)>,
 }
+
+/// How many checks in a row may find a held press's release still queued before it counts as
+/// lost: about a second at the Mac's 100 ms watch, and 160 ms on Windows' 16 ms timer.
+pub(crate) const QUEUED_CHECKS: u8 = 10;
 
 impl ReleaseWatch {
     /// One check of `stamp`'s held press: whether its release is lost.
@@ -57,7 +63,12 @@ impl ReleaseWatch {
             _ => 1,
         };
         self.up = Some((stamp, checks));
-        checks > 1
+        let bound = if left == Left::Released {
+            QUEUED_CHECKS
+        } else {
+            2
+        };
+        checks >= bound
     }
 }
 
@@ -548,7 +559,7 @@ mod tests {
     }
 
     /// Both docks judge a missing release by this table: one more check after the button reads
-    /// up, then lost, whether the release is queued or not. A down check, or a new press,
+    /// up with nothing queued, ten while its release is queued, and a down check or a new press
     /// starts over.
     #[test]
     fn a_missing_release_is_lost_after_one_more_check_and_no_later() {
@@ -556,12 +567,20 @@ mod tests {
         assert!(!pointer.lost(Left::Up), "the first up check waits");
         assert!(pointer.lost(Left::Up), "the second in a row ends it");
         let (pointer, _) = pressed_bar(2);
-        assert!(
-            !pointer.lost(Left::Released),
-            "a queued release gets one check"
-        );
+        for check in 1..QUEUED_CHECKS {
+            assert!(
+                !pointer.lost(Left::Released),
+                "a queued release waits: check {check}"
+            );
+        }
         assert!(pointer.lost(Left::Released), "and no more");
         let (pointer, _) = pressed_bar(3);
+        assert!(!pointer.lost(Left::Released));
+        assert!(
+            pointer.lost(Left::Up),
+            "a queued release that isn't is lost"
+        );
+        let (pointer, _) = pressed_bar(4);
         assert!(!pointer.lost(Left::Up));
         assert!(!pointer.lost(Left::Down), "held again");
         assert!(!pointer.lost(Left::Up), "so the count starts over");

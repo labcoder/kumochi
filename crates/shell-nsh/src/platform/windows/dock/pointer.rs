@@ -670,6 +670,7 @@ mod tests {
     use windows::Win32::UI::WindowsAndMessaging::WM_HOTKEY;
 
     use super::*;
+    use crate::platform::shell::pointer::QUEUED_CHECKS;
     use crate::platform::windows::keys::tests::plain_id;
 
     #[test]
@@ -757,8 +758,9 @@ mod tests {
         assert_eq!(pointer.rules.held_stamp(), Some(10));
     }
 
-    /// The shared rule on the timer: one more tick after the button reads up, queued or not,
-    /// and a tick that finds it down starts the count again.
+    /// The shared rule on the timer: one more tick after the button reads up with nothing
+    /// queued, ten while the release is still queued, and a tick that finds it down starts the
+    /// count again.
     #[test]
     fn a_missing_release_is_lost_after_one_more_tick_even_when_queued() {
         let pointer = Pointer::new(DOCK_SURFACE, None);
@@ -768,12 +770,14 @@ mod tests {
                 .press_bar([300, 4], [0, 0, 800, 600], 1.0, stamp)
         };
         assert!(press(7));
-        pointer.tick(7, || Some(false), || true);
-        assert_eq!(
-            pointer.rules.held_stamp(),
-            Some(7),
-            "a queued release gets one more tick"
-        );
+        for tick in 1..QUEUED_CHECKS {
+            pointer.tick(7, || Some(false), || true);
+            assert_eq!(
+                pointer.rules.held_stamp(),
+                Some(7),
+                "a queued release waits: tick {tick}"
+            );
+        }
         pointer.tick(7, || Some(false), || true);
         assert_eq!(pointer.rules.held_stamp(), None, "and then it is lost");
         assert!(press(8));

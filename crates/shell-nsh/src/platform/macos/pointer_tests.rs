@@ -9,6 +9,7 @@ use kumochi_shell_core::escape::SpeechEscapeOwner;
 
 use super::*;
 use crate::platform::shell::Pick;
+use crate::platform::shell::pointer::QUEUED_CHECKS;
 
 const AWAY: fn() -> bool = || false;
 const HELD: fn() -> bool = || true;
@@ -906,19 +907,59 @@ fn a_release_heard_after_one_check_drops_and_an_earlier_drag_s_check_counts_for_
     assert_eq!(escapes(), 1);
 }
 
-/// A release that never arrives ends the drag after one more check, whether or not it is still
-/// queued: the old wait for a queued release was unbounded.
+/// A release that never arrives ends the drag after one more check with nothing queued, or ten
+/// while it is still queued: the old wait for a queued release was unbounded, and a real one
+/// deserves time to be dispatched.
 #[test]
 fn a_release_waiting_behind_a_busy_main_thread_is_bounded() {
     let mut rest = pointer(Visibility::Rest);
     rest.at(Contact::Down(BAND), AWAY);
     rest.at(Contact::Dragged(SIDE), AWAY);
     assert_eq!(escapes(), 1);
-    assert_eq!(rest.watch(Left::Released), Watch::Again, "one more check");
+    for check in 1..QUEUED_CHECKS {
+        assert_eq!(rest.watch(Left::Released), Watch::Again, "check {check}");
+    }
     assert_eq!(rest.watch(Left::Released), Watch::Lost(true), "and no more");
     assert_eq!(
         (escapes(), rest.rules.held_stamp(), rest.rules.preview()),
         (0, None, None)
     );
     assert_eq!(rest.at(Contact::Up(SIDE), AWAY), None, "nothing dropped");
+}
+
+/// A real release seen still queued is not lost: it gets its longer wait, and the up then drops.
+/// Mutation: end the press on a second non-down check.
+#[test]
+fn a_queued_release_still_drops_when_it_arrives() {
+    let mut rest = pointer(Visibility::Rest);
+    rest.at(Contact::Down(BAND), AWAY);
+    rest.at(Contact::Dragged(SIDE), AWAY);
+    assert_eq!(rest.watch(Left::Released), Watch::Again);
+    assert_eq!(rest.at(Contact::Up(SIDE), AWAY), Some(dropped_at_side(1)));
+}
+
+/// A press lost just outside the corridor before its drag previews leaves the hover where it
+/// was: ending it reads the pointer's own place, so the peek is told the leave once. Mutation:
+/// don't re-read the hover on a lost press.
+#[test]
+fn a_press_lost_before_its_preview_tells_the_hover_it_could_not() {
+    let (notices, heard) = async_channel::unbounded();
+    binding::watch(notices);
+    let mut open = pointer(Visibility::Open);
+    assert_eq!(open.at(Contact::Moved(CARD), AWAY), ENTERED);
+    assert_eq!(open.at(Contact::Down([767, 60]), AWAY), None);
+    assert_eq!(open.at(Contact::Dragged([768, 60]), AWAY), None);
+    native::AT.set(Some([768, 60]));
+    assert_eq!(open.watch(Left::Up), Watch::Again);
+    assert_eq!(open.watch(Left::Up), Watch::Lost(false));
+    assert_eq!(
+        heard.try_recv().ok().and_then(|event| told(Some(event))),
+        LEFT,
+        "the leave the held press hid"
+    );
+    assert_eq!(
+        (open.rules.held_stamp(), open.rules.preview()),
+        (None, None)
+    );
+    assert_eq!(open.at(Contact::Up([768, 60]), AWAY), None, "no click");
 }

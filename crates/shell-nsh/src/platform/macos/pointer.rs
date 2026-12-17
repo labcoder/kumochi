@@ -321,11 +321,32 @@ impl Pointer {
         }
         let moved = self.rules.cancel();
         self.give_back();
+        if !moved {
+            // A press lost before its preview began leaves the hover as it was: the pointer's
+            // own place now says whether it still hovers.
+            self.hover_again(crate::platform::app::holds_peek);
+        }
         moved
     }
 
+    /// Re-reads the hover at the pointer's own place and tells any change, for a press that
+    /// ended with no pointer event to clear it.
+    fn hover_again(&mut self, holds_peek: fn() -> bool) {
+        let Some(scale) = self.geometry.map(|g| g.scale) else {
+            return;
+        };
+        let Some(at) = native::pointer_at(scale) else {
+            return;
+        };
+        let inside = self.regions.hovers(at, self.target(at));
+        if let Some(event) = self.rules.hover(inside, holds_peek) {
+            binding::tell(event);
+        }
+    }
+
     /// Checks the held bar against the `left` button now. The shared rule gives a release that
-    /// never came one more check to arrive, queued or not, and ends the drag after it.
+    /// never came one more check to arrive, and one still queued ten, since this watch can run
+    /// ahead of the queue; then it ends the drag.
     fn watch(&mut self, left: Left) -> Watch {
         if self.rules.held_stamp().is_none() {
             return Watch::Stop;
@@ -724,6 +745,13 @@ mod native {
         (rects, at)
     }
 
+    /// The pointer's place now, in physical pixels, on a display at `scale`.
+    pub(super) fn pointer_at(scale: f32) -> Option<[i32; 2]> {
+        let mtm = MainThreadMarker::new()?;
+        let primary = dock::primary(mtm)?;
+        physical(NSEvent::mouseLocation(), scale, primary)
+    }
+
     /// Holds plain Esc for the bar's drag or a shown drawing, its presses going to the pointer.
     pub(super) fn escape((): ()) -> Result<Escape, EscapeRefused> {
         let mtm = MainThreadMarker::new().ok_or(EscapeRefused::OffMain)?;
@@ -842,6 +870,10 @@ pub(super) mod native {
 
     pub(super) fn show(g: Option<DockGeometry>) -> (Regions, Option<[i32; 2]>) {
         (Regions::requested(g.as_ref()), AT.get())
+    }
+
+    pub(super) fn pointer_at(_: f32) -> Option<[i32; 2]> {
+        AT.get()
     }
 }
 

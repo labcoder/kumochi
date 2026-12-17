@@ -1543,7 +1543,10 @@ pub(super) mod tests {
                     dispatch_up();
                     REAL_MOUSE.set(true);
                 } else {
-                    tick();
+                    // A queued release is given its longer wait before it counts as lost.
+                    for _ in 1..crate::platform::shell::pointer::QUEUED_CHECKS {
+                        tick();
+                    }
                     dispatch_up();
                 }
             } else {
