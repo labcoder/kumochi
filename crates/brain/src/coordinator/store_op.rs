@@ -505,13 +505,6 @@ pub enum StoreOp {
     NoteDefaultModel(ModelChoice),
     /// Read a thread's committed model choice on the page reader; `ModelRead` answers.
     ReadModel(super::ModelRead),
-    /// Whether a task is still bound to the local server `tag` names, asked once that server
-    /// retires; `Input::LocalTagChecked` answers. It goes through the write queue, not the page
-    /// reader, so its answer is ordered after every turn that could have bound a task.
-    LocalTaskTag {
-        /// The server's tag.
-        tag: u64,
-    },
     /// A tool call's write and its ledger row, in one transaction; answered by `CallCommitted`.
     CommitCall(crate::dispatch::CommitCall),
     /// How far the user heard a released spoken run. Nothing answers it: the run is gone.
@@ -603,7 +596,6 @@ impl StoreOp {
             | Self::SetModel { .. }
             | Self::NoteDefaultModel(_)
             | Self::ReadModel(_)
-            | Self::LocalTaskTag { .. }
             | Self::Heard { .. }
             | Self::GrantScreen { .. }
             | Self::RestoreScreen { .. }
@@ -718,11 +710,6 @@ impl StoreOp {
             Self::ReadModel(read) => Input::ModelRead {
                 read: read.clone(),
                 result: kumochi_protocol::message::ChoiceRead::Failed,
-            },
-            // A store that can't answer may still hold the task, so the claim stays.
-            Self::LocalTaskTag { tag } => Input::LocalTagChecked {
-                tag: *tag,
-                bound: true,
             },
             Self::GrantScreen { lease } => Input::ScreenGrantStored {
                 lease: *lease,

@@ -234,6 +234,12 @@ pub(crate) fn model_unavailable() -> UserError {
     .expect("one action is within the limit")
 }
 
+/// The reason a local run gets when the server it was bound to is gone or replaced: a task never
+/// moves to another server.
+pub(crate) fn local_moved() -> UserError {
+    ErrorKey::LocalMoved.into()
+}
+
 impl Coordinator {
     /// Whether runs on Claude Code can be answered now.
     pub(crate) fn claude_code(&self) -> &Availability {
@@ -600,11 +606,13 @@ impl Coordinator {
     /// on `ChatGPT` and offers Open Settings on another kind, since a notice's Sign in starts
     /// `ChatGPT`'s; an unavailable kind gives its own reason.
     pub(super) fn refusal(&self, route: Route) -> Option<UserError> {
+        let moved = route.kind == ConnectionKind::LocalChat && route.tag.0 != 0;
         match self.availability_of(route.kind) {
             Availability::Ready(ready) if ready.connection == route.tag => None,
             Availability::Ready(_) if route.kind == ConnectionKind::ChatGpt => {
                 Some(sign_in_needed())
             }
+            _ if moved => Some(local_moved()),
             Availability::Unavailable(reason) => Some(reason.clone()),
             Availability::Ready(_) | Availability::Finding => Some(model_unavailable()),
         }

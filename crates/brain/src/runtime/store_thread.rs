@@ -673,23 +673,6 @@ fn serve_op(
             purger.op_arrived(store);
             refresh
         }
-        StoreOp::LocalTaskTag { tag } => {
-            purger.op_arriving();
-            // A store that can't answer may still hold the task, so its claim stays.
-            let bound = match store
-                .reconnect()
-                .and_then(|()| store.local_tag_bound(ConnectionTag(tag)))
-            {
-                Ok(bound) => bound,
-                Err(error) => {
-                    tracing::warn!(%error, "a local tag read failed; its claim is kept");
-                    true
-                }
-            };
-            answer(acks, Input::LocalTagChecked { tag, bound });
-            purger.op_arrived(store);
-            false
-        }
         StoreOp::Drawing { serial, write } => {
             purger.op_arriving();
             let reply = store

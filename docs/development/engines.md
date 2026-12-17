@@ -938,7 +938,8 @@ round's calls and results, which the store takes only as its calls answered once
 endpoint, model, a generation tag and a fence. Its tag is the local route's `ConnectionTag`, so a
 local run is pinned to it at arrival like any route, and a new endpoint or model is a new server
 under a fresh tag. Replacing or removing the server revokes the old fence first, then reports the
-new availability: `Coordinator::available` ends a run bound to the old tag, a grant under it is
+new availability: `Coordinator::available` ends a run bound to the old tag with
+`ErrorKey::LocalMoved`, since a task never moves to another server, a grant under it is
 refused, and a model the server no longer offers takes no send even under the same tag. The
 dispatcher builds a `LocalEngine` only for the server whose tag the current run's route carries,
 so an engine built after a replacement never carries an old task to the new endpoint. Inside the
@@ -1021,11 +1022,8 @@ sequenceDiagram
   - Removal retires the server and reports `LocalOff`.
   - A zero tag, or a tag first checked in this process for another endpoint or model, retires the
     current server and reports `ModelUnavailable`, with no probe. That first claim outlives
-    failures, refusals and removals while a stored task is bound to its tag, so a retry can't hand
-    a tag, and the tasks bound to it, to another server. When a server retires, the store is asked
-    whether any task still carries its tag, and a tag none does is forgotten: the claims follow
-    the tasks on disk, not every server ever checked. Keeping tags unique across restarts is the
-    saver's job.
+    failures, refusals and removals, so a retry can't hand a tag, and the tasks bound to it, to
+    another server. Keeping tags unique across restarts is the saver's job.
   - Another server retires the current one at once and reports `Finding` until the answer.
   - Only an unchanged server keeps serving while it's checked again.
 - **The answer.** It's taken once, and only for the check still out. A stale or repeated answer,
@@ -1054,8 +1052,7 @@ The settings writer must store each endpoint and model with its tag, keep the ta
 both are unchanged, and draw a fresh one for any change (clearing and re-adding one included).
 It must also store whether the user said the model takes pictures, which isn't in any settings
 file yet: the new field needs a check that a build that doesn't know it reads the file, and that
-such a build, which sends no picture to a local server, can't widen it. A moved task's refusal still uses
-`ModelUnavailable`'s account copy, which activation must replace. Pictures also need:
+such a build, which sends no picture to a local server, can't widen it. Pictures also need:
 
 - **The waits, from the recordings.** On the reference machine, a warm 2 MiB pictured round
   got its head in 0.25 s (`llama-server`) and 1.8 s (Ollama), its first token in 1.4 to 1.8 s,

@@ -8,7 +8,7 @@ use kumochi_protocol::message::{
 
 use super::{BuildKey, ContextBuilt, Coordinator, Effect, Input, R, StoreOp, T, delta, draw_call};
 use crate::context::{Built, ConnectionTag, ModelRequest, Origin, Route, RunSnapshot, ToolSchema};
-use crate::coordinator::availability::{connection_needed, model_unavailable};
+use crate::coordinator::availability::{connection_needed, local_moved, model_unavailable};
 use crate::coordinator::{Availability, JobKey, Ready, RefusedKey, RoundItems, SendKey};
 use crate::engines::{EngineFailure, Finish, TurnEvent};
 use crate::store::{Failure, RunEnd};
@@ -1464,7 +1464,7 @@ fn a_replaced_local_server_ends_the_run_bound_to_the_old_one() {
     assert_eq!(core.local_tag(&request), Some(ConnectionTag(5)));
     assert_eq!(
         core.handle(kind_ready(local, 9)),
-        Ok(failed(Some(model_unavailable())))
+        Ok(failed(Some(local_moved())))
     );
     assert_eq!(core.local_tag(&request), None);
 }

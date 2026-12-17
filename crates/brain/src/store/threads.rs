@@ -251,22 +251,6 @@ impl Store {
         tx.commit()?;
         Ok(LocalBind::Bound)
     }
-
-    /// Whether a task is bound to the local server `tag` names. A hidden or deleted task counts
-    /// until its row is purged, which keeps a claim longer, never shorter.
-    ///
-    /// # Errors
-    /// Fails when SQLite fails.
-    pub(crate) fn local_tag_bound(&mut self, tag: ConnectionTag) -> Result<bool, StoreError> {
-        let Some(tag) = local_tag(tag) else {
-            return Ok(false);
-        };
-        Ok(self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM threads WHERE local_tag = ?1)",
-            params![tag],
-            |row| row.get(0),
-        )?)
-    }
 }
 
 /// What binding a local turn to its server came to.

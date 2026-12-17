@@ -276,18 +276,3 @@ fn a_model_change_line_leaves_a_task_free_to_bind() {
         );
     }
 }
-
-/// A tag reads as bound only while a task carries it, and the zero tag never does.
-#[test]
-fn a_tag_is_bound_only_while_a_task_carries_it() {
-    let scratch = Scratch::new("local-tag-bound");
-    let mut store = opened(&scratch);
-    fresh(store.conn_for_tests(), 2, "local_chat");
-    assert!(!store.local_tag_bound(ConnectionTag(7)).expect("read"));
-    store
-        .begin_local_turn(ThreadId(2), ConnectionTag(7), RunId(1), "first", None)
-        .expect("stored");
-    assert!(store.local_tag_bound(ConnectionTag(7)).expect("read"));
-    assert!(!store.local_tag_bound(ConnectionTag(9)).expect("read"));
-    assert!(!store.local_tag_bound(ConnectionTag(0)).expect("read"));
-}

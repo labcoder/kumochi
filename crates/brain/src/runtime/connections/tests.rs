@@ -37,7 +37,7 @@ async fn production_composition_serves_the_key_route_and_refuses_unadmitted_send
 async fn a_local_choice_is_refused_by_its_own_engine_never_the_default() {
     let scratch = Scratch::new("dormant-local-route");
     let mut brain = test_support::brain(&scratch, "");
-    assert_owned_refusal(&mut brain, ConnectionKind::LocalChat, local_moved()).await;
+    assert_owned_refusal(&mut brain, ConnectionKind::LocalChat, model_unavailable()).await;
     brain.close().await;
 }
 
@@ -101,11 +101,6 @@ async fn a_saved_local_default_is_heard_at_start_and_kept() {
         crate::config::DefaultIntent::Local
     );
     brain.close().await;
-}
-
-/// The reason a local run gets when its server is gone.
-fn local_moved() -> UserError {
-    kumochi_protocol::message::ErrorKey::LocalMoved.into()
 }
 
 async fn assert_owned_refusal(
@@ -1207,7 +1202,7 @@ async fn a_replaced_local_server_is_retired_before_its_replacement_is_heard() {
         .expect("set");
     let old = brain.local.server.as_ref().expect("a server").fence.clone();
     assert!(old.open());
-    assert_owned_refusal(&mut brain, ConnectionKind::LocalChat, local_moved()).await;
+    assert_owned_refusal(&mut brain, ConnectionKind::LocalChat, model_unavailable()).await;
     assert!(asks_to_send(&brain, Some(ConnectionTag(5)), &model).await);
     for tag in [Some(ConnectionTag(9)), None] {
         assert!(!asks_to_send(&brain, tag, &model).await, "{tag:?}");
