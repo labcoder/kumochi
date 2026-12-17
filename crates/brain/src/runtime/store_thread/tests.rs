@@ -10,14 +10,12 @@ use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::constants::SESSION_LOCK;
-use kumochi_protocol::message::{
-    ClearChatOutcome, DataToShell, Deleted, PageOf, RunId, Step, ThreadId,
-};
+use kumochi_protocol::message::{DataToShell, Deleted, PageOf, RunId, Step, ThreadId};
 use rusqlite::Connection;
 use tokio::sync::mpsc;
 
 use super::{Attempt, Purger, Schedule, StoreThread};
-use crate::coordinator::{ClearMainKey, Input, StoreOp};
+use crate::coordinator::{ClearMainKey, Input, MainChatStored, StoreOp};
 use crate::platform::{SessionLock, SessionLockError};
 use crate::store::{Cancel, Pause, Pauses, Point, RunEnd, SceneTarget, Store, Swap, UnsentScreen};
 use crate::test_support::Scratch;
@@ -1162,7 +1160,7 @@ fn main_clear_reports_its_commit_before_a_blocked_purge_and_completion_after_ret
         replies.try_recv().unwrap(),
         Input::MainChatStored {
             key,
-            outcome: ClearChatOutcome::CleanupPending { last_run: None },
+            outcome: MainChatStored::Committed { last_run: None },
         }
     );
     assert!(*cleanup.borrow_and_update());
@@ -1294,7 +1292,7 @@ fn a_main_clear_is_answered_on_a_host_without_a_swap_before_a_busy_run_ends() {
         replies.try_recv().unwrap(),
         Input::MainChatStored {
             key,
-            outcome: ClearChatOutcome::CleanupPending { last_run: None },
+            outcome: MainChatStored::Committed { last_run: None },
         }
     );
     assert_eq!(
@@ -1328,7 +1326,7 @@ fn a_main_clear_is_answered_on_a_host_without_a_swap_before_a_busy_run_ends() {
         replies.try_recv().unwrap(),
         Input::MainChatStored {
             key: second,
-            outcome: ClearChatOutcome::CleanupPending { last_run: None },
+            outcome: MainChatStored::Committed { last_run: None },
         }
     );
     assert_eq!(
@@ -1369,13 +1367,51 @@ fn a_clear_is_answered_at_once_on_a_host_without_a_swap() {
         reply_within(&mut replies, patient),
         Input::MainChatStored {
             key,
-            outcome: ClearChatOutcome::CleanupPending { last_run: None },
+            outcome: MainChatStored::Committed { last_run: None },
         }
     );
     assert_eq!(
         reply_within(&mut replies, patient),
         Input::MainChatUnsupported { key, thread },
         "the disk answer doesn't wait for the quiet timer"
+    );
+    store_thread.close().blocking_recv().expect("closed");
+}
+
+#[test]
+fn a_refused_clear_on_a_host_without_a_swap_is_not_said_to_owe_cleanup() {
+    let scratch = Scratch::new("clear-refused-no-swap");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    store.recover().expect("recover");
+    let main = store.main_thread().expect("main thread");
+    let (_, issued) = store.high_water().expect("high water");
+    store
+        .begin_turn(main, None, RunId(issued.0 + 1), "working")
+        .expect("turn");
+    let (acks, mut replies) = mpsc::unbounded_channel();
+    let (heard, attempts) = std_mpsc::channel();
+    let schedule = Schedule {
+        store_swap: false,
+        attempts: Some(heard),
+        ..Schedule::default()
+    };
+    let custody = crate::test_support::custody(&store);
+    let store_thread = StoreThread::spawn(store, custody, acks, schedule).expect("thread");
+    let key = ClearMainKey {
+        epoch: 2,
+        request: 1,
+    };
+    assert!(store_thread.send(StoreOp::ClearMain { key, thread: main }));
+    assert_eq!(
+        replies.blocking_recv().expect("reply"),
+        Input::MainChatStored {
+            key,
+            outcome: MainChatStored::Busy,
+        }
+    );
+    assert!(
+        attempts.recv_timeout(Duration::from_millis(200)).is_err(),
+        "a refused clear doesn't settle the purge"
     );
     store_thread.close().blocking_recv().expect("closed");
 }
