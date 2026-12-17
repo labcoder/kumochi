@@ -49,8 +49,7 @@ pub(in crate::startup) struct NotReady;
 pub(crate) type EraseProfile =
     fn(&Arc<SessionLock>, Models, &mut crate::erase::Finalization) -> Result<u32, Remaining>;
 
-// shortcut: production keeps the owed-erase refusal until PR C binds the sweep and markers to custody.
-const ENABLE_BOUND_ERASE: bool = false;
+const ENABLE_BOUND_ERASE: bool = true;
 
 /// What parent-bound startup takes from outside the shared stages.
 pub(in crate::startup) trait Prerequisites {

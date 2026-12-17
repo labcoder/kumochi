@@ -310,10 +310,11 @@ On the Mac:
   the instance (70). Before READY, the initial probe reads markers through custody's held
   chain (`AdmittedLock::marker_len`), with no pathname and no descriptor lent. Under custody
   the root can't be missing. After commit the gate checks that custody is still intact.
-  In production an owed marker refuses with `EraseOwed` (80), before ordinary Keychain preflight
-  or the brain log. The dormant maintenance route lends custody to the worker, which has its
-  own vault admission and uses the shared erase. A read that fails, a marker it can't admit, or
-  markers for both model choices are `Refused` (76), never owed and never nothing owed.
+  An owed marker sends a Normal, unscoped start into maintenance before ordinary Keychain preflight
+  or the brain log. Custody lends its held folder to the worker, which has its own vault admission
+  and uses the shared erase. Draw and Scoped starts refuse an owed erase with `EraseOwed` (80).
+  A read that fails, a marker it can't admit, or markers for both model choices are `Refused` (76),
+  never owed and never nothing owed.
 - `log` installs the panic hook and starts deferred scene destruction on the calling thread, so
   the scene service runs before `open` and any intake. Then it makes or admits `logs` through the
   held chain (`AdmittedLock::open_logs`), which refuses a moved root, a link or anything unsafe
@@ -326,8 +327,8 @@ On the Mac:
   the writer thread. A start whose wait was dropped closes its logger off the dispatcher too, but
   with no ordering against custody: an abandoned run never settles. Production runs the root to
   settlement.
-  The shell's first touch has made its own `logs` by then, so an erase-owed start can leave that
-  folder and the shell's line recording 80, its only record of why the start stopped.
+  The shell's first touch has made its own `logs` by then, so a start refused at `clear` with
+  `EraseOwed` can leave that folder and the shell's line recording 80.
 - `open` runs once per process. Custody's held chain must still pass; a root moved from it, or a
   second `open`, refuses before SQLite opens. It reads the erase markers again through custody's
   loan, the same held read and the same answer as `clear`. This recheck comes after the log

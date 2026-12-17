@@ -3492,12 +3492,11 @@ line under the row until the next press or Settings visit.
 - The row then reads the status: requesting, the brain's refusal, a local refusal, offline or in use. In use is the key row's live paste (`Connections::key_paste`): while a pasted key's write holds its permit, Delete… is disabled and a final press sends nothing, so the erase can't run under a key write that outlives a disconnect. It never reads "deleted". On the brain's `Restarting` it reads Paper's "Deleting…", the asking shell's last frame before it exits.
 
 **One switch, per platform.** `Host::DELETE_EVERYTHING` (`platform/mod.rs`) says whether a backend's
-brain erases its system's own sign-ins and files. It is true on Windows since the native complete
-erase passed (OSC-917), and false on the Mac and on unsupported systems. `Shell` takes it as the
+brain erases its system's own sign-ins and files. It is true in unscoped Windows and Mac builds
+and false in Scoped builds and on unsupported systems. `Shell` takes it as the
 value `delete_everything`, and shows it as `Screen::offered`. Where it is false the dialog's final
 button shows disabled and `Shell::confirm_erase` sends nothing, while the row and dialog still
-show. The Mac backend flips the constant with the Mac brain's erase of the Keychain and Kumochi's
-folders, and nothing else does. The shell tests never read the constant: the shared rig sets
+show. The shell tests never read the constant: the shared rig sets
 `delete_everything`, so they run the same on every OS. `a_platform_that_erases_sends_the_confirmation`
 and `a_platform_that_cannot_erase_disables_the_final_button_and_sends_nothing` cover the two
 values. Maintenance's Try again isn't gated: it exists only after an erase was recorded.
@@ -3509,8 +3508,8 @@ runs only after a restart (`ipc.md`), so this window is the asking host's row ca
 the same Privacy heading, "Your data" label and Delete everything row (`erase::erase_row`). No
 Kumochi window shows between the asking shell's exit and the fresh shell's first frame. On Windows,
 the next start runs the first attempt before it publishes. A complete first attempt opens on
-Welcome's first step; anything else opens this window. Mac production still refuses an owed erase.
-Its dormant parent-bound maintenance path opens on "Deleting…" when it sends `Erasing`,
+Welcome's first step; anything else opens this window. On the Mac, the parent-bound
+maintenance path opens on "Deleting…" when it sends `Erasing`,
 before the attempt runs. A failure reads as the
 row's problem line, in the destructive color: `Incomplete` puts Try again in Delete…'s place and
 lists what's left under it, `Busy` offers nothing, and a link failure offers Retry below. While

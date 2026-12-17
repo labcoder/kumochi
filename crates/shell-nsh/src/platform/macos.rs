@@ -124,8 +124,7 @@ pub(crate) fn quit_keeps_windows(defaults: &NSUserDefaults) -> bool {
 }
 
 impl Host for Mac {
-    /// Off until the Mac brain's erase of the Keychain and Kumochi's folders exists; flip it with that.
-    const DELETE_EVERYTHING: bool = false;
+    const DELETE_EVERYTHING: bool = !constants::SCOPED_GATE;
 
     /// The dock's window, plain Esc, drawings and the dock's keys, which only the Dev build
     /// reaches: `start` refuses any other. Keys whose tap is refused, as without Input Monitoring,
