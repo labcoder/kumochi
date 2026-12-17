@@ -1176,24 +1176,20 @@ fn main_clear_reports_its_commit_before_a_blocked_purge_and_completion_after_ret
     assert!(!*cleanup.borrow_and_update());
 }
 
-/// A host with no purge, as the macOS release build is until its store swap.
-fn no_free_space(_: &Path) -> std::io::Result<u64> {
-    Err(std::io::ErrorKind::Unsupported.into())
-}
-
 #[test]
-fn an_unsupported_free_space_check_stops_the_retries_and_keeps_the_purge_owed() {
+fn a_host_that_cant_swap_settles_the_purge_as_unsupported() {
     let scratch = Scratch::new("unsupported-purge");
     let mut store = owing(&scratch);
     let (heard, attempts) = std_mpsc::channel();
     let schedule = Schedule {
         first_retry: Duration::from_millis(20),
         last_retry: Duration::from_millis(20),
-        free_space: no_free_space,
+        free_space: |_| panic!("a host without a swap never asks for room"),
         attempts: Some(heard),
         ..Schedule::default()
     };
     let mut purger = Purger::new(schedule, &store);
+    purger.store_swap = false;
     let mut cleanup = purger.history_cleanup.subscribe();
     assert!(
         *cleanup.borrow_and_update(),
@@ -1216,11 +1212,49 @@ fn an_unsupported_free_space_check_stops_the_retries_and_keeps_the_purge_owed() 
 }
 
 #[test]
-fn an_unsupported_purge_answers_a_main_clear_as_cleanup_unsupported() {
+fn a_real_free_space_error_still_retries() {
+    let scratch = Scratch::new("free-space-error");
+    let mut store = owing(&scratch);
+    let (heard, attempts) = std_mpsc::channel();
+    let schedule = Schedule {
+        first_retry: Duration::from_millis(20),
+        last_retry: Duration::from_millis(20),
+        free_space: |_| Err(std::io::ErrorKind::PermissionDenied.into()),
+        attempts: Some(heard),
+        ..Schedule::default()
+    };
+    let mut purger = Purger::new(schedule, &store);
+    purger.start(&mut store);
+    assert_eq!(next(&attempts), Attempt::Failed);
+    assert!(
+        purger.timeout().is_some(),
+        "a real disk error backs off and retries"
+    );
+    assert!(!purger.unsupported);
+
+    purger.schedule.free_space = |_| Ok(u64::MAX);
+    purger.next = Some(Instant::now());
+    let end = Instant::now() + PATIENCE;
+    while purger.timeout().is_some() {
+        purger.tick(&mut store);
+        assert!(Instant::now() < end, "the purge retry finishes");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(next(&attempts), Attempt::Done);
+    assert!(!store.purge_pending());
+    assert_eq!(purge_files(&scratch).len(), 0);
+}
+
+#[test]
+fn a_main_clear_is_answered_on_a_host_without_a_swap_before_a_busy_run_ends() {
     let scratch = Scratch::new("main-clear-unsupported");
     let mut store = Store::open(&scratch.db()).unwrap();
     store.recover().unwrap();
     let thread = store.main_thread().unwrap();
+    // An unrelated task run keeps the purge's copy admission busy.
+    store
+        .begin_turn(ThreadId(2), Some("task"), RunId(2), "busy")
+        .unwrap();
     let key = ClearMainKey {
         epoch: 2,
         request: 3,
@@ -1228,11 +1262,12 @@ fn an_unsupported_purge_answers_a_main_clear_as_cleanup_unsupported() {
     let (acks, mut replies) = mpsc::unbounded_channel();
     let (heard, attempts) = std_mpsc::channel();
     let schedule = Schedule {
-        free_space: no_free_space,
+        free_space: |_| panic!("a host without a swap never asks for room"),
         attempts: Some(heard),
         ..Schedule::default()
     };
     let mut purger = Purger::new(schedule, &store);
+    purger.store_swap = false;
     super::serve_op(
         &mut store,
         &mut purger,
@@ -1251,7 +1286,8 @@ fn an_unsupported_purge_answers_a_main_clear_as_cleanup_unsupported() {
     assert_eq!(next(&attempts), Attempt::Unsupported);
     assert_eq!(
         replies.try_recv().unwrap(),
-        Input::MainChatUnsupported { key, thread }
+        Input::MainChatUnsupported { key, thread },
+        "the busy run doesn't delay the disk answer"
     );
     assert_eq!(purger.timeout(), None);
     assert!(store.purge_pending());

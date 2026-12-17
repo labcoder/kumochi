@@ -281,6 +281,39 @@ fn an_unsupported_cleanup_settles_the_clear_without_claiming_disk_removal() {
 }
 
 #[test]
+fn an_old_cleanup_reply_is_retired_without_overwriting_a_newer_refusal() {
+    let mut runs = ready();
+    runs.confirm_clear_main_chat(|_| true).unwrap();
+    assert_eq!(
+        runs.main_chat_cleared(
+            3,
+            1,
+            MAIN,
+            ClearChatOutcome::CleanupPending { last_run: None },
+        ),
+        Some(ClearChatUpdate::CleanupPending {
+            thread: MAIN,
+            credit: 0,
+        })
+    );
+    runs.confirm_clear_main_chat(|_| true).unwrap();
+    assert_eq!(
+        runs.main_chat_cleared(3, 2, MAIN, ClearChatOutcome::Busy),
+        Some(ClearChatUpdate::Busy)
+    );
+    assert_eq!(
+        runs.main_chat_cleared(3, 1, MAIN, ClearChatOutcome::CleanupUnsupported),
+        None,
+        "the older cleanup doesn't overwrite the newer refusal"
+    );
+    assert_eq!(
+        runs.main_chat_cleared(3, 1, MAIN, ClearChatOutcome::Complete),
+        None,
+        "and its receipt is retired"
+    );
+}
+
+#[test]
 fn reconnect_does_not_replay_or_take_an_old_reply_for_a_fresh_request() {
     let mut runs = ready();
     runs.apply_state(RunId(4), MAIN, Phase::Answering, None);

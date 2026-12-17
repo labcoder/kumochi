@@ -134,7 +134,7 @@ pub(crate) enum Attempt {
     NoRoom,
     /// SQLite or the file system failed.
     Failed,
-    /// This host has no purge: the free-space check is unsupported.
+    /// This host can't swap the store, so it has no purge.
     Unsupported,
     /// The clean copy replaced the store and every purge file is gone.
     Done,
@@ -188,6 +188,8 @@ struct Purger {
     history_cleanup: watch::Sender<bool>,
     /// This host's purge can't run, so no op re-arms it: the debt waits for a build that can.
     unsupported: bool,
+    /// Whether this host can swap the store, read from the platform once at start.
+    store_swap: bool,
 }
 
 impl Purger {
@@ -204,6 +206,7 @@ impl Purger {
             main_clear: None,
             history_cleanup: watch::channel(due).0,
             unsupported: false,
+            store_swap: crate::platform::STORE_SWAP,
         }
     }
 
@@ -329,6 +332,11 @@ impl Purger {
         if store.leftovers().exist() {
             return self.remove(store, None);
         }
+        // The swap a purge needs is missing on this host, whatever its free space says, and a
+        // run that keeps the copy from being admitted doesn't change that.
+        if !self.store_swap {
+            return self.settle(Attempt::Unsupported, store);
+        }
         let owed = match store.owed() {
             Ok(Some(owed)) => owed,
             // The swap went through but a failed reopen kept it from settling.
@@ -339,9 +347,6 @@ impl Purger {
         match (self.schedule.free_space)(owed.folder()) {
             Ok(free) if free >= owed.needs().saturating_add(RESERVE) => {}
             Ok(_) => return self.settle(Attempt::NoRoom, store),
-            Err(error) if error.kind() == io::ErrorKind::Unsupported => {
-                return self.settle(Attempt::Unsupported, store);
-            }
             Err(error) => return self.settle(failed(&StoreError::Purge(error)), store),
         }
         #[cfg(test)]

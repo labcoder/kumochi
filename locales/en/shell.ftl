@@ -404,7 +404,7 @@ tasks-ago-weeks = { $count ->
 }
 thread-delete = Delete
 thread-delete-title = Delete this task?
-thread-delete-body = This removes the task and its drawings from this PC. It can't remove issues you already filed on GitHub, or what your model provider keeps under its own terms.
+thread-delete-body = This removes the task and its drawings from Kumochi. Old copies may stay on this computer until cleanup can run. It can't remove issues you already filed on GitHub, or what your model provider keeps under its own terms.
 thread-delete-cancel = Cancel
 thread-deleting = Deleting…
 thread-delete-failed = Couldn't delete the task. It's still here; try again.

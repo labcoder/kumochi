@@ -1995,10 +1995,11 @@ mod tests {
         assert_eq!(strings.get(Text::ThreadDeleted), "You deleted a task.");
         assert_eq!(
             strings.delete_body("Cloud"),
-            "This removes the task and its drawings from this PC. It can't remove issues you \
-             already filed on GitHub, or what your model provider keeps under its own terms. \
-             Cloud keeps a note that a task was deleted. Anything already in Cloud's \
-             conversation stays, including names it used."
+            "This removes the task and its drawings from Kumochi. Old copies may stay on this \
+             computer until cleanup can run. It can't remove issues you already filed on GitHub, \
+             or what your model provider keeps under its own terms. Cloud keeps a note that a \
+             task was deleted. Anything already in Cloud's conversation stays, including names \
+             it used."
         );
     }
 

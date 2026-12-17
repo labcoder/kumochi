@@ -131,6 +131,11 @@ impl Runs {
                 return None;
             }
             self.clear.cleanup = None;
+            // A newer attempt owns the status line, so an older disk reply only retires its
+            // receipt.
+            if self.clear.request != request {
+                return None;
+            }
             return Some(match outcome {
                 ClearChatOutcome::Complete => ClearChatUpdate::Complete,
                 _ => ClearChatUpdate::CleanupUnsupported,

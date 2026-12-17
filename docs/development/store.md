@@ -665,12 +665,13 @@ The purge is cleanup that can be retried:
   next try waits 1 minute [guess], doubling up to 30 minutes [guess], so short turns spaced just
   far enough apart can't make it copy the store again and again. A finished purge resets the
   wait. Once nothing is owed the thread sleeps until an op arrives.
-- **A host without a purge stops.** When the free-space check itself is unsupported, as it is
-  on the macOS release build until the Mac store swap, the attempt settles without a retry and
-  logs one warning for the brain's lifetime. The purge stays owed, so a later build still
-  cleans it, and a main-chat clear waiting on it is answered `CleanupUnsupported`: the rows are
-  gone, but the file's old copies stay on disk, and the shell says so instead of claiming the
-  data was wiped.
+- **A host without a purge stops.** When the platform's store interface says this host can't
+  swap the store, as it does on the macOS release build until the Mac store swap, the attempt
+  settles without a retry and logs one warning for the brain's lifetime. It doesn't matter
+  whether a run is active or what a free-space check would say. The purge stays owed, so a later
+  build still cleans it, and a main-chat clear waiting on it is answered `CleanupUnsupported`:
+  the rows are gone, but the file's old copies stay on disk, and the shell says so instead of
+  claiming the data was wiped.
 - **A failed reopen recovers.** If the store can't be reopened after the move, it's unavailable:
   every op fails rather than write anywhere else. Before each op, and on each retry, the thread
   opens the file again, never creating it, checks its version, and reads `purge_pending` only
