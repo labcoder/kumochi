@@ -171,13 +171,18 @@ impl Tally {
 
 impl From<TaskTotals> for Tally {
     fn from(totals: TaskTotals) -> Self {
-        Self {
+        let mut tally = Self {
             needs_you: totals.needs_you,
             working: 0,
             done: totals.done,
             earlier: totals.earlier,
             sleeping: totals.sleeping,
+        };
+        if let Some(working) = totals.working {
+            // The totals count it in its saved bucket; showing it as Working moves it there.
+            tally.moved(group(working.saved), Group::Working);
         }
+        tally
     }
 }
 
@@ -201,10 +206,9 @@ pub struct Overview<'a> {
     pub list: List,
     /// The sleeping tasks Sleeping hides: every one the list holds once its totals arrive.
     pub hidden: u32,
-    /// Every listed task by group, not just this page's: the read's totals, with each card here
-    /// that shows in another group than it was read in, such as the working task, moved there.
-    // shortcut: the working task moves only while its card is on this page; off it, it counts
-    // where it was read until the page holds it again.
+    /// Every listed task by group, not just this page's: the read's totals, with the admitted
+    /// working task and each card here that shows in another group than it was read in moved
+    /// there.
     pub tally: Tally,
 }
 
@@ -223,6 +227,9 @@ pub fn overview<'a>(
     let searching = browse.searching();
     let mut hidden = 0_u32;
     let totals = browse.task_totals();
+    let working = totals
+        .and_then(|totals| totals.working)
+        .map(|working| working.task.thread);
     let mut tally = totals.map_or_default(Tally::from);
     let kept = runs
         .deleting()
@@ -243,6 +250,8 @@ pub fn overview<'a>(
             };
             match (totals, row.task) {
                 _ if !on_page => {}
+                // The tally already moved the admitted working task, from the totals.
+                (Some(_), Some(_)) if working == Some(row.id) => {}
                 (Some(_), Some(read)) => tally.moved(self::group(read.state), group),
                 (None, _) => *tally.slot(group) += 1,
                 (Some(_), None) => {}

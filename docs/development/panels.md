@@ -82,7 +82,8 @@ Done, Earlier and Sleeping.
 - Sleeping shows only when the session's `Sleeping::Shown` is on, or during a search.
 - The tab's number comes from the brain's `TaskCounts`. Each group's count (`Overview::tally`) and
   "Show sleeping" come from the shown page's `TaskTotals`, which count the whole list, with the
-  working task moved out of the group it was read in while its card is on the page.
+  admitted working task (`TaskTotals::working`) moved out of its saved group into Working wherever
+  its card is, even on another page.
 - `List` says whether the list is offline, loading its first page, failed before one landed, or
   ready, so the empty line never shows before a page lands.
 - A card's said line prints only its length under `Debug`.
