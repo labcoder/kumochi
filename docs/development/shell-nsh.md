@@ -2159,9 +2159,10 @@ and the tab's accessible name says "Tasks, n need you". A typed search is read o
 for 150 ms (a pump wake); until then the list and its rows stay as they were, and only then does
 `Threads::search` clear them for the new read.
 
-A card's time is read against `Cards::shown_ms`, the projection's clock. A later clock alone
-doesn't post the overview, but entering the tab forgets what was told, so each visit posts it again
-and its times are read then.
+A card's time is read against `Cards::shown_ms`, the projection's clock. The candidate page carries
+the time last told, so an unchanged page compares equal without a copy; only a change, or a visit
+that forgot what was told, stamps the current time. A later clock alone doesn't post the overview,
+but entering the tab forgets what was told, so each visit posts it again and its times are read then.
 
 Known limit: a fresh design would keep `Attention` beside `Runs` in the Chat model, so the view could
 read the overview as it reads chat rows; it stays on the Shell, which the bar, the peek and the

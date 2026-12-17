@@ -405,12 +405,14 @@ impl Shell {
             (generation, SystemTime::now()),
             m.overview.sleeping,
         );
-        let cards = Cards {
+        // The candidate carries the time last told, so an unchanged page compares equal without a
+        // copy; only a change or a visit stamps the current time.
+        let mut cards = Cards {
             pager: m.pager(),
             searched: m.browse.query().map(str::to_owned),
             too_long: m.browse.search_error.is_some(),
             sleeping: m.overview.sleeping,
-            shown_ms: super::now_ms(),
+            shown_ms: m.overview.told.shown_ms,
             open: match m.overview.open {
                 Open::Overview => Opened::Overview,
                 Open::New => Opened::New,
@@ -443,13 +445,8 @@ impl Shell {
             ..project(&overview)
         };
         // A later time alone posts nothing: the times are read again only with a change or visit.
-        let told = &m.overview.told;
-        if *told
-            != (Cards {
-                shown_ms: told.shown_ms,
-                ..cards.clone()
-            })
-        {
+        if m.overview.told != cards {
+            cards.shown_ms = super::now_ms();
             m.overview.told = cards.clone();
             self.owed.push(Owed::Next(Next::Tasks(cards)));
         }

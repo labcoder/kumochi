@@ -476,6 +476,51 @@ fn a_return_to_the_tab_posts_the_overview_again_so_its_times_are_read_then() {
     assert!(again[0].shown_ms >= first[0].shown_ms);
 }
 
+#[cfg(windows)]
+#[test]
+fn an_unchanged_page_is_compared_without_copying_it() {
+    use crate::platform::counting;
+    let (mut shell, _visit, _sent) = tasks_shown();
+    let now = wall_ms();
+    let rows: Vec<ThreadRow> = (2..10)
+        .map(|id| task(id, TaskState::Done, now - 10))
+        .collect();
+    listed(&mut shell, 1, rows.clone());
+    let posted = cards_posted(&mut shell, Instant::now());
+    assert_eq!(posted.len(), 1, "the visit posts the page");
+    let before = counting::made();
+    std::hint::black_box(posted[0].clone());
+    let copy = counting::made() - before;
+
+    // The same page read again: nothing changed, so nothing posts and nothing is copied. The
+    // projection costs a little over one copy, so a second copy would push it past two.
+    let _ = shell.apply(LinkEvent::ThreadsChanged);
+    shell.chat_settle(Instant::now());
+    listed(&mut shell, 2, rows.clone());
+    let before = counting::made();
+    assert_eq!(
+        cards_posted(&mut shell, Instant::now()),
+        [],
+        "nothing changed"
+    );
+    let unchanged = counting::made() - before;
+    assert!(
+        unchanged < copy * 2,
+        "an unchanged page skips the whole-page copy: unchanged {unchanged}, one copy {copy}"
+    );
+
+    // One card moves: the page posts, stamped now rather than with the time last told.
+    let _ = shell.apply(LinkEvent::ThreadsChanged);
+    shell.chat_settle(Instant::now());
+    let mut moved = rows;
+    moved[0] = task(2, TaskState::Done, now - 1000);
+    listed(&mut shell, 3, moved);
+    let at = wall_ms();
+    let posted = cards_posted(&mut shell, Instant::now());
+    assert_eq!(posted.len(), 1, "a change posts");
+    assert!(posted[0].shown_ms >= at, "a changed page is stamped now");
+}
+
 #[test]
 fn show_sleeping_counts_the_sleeping_tasks_this_page_holds() {
     let (mut shell, _visit, _sent) = tasks_shown();
