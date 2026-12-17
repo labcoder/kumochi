@@ -15,6 +15,15 @@ fn recorder(size: [u32; 2]) -> PathRecorder {
     PathRecorder::new(PhysicalPoint([0, 0]), 1.0, display)
 }
 
+/// The stage presented the line this sampler holds at `now`, as the painter hands it over:
+/// the points, their times and the clock.
+fn presented(sampler: &mut Sampler, now: Instant) {
+    let line: Vec<[f32; 2]> = sampler.line().iter().map(|at| [at.x, at.y]).collect();
+    let born: Vec<u32> = sampler.born().collect();
+    let clock = sampler.elapsed(now);
+    sampler.shown(&line, &born, clock);
+}
+
 #[test]
 fn the_line_is_the_recorder_s_points_and_then_the_pointer_as_pixel_centres() {
     let start = Instant::now();
@@ -73,6 +82,7 @@ fn the_line_s_alpha_follows_the_clock_and_the_release_keeps_its_last_frame() {
     assert_eq!(faded(&sampler, 750), [128, 128]);
     assert_eq!(faded(&sampler, 1_500), [0, 0]);
     sampler.frame(after(750));
+    presented(&mut sampler, after(750));
     assert!(!sampler.sample(PhysicalPoint([100, 0]), after(1_500)));
     let released = sampler.finish(PhysicalPoint([104, 0]));
     assert_eq!(released.0.len(), 2);
@@ -87,6 +97,20 @@ fn the_line_s_alpha_follows_the_clock_and_the_release_keeps_its_last_frame() {
     );
 }
 
+/// A fading release before the stage showed anything carries no ink: the user saw none.
+/// Mutation: build the release from the newest sample instead of the shown line.
+#[test]
+fn a_release_before_the_first_show_carries_no_ink() {
+    let mut sampler = Sampler::fading(GestureId(3), recorder(REFERENCE_DISPLAY));
+    let start = Instant::now();
+    assert!(sampler.sample(PhysicalPoint([100, 0]), start));
+    sampler.frame(start);
+    assert_eq!(
+        sampler.finish(PhysicalPoint([100, 0])),
+        PointerPath(Vec::new())
+    );
+}
+
 /// A point kept after the last drawn frame never reaches the release: the release carries the
 /// line the user last saw. Mutation: build the release from the newest sample instead.
 #[test]
@@ -96,6 +120,7 @@ fn a_point_added_after_the_last_frame_is_not_released() {
     let after = |millis: u64| start + Duration::from_millis(millis);
     assert!(sampler.sample(PhysicalPoint([100, 0]), after(0)));
     sampler.frame(after(0));
+    presented(&mut sampler, after(0));
     assert!(sampler.sample(PhysicalPoint([200, 0]), after(500)));
     let released = sampler.finish(PhysicalPoint([200, 0]));
     assert_eq!(
@@ -114,6 +139,7 @@ fn a_frame_without_a_sample_still_moves_the_release_s_clock() {
     assert!(sampler.sample(PhysicalPoint([100, 0]), after(0)));
     sampler.frame(after(0));
     sampler.frame(after(750));
+    presented(&mut sampler, after(750));
     let released = sampler.finish(PhysicalPoint([100, 0]));
     assert!(
         released.0.iter().all(|point| point.alpha == 128),
@@ -142,6 +168,8 @@ fn a_release_across_thinning_carries_the_drawn_line() {
         .map(|(at, alpha)| (pixel(*at), alpha))
         .collect();
     assert!(drawn.len() > 1, "the drawn line has points");
+    let drawn_at = sampler.drawn();
+    presented(&mut sampler, drawn_at);
     let released: Vec<(PhysicalPoint, u8)> = sampler
         .finish(PhysicalPoint([place(2_099), 0]))
         .0

@@ -7,8 +7,8 @@ use kumochi_protocol::geometry::WindowRef;
 use kumochi_protocol::message::LeaseGeneration;
 
 use crate::{
-    BuildInput, Color, Cursor, Event, Failure, GeometryId, HostId, Opened, Outcome, Painter,
-    Renderer, Report, RequestId, Shape, Tick,
+    BuildInput, Color, Cursor, Event, Failure, GeometryId, HostId, LineAck, Opened, Outcome,
+    Painter, Renderer, Report, RequestId, Shape, Tick,
     limits::PICTURES,
     stage::{Control, Inbox},
 };
@@ -198,6 +198,21 @@ impl Stage {
     /// Never: a batch holds at most [`PICTURES`] parts.
     #[must_use]
     pub fn answer(&self, outcome: Outcome, tick: Option<Tick>) -> Option<Event> {
+        self.answered(outcome, tick, None)
+    }
+
+    /// [`Stage::answer`] for a frame that presented the hold line `line` too.
+    #[must_use]
+    pub fn answer_line(&self, outcome: Outcome, line: LineAck) -> Option<Event> {
+        self.answered(outcome, None, Some(line))
+    }
+
+    fn answered(
+        &self,
+        outcome: Outcome,
+        tick: Option<Tick>,
+        line: Option<LineAck>,
+    ) -> Option<Event> {
         let frame = self.inbox.frame().ok()?;
         let mut outcomes = [None; PICTURES];
         for (place, _) in outcomes.iter_mut().zip(frame.buf.pictures()) {
@@ -214,6 +229,7 @@ impl Stage {
             outcomes,
             taken,
             tick,
+            line,
         };
         Some(Event::frame(&self.inbox, report, frame.buf, frame.input))
     }

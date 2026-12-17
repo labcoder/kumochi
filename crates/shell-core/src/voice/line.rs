@@ -7,13 +7,13 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use kumochi_protocol::geometry::{MAX_PATH_POINTS, PathPoint, PhysicalPoint, PointerPath};
 use kumochi_protocol::message::GestureId;
 use kumochi_scene::geom::Vec2;
 
-use crate::input::path::{PathRecorder, alpha_ms};
+use crate::input::path::{FADE, PathRecorder, alpha_ms};
 
 /// Whether a release carries the whole path opaque, as the GPUI shell draws the line, or the
 /// fading line `NativeShell` draws.
@@ -39,7 +39,7 @@ pub type Held = Rc<RefCell<Option<Sampler>>>;
 pub fn drawn(held: &Held) -> bool {
     held.borrow()
         .as_ref()
-        .is_some_and(|sampler| !sampler.line.is_empty())
+        .is_some_and(|sampler| sampler.line.len() > 1)
 }
 
 /// How many of a display's physical pixels one pixel of its picture covers.
@@ -68,9 +68,10 @@ pub struct Sampler {
     line: Vec<Vec2>,
     /// When each point of `line` was drawn, so its alpha can follow the frame's clock.
     stamps: Vec<Instant>,
-    /// The clock of the last frame the line was handed out at: the release reads the alphas at
-    /// it, so the picture carries the line the user last saw.
+    /// The clock of the last frame the line was handed out at.
     drawn: Instant,
+    /// Whether a stage presented this line, and [`Self::shown`] replaced it with what it drew.
+    shown: bool,
 }
 
 impl Sampler {
@@ -93,6 +94,7 @@ impl Sampler {
             line: Vec::with_capacity(MAX_PATH_POINTS),
             stamps: Vec::with_capacity(MAX_PATH_POINTS),
             drawn: Instant::now(),
+            shown: false,
         }
     }
 
@@ -133,6 +135,11 @@ impl Sampler {
             .count();
         self.line.drain(..gone);
         self.stamps.drain(..gone);
+        if self.trail == Trail::Fading
+            && let Some(cutoff) = now.checked_sub(FADE)
+        {
+            self.recorder.forget_before(cutoff);
+        }
         self.drawn = now;
     }
 
@@ -171,9 +178,26 @@ impl Sampler {
             .map(move |born| alpha_ms(elapsed.saturating_sub(born)))
     }
 
-    /// The clock of the last frame handed out: the release reads the line at it.
+    /// The clock of the last frame handed out.
     pub const fn drawn(&self) -> Instant {
         self.drawn
+    }
+
+    /// Keeps the line a stage last presented and the clock it drew it at, in place of the newest
+    /// sample: a fading release carries what the user saw, not what was sampled after. Only
+    /// differences of the times matter, so they hang from a base of their own.
+    pub fn shown(&mut self, points: &[[f32; 2]], born: &[u32], now: u32) {
+        let base = Instant::now();
+        self.line.clear();
+        self.line
+            .extend(points.iter().map(|&[x, y]| Vec2::new(x, y)));
+        self.stamps.clear();
+        self.stamps.extend(
+            born.iter()
+                .map(|at| base + Duration::from_millis(u64::from(*at))),
+        );
+        self.drawn = base + Duration::from_millis(u64::from(now));
+        self.shown = true;
     }
 
     /// The line so far, in physical pixels from the primary display's origin, which is the
@@ -194,6 +218,8 @@ impl Sampler {
     pub fn finish(self, pointer: PhysicalPoint) -> PointerPath {
         match self.trail {
             Trail::Whole => self.recorder.finish(pointer),
+            // Nothing was shown yet: the release carries no ink the user didn't see.
+            Trail::Fading if !self.shown => PointerPath(Vec::new()),
             Trail::Fading => {
                 let elapsed = self.elapsed(self.drawn);
                 let origin = self.origin();

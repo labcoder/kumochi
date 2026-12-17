@@ -229,7 +229,8 @@ platform module names (`platform::BACKEND`). Only the stage side names wgpu.
   as above; one from another device is handed back unreleased, so its own device can still take
   it. A `Built` dropped instead keeps both for the device's life.
 - **Targets.** A `Target` is a 4x multisampled `Bgra8Unorm` texture resolved into a
-  single-sampled one, as GPUI's Windows renderer draws paths. It charges both: 20 bytes a pixel.
+  single-sampled one, as GPUI's Windows renderer draws paths, and a 4x multisampled `Stencil8`
+  the hold line draws through. It charges all three: 24 bytes a pixel.
   It is provisional, as a `Built` is, and a draw of a frame with no records stages no write
   that could notice a loss.
   `Gpu::release_target` gives the charge back as above, at once when no draw used it; one from
@@ -311,8 +312,9 @@ the stage side sits; off Windows the same names exist and `Visual::new` answers 
 
 - **Opening.** `Gpu::surface` refuses a zero side or one past the device's limit as `Size`, then
   makes the wgpu surface and answers `NoDevice` unless the adapter presents `Bgra8Unorm` with
-  premultiplied alpha first in first out. It charges 24 bytes a pixel, 16 for the samples and 8
-  for the two buffers, then configures with a latency of one frame inside both error scopes. On
+  premultiplied alpha first in first out. It charges 28 bytes a pixel, 16 for the samples, 8
+  for the two buffers and 4 for the stencil, then configures with a latency of one frame inside
+  both error scopes. On
   any error the surface is dropped there: it was never acquired, viewed or submitted to, and no
   image is ever asked of it.
 - **A frame.** `Gpu::present` stages the records as a draw does, takes the next image, draws
@@ -1579,33 +1581,47 @@ after the last picture's labels. It is no picture: it has no scene, ticket or ge
 
 ```mermaid
 flowchart LR
-  A["Painter::set_line"] -->|"copied into every frame"| B["FrameBuf line + revision"]
+  A["Painter::set_line"] -->|"one line out at a time"| B["FrameBuf line + revision"]
   B -->|"revision moved"| C["Mesh::hold_line"]
-  C --> D["Gpu::write_line: queue writes into the slot"]
-  D --> E["encode: one indexed draw after the pictures"]
+  C --> D["Gpu::write_line: revision and clock into the slot"]
+  D --> E["encode: one stenciled draw after the pictures"]
+  D -->|"every present"| F["Report::Frame line: revision and clock"]
+  F -->|"matches the line out"| G["Painter::shown_line: the release's snapshot"]
 ```
 
 - **Owner.** `Painter::set_line` copies the points, each point's time in whole milliseconds
   from the line's start, and the frame's clock, into a buffer reserved at `ROUND_POINTS`.
-  A line past `ROUND_POINTS` or `ROUND_WIDTH`, or with a point not finite, is no line. Only a
-  change of points or width moves its revision and owes a frame; the fade moves with the clock
-  alone, so a fade-only change reuses the tessellation. Every frame `paint` submits carries the
-  current line, or none, copied into a buffer holding another revision or clock, so a frame
-  never depends on an earlier one arriving.
-- **Stage.** `Stage::build_line` runs in each drawn frame and rebuilds only when the frame's
-  revision differs from the one built, so an unchanged line costs a compare. It reuses the
-  stage's `Mesh`, and while that mesh holds an unfinished geometry it waits: the
-  continuation comes with the next frame. A barrier keeps the line, and a host's end clears it.
-  Each vertex carries the time of the point lyon names for it; every other vertex of the frame
-  carries -1. The shader fades a vertex from its time and the record's clock, in the same
-  whole-millisecond formula shell-core's `alpha` uses, and the fragment multiplies that into its
-  piece's alpha.
+  A line past `ROUND_POINTS` or `ROUND_WIDTH`, or with a point not finite, is no line. Its
+  revision moves when the points, their times or the width do: the clock and the fade move
+  without it, so a clock-only change reuses the tessellation. One line is out at a time: while
+  the stage has not presented the last, a new one is dropped, and its caller sets it again
+  after the answer. So the painter holds the last shown line or the one waiting for its
+  answer, never one the stage never saw. Every frame `paint` submits carries that line, or
+  none, copied into a buffer holding another revision or clock, so a frame never depends on an
+  earlier one arriving.
+- **Stage.** `Stage::build_line` runs in each drawn frame. The device's slot keeps the
+  revision it holds and the clock it draws it at: an unchanged revision moves the clock alone,
+  and a changed one waits while the stage's `Mesh` holds an unfinished geometry, the
+  continuation coming with the next frame, the old revision drawn at its own clock until it
+  lands. A barrier keeps the line, and a host's end clears it. Each vertex carries the time of
+  the point lyon names for it; every other vertex of the frame carries -1. The shader fades a
+  vertex from its time, the record's clock and the record's fade, in the same
+  whole-millisecond formula shell-core's `alpha` uses, and the fragment multiplies that into
+  its piece's alpha.
+- **Acknowledgment.** Every presented frame reports the slot it drew, revision and clock, even
+  when the line did not change with it. A report of the line the painter holds makes it the
+  shown line, at the reported clock: a release carries that, since it is what the user saw, and
+  nothing before the first show.
 - **GPU.** `Gpu::open` makes the slot's vertex, index and piece buffers at the caps of an edge
   and a core, `LINE_VERTICES` and `LINE_INDICES` (2 × `ROUND_VERTICES`, 2 ×
   `ROUND_INDICES`) and 2 pieces, and charges them to the budget: 3,473,472 bytes. A
-  `write_line` only queues writes of the used part, so nothing is created or charged per tick.
-  The line's record is the record buffer's last slot, an identity pose in target pixels, staged
-  with each present while the line draws. Points are in the target's pixels, not world units.
+  `write_line` only queues writes of the used part, so no mesh buffer is created or charged per
+  tick; the 64-byte record is staged through `write_buffer_with` with each present whose clock
+  moved. The line's record is the record buffer's last slot, an identity pose in target pixels.
+  Points are in the target's pixels, not world units. The line draws through the stencil: a
+  sample of the target blends one line fragment and no more, the first drawn, and the pink core
+  draws before the white edge, so it wins where both cover. A bend, a crossing or a faded line
+  therefore composites once, as the brain's painter composites it.
 
 ## What is charged and what is fixed
 
@@ -1619,7 +1635,7 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 | Buffer | Sized for | Bytes |
 |---|---|---|
 | Three `FrameBuf`s | 4 pictures, 3,000 64-byte records (both passes of 1,500 objects) and a hold's line of 2,048 points and their times | 3 × 216,960 |
-| The painter's hold line | 2,048 points of 8 bytes and a time of 4 | 24,576 |
+| The painter's hold line, and the shown line a release reads | 2 × 2,048 points of 8 bytes and a time of 4 | 49,152 |
 | The stage's two lists | 5 pictures and 6,000 records each, for its one host | 2 × 384,424 |
 | One `BuildInput` batch | 4 views with their halo paint, 1,500 objects, 27,449 primitive headers, 42,048 points, 262,144 bytes of text | 2,038,188 |
 | One `Mesh` | 165,120 32-byte vertices, 376,896 indices, 47,602 16-byte pieces | 7,669,408 |
@@ -1628,7 +1644,7 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 | One label `Sheet` | 4,096 36-byte placements | 147,544 |
 | The label page | 2,048 by 320 pixels, premultiplied BGRA | 2,621,440 |
 | The label raster's copy of one label | 1,600 UTF-16 units, its longest UTF-8 length | 3,200 |
-| Total | | 16,682,516 |
+| Total | | 16,707,092 |
 
 The range tables are reserved when a `Gpu` opens. The page and the label's copy are charged
 ahead of the label raster that reserves them. What the GPU's buffers and textures request is

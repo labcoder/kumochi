@@ -176,6 +176,7 @@ fn frame_report(host: HostId, submission: crate::SubmissionId, outcome: Option<O
         outcomes: [outcome; PICTURES],
         taken: None,
         tick: None,
+        line: None,
     }
 }
 

@@ -49,6 +49,15 @@ impl RequestId {
     }
 }
 
+/// The hold line a presented frame drew: the slot's revision and the clock it drew it at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineAck {
+    /// The line revision the slot held.
+    pub revision: u64,
+    /// The clock the fade was drawn at, in whole milliseconds from the line's oldest point.
+    pub now: u32,
+}
+
 /// One submitted frame; a later submission has a larger id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SubmissionId(u64);
@@ -78,6 +87,10 @@ pub trait EventSink: Send + 'static {
     ///
     /// # Errors
     /// The event, when the route is gone; the stage thread never retries it.
+    #[expect(
+        clippy::result_large_err,
+        reason = "the event goes back whole, on a path taken once per event"
+    )]
     fn post(&self, event: Event) -> Result<(), Event>;
 }
 
@@ -178,6 +191,9 @@ pub enum Report {
         taken: Option<u32>,
         /// A tick that was due with it.
         tick: Option<Tick>,
+        /// The hold line the frame presented: the slot it drew, revision and clock, or none
+        /// when it presented nothing or drew no line.
+        line: Option<LineAck>,
     },
     /// A barrier was taken.
     Barrier {

@@ -37,11 +37,16 @@ pub fn alpha(age: Duration) -> u8 {
     alpha_ms(u32::try_from(age.as_millis()).unwrap_or(u32::MAX))
 }
 
+/// [`FADE`] in whole milliseconds: the hold line's shader fades over it.
+pub fn fade_ms() -> u32 {
+    u32::try_from(FADE.as_millis()).expect("the fade in whole milliseconds")
+}
+
 /// [`alpha`] for an age in whole milliseconds: the same formula the hold line's fade repeats in
 /// the shader, so the picture and the release agree. Rounded up, so a point shows until it has
 /// fully faded and nothing is lost to whole-millisecond truncation before [`FADE`].
 pub fn alpha_ms(age_ms: u32) -> u8 {
-    let fade = u32::try_from(FADE.as_millis()).expect("the fade in whole milliseconds");
+    let fade = fade_ms();
     let left = fade - age_ms.min(fade);
     u8::try_from((left * 255).div_ceil(fade)).expect("at most 255")
 }
@@ -169,6 +174,20 @@ impl PathRecorder {
     /// When each kept point was kept, in step with [`Self::points`].
     pub fn stamps(&self) -> &[Instant] {
         &self.stamps
+    }
+
+    /// Drops the kept points older than `cutoff`, and never the newest: the fading trail has
+    /// drawn them out, and a history of them would thin the live part of a long hold. The
+    /// easing, the dead zone and the line's end stay as they are.
+    pub fn forget_before(&mut self, cutoff: Instant) {
+        let gone = self
+            .stamps
+            .iter()
+            .take_while(|stamp| **stamp < cutoff)
+            .count()
+            .min(self.points.len().saturating_sub(1));
+        self.points.drain(..gone);
+        self.stamps.drain(..gone);
     }
 
     /// Where the line ends: the pointer's last place on the display since the path started.
@@ -660,6 +679,31 @@ mod tests {
         assert!(path.points().len() > MAX_PATH_POINTS / 3);
         assert_eq!(path.points().first(), Some(&ORIGIN));
         assert_eq!(path.finish(at(0, 40)).check(), Ok(()));
+    }
+
+    #[test]
+    fn forgetting_older_than_a_cutoff_keeps_the_newest_and_the_easing() {
+        let mut path = recorder(1.0);
+        let mut kept = Vec::new();
+        for step in 0..6i32 {
+            let point = at(24 + step * 4, 0);
+            path.sample(point);
+            kept.push((point, path.at));
+        }
+        let end = path.path.end();
+        path.path.forget_before(kept[3].1);
+        let expected: Vec<PhysicalPoint> = kept[3..].iter().map(|(point, _)| *point).collect();
+        assert_eq!(
+            path.points(),
+            &expected[..],
+            "the points older than the cutoff go, the cutoff's and newer stay"
+        );
+        assert_eq!(path.path.end(), end, "the line's end stays");
+        // The newest point is never dropped: a cleared trail keeps its anchor.
+        path.path.forget_before(kept[5].1 + Duration::from_secs(1));
+        assert_eq!(path.points().len(), 1);
+        assert_eq!(path.path.end(), end);
+        assert!(kept.len() > 1);
     }
 
     #[test]

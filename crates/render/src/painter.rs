@@ -14,7 +14,7 @@ use kumochi_shell_core::presenter::{Drawn, Frames, PaintTicket, Replacement, Sce
 
 use crate::{
     Answer, BatchLease, Cursor, Event, EventSink, Failure, FrameLease, GeometryId, HostId, Line,
-    Open, Outcome, Refusal, Refused, RenderCache, Renderer, Report, RequestId, Shutdown,
+    LineAck, Open, Outcome, Refusal, Refused, RenderCache, Renderer, Report, RequestId, Shutdown,
     SubmissionId, Swap,
     limits::{
         BARRIER_DEADLINE, FRAME_BUFFERS, OPEN_DEADLINE, PICTURES, PRESENT_DEADLINE,
@@ -80,6 +80,10 @@ pub struct Taken {
 /// is out, while the stage reads the host hidden or on an uncertain host, and passes an answer on
 /// only for the current connection and host, at or after the fence.
 #[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is one fact of the host: shown, uncertain, owed and whether the line is out"
+)]
 pub struct Painter {
     renderer: Renderer,
     connection: u64,
@@ -100,6 +104,11 @@ pub struct Painter {
     listed: [Option<SceneId>; PICTURES],
     /// The hold's line, which every frame submitted carries.
     line: LineBuf,
+    /// The hold's line the stage last presented, at the clock it drew it: what a release
+    /// carries, since it is what the user saw.
+    presented: LineBuf,
+    /// Whether `line` may not be on screen yet: the next line waits until this one is shown.
+    unacked: bool,
 }
 
 impl Painter {
@@ -133,6 +142,8 @@ impl Painter {
             marks: [None; PICTURES],
             listed: [None; PICTURES],
             line: LineBuf::with_capacity(ROUND_POINTS),
+            presented: LineBuf::with_capacity(ROUND_POINTS),
+            unacked: false,
         }
     }
 
@@ -215,19 +226,53 @@ impl Painter {
 
     /// Sets the hold's line drawn over every picture, or none. A line past [`ROUND_POINTS`] or
     /// `ROUND_WIDTH`, or with a point not finite, is no line. A change owes a frame.
+    ///
+    /// One line is out at a time: while the stage hasn't presented the last, a new line is
+    /// dropped, and the caller sets the one it holds again after the stage's answer. So this
+    /// painter's line is the last one shown, or the one waiting for its answer, and a release
+    /// can name what the user saw.
     pub fn set_line(&mut self, line: Option<Line<'_>>) {
-        self.owed |= self.line.set(line);
+        if line.is_none() {
+            self.owed |= self.line.set(None);
+            self.unacked = false;
+            return;
+        }
+        if self.unacked {
+            return;
+        }
+        if self.line.set(line) {
+            self.unacked = true;
+            self.owed = true;
+        }
     }
 
     /// The hold's line as last set; none without one.
     #[must_use]
     pub fn line(&self) -> Option<Line<'_>> {
-        self.line.get().map(|(points, born, now, width)| Line {
-            points,
-            born,
-            now,
-            width,
-        })
+        self.line
+            .get()
+            .map(|(points, born, now, width, fade)| Line {
+                points,
+                born,
+                now,
+                width,
+                fade,
+            })
+    }
+
+    /// The line the stage last presented, at the clock it drew it: the line the user saw, which
+    /// a release carries. None before the first show, and after a cleared line was shown.
+    #[must_use]
+    pub fn shown_line(&self) -> Option<Line<'_>> {
+        self.presented
+            .get()
+            .map(|(points, born, now, width, fade)| Line {
+                points,
+                born,
+                now,
+                width,
+                fade,
+            })
     }
 
     /// Asks for one tick at the next refresh.
@@ -393,8 +438,22 @@ impl Painter {
                 submission,
                 outcomes,
                 taken: built,
+                line,
                 ..
-            } => self.answer(frames, submission, outcomes, built, &mut taken),
+            } => {
+                // Only a frame still standing answers for the line: a stale one from an old
+                // connection or host says nothing about what is on screen now.
+                if let Some(ack) = line
+                    && self
+                        .flights
+                        .iter()
+                        .flatten()
+                        .any(|flight| flight.id == submission)
+                {
+                    self.acknowledge(ack);
+                }
+                self.answer(frames, submission, outcomes, built, &mut taken);
+            }
             Report::Barrier { request, cleared } => {
                 if let Some((_, _, stamped)) = self.barrier.filter(|&(out, ..)| out == request) {
                     self.barrier = sent.map(|next| (next, now + BARRIER_DEADLINE, self.host));
@@ -494,6 +553,17 @@ impl Painter {
             .chain(barrier)
             .chain(flights)
             .min()
+    }
+
+    /// The stage presented `ack`'s line: it becomes the line a release reads, and the next
+    /// line may go out. An answer for another line than the one out changes nothing.
+    fn acknowledge(&mut self, ack: LineAck) {
+        if ack.revision != self.line.revision() {
+            return;
+        }
+        self.presented.copy_from(&self.line);
+        self.presented.set_clock(ack.now);
+        self.unacked = false;
     }
 
     /// Moves the marks by the parts the stage took, then hands the outcomes to the presenter:
@@ -642,6 +712,8 @@ impl Painter {
     fn lose(&mut self) {
         self.host = None;
         self.shown = false;
+        // A line sent to a lost host is never answered: the next one goes out at once.
+        self.unacked = false;
         self.visibility = Visibility::Visible;
         self.owed = false;
         self.opening = None;

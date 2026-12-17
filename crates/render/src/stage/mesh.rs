@@ -21,14 +21,12 @@ use crate::limits::{
     ROUND_POINTS, ROUND_WIDTH, STROKE_CAP, STROKE_JOIN, TOLERANCE, rounded_point, tessellate_fill,
 };
 
-/// A hold's line, as the shell's sampler and the brain paint it: its white edge at its width,
-/// then its pink core at the core's share of it. The stage names no shell-core, so a test pins
-/// these to its `voice::line`.
-pub(crate) const HOLD_LINE: [(u32, f32); 2] = [(0x00FF_FFFF, 1.0), (0x00FF_1493, 0.6)];
-
-/// How long the hold line's fade takes, in milliseconds: shell-core's `input::path::FADE`,
-/// which the shader reads as an override. The stage names no shell-core, so a test pins it.
-pub(crate) const HOLD_FADE_MS: u32 = 1_500;
+/// A hold's line, as the shell's sampler and the brain paint it, the core first: at a sample
+/// both cover, the one drawn first is the one that paints, so the pink core wins over the white
+/// edge under it, as the brain's painter gives the core priority. The core is at the core's
+/// share of the edge's width. The stage names no shell-core, so a test pins these to its
+/// `voice::line`.
+pub(crate) const HOLD_LINE: [(u32, f32); 2] = [(0x00FF_1493, 0.6), (0x00FF_FFFF, 1.0)];
 
 /// One mesh vertex in primitive space. A consumer interpolates `along`, `reveal` and `weight`
 /// across a triangle and reads `skip` flat from the triangle's first index.

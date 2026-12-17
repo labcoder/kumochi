@@ -7,12 +7,16 @@ use kumochi_shell_core::voice::line::{CORE, EDGE, PINK, WHITE};
 
 use super::painter::{presenter_of, shown_host};
 use crate::{
-    FrameBuf, Line, Mesh, Painter, Renderer,
-    limits::{FRAME_BUFFERS, ROUND_POINTS, ROUND_WIDTH},
+    Event, FrameBuf, Line, LineAck, Mesh, Painter, Renderer, Report,
+    limits::{FRAME_BUFFERS, PICTURES, ROUND_POINTS, ROUND_WIDTH},
     stage::{HOLD_LINE, LineBuf},
 };
 
 const POINTS: [[f32; 2]; 3] = [[1.0, 2.0], [5.0, 2.0], [5.0, 6.0]];
+/// The shell's fade, in milliseconds, as the line carries it.
+fn fade() -> u32 {
+    kumochi_shell_core::input::path::fade_ms()
+}
 const BORN: [u32; 3] = [0, 500, 1_000];
 const NOW: u32 = 1_200;
 
@@ -22,6 +26,7 @@ fn line() -> Line<'static> {
         born: &BORN,
         now: NOW,
         width: 4.0,
+        fade: fade(),
     }
 }
 
@@ -33,7 +38,7 @@ fn carried(buf: &FrameBuf) -> Carried {
     let line = buf.line();
     let got = line
         .get()
-        .map(|(points, born, now, width)| (points.to_vec(), born.to_vec(), now, width));
+        .map(|(points, born, now, width, _)| (points.to_vec(), born.to_vec(), now, width));
     (line.revision(), got)
 }
 
@@ -42,7 +47,7 @@ fn carried(buf: &FrameBuf) -> Carried {
 #[test]
 fn the_stage_s_line_is_the_sampler_s_colours_and_widths() {
     let rgb = |[red, green, blue]: [u8; 3]| u32::from_be_bytes([0, red, green, blue]);
-    assert_eq!(HOLD_LINE, [(rgb(WHITE), 1.0), (rgb(PINK), CORE / EDGE)]);
+    assert_eq!(HOLD_LINE, [(rgb(PINK), CORE / EDGE), (rgb(WHITE), 1.0)]);
 }
 
 /// The time each point was given reaches the line's vertices, and vertices off the line carry
@@ -118,8 +123,15 @@ fn every_frame_carries_the_line_and_only_a_change_moves_it_and_owes_a_frame() {
     let mut painter = Painter::with(renderer);
     shown_host(&mut painter, &inbox, &frames, now);
     painter.set_line(Some(line()));
+    let changed = Line {
+        points: &POINTS[..2],
+        born: &BORN[..2],
+        now: NOW,
+        width: 4.0,
+        fade: fade(),
+    };
     let mut seen = Vec::new();
-    for _ in 0..FRAME_BUFFERS {
+    for n in 0..FRAME_BUFFERS {
         assert!(
             painter.paint(&frames.borrow(), now).submitted,
             "a frame goes"
@@ -127,6 +139,36 @@ fn every_frame_carries_the_line_and_only_a_change_moves_it_and_owes_a_frame() {
         painter.set_line(Some(line()));
         let frame = inbox.frame().expect("a frame is queued");
         seen.push((carried(&frame.buf), painter.owed()));
+        if n == 0 {
+            painter.set_line(Some(changed));
+            assert!(
+                !painter.owed(),
+                "a line waits: the stage has not shown the last one yet"
+            );
+            assert_eq!(
+                painter.line().map(|line| line.points.to_vec()),
+                Some(POINTS.to_vec()),
+                "and is dropped, not queued"
+            );
+            // The stage presents the first frame's line, at a later clock.
+            let report = Report::Frame {
+                host: frame.host,
+                submission: frame.id,
+                at: now,
+                outcomes: [None; PICTURES],
+                taken: None,
+                tick: None,
+                line: Some(LineAck {
+                    revision: 1,
+                    now: NOW + 100,
+                }),
+            };
+            painter.take(
+                Event::frame(&inbox, report, frame.buf, frame.input),
+                &frames.borrow(),
+                now,
+            );
+        }
     }
     let first = (1, Some((POINTS.to_vec(), BORN.to_vec(), NOW, 4.0)));
     assert_eq!(
@@ -134,13 +176,18 @@ fn every_frame_carries_the_line_and_only_a_change_moves_it_and_owes_a_frame() {
         vec![(first, false); FRAME_BUFFERS],
         "each frame carries the one revision, and the same line again owes nothing"
     );
-    painter.set_line(Some(Line {
-        points: &POINTS[..2],
-        born: &BORN[..2],
-        now: NOW,
-        width: 4.0,
-    }));
-    assert!(painter.owed(), "a changed line owes a frame");
+    assert_eq!(
+        painter
+            .shown_line()
+            .map(|line| (line.points.to_vec(), line.born.to_vec(), line.now)),
+        Some((POINTS.to_vec(), BORN.to_vec(), NOW + 100)),
+        "the shown line is the one presented, at the clock it was drawn at"
+    );
+    painter.set_line(Some(changed));
+    assert!(
+        painter.owed(),
+        "a changed line owes a frame once the last is shown"
+    );
 }
 
 #[test]
@@ -155,17 +202,19 @@ fn a_line_past_the_round_caps_is_no_line_and_one_at_them_is_carried_whole() {
         born: &fades,
         now: NOW,
         width: ROUND_WIDTH,
+        fade: fade(),
     })));
     buf.set_line(&line);
     assert_eq!(
         buf.line().get(),
-        Some((&at_caps[..], &fades[..], NOW, ROUND_WIDTH))
+        Some((&at_caps[..], &fades[..], NOW, ROUND_WIDTH, fade()))
     );
     assert!(line.set(Some(Line {
         points: &over,
         born: &fades,
         now: NOW,
         width: ROUND_WIDTH,
+        fade: fade(),
     })));
     buf.set_line(&line);
     assert_eq!(
@@ -179,6 +228,7 @@ fn a_line_past_the_round_caps_is_no_line_and_one_at_them_is_carried_whole() {
             born: &BORN,
             now: NOW,
             width,
+            fade: fade(),
         };
         assert!(!line.set(Some(refused)), "a width off the caps is no line");
     }
@@ -188,6 +238,7 @@ fn a_line_past_the_round_caps_is_no_line_and_one_at_them_is_carried_whole() {
             born: &[255, 255],
             now: NOW,
             width: 4.0,
+            fade: fade(),
         };
         assert!(!line.set(Some(refused)), "a point not finite is no line");
     }
@@ -204,6 +255,7 @@ fn no_debug_output_carries_the_line_s_points() {
         born: &[255; 3],
         now: NOW,
         width: 4.0,
+        fade: fade(),
     }));
     let mut line = LineBuf::with_capacity(ROUND_POINTS);
     line.set(Some(Line {
@@ -211,6 +263,7 @@ fn no_debug_output_carries_the_line_s_points() {
         born: &[255; 3],
         now: NOW,
         width: 4.0,
+        fade: fade(),
     }));
     let mut buf = FrameBuf::new();
     buf.set_line(&line);
@@ -219,6 +272,7 @@ fn no_debug_output_carries_the_line_s_points() {
         born: &[255; 3],
         now: NOW,
         width: 4.0,
+        fade: fade(),
     };
     let printed = format!("{painter:?} {painter:#?} {buf:?} {buf:#?} {line:?} {public:?}");
     let lists = [31_337.5_f32, 4_242.5].map(|marker| format!("{:?}", marker.to_le_bytes()));
@@ -300,9 +354,10 @@ mod device {
             });
             assert_eq!(listed, Ok(true));
         }
-        mesh.hold_line(&[[0.0, 4.0], [8.0, 4.0]], &[0, 0], 4.0)
+        // Fresh ink, born a moment into the hold: at the slot's clock its age is 0.
+        mesh.hold_line(&[[0.0, 4.0], [8.0, 4.0]], &[100, 100], 4.0)
             .expect("the line builds");
-        gpu.write_line(&mesh).expect("the line is written");
+        gpu.write_line(&mesh, 1, 100).expect("the line is written");
         let target = gpu.target(8, 8).expect("a target");
         let view = View {
             origin: [0.0, 0.0],
@@ -322,12 +377,19 @@ mod device {
             [[4, 0], [4, 4], [4, 7]].map(|[x, y]| pixels[y * 8 + x])
         };
         let lined = draw(&mut gpu);
-        gpu.clear_line();
+        // The frame carries no line of its own: the clock the shader reads is the slot's.
+        gpu.set_line_clock(100 + 1_500);
+        let faded = draw(&mut gpu);
+        gpu.clear_line(2);
         let cleared = draw(&mut gpu);
         assert_eq!(
             lined,
             [BLUE, PINK, BLUE],
             "the second picture over the first, the line's core over both"
+        );
+        assert_eq!(
+            faded, [BLUE; 3],
+            "at the fade's end the line draws nothing, from the slot's clock alone"
         );
         assert_eq!(cleared, [BLUE; 3], "a cleared line draws nothing");
         gpu.release_target(target).expect("its own target");
@@ -345,16 +407,19 @@ mod device {
         let mut gpu = software(BUDGET);
         let mut mesh = Mesh::new();
         let points = [[1.0, 4.0], [4.0, 4.0], [4.0, 7.0]];
-        let born = [0, 0, 0];
+        // Born 250 ms into the hold, drawn at 1,000: three quarters of a second old, half faded.
+        let born = [250, 250, 250];
         mesh.hold_line(&points, &born, 4.0)
             .expect("the line builds");
-        gpu.write_line(&mesh).expect("the line is written");
+        gpu.write_line(&mesh, 1, 1_000)
+            .expect("the line is written");
         let mut line = LineBuf::with_capacity(ROUND_POINTS);
         line.set(Some(Line {
             points: &points,
             born: &born,
-            now: 750,
+            now: 1_000,
             width: 4.0,
+            fade: fade(),
         }));
         let mut buf = FrameBuf::new();
         buf.set_line(&line);
@@ -400,7 +465,7 @@ mod device {
         let mut mesh = Mesh::new();
         mesh.hold_line(&zigzag, &vec![0; ROUND_POINTS], ROUND_WIDTH)
             .expect("a line at the caps builds");
-        gpu.write_line(&mesh).expect("and fits the slot");
+        gpu.write_line(&mesh, 1, 0).expect("and fits the slot");
         assert_eq!(
             (gpu.line_len(), gpu.charged()),
             (u32::try_from(mesh.indices().len()).expect("indices"), OPEN),
@@ -473,6 +538,42 @@ mod device {
         );
     }
 
+    /// The same line at a moved clock draws at the new clock, and the stage rebuilds nothing:
+    /// the slot's record carries the clock, the mesh and its upload stay.
+    /// Mutation: fold the clock into the line's revision, or draw at the buffer's clock.
+    #[test]
+    fn a_clock_only_change_draws_at_the_new_clock_without_rebuilding_the_line() {
+        let (mut rig, host, _) = opened();
+        let one = shape(1);
+        let mut line = LineBuf::with_capacity(ROUND_POINTS);
+        line.set(Some(super::line()));
+        send(&rig, host, &[&one], &line, None);
+        rig.turn();
+        let first = slot(&mut rig);
+        line.set_clock(super::NOW + 500);
+        trace();
+        send(&rig, host, &[&one], &line, None);
+        rig.turn();
+        let steps = traced();
+        let ack = rig.stage.direct().0.line_ack();
+        rig.reports();
+        assert!(first > 0, "the first line is built");
+        assert!(
+            steps.contains(&Step::Present),
+            "the frame is drawn: a clock alone still presents"
+        );
+        assert_eq!(
+            steps.iter().filter(|step| **step == Step::Line).count(),
+            0,
+            "a clock-only change rebuilds nothing"
+        );
+        assert_eq!(
+            ack.map(|ack| (ack.revision, ack.now)),
+            (1, super::NOW + 500),
+            "the slot keeps its revision and draws at the new clock"
+        );
+    }
+
     #[test]
     fn the_line_stays_through_a_barrier_until_it_is_cleared_or_the_host_retires() {
         let (mut rig, host, _) = opened();
@@ -535,6 +636,7 @@ mod device {
             born: &super::BORN[..2],
             now: super::NOW,
             width: 4.0,
+            fade: fade(),
         }));
         trace();
         let (batch, from) = half(&rig, &one, &tall);

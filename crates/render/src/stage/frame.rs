@@ -81,10 +81,12 @@ pub struct Line<'a> {
     pub now: u32,
     /// Its edge's width, at most [`ROUND_WIDTH`]; its core is three fifths of that.
     pub width: f32,
+    /// How long a point takes to fade out, in milliseconds: the shell's one fade constant.
+    pub fade: u32,
 }
 
 /// A hold line as a buffer keeps it: its points, when they are, its clock and its width.
-pub(crate) type LineView<'a> = (&'a [[f32; 2]], &'a [u32], u32, f32);
+pub(crate) type LineView<'a> = (&'a [[f32; 2]], &'a [u32], u32, f32, u32);
 
 /// A hold's line in a buffer reserved once, and the revision each reshaping moves.
 pub(crate) struct LineBuf {
@@ -93,10 +95,12 @@ pub(crate) struct LineBuf {
     born: Vec<u32>,
     /// The clock the fade is drawn at.
     now: u32,
+    /// How long a point takes to fade out, in milliseconds.
+    fade: u32,
     /// None while there is no line.
     width: Option<f32>,
-    /// Moves only when the points or the width do, so a fade-only change reuses the
-    /// tessellation.
+    /// Moves when the points, their times or the width do, so a clock-only change reuses
+    /// the tessellation.
     revision: u64,
 }
 
@@ -115,13 +119,15 @@ impl LineBuf {
             points: Vec::with_capacity(points),
             born: Vec::with_capacity(points),
             now: 0,
+            fade: 0,
             width: None,
             revision: 0,
         }
     }
 
     /// Takes `line`, or no line for one past a round line's caps or with a point not finite;
-    /// whether that changed it. Its revision moves only when the points or the width do.
+    /// whether that changed it. Its revision moves when the points, their times or the width
+    /// do, and not for the clock alone.
     pub(crate) fn set(&mut self, line: Option<Line<'_>>) -> bool {
         let line = line.filter(|line| {
             line.points.len() <= ROUND_POINTS
@@ -129,11 +135,18 @@ impl LineBuf {
                 && (0.0..=ROUND_WIDTH).contains(&line.width)
                 && line.points.iter().flatten().all(|at| at.is_finite())
         });
-        let (points, born, now, width) = line.map_or((&[][..], &[][..], 0, None), |line| {
-            (line.points, line.born, line.now, Some(line.width))
-        });
-        let reshaped = self.points[..] != *points || self.width != width;
-        if !reshaped && self.born[..] == *born && self.now == now {
+        let (points, born, now, width, fade) =
+            line.map_or((&[][..], &[][..], 0, None, 0), |line| {
+                (
+                    line.points,
+                    line.born,
+                    line.now,
+                    Some(line.width),
+                    line.fade,
+                )
+            });
+        let reshaped = self.points[..] != *points || self.born[..] != *born || self.width != width;
+        if !reshaped && self.now == now && self.fade == fade {
             return false;
         }
         self.points.clear();
@@ -141,6 +154,7 @@ impl LineBuf {
         self.born.clear();
         self.born.extend_from_slice(born);
         self.now = now;
+        self.fade = fade;
         self.width = width;
         if reshaped {
             self.revision += 1;
@@ -148,10 +162,33 @@ impl LineBuf {
         true
     }
 
+    /// Carries `line`'s points, their times, its clock, width and revision, in the room
+    /// reserved for them.
+    pub(crate) fn copy_from(&mut self, line: &LineBuf) {
+        self.points.clear();
+        self.points.extend_from_slice(&line.points);
+        self.born.clear();
+        self.born.extend_from_slice(&line.born);
+        self.now = line.now;
+        self.fade = line.fade;
+        self.width = line.width;
+        self.revision = line.revision;
+    }
+
     /// The line's points, when they are, its clock and its width; none without one.
     pub(crate) fn get(&self) -> Option<LineView<'_>> {
         self.width
-            .map(|width| (&self.points[..], &self.born[..], self.now, width))
+            .map(|width| (&self.points[..], &self.born[..], self.now, width, self.fade))
+    }
+
+    /// Draws it at `now` from now on.
+    pub(crate) fn set_clock(&mut self, now: u32) {
+        self.now = now;
+    }
+
+    /// How long a point takes to fade out, in milliseconds.
+    pub(crate) fn fade(&self) -> u32 {
+        self.fade
     }
 
     pub(crate) fn revision(&self) -> u64 {
@@ -234,13 +271,7 @@ impl FrameBuf {
 
     /// Carries `line`, its revision included, in the room this buffer reserved.
     pub(crate) fn set_line(&mut self, line: &LineBuf) {
-        self.line.points.clear();
-        self.line.points.extend_from_slice(&line.points);
-        self.line.born.clear();
-        self.line.born.extend_from_slice(&line.born);
-        self.line.now = line.now;
-        self.line.width = line.width;
-        self.line.revision = line.revision;
+        self.line.copy_from(line);
     }
 
     /// The pictures listed so far, in the order they were written.

@@ -132,8 +132,6 @@ pub(crate) struct Stage {
     open: fn(u64) -> Result<Gpu, GpuFailure>,
     show: Show,
     mesh: Mesh,
-    /// The revision of the hold's line the device's slot holds, cleared or built.
-    line: Option<u64>,
     sheet: Sheet,
     raster: Labels,
     /// The family labels are shaped in, the measure's.
@@ -192,7 +190,6 @@ impl Stage {
             open: Gpu::open,
             show: Show::new(),
             mesh: Mesh::new(),
-            line: None,
             sheet: Sheet::new(),
             raster: Labels::Unmade,
             family,
@@ -671,9 +668,8 @@ impl Stage {
         self.show.clear();
         self.cancel_build();
         self.release_unneeded();
-        self.line = None;
         if let Some(gpu) = self.gpu.as_mut() {
-            gpu.clear_line();
+            gpu.forget_line();
         }
     }
 
@@ -950,6 +946,9 @@ impl Stage {
         self.release_unneeded();
         let at = clock();
         let tick = self.due(at);
+        let line = (drawn == Presented::Shown)
+            .then(|| self.gpu.as_ref().and_then(Gpu::line_ack))
+            .flatten();
         let report = Report::Frame {
             host,
             submission: id,
@@ -957,6 +956,7 @@ impl Stage {
             outcomes,
             taken,
             tick,
+            line,
         };
         let event = Event::frame(&self.inbox, report, buf, input);
         self.deliver(event);
@@ -974,18 +974,26 @@ impl Stage {
         let Some(gpu) = self.gpu.as_mut() else {
             return;
         };
-        if self.line == Some(line.revision()) || self.mesh.building() {
+        if gpu.line_revision() == Some(line.revision()) {
+            // The same geometry at a newer clock: the record moves, the buffers don't.
+            gpu.set_line_clock(line.now());
             return;
         }
-        self.line = Some(line.revision());
+        if self.mesh.building() {
+            // The slot keeps its line, and the clock it draws at, until the mesh is free.
+            return;
+        }
         #[cfg(test)]
         step(Step::Line);
         // A line refused leaves the slot empty; a loss fails the present after it.
-        let written = line.get().is_some_and(|(points, born, _, width)| {
-            self.mesh.hold_line(points, born, width).is_ok() && gpu.write_line(&self.mesh).is_ok()
+        let written = line.get().is_some_and(|(points, born, _, width, _)| {
+            self.mesh.hold_line(points, born, width).is_ok()
+                && gpu
+                    .write_line(&self.mesh, line.revision(), line.now())
+                    .is_ok()
         });
         if !written {
-            gpu.clear_line();
+            gpu.clear_line(line.revision());
         }
     }
 
@@ -1094,6 +1102,7 @@ impl Stage {
             outcomes,
             taken,
             tick,
+            line: None,
         };
         let event = Event::frame(&self.inbox, report, buf, input);
         self.deliver(event);

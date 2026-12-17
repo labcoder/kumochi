@@ -263,7 +263,8 @@ const _: () = assert!(
 /// reserved buffers, the stage's two lists for its one host, the label sheet, page and copy, the
 /// uploaded geometries' range tables, the painter's hold line and lyon's allowance.
 pub const FIXED_BYTES: usize = FRAME_BUFFERS * FrameBuf::BYTES
-    + ROUND_POINTS * (size_of::<[f32; 2]>() + size_of::<u32>())
+    // The painter's line and the shown snapshot a release reads.
+    + 2 * ROUND_POINTS * (size_of::<[f32; 2]>() + size_of::<u32>())
     + Show::BYTES
     + BuildInput::BYTES
     + Mesh::BYTES

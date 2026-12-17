@@ -18,7 +18,7 @@ use crate::{
 /// Bytes between the hand-made page's rows: wider than any extent drawn, as the raster's are.
 const STRIDE: u32 = 64;
 /// A geometry of text alone: one padding item of each buffer.
-const TEXT_BYTES: u64 = 28 + 4 + 32;
+const TEXT_BYTES: u64 = 32 + 4 + 32;
 /// One sprite's atlas, 5 by 5 at 4 bytes a pixel, and its 40-byte label.
 const SPRITE_BYTES: u64 = 5 * 5 * 4 + 40;
 const RED: [u8; 4] = [0xFF, 0, 0, 0xFF];

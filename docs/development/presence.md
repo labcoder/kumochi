@@ -945,12 +945,14 @@ painter's numbers; the shell's `presence/ink.rs` builds the strokes from them.
   same literals, and a core-side pin comes with the first NativeShell consumer.
 - **The fade.** A point's alpha falls linearly from opaque to nothing over 1,500 ms of the
   line's clock (`input/path.rs`'s `FADE` and `alpha`), so the trail clears about a second and a
-  half after it was drawn. The sampler hands the painter each point's time and the frame's clock
-  on every frame, since the clock moves the fade even when the line doesn't change, and drops
-  the points already faded out. The painter interpolates the fade along each segment, and the
-  brain blends the picture's ink by it, once per pixel with the core over the edge.
-  `Sampler::finish` reads the same line at the clock of the last frame drawn, so the release
-  carries what was drawn. The GPUI shell draws its line opaque and releases the whole path.
+  half after it was drawn. The sampler hands the painter each point's time, the frame's clock
+  and the fade's length on every frame, since the clock moves the fade even when the line
+  doesn't change, and drops the points already faded out; the recorder forgets them too, so a
+  long hold never thins its live part. The painter interpolates the fade along each segment,
+  and the brain blends the picture's ink by it, once per pixel with the core over the edge.
+  `Sampler::finish` reads the line the stage last presented, at the clock it drew it at, so the
+  release carries what the user saw and nothing before the first show. The GPUI shell draws
+  its line opaque and releases the whole path.
 - **What a frame costs.** GPUI takes each path by value, so the line is two exactly sized
   allocations per frame, handed to GPUI like every other stroke in the overlay. A line that
   needs more vertices than the stroke scratch holds is refused, not grown.

@@ -5,8 +5,6 @@
 override ON: f32;
 override PERIOD: f32;
 override GROW: f32;
-// The hold line's fade, in milliseconds: one owner in shell-core, pinned here by a test.
-override FADE: f32;
 
 const DASHED: u32 = 1u;
 const REVEALED: u32 = 2u;
@@ -54,18 +52,18 @@ struct Sample {
     @location(6) @interpolate(linear, sample) fade: f32,
 }
 
-// The hold line's fade at a point born `born` milliseconds into it, `now` milliseconds in: the
-// same whole-millisecond formula shell-core's alpha repeats, so the picture and the release
-// agree. Every vertex off the line is born at -1 and draws whole.
-fn faded(born: f32, now: f32) -> f32 {
+// The hold line's fade at a point born `born` milliseconds into it, `now` milliseconds in, over
+// `fade` milliseconds: the same whole-millisecond formula shell-core's alpha repeats, so the
+// picture and the release agree. Every vertex off the line is born at -1 and draws whole.
+fn faded(born: f32, now: f32, fade: u32) -> f32 {
     if born < 0.0 {
         return 1.0;
     }
     let began = u32(born);
     let at = u32(now);
-    let age = min(select(0u, at - began, at >= began), u32(FADE));
-    let left = u32(FADE) - age;
-    return f32(255u - (left * 255u + u32(FADE) - 1u) / u32(FADE)) / 255.0;
+    let age = min(select(0u, at - began, at >= began), fade);
+    let left = fade - age;
+    return f32((left * 255u + fade - 1u) / fade) / 255.0;
 }
 
 @vertex
@@ -83,7 +81,7 @@ fn vertex(corner: Corner, @builtin(instance_index) record: u32) -> Sample {
         corner.skip,
         corner.piece,
         record,
-        faded(corner.born, r.over.w),
+        faded(corner.born, r.over.w, u32(r.over.z)),
     );
 }
 

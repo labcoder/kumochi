@@ -5,7 +5,7 @@ use std::sync::Arc;
 use async_channel::Receiver;
 use kumochi_protocol::message::{ControlToBrain, DataToShell, Incarnation, RunId, SceneId};
 use kumochi_render::fixture::{self, Asked, Stage};
-use kumochi_render::{Failure, Outcome, Stager, Tick};
+use kumochi_render::{Failure, LineAck, Outcome, Stager, Tick};
 use kumochi_scene::Step;
 use kumochi_scene::deferred::Deferred;
 use kumochi_scene::layout::SurfaceGeometry;
@@ -1443,20 +1443,42 @@ fn a_stopped_line_clears_and_retires_its_host() {
     assert_eq!((rig.line(), retires.count()), (None, 1));
 }
 
-/// The release carries the line the last frame drew, each point at the alpha it drew it at, and
-/// never the pointer's later place: a point the overlay didn't draw isn't in the picture.
-/// Mutation: resample the line at the release's clock and append the key-up pointer.
+/// Answers the oldest queued frame as presented, acknowledging `line` as the hold line it drew.
+fn show_line(rig: &mut Rig, line: LineAck) {
+    let event = rig
+        .stage()
+        .answer_line(Outcome::Presented, line)
+        .expect("a frame is queued");
+    rig.driver().stage(event);
+    rig.driver().settle();
+}
+
+/// The release carries the line the stage last presented, each point at the alpha it drew it
+/// at, and never a newer sample or the pointer's later place: a point the overlay didn't draw
+/// isn't in the picture. Mutation: resample the line at the release's clock.
 #[test]
-fn a_release_carries_the_drawn_line_and_its_fade() {
+fn a_release_carries_the_shown_line_and_its_fade() {
     use kumochi_scene::geom::Vec2;
     use kumochi_shell_core::voice::line::centre;
 
     let mut rig = Rig::new();
+    rig.show();
     rig.start_line(PRIMARY_1440);
     let start = Instant::now();
     rig.tick_at([124, 100], start);
+    show_line(
+        &mut rig,
+        LineAck {
+            revision: 1,
+            now: 0,
+        },
+    );
     rig.tick_at([200, 100], start + Duration::from_millis(750));
     let (points, born, now, _) = rig.line().expect("the line is drawn");
+    assert_eq!(now, 750, "the clock moved");
+    show_line(&mut rig, LineAck { revision: 2, now });
+    // A newer sample, past the oldest points' fade, is not shown yet.
+    rig.tick_at([300, 100], start + Duration::from_millis(1_600));
     let expected: Vec<(Vec2, u8)> = points
         .iter()
         .zip(&born)
@@ -1474,7 +1496,53 @@ fn a_release_carries_the_drawn_line_and_its_fade() {
         .into_iter()
         .map(|point| (centre(point.at), point.alpha))
         .collect();
-    assert_eq!(released, expected);
+    assert_eq!(released, expected, "the shown line, not the newest sample");
+}
+
+/// A release before the stage ever presented the line carries no ink: the user saw none.
+/// Mutation: release the sampler's newest line.
+#[test]
+fn a_release_before_the_first_show_carries_no_ink() {
+    let mut rig = Rig::new();
+    rig.show();
+    rig.start_line(PRIMARY_1440);
+    rig.tick_at([200, 100], Instant::now());
+    assert!(rig.line().is_some(), "the painter holds the line");
+    let sampler = rig.drawings.stop_line().expect("the sampler goes");
+    assert_eq!(sampler.finish(PhysicalPoint([300, 100])).0, []);
+}
+
+/// A line faded to one point hands the painter none, and the tick still runs so renewed
+/// movement starts a line again. Mutation: hand a one-point line, or stop ticking once it fades.
+#[test]
+fn a_faded_line_hands_none_and_keeps_ticking() {
+    let mut rig = Rig::new();
+    rig.start_line(PRIMARY_1440);
+    let start = Instant::now();
+    rig.tick_at([200, 100], start);
+    assert!(rig.line().is_some(), "the line is drawn");
+    // A one-pixel move past the fade: no point is kept, but the line's end moves, so the line
+    // is rebuilt with the faded anchor and the end point, and only the end is left.
+    let after = rig.tick_at([201, 100], start + Duration::from_millis(1_600));
+    let left = rig
+        .drawings
+        .line
+        .as_ref()
+        .map_or(0, |sampler| sampler.line().len());
+    assert_eq!(left, 1, "one point outlives the fade");
+    assert_eq!(rig.line(), None, "and one point draws nothing");
+    assert!(after.contains(&Asked::Tick), "the line keeps ticking");
+}
+
+/// The line hands the painter the shell's one fade constant, which the shader reads.
+/// Mutation: a second literal in the stage.
+#[test]
+fn the_line_carries_the_shell_s_fade() {
+    let mut rig = Rig::new();
+    rig.start_line(PRIMARY_1440);
+    rig.tick_at([200, 100], Instant::now());
+    let line = rig.drawings.painter.line().expect("the line is drawn");
+    assert_eq!(line.fade, fade_ms());
 }
 
 /// With no line running, a tick at rest asks for no other. Mutation: keep ticking with no line.

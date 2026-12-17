@@ -1312,9 +1312,9 @@ that is under 100% or not a number counts as 100%.
 A kept point is stamped with when it was kept, and thinning drops its stamp with it. A
 point's alpha falls linearly to nothing over `FADE` (1,500 ms) of the line's clock, rounded up,
 so it shows until it has fully faded. NativeShell drops a point at nothing from the line as it
-draws it, and its release carries the line the last frame drew, each point at the alpha it was
-drawn at: a picture made from it carries no stroke the user no longer saw, and none they never
-saw. The GPUI shell draws its line whole and opaque, so its release is the whole path, ending at
+draws it, and forgets it from the recorder, so a long hold thins only its live part. Its
+release carries the line the stage last presented, each point at the alpha it was drawn at: a
+picture made from it carries no stroke the user no longer saw, and none they never saw. The GPUI shell draws its line whole and opaque, so its release is the whole path, ending at
 the pointer read with the release.
 
 `sample` returns true when the path changed. A pointer that never leaves the first 24 pixels

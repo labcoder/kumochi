@@ -39,7 +39,7 @@ pub(crate) use shader::{assert_lost_shader_allocations, shader_device};
 pub use surface::{Released, Surface};
 
 use super::{
-    GeometryId, Layer, Mesh, Piece, Record, Vertex,
+    GeometryId, Layer, LineAck, Mesh, Piece, Record, Vertex,
     mesh::{range, span},
     platform::{self, Watch},
 };
@@ -253,8 +253,8 @@ impl Gpu {
         })
     }
 
-    /// An image of `width` by `height` pixels to draw into, charged its multisampled and its
-    /// resolved texture.
+    /// An image of `width` by `height` pixels to draw into, charged its multisampled and
+    /// resolved textures and the multisampled stencil the hold line draws through.
     ///
     /// # Errors
     /// [`GpuFailure::Size`] for a zero side or one past the device's limit,
@@ -267,9 +267,11 @@ impl Gpu {
         if width == 0 || height == 0 || width > most || height > most {
             return Err(GpuFailure::Size);
         }
+        // The multisampled colour, its resolve, and the multisampled stencil the line's one
+        // composite per pixel reads.
         let bytes = u64::from(width)
             .checked_mul(u64::from(height))
-            .and_then(|pixels| pixels.checked_mul(4 * u64::from(SAMPLES + 1)))
+            .and_then(|pixels| pixels.checked_mul(4 * u64::from(SAMPLES + 1) + u64::from(SAMPLES)))
             .ok_or(GpuFailure::Budget)?;
         self.reserve(bytes)?;
         let size = wgpu::Extent3d {
@@ -299,18 +301,31 @@ impl Gpu {
             resolved
         };
         let made = scoped(&self.device, || {
-            [
-                image(SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT),
-                image(1, resolved),
-            ]
+            let stencil = self
+                .device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size,
+                    mip_level_count: 1,
+                    sample_count: SAMPLES,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Stencil8,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            let samples = image(SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT);
+            let resolve = image(1, resolved);
+            ([samples, resolve], stencil)
         });
-        let [(_, samples), (image, view)] = self
+        let ([(_, samples), (image, view)], stencil) = self
             .live()
             .and(made)
             .inspect_err(|_| self.budget.refund(bytes))?;
         Ok(Target {
             device: self.id,
             samples,
+            stencil,
             image,
             view,
             held: Held::new(bytes, 0),
@@ -425,14 +440,22 @@ impl Gpu {
         Err(failure)
     }
 
-    /// Writes the line `mesh` holds into the hold line's slot, drawn over every picture from the
-    /// next submission on. Nothing is created or charged: the slot was, at open.
+    /// Writes the line `mesh` holds into the hold line's slot as `revision`, drawn at `now`,
+    /// over every picture from the next submission on. Nothing is created or charged: the slot
+    /// was, at open.
     ///
     /// # Errors
     /// [`GpuFailure::Budget`] for a line past the slot; [`GpuFailure::Refused`] and
     /// [`GpuFailure::Lost`] as an upload's writes answer them. The slot draws nothing then.
-    pub(crate) fn write_line(&mut self, mesh: &Mesh) -> Result<(), GpuFailure> {
+    pub(crate) fn write_line(
+        &mut self,
+        mesh: &Mesh,
+        revision: u64,
+        now: u32,
+    ) -> Result<(), GpuFailure> {
         self.line.len = 0;
+        self.line.revision = Some(revision);
+        self.line.now = now;
         self.usable()?;
         if mesh.vertices().len() > LINE_VERTICES
             || mesh.indices().len() > LINE_INDICES
@@ -463,9 +486,39 @@ impl Gpu {
         }
     }
 
-    /// The hold line's slot draws nothing from the next submission on.
-    pub(crate) fn clear_line(&mut self) {
+    /// The hold line's slot draws nothing from the next submission on, holding `revision`.
+    pub(crate) fn clear_line(&mut self, revision: u64) {
         self.line.len = 0;
+        self.line.revision = Some(revision);
+        self.line.now = 0;
+    }
+
+    /// The line revision the slot holds, cleared or built: none until its first line.
+    pub(crate) fn line_revision(&self) -> Option<u64> {
+        self.line.revision
+    }
+
+    /// Draws the slot's line at `now`: a clock-only change writes no buffer.
+    pub(crate) fn set_line_clock(&mut self, now: u32) {
+        if self.line.revision.is_some() {
+            self.line.now = now;
+        }
+    }
+
+    /// The slot holds no line and names none: the stage gave up its host.
+    pub(crate) fn forget_line(&mut self) {
+        self.line.len = 0;
+        self.line.revision = None;
+        self.line.now = 0;
+    }
+
+    /// The line the slot last presented, for the owner's acknowledgment: its revision and the
+    /// clock it was drawn at.
+    pub(crate) fn line_ack(&self) -> Option<LineAck> {
+        self.line.revision.map(|revision| LineAck {
+            revision,
+            now: self.line.now,
+        })
     }
 
     /// Gives back `built`'s geometry slot at once, and its charge once the last submission that
@@ -661,6 +714,7 @@ impl fmt::Debug for Gpu {
 pub struct Target {
     device: u64,
     samples: wgpu::TextureView,
+    stencil: wgpu::TextureView,
     image: wgpu::Texture,
     view: wgpu::TextureView,
     held: Held,
@@ -775,6 +829,10 @@ struct LineSlot {
     /// The shared records and its pieces.
     bind: wgpu::BindGroup,
     len: u32,
+    /// The line revision the slot holds, cleared or built: none until the first line.
+    revision: Option<u64>,
+    /// The clock that revision draws at.
+    now: u32,
 }
 
 impl LineSlot {
@@ -808,6 +866,8 @@ impl LineSlot {
             bind: draw::bind(device, layout, records, &pieces),
             pieces,
             len: 0,
+            revision: None,
+            now: 0,
         }
     }
 }

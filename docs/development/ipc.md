@@ -376,8 +376,8 @@ picks the display, the pointer's path over the hold, and the recognition's `noti
 
 - `PointerPath` holds at most 2,048 `PathPoint`s (`MAX_PATH_POINTS`), oldest first, and is
   empty when the pointer never moved. A `PathPoint` is a `PhysicalPoint` and the alpha the
-  overlay drew it at; the shell sends 1 to 255, keeping only points still drawn, so nothing
-  faded out is sent. `PointerPath::check` refuses a longer one and reads nothing else, and
+  overlay drew it at; the shell sends 1 to 255, keeping only points the shown line still draws,
+  so nothing faded out is sent. `PointerPath::check` refuses a longer one and reads nothing else, and
   whoever receives a path calls it before using the points: the brain draws no segment touching
   an alpha of 0.
 - A point is two varints of up to five bytes each and one alpha byte, so the largest

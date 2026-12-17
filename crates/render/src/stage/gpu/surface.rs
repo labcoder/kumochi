@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use super::{Built, Drawn, FORMAT, Gpu, GpuFailure, SAMPLES, View, scoped};
+use super::{Built, Drawn, FORMAT, Gpu, GpuFailure, SAMPLES, View, draw, scoped};
 use crate::limits::RELEASE_POLLS;
 use crate::stage::{
     FrameBuf,
@@ -69,6 +69,7 @@ pub struct Surface {
     gpu: u64,
     raw: Option<wgpu::Surface<'static>>,
     samples: wgpu::TextureView,
+    stencil: wgpu::TextureView,
     size: [u32; 2],
     bytes: u64,
     pin: Pin,
@@ -112,7 +113,8 @@ pub enum Released {
 
 impl Gpu {
     /// A surface on `visual` of `size` pixels, presenting first in first out a frame behind
-    /// the compositor and charged 24 bytes a pixel. No image is ever asked of one whose
+    /// the compositor and charged its colour image, its multisampled colour, and the
+    /// multisampled stencil the hold line draws through. No image is ever asked of one whose
     /// configure failed: it is dropped here, or forgotten with its device pinned when the device
     /// is gone, never acquired, viewed or submitted to.
     ///
@@ -144,7 +146,7 @@ impl Gpu {
         let [width, height] = size;
         let bytes = u64::from(width)
             .checked_mul(u64::from(height))
-            .and_then(|pixels| pixels.checked_mul(PIXEL_BYTES))
+            .and_then(|pixels| pixels.checked_mul(PIXEL_BYTES + u64::from(SAMPLES)))
             .ok_or(GpuFailure::Budget)?;
         let surface = platform::surface(&self.instance, visual).ok_or(GpuFailure::Refused)?;
         let can = surface.get_capabilities(&self.adapter);
@@ -168,25 +170,43 @@ impl Gpu {
         };
         let made = scoped(&self.device, || {
             platform::configure(&surface, || surface.configure(&self.device, &config));
-            self.device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: None,
-                    size: wgpu::Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: SAMPLES,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: FORMAT,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    view_formats: &[],
-                })
-                .create_view(&wgpu::TextureViewDescriptor::default())
+            [
+                self.device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: None,
+                        size: wgpu::Extent3d {
+                            width,
+                            height,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: SAMPLES,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: FORMAT,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                        view_formats: &[],
+                    })
+                    .create_view(&wgpu::TextureViewDescriptor::default()),
+                self.device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: None,
+                        size: wgpu::Extent3d {
+                            width,
+                            height,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: SAMPLES,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Stencil8,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                        view_formats: &[],
+                    })
+                    .create_view(&wgpu::TextureViewDescriptor::default()),
+            ]
         });
-        let samples = match self.live().and(made) {
-            Ok(samples) => samples,
+        let [samples, stencil] = match self.live().and(made) {
+            Ok([samples, stencil]) => [samples, stencil],
             Err(failure) => {
                 self.budget.refund(bytes);
                 // A configure that met a loss may have left a swap chain the GPU still holds.
@@ -202,6 +222,7 @@ impl Gpu {
             gpu: self.id,
             raw: Some(surface),
             samples,
+            stencil,
             size,
             bytes,
             pin: self.pin.clone(),
@@ -249,7 +270,7 @@ impl Gpu {
         let pictures = self.pictures(frame, None, built)?;
         let (first, records) = frame.span(pictures);
         self.stage_records(first, records, view, surface.size)?;
-        self.stage_line(frame, surface.size)?;
+        self.stage_line(frame.line(), surface.size)?;
         self.live()?;
         let mut image = Image {
             surface,
@@ -274,8 +295,12 @@ impl Gpu {
             hook(&self.device);
             let texture = &image.texture.as_ref()?.texture;
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let (encoder, drawn) =
-                self.encode(&surface.samples, &view, frame, pictures, built, done);
+            let views = draw::Views {
+                samples: &surface.samples,
+                stencil: &surface.stencil,
+                resolve: &view,
+            };
+            let (encoder, drawn) = self.encode(views, frame, pictures, built, done);
             Some((encoder.finish(), drawn))
         });
         let seen = self.seen(&prepared);

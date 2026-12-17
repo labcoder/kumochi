@@ -24,7 +24,7 @@ use kumochi_scene::display::TextMeasure;
 use kumochi_scene::geom::Rect;
 use kumochi_scene::layout::{DEFAULT_CANVAS, SurfaceGeometry};
 use kumochi_scene::theme::Theme;
-use kumochi_shell_core::input::path::PathRecorder;
+use kumochi_shell_core::input::path::{PathRecorder, fade_ms};
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::link::policy::Sent;
 use kumochi_shell_core::presence::drawing_host::machine::{
@@ -530,10 +530,15 @@ impl Drawings {
         self.painter.want_tick();
     }
 
-    /// Stops the line: the painter draws none, and the sampler goes to the release.
+    /// Stops the line: the painter draws none, and the sampler goes to the release carrying the
+    /// line the stage last presented, which is what the user saw.
     pub(crate) fn stop_line(&mut self) -> Option<Sampler> {
         self.painter.set_line(None);
-        self.line.take()
+        let mut sampler = self.line.take()?;
+        if let Some(shown) = self.painter.shown_line() {
+            sampler.shown(shown.points, shown.born, shown.now);
+        }
+        Some(sampler)
     }
 
     /// Samples the pointer into a running line at `now`, the tick's clock, and hands the painter a
@@ -553,7 +558,9 @@ impl Drawings {
         let line = sampler.line();
         self.points.clear();
         self.points.extend(line.iter().map(|at| [at.x, at.y]));
-        if self.points.is_empty() {
+        // One point has no geometry: it draws nothing, so it keeps no host and asks for no
+        // blank presents. The tick still runs, so renewed movement starts a line again.
+        if self.points.len() < 2 {
             self.painter.set_line(None);
         } else {
             let width = 2.0 * EDGE * shrink(sampler.display());
@@ -563,6 +570,7 @@ impl Drawings {
                 born: borns,
                 now: clock,
                 width,
+                fade: fade_ms(),
             }));
         }
         true
@@ -572,7 +580,7 @@ impl Drawings {
     fn line_drawn(&self) -> bool {
         self.line
             .as_ref()
-            .is_some_and(|sampler| !sampler.line().is_empty())
+            .is_some_and(|sampler| sampler.line().len() > 1)
     }
 
     /// What the host machine is called with now.
