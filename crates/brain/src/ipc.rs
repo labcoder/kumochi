@@ -26,7 +26,7 @@ use crate::platform::{self, Instance, PipeServer};
 use crate::runtime::{Brain, Ended, PairStart};
 use crate::tap::Tap;
 
-mod maintenance;
+pub(crate) mod maintenance;
 pub(crate) use maintenance::{Maintained, attempt};
 
 #[cfg(all(windows, debug_assertions, feature = "test-support"))]

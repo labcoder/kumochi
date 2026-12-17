@@ -15,6 +15,27 @@ use crate::test_support::Scratch;
 
 const SERVICE: &str = "kumochi-erase-test";
 
+fn run<S: CredentialStore>(
+    lock: &Arc<SessionLock>,
+    profile: &Profile,
+    models: Models,
+    credentials: S,
+    stage: PasteStage,
+    service: &str,
+    forget_container: impl FnOnce() -> std::io::Result<()>,
+) -> Result<u32, Remaining> {
+    super::run(
+        lock,
+        profile,
+        models,
+        credentials,
+        stage,
+        service,
+        forget_container,
+        &mut Finalization::default(),
+    )
+}
+
 struct Fixture {
     scratch: Scratch,
     local: PathBuf,
@@ -169,6 +190,73 @@ fn whole_part(models: &Path, part: VoicePart) -> PathBuf {
             .expect("sealed");
     }
     dir
+}
+
+#[test]
+fn retry_flushes_an_already_swept_profile_if_the_last_unlink_lost_its_marker() {
+    let fixture = profile_in_use("erase-last-unlink");
+    let proof = fixture.local.join(REMOVE_PROVED);
+    platform::mark_len(&proof, 8).expect("durable proof");
+    let mut finalization = Finalization(Some((Models::Remove, 7)));
+    let result = finalization.finish(|name| {
+        if name == REMOVE_PROVED {
+            fs::remove_file(&proof).expect("the unlink succeeded");
+            return Err(Untrusted::Io);
+        }
+        Ok(())
+    });
+    assert_eq!(result, Err(only(&[Category::Other])));
+    assert_eq!(owed(&fixture.local), Ok(None));
+    assert_eq!(Finalization::default().resume(&fixture.local), None);
+    assert_eq!(finalization.resume(&fixture.local), Some(Ok(7)));
+    assert_eq!(finalization.resume(&fixture.local), None);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn the_maintenance_sweep_empties_logs_without_invalidating_shell_admission() {
+    let fixture = profile_in_use("erase-held-shell-logs");
+    let storage = kumochi_storage::open_shell_storage(fixture.scratch.dir(), "local")
+        .expect("first touch's storage");
+    let shell_lock = storage
+        .open_instance_lock(&format!("{SHELL_LOCK}.lock"))
+        .expect("first touch's lock");
+    shell_lock.try_lock().expect("the shell holds its lock");
+    let mut pass = Pass::default();
+    sweep_local(
+        &fixture.local,
+        &Rules {
+            proved: true,
+            claude: true,
+            empty_claude_lock: false,
+            kept: Some(&[]),
+            settings: &fixture.profile.settings,
+            logs: Logs::Empty,
+        },
+        &mut pass,
+    );
+    assert_eq!(pass.remaining, Remaining::default());
+    shell_lock.check().expect("the next READY still passes");
+    let logs = fixture.local.join(LOGS_DIR);
+    assert!(logs.is_dir(), "the admitted directory is still named");
+    assert_eq!(names(&logs), Vec::<String>::new(), "no old log survives");
+    let fresh_log = shell_lock
+        .open_logs()
+        .expect("the new brain's log namespace")
+        .append_log("brain.2000-01-01.log")
+        .expect("a fresh named log");
+    assert_eq!(names(&logs), ["brain.2000-01-01.log"]);
+    drop(fresh_log);
+    fs::rename(&fixture.local, fixture.scratch.dir().join("moved")).expect("move the held product");
+    let replacement = kumochi_storage::open_shell_storage(fixture.scratch.dir(), "local")
+        .expect("a distinct private product");
+    let _replacement = replacement
+        .open_instance_lock(&format!("{SHELL_LOCK}.lock"))
+        .expect("replacement shell storage");
+    assert!(
+        shell_lock.check().is_err(),
+        "retaining logs never allows a replacement product"
+    );
 }
 
 #[test]

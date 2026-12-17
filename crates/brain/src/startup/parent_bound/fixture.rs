@@ -102,6 +102,8 @@ pub(super) struct Scripted<'a> {
     pub(super) calls: Vec<&'static str>,
     #[cfg(test)]
     pub(super) clear_error: Option<BrainError>,
+    #[cfg(test)]
+    erase: Option<super::EraseProfile>,
     /// Runs at the end of a successful clear, as a peer that closes then would.
     #[cfg(test)]
     pub(super) clear_run: Option<Box<dyn FnOnce()>>,
@@ -127,6 +129,8 @@ impl<'a> Scripted<'a> {
             calls: Vec::new(),
             #[cfg(test)]
             clear_error: None,
+            #[cfg(test)]
+            erase: None,
             #[cfg(test)]
             clear_run: None,
             #[cfg(test)]
@@ -166,6 +170,11 @@ impl Prerequisites for Scripted<'_> {
             run();
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    fn erase_profile(&self) -> Option<super::EraseProfile> {
+        self.erase
     }
 
     fn log(&mut self, custody: &SessionCustody) -> Result<LogStart, BrainError> {
@@ -285,6 +294,8 @@ pub(crate) struct Script {
     pub(crate) admitted_log: bool,
     /// The helpers' gate the containment stage hands the root, a platform test's real one.
     pub(crate) helpers: Option<HelpersGate>,
+    #[cfg(test)]
+    pub(crate) erase: Option<super::EraseProfile>,
 }
 
 /// Runs a parent-bound start on `pair` with the fixture stages, `custody` and `item`, as
@@ -305,6 +316,10 @@ pub(crate) async fn run_on_fixtures<S: InstanceStore, P: AdmissionPair>(
     pre.admitted_log = script.admitted_log;
     pre.helpers = script.helpers;
     pre.lose = script.lose.map(|at| (at, shell.clone()));
+    #[cfg(test)]
+    {
+        pre.erase = script.erase;
+    }
     match script.hold {
         Some(hold) => hold.send(holding).expect("the test takes the hold"),
         None => drop(holding),

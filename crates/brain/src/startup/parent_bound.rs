@@ -9,8 +9,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kumochi_protocol::constants::{AUTHORITY_FILE, CONFIG_FILE, STORE_FILE};
-use kumochi_protocol::message::{CAPABILITY_LEN, Incarnation, IssueSession};
+use kumochi_protocol::message::{CAPABILITY_LEN, EraseState, Incarnation, IssueSession, Remaining};
 use tokio::sync::{oneshot, watch};
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::custody::{CustodyError, SessionCustody};
@@ -19,6 +20,7 @@ use super::{Checkpoint, OpenedState, Stages, VaultHeld};
 use crate::config::tuning::{OAuthTuning, TokenTuning};
 use crate::connections::authority::BoundOpen;
 use crate::connections::model::budget::Budget;
+use crate::erase::Models;
 use crate::platform::credential::CredentialStoreError;
 use crate::platform::{self, ContainmentTier, Mode, SessionLock, native_workers};
 use crate::runtime::{Brain, Ended, Quit, Selected, Shutdown, Stage, Terminal, account::Accounts};
@@ -43,8 +45,16 @@ pub(crate) use gate::HelpersGate;
 #[error("parent-bound startup isn't ready")]
 pub(in crate::startup) struct NotReady;
 
+pub(crate) type EraseProfile =
+    fn(&Arc<SessionLock>, Models, &mut crate::erase::Finalization) -> Result<u32, Remaining>;
+
+// shortcut: production keeps the owed-erase refusal until PR C binds the sweep and markers to custody.
+const ENABLE_BOUND_ERASE: bool = false;
+
 /// What parent-bound startup takes from outside the shared stages.
 pub(in crate::startup) trait Prerequisites {
+    /// Probe a committed-on-disk erase under custody before READY starts the socket greeting.
+    fn probe_erase(&mut self, _: &SessionCustody) {}
     /// Checks what must hold before any state opens, once the session is committed, asking `live`
     /// before each native call and stopping for good once it says no; a call already made may
     /// finish.
@@ -59,6 +69,9 @@ pub(in crate::startup) trait Prerequisites {
     /// # Errors
     /// A refusal when custody's root has moved, `EraseOwed` when the markers may owe an erase.
     fn clear(&mut self, custody: &SessionCustody) -> Result<(), BrainError>;
+    fn erase_profile(&self) -> Option<EraseProfile> {
+        None
+    }
     /// Starts the process-wide services and makes the log's folder under `custody`, on this
     /// thread, and returns the log's start.
     fn log(&mut self, custody: &SessionCustody) -> Result<LogStart, BrainError>;
@@ -128,6 +141,7 @@ pub(in crate::startup) struct Ordinary {
     opened: bool,
     /// The latched legacy check: the platform's, or a test's.
     legacy: fn(&mut dyn FnMut() -> bool) -> Result<(), CredentialStoreError>,
+    erase_probe: Option<Result<(), BrainError>>,
 }
 
 impl Ordinary {
@@ -161,6 +175,7 @@ impl Ordinary {
             mode: StartMode::Normal,
             opened: false,
             legacy: platform::credential::legacy_preflight,
+            erase_probe: None,
         }
     }
 }
@@ -215,6 +230,10 @@ fn untouched(folder: &Path) -> bool {
 }
 
 impl Prerequisites for Ordinary {
+    fn probe_erase(&mut self, custody: &SessionCustody) {
+        self.erase_probe = Some(custody.lock().ok_or_else(no_lock).and_then(clear_held));
+    }
+
     fn preflight(&mut self, live: &mut dyn FnMut() -> bool) -> Result<(), ParentBoundError> {
         (self.legacy)(live).map_err(|error| match error {
             CredentialStoreError::Legacy => ParentBoundError::Busy,
@@ -231,7 +250,18 @@ impl Prerequisites for Ordinary {
     }
 
     fn clear(&mut self, custody: &SessionCustody) -> Result<(), BrainError> {
-        clear_held(custody.lock().ok_or_else(no_lock)?)
+        let lock = custody.lock().ok_or_else(no_lock)?;
+        if !lock.intact() {
+            return Err(root_refusal());
+        }
+        self.erase_probe.take().unwrap_or_else(|| clear_held(lock))
+    }
+
+    fn erase_profile(&self) -> Option<EraseProfile> {
+        (ENABLE_BOUND_ERASE
+            && self.mode == StartMode::Normal
+            && !kumochi_protocol::constants::SCOPED_GATE)
+            .then_some(super::erase_profile)
     }
 
     fn log(&mut self, custody: &SessionCustody) -> Result<LogStart, BrainError> {
@@ -368,6 +398,27 @@ pub(crate) trait AdmissionPair {
         shell: &ShellProcess,
         by: Instant,
     ) -> impl Future<Output = Ended>;
+    /// Serves only the owed erase on the committed pair, without opening the profile.
+    fn maintain(
+        _: &mut Self::Greeted,
+        _: &ShellProcess,
+        _: Instant,
+        _: impl FnMut(Models) -> JoinHandle<EraseState>,
+    ) -> impl Future<Output = Result<(), ParentBoundError>> {
+        std::future::ready(Err(ParentBoundError::EraseOwed))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Served {
+    Ordinary(Ended),
+    Maintained,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Staged {
+    Ordinary,
+    EraseOwed,
 }
 
 /// Starts a parent-bound brain on `pair` with the ordinary prerequisites, which refuse at
@@ -401,17 +452,16 @@ async fn run<S: InstanceStore, P: AdmissionPair>(
     let mut root = Root::<S>::new();
     let (served, greeted) = root.serve(pair, shell, by, pre, custody, store).await;
     let quit = match served {
-        Ok(Ended::Quit { deadline }) => Some(deadline),
+        Ok(Served::Ordinary(Ended::Quit { deadline })) => Some(deadline),
         _ => None,
     };
     exit(&served, root.settle(quit, greeted).await)
 }
 
-/// 0 only for an authenticated, latched Quit that completed with every stage Confirmed. Any
-/// stage short of Confirmed, or an incomplete Quit, is Incomplete over every other result; any
-/// other end of serving, a lost shell included, is Refused.
+/// 0 for completed maintenance or an authenticated Quit, with every stage Confirmed. Any stage
+/// short of Confirmed, or an incomplete Quit, is Incomplete over every other result.
 fn exit(
-    served: &Result<Ended, ParentBoundError>,
+    served: &Result<Served, ParentBoundError>,
     settled: Settled,
 ) -> Result<(), ParentBoundError> {
     let Shutdown {
@@ -435,7 +485,8 @@ fn exit(
         return Err(ParentBoundError::Incomplete);
     }
     match served {
-        Ok(Ended::Quit { .. }) if quit == Some(Quit::Complete) => Ok(()),
+        Ok(Served::Ordinary(Ended::Quit { .. })) if quit == Some(Quit::Complete) => Ok(()),
+        Ok(Served::Maintained) => Ok(()),
         Ok(_) => Err(ParentBoundError::Refused),
         Err(refused) => Err(*refused),
     }
@@ -561,12 +612,17 @@ impl<S: InstanceStore> Root<S> {
         pre: &mut impl Prerequisites,
         custody: impl FnOnce() -> Result<SessionCustody, CustodyError>,
         store: impl FnOnce() -> Result<S, S::Error>,
-    ) -> (Result<Ended, ParentBoundError>, Option<P::Greeted>) {
+    ) -> (Result<Served, ParentBoundError>, Option<P::Greeted>) {
+        let custody = || {
+            let held = custody()?;
+            pre.probe_erase(&held);
+            Ok(held)
+        };
         let (mut greeted, committed) = match self.admit(pair, shell, by, custody, store).await {
             Ok(admitted) => admitted,
             Err(refused) => return (Err(refused), None),
         };
-        if let Err(refused) = self
+        match self
             .stage(
                 pre,
                 shell,
@@ -577,7 +633,21 @@ impl<S: InstanceStore> Root<S> {
             )
             .await
         {
-            return (Err(refused), Some(greeted));
+            Err(refused) => return (Err(refused), Some(greeted)),
+            Ok(Staged::EraseOwed) => {
+                let (Some(erase), Some(profile)) = (
+                    pre.erase_profile(),
+                    self.instance
+                        .as_ref()
+                        .and_then(|attempt| attempt.custody().lend()),
+                ) else {
+                    return (Err(ParentBoundError::EraseOwed), Some(greeted));
+                };
+                let maintained =
+                    P::maintain(&mut greeted, shell, by, super::attempts(&profile, erase)).await;
+                return (maintained.map(|()| Served::Maintained), Some(greeted));
+            }
+            Ok(Staged::Ordinary) => {}
         }
         let terminal = Terminal::new(P::cell(&greeted), shell.loss());
         let brain = self
@@ -587,22 +657,20 @@ impl<S: InstanceStore> Root<S> {
             .expect("the stages built the brain");
         let ended = P::serve(&mut greeted, brain, terminal, shell, by).await;
         let kept = (!matches!(ended, Ended::Fatal(_))).then_some(greeted);
-        (Ok(ended), kept)
+        (Ok(Served::Ordinary(ended)), kept)
     }
 
     /// Runs the stages for a committed admission, each behind a fence and the clock: on entry,
-    /// again once the prerequisites are ready, then the preflight, live only while the parent,
-    /// the clock and the session's `cell` all pass, and that check again once it returns,
-    /// whatever it answered, before anything starts; then the erase gate and the log, whose
-    /// blocking start runs off the dispatcher; the fence again, so a slow log opens nothing for a
-    /// shell that's gone; and at each checkpoint. A refusal keeps what started for `settle`.
+    /// again once the prerequisites are ready, then the erase gate. An ordinary start runs the
+    /// preflight only while the parent, the clock and the session's `cell` all pass, and checks
+    /// again when it returns. Then the log's blocking start runs off the dispatcher, followed
+    /// by another fence so a slow log opens nothing for a shell that's gone.
     /// Voice never starts here: this mode builds no models, and the helpers start only what their
     /// containment allows.
     ///
     /// # Errors
     /// `Unsupported` when the prerequisites aren't ready, the preflight's own refusal while the
-    /// session is live, `EraseOwed` at the erase gate or the profile's open, `Retired` or `Busy`
-    /// at the open, otherwise `Refused`.
+    /// session is live, `EraseOwed`, `Retired` or `Busy` at the open, otherwise `Refused`.
     async fn stage(
         &mut self,
         pre: &mut impl Prerequisites,
@@ -611,7 +679,7 @@ impl<S: InstanceStore> Root<S> {
         cell: &watch::Receiver<bool>,
         closed: impl Fn() -> bool + Copy,
         _: &Committed,
-    ) -> Result<(), ParentBoundError> {
+    ) -> Result<Staged, ParentBoundError> {
         let fence = || -> Result<(), BrainError> {
             let refused =
                 || BrainError::NativeRuntime(std::io::ErrorKind::ConnectionAborted.into());
@@ -624,12 +692,6 @@ impl<S: InstanceStore> Root<S> {
         fence().map_err(|_| ParentBoundError::Refused)?;
         pre.ready().map_err(|_| ParentBoundError::Unsupported)?;
         fence().map_err(|_| ParentBoundError::Refused)?;
-        let mut live = || fence().is_ok() && cell.has_changed().is_ok() && !*cell.borrow();
-        let checked = pre.preflight(&mut live);
-        if !live() {
-            return Err(ParentBoundError::Refused);
-        }
-        checked?;
         let refusal = |error| match error {
             BrainError::Store(StoreError::Retired) => ParentBoundError::Retired,
             BrainError::EraseOwed => ParentBoundError::EraseOwed,
@@ -641,8 +703,20 @@ impl<S: InstanceStore> Root<S> {
             .as_ref()
             .expect("admission holds the attempt before any stage starts")
             .custody();
-        pre.clear(custody).map_err(refusal)?;
-        fence().map_err(|_| ParentBoundError::Refused)?;
+        match pre.clear(custody) {
+            Ok(()) => {}
+            Err(BrainError::EraseOwed) => return Ok(Staged::EraseOwed),
+            Err(error) => return Err(refusal(error)),
+        }
+        let mut live = || fence().is_ok() && cell.has_changed().is_ok() && !*cell.borrow();
+        if !live() {
+            return Err(ParentBoundError::Refused);
+        }
+        let checked = pre.preflight(&mut live);
+        if !live() {
+            return Err(ParentBoundError::Refused);
+        }
+        checked?;
         let init = match pre.log(custody).map_err(refusal)? {
             LogStart::Done(init) => init,
             LogStart::Run(start) => ProcessInit::logged(started(start).await.map_err(refusal)?),
@@ -658,7 +732,8 @@ impl<S: InstanceStore> Root<S> {
         self.helpers = pre
             .containment(custody)
             .map_err(|_| ParentBoundError::Refused)?;
-        fence().map_err(|_| ParentBoundError::Refused)
+        fence().map_err(|_| ParentBoundError::Refused)?;
+        Ok(Staged::Ordinary)
     }
 
     /// Stops the helpers' gate and starts retiring its job's helpers off the dispatcher, until

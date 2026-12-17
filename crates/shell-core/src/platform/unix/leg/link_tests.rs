@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::constants::{BRAIN_EXIT_BUSY, SESSION_READY};
-use kumochi_protocol::message::{AudioSession, ControlToBrain};
+use kumochi_protocol::message::{AudioSession, ControlToBrain, ControlToShell, EraseState};
 use kumochi_session::Channel;
 
 use super::super::child::NotStarted;
@@ -37,6 +37,10 @@ const BOUND: Duration = Duration::from_secs(10);
 /// no deadline to race: every wait it guards returns on its event, and nothing slow enough to
 /// reach this is a load.
 const HANG_GUARD: Duration = Duration::from_secs(120);
+const ERASE_COMPLETE: EraseState = EraseState::Complete {
+    remote_confirmed: true,
+    others: 2,
+};
 
 #[derive(Default)]
 struct Script {
@@ -164,6 +168,8 @@ enum Then {
     ExitsOnEof(i32),
     /// Commits, then says so once the shell shuts control down.
     SeesShutdown,
+    /// Completes maintenance but doesn't close data or exit until the shell closes control.
+    CompletesErase,
 }
 
 fn brain(child: &Child, then: Then) -> ShellEnds {
@@ -220,7 +226,12 @@ fn brain(child: &Child, then: Then) -> ShellEnds {
             _ => {}
         }
         let deadline = Instant::now() + BOUND;
-        let mut brain = scripted(control, data, audio(&child), Commit::Settings, deadline);
+        let commit = if matches!(then, Then::CompletesErase) {
+            Commit::Maintenance
+        } else {
+            Commit::Settings
+        };
+        let mut brain = scripted(control, data, audio(&child), commit, deadline);
         let held = child.script().after_commit.take();
         if let Some(held) = held {
             let _released = held.recv_timeout(BOUND);
@@ -237,6 +248,14 @@ fn brain(child: &Child, then: Then) -> ShellEnds {
                 if brain.shut_down_seen() {
                     reached();
                 }
+            }
+            Then::CompletesErase => {
+                brain.control(&ControlToShell::ProfileErase {
+                    request: None,
+                    state: ERASE_COMPLETE,
+                });
+                assert!(brain.shut_down_seen(), "the shell closes after Complete");
+                child.exits(Exit::Code(0));
             }
             Then::Closes
             | Then::NoReady
@@ -359,19 +378,15 @@ fn link_with(
     mut next: impl FnMut(&Arc<SpawnWord>, Instant) -> Attempt + Send + 'static,
 ) -> (LinkHandle, async_channel::Receiver<LinkEvent>) {
     let (events, states) = async_channel::unbounded();
+    let audio = audio(child);
     let child = child.clone();
     let mut first = true;
-    let handle = start_scripted_with(
-        events,
-        AudioSession::Legacy,
-        relaunch,
-        move |word, _, by| {
-            if std::mem::take(&mut first) {
-                return attempt(word, &child, then, by, honest).map(|(c, owner)| (c, Some(owner)));
-            }
-            next(word, by)
-        },
-    );
+    let handle = start_scripted_with(events, audio, relaunch, move |word, _, by| {
+        if std::mem::take(&mut first) {
+            return attempt(word, &child, then, by, honest).map(|(c, owner)| (c, Some(owner)));
+        }
+        next(word, by)
+    });
     (handle, states)
 }
 
@@ -778,6 +793,32 @@ fn a_quit_parked_before_the_queued_writers_start_is_clean_on_its_own_receipt() {
     assert_eq!(link.quit_end(), ended(None, QuitOutcome::Clean));
     let script = child.script();
     assert_eq!((script.exit, script.kills), (Some(Exit::Code(0)), 0));
+}
+
+#[test]
+fn maintenance_delivers_complete_before_the_queued_pair_and_child_retire() {
+    let child = Child::default();
+    child.script().queued = true;
+    let (link, states) = link(&child, Then::CompletesErase, |_, _| {
+        Err(LinkError::Rejected.into())
+    });
+    for expected in [EraseState::Erasing, ERASE_COMPLETE] {
+        until(&states, |event| {
+            matches!(event, LinkEvent::ProfileErase {
+                request: None, state, maintenance: true, ..
+            } if *state == expected)
+        });
+    }
+    until(&states, |event| {
+        matches!(event, LinkEvent::State(LinkState::Reconnecting))
+    });
+    {
+        let script = child.script();
+        assert_eq!((script.exit, script.kills), (Some(Exit::Code(0)), 0));
+    }
+    assert!(!link.restarting());
+    assert!(link.begin_quit());
+    link.finish_quit();
 }
 
 #[test]
