@@ -372,7 +372,9 @@ Dev NativeShell build links, so only it starts a child.
 - **What a wait means.** Only an exit or a signal is a reap. Any other status, such as a traced
   stop, which Darwin can report without `WUNTRACED`, counts as alive. An interrupted wait is
   retried. Any other error is **Lost**: custody is gone, never success, and the child is never
-  signalled again. The owner drops the adapter when it stops waiting, which wakes the exit watch
+  signalled again. The owner drops the adapter when it stops waiting, and after the outcome is
+  published, so a process handle it holds still pins the child's pid while custody counts as
+  open; dropping it wakes the exit watch
   even if the child is still alive: `EVFILT_USER` on macOS, a manual-reset event on Windows.
   The watch keeps its wait resources open until it returns; the owner never closes them out
   from under the wait or joins the watch.

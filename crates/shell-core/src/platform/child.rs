@@ -456,16 +456,15 @@ fn own(
             Observation::Running | Observation::Stopped => None,
         };
         if let Some(settled) = settled {
-            drop(os);
-            if phase != Phase::Unsettled {
-                let settled = if retirement_refused && matches!(settled, Settled::Reaped(_)) {
-                    Settled::Unsettled
-                } else {
-                    settled
-                };
-                terminal.end(settled, Some(report), word);
+            if phase == Phase::Unsettled {
+                return drop(os);
             }
-            return;
+            let settled = if retirement_refused && matches!(settled, Settled::Reaped(_)) {
+                Settled::Unsettled
+            } else {
+                settled
+            };
+            return settle(os, settled, terminal, report, word);
         }
         phase = match phase {
             Phase::Watching if retiring || word.quitting() => Phase::Grace(Instant::now() + wait),
@@ -498,6 +497,20 @@ fn own(
             Err(RecvTimeoutError::Disconnected) => thread::sleep(POLL),
         }
     }
+}
+
+/// Publishes how custody ended, then lets the adapter go. A platform handle the adapter holds
+/// (the Windows process handle) pins the child's PID for as long as custody counts as open, so
+/// the adapter is owned here until the end is published, and released only after.
+fn settle(
+    os: impl Os,
+    settled: Settled,
+    terminal: &Terminal,
+    report: &Sender<Report>,
+    word: &SpawnWord,
+) {
+    terminal.end(settled, Some(report), word);
+    drop(os);
 }
 
 /// Bounds retirement of a confirmed child without the owner. It waits for the owner to confirm
@@ -1316,6 +1329,36 @@ mod tests {
                 "{refusal}: dropped before the report"
             );
         }
+    }
+
+    /// The adapter is released only after custody's end is published: its process handle pins
+    /// the child's PID while the gate still counts custody as open.
+    #[test]
+    fn the_adapter_outlives_the_settlement() {
+        let word = Arc::new(SpawnWord::default());
+        let (gate, held) = gate();
+        let fake = Fake::with(|s| {
+            s.exits = Some((Instant::now(), Exit::Code(0)));
+            s.poll_gate = Some(gate);
+        });
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let owner = ChildOwner::start(
+            SlowDrop(fake, Arc::clone(&dropped)),
+            Arc::clone(&word),
+            WAIT,
+        )
+        .expect("owner");
+        held.entered();
+        let (at_end, seen) = mpsc::channel();
+        owner.on_settled(move || {
+            let _unwatched = at_end.send(dropped.load(Ordering::SeqCst));
+        });
+        held.release();
+        assert_eq!(
+            seen.recv_timeout(BOUND),
+            Ok(false),
+            "published while the adapter was still there"
+        );
     }
 
     /// Runs `settle` on its own thread, so a wait with no bound fails the test instead of hanging.
