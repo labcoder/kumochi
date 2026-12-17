@@ -1383,7 +1383,7 @@ fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
 #[test]
 fn normal_production_keeps_the_erase_owed_refusal_until_custody_is_bound() {
     assert!(
-        Ordinary::production(StartMode::Normal)
+        Ordinary::production(StartMode::Normal.into())
             .erase_profile()
             .is_none()
     );
