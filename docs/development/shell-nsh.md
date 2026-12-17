@@ -256,8 +256,10 @@ notifications are rectangular, not evidence of ownership: the pointer checks the
 against the same shapes, including when a region changes under a stationary pointer.
 
 Per-pixel mouse routing is undocumented. If a macOS update breaks it, set `ALPHA_PANEL` to
-`false` in the Mac pointer adapter and rebuild. That selects the previous rectangular panels,
-which also take clicks in the card's four clear corners. There is no runtime probe.
+`false` in the Mac pointer adapter and rebuild. The rectangular fallback also takes clicks in
+the card's four clear corners. If any requested rectangle is refused, including the hover-only
+camera approach, the entire dock withdraws rather than confirming a partial mask. There is no
+runtime probe.
 
 When a camera cutout pushes the centred bar down, a click-through area tracks only
 entry and exit from the display top to the bottom of the mark. The centred bar is the one the
