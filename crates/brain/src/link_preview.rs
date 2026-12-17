@@ -8,6 +8,8 @@
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
@@ -32,6 +34,12 @@ pub(crate) struct Fetcher {
     /// Tests reach only their own loopback fixture, at exactly this address.
     #[cfg(test)]
     fixture: Option<SocketAddr>,
+    /// Tests shorten the deadline to watch it fire.
+    #[cfg(test)]
+    total: Option<Duration>,
+    /// Tests resolve names to their own addresses instead of asking DNS.
+    #[cfg(test)]
+    names: Option<HashMap<String, Vec<SocketAddr>>>,
 }
 
 impl Fetcher {
@@ -39,6 +47,10 @@ impl Fetcher {
         Self {
             #[cfg(test)]
             fixture: None,
+            #[cfg(test)]
+            total: None,
+            #[cfg(test)]
+            names: None,
         }
     }
 
@@ -48,7 +60,25 @@ impl Fetcher {
     fn fixture(fixture: SocketAddr) -> Self {
         Self {
             fixture: Some(fixture),
+            total: None,
+            names: None,
         }
+    }
+
+    /// The same fetcher with a shorter deadline than the real one.
+    #[cfg(test)]
+    fn deadline(mut self, total: Duration) -> Self {
+        self.total = Some(total);
+        self
+    }
+
+    /// The same fetcher, resolving `name` to `addresses` instead of asking DNS.
+    #[cfg(test)]
+    fn named(mut self, name: &str, addresses: Vec<SocketAddr>) -> Self {
+        self.names
+            .get_or_insert_with(HashMap::new)
+            .insert(name.to_owned(), addresses);
+        self
     }
 
     /// Loads the Open Graph title and description of `url`.
@@ -58,10 +88,26 @@ impl Fetcher {
     /// redirect to either; fails on transport errors and timeouts; refuses a page over the body
     /// bound; and reports no preview when the page gives neither field.
     pub(crate) async fn load(&self, url: &str) -> Result<PreviewText, PreviewFailure> {
-        match tokio::time::timeout(TOTAL, self.follow(url)).await {
+        // One absolute deadline for the whole preview, redirects included, set through the
+        // platform's connect scope: the macOS TLS boundary reads it, and cancels with it.
+        let by = tokio::time::Instant::now() + self.total();
+        match crate::platform::connect_timeout_at(by, self.follow(url)).await {
             Ok(result) => result,
             Err(_) => Err(PreviewFailure::Failed),
         }
+    }
+
+    /// How long one preview may take.
+    #[cfg_attr(
+        not(test),
+        expect(clippy::unused_self, reason = "tests shorten the deadline")
+    )]
+    fn total(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(total) = self.total {
+            return total;
+        }
+        TOTAL
     }
 
     async fn follow(&self, url: &str) -> Result<PreviewText, PreviewFailure> {
@@ -135,10 +181,17 @@ impl Fetcher {
                 if local_name(name) {
                     return Err(PreviewFailure::Refused);
                 }
-                let addresses = tokio::net::lookup_host((name, port))
-                    .await
-                    .map_err(|_| PreviewFailure::Failed)?
-                    .collect::<Vec<_>>();
+                // Tests answer from their own table instead of DNS.
+                #[cfg(test)]
+                let addresses = match self.names.as_ref().and_then(|names| names.get(name)) {
+                    Some(addresses) => addresses
+                        .iter()
+                        .map(|address| SocketAddr::new(address.ip(), port))
+                        .collect(),
+                    None => lookup(name, port).await?,
+                };
+                #[cfg(not(test))]
+                let addresses = lookup(name, port).await?;
                 let first = *addresses.first().ok_or(PreviewFailure::Failed)?;
                 // One refused address refuses the name: a server must not pick the private one.
                 for address in addresses {
@@ -167,6 +220,14 @@ impl Fetcher {
             Ok(())
         }
     }
+}
+
+/// The addresses `name:port` resolves to.
+async fn lookup(name: &str, port: u16) -> Result<Vec<SocketAddr>, PreviewFailure> {
+    Ok(tokio::net::lookup_host((name, port))
+        .await
+        .map_err(|_| PreviewFailure::Failed)?
+        .collect())
 }
 
 /// A URL a preview may request: http(s), a host, no credentials, and within the URL bound.
@@ -256,19 +317,16 @@ async fn read(response: reqwest::Response) -> Result<PreviewText, PreviewFailure
     if !html {
         return Err(PreviewFailure::Empty);
     }
-    if response
-        .content_length()
-        .is_some_and(|len| len > u64::try_from(MAX_BODY_BYTES).expect("the body bound fits u64"))
-    {
-        return Err(PreviewFailure::TooLarge);
-    }
     let mut response = response;
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| PreviewFailure::Failed)? {
-        if body.len() + chunk.len() > MAX_BODY_BYTES {
-            return Err(PreviewFailure::TooLarge);
-        }
-        body.extend_from_slice(&chunk);
+    // The metadata sits in the head, so a page over the bound is read up to it and parsed,
+    // not refused: the bound caps what is kept, not what is shown.
+    while body.len() < MAX_BODY_BYTES {
+        let Some(chunk) = response.chunk().await.map_err(|_| PreviewFailure::Failed)? else {
+            break;
+        };
+        let take = (MAX_BODY_BYTES - body.len()).min(chunk.len());
+        body.extend_from_slice(&chunk[..take]);
     }
     let text = open_graph(&String::from_utf8_lossy(&body));
     if text.is_empty() {
@@ -282,13 +340,11 @@ async fn read(response: reqwest::Response) -> Result<PreviewText, PreviewFailure
 fn open_graph(html: &str) -> PreviewText {
     let mut text = PreviewText::default();
     let mut at = 0;
-    while let Some(start) = find_meta(html, at) {
-        let rest = &html[start..];
-        let Some(end) = rest.find('>') else { break };
-        at = start + end + 1;
+    while let Some((tag, end)) = next_meta(html, at) {
+        at = end;
         let mut property = None;
         let mut content = None;
-        for (name, value) in attributes(&rest[..end]) {
+        for (name, value) in attributes(tag) {
             if name.eq_ignore_ascii_case("property") || name.eq_ignore_ascii_case("name") {
                 property.get_or_insert(value);
             } else if name.eq_ignore_ascii_case("content") {
@@ -305,27 +361,81 @@ fn open_graph(html: &str) -> PreviewText {
         } else {
             continue;
         };
-        field.get_or_insert_with(|| clean(content, limit));
+        if field.is_none() {
+            let cleaned = clean(content, limit);
+            if !cleaned.is_empty() {
+                *field = Some(cleaned);
+            }
+        }
     }
     text
 }
 
-/// Where a `<meta` tag starts at or after `at`, ASCII case-insensitively.
-fn find_meta(html: &str, at: usize) -> Option<usize> {
+/// The attributes of the next `<meta` tag at or after `at`, and the offset after it. Comments
+/// and the bodies of script and style are not metadata.
+fn next_meta(html: &str, at: usize) -> Option<(&str, usize)> {
     let bytes = html.as_bytes();
     let mut i = at;
-    while i + 5 <= bytes.len() {
-        if bytes[i] == b'<'
-            && bytes[i + 1..i + 5].eq_ignore_ascii_case(b"meta")
+    loop {
+        let lt = i + bytes[i..].iter().position(|b| *b == b'<')?;
+        let name = lt + 1;
+        if has(bytes, name, b"!--") {
+            i = after(bytes, name + 3, b"-->")?;
+        } else if has_ci(bytes, name, b"script") {
+            i = after_ci(bytes, name, b"</script").unwrap_or(bytes.len());
+        } else if has_ci(bytes, name, b"style") {
+            i = after_ci(bytes, name, b"</style").unwrap_or(bytes.len());
+        } else if has_ci(bytes, name, b"meta")
             && bytes
-                .get(i + 5)
-                .is_none_or(|next| next.is_ascii_whitespace() || *next == b'/' || *next == b'>')
+                .get(name + 4)
+                .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'>'))
         {
-            return Some(i + 5);
+            let end = tag_end(bytes, name + 4);
+            return Some((&html[name + 4..end], end + 1));
+        } else {
+            i = lt + 1;
         }
-        i += 1;
     }
-    None
+}
+
+/// Whether `hay` holds `needle` at `at`.
+fn has(hay: &[u8], at: usize, needle: &[u8]) -> bool {
+    hay.get(at..at + needle.len()) == Some(needle)
+}
+
+/// Whether `hay` holds `needle`, ASCII case-insensitively, at `at`.
+fn has_ci(hay: &[u8], at: usize, needle: &[u8]) -> bool {
+    hay.get(at..at + needle.len())
+        .is_some_and(|part| part.eq_ignore_ascii_case(needle))
+}
+
+/// The offset after the first `needle` at or after `at`.
+fn after(hay: &[u8], at: usize, needle: &[u8]) -> Option<usize> {
+    (at..=hay.len().saturating_sub(needle.len()))
+        .find(|&i| has(hay, i, needle))
+        .map(|i| i + needle.len())
+}
+
+/// The offset after the first `needle` at or after `at`, ASCII case-insensitively.
+fn after_ci(hay: &[u8], at: usize, needle: &[u8]) -> Option<usize> {
+    (at..=hay.len().saturating_sub(needle.len()))
+        .find(|&i| has_ci(hay, i, needle))
+        .map(|i| i + needle.len())
+}
+
+/// The `>` ending a tag from `from`, ignoring one inside a quoted value.
+fn tag_end(bytes: &[u8], from: usize) -> usize {
+    let mut quote = None;
+    for (i, &b) in bytes.iter().enumerate().skip(from) {
+        if quote == Some(b) {
+            quote = None;
+        } else if quote.is_none() && matches!(b, b'"' | b'\'') {
+            quote = Some(b);
+        } else if quote.is_none() && b == b'>' {
+            return i;
+        }
+    }
+    bytes.len()
 }
 
 /// One tag's attributes, names and values as written, bounded by the tag.
@@ -386,6 +496,9 @@ fn clean(value: &str, limit: usize) -> String {
     let mut count = 0;
     let mut space = false;
     for c in decoded.chars() {
+        if hidden(c) {
+            continue;
+        }
         if c.is_whitespace() || c.is_control() {
             space = !out.is_empty();
             continue;
@@ -407,23 +520,49 @@ fn clean(value: &str, limit: usize) -> String {
     out
 }
 
-/// The named and numeric entities an attribute value may hold.
+/// Whether `c` is a format character that could reorder or hide the text around it.
+fn hidden(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{061C}' | '\u{180E}'
+        | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
+        | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
+        | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
+}
+
+/// The named and numeric entities an attribute value may hold, decoded in one pass.
 fn decode_entities(value: &str) -> String {
+    let bytes = value.as_bytes();
     let mut out = String::with_capacity(value.len());
-    let mut rest = value;
-    while let Some(amp) = rest.find('&') {
-        out.push_str(&rest[..amp]);
-        let tail = &rest[amp..];
-        let end = tail[..tail.len().min(12)].find(';');
-        if let Some((c, end)) = end.and_then(|end| entity_char(&tail[1..end]).map(|c| (c, end))) {
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'&' {
+            let c = value[i..]
+                .chars()
+                .next()
+                .expect("a char starts at a boundary");
             out.push(c);
-            rest = &tail[end + 1..];
+            i += c.len_utf8();
+            continue;
+        }
+        // An entity is at most 11 ASCII bytes after the `&`. Searching them by bytes for the
+        // `;` never splits a multibyte character, whatever follows the `&`.
+        let end = bytes[i + 1..]
+            .iter()
+            .take(11)
+            .position(|b| *b == b';')
+            .map(|at| i + 1 + at);
+        let decoded = end.and_then(|end| {
+            let entity = std::str::from_utf8(&bytes[i + 1..end]).ok()?;
+            entity_char(entity).map(|c| (c, end))
+        });
+        if let Some((c, end)) = decoded {
+            out.push(c);
+            i = end + 1;
         } else {
             out.push('&');
-            rest = &tail[1..];
+            i += 1;
         }
     }
-    out.push_str(rest);
     out
 }
 

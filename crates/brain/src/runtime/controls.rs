@@ -5,13 +5,14 @@ use kumochi_protocol::message::{
     AudioSession, ConnectionOp, ControlToBrain, ControlToShell, MAX_VISIBLE_SCENES, Narration,
     OutputGeneration, SettingsOp, ThreadOp, check_rate,
 };
+use kumochi_protocol::preview::PreviewFailure;
 use kumochi_protocol::tap::{Direction, Tapped};
 use tokio::io::AsyncRead;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::terminal::Fence;
-use super::{Brain, Ended, Full, Link, close_wait};
+use super::{Brain, Ended, Full, Link, close_wait, preview};
 use crate::connections::account::Input as AccountInput;
 use crate::coordinator::Input;
 use crate::ipc;
@@ -159,6 +160,7 @@ fn gate_control(message: &ControlToBrain) -> bool {
             | ControlToBrain::FocusHint { .. }
             | ControlToBrain::ScreenOfferFor(None)
             | ControlToBrain::LinkPreview { .. }
+            | ControlToBrain::CancelLinkPreview { .. }
     )
 }
 
@@ -343,6 +345,7 @@ pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, En
         | ControlToBrain::Warm { .. }
         | ControlToBrain::ScreenOfferFor(_)
         | ControlToBrain::LinkPreview { .. }
+        | ControlToBrain::CancelLinkPreview { .. }
         // The typed screen owner records it first.
         | ControlToBrain::CancelPictured { .. } => None,
     })
@@ -428,16 +431,22 @@ impl Brain {
 
     /// A control frame from the connected shell: recorded, then a settings change, a pong, or
     /// an input for the coordinator.
+    #[expect(clippy::too_many_lines, reason = "one flat arm per control message")]
     pub(super) fn control_frame(
         &mut self,
         message: ControlToBrain,
         len: usize,
         link: &mut Link<'_, '_>,
         ping_sent: &mut Option<Instant>,
+        previews: &mut preview::PreviewWork,
     ) -> Result<Option<Input>, Ended> {
         link.tap
             .record(Pipe::Control, Direction::ToBrain, &message, len);
         if self.erase_fenced() && reaches_out(&message) {
+            // The fence refuses the work, but the shell still waits for its answer.
+            if let ControlToBrain::LinkPreview { request, .. } = &message {
+                link.preview_refused(*request, PreviewFailure::Refused)?;
+            }
             return Ok(None);
         }
         if let Some(registration) = link.registration
@@ -457,8 +466,12 @@ impl Brain {
             self.voice_preview(request, action, link)?;
             return Ok(None);
         }
+        if let ControlToBrain::CancelLinkPreview { request } = &message {
+            previews.cancel(*request);
+            return Ok(None);
+        }
         if let ControlToBrain::LinkPreview { request, url } = &message {
-            link.preview_started(*request, url)?;
+            link.preview_started(previews, *request, url)?;
             return Ok(None);
         }
         let hold = self.hold_control(&message, link);

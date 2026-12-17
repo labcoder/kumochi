@@ -134,7 +134,13 @@ async fn a_legacy_session_cannot_register_queued_audio() {
     let mut tap = Tap::from_env();
     let mut link = Link::new(&out, &queue, &ready, &mut tap);
     assert_eq!(
-        brain.control_frame(REGISTER, 0, &mut link, &mut None),
+        brain.control_frame(
+            REGISTER,
+            0,
+            &mut link,
+            &mut None,
+            &mut crate::runtime::preview::PreviewWork::default()
+        ),
         Err(Ended::Broken("queued audio on a legacy connection"))
     );
     brain.close().await;
@@ -226,7 +232,13 @@ async fn a_full_control_queue_refuses_the_receipt_without_opening_admission() {
     link.registration = Some(&registration);
     link.control(&ControlToShell::Ping).unwrap();
     assert_eq!(
-        brain.control_frame(REGISTER, 0, &mut link, &mut None),
+        brain.control_frame(
+            REGISTER,
+            0,
+            &mut link,
+            &mut None,
+            &mut crate::runtime::preview::PreviewWork::default()
+        ),
         Err(Ended::Lost)
     );
     assert!(!Registration::admits(link.registration));

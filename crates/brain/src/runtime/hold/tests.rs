@@ -818,6 +818,7 @@ async fn saved_sign_in_check_frames_leave_foreign_voice_holds_alone() {
                         0,
                         &mut link,
                         &mut None,
+                        &mut crate::runtime::preview::PreviewWork::default(),
                     )
                     .unwrap();
                 assert!(
@@ -856,7 +857,13 @@ async fn saved_sign_in_check_frames_leave_foreign_voice_holds_alone() {
                 );
             }
             brain
-                .control_frame(ControlToBrain::AccountOp(fence), 0, &mut link, &mut None)
+                .control_frame(
+                    ControlToBrain::AccountOp(fence),
+                    0,
+                    &mut link,
+                    &mut None,
+                    &mut crate::runtime::preview::PreviewWork::default(),
+                )
                 .unwrap();
             assert!(
                 cancel.load(Ordering::SeqCst),
@@ -3348,6 +3355,7 @@ async fn a_connection_control_sends_the_screen_notice_it_changed_at_once() {
             0,
             &mut link,
             &mut ping,
+            &mut crate::runtime::preview::PreviewWork::default(),
         )
         .unwrap();
     let sent = gates(&mut output);

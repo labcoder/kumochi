@@ -126,7 +126,13 @@ async fn replays_the_recorded_drawing(
         };
         let settings = ControlToBrain::Settings(SettingsOp::SetDefaultModel(choice));
         brain
-            .control_frame(settings, 0, &mut link, &mut None)
+            .control_frame(
+                settings,
+                0,
+                &mut link,
+                &mut None,
+                &mut crate::runtime::preview::PreviewWork::default(),
+            )
             .expect("the shell's settings op is taken");
         brain.drain_settings().await;
     }
@@ -1269,7 +1275,13 @@ async fn a_plain_queued_pair_hears_a_speech_step_as_a_plain_segment() {
         Narration::Plain,
     );
     assert!(matches!(
-        brain.control_frame(register, 0, &mut link, &mut None),
+        brain.control_frame(
+            register,
+            0,
+            &mut link,
+            &mut None,
+            &mut crate::runtime::preview::PreviewWork::default()
+        ),
         Ok(None)
     ));
     let key = start(&mut brain, &mut link).await;
@@ -1317,6 +1329,10 @@ async fn a_plain_queued_pair_hears_a_speech_step_as_a_plain_segment() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one flat scenario per registered output, read top to bottom"
+)]
 async fn a_conducted_registration_promises_the_step_and_times_a_later_pump() {
     use crate::voice::pump::Pump;
     use crate::voice::tts::{Engine, TtsError, TtsHandle};
@@ -1348,7 +1364,13 @@ async fn a_conducted_registration_promises_the_step_and_times_a_later_pump() {
     );
     assert!(brain.pump.is_none());
     assert!(matches!(
-        brain.control_frame(register, 0, &mut link, &mut None),
+        brain.control_frame(
+            register,
+            0,
+            &mut link,
+            &mut None,
+            &mut crate::runtime::preview::PreviewWork::default()
+        ),
         Ok(None)
     ));
     let (reports, _) = crate::voice::Reports::new();
@@ -1474,7 +1496,13 @@ async fn a_turn_on_a_recovered_scene_queues_its_snapshot_before_the_promise() {
         Narration::Conducted,
     );
     assert!(matches!(
-        brain.control_frame(register, 0, &mut link, &mut None),
+        brain.control_frame(
+            register,
+            0,
+            &mut link,
+            &mut None,
+            &mut crate::runtime::preview::PreviewWork::default()
+        ),
         Ok(None)
     ));
     let (reports, _) = crate::voice::Reports::new();

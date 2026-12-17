@@ -1,4 +1,5 @@
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use kumochi_protocol::preview::MAX_URL_BYTES;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -24,7 +25,10 @@ impl Fixture {
                     let read = stream.read(&mut buf).await.unwrap_or(0);
                     let request = String::from_utf8_lossy(&buf[..read]);
                     let path = request.split_whitespace().nth(1).unwrap_or("/").to_owned();
-                    stream.write_all(route(&path, addr).as_bytes()).await.ok();
+                    stream
+                        .write_all(route(&path, addr).await.as_bytes())
+                        .await
+                        .ok();
                     stream.shutdown().await.ok();
                 });
             }
@@ -57,8 +61,35 @@ const PAGE: &str = concat!(
     r#"<meta property="og:description" content="A local-first presence."></head></html>"#
 );
 
-fn route(path: &str, addr: SocketAddr) -> String {
+async fn route(path: &str, addr: SocketAddr) -> String {
+    if let Some(rest) = path.strip_prefix("/chain/") {
+        let n: u32 = rest.parse().unwrap_or(0);
+        return if n == 0 {
+            html(PAGE)
+        } else {
+            response("302 Found", &format!("Location: /chain/{}\r\n", n - 1), "")
+        };
+    }
     match path {
+        // Two hops of 100 ms: one fits a 150 ms deadline, the pair doesn't.
+        "/slow-1" => {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            response("302 Found", "Location: /slow-2\r\n", "")
+        }
+        "/slow-2" => {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            html(PAGE)
+        }
+        // The metadata ends exactly at the body bound.
+        "/exact" => {
+            let tag = "<meta property=\"og:title\" content=\"At the bound\">";
+            html(&format!("{}{tag}", "a".repeat(MAX_BODY_BYTES - tag.len())))
+        }
+        // The metadata starts after the body bound.
+        "/late" => html(&format!(
+            "{}<meta property=\"og:title\" content=\"Past the bound\">",
+            "a".repeat(MAX_BODY_BYTES)
+        )),
         "/ok" => html(PAGE),
         "/redirect" => response("302 Found", "Location: /ok\r\n", ""),
         "/redirect-blocked" => response(
@@ -162,16 +193,77 @@ async fn a_fetcher_without_a_fixture_refuses_loopback() {
 }
 
 #[tokio::test]
-async fn an_oversize_page_is_too_large() {
+async fn a_domain_is_pinned_to_its_checked_address() {
+    let fixture = Fixture::start().await;
+    let fetcher = fixture.fetcher().named("preview.test", vec![fixture.addr]);
+    let url = format!("http://preview.test:{}/ok", fixture.addr.port());
+    // Without the pin the client would resolve preview.test itself, and reach nothing.
+    assert_eq!(
+        fetcher.load(&url).await.map(|text| text.title),
+        Ok(Some("Kumochi & friends".into()))
+    );
+}
+
+#[tokio::test]
+async fn a_name_with_any_private_address_is_refused() {
+    let fixture = Fixture::start().await;
+    let fetcher = fixture.fetcher().named(
+        "mixed.test",
+        vec![fixture.addr, SocketAddr::from(([127, 0, 0, 2], 80))],
+    );
+    assert_eq!(
+        fetcher
+            .load(&format!("http://mixed.test:{}/ok", fixture.addr.port()))
+            .await,
+        Err(PreviewFailure::Refused)
+    );
+}
+
+#[tokio::test]
+async fn an_oversize_page_is_read_up_to_the_bound() {
     let fixture = Fixture::start().await;
     let fetcher = fixture.fetcher();
-    for path in ["/big", "/big-close"] {
+    for path in ["/big", "/big-close", "/late"] {
         assert_eq!(
             fetcher.load(&fixture.url(path)).await,
-            Err(PreviewFailure::TooLarge),
+            Err(PreviewFailure::Empty),
             "{path}"
         );
     }
+    assert_eq!(
+        fetcher
+            .load(&fixture.url("/exact"))
+            .await
+            .map(|text| text.title),
+        Ok(Some("At the bound".into()))
+    );
+}
+
+#[tokio::test]
+async fn five_redirects_are_followed_and_the_sixth_is_refused() {
+    let fixture = Fixture::start().await;
+    let fetcher = fixture.fetcher();
+    assert_eq!(
+        fetcher
+            .load(&fixture.url("/chain/5"))
+            .await
+            .map(|text| text.title),
+        Ok(Some("Kumochi & friends".into()))
+    );
+    assert_eq!(
+        fetcher.load(&fixture.url("/chain/6")).await,
+        Err(PreviewFailure::Refused)
+    );
+}
+
+#[tokio::test]
+async fn the_deadline_covers_every_redirect() {
+    let fixture = Fixture::start().await;
+    let fetcher = fixture.fetcher().deadline(Duration::from_millis(150));
+    assert_eq!(
+        fetcher.load(&fixture.url("/slow-1")).await,
+        Err(PreviewFailure::Failed)
+    );
 }
 
 #[tokio::test]
@@ -300,6 +392,34 @@ fn open_graph_reads_the_first_title_and_description() {
     );
     assert!(open_graph("<p>Nothing here</p>").is_empty());
     assert!(open_graph("<meta property=\"og:title\">").is_empty());
+}
+
+#[test]
+fn multibyte_text_around_an_ampersand_is_kept() {
+    let text = open_graph(concat!(
+        "<meta property=\"og:title\" content=\"よくある質問（Q&A）について\">",
+        "<meta property=\"og:description\" content=\"AT&T日本語ページ\">",
+    ));
+    assert_eq!(text.title.as_deref(), Some("よくある質問（Q&A）について"));
+    assert_eq!(text.description.as_deref(), Some("AT&T日本語ページ"));
+}
+
+#[test]
+fn comments_scripts_and_quoted_tags_are_not_metadata() {
+    let text = open_graph(concat!(
+        "<!-- <meta property=\"og:title\" content=\"hidden\"> -->",
+        "<script>var s = '<meta property=\"og:title\" content=\"scripted\">';</script>",
+        "<style>/* <meta property=\"og:title\" content=\"styled\"> */</style>",
+        "<meta property=\"og:title\" content=\"a > b\">",
+        "<meta property=\"og:description\" content=\"  \">",
+    ));
+    assert_eq!(text.title.as_deref(), Some("a > b"));
+    assert_eq!(text.description, None);
+}
+
+#[test]
+fn format_characters_do_not_reach_the_card() {
+    assert_eq!(clean("a\u{202E}b\u{200B}c\u{FEFF}d", 20), "abcd");
 }
 
 #[test]

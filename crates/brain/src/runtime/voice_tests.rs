@@ -152,7 +152,8 @@ async fn hold_to_talk_off_never_reloads_on_key_down() {
                 },
                 0,
                 &mut link,
-                &mut ping
+                &mut ping,
+                &mut crate::runtime::preview::PreviewWork::default(),
             ),
             Ok(None)
         );
@@ -185,12 +186,24 @@ async fn connected_key_down_reloads_input_without_a_turn_or_settings_work() {
         },
     };
     assert_eq!(
-        brain.control_frame(key_down.clone(), 0, &mut link, &mut ping),
+        brain.control_frame(
+            key_down.clone(),
+            0,
+            &mut link,
+            &mut ping,
+            &mut crate::runtime::preview::PreviewWork::default()
+        ),
         Ok(None)
     );
     assert_eq!(queued_control(&mut output), ControlToShell::Voice(loading));
     assert_eq!(
-        brain.control_frame(key_down.clone(), 0, &mut link, &mut ping),
+        brain.control_frame(
+            key_down.clone(),
+            0,
+            &mut link,
+            &mut ping,
+            &mut crate::runtime::preview::PreviewWork::default()
+        ),
         Ok(None)
     );
     assert_eq!(output.try_recv(), Err(mpsc::error::TryRecvError::Empty));
@@ -234,7 +247,13 @@ async fn connected_key_down_reloads_input_without_a_turn_or_settings_work() {
     let scratch = Scratch::trusted("voice-key-down-unconfigured");
     let mut brain = test_support::brain(&scratch, "");
     assert_eq!(
-        brain.control_frame(key_down, 0, &mut link, &mut ping),
+        brain.control_frame(
+            key_down,
+            0,
+            &mut link,
+            &mut ping,
+            &mut crate::runtime::preview::PreviewWork::default()
+        ),
         Ok(None)
     );
     assert_eq!(output.try_recv(), Err(mpsc::error::TryRecvError::Empty));
@@ -257,7 +276,13 @@ async fn offline_and_early_key_downs_are_dropped_not_replayed_on_reconnect() {
         t_qpc: 2,
     };
     assert_eq!(
-        brain.control_frame(key_down.clone(), 0, &mut link, &mut ping),
+        brain.control_frame(
+            key_down.clone(),
+            0,
+            &mut link,
+            &mut ping,
+            &mut crate::runtime::preview::PreviewWork::default()
+        ),
         Ok(None)
     );
     assert_eq!(output.try_recv(), Err(mpsc::error::TryRecvError::Empty));
@@ -326,7 +351,13 @@ async fn a_lost_reload_notification_keeps_the_started_load_without_retry() {
             t_qpc: 3,
         };
         assert_eq!(
-            brain.control_frame(key_down.clone(), 0, &mut link, &mut ping),
+            brain.control_frame(
+                key_down.clone(),
+                0,
+                &mut link,
+                &mut ping,
+                &mut crate::runtime::preview::PreviewWork::default()
+            ),
             Err(Ended::Lost)
         );
         drop(link);
@@ -1790,7 +1821,13 @@ async fn cancel_fences_an_older_queued_manual_load_but_not_a_fresh_one() {
         ControlToBrain::Settings(SettingsOp::CancelVoiceInstall),
     ] {
         assert_eq!(
-            brain.control_frame(message, 0, &mut link, &mut ping),
+            brain.control_frame(
+                message,
+                0,
+                &mut link,
+                &mut ping,
+                &mut crate::runtime::preview::PreviewWork::default()
+            ),
             Ok(None)
         );
     }
@@ -1821,7 +1858,16 @@ async fn cancel_fences_an_older_queued_manual_load_but_not_a_fresh_one() {
     assert_eq!(wanted(), None);
     assert_eq!(brain.hold_voice().0, PartState::Unloaded);
 
-    assert_eq!(brain.control_frame(load, 0, &mut link, &mut ping), Ok(None));
+    assert_eq!(
+        brain.control_frame(
+            load,
+            0,
+            &mut link,
+            &mut ping,
+            &mut crate::runtime::preview::PreviewWork::default()
+        ),
+        Ok(None)
+    );
     assert_eq!(taskbar_answers(&mut output), [false]);
     assert_eq!(
         wanted(),
@@ -1897,7 +1943,13 @@ async fn cancel_received_during_remove_done_fences_only_older_installs() {
         install(),
     ] {
         assert_eq!(
-            brain.control_frame(frame, 0, &mut link, &mut ping),
+            brain.control_frame(
+                frame,
+                0,
+                &mut link,
+                &mut ping,
+                &mut crate::runtime::preview::PreviewWork::default()
+            ),
             Ok(None)
         );
     }

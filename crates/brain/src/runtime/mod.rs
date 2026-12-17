@@ -54,7 +54,6 @@ use kumochi_scene::display::TextMetricsV1;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Notify, mpsc, watch};
-use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::config::Config;
@@ -1421,9 +1420,7 @@ impl Brain {
     ) -> Ended {
         let mut ticks = tokio::time::interval(PING_EVERY);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let (preview_tx, previews) = mpsc::channel::<preview::PreviewDone>(2);
-        let mut previews = previews;
-        link.preview = Some(preview_tx);
+        let mut previews = preview::PreviewWork::default();
         let mut ping_sent: Option<Instant> = None;
         let mut barrier = recovery::Barrier {
             deadline: Instant::now() + scenes_wait(),
@@ -1477,7 +1474,13 @@ impl Brain {
             ],
                 () = tokio::time::sleep_until(barrier.deadline), if !described => continue,
                 Some((message, len)) = controls.recv() => {
-                    match self.control_frame(message, len, &mut link, &mut ping_sent) {
+                    match self.control_frame(
+                        message,
+                        len,
+                        &mut link,
+                        &mut ping_sent,
+                        &mut previews,
+                    ) {
                         Ok(Some(input)) => input,
                         Ok(None) => continue,
                         Err(ended) => return ended,
@@ -1515,12 +1518,9 @@ impl Brain {
                     }
                     continue;
                 }
-                Some(done) = previews.recv() => {
+                Some((request, result)) = previews.next() => {
                     if link
-                        .control(&ControlToShell::LinkPreview {
-                            request: done.request,
-                            result: done.result,
-                        })
+                        .control(&ControlToShell::LinkPreview { request, result })
                         .is_err()
                     {
                         return Ended::Lost;
@@ -2676,10 +2676,6 @@ struct Link<'a, 't> {
     recovery: Option<Recovery>,
     /// Page replies waiting for room in the data queue.
     held_pages: VecDeque<Input>,
-    /// Where a loaded preview's answer goes; none where nothing serves previews.
-    preview: Option<mpsc::Sender<preview::PreviewDone>>,
-    /// The preview fetches started for this connection; dropped with it, aborting them.
-    previews: JoinSet<()>,
 }
 
 impl<'a, 't> Link<'a, 't> {
@@ -2700,8 +2696,6 @@ impl<'a, 't> Link<'a, 't> {
             text_metrics: None,
             recovery: None,
             held_pages: VecDeque::new(),
-            preview: None,
-            previews: JoinSet::new(),
         }
     }
 

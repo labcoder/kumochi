@@ -306,6 +306,7 @@ async fn consumed_off_survives_a_full_hold_status_queue() {
             0,
             &mut link,
             &mut ping_sent,
+            &mut crate::runtime::preview::PreviewWork::default(),
         ),
         Ok(None)
     ));
@@ -317,6 +318,7 @@ async fn consumed_off_survives_a_full_hold_status_queue() {
             0,
             &mut link,
             &mut ping_sent,
+            &mut crate::runtime::preview::PreviewWork::default(),
         ),
         Err(Ended::Lost)
     ));
