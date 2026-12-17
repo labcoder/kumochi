@@ -261,15 +261,8 @@ impl Model {
 }
 
 impl Shell {
-    /// Retires the previews of the visit that asked, its fetches included, and sends their
-    /// cancels.
-    pub(crate) fn retire_previews(&mut self) {
-        self.queue_preview_retirement();
-        self.send_preview_cancels();
-    }
-
     /// Queues that retirement without sending: a Stop's own controls go first, so a retryable
-    /// cancel never takes the last control slot.
+    /// cancel never takes the last control slot. Whoever queued them sends them after its stops.
     pub(crate) fn queue_preview_retirement(&mut self) {
         let mut m = self.chat.0.borrow_mut();
         let visit = m.visit.as_ref().map(Visit::id);

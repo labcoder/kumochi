@@ -359,7 +359,8 @@ impl Shell {
             return true;
         }
         // A stopped turn answers no more previews: what it asked for is cancelled with it.
-        self.retire_previews();
+        // Queued for the settle after the stops: a cancel is retried and a stop is not.
+        self.queue_preview_retirement();
         self.chat.0.borrow_mut().veto(Veto::Stop);
         let now = Instant::now();
         let (working, (stop, pictured)) = {
