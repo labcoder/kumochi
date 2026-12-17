@@ -163,8 +163,9 @@ pub(crate) fn confirm_file(path: &Path) -> io::Result<()> {
 /// If publication is uncertain, exit status 78 tells the scratch runner to retain the root.
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    // A held store's file moves within the held folder; settings aren't a store file.
     #[cfg(target_os = "macos")]
-    if super::macos::held_store::bound() {
+    if super::macos::held_store::resolve_path(to).is_ok() {
         return super::macos::held_store::replace_file(from, to);
     }
     replace_with(from, to, |from, to| fs::rename(from, to), sync_publication)

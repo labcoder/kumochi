@@ -438,7 +438,7 @@ fn a_second_process_stays_locked_out_after_the_held_calls() {
     drop(conn);
 }
 
-/// Runs the lock test's probe on `path` in another process; true once it read SQLITE_BUSY.
+/// Runs the lock test's probe on `path` in another process; true once it read `SQLITE_BUSY`.
 #[expect(
     clippy::disallowed_methods,
     reason = "the probe is spawned under the shared spawn lock"
