@@ -170,10 +170,11 @@ exit/exec queue without waiting on its lifetime watcher. A recorded exit or exec
 
 The initial spawn belongs to the helpers gate's thread; replacements use the supervisor's
 blocking pool. The exchange starts only after the child is registered and both spawn locks
-are released. Partial I/O shares one two-second deadline. The leaf's lifetime monitor also
-enforces its decision deadline if a code check stalls.
-An admission failure goes through the usual abandon-and-reap path: only a confirmed exit can
-be retried, and retirement can end a child during the exchange. The admission socket closes
+are released. Partial I/O shares one two-second deadline. The leaf's monitor enforces that
+deadline through completion of the ACK, including a stalled code check. Each helper's admission
+can be attempted only once. An admission failure goes through the usual abandon-and-reap path:
+only a confirmed exit permits a replacement, and retirement can end a child during the exchange.
+The admission socket closes
 before the first request, so the two framing pipes keep their existing EOF behavior. Windows
 continues to admit workers through its Job Object. No Mac worker route uses the seat yet;
 the signed composition must pass before activation. A stopped leaf still cannot run its watch.

@@ -117,6 +117,10 @@ fn a_leaf_can_acknowledge_and_then_observe_framing_eof() {
     let (mut helper, super::ChildPipes { stdin, mut stdout }) =
         Job::spawn_piped(&image, SPEECH, &[&job]).unwrap();
     assert_eq!(helper.admit().map_err(|error| error.kind()), Ok(()));
+    assert_eq!(
+        helper.admit().map_err(|error| error.kind()),
+        Err(ErrorKind::InvalidInput)
+    );
     assert!(!helper.exits_within(Duration::ZERO).unwrap());
     drop(stdin);
     assert!(helper.exits_within(BOUND).unwrap());
@@ -156,6 +160,10 @@ fn retirement_ends_a_registered_leaf_during_its_exchange() {
         exchange.join().unwrap()
     });
     assert_eq!(retiring, Err(ErrorKind::UnexpectedEof));
+    assert_eq!(
+        helper.admit().map_err(|error| error.kind()),
+        Err(ErrorKind::InvalidInput)
+    );
     assert_eq!(job.all_reaped().map_err(|error| error.kind()), Ok(()));
 }
 

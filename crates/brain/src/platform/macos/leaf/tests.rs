@@ -31,6 +31,7 @@ fn token(pid: u32, version: u32) -> AuditToken {
 }
 
 fn transcript(
+    parent: u32,
     reply: &[u8],
     peer: impl FnMut(&UnixStream) -> io::Result<AuditToken>,
     verify: impl FnOnce(&AuditToken) -> bool,
@@ -42,7 +43,7 @@ fn transcript(
     brain.shutdown(Shutdown::Write).unwrap();
     let seat = exchange(
         Channel::new(leaf, Instant::now() + BOUND),
-        PARENT,
+        parent,
         ROLE,
         NONCE,
         peer,
@@ -60,6 +61,28 @@ fn only_hello(out: &[u8]) {
     assert_eq!(out[1..], NONCE);
 }
 
+pub(in crate::platform::macos) fn refusal_after_parent_event(
+    decision: &super::DecisionWatch,
+    trigger: impl FnOnce(),
+) -> Box<dyn FnOnce()> {
+    let pid = decision.pid();
+    let (result, out) = transcript(
+        pid,
+        &grant(NONCE, ROLE, LAUNCH),
+        |_| Ok(token(pid, 1)),
+        |_| {
+            trigger();
+            true
+        },
+        || super::parent_ended(decision),
+    );
+    only_hello(&out);
+    Box::new(move || {
+        super::admit_or_exit(result);
+        panic!("a recorded terminal parent event earned a seat");
+    })
+}
+
 #[test]
 fn wrong_or_unreadable_peer_never_reaches_code_validation() {
     for who in [
@@ -68,6 +91,7 @@ fn wrong_or_unreadable_peer_never_reaches_code_validation() {
     ] {
         let mut who = Some(who);
         let (seat, out) = transcript(
+            PARENT,
             &grant(NONCE, ROLE, LAUNCH),
             |_| who.take().expect("refused after the first observation"),
             |_| panic!("an unverified peer reaches the code check"),
@@ -88,6 +112,7 @@ fn code_nonce_role_build_and_record_shape_must_all_agree() {
     wrong[3][0] = 1; // a Hello isn't an Admit
     let rejects = |reply: &[u8], signed| {
         let (seat, out) = transcript(
+            PARENT,
             reply,
             |_| Ok(token(PARENT, 1)),
             |_| signed,
@@ -119,6 +144,7 @@ fn the_last_look_requires_the_same_live_execution() {
     ] {
         let mut tokens = [Ok(token(PARENT, 1)), later].into_iter();
         let (seat, out) = transcript(
+            PARENT,
             &record,
             |_| tokens.next().unwrap(),
             |_| true,
@@ -255,7 +281,7 @@ fn the_admission_clock_ends_a_stalled_decision_but_not_a_seated_leaf() {
     for makes_decision in [false, true] {
         let (send, loss) = watch::channel(Verdict::Watching);
         let (decide, waiting) = tokio::sync::oneshot::channel();
-        let clock = super::expire_unless_decided(Instant::now() + QUIET, waiting);
+        let clock = super::expire_unless_complete(Instant::now() + QUIET, waiting);
         let (ended, done) = mpsc::channel();
         if makes_decision {
             decide.send(()).unwrap();

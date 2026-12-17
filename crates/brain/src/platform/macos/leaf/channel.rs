@@ -98,9 +98,18 @@ impl Channel {
     }
 
     pub(super) fn acknowledge(self) -> io::Result<()> {
+        self.acknowledge_at(Instant::now)
+    }
+
+    fn acknowledge_at(self, now: impl FnOnce() -> Instant) -> io::Result<()> {
+        let by = self.by;
         self.write(&[ADMITTED])?;
         self.close();
-        Ok(())
+        if now() >= by {
+            Err(io::ErrorKind::TimedOut.into())
+        } else {
+            Ok(())
+        }
     }
 
     fn close(self) {
@@ -127,4 +136,24 @@ pub(super) fn grant(nonce: Nonce, role: LeafRole, launch: u64) -> Grant {
 pub(super) fn agreed(nonce: Nonce, role: LeafRole, record: Grant) -> Option<u64> {
     let launch = u64::from_be_bytes(record[LAUNCH..BUILD].try_into().ok()?);
     (record == grant(nonce, role, launch)).then_some(launch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ack_must_complete_before_the_absolute_deadline() {
+        let by = Instant::now() + ADMIT_WAIT;
+        let tick = Duration::from_nanos(1);
+        for (finished, expected) in [
+            (by.checked_sub(tick).unwrap(), Ok(())),
+            (by, Err(io::ErrorKind::TimedOut)),
+            (by + tick, Err(io::ErrorKind::TimedOut)),
+        ] {
+            let (leaf, _brain) = UnixStream::pair().unwrap();
+            let acknowledged = Channel::new(leaf, by).acknowledge_at(|| finished);
+            assert_eq!(acknowledged.map_err(|error| error.kind()), expected);
+        }
+    }
 }

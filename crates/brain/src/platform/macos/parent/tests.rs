@@ -148,23 +148,60 @@ fn an_exec_ends_the_watched_parent_execution() {
     reason = "the spawn lock covers the owned fixture launch"
 )]
 fn the_deciding_queue_sees_exit_and_exec_without_a_lifetime_thread() {
-    for exec in [false, true] {
-        let mut child = {
+    for event in ["exit", "exec"] {
+        let mut leaf = {
             let _spawn = crate::platform::spawn_lock();
             OwnedChild(
-                Command::new("/bin/sh")
-                    .args(["-c", "read line; exec /bin/sh -c 'echo execed; read hold'"])
+                Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "platform::macos::parent::tests::admission_loss_entry",
+                        "--ignored",
+                        "--test-threads=1",
+                    ])
                     .env_clear()
-                    .stdin(Stdio::piped())
+                    .env("KUMOCHI_TEST_QUEUED_LOSS", event)
                     .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
                     .spawn()
                     .unwrap(),
             )
         };
-        let decision = DecisionWatch::for_pid(child.0.id()).unwrap();
+        leaf.assert_code(70);
+    }
+}
+
+#[test]
+#[ignore = "subprocess entry: checks exit status and no ACK on a queued Darwin event"]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the spawn lock covers the owned fixture launch"
+)]
+fn admission_loss_entry() {
+    let Ok(event) = std::env::var("KUMOCHI_TEST_QUEUED_LOSS") else {
+        return;
+    };
+    let exec = match event.as_str() {
+        "exec" => true,
+        "exit" => false,
+        _ => panic!("unknown terminal event"),
+    };
+    let mut child = {
+        let _spawn = crate::platform::spawn_lock();
+        OwnedChild(
+            Command::new("/bin/sh")
+                .args(["-c", "read line; exec /bin/sh -c 'echo execed; read hold'"])
+                .env_clear()
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let decision = DecisionWatch::for_pid(child.0.id()).unwrap();
+    let finish = super::super::leaf::tests::refusal_after_parent_event(&decision, || {
         if exec {
-            let mut input = child.0.stdin.take().unwrap();
-            input.write_all(b"go\n").unwrap();
+            child.0.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
             let mut output = BufReader::new(child.0.stdout.take().unwrap());
             let (sent, read) = std::sync::mpsc::channel();
             let reader = thread::spawn(move || {
@@ -175,13 +212,13 @@ fn the_deciding_queue_sees_exit_and_exec_without_a_lifetime_thread() {
             assert_eq!(read.recv_timeout(BOUND).unwrap(), "execed\n");
             reader.join().unwrap();
             assert_eq!(child.0.try_wait().unwrap(), None);
-            assert_eq!(decision.terminal(), Ok(true), "an exec alone is terminal");
         } else {
             child.0.kill().unwrap();
             child.reap();
-            assert_eq!(decision.terminal(), Ok(true), "a recorded exit is terminal");
         }
-    }
+    });
+    drop(child);
+    finish();
 }
 
 #[tokio::test]
@@ -258,8 +295,12 @@ impl OwnedChild {
     }
 
     fn assert_success(&mut self) {
+        self.assert_code(0);
+    }
+
+    fn assert_code(&mut self, expected: i32) {
         let status = self.reap();
-        if !status.success() {
+        if status.code() != Some(expected) {
             let mut report = String::new();
             self.0
                 .stdout

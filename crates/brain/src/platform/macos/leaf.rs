@@ -48,7 +48,11 @@ impl Refusal {
 }
 
 pub(in crate::platform) fn admit(role: LeafRole, socket: OwnedFd) -> Seat {
-    match claim(role, socket) {
+    admit_or_exit(claim(role, socket))
+}
+
+fn admit_or_exit(result: Result<Seat, Refusal>) -> Seat {
+    match result {
         Ok(seat) => seat,
         Err(refusal) => end(refusal),
     }
@@ -58,10 +62,10 @@ fn claim(role: LeafRole, socket: OwnedFd) -> Result<Seat, Refusal> {
     let by = Instant::now() + ADMIT_WAIT;
     let socket = inherited_socket(socket).map_err(|_| Refusal::Unverified)?;
     let (decision, lifetime) = DecisionWatch::arm().map_err(|_| Refusal::Unverified)?;
-    let (decided, waiting) = oneshot::channel();
+    let (completed, waiting) = oneshot::channel();
     end_on_verdict(
         lifetime.receiver(),
-        expire_unless_decided(by, waiting),
+        expire_unless_complete(by, waiting),
         move |verdict| {
             let _held = lifetime;
             end(match verdict {
@@ -72,7 +76,7 @@ fn claim(role: LeafRole, socket: OwnedFd) -> Result<Seat, Refusal> {
     )
     .map_err(|_| Refusal::Unverified)?;
     let parent = decision.pid();
-    let terminal = || decision.terminal().map_err(|_| Refusal::Unverified);
+    let terminal = || parent_ended(&decision);
     let result = (|| {
         let pid = i32::try_from(parent)
             .ok()
@@ -91,17 +95,20 @@ fn claim(role: LeafRole, socket: OwnedFd) -> Result<Seat, Refusal> {
             nonce,
             peer,
             code_matches,
-            || {
-                let result = terminal();
-                decided.send(()).ok();
-                result
-            },
+            terminal,
         )
     })();
     if result == Err(Refusal::Unverified) && terminal() == Ok(true) {
         return Err(Refusal::ParentEnded);
     }
+    if result.is_ok() {
+        completed.send(()).ok();
+    }
     result
+}
+
+fn parent_ended(decision: &DecisionWatch) -> Result<bool, Refusal> {
+    decision.terminal().map_err(|_| Refusal::Unverified)
 }
 
 fn exchange(
@@ -187,7 +194,7 @@ fn inherited_socket(socket: OwnedFd) -> io::Result<UnixStream> {
     Ok(socket)
 }
 
-async fn expire_unless_decided(by: Instant, waiting: oneshot::Receiver<()>) {
+async fn expire_unless_complete(by: Instant, waiting: oneshot::Receiver<()>) {
     let by = by.into();
     match tokio::time::timeout_at(by, waiting).await {
         Ok(Ok(())) => pending().await,
@@ -229,4 +236,4 @@ fn end(refusal: Refusal) -> ! {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

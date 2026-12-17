@@ -8,6 +8,7 @@ use security_framework::os::macos::code_signing::{
     Flags, GuestAttributes, SecCode, SecRequirement,
 };
 
+// SAFETY: this declaration matches SecCode.h's C ABI; the output is a retained CF object.
 unsafe extern "C" {
     fn SecCodeCopyDesignatedRequirement(
         code: *const c_void,

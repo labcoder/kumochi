@@ -116,10 +116,17 @@ struct JobState {
 pub struct Helper {
     pid: u32,
     child: Arc<Child>,
-    admission: Option<PendingAdmission>,
+    admission: Admission,
 }
 
 type PendingAdmission = (Channel, LeafRole, LeafLaunch);
+
+#[derive(Debug)]
+enum Admission {
+    Fixture,
+    Pending(PendingAdmission),
+    Spent,
+}
 
 #[derive(Debug)]
 struct Child {
@@ -343,7 +350,7 @@ impl Job {
         let helper = Helper {
             pid: u32::try_from(pid).map_err(|_| io::ErrorKind::InvalidData)?,
             child,
-            admission,
+            admission: admission.map_or(Admission::Fixture, Admission::Pending),
         };
         Ok((helper, pipes))
     }
@@ -480,11 +487,11 @@ fn settle<T>(
 
 impl Helper {
     pub(crate) fn admit(&mut self) -> io::Result<()> {
-        self.admission
-            .take()
-            .map_or(Ok(()), |(channel, role, launch)| {
-                channel.admit(role, launch.id())
-            })
+        match std::mem::replace(&mut self.admission, Admission::Spent) {
+            Admission::Fixture => Ok(()),
+            Admission::Pending((channel, role, launch)) => channel.admit(role, launch.id()),
+            Admission::Spent => Err(io::ErrorKind::InvalidInput.into()),
+        }
     }
 
     /// The worker's process id.
