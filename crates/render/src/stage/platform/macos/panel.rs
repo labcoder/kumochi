@@ -144,8 +144,8 @@ pub(super) fn released<T: Message>(held: Option<Retained<T>>, weak: &rc::Weak<T>
 pub(super) struct Handed(pub(super) Retained<CAMetalLayer>);
 
 // SAFETY: Core Animation layers are thread-safe, and each thread writes this one inside an
-// explicit transaction: main its render-tree properties at open, the stage wgpu's configure and
-// its fix-up. Main's pixel format is render's Bgra8Unorm, the one wgpu's configure sets again
+// explicit transaction: main its render-tree properties at open, the stage its making, wgpu's
+// configure and its fix-up. Main's pixel format is render's Bgra8Unorm, the one wgpu's configure sets again
 // along with `framebufferOnly`, so neither undoes the other.
 unsafe impl Send for Handed {}
 
