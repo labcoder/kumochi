@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::SHELL_EXE;
 
-use crate::hermetic::{self, Folders, Prebuilt, Profile, Run, Shell};
+use crate::hermetic::{self, Folders, Prebuilt, Profile, Run};
 use crate::platform::{self, Process};
 use crate::session::{self, Startup, unchanged};
 use crate::stage_nsh;
@@ -111,6 +111,25 @@ enum Workload {
     Onboarding,
 }
 
+/// Which shell a benchmark launches: the GPUI app, or `NativeShell`, the built default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shell {
+    Gpui,
+    Nsh,
+}
+
+impl Shell {
+    /// Refuses `mode`, which needs the GPUI-only `flags`, on a shell that doesn't take them.
+    fn refuse_gpui_only(self, mode: &str, flags: &str) -> Result<()> {
+        ensure!(
+            self == Self::Gpui,
+            "{mode} needs GPUI's {flags}; it is GPUI-only and GPUI is frozen, and NativeShell has \
+             no equivalent (OSC-1779)"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Images {
     Build(Option<PathBuf>),
@@ -173,7 +192,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<(u64, Images, Workl
         prepared.is_some() || (workload != Workload::Panel && !paint_check),
         "--panel and --paint-check drive a GPUI shell's flags, so they need --prebuilt images"
     );
-    let shell = Shell::prebuilt(nsh);
+    let shell = if nsh { Shell::Nsh } else { Shell::Gpui };
     if prepared.is_some() {
         if workload == Workload::Panel {
             shell.refuse_gpui_only("--panel", "--smoke")?;
@@ -781,8 +800,8 @@ mod tests {
                     .unwrap_err()
                     .to_string(),
                 format!(
-                    "{mode} needs GPUI's {needed}, which NativeShell doesn't take; run it on a \
-                     GPUI build (OSC-1779)"
+                    "{mode} needs GPUI's {needed}; it is GPUI-only and GPUI is frozen, and \
+                     NativeShell has no equivalent (OSC-1779)"
                 )
             );
         }

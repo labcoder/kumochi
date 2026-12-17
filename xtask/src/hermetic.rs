@@ -15,8 +15,7 @@ use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use kumochi_protocol::constants::{
     ACCOUNT_MAX_CHUNKS, AUTHORITY_FILE, BRAIN_EXE, CONFIG_FILE, DRAW_REPLAY_MODEL, GATE_EDITION,
     LOCAL_APPDATA_OVERRIDE, NSH_SHELL_EXE, ProductIdentity, ROAMING_APPDATA_OVERRIDE, SHELL_EXE,
-    anthropic_key_target, anthropic_staging_target, generation_hex, generation_target,
-    instance_target,
+    generation_hex, generation_target,
 };
 use kumochi_storage::checked::{Kind, Trusted, open_checked};
 use rusqlite::{Connection, OpenFlags};
@@ -31,9 +30,6 @@ const COMMAND: &str =
 const GATE: ProductIdentity = ProductIdentity::GATE;
 /// The file in a run's root that holds its run id, so recovery deletes only a gate run's folder.
 const MARKER: &str = "gate-run";
-/// The file in a run's root recording which fixed credential names already existed when it began,
-/// so cleanup deletes only the ones the run could have made.
-const FIXED: &str = "fixed-credentials";
 /// The lock byte a run holds from start to end, so one runs at a time.
 const EXCLUSIVE: u32 = 0;
 /// The lock byte a run holds once its own line is written, until it ends.
@@ -55,34 +51,6 @@ pub(crate) const SHELL_ROLE: &str = "shell started";
 pub(crate) const BRAIN_ROLE: &str = "brain started";
 /// What only a brain built with `kumochi-brain/gate-fixture` logs at start.
 pub(crate) const GATE_FIXTURE: &str = "gate fixture engine active";
-
-/// Which shell a driver launches: the GPUI app, or `NativeShell`, the default at cut-over.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Shell {
-    Gpui,
-    Nsh,
-}
-
-impl Shell {
-    /// The shell a `--prebuilt` pair names: `NativeShell` when the driver was told `--nsh`.
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "the one bool is the parsed --nsh marker"
-    )]
-    pub(crate) fn prebuilt(nsh: bool) -> Self {
-        if nsh { Self::Nsh } else { Self::Gpui }
-    }
-
-    /// Refuses `mode`, which needs the GPUI-only `flags`, on a shell that doesn't take them.
-    pub(crate) fn refuse_gpui_only(self, mode: &str, flags: &str) -> Result<()> {
-        ensure!(
-            self == Self::Gpui,
-            "{mode} needs GPUI's {flags}, which NativeShell doesn't take; run it on a GPUI build \
-             (OSC-1779)"
-        );
-        Ok(())
-    }
-}
 
 /// Refuses the image `exe` unless it carries the Gate edition, which only a Gate-identity build
 /// logs, `role` and both folder override names, and not the release identity. An image from before the override would follow
@@ -402,9 +370,7 @@ impl Run {
     /// Refuses unless this is the gate identity, no other gate run is on and no product process
     /// runs; puts this process in a kill-on-close job, so nothing it starts outlives it or breaks
     /// away from it; cleans up after an interrupted run; and creates the new root
-    /// `<real LocalAppData>\kumochi-gate-runs\<label>-<stamp>` under a held chain. Before anything
-    /// launches, the root records which fixed credential names already exist, so cleanup can tell
-    /// what this run may have made from what was there first.
+    /// `<real LocalAppData>\kumochi-gate-runs\<label>-<stamp>` under a held chain.
     pub(crate) fn begin(label: &str) -> Result<Self> {
         require_gate(ProductIdentity::ACTIVE)?;
         let anchor = platform::local_app_data()?;
@@ -420,11 +386,8 @@ impl Run {
         held.push(admitted);
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let root = runs.join(format!("{label}-{stamp}"));
-        let mut store = CredentialManager;
-        let (admitted, id) = claim(&mut alone, &lock, &runs, &root, &mut store)?;
+        let (admitted, id) = claim(&mut alone, &lock, &runs, &root, &mut CredentialManager)?;
         held.push(admitted);
-        let session = platform::gate_pipe::session_id().map_err(anyhow::Error::from)?;
-        record_fixed(&root, &mut store, session)?;
         Ok(Self {
             root,
             id,
@@ -455,10 +418,9 @@ impl Run {
 
     /// Ends the run with `result`. First ends every process the run started that is still
     /// running, whichever started it; once they're gone, deletes what each launch's own authority
-    /// names in Credential Manager and the fixed names the run recorded absent when it began,
-    /// then the gate's instance entry only if it was one of them. After a success it also deletes
-    /// the run's folders; after a failure it keeps them, with the product logs, until the next
-    /// run. Nothing outside the run's root is deleted.
+    /// names in Credential Manager. After a success it also deletes the run's folders; after a
+    /// failure it keeps them, with the product logs, until the next run. Nothing outside the
+    /// run's root is deleted, and the fixed Gate names are left for their owners.
     pub(crate) fn finish(self, result: Result<()>) -> Result<()> {
         self.finish_with(result, Keep::Folders)
     }
@@ -473,8 +435,8 @@ impl Run {
             return crate::session::combine([
                 result,
                 Err(anyhow!(
-                    "{running:#}; so nothing was deleted: the gate's key entries may stay in \
-                     Credential Manager until the next gate run deletes them, and {}",
+                    "{running:#}; so nothing was deleted: what the launches stored may stay in \
+                     Credential Manager until their own cleanup, and {}",
                     kept(&self.root)
                 )),
             ]);
@@ -700,8 +662,6 @@ enum Keep {
 trait Credentials {
     /// Deletes `target`; one that doesn't exist counts as deleted.
     fn delete(&mut self, target: &str) -> Result<()>;
-    /// Whether `target` exists now; reads no secret.
-    fn exists(&mut self, target: &str) -> Result<bool>;
 }
 
 struct CredentialManager;
@@ -715,76 +675,18 @@ impl Credentials for CredentialManager {
             Err(_) => bail!("couldn't delete {target} from Credential Manager"),
         }
     }
-
-    fn exists(&mut self, target: &str) -> Result<bool> {
-        platform::credential_present(target)
-    }
 }
 
-/// The fixed Credential Manager names a gate run may delete, the instance one for `session`.
-fn fixed_targets(session: u32) -> [String; 3] {
-    [
-        anthropic_staging_target(GATE.credential_service),
-        anthropic_key_target(GATE.credential_service),
-        instance_target(GATE.instance_service, session),
-    ]
-}
-
-/// Records in the run's root which fixed names Credential Manager already held when it began,
-/// for `session`. Cleanup deletes only the others: a name that was there first belongs to an
-/// earlier context, which this run can't prove it owns.
-fn record_fixed(root: &Path, store: &mut impl Credentials, session: u32) -> Result<()> {
-    let mut lines = Vec::new();
-    for target in fixed_targets(session) {
-        let state = if store.exists(&target)? {
-            "present"
-        } else {
-            "absent"
-        };
-        lines.push(format!("{state} {target}"));
-    }
-    let mut record = lines.join("\n");
-    record.push('\n');
-    fs::write(root.join(FIXED), record).context("recording the fixed credential names")
-}
-
-/// The fixed names the run recorded absent when it began, and so may have made itself. A root
-/// with no record, an older run or one stopped before writing it, owns none of them.
-fn owned_fixed(root: &Path) -> Vec<String> {
-    let Ok(record) = fs::read_to_string(root.join(FIXED)) else {
-        return Vec::new();
-    };
-    record
-        .lines()
-        .filter_map(|line| line.strip_prefix("absent "))
-        .map(str::to_owned)
-        .collect()
-}
-
-/// Deletes each launch's legacy generation targets and removes its folder unless kept, and the
-/// fixed names this run recorded absent at its start. Inline authorities with cleanup still owed
-/// keep their folders and entries: this tool can't prove custody of those records. One refused
-/// launch does not stop cleanup of the others.
+/// Deletes each launch's legacy generation targets and removes its folder unless kept. Inline
+/// authorities with cleanup still owed keep their folders and entries: this tool can't prove
+/// custody of those records. One refused launch does not stop cleanup of the others. Fixed Gate
+/// names outside these authorities are never deleted: a forced kill may leave them, and their
+/// owners retract them.
 fn remove_entries(root: &Path, store: &mut impl Credentials, keep: Keep) -> Result<()> {
     let mut kept = Vec::new();
-    for target in owned_fixed(root) {
-        let deleted = store.exists(&target).and_then(|exists| {
-            if exists {
-                store.delete(&target)
-            } else {
-                Ok(())
-            }
-        });
-        if let Err(error) = deleted {
-            kept.push(format!("{error:#}"));
-        }
-    }
     for launch in fs::read_dir(root)? {
         let launch = launch?.path();
-        if matches!(
-            launch.file_name().and_then(|name| name.to_str()),
-            Some(MARKER | FIXED)
-        ) {
+        if launch.file_name() == Some(MARKER.as_ref()) {
             continue;
         }
         if let Err(error) = remove_launch(&launch, store, keep) {
@@ -799,11 +701,9 @@ fn remove_entries(root: &Path, store: &mut impl Credentials, keep: Keep) -> Resu
     if keep == Keep::Folders {
         return Ok(());
     }
-    for record in [MARKER, FIXED] {
-        let file = root.join(record);
-        if file.try_exists()? {
-            fs::remove_file(file)?;
-        }
+    let marker = root.join(MARKER);
+    if marker.try_exists()? {
+        fs::remove_file(marker)?;
     }
     fs::remove_dir(root).with_context(|| format!("deleting {}", root.display()))
 }
@@ -959,10 +859,6 @@ mod tests {
             self.0.remove(target);
             Ok(())
         }
-
-        fn exists(&mut self, target: &str) -> Result<bool> {
-            Ok(self.0.contains(target))
-        }
     }
 
     pub(crate) fn assert_claim_after_refusal(dir: &Path, body: impl FnOnce(&Path) -> Result<()>) {
@@ -987,24 +883,6 @@ mod tests {
             .expect("next gate run can claim and recover");
         assert!(!first.exists());
         end(&next, &lock, Ok(()), &mut store, Keep::Nothing).unwrap();
-    }
-
-    /// Refuses to delete one target, as a locked Credential Manager entry would.
-    struct Refusing(BTreeSet<String>, &'static str);
-
-    impl Credentials for Refusing {
-        fn delete(&mut self, target: &str) -> Result<()> {
-            ensure!(
-                target != self.1,
-                "couldn't delete {target} from Credential Manager"
-            );
-            self.0.remove(target);
-            Ok(())
-        }
-
-        fn exists(&mut self, target: &str) -> Result<bool> {
-            Ok(self.0.contains(target))
-        }
     }
 
     const REFUSAL: &str = "a gate tool runs only as the gate identity: cargo run --release \
@@ -1385,6 +1263,9 @@ mod tests {
             "Kumochi Dev/gen/host/07070707070707070707070707070707/0",
             "Kumochi/gen/host/07070707070707070707070707070707/0",
             "Kumochi Gate/gen/host/07070707070707070707070707070707/64",
+            "anthropic-key-staged.Kumochi Gate",
+            "anthropic-key.Kumochi Gate",
+            "capability-7.Kumochi Gate instance",
             "anthropic-key-staged.Kumochi Dev",
             "anthropic-key.Kumochi",
         ];
@@ -1400,56 +1281,23 @@ mod tests {
     }
 
     #[test]
-    fn fixed_names_are_deleted_only_when_the_run_recorded_them_absent() {
+    fn fixed_gate_names_are_never_deleted() {
         let dir = scratch::dir("gate-fixed");
         let root = dir.join("run");
         fs::create_dir(&root).expect("run root");
-        let [staged, saved, instance] = fixed_targets(7);
-        let mut store = Fake([staged.clone()].into());
-        record_fixed(&root, &mut store, 7).expect("recorded before any launch");
-        assert_eq!(
-            fs::read_to_string(root.join(FIXED)).expect("record"),
-            format!("present {staged}\nabsent {saved}\nabsent {instance}\n")
-        );
-        // The run's launch then saves a key and takes the instance capability.
-        store.0.insert(saved);
-        store.0.insert(instance);
-        remove_entries(&root, &mut store, Keep::Nothing).expect("cleaned up");
+        let names = [
+            "anthropic-key-staged.Kumochi Gate",
+            "anthropic-key.Kumochi Gate",
+            "capability-7.Kumochi Gate instance",
+            "anthropic-key.Kumochi",
+            "capability-7.Kumochi instance",
+        ];
+        let mut store = Fake(names.map(str::to_owned).into());
+        remove_entries(&root, &mut store, Keep::Nothing).expect("nothing to clean up");
         assert_eq!(
             store.0,
-            [staged].into(),
-            "a name there before the run is left; the ones the run made are deleted"
-        );
-
-        let root = dir.join("no-record");
-        fs::create_dir(&root).expect("run root");
-        let mut store = Fake(["anthropic-key.Kumochi Gate".to_owned()].into());
-        remove_entries(&root, &mut store, Keep::Nothing).expect("nothing recorded, nothing owned");
-        assert_eq!(store.0.len(), 1, "no record proves no fixed name");
-    }
-
-    #[test]
-    fn a_failed_fixed_delete_is_named_and_does_not_skip_the_others() {
-        let root = scratch::dir("gate-refused-delete");
-        Folders::create(&root.join("app")).expect("a launch that stored nothing");
-        let staged = "anthropic-key-staged.Kumochi Gate";
-        let saved = "anthropic-key.Kumochi Gate";
-        fs::write(
-            root.join(FIXED),
-            format!("absent {staged}\nabsent {saved}\n"),
-        )
-        .expect("the run's record");
-        let mut store = Refusing([staged.to_owned(), saved.to_owned()].into(), staged);
-        let error = remove_entries(&root, &mut store, Keep::Nothing).expect_err("one is left");
-        assert_eq!(store.0, [staged.to_owned()].into());
-        assert_eq!(
-            format!("{error:#}"),
-            "kept for a manual cleanup: couldn't delete anthropic-key-staged.Kumochi Gate from \
-             Credential Manager"
-        );
-        assert!(
-            root.is_dir(),
-            "the root stays, so the next run deletes what is left"
+            names.map(str::to_owned).into(),
+            "a fixed name belongs to its owner, not to the run"
         );
     }
 

@@ -110,16 +110,17 @@ tasks:
                     release idle CPU/private bytes on the reference machine (default 60s)
                     refuses existing product processes; normal-priority launch,
                     30s settle, GetProcessTimes + private bytes, bounded autoquit;
-                    --panel and --paint-check run GPUI's instrumented dock check and
-                    refuse on a NativeShell (--nsh) pair;
+                    --panel adds GPUI's --smoke and opens its panel; --paint-check
+                    adds GPUI's --input-diagnostics and --settle-after-ms and
+                    requires no dock frame from the settle to Quit; both refuse on
+                    a NativeShell (--nsh) pair;
                     CPU is percent of one core, not the whole machine;
                     three 2s saturated-thread trials calibrate the highest cycle rate
                     before launch; cycles CPU is the gate, GetProcessTimes stays beside it
                     baseline builds that checkout's images and closes its own shell window
                     prebuilt verifies sibling release Gate images and never starts Cargo
                     --nsh: the pinned pair is NativeShell's, which takes only the quit
-                    deadline; panel opens the GPUI shell's panel before settling,
-                    the GPUI shell must paint no dock frame from the settle to Quit
+                    deadline
   bench render      the renderer's hand-over measurement in release on the default adapter:
                     direct present, thread-less turn and stage thread, paced at the refresh
   bench painter     the painter's owner-thread measurement in release: recording alone

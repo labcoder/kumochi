@@ -37,9 +37,7 @@ pub(in crate::gate) fn run(mut args: impl Iterator<Item = String>) -> Result<()>
     };
     super::retained_run(std::iter::once(transcript), Run::finish, |output, run| {
         let images = match prepared {
-            Some((pins, release)) => {
-                Images::prepared(run, &release, pins, crate::hermetic::Shell::Gpui)
-            }
+            Some((pins, release)) => Images::prepared(run, &release, pins),
             None => Images::build(run),
         }?;
         batch(output, &images)
