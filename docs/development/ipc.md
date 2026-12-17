@@ -394,8 +394,8 @@ the window.
 
 `HeldScreen::Unsent` (tag 4) is appended for history only: a held turn whose picture never left,
 since no request carrying it was written. It replaces the cleared mark, so a page reads it as a
-held turn with no picture icon and no line, and a repeat of it says Try again without the
-screenshot. No `HoldScreen` carries it, and an older reader can't decode the nested tag; the
+held turn with no picture icon and no line, and a Try again repeat of it says Try again without
+the screenshot. No `HoldScreen` carries it, and an older reader can't decode the nested tag; the
 build-id handshake keeps those binaries apart.
 
 `SettingsOp::SetShowScreen` (tag 15) is appended and `SettingsView` gains `show_screen`, under
