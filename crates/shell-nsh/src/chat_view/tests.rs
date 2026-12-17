@@ -703,6 +703,37 @@ impl Mounted {
         words
     }
 
+    /// The mounted text node whose words contain `needle`.
+    fn word(&self, needle: &str) -> NodeId {
+        self.text
+            .iter()
+            .find_map(|(&id, text)| {
+                (!text.text.is_empty()
+                    && self.core.measure(id).is_some()
+                    && text.text.contains(needle))
+                .then_some(id)
+            })
+            .unwrap_or_else(|| panic!("no mounted text has {needle:?}"))
+    }
+
+    /// `node` and each ancestor above it, nearest first.
+    fn above(&self, node: NodeId) -> Vec<NodeId> {
+        let mut chain = vec![node];
+        while let Some(parent) = self.parents.get(chain.last().expect("a node")) {
+            chain.push(*parent);
+        }
+        chain
+    }
+
+    /// The nearest ancestor `a` shares with `b`.
+    fn shared(&self, a: NodeId, b: NodeId) -> NodeId {
+        let above = self.above(b);
+        self.above(a)
+            .into_iter()
+            .find(|node| above.contains(node))
+            .expect("a mounted tree reaches one root")
+    }
+
     fn button(&self, label: &str) -> Option<NodeId> {
         let mut path = Vec::new();
         self.text.iter().find_map(|(&id, text)| {
@@ -3634,6 +3665,11 @@ fn a_multipart_answers_card_shows_only_under_the_part_that_linked_it() {
             .count(),
         1,
         "one card, under the part that linked it: {words:?}"
+    );
+    let owner = m.shared(m.word("final.example"), m.word("Then the link"));
+    assert!(
+        !m.above(m.word("First the plan.")).contains(&owner),
+        "the card is under part 2's row, not part 1's"
     );
 }
 
