@@ -175,10 +175,11 @@ are released. Partial I/O shares one two-second deadline. The leaf's monitor enf
 deadline through completion of the ACK, including a stalled code check. Each helper's admission
 can be attempted only once. An admission failure goes through the usual abandon-and-reap path:
 only a confirmed exit permits a replacement, and retirement can end a child during the exchange.
-The admission socket closes
-before the first request, so the two framing pipes keep their existing EOF behavior. Windows
-continues to admit workers through its Job Object. No Mac worker route uses the seat yet;
-the signed composition must pass before activation. A stopped leaf still cannot run its watch.
+When Darwin refuses a receive-timeout change after the peer closes, a nonblocking read can still
+take the queued ACK or observe EOF without extending the deadline.
+The admission socket closes before the first request, so the framing pipes keep their EOF
+behavior. Windows continues to admit workers through its Job Object. No Mac worker route uses
+the seat yet; signed composition must pass before activation. A stopped leaf still cannot run its watch.
 
 ### The helpers lock
 
