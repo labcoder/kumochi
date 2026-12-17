@@ -3483,6 +3483,10 @@ fn a_stopped_tasks_note_reads_its_words_and_carry_on_sends_its_event() {
     assert!(m.words().contains(&busy));
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one click through the menu, one answer, and what the row shows"
+)]
 #[test]
 fn a_load_preview_click_shows_the_answered_host_and_title_without_remounting_its_row() {
     use kumochi_protocol::preview::PreviewText;
