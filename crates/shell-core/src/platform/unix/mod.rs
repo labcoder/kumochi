@@ -23,8 +23,6 @@ pub(super) mod core_dumps;
 pub(super) mod instance;
 #[cfg(target_os = "macos")]
 pub(super) mod leg;
-#[cfg(all(target_os = "macos", test))]
-mod link_tests;
 #[cfg_attr(
     not(target_os = "macos"),
     expect(dead_code, reason = "only the Mac starts a brain on a pair")
@@ -46,5 +44,3 @@ pub(super) mod pair;
     reason = "the ring's slots are shared with the audio IO thread"
 )]
 pub(super) mod ring;
-#[cfg(all(any(test, feature = "test-support"), target_os = "macos"))]
-pub(super) mod wipes;

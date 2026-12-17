@@ -15,9 +15,9 @@ use kumochi_protocol::constants::{BRAIN_EXIT_BUSY, SESSION_READY};
 use kumochi_protocol::message::{AudioSession, ControlToBrain};
 use kumochi_session::Channel;
 
-use super::child::NotStarted;
-use super::leg::tests::{Commit, SECRET, ends, respond, scripted};
-use super::pair::ShellEnds;
+use super::super::child::NotStarted;
+use super::super::pair::ShellEnds;
+use super::tests::{Commit, SECRET, ends, respond, scripted};
 use crate::instance::FirstTouchError;
 use crate::link::{
     DrawingText, LinkEvent, LinkHandle, LinkState, QuitEnd, QuitEnding, QuitOutcome,

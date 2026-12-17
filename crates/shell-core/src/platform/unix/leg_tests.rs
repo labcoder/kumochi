@@ -16,7 +16,7 @@ use kumochi_session::{
 };
 
 use super::super::child::NotStarted;
-use super::super::wipes;
+use super::wipes;
 use super::*;
 use crate::instance::FirstTouchError;
 use crate::link::DrawingText;

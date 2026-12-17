@@ -487,7 +487,7 @@ impl Drop for Secret {
 
 #[cfg(any(test, feature = "test-support"))]
 fn record_wipe(bytes: &[u8]) {
-    super::wipes::record(bytes);
+    wipes::record(bytes);
 }
 
 #[cfg(not(any(test, feature = "test-support")))]
@@ -561,8 +561,14 @@ pub(crate) fn initiate(
 }
 
 #[cfg(test)]
+#[path = "link_tests.rs"]
+mod link_tests;
+#[cfg(test)]
 #[path = "leg_tests.rs"]
 pub(super) mod tests;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "wipes.rs"]
+mod wipes;
 
 #[cfg(all(test, debug_assertions))]
 #[path = "leg_credit_tests.rs"]
