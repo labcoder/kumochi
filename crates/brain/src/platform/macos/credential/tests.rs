@@ -242,7 +242,7 @@ fn attributes(accounts: &[Option<&str>]) -> CFRetained<CFArray<CFType>> {
             }
         })
         .collect();
-    let objects: Vec<&CFType> = dictionaries.iter().map(|item| item.as_ref()).collect();
+    let objects: Vec<&CFType> = dictionaries.iter().map(AsRef::as_ref).collect();
     CFArray::from_objects(&objects)
 }
 

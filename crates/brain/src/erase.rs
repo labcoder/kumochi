@@ -299,7 +299,7 @@ pub(crate) fn run<S: CredentialStore>(
                 .is_ok_and(|metadata| metadata.len() == 0)
         }),
         kept: kept.as_deref(),
-        settings_here: matches!(profile.settings, Settings::Local),
+        settings: &profile.settings,
     };
     let pass = settle(Instant::now() + SETTLE, || {
         let mut pass = Pass::default();
@@ -424,8 +424,8 @@ struct Rules<'a> {
     empty_claude_lock: bool,
     /// None: the models can't be told apart, so they stay.
     kept: Option<&'a [VoicePart]>,
-    /// The settings share the local folder, so its sweep treats them as the roaming one does.
-    settings_here: bool,
+    /// Where the settings are: in the local folder, its sweep treats them as the roaming one does.
+    settings: &'a Settings,
 }
 
 /// How an entry is deleted: through checked handles, or unlinked at once even while another
@@ -477,8 +477,8 @@ fn sweep_local(local: &Path, rules: &Rules<'_>, pass: &mut Pass) {
             || (category == Category::ClaudeSignIn && !rules.claude)
         {
             pass.remaining.add(category);
-        } else if rules.settings_here && starts(&name, CONFIG_FILE) {
-            sweep_setting(&path, is(&name, CONFIG_FILE), rules.kept, pass);
+        } else if matches!(rules.settings, Settings::Local) && starts(&name, CONFIG_FILE) {
+            sweep_setting(&path, rules.kept, pass);
         } else if is(&name, MODELS_DIR) {
             match rules.kept {
                 None => {}
@@ -574,21 +574,21 @@ fn sweep_roaming(roaming: &Path, kept: Option<&[VoicePart]>, pass: &mut Pass) {
             pass.remaining.add(Category::Settings);
             continue;
         };
-        let config = entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| is(name, CONFIG_FILE));
-        sweep_setting(&entry.path(), config, Some(kept), pass);
+        sweep_setting(&entry.path(), Some(kept), pass);
     }
 }
 
 /// Deletes one settings entry, except the kept models' listing; settings whose models can't be
 /// told apart stay with them.
-fn sweep_setting(path: &Path, config: bool, kept: Option<&[VoicePart]>, pass: &mut Pass) {
+fn sweep_setting(path: &Path, kept: Option<&[VoicePart]>, pass: &mut Pass) {
     let Some(kept) = kept else {
         pass.remaining.add(Category::Settings);
         return;
     };
+    let config = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| is(name, CONFIG_FILE));
     if config && !kept.is_empty() {
         // Its listing is all that says what's kept, so one that differs stays, reported.
         if !only_listing(path, kept) {

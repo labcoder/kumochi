@@ -115,7 +115,10 @@ pub(crate) fn lists_owned(
     names: [&str; 2],
     outside: &str,
 ) {
-    assert!(names.iter().all(|name| name.starts_with(prefix)) && !outside.starts_with(prefix));
+    assert!(
+        names.iter().all(|name| name.starts_with(prefix)) && !outside.starts_with(prefix),
+        "the names are listed under the prefix and the outside name isn't"
+    );
     let listed = |store: &dyn CredentialStore| -> Vec<String> {
         store
             .owned(prefix)
