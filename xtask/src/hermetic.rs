@@ -176,19 +176,17 @@ pub(crate) fn build(
     checkout: Option<&Path>,
 ) -> Result<(PathBuf, Duration)> {
     let started = Instant::now();
-    let target = std::env::current_exe()?
-        .parent()
-        .and_then(Path::parent)
-        .context("xtask is not in a Cargo profile folder")?
-        .join(if checkout.is_some() {
-            "gate-baseline"
-        } else {
-            "gate"
-        });
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .context("xtask is in the workspace")?;
     let root = checkout.unwrap_or(workspace);
+    let target = crate::gate_target::gate_target(
+        std::env::current_exe()?
+            .parent()
+            .and_then(Path::parent)
+            .context("xtask is not in a Cargo profile folder")?,
+        root,
+    );
     let mut cargo = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cargo.args([
         "build",
