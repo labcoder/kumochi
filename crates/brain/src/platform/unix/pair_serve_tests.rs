@@ -148,6 +148,10 @@ fn reported(seen: &mpsc::Receiver<async_mpsc::UnboundedReceiver<Seen>>) -> Vec<S
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one authenticated exchange observes both sides of the startup and close barriers"
+)]
 async fn maintenance_reports_erasing_on_the_pair_while_the_first_attempt_is_blocked() {
     use kumochi_protocol::message::{EraseState, ShellTuning};
     use tokio::sync::oneshot;
