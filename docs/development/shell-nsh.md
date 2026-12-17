@@ -93,10 +93,11 @@ in the lock's storage, keeps both (`Admitted`) in the backend's slot and logs `s
 releases the lock at once, a log refusal's included, and the link ends `Failed`. The slot fills once.
 A later brain's READY checks the held lock's folders again (`InstanceLock::check`) instead: a root
 that still passes answers Ok with no second log or `shell started`, and a moved or replaced one
-refuses while the slot keeps the original lock. After the quit nothing fills it. For now a Normal
-start doesn't relaunch, so it offers no Retry: its `Failed` quits, unless it names a recovery of
-its own, and so does an erase, which ends it `Lost`; the owner opens the app again (a `shortcut:`
-until NativeShell's restart takes the erase). When the link reports `Failed`, the shell reads
+refuses while the slot keeps the original lock. After the quit nothing fills it. A Normal start
+relaunches a lost brain once and then offers Retry, as on Windows. The drawing replay doesn't
+relaunch, so it offers no Retry: its `Failed` quits, unless it names a recovery of its own. An
+erase ends the link `Lost` and the owner opens the app again (a `shortcut:` until NativeShell's
+restart takes the erase). When the link reports `Failed`, the shell reads
 `LinkHandle::reason` once and the peek names a refusal that has its own recovery (78, 79, 80) with
 a short line from `locales/en/`; anything else keeps the plain failure line, and Busy and a full
 store keep their own states. A link without Retry that fails with such a recovery doesn't quit:

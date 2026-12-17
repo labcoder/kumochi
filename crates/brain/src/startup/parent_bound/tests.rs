@@ -618,8 +618,16 @@ fn ordinary_is_ready_only_where_parent_bound_is_supported() {
     assert_eq!(Ordinary::production(StartMode::Normal).ready(), expected);
 }
 
+/// Production's budget with no live-budget variable, as the Mac shell starts the brain: run in a
+/// child without the runner's variable. Mutation: leave the cap in.
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn an_ordinary_start_allows_every_model_request_of_one_run() {
+    if crate::test_support::ran_in_child(
+        "startup::parent_bound::tests::an_ordinary_start_allows_every_model_request_of_one_run",
+    ) {
+        return;
+    }
     let ordinary = Ordinary::production(StartMode::Normal);
     let shared = ordinary.budget.clone();
     // OSC-1795's shape: the drawing round, then the round carrying its tool result.

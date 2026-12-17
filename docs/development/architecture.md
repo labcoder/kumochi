@@ -293,8 +293,10 @@ platforms have no pair to make one, and the tests drive the same root with a fak
 | A refusal before serving | that refusal: `Unsupported`, `Busy`, `Untrusted`, `Retired`, `EraseOwed` or `Refused` |
 
 The production prerequisites, `Ordinary`, are ready only where the support table admits
-parent-bound: the macOS Dev build. Everywhere else they refuse at `ready`, and the
-support table refuses before that anyway. On the Mac:
+parent-bound: macOS. Everywhere else they refuse at `ready`, and the support table refuses before
+that anyway. The edition is a separate, earlier check: the entry admits only the Dev identity
+(`admits_parent_bound`), so a Gate or Release brain exits 69 before it takes its descriptors.
+On the Mac:
 
 - `preflight` checks the names earlier builds wrote are absent from the Keychain, only after
   authentication, so an unverified caller learns nothing of the brain's credential group
