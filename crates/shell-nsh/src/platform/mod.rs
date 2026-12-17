@@ -429,6 +429,13 @@ pub(crate) trait Aids {
 
 /// What a permissions backend tells the pump, once per call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    all(not(target_os = "macos"), not(test)),
+    expect(
+        dead_code,
+        reason = "only the Mac's backend reads or asks for a permission"
+    )
+)]
 pub(crate) enum GrantReport {
     /// A read's answer, none when it failed.
     Read(Grant, ReadId, Option<Seen>),

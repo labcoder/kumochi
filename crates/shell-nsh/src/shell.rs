@@ -911,7 +911,9 @@ impl Shell {
 
     fn with_chat(link: LinkHandle, chat: chat::Chat, cuts: CutView) -> Self {
         let prefs = Settings::default();
-        let shortcut = ShortcutSection::project(&prefs.shortcut, KeysState::Armed);
+        let grants = Self::usable_grants(<crate::platform::Os as crate::platform::Host>::REPORT);
+        let shortcut = ShortcutSection::project(&prefs.shortcut, KeysState::Armed)
+            .granting(grants.row(kumochi_shell_core::grants::Grant::Keys));
         Self {
             link,
             pulls: pointer::PullTarget::default(),
@@ -939,7 +941,7 @@ impl Shell {
             devices: voice_settings::Devices::for_host(),
             sample: voice_settings::Sample::default(),
             check: check::CheckOwner::default(),
-            grants: Self::usable_grants(<crate::platform::Os as crate::platform::Host>::REPORT),
+            grants,
             grant_page: None,
             linked: Told::UNLINKED.facts.link,
             kumo: Told::UNLINKED,
