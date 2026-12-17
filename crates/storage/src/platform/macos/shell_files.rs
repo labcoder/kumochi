@@ -218,6 +218,25 @@ impl AdmittedLock {
         Ok(len)
     }
 
+    /// Opens or creates the private `.lock` basename `name` in the Support folder that holds this
+    /// lock's product folder, through the held chain, checked before and after, following no link.
+    /// It's a plain `File` that closes on drop: nothing here locks or unlocks it. Moving,
+    /// replacing or recreating the product folder leaves it where it is, so every product folder
+    /// of the edition under that Support folder meets the same file.
+    ///
+    /// # Errors
+    /// A name that isn't one `.lock` component, a chain that no longer passes, a moved product
+    /// folder included, a link or unsafe object at the name, and creation or open failure.
+    pub fn open_edition_lock(&self, name: &str) -> Result<File, AcquisitionError> {
+        let name = basename(name)?;
+        if !name.to_bytes().ends_with(b".lock") {
+            return Err(Untrusted::Unsafe.into());
+        }
+        let held = &self.directories;
+        let support = held.private_start.checked_sub(1).ok_or(Untrusted::Io)?;
+        held.open_private(support, &name, libc::O_RDWR, true)
+    }
+
     /// A close-on-exec duplicate of the held product folder's descriptor, once the chain passes
     /// its check: the narrow loan a held store binds its files to.
     ///

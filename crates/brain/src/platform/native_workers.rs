@@ -39,7 +39,7 @@ pub(crate) fn prepare(
     setting: ClaudeSetting,
     mode: Mode,
 ) -> Result<(Arc<Job>, Prepared), BrainError> {
-    kernel_contained(mode)?;
+    contained(mode, ContainmentTier::Kernel)?;
     let models = super::data_dir().map(|data| data.join(kumochi_protocol::voice::MODELS_DIR));
     let stuck = models
         .as_deref()
@@ -55,13 +55,12 @@ pub(crate) fn prepare(
     ))
 }
 
-/// First in `prepare`, so a mode without Job containment, a parent-bound Group included,
-/// removes nothing and starts no worker.
-pub(crate) fn kernel_contained(mode: Mode) -> Result<(), BrainError> {
-    if super::containment(mode) == Containment::RuntimeEnabled(ContainmentTier::Kernel) {
-        Ok(())
-    } else {
-        Err(BrainError::Helpers(io::ErrorKind::Unsupported.into()))
+/// Whether `mode`'s runtime-enabled tier meets `need`, before any effect. First in `prepare`,
+/// which needs Kernel, so a parent-bound Group removes nothing and starts no worker there.
+pub(crate) fn contained(mode: Mode, need: ContainmentTier) -> Result<(), BrainError> {
+    match super::containment(mode) {
+        Containment::RuntimeEnabled(tier) if tier.holds(need) => Ok(()),
+        _ => Err(BrainError::Helpers(io::ErrorKind::Unsupported.into())),
     }
 }
 
@@ -209,15 +208,33 @@ fn claude_host(_: Arc<AtomicBool>, _: &Arc<Job>, _: &Path) -> Option<Host> {
 #[cfg(test)]
 #[test]
 fn only_job_containment_admits_native_workers() {
+    use ContainmentTier::{Group, Kernel};
+
+    assert_eq!(
+        [
+            (Kernel, Kernel),
+            (Kernel, Group),
+            (Group, Kernel),
+            (Group, Group)
+        ]
+        .map(|(tier, need)| tier.holds(need)),
+        [true, true, false, true],
+        "Kernel holds Group; Group holds only Group"
+    );
     for mode in [Mode::Detached, Mode::ParentBound] {
-        let admitted =
-            super::containment(mode) == Containment::RuntimeEnabled(ContainmentTier::Kernel);
-        let result = kernel_contained(mode);
-        assert_eq!(result.is_ok(), admitted, "{mode:?}");
-        if !admitted {
-            assert!(
-                matches!(result, Err(BrainError::Helpers(error)) if error.kind() == io::ErrorKind::Unsupported)
-            );
+        for need in [Kernel, Group] {
+            let admitted = match super::containment(mode) {
+                Containment::RuntimeEnabled(Kernel) => true,
+                Containment::RuntimeEnabled(Group) => need == Group,
+                Containment::Staged(_) | Containment::Unsupported => false,
+            };
+            let result = contained(mode, need);
+            assert_eq!(result.is_ok(), admitted, "{mode:?} needing {need:?}");
+            if !admitted {
+                assert!(
+                    matches!(result, Err(BrainError::Helpers(error)) if error.kind() == io::ErrorKind::Unsupported)
+                );
+            }
         }
     }
 }
