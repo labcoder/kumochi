@@ -77,14 +77,21 @@ impl Shell {
             .take_if(|panel| panel.wait.opening() == opening);
     }
 
-    pub(super) fn retry_panel_placement(&mut self, opening: u64) {
-        if let Some(panel) = self
-            .panel_placement
-            .as_mut()
-            .filter(|panel| panel.wait.opening() == opening && !panel.wait.held())
+    pub(super) fn panel_placement_rejected(&mut self, opening: u64, now: Instant) {
+        if self
+            .panel()
+            .is_some_and(|panel| panel.opening.id() == opening)
+            && let Some(panel) = self
+                .panel_placement
+                .as_mut()
+                .filter(|panel| panel.wait.opening() == opening)
         {
-            panel.wait.rejected();
-            self.drive(|driver| driver.reserve_panel(Some(opening)));
+            if !panel.wait.held() {
+                panel.wait.rejected();
+                self.drive(|driver| driver.reserve_panel(Some(opening)));
+            }
+        } else {
+            self.typed(TypingEvent::Unstarted(opening), now);
         }
     }
 

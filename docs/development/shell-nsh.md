@@ -1655,9 +1655,10 @@ for share a pose stamp: even a work-area change that keeps the same logical stag
 Shell-core's `stage::admission` waits for a complete positive presentation of the current clear
 pose. Submission and dropped, partial or stale answers do not release it. Both native docks check
 the permit's opening and geometry before granting glass or input. If a dock moved, it rejects the
-offer once; the pump waits for fresh proof or the original deadline. At 100 ms the opening
-proceeds even without proof. Hide, loss of the dock, quit, or a revoked shortcut cancel the held
-opening. A known empty or disjoint pose needs no paint wait. The receipt proves a successful
+offer once; the pump waits for fresh proof or the original deadline. If Hide or dock loss reaches
+the pump first, the rejection settles that ticket without waiting for a native hide. At 100 ms
+the opening proceeds even without proof. Hide, loss of the dock, quit, or a revoked shortcut cancel
+the held opening. A known empty or disjoint pose needs no paint wait. The receipt proves a successful
 surface present, not when the window system first composed the panel and drawing together on-screen.
 
 A 60-point header sits over the glass: Kumo's place (the overlay draws him there), the Chat,

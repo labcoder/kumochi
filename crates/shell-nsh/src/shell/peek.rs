@@ -635,7 +635,7 @@ impl Shell {
     pub(super) fn typed(&mut self, event: TypingEvent, now: Instant) -> Option<Request> {
         let (id, report) = match event {
             TypingEvent::PlacementChanged(id) => {
-                self.retry_panel_placement(id);
+                self.panel_placement_rejected(id, now);
                 return None;
             }
             TypingEvent::Unstarted(id) => {
