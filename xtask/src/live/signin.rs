@@ -330,6 +330,7 @@ mod tests {
             appearance: kumochi_protocol::message::AppearanceSettings::default(),
             microphone: None,
             warn_on_working_quit: true,
+            help_instructions: None,
         };
         let row = ThreadRow {
             id: ThreadId(2),

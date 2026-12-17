@@ -76,6 +76,7 @@ fn settings_modes() -> (SettingsView, SettingsView) {
         appearance: kumochi_protocol::message::AppearanceSettings::default(),
         microphone: None,
         warn_on_working_quit: true,
+        help_instructions: None,
     };
     let on = SettingsView {
         talk_back: true,
