@@ -3197,6 +3197,9 @@ fn a_readers_turn_is_revealed_once_its_own_read_lands() {
             open: Open::Overview,
         })
     );
+    // A turn from a page that is gone reads nothing, so it records nothing.
+    scrolled(&mut shell, &visit, &first, Turn::More);
+    assert_eq!(reads(&sent), []);
     // The reveal is spent: the next turn starts with no token of its own yet.
     scrolled(&mut shell, &visit, &landed, Turn::Previous);
     let next = offered(&mut shell).expect("the turns wait");
@@ -3208,6 +3211,36 @@ fn a_readers_turn_is_revealed_once_its_own_read_lands() {
             open: Open::Overview,
         })
     );
+}
+
+/// A turn still out when the tab is left is never revealed on return: neither the away page
+/// landing after it nor the return's own read projects it as landed.
+#[test]
+fn leaving_the_tab_keeps_no_readers_turn_to_reveal() {
+    let (mut shell, visit, _sent) = tasks_shown();
+    paged(&mut shell, 1, 4, (None, Some(edge(4))));
+    let first = offered(&mut shell).expect("More tasks on the first page");
+    scrolled(&mut shell, &visit, &first, Turn::More);
+    let out = offered(&mut shell).expect("the turns wait");
+    assert!(out.turned.is_some());
+    let at = Instant::now();
+    let _ = shell.native(NativeEvent::Tasks(visit.clone(), TasksInput::Leave), at);
+    shell.chat_settle(at);
+    let _ = shell.native(
+        NativeEvent::Tasks(visit, TasksInput::Enter(String::new())),
+        at,
+    );
+    shell.chat_settle(at);
+    // The turn's read lands after the return, at the seek the turn asked for.
+    paged(&mut shell, 2, 3, (Some(edge(3)), None));
+    paged(&mut shell, 3, 4, (None, Some(edge(4))));
+    let landed: Vec<_> = cards_posted(&mut shell, at)
+        .into_iter()
+        .filter_map(|cards| cards.pager)
+        .filter_map(|pager| pager.turned)
+        .filter(|turned| turned.landed)
+        .collect();
+    assert_eq!(landed, [], "a turn left behind is not revealed on return");
 }
 
 /// Mutation: reveal a page another read landed, or keep the reader's turn after its read failed.

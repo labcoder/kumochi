@@ -383,6 +383,11 @@ impl Pump {
         }
     }
 
+    /// The tab is left: a turn still out is dropped, so a return never reveals it.
+    pub(super) fn left(&mut self) {
+        self.turned = None;
+    }
+
     /// The reader turned to `seek` from `offered`: the page that lands is revealed, once.
     pub(super) fn turning(&mut self, turn: Turn, offered: Paging, seek: TaskSeek, open: Open) {
         self.turned = Some(Sent {

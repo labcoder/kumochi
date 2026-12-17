@@ -394,6 +394,8 @@ impl Model {
 
     fn leave_tasks(&mut self) {
         self.tasks = None;
+        // A turn still out is not the next visit's to reveal.
+        self.overview.left();
         // The intent outlives the visit, so an open task's history waits for the return.
         self.browse.pause();
         self.intend(Tab::Chat);

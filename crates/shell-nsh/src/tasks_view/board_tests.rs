@@ -928,6 +928,19 @@ fn a_reader_at_the_lists_end_turns_to_the_page_after_it_once() {
     );
 }
 
+/// Mutation: turn while a read is out.
+#[test]
+fn a_reader_turns_nothing_while_a_read_is_out() {
+    let (paging, _) = offered(Some(edge(9)), Some(edge(4)));
+    let mut loading = paged(Open::Overview, paging);
+    if let Some(pager) = &mut loading.pager {
+        pager.loading = true;
+    }
+    let (mut core, items) = mounted(loading, 920.0, Part::Overview);
+    let _ = reader_scroll(&mut core, &items, "tasks:page", 600.0, 40.0, 1200.0, 600.0);
+    assert_eq!(SENT.take(), Vec::<TasksInput>::new());
+}
+
 /// Mutation: turn from a page whose read failed, instead of waiting for Retry.
 #[test]
 fn a_reader_on_a_failed_page_waits_for_retry() {
