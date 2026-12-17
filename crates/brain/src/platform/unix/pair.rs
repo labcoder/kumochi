@@ -10,7 +10,9 @@ use std::os::unix::net::UnixStream as StdStream;
 
 use kumochi_protocol::constants::{ProductIdentity, SESSION_READY};
 use kumochi_protocol::frame::{self, Pipe};
-use kumochi_protocol::message::{ControlToBrain, ControlToShell, DataToBrain, Hello, IssueSession};
+use kumochi_protocol::message::{
+    ControlToBrain, ControlToShell, DataToBrain, EraseState, Hello, IssueSession, ShellTuning,
+};
 use kumochi_session::{
     BoundPair, BrainAwaitsInit, Channel, ENVELOPE_LEN, Outgoing, SECRET_LEN, Session, SessionError,
 };
@@ -19,9 +21,12 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
 use super::stream::{self, RecordReader, RecordWriter};
+use crate::ParentBoundError;
+use crate::erase::Models;
 use crate::ipc;
 use crate::runtime::{Brain, Ended, Terminal};
 use crate::shell_process::ShellProcess;
@@ -205,6 +210,51 @@ impl AdmissionPair for InheritedPair {
         by: Instant,
     ) -> impl Future<Output = Ended> {
         serve(greeted, brain, terminal, shell, by)
+    }
+
+    async fn maintain(
+        greeted: &mut Greeted,
+        shell: &ShellProcess,
+        by: Instant,
+        mut erase: impl FnMut(Models) -> JoinHandle<EraseState>,
+    ) -> Result<(), ParentBoundError> {
+        let Greeted { pair, admitted } = greeted;
+        let tuning = ControlToShell::ShellTuning {
+            session: admitted.session,
+            tuning: ShellTuning::default(),
+        };
+        let erasing = ControlToShell::ProfileErase {
+            request: None,
+            state: EraseState::Erasing,
+        };
+        for message in [tuning, erasing] {
+            let frame =
+                frame::encode(&message, Pipe::Control).map_err(|_| ParentBoundError::Refused)?;
+            tune(pair, shell, by, &frame)
+                .await
+                .map_err(|_| ParentBoundError::Refused)?;
+        }
+        let terminal = Terminal::new(pair.pair.subscribe(), shell.loss());
+        let ((input, output), _) = pair.legs().map_err(|_| ParentBoundError::Refused)?;
+        if terminal.fatal().is_some() {
+            return Err(ParentBoundError::Refused);
+        }
+        let mut owed = ipc::maintenance::Owed::new(EraseState::Erasing);
+        owed.start(erase(Models::Keep), None);
+        let mut tap = Tap::default();
+        let served = tokio::select! {
+            biased;
+            () = terminal.wake_on_fatal() => Ok(None),
+            served = ipc::maintenance::serve_frames(input, output, &mut tap, &mut erase, &mut owed, 1) => served,
+        };
+        // The root keeps its custody until a started attempt settles, even on loss or Quit.
+        if owed.running() {
+            owed.finish(1).await;
+        }
+        match served {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) | Err(_) => Err(ParentBoundError::Refused),
+        }
     }
 }
 

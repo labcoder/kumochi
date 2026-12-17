@@ -1453,7 +1453,7 @@ process handle. Before a relaunched shell connects, its watcher reads its code t
 `SHELL_EXIT_REFUSED` is set apart (`Session::before_connecting`): a start the shell refused, with
 no crash count, clear or relaunch ([runs](runs.md#shell-crash-containment)).
 
-A start that finds the marker owed runs the erase's first attempt before it publishes its
+A detached Windows start that finds the marker owed runs the erase's first attempt before it publishes its
 capability, since the erase removes the instance capability it finds. A complete first attempt
 goes straight on to the ordinary start. Otherwise it publishes and serves a maintenance connection:
 the ordinary handshake, then `ProfileErase { request: None, state }` as the erase stands, and
@@ -1477,6 +1477,15 @@ The first ordinary connection after a completed erase in the same process gets
 `ProfileErase { request: None, state: Complete { remote_confirmed, others } }` as its first control frame,
 once. It's kept only in memory: a start that exits before a shell connects loses only that notice.
 A start that didn't erase never sends it.
+
+On the Mac, the parent-bound brain uses the committed pair for maintenance. An owed marker
+diverts startup before the brain log, ordinary store, settings or vault opens. The pair sends
+`ShellTuning` and an unasked `Erasing` before starting the blocking erase, so the shell's
+first-frame deadline does not depend on the file or Keychain operations. The same maintenance
+loop reports the first result without a request and answers any Try again with its request.
+It waits for an accepted attempt to settle before releasing custody, even if the pair is lost.
+After `Complete`, the child exits and the shell normally starts a fresh child without counting a
+crash. That child opens the ordinary profile; the shell, not the child, kept the receipt.
 
 ## The shell's side
 
@@ -1511,7 +1520,11 @@ restarts the shell. A `Complete` is only a notice.
 - **Correlation.** An answer counts only for the request the connection owes. While one is owed, an unasked frame changes nothing.
 - **Classification.** The link marks each `LinkEvent::ProfileErase` with whether its connection is maintenance's, read after the first frame's fence. Only such an event offers a retry. An ordinary request-bearing `Incomplete`, `Erasing` or `Complete` changes nothing.
 - **Losing the connection.** Maintenance outlives a lost connection: the page stays, without its offer or list, until an ordinary snapshot opens the profile.
-- **Complete.** A maintenance `Complete` is a handover (`Opening`). An ordinary connection's unasked `Complete` is the one-time `Notice`, which Welcome shows until the user leaves its first step.
+- **Complete.** A maintenance `Complete` is a handover (`Opening`). `Runs` keeps that receipt
+  through the reconnect and shows it only when a fresh ordinary snapshot opens the profile.
+  An ordinary connection's unasked `Complete` also supplies a receipt, as when the Windows first
+  attempt completed without a maintenance connection. Welcome shows the notice until the user
+  leaves its first step.
 - **Not sent.** A confirmation that never left, because of local work or a link that refused it, is `NotSent`, not the brain's `Failed`.
 
 `link/reader.rs` reads the data pipe. Audio is handled first: queued ingress takes

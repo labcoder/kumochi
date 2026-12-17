@@ -17,10 +17,11 @@ pub(super) struct Erase {
     offers: u64,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 enum Receipt {
     #[default]
     None,
+    Opening(Notice),
     Ready(Notice),
     Spent,
 }
@@ -122,7 +123,7 @@ pub enum Maintenance {
     Retrying,
     /// The brain refused a Try again; the erase is still owed.
     Busy,
-    /// The erase finished: the same brain opens the new profile next.
+    /// The erase finished: the next ordinary connection opens the new profile.
     Opening,
 }
 
@@ -235,6 +236,9 @@ impl Runs {
             return;
         }
         erase.maintenance = None;
+        if let Receipt::Opening(notice) = erase.notice {
+            erase.notice = Receipt::Ready(notice);
+        }
         if !std::mem::replace(&mut connection.opened, true) {
             connection.offer = Offer::Consent;
         }
@@ -339,7 +343,18 @@ impl Runs {
                         Offer::Retry(erase.offers),
                     )
                 }
-                EraseState::Complete { .. } => (Maintenance::Opening, Offer::None),
+                EraseState::Complete {
+                    remote_confirmed,
+                    others,
+                } => {
+                    if !matches!(erase.notice, Receipt::Spent) {
+                        erase.notice = Receipt::Opening(Notice {
+                            remote_confirmed,
+                            others,
+                        });
+                    }
+                    (Maintenance::Opening, Offer::None)
+                }
                 EraseState::Busy
                 | EraseState::Failed
                 | EraseState::TooOld
@@ -368,10 +383,12 @@ impl Runs {
                 if matches!(erase.notice, Receipt::Spent) {
                     return None;
                 }
-                erase.notice = Receipt::Ready(Notice {
-                    remote_confirmed,
-                    others,
-                });
+                if !matches!(erase.notice, Receipt::Opening(_)) {
+                    erase.notice = Receipt::Ready(Notice {
+                        remote_confirmed,
+                        others,
+                    });
+                }
                 return Some(state.into());
             }
             (Some(_), EraseState::Restarting) => return Some(EraseUpdate::Restarting),
@@ -421,7 +438,7 @@ impl Runs {
     pub fn erase_notice(&self) -> Option<Notice> {
         match self.erase.notice {
             Receipt::Ready(notice) => Some(notice),
-            Receipt::None | Receipt::Spent => None,
+            Receipt::None | Receipt::Opening(_) | Receipt::Spent => None,
         }
     }
 

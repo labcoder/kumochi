@@ -549,17 +549,27 @@ fn attempts(
     + Send
     + 'static,
 ) -> impl FnMut(erase::Models) -> tokio::task::JoinHandle<EraseState> {
-    let remote_confirmed = erase::remote_confirmed(profile.data_dir());
+    let remote_confirmed = Arc::new(std::sync::OnceLock::new());
     let lock = Arc::clone(profile);
     move |models| {
         let lock = Arc::clone(&lock);
         let erase_profile = erase_profile.clone();
-        tokio::task::spawn_blocking(move || match erase_profile(&lock, models) {
-            Ok(others) => EraseState::Complete {
-                remote_confirmed,
-                others,
-            },
-            Err(remaining) => EraseState::Incomplete { remaining },
+        let remote_confirmed = Arc::clone(&remote_confirmed);
+        tokio::task::spawn_blocking(move || {
+            if lock.custody().is_some_and(|custody| !custody.intact()) {
+                let mut remaining = Remaining::default();
+                remaining.add(Category::Other);
+                return EraseState::Incomplete { remaining };
+            }
+            let remote_confirmed =
+                *remote_confirmed.get_or_init(|| erase::remote_confirmed(lock.data_dir()));
+            match erase_profile(&lock, models) {
+                Ok(others) => EraseState::Complete {
+                    remote_confirmed,
+                    others,
+                },
+                Err(remaining) => EraseState::Incomplete { remaining },
+            }
         })
     }
 }

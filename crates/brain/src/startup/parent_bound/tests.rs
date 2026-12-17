@@ -991,13 +991,14 @@ impl Prerequisites for Unready {
 
 /// A preflight over `calls` native calls that fires `during` once `after` of them were made, or
 /// before it answers when it makes none, as a latched answer does; it refuses the way first
-/// light does once `live` says no. `clear` records that the stages started, and refuses.
+/// light does once `live` says no. `log` records that the stages started, and refuses.
 struct Checking<F> {
     calls: usize,
     after: usize,
     during: F,
     made: usize,
     started: bool,
+    erase_owed: bool,
 }
 
 impl<F: FnMut()> Checking<F> {
@@ -1008,13 +1009,14 @@ impl<F: FnMut()> Checking<F> {
             during,
             made: 0,
             started: false,
+            erase_owed: false,
         }
     }
 }
 
 #[expect(
     clippy::panic_in_result_fn,
-    reason = "a stage past a refused erase gate fails the test"
+    reason = "a stage past a refused log start fails the test"
 )]
 impl<F: FnMut()> Prerequisites for Checking<F> {
     fn preflight(&mut self, live: &mut dyn FnMut() -> bool) -> Result<(), ParentBoundError> {
@@ -1038,16 +1040,20 @@ impl<F: FnMut()> Prerequisites for Checking<F> {
     }
 
     fn clear(&mut self, _: &SessionCustody) -> Result<(), BrainError> {
+        if self.erase_owed {
+            Err(BrainError::EraseOwed)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn log(&mut self, _: &SessionCustody) -> Result<LogStart, BrainError> {
         self.started = true;
         Err(BrainError::Process(io::ErrorKind::Interrupted.into()))
     }
 
-    fn log(&mut self, _: &SessionCustody) -> Result<LogStart, BrainError> {
-        panic!("no log starts once the erase gate refused")
-    }
-
     fn open(&mut self, _: &SessionCustody, _: &mut bool) -> Result<OpenedState, BrainError> {
-        panic!("nothing opens once the erase gate refused")
+        panic!("nothing opens once the log refused")
     }
 
     fn accounts(
@@ -1057,11 +1063,11 @@ impl<F: FnMut()> Prerequisites for Checking<F> {
         _: Arc<SessionLock>,
         _: Option<BoundOpen>,
     ) -> Result<(Accounts, VaultHeld), BrainError> {
-        panic!("no accounts start once the erase gate refused")
+        panic!("no accounts start once the log refused")
     }
 
     fn containment(&mut self, _: &SessionCustody) -> Result<Option<HelpersGate>, BrainError> {
-        panic!("no containment once the erase gate refused")
+        panic!("no containment once the log refused")
     }
 }
 
@@ -1112,6 +1118,21 @@ async fn a_preflight_stops_at_a_lost_parent_an_ended_session_or_the_deadline() {
     }
 }
 
+#[tokio::test]
+async fn an_owed_erase_skips_the_ordinary_keychain_preflight_and_log() {
+    let pair = FakePair::default();
+    let mut pre = Checking::new(3, 1, || {
+        panic!("maintenance must not run ordinary preflight")
+    });
+    pre.erase_owed = true;
+    assert_eq!(
+        staged(&pair, &live(), later(), &mut pre).await,
+        Err(ParentBoundError::EraseOwed),
+        "this fixture cannot serve maintenance"
+    );
+    assert!(!pre.started, "no log opened");
+}
+
 /// With nothing fired the same preflight makes every call, after admission, and the stages go
 /// on to start.
 #[tokio::test]
@@ -1119,11 +1140,7 @@ async fn a_preflight_that_stays_live_makes_every_call_before_the_stages() {
     let pair = FakePair::default();
     let mut pre = Checking::new(3, 3, || {});
     let ran = staged(&pair, &live(), later(), &mut pre).await;
-    assert_eq!(
-        ran,
-        Err(ParentBoundError::Refused),
-        "the erase gate refused"
-    );
+    assert_eq!(ran, Err(ParentBoundError::Refused), "the log start refused");
     assert_eq!(pre.made, 3);
     assert!(pre.started, "the stages came after the preflight");
     assert_eq!(pair.reached(), 2);
@@ -1283,7 +1300,7 @@ fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
         },
         ..clean
     };
-    let quitting = Ok(Ended::Quit { deadline: later() });
+    let quitting = Ok(Served::Ordinary(Ended::Quit { deadline: later() }));
     assert_eq!(exit(&quitting, quit(Quit::Complete)), Ok(()));
     assert_eq!(
         exit(&quitting, quit(Quit::Incomplete)),
@@ -1313,7 +1330,7 @@ fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
         Ended::Unavailable,
     ] {
         assert_eq!(
-            exit(&Ok(ended), clean),
+            exit(&Ok(Served::Ordinary(ended)), clean),
             Err(ParentBoundError::Refused),
             "{ended:?}"
         );
@@ -1433,7 +1450,11 @@ mod ordinary {
         }
 
         fn clear(&mut self, custody: &SessionCustody) -> Result<(), BrainError> {
-            self.inner.clear(custody)
+            if custody.lock().is_some() {
+                self.inner.clear(custody)
+            } else {
+                Ok(())
+            }
         }
 
         fn log(&mut self, custody: &SessionCustody) -> Result<LogStart, BrainError> {

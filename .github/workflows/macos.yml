@@ -132,6 +132,10 @@ jobs:
             -p kumochi-brain --lib -- erase:: connections::vault::tests::erase:: 2>&1 \
             | tee "$RUNNER_TEMP/erase.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/erase.log"
+          cargo test --locked --offline --no-fail-fast \
+            -p kumochi-shell-core --lib runs::erase:: 2>&1 \
+            | tee "$RUNNER_TEMP/erase-shell.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/erase-shell.log"
       - name: Shared microphone tests
         run: |
           set -o pipefail

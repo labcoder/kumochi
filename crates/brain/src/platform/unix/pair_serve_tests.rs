@@ -148,6 +148,100 @@ fn reported(seen: &mpsc::Receiver<async_mpsc::UnboundedReceiver<Seen>>) -> Vec<S
 }
 
 #[tokio::test]
+async fn maintenance_reports_erasing_on_the_pair_while_the_first_attempt_is_blocked() {
+    use kumochi_protocol::message::{EraseState, ShellTuning};
+    use tokio::sync::oneshot;
+
+    use crate::erase::Models;
+
+    let (pair, ends) = inherited();
+    let shell = fixture();
+    let item = Item::default();
+    let (finish, blocked) = oneshot::channel();
+    let complete = EraseState::Complete {
+        remote_confirmed: false,
+        others: 2,
+    };
+    let mut blocked = Some(blocked);
+    let deadline = by();
+    let (settled, ()) = bounded(Box::pin(async {
+        tokio::join!(
+            async {
+                let mut root = Root::<Item>::new();
+                let (mut greeted, _committed) = root
+                    .admit(
+                        pair,
+                        &shell,
+                        deadline,
+                        || Ok(custody()),
+                        || Ok(item.clone()),
+                    )
+                    .await
+                    .expect("a committed pair");
+                super::InheritedPair::maintain(&mut greeted, &shell, deadline, |models| {
+                    assert_eq!(models, Models::Keep, "the recorded choice goes first");
+                    let blocked = blocked.take().expect("one attempt");
+                    tokio::spawn(async move {
+                        blocked.await.expect("the shell saw Erasing");
+                        complete
+                    })
+                })
+                .await
+                .expect("maintenance finished on the pair");
+                Box::pin(root.settle(None, greeted)).await
+            },
+            async {
+                let mut greeter = parent(ends, &item).await;
+                let welcome = greeter.hellos().await;
+                let ControlToShell::Welcome {
+                    incarnation,
+                    issue_epoch,
+                } = welcome
+                else {
+                    panic!("the greeting didn't answer Welcome");
+                };
+                greeter.metrics().await;
+                let first = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    greeter.control_until(|frame| {
+                        matches!(frame, ControlToShell::ProfileErase { .. })
+                    }),
+                )
+                .await
+                .expect("the pair's first-frame deadline");
+                assert_eq!(
+                    first,
+                    [
+                        ControlToShell::ShellTuning {
+                            session: IssueSession {
+                                incarnation,
+                                epoch: issue_epoch
+                            },
+                            tuning: ShellTuning::default(),
+                        },
+                        ControlToShell::ProfileErase {
+                            request: None,
+                            state: EraseState::Erasing
+                        },
+                    ]
+                );
+                finish.send(()).expect("the attempt is still held");
+                let last = greeter.control_until(|_| true).await;
+                assert_eq!(
+                    last,
+                    [ControlToShell::ProfileErase {
+                        request: None,
+                        state: complete
+                    }]
+                );
+            },
+        )
+    }))
+    .await;
+    assert_eq!(settled.item, crate::runtime::Stage::Confirmed);
+}
+
+#[tokio::test]
 async fn text_metrics_are_handed_over_once_and_the_frame_buffered_after_them_is_served() {
     let scratch = Scratch::new("pair-handover");
     let item = Item::default();
