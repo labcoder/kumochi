@@ -1,10 +1,10 @@
 //! The Darwin system calls behind the shell's brain child: `posix_spawn`, an exact-pid
-//! `waitpid(WNOHANG)` and a read of SIGCHLD's disposition. The custody rules are the
+//! `waitpid(WNOHANG)`, a kqueue watch for its exit and a read of SIGCHLD's disposition. The custody rules are the
 //! shared owner's (`platform::child`); this file only makes the calls and classifies their results.
 
 use std::ffi::{CString, OsStr};
 use std::io;
-use std::os::fd::AsRawFd as _;
+use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::ptr;
@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::constants::{DRAW_REPLAY_ARG, PARENT_BOUND, StartMode};
 
 use super::pair::{self, Action, ChildEnds, ShellEnds};
-use crate::platform::child::{ChildOwner, Exit, Observation, Os, Refusal, Report, SpawnWord};
+use crate::platform::child::{
+    ChildOwner, Exit, ExitWatch, Observation, Os, Refusal, Report, SpawnWord,
+};
 use crate::platform::unix::brain_group::{OwnedGroup, RetirementError, SET_SESSION};
 
 /// How long `start_brain` waits for the spawn report. A spawn takes milliseconds; this only
@@ -179,6 +181,62 @@ impl Os for Darwin {
                 return observation;
             }
         }
+    }
+
+    fn exit_watch(&mut self) -> Option<ExitWatch> {
+        let pid = libc::uintptr_t::try_from(self.group.as_ref()?.leader()).ok()?;
+        // SAFETY: kqueue takes no arguments and returns a new descriptor or -1.
+        let raw = unsafe { libc::kqueue() };
+        if raw < 0 {
+            return None;
+        }
+        // SAFETY: a successful kqueue opened the descriptor, and nothing else owns it.
+        let queue = unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(raw) };
+        let change = libc::kevent {
+            ident: pid,
+            filter: libc::EVFILT_PROC,
+            flags: libc::EV_ADD | libc::EV_ONESHOT,
+            fflags: libc::NOTE_EXIT,
+            data: 0,
+            udata: ptr::null_mut(),
+        };
+        // SAFETY: one valid change and no event output; the queue is open for the call.
+        let added = unsafe {
+            libc::kevent(
+                queue.as_raw_fd(),
+                &raw const change,
+                1,
+                ptr::null_mut(),
+                0,
+                ptr::null(),
+            )
+        };
+        if added != 0 {
+            // A child that already exited can't be watched: the owner's next poll reaps it.
+            let gone: ExitWatch = Box::new(|| {});
+            return (io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH))
+                .then_some(gone);
+        }
+        Some(Box::new(move || {
+            loop {
+                let mut event = std::mem::MaybeUninit::<libc::kevent>::uninit();
+                // SAFETY: the output slot is writable for one event; the queue lives in this
+                // closure, and a null timeout waits until the registered exit comes.
+                let got = unsafe {
+                    libc::kevent(
+                        queue.as_raw_fd(),
+                        ptr::null(),
+                        0,
+                        event.as_mut_ptr(),
+                        1,
+                        ptr::null(),
+                    )
+                };
+                if got != -1 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                    return;
+                }
+            }
+        }))
     }
 
     fn kill(&mut self) -> io::Result<()> {
@@ -467,6 +525,46 @@ mod tests {
         ));
     }
 
+    /// The exit watch returns once the real child exits, not before, and leaves its reap to the
+    /// owner's poll, which may see the exit a moment after the watch does. Mutations: return at
+    /// once; reap in the watch.
+    #[test]
+    fn the_exit_watch_returns_when_the_real_child_exits_and_reaps_nothing() {
+        // The child waits for EOF on its control end, which the test's end gives when dropped,
+        // so a failing test never leaves it running.
+        let (release, ends) = pair::pairs().expect("pairs");
+        let mut child = Darwin::new(
+            Path::new("/bin/sh"),
+            &[OsStr::new("-c"), OsStr::new("read -r _ <&3; exit 4")],
+            ends,
+        )
+        .expect("launch");
+        child.spawn().expect("spawn");
+        let watch = child.exit_watch().expect("a watch");
+        let (returned, seen) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            watch();
+            let _seen = returned.send(());
+        });
+        assert!(
+            seen.recv_timeout(Duration::from_millis(200)).is_err(),
+            "not before the child is released"
+        );
+        drop(release);
+        assert_eq!(
+            seen.recv_timeout(BOUND),
+            Ok(()),
+            "the watch returned on the exit"
+        );
+        let by = Instant::now() + BOUND;
+        let mut seen = child.poll();
+        while seen == Observation::Running && Instant::now() < by {
+            std::thread::sleep(Duration::from_millis(5));
+            seen = child.poll();
+        }
+        assert_eq!(seen, Observation::Reaped(Exit::Code(4)));
+    }
+
     #[test]
     fn a_child_inherits_no_environment() {
         // Exits 1 when it was given any variable, so nothing is printed.
@@ -690,6 +788,9 @@ mod tests {
         }
         fn poll(&mut self) -> Observation {
             Observation::Lost
+        }
+        fn exit_watch(&mut self) -> Option<ExitWatch> {
+            None
         }
         fn kill(&mut self) -> io::Result<()> {
             Ok(())
