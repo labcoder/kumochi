@@ -1264,8 +1264,11 @@ mod first_light {
             Ok((held_accounts_until(profile, (), bound), Arc::default()))
         }
 
-        fn containment(&mut self, _: &SessionCustody) -> Result<Option<HelpersGate>, BrainError> {
-            self.inner.containment()
+        fn containment(
+            &mut self,
+            custody: &SessionCustody,
+        ) -> Result<Option<HelpersGate>, BrainError> {
+            self.inner.containment(custody)
         }
     }
 

@@ -173,7 +173,7 @@ fn a_gate_opens_only_on_a_free_lock_and_never_after_teardown() {
     let (sent, ran) = mpsc::channel();
     let first = sent.clone();
     gate.when_open(Box::new(move |job| {
-        first.send(job.is_shut_down()).expect("sent")
+        first.send(job.is_shut_down()).expect("sent");
     }));
     assert!(
         ran.recv_timeout(Duration::from_millis(200)).is_err(),
@@ -186,7 +186,7 @@ fn a_gate_opens_only_on_a_free_lock_and_never_after_teardown() {
         "open once the lock frees"
     );
     gate.when_open(Box::new(move |job| {
-        sent.send(job.is_shut_down()).expect("sent")
+        sent.send(job.is_shut_down()).expect("sent");
     }));
     assert_eq!(ran.recv_timeout(BOUND), Ok(false), "at once while open");
 
