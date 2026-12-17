@@ -259,7 +259,7 @@ thread-older = Older messages
 threads-close = Close
 thread-user = You
 thread-assistant = { $assistant }
-thread-no-visual = Drawing step
+thread-no-visual = I made a drawing here.
 thread-drawing-shown = Drawing shown on screen
 thread-issue-title = Issue: { $title }
 
