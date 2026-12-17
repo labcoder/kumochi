@@ -262,6 +262,7 @@ impl Tapped for DataToBrain {
             Self::IssueCardsRequest { .. } => "IssueCardsRequest",
             Self::AskAbout { .. } => "AskAbout",
             Self::Repeat { .. } => "Repeat",
+            Self::ScenePreviewRequest { .. } => "ScenePreviewRequest",
         }
     }
 
@@ -304,6 +305,7 @@ impl Tapped for DataToShell {
             Self::ReplySegment { .. } => "ReplySegment",
             Self::ReplyMood { .. } => "ReplyMood",
             Self::TaskPage { .. } => "TaskPage",
+            Self::ScenePreview { .. } => "ScenePreview",
         }
     }
 
