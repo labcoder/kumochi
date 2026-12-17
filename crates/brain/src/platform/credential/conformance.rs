@@ -104,3 +104,64 @@ pub(crate) fn round_trip(store: &impl CredentialStore, target: &str, other: &str
     assert!(holds(store, other, planted), "the other name is untouched");
     store.delete(other).expect("delete the other name");
 }
+
+/// The listing an erase relies on, over `names` that start with `prefix` and `outside`, which
+/// shares its stem but not `prefix`: none listed is `Ok` and empty, exactly the prefixed names
+/// come back in name order whatever order they were written in, with no value in their Debug, and
+/// a deleted name is no longer listed.
+pub(crate) fn lists_owned(
+    store: &impl CredentialStore,
+    prefix: &str,
+    names: [&str; 2],
+    outside: &str,
+) {
+    assert!(
+        names.iter().all(|name| name.starts_with(prefix)) && !outside.starts_with(prefix),
+        "the names are listed under the prefix and the outside name isn't"
+    );
+    let listed = |store: &dyn CredentialStore| -> Vec<String> {
+        store
+            .owned(prefix)
+            .expect("listing")
+            .into_iter()
+            .map(|stamped| stamped.target)
+            .collect()
+    };
+    for name in names.iter().chain([&outside]) {
+        store.delete(name).expect("missing delete succeeds");
+    }
+    assert_eq!(
+        listed(store),
+        Vec::<String>::new(),
+        "nothing listed is empty"
+    );
+
+    let mut sorted = names.map(str::to_owned);
+    sorted.sort();
+    store.set(outside, &secret(b"x")).expect("write outside");
+    for name in sorted.iter().rev() {
+        store.set(name, &secret(b"x")).expect("write a name");
+    }
+    let stamped = store.owned(prefix).expect("listing");
+    assert!(
+        stamped
+            .iter()
+            .all(|stamped| format!("{stamped:?}") == "Stamped(***)"),
+        "a listing prints no name"
+    );
+    assert_eq!(
+        listed(store),
+        sorted,
+        "exactly the prefixed names, in order"
+    );
+
+    store.delete(&sorted[0]).expect("delete one");
+    assert_eq!(
+        listed(store),
+        [sorted[1].clone()],
+        "a deleted name isn't listed"
+    );
+    for name in [&sorted[1], outside] {
+        store.delete(name).expect("delete the rest");
+    }
+}

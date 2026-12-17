@@ -60,7 +60,7 @@ fn refused() -> Vec<Effect> {
 /// The folders a start would erase, with the scratch folder holding the settings too.
 fn roots(scratch: &Scratch) -> crate::erase::Profile {
     crate::erase::Profile {
-        roaming: scratch.dir().to_owned(),
+        settings: crate::erase::Settings::Local,
         claude: scratch.dir().to_owned(),
     }
 }

@@ -1,19 +1,20 @@
 //! Starting the brain.
 
 use std::io;
-use std::os::windows::io::{AsHandle as _, AsRawHandle as _};
+use std::os::windows::io::{AsHandle as _, AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::os::windows::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Instant;
 
 use kumochi_protocol::constants::{GATE_SHELL_ARG, PARENT_BOUND};
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE};
 use windows::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, INFINITE,
-    WaitForSingleObject,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CreateEventW, DETACHED_PROCESS, INFINITE,
+    SetEvent, WaitForMultipleObjects,
 };
+use windows::core::PCWSTR;
 
 use crate::platform::child::{ChildOwner, Exit, ExitWatch, Observation, Os, Report, SpawnWord};
 use crate::platform::{Failed, LinkError, Unconnected};
@@ -23,6 +24,7 @@ struct GateChild {
     pid: Arc<OnceLock<u32>>,
     process: Option<Child>,
     deadline: Instant,
+    stop_watch: Weak<OwnedHandle>,
 }
 
 fn spawn_before(deadline: Instant, spawn: impl FnOnce() -> io::Result<Child>) -> io::Result<Child> {
@@ -64,15 +66,34 @@ impl Os for GateChild {
             .as_handle()
             .try_clone_to_owned()
             .ok()?;
+        // SAFETY: an unnamed, initially unsignalled manual-reset event.
+        let stop = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.ok()?;
+        // SAFETY: CreateEventW returned a valid handle that we own.
+        let stop = Arc::new(unsafe { OwnedHandle::from_raw_handle(stop.0) });
+        self.stop_watch = Arc::downgrade(&stop);
         Some(Box::new(move || {
-            // SAFETY: the handle is open for the wait, which only reads it.
-            let _signalled =
-                unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), INFINITE) };
+            let handles = [
+                HANDLE(process.as_raw_handle()),
+                HANDLE(stop.as_raw_handle()),
+            ];
+            // SAFETY: both distinct handles stay open for the wait.
+            let _signalled = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
         }))
     }
 
     fn kill(&mut self) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+impl Drop for GateChild {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop_watch.upgrade() {
+            // SAFETY: this is our manual-reset event, which stays open while borrowed.
+            if let Err(error) = unsafe { SetEvent(HANDLE(stop.as_raw_handle())) } {
+                tracing::error!(code = %error.code(), "couldn't stop the brain child exit watch");
+            }
+        }
     }
 }
 
@@ -92,6 +113,7 @@ pub(crate) fn launch_gate(
         pid: Arc::clone(&pid),
         process: None,
         deadline,
+        stop_watch: Weak::new(),
     };
     let not_started = |error| Failed {
         error: LinkError::Launch(error),

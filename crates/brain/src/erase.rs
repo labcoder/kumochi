@@ -82,11 +82,38 @@ pub(crate) struct Owed {
     proved: Option<u32>,
 }
 
+/// Where the settings live: in the local product folder itself, as on the Mac, or in a roaming
+/// product folder apart from it, as on Windows.
+#[derive(Debug)]
+pub(crate) enum Settings {
+    Local,
+    Apart(PathBuf),
+}
+
+impl Settings {
+    /// `Local` when `settings` is the local product folder `local`, otherwise `Apart`.
+    pub(crate) fn of(settings: PathBuf, local: &Path) -> Self {
+        if same(&settings, local) {
+            Self::Local
+        } else {
+            Self::Apart(settings)
+        }
+    }
+
+    /// The folder that holds the settings of the local product folder `local`.
+    pub(crate) fn dir<'a>(&'a self, local: &'a Path) -> &'a Path {
+        match self {
+            Self::Local => local,
+            Self::Apart(roaming) => roaming,
+        }
+    }
+}
+
 /// The folders an erase empties besides the local product folder, which is the profile lock's.
 #[derive(Debug)]
 pub(crate) struct Profile {
-    /// The roaming product folder, which holds the settings.
-    pub(crate) roaming: PathBuf,
+    /// The folder that holds the settings.
+    pub(crate) settings: Settings,
     /// The folder Claude Code's sign-in folder is made in. Erasing refuses unless it's the local
     /// product folder, so nothing outside the profile is reached through it.
     pub(crate) claude: PathBuf,
@@ -94,9 +121,13 @@ pub(crate) struct Profile {
 
 impl Profile {
     /// Whether an erase of `local` may use these folders: Claude Code's is `local` itself, and
-    /// the roaming folder neither holds `local` nor sits inside it.
+    /// a roaming folder apart from it neither holds `local` nor sits inside it.
     pub(crate) fn fits(&self, local: &Path) -> bool {
-        same(&self.claude, local) && !within(&self.roaming, local) && !within(local, &self.roaming)
+        same(&self.claude, local)
+            && match &self.settings {
+                Settings::Local => true,
+                Settings::Apart(roaming) => !within(roaming, local) && !within(local, roaming),
+            }
     }
 }
 
@@ -218,18 +249,16 @@ pub(crate) fn run<S: CredentialStore>(
     let Ok(Some(owed)) = owed(local) else {
         return Err(refused);
     };
+    let settings = profile.settings.dir(local);
     let mut remaining = Remaining::default();
     // Written over the old settings before anything goes, so a retry after a crash still knows
     // what to keep. None: what's kept can't be told, so the models and their settings stay.
     let kept = match owed.models {
         Models::Remove => Some(Vec::new()),
-        Models::Keep => kept_parts(local, &profile.roaming).filter(|kept| {
+        Models::Keep => kept_parts(local, settings).filter(|kept| {
             kept.is_empty()
-                || platform::write_settings(
-                    &profile.roaming.join(CONFIG_FILE),
-                    listing(kept).as_bytes(),
-                )
-                .is_ok()
+                || platform::write_settings(&settings.join(CONFIG_FILE), listing(kept).as_bytes())
+                    .is_ok()
         }),
     };
     if kept.is_none() {
@@ -270,11 +299,14 @@ pub(crate) fn run<S: CredentialStore>(
                 .is_ok_and(|metadata| metadata.len() == 0)
         }),
         kept: kept.as_deref(),
+        settings: &profile.settings,
     };
     let pass = settle(Instant::now() + SETTLE, || {
         let mut pass = Pass::default();
         sweep_local(local, &rules, &mut pass);
-        sweep_roaming(&profile.roaming, rules.kept, &mut pass);
+        if let Settings::Apart(roaming) = &profile.settings {
+            sweep_roaming(roaming, rules.kept, &mut pass);
+        }
         pass
     });
     for category in Category::ALL {
@@ -343,11 +375,11 @@ fn settle(deadline: Instant, mut sweep: impl FnMut() -> Pass) -> Pass {
     }
 }
 
-/// Whether an erase of `local` could keep the models with the settings in `roaming` as they
+/// Whether an erase of `local` could keep the models with the settings in `settings` as they
 /// stand: not while the settings or a part can't be read, since what's kept couldn't be told and
 /// the erase couldn't finish until they could.
-pub(crate) fn can_keep_models(local: &Path, roaming: &Path) -> bool {
-    kept_parts(local, roaming).is_some()
+pub(crate) fn can_keep_models(local: &Path, settings: &Path) -> bool {
+    kept_parts(local, settings).is_some()
 }
 
 /// The speech parts to keep: those the settings list as installed, which were verified when they
@@ -392,6 +424,8 @@ struct Rules<'a> {
     empty_claude_lock: bool,
     /// None: the models can't be told apart, so they stay.
     kept: Option<&'a [VoicePart]>,
+    /// Where the settings are: in the local folder, its sweep treats them as the roaming one does.
+    settings: &'a Settings,
 }
 
 /// How an entry is deleted: through checked handles, or unlinked at once even while another
@@ -443,6 +477,8 @@ fn sweep_local(local: &Path, rules: &Rules<'_>, pass: &mut Pass) {
             || (category == Category::ClaudeSignIn && !rules.claude)
         {
             pass.remaining.add(category);
+        } else if matches!(rules.settings, Settings::Local) && starts(&name, CONFIG_FILE) {
+            sweep_setting(&path, rules.kept, pass);
         } else if is(&name, MODELS_DIR) {
             match rules.kept {
                 None => {}
@@ -538,20 +574,29 @@ fn sweep_roaming(roaming: &Path, kept: Option<&[VoicePart]>, pass: &mut Pass) {
             pass.remaining.add(Category::Settings);
             continue;
         };
-        let path = entry.path();
-        let config = entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| is(name, CONFIG_FILE));
-        if config && !kept.is_empty() {
-            // Its listing is all that says what's kept, so one that differs stays, reported.
-            if !only_listing(&path, kept) {
-                pass.remaining.add(Category::Settings);
-            }
-            continue;
-        }
-        pass.remove(&path, Category::Settings, platform::remove_tree);
+        sweep_setting(&entry.path(), Some(kept), pass);
     }
+}
+
+/// Deletes one settings entry, except the kept models' listing; settings whose models can't be
+/// told apart stay with them.
+fn sweep_setting(path: &Path, kept: Option<&[VoicePart]>, pass: &mut Pass) {
+    let Some(kept) = kept else {
+        pass.remaining.add(Category::Settings);
+        return;
+    };
+    let config = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| is(name, CONFIG_FILE));
+    if config && !kept.is_empty() {
+        // Its listing is all that says what's kept, so one that differs stays, reported.
+        if !only_listing(path, kept) {
+            pass.remaining.add(Category::Settings);
+        }
+        return;
+    }
+    pass.remove(path, Category::Settings, platform::remove_tree);
 }
 
 /// The settings that list `kept` as installed, and nothing else.
@@ -652,5 +697,8 @@ fn within(inner: &Path, outer: &Path) -> bool {
         .all(|part| inner.next() == Some(part))
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests;
+
+#[cfg(test)]
+mod policy_tests;

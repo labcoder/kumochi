@@ -595,15 +595,18 @@ fn erase_profile(lock: &Arc<SessionLock>, models: erase::Models) -> Result<u32, 
 }
 
 /// The folders an erase of `local` empties besides it, the one check a live request and a
-/// maintenance start share: Claude Code's base must be `local` and the roaming folder apart from
-/// it, as `erase::run` requires. Otherwise what's left: a folder that's missing or misplaced.
+/// maintenance start share: Claude Code's base must be `local`, and the settings folder `local`
+/// itself or apart from it, as `erase::run` requires. Otherwise what's left: a folder that's missing or misplaced.
 pub(crate) fn erase_roots(local: &Path) -> Result<erase::Profile, Category> {
     if SCOPED_GATE {
         return Err(Category::Other);
     }
-    let roaming = platform::config_dir().ok_or(Category::Settings)?;
+    let settings = platform::config_dir().ok_or(Category::Settings)?;
     let claude = native_workers::claude_base().ok_or(Category::ClaudeSignIn)?;
-    let profile = erase::Profile { roaming, claude };
+    let profile = erase::Profile {
+        settings: erase::Settings::of(settings, local),
+        claude,
+    };
     if !profile.fits(local) {
         return Err(Category::Other);
     }

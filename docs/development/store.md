@@ -860,6 +860,15 @@ in between: the settings are read through the handle that checked them, and the 
 are checked again once SQLite holds them, which covers a side file it made or found since. Names compare without case, as the file system does, and a roaming folder
 inside the local one, or the reverse, is refused before anything goes.
 
+Where the settings live is the profile's `erase::Settings`: `Apart`, a roaming folder of their own,
+on Windows, or `Local`, the local folder itself, on the Mac, where the configuration and data
+folders are one. Under `Local` the local sweep treats `config.toml` and its side files as the
+roaming sweep treats its folder: they go, except a kept models' listing, and stay, reported, while
+what's kept can't be told. On the Mac the checks go through storage's macOS file operations, which
+hold each folder's chain and work through its descriptor. A hold there doesn't stop a rename or a
+deletion, and closing one drops this process's record locks on that file, SQLite's included; an
+erase runs only under the profile lock, so no other process opens the authority meanwhile.
+
 A complete erase keeps the admitted roaming root in place. It must be readable and empty except
 for the one-key `config.toml` when there are models to keep. The local folder retains only the
 profile lock and a running shell's instance lock, both empty and held, Claude Code's empty lock

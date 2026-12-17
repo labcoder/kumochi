@@ -181,8 +181,101 @@ fn a_signed_host_meets_the_shared_contract() {
     let store = crate::platform::credential::admitted_store()
         .expect("the production factory admits a provisioned application identifier");
     let (target, other) = (scratch_name(), scratch_name());
-    let _fixture = Fixture::with_store(store.clone(), vec![target.clone(), other.clone()]);
+    let prefix = format!("{target}/");
+    let listed = [format!("{prefix}b"), format!("{prefix}a")];
+    let mut names = vec![target.clone(), other.clone()];
+    names.extend(listed.iter().cloned());
+    let _fixture = Fixture::with_store(store.clone(), names);
     conformance::round_trip(&store, &target, &other);
+    conformance::lists_owned(&store, &prefix, [&listed[0], &listed[1]], &target);
+}
+
+#[test]
+fn the_listing_asks_for_every_attribute_of_the_group_and_never_data() {
+    let query = store().list_query().expect("list query");
+    assert_eq!(
+        text(&query, constant!(kSecAttrAccessGroup)).as_deref(),
+        Some(GROUP)
+    );
+    assert_eq!(
+        text(&query, constant!(kSecAttrService)).as_deref(),
+        Some(CREDENTIAL_SERVICE)
+    );
+    assert_eq!(
+        flag(&query, constant!(kSecUseDataProtectionKeychain)),
+        Some(true)
+    );
+    assert_eq!(flag(&query, constant!(kSecAttrSynchronizable)), Some(false));
+    assert_eq!(flag(&query, constant!(kSecReturnAttributes)), Some(true));
+    assert_eq!(
+        text(&query, constant!(kSecMatchLimit)),
+        Some(constant!(kSecMatchLimitAll).to_string())
+    );
+    assert!(
+        !query.contains_key(constant!(kSecReturnData)),
+        "a listing never asks for data"
+    );
+    assert!(
+        !query.contains_key(constant!(kSecAttrAccount)),
+        "a listing names no one item"
+    );
+    no_ui_context_in(&query);
+}
+
+/// Security's answer as it comes back: attribute dictionaries, one without an account name.
+fn attributes(accounts: &[Option<&str>]) -> CFRetained<CFArray<CFType>> {
+    let dictionaries: Vec<CFRetained<CFDictionary<CFString, CFType>>> = accounts
+        .iter()
+        .map(|account| {
+            let service = CFString::from_str(CREDENTIAL_SERVICE);
+            match account {
+                Some(account) => {
+                    let account = CFString::from_str(account);
+                    CFDictionary::from_slices(
+                        &[constant!(kSecAttrService), constant!(kSecAttrAccount)],
+                        &[service.as_ref(), account.as_ref()],
+                    )
+                }
+                None => {
+                    CFDictionary::from_slices(&[constant!(kSecAttrService)], &[service.as_ref()])
+                }
+            }
+        })
+        .collect();
+    let objects: Vec<&CFType> = dictionaries.iter().map(AsRef::as_ref).collect();
+    CFArray::from_objects(&objects)
+}
+
+#[test]
+fn a_listing_keeps_the_prefixed_accounts_in_name_order() {
+    let items = attributes(&[
+        Some("p/b"),
+        None,
+        Some("q/a"),
+        Some("p/a"),
+        Some("xp/c"),
+        Some("p"),
+    ]);
+    let targets: Vec<String> = listed(&items, "p/")
+        .expect("listing")
+        .into_iter()
+        .map(|stamped| {
+            assert!(stamped.owner.is_none(), "the Keychain keeps no stamp");
+            stamped.target
+        })
+        .collect();
+    assert_eq!(targets, ["p/a", "p/b"]);
+    assert_eq!(listed(&attributes(&[]), "p/").expect("listing").len(), 0);
+}
+
+#[test]
+fn a_listing_with_an_item_that_isnt_attributes_is_refused() {
+    let number = CFString::from_str("not attributes");
+    let items = CFArray::<CFType>::from_objects(&[number.as_ref()]);
+    assert!(matches!(
+        listed(&items, "p/"),
+        Err(CredentialStoreError::InvalidBlob)
+    ));
 }
 
 /// The Mac's legacy check, driven by a fake status so no test reaches the Keychain.

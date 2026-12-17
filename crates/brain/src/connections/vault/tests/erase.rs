@@ -7,6 +7,16 @@ use super::orphans::{plant, plant_named, present};
 use super::*;
 use crate::connections::vault::erase::Erased;
 
+/// The vault tests' setup, in a folder the Mac's protected checks admit: its temp folder is
+/// reached through a link, which they refuse.
+#[cfg(target_os = "macos")]
+fn setup(name: &str) -> (Scratch, PathBuf, String, FakeStore) {
+    let (_, _, service, store) = super::setup(name);
+    let scratch = Scratch::trusted(name);
+    let path = scratch.dir().join(SESSION_LOCK);
+    (scratch, path, service, store)
+}
+
 fn lock(path: &Path) -> Arc<SessionLock> {
     Arc::new(SessionLock::try_acquire(path).expect("test lock"))
 }
@@ -34,7 +44,7 @@ fn signed_in(store: &FakeStore, service: &str, path: &Path) {
 }
 
 /// A profile with one single-chunk name.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn one_name(store: &FakeStore, service: &str, path: &Path) {
     let bytes = Secret::new(Zeroizing::new(vec![7; 3]));
     open_native(store, service, path)
@@ -50,7 +60,7 @@ fn ours(store: &FakeStore, service: &str) -> Vec<String> {
         .collect()
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 #[test]
 fn erase_without_protected_files_refuses_without_changes() {
     let (scratch, path, service, store) = setup("erase-unsupported");
@@ -79,7 +89,7 @@ fn erase_without_protected_files_refuses_without_changes() {
     assert_eq!(files, [SESSION_LOCK], "only the pre-existing lock remains");
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn recorded_names_go_and_a_name_without_a_row_is_left_alone() {
     let (_scratch, path, service, store) = setup("erase-clean");
@@ -114,7 +124,7 @@ fn recorded_names_go_and_a_name_without_a_row_is_left_alone() {
     assert_eq!(left, 0, "every generation is swept, not just deleted");
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn inline_erase_only_accepts_recorded_credential_names() {
     let (_scratch, path, service, store) = setup("erase-inline");
@@ -165,7 +175,7 @@ fn inline_erase_only_accepts_recorded_credential_names() {
     assert!(same_id, "maintenance does not reseed the inline host");
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn a_name_that_comes_back_remains_until_a_later_erase_finds_it_gone() {
     let (_scratch, path, service, store) = setup("erase-sticky");
@@ -200,7 +210,7 @@ fn a_name_that_comes_back_remains_until_a_later_erase_finds_it_gone() {
     );
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn a_refused_delete_remains_and_keeps_its_row() {
     let (_scratch, path, service, store) = setup("erase-refused");
@@ -227,7 +237,7 @@ fn a_refused_delete_remains_and_keeps_its_row() {
     assert_eq!(owed, 2, "the authority still lists what it owes");
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn with_no_authority_every_name_stays_and_keeps_the_erase_owed() {
     let (_scratch, path, service, store) = setup("erase-no-authority");
@@ -264,7 +274,7 @@ fn with_no_authority_every_name_stays_and_keeps_the_erase_owed() {
     );
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn a_name_deleted_again_in_the_verifying_lifetime_is_not_yet_proved_gone() {
     let (_scratch, path, service, store) = setup("erase-verify");
@@ -327,7 +337,7 @@ fn an_authority_with_a_second_name_is_never_opened() {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn an_earlier_builds_name_stays_and_keeps_the_erase_owed() {
     let (_scratch, path, service, store) = setup("erase-legacy");
@@ -370,7 +380,7 @@ fn with_no_authority_an_earlier_builds_name_still_remains() {
     assert!(present(&store, &staging), "and it's never touched");
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn a_side_file_that_appears_after_the_check_stops_the_erase() {
     let (scratch, path, service, store) = setup("erase-late-journal");

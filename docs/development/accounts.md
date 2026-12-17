@@ -1077,7 +1077,15 @@ data can't be wiped). It keeps Windows' name and
 scratch name: a missing read came back not-found, a delete returned `errSecMissingEntitlement`
 (-34018), and nothing was written; signed CRUD, locked-store and UI behavior are Apple's documented
 expectations, not measured. The native contract test is ignored until a signed test host exists.
-`platform::credential::conformance` holds the exact-name contract both stores' tests run.
+`platform::credential::conformance` holds the exact-name contract both stores' tests run, and
+`lists_owned`, the listing contract an erase relies on.
+
+The Mac lists names as Windows does (`CredentialStore::owned`), so Delete everything can find every
+credential a profile wrote: one `SecItemCopyMatching` over the pinned group and service with
+`kSecMatchLimitAll` and `kSecReturnAttributes`, never `kSecReturnData`, so no value is copied.
+The accounts that start with the prefix come back in name order. The Keychain keeps no stamp, so
+none names an owner; an erase decides by its authority's rows, not by stamps. Not-found is an
+empty listing; any other status refuses it, and an erase that can't list reads as `Remains`.
 
 Credential Manager protects entries per Windows user, not per process. Any process running
 as the same Windows user can read these entries. The session lock coordinates cooperating

@@ -108,8 +108,21 @@ recovery or places the dock for it, so a terminal seen before the link's end sti
 the link's channel ends, the pump stops reading it but keeps serving the native route. Once the dock is placed, the shell tells the backstop
 it waits for the user, as a shown Retry does, so the 30-second start limit doesn't end it. The
 recovery ends, and the pump with it, at the quit's retire, when the native route ends, or when the
-dock is destroyed or hidden. A lost dock also quits, because nothing would show the recovery and no
+dock is destroyed. A destroyed dock also quits, because nothing would show the recovery and no
 deadline would be left. A dock that can't be placed quits too.
+
+A dock the system hides is still bound, so the recovery waits for it: a display change can leave
+no desktop to place it on for a moment (mixed scales, or the primary screen read two ways), and
+the next change places it again. The pump owns the bound. `DockPlaced(None)` during a held
+recovery records the instant the dock must show again by (`Recovery::Held(Some(until))`,
+`PLACED_BACK_BY` = 10 s later, a budget and not measured), asks one `Next::Wake` for it, and
+asks the place back once as for any dropped dock
+([presence.md](presence.md#roles-and-surface-bindings)). `DockPlaced(Some(_))`, from that place
+or from the platform's next display change, keeps the recovery held only if the pump processes
+it before the deadline. Nothing is offered and no attempt starts. While waiting, the first tick
+or placement notice processed at or after the deadline quits, even if re-placement arrives
+before the timer wake. An early matching wake is asked for again, and a second hide doesn't move
+the deadline. The backstop stays waiting for the user and arms its grace when the quit is asked.
 
 `Mac::run` starts `run_app` on the main thread as an accessory app (no Dock icon or app menu),
 with NativeShell's image cache off and the dock's, the typing panel's and the pop-out's markers as its native components.
