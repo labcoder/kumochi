@@ -17,15 +17,9 @@ impl PendingPanel {
         site: Site,
         clear: Option<Site>,
     ) -> Option<(TypingAsk, Permit)> {
-        let permit = self.wait.offer(now, site, clear)?;
-        let mut ask = self.ask.clone();
-        match &mut ask {
-            TypingAsk::Open { position, .. }
-            | TypingAsk::Back { position, .. }
-            | TypingAsk::OpenShortcut { position, .. } => *position = site.position,
-            TypingAsk::Hide { .. } => unreachable!("only an opening asks for placement"),
-        }
-        Some((ask, permit))
+        self.wait
+            .offer(now, site, clear)
+            .map(|permit| (self.ask.clone(), permit))
     }
 }
 

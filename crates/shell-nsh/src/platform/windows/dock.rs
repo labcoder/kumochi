@@ -321,7 +321,7 @@ pub(super) fn admit_placed_panel(
     position: Position,
     permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
 ) -> Result<Option<DockGeometry>, kumochi_shell_core::presence::stage::admission::SiteChanged> {
-    if let Some(permit) = permit {
+    let position = if let Some(permit) = permit {
         let held = DOCK.take();
         let g = held.as_ref().and_then(|ui| ui.confirmed);
         DOCK.set(held);
@@ -331,7 +331,10 @@ pub(super) fn admit_placed_panel(
         if !permit.allows(ticket, g.panel_site(), std::time::Instant::now()) {
             return Err(kumochi_shell_core::presence::stage::admission::SiteChanged);
         }
-    }
+        g.position
+    } else {
+        position
+    };
     Ok(admit_panel(ticket, position))
 }
 

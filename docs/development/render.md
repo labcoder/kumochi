@@ -901,7 +901,7 @@ leases are lost to their own.
   before the presenter's latest re-placement (`Frames::placements`) is dropped and owes a frame;
   a `Build` failure and a presentation from before one still apply. `Taken::presented_pose`
   is stricter: it echoes the submitter's pose stamp only for the current placement, with at least
-  one listed picture, no recording failure, no swap that could keep old ink, and every listed
+  one listed picture, no recording failure, no swap waiting at submission, and every listed
   picture positively presented and counted by the live epoch checks.
 - **The cut.** `cut(frames, now)` moves the fence to the next submission at once and sends a
   barrier that keeps `Frames::on_screen` and the waiting swap. With no buffer free, `paint` cuts

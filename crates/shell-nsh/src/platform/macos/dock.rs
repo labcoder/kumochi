@@ -203,14 +203,17 @@ pub(super) fn admit_placed_panel(
     position: Position,
     permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
 ) -> Result<Option<DockGeometry>, kumochi_shell_core::presence::stage::admission::SiteChanged> {
-    if let Some(permit) = permit {
+    let position = if let Some(permit) = permit {
         let Some(g) = PLACED.get() else {
             return Ok(None);
         };
         if !permit.allows(ticket, g.panel_site(), std::time::Instant::now()) {
             return Err(kumochi_shell_core::presence::stage::admission::SiteChanged);
         }
-    }
+        g.position
+    } else {
+        position
+    };
     Ok(admit_panel(ticket, position))
 }
 
@@ -776,6 +779,36 @@ mod tests {
         };
         assert_eq!(
             admit_placed_panel(5, placed.position, Some(current)),
+            Ok(Some(admitted))
+        );
+        assert_eq!(heard_placements(&heard), [Some(admitted)]);
+    }
+
+    #[test]
+    fn an_expired_proof_admits_at_the_docks_new_position() {
+        use kumochi_shell_core::presence::stage::admission::Wait;
+        use std::time::{Duration, Instant};
+
+        let (placed, heard) = a_placed_dock();
+        present(Presentation {
+            panel: Some(5),
+            peek: Some(Visibility::Open),
+        });
+        assert_eq!(heard_placements(&heard), [Some(opened(placed, 1))]);
+        let old = DockGeometry::new(Position::MiddleLeft, placed.area, placed.scale, None)
+            .expect("the old position fits");
+        let now = Instant::now();
+        let mut wait = Wait::new(5, now - Duration::from_secs(1));
+        let expired = wait
+            .offer(now, old.panel_site(), None)
+            .expect("the deadline passed");
+        let admitted = DockGeometry {
+            panel: Some(5),
+            visibility: Some(Visibility::Open),
+            ..placed
+        };
+        assert_eq!(
+            admit_placed_panel(5, old.position, Some(expired)),
             Ok(Some(admitted))
         );
         assert_eq!(heard_placements(&heard), [Some(admitted)]);

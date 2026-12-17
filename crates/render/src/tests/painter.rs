@@ -1064,6 +1064,49 @@ fn a_partial_presentation_counts_ink_but_cannot_prove_the_pose() {
 }
 
 #[test]
+fn a_presentation_from_before_a_move_cannot_prove_the_pose() {
+    let (mut presenter, frames, now) = presenter(&[LIVE]);
+    let (mut painter, inbox) = painter();
+    shown_host(&mut painter, &inbox, &frames, now);
+    assert!(painter.paint_pose(&frames.borrow(), now, 13).submitted);
+    let old = answer(&inbox, Outcome::Presented);
+    assert!(presenter.set_stage(Rect {
+        origin: Vec2::new(1.0, 0.0),
+        size: Vec2::new(400.0, 300.0),
+    }));
+    let taken = painter.take(old, &frames.borrow(), now);
+    assert!(
+        taken.counted,
+        "the old receipt can still acknowledge live ink"
+    );
+    assert_eq!(taken.presented_pose, None);
+
+    assert!(painter.paint_pose(&frames.borrow(), now, 14).submitted);
+    let taken = painter.take(answer(&inbox, Outcome::Presented), &frames.borrow(), now);
+    assert_eq!(taken.presented_pose, Some(14));
+}
+
+#[test]
+fn a_presentation_submitted_with_a_swap_cannot_prove_the_pose() {
+    let (mut presenter, frames, now) = presenter(&[LIVE]);
+    let (mut painter, inbox) = painter();
+    shown_host(&mut painter, &inbox, &frames, now);
+    replace(&mut presenter, &[LIVE], now);
+    hand_off(&mut presenter, now);
+    let frame = painted(&mut painter, &inbox, &frames, now);
+    assert!(frame.buf.swap().is_some());
+    assert_eq!(
+        frame.buf.pictures().len(),
+        1,
+        "only the successor is submitted"
+    );
+    let event = reply(&inbox, frame, &[Outcome::Presented], Some(1));
+    let taken = painter.take(event, &frames.borrow(), now);
+    assert!(taken.counted, "the successor's live picture counts");
+    assert_eq!(taken.presented_pose, None);
+}
+
+#[test]
 fn a_pose_failure_restarts_its_geometry_and_a_failed_build_is_not_copied_again() {
     let (mut presenter, frames, now) = two_long();
     let (mut painter, inbox) = painter();
