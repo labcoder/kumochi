@@ -488,6 +488,7 @@ registers its own components under them in `Host::run`.
 | `Watch` | `screen_prepare`, `screen_run`, `screen_shutdown`, `fullscreen_start`, `fullscreen_stop() -> Option<Summary>`, `backdrop_start(route) -> Result<(), Unwatched>`, `backdrop_stop` | UI |
 | `Panels` | the pop-out's, the typing panel's and the quit question's asks ([Open as window](#open-as-window), [The typing panel](#the-typing-panel)) | UI |
 | | `popout_reopens() -> bool`, whether the system brings a quit app's windows back | any; the root asks it on the blocking pool |
+| | `POPOUT_CAN_REOPEN`, whether it ever can; where it can't, the window-open record is neither kept nor read | const |
 | `Scheme` | `system_dark() -> bool`, the system's own scheme, whatever look the app shows | any; the pump reads it on the engine thread |
 | `Aids` | `DOCUMENTS`: whether the package places Kumochi's own documents beside the executable | any |
 | | `announce_start(link, root) -> Sender<(Announcement, Instant)>` | engine |
@@ -708,6 +709,20 @@ Copy code always shows, as two sheets and the word Copy while its button keeps t
 both use `foreground` at 75% opacity at rest and in full under the pointer or with the focus.
 A press says Copied or Couldn't copy in the answer's note. On the pinned text view the button
 itself can't say it, and it has no focus ring of its own (OSC-1477).
+
+A link's context menu also offers Load preview: only that click starts a request for that link,
+and nothing is fetched before it. The brain loads it and the answer's preview area, a dynamic
+child of the row, shows the host the page was finally read from (after redirects) with its title
+and description under the text, or Loading preview… while it waits and Preview unavailable when
+it couldn't load. The request is
+numbered on the open pair; an answer from another pair is dropped with its generation. Previews
+belong to the conversation's reading and to the visit that asked: leaving the view, clearing the
+chat, deleting it or a replaced history cancels its fetches and drops its cards, so a late
+answer is discarded, and a disconnect forgets the requests still out (the brain aborts them with
+the connection). A fetch the brain still runs is cancelled by `CancelLinkPreview`; one that is
+gone is bounded at 10 seconds anyway.
+// shortcut: nsh shows an app's menu item everywhere in the view, so Load preview also appears on
+// plain text, where it does nothing, until OSC-1803 scopes items to a hit-tested link.
 
 A token is named for its role, never its look or the component that first used it
 (`attention`, not `peach`). Dusk and Day define the same names. A new need adds its token to the
@@ -1183,7 +1198,7 @@ flowchart LR
 ### A stored drawing from history
 
 A work row offers Show drawing for each stored drawing it names (`chat_view/work.rs`), numbered
-when there are several, then Cancel while it comes and Hide once it shows. `shell/chat/preview.rs`
+when there are several, then Cancel while it comes and Hide once it shows. `shell/chat/stored_drawing.rs`
 gives it one owner: the conversation visit that pressed, its member's history (Kumo's chat or the
 task it shows) and that history's open thread. The press asks that history, whose pump sends
 the request with its pages, and the visit is kept as `Model::drawing`. `follow_preview` checks
@@ -1703,21 +1718,22 @@ doesn't), and the root writes it to NativeShell's storage beside the placement, 
 the hide is proved, so a quit right behind it can't keep it; so does Back to the dock. A quit
 takes the surfaces without a step, so its close leaves it set. While an erase is asked or owed
 nothing is kept or read: NativeShell's storage loads its whole map on first use and writes it all
-back, so it would put back what the erase swept.
+back, so it would put back what the erase swept. Where the system never brings windows back
+(`Panels::POPOUT_CAN_REOPEN`: false on Windows, its default for an app that registers no restart,
+and on the dormant platforms), the record is neither kept nor read (`Reopen::Never`).
 
 At the next start one owner, `Shell::reopen_window`, checked after every native event and every
 settings view, decides. Once this start's profile is open (`Shell::profile_open`: its link is up,
 which on the Mac means it took the instance lock at the brain's READY, an ordinary settings view
 came, and no erase is under way) and no quit is, it asks the root once (`Next::ReadKeptWindow`).
 No window opens before then, whoever asks (the tray, the panel's handoff, the reopen):
-`surface_from_shortcut` refuses `Event::OpenWindow` until the profile is open, since an opening
-window loads the profile's placement from NativeShell's storage, so a launch refused the instance
-never touches it. The record's own owner, `Peek::keep`, also keeps nothing before the read, so this
-run's state never reads as the last run's. The root spends the record
-and, on the blocking pool, asks `Panels::popout_reopens`. Windows answers no, its default for an
-app that registers no restart. The Mac reads System Settings' "Close windows when quitting an
-application" (`NSQuitAlwaysKeepsWindows`, the toggle's inverse): the toggle on, the default, says
-no; off says yes. A relaunch by "Reopen windows when logging back in" follows the same setting for
+`Shell::held` refuses `Event::OpenWindow` and `Event::OpenSettings` until the profile is open,
+since an opening window loads the profile's placement from NativeShell's storage, so a launch
+refused the instance never touches it. The record's own owner, `Peek::keep`, also keeps nothing
+before the read, so this run's state never reads as the last run's. The root spends the record
+and, on the blocking pool, asks `Panels::popout_reopens`. The Mac reads System Settings' "Close
+windows when quitting an application" (`NSQuitAlwaysKeepsWindows`, the toggle's inverse): the
+toggle on, the default, says no; off says yes. A relaunch by "Reopen windows when logging back in" follows the same setting for
 now (a `shortcut:` in `platform/macos.rs`). A yes comes back as `NativeEvent::ReopenWindow`, and
 the window opens on Chat, once, as a tray pick of Open as window would, when the dock's placement
 is confirmed (its receipt; the Mac sends the geometry first) and Welcome is done. A window action

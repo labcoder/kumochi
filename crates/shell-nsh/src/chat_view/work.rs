@@ -125,7 +125,7 @@ fn drawings(list: List, work: WorkRow) -> View {
             row.child(
                 compact(label, Kind::Link, move || !list.active.get()).on_press(move || {
                     if list.accepts(visit) {
-                        list.send(input);
+                        list.send(input.clone());
                     }
                 }),
             )

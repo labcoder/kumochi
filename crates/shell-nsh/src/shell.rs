@@ -228,6 +228,8 @@ pub(crate) enum NativeEvent {
     KeyWritten(KeyWriteResult),
     /// The permissions backend's report.
     Grant(crate::platform::GrantReport),
+    /// Not now, pressed on the helper beside System Settings for that attempt.
+    GrantNotNow(kumochi_shell_core::grants::AttemptId),
     MicrophoneObserved(u64, voice_settings::Observation),
     MicrophonePrivacy(u64, voice_settings::PrivacyLaunch),
     /// Which of About's documents are there to open.
@@ -331,6 +333,7 @@ impl fmt::Debug for NativeEvent {
             Self::KeyClipboard(..) => "KeyClipboard",
             Self::KeyWritten(_) => "KeyWritten",
             Self::Grant(_) => "Grant",
+            Self::GrantNotNow(_) => "GrantNotNow",
             Self::MicrophoneObserved(..) => "MicrophoneObserved",
             Self::MicrophonePrivacy(..) => "MicrophonePrivacy",
             Self::Documents(_) => "Documents",
@@ -742,6 +745,17 @@ pub(crate) enum Next {
     Microphone(voice_settings::Work),
     /// Carry out the permissions machine's effect.
     Grant(kumochi_shell_core::grants::Effect),
+    /// Where System Settings' window is for the open attempt's helper, or nowhere to show.
+    GrantAnchor(
+        kumochi_shell_core::grants::AttemptId,
+        Option<kumochi_shell_core::grants::place::Area>,
+    ),
+    /// The open attempt's periodic read, run only while its helper still shows.
+    GrantPoll(
+        kumochi_shell_core::grants::AttemptId,
+        kumochi_shell_core::grants::Grant,
+        kumochi_shell_core::grants::ReadId,
+    ),
     Shortcut(ShortcutSection),
     /// Hold plain Esc for a shown drawing, or give it back.
     Escape(EscapeAsk),
@@ -929,7 +943,16 @@ pub(crate) struct Shell {
 impl Shell {
     #[cfg(test)]
     pub(crate) fn new(link: LinkHandle) -> Self {
-        Self::with_chat(link, chat::Chat::default(), CutView::default())
+        Self::reopening(link, Reopen::Unread)
+    }
+
+    /// A shell that starts from `reopen`, on a system that brings an app's windows back after a
+    /// relaunch or one that never does, whatever this one does.
+    #[cfg(test)]
+    pub(crate) fn reopening(link: LinkHandle, reopen: Reopen) -> Self {
+        let mut shell = Self::with_chat(link, chat::Chat::default(), CutView::default());
+        shell.peek = Some(peek::Peek::new(reopen));
+        shell
     }
 
     fn with_chat(link: LinkHandle, chat: chat::Chat, cuts: CutView) -> Self {
@@ -949,7 +972,13 @@ impl Shell {
             quit: false,
             dock: Binding::new(Slot::Dock),
             placing: Dock::new(ANSWER),
-            peek: Some(peek::Peek::default()),
+            peek: Some(peek::Peek::new(
+                if <Os as crate::platform::Panels>::POPOUT_CAN_REOPEN {
+                    Reopen::Unread
+                } else {
+                    Reopen::Never
+                },
+            )),
             quitting: None,
             asked: None,
             decided: None,
@@ -1229,6 +1258,10 @@ impl Shell {
                 self.grant_told(report);
                 None
             }
+            NativeEvent::GrantNotNow(id) => {
+                self.grant_helper_dismissed(id);
+                None
+            }
             NativeEvent::VoiceOver(running) => {
                 self.voice_over = running;
                 None
@@ -1273,6 +1306,12 @@ impl Shell {
                 None
             }
             NativeEvent::QuitBegun(proved) => {
+                let released = self.grants_quit();
+                self.owed.extend(
+                    released
+                        .into_iter()
+                        .map(|effect| Owed::Next(Next::Grant(effect))),
+                );
                 self.voice.quit();
                 self.quit_pull(now);
                 self.drive(|driver| driver.quit(proved));
@@ -2393,6 +2432,17 @@ impl Shell {
             }
             _ => {}
         }
+        let replaced = match &event {
+            LinkEvent::Connected(session) => self
+                .session
+                .as_ref()
+                .is_some_and(|old| old.generation() != session.generation()),
+            LinkEvent::State(_) => self.session.is_some(),
+            _ => false,
+        };
+        if replaced {
+            self.grant_end_open(kumochi_shell_core::grants::End::Invalid);
+        }
         let act = match event {
             LinkEvent::Connected(session) => {
                 self.sample_disconnected();
@@ -2639,6 +2689,7 @@ impl Shell {
             | LinkEvent::ProfileErase { .. }
             // `chat_heard` took it.
             | LinkEvent::ModelChoice { .. }
+            | LinkEvent::LinkPreview { .. }
             // `edits_heard` took it.
             | LinkEvent::ThreadDeleted { .. } => None,
             // A debug brain's fixture-engine notice comes unasked on connect and owes no reply.

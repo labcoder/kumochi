@@ -84,7 +84,10 @@ record audio or take a screenshot.
 On a Mac, **Privacy** also shows **Input Monitoring**, which lets Kumochi hear the talk shortcut
 while you're in another app. The row says whether macOS allows it, and offers **Allow** or
 **Open Settings**, which takes you to the switch in System Settings. Kumochi never changes it for
-you. If you turn it on while Kumochi runs, the row asks you to quit and reopen Kumochi to use it.
+you. While System Settings is open and in front, a small note sits under its window with what
+to do there and **Not now**; it follows the window as it moves, or with Reduce Motion hides until the
+window stops moving. If you turn it on while Kumochi runs, the row asks you to quit and reopen
+Kumochi to use it.
 While Kumochi reconnects to its background process, the row's buttons wait.
 
 The preference can be chosen before speech input is installed. It doesn't install models,

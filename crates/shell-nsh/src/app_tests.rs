@@ -786,7 +786,7 @@ fn quit_waits_for_the_last_cleanup_write_even_after_it_left_the_queue() {
 }
 
 #[test]
-fn the_window_grant_admits_the_dock_its_panel_both_app_windows_and_the_quit_question() {
+fn the_window_grant_admits_the_dock_its_panel_both_app_windows_the_helper_and_the_quit_question() {
     let access = nsh_core::access::Access {
         declared: app_capabilities(),
         granted: None,
@@ -810,7 +810,16 @@ fn the_window_grant_admits_the_dock_its_panel_both_app_windows_and_the_quit_ques
         "the pop-out has a separate normal window slot"
     );
     assert_eq!(
-        access.check_window(WindowKind::Dialog, &quit_question::attributes(), 4),
+        access.check_window(
+            WindowKind::Panel,
+            &crate::platform::grant_helper::attributes(),
+            4
+        ),
+        Ok(()),
+        "the helper beside System Settings has its own slot"
+    );
+    assert_eq!(
+        access.check_window(WindowKind::Dialog, &quit_question::attributes(), 5),
         Ok(()),
         "the quit question opens over every other window"
     );

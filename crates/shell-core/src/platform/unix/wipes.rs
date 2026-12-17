@@ -1,4 +1,4 @@
-//! Test support: each dropped [`Secret`](super::Secret)'s address and whether it held only zeros
+//! Test support: each dropped [`Secret`](super::leg::Secret)'s address and whether it held only zeros
 //! at the end of its drop, read from the heap backing itself just before it is freed. Secrets drop
 //! on any test thread, so the log is shared; it never holds the bytes.
 

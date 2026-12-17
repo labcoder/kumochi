@@ -147,6 +147,8 @@ impl crate::platform::Panels for super::Mac {
         false
     }
 
+    const POPOUT_CAN_REOPEN: bool = true;
+
     fn popout_reopens() -> bool {
         super::quit_keeps_windows(&NSUserDefaults::standardUserDefaults())
     }

@@ -5,27 +5,32 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use kumochi_shell_core::strings::{Strings, Text};
-use nsh_base::text_view::{Document, Image, Parser};
+use kumochi_shell_core::threads::chat::RowKey;
+use nsh_base::text_view::{Block, Document, Image, Inline, Parser};
 use nsh_base::{
     MarkdownOptions, TextViewClasses, TextViewCodeAction, TextViewCodeActionEvent,
-    TextViewImageContext, TextViewLinkPressEvent, TextViewLinks, TextViewMenuItem, TextViewPart,
-    TextViewParts, text_view, theme,
+    TextViewContextMenuSelectEvent, TextViewImageContext, TextViewLinkPressEvent, TextViewLinks,
+    TextViewMenuItem, TextViewPart, TextViewParts, text_view, theme,
 };
 use nsh_core::LiveRegion;
 use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::element::{
     Accessible, AdaptiveColor, ClipboardWrite, InContext, IntoElement, Memo, Painter,
-    ParentElement, SharedString, Signal, Styled, canvas, color, computed, open_url,
+    ParentElement, SharedString, Signal, Styled, canvas, color, computed, dynamic, open_url,
     provide_context, px, relative, set_clipboard_text, set_timeout, signal, spawn, text, view,
 };
 use nsh_core::geometry::{Length, bounds, point, size};
 
 use super::row::caption;
+use crate::platform::shell::chat::Input;
+use crate::platform::shell::chat::{PreviewShown, previewable};
 use crate::ui::theme::{Size, Tone, length};
 
 /// The schemes an answer's link may open; the app's `openUrl` grant holds the same.
 pub(crate) const LINK_SCHEMES: [&str; 3] = ["https", "http", "mailto"];
 const COPY_CODE: &str = "copy-code";
+/// The link menu's item that asks the brain for this link's preview.
+const LOAD_PREVIEW: &str = "loadPreview";
 /// The longest picture address shown: a `data:` address can run to megabytes.
 const ADDRESS_CHARS: usize = 80;
 const NOTE_FOR: Duration = Duration::from_secs(3);
@@ -136,8 +141,23 @@ pub(super) fn document(body: Memo<(SharedString, bool)>) -> Memo<Document> {
 /// The stored answer, as `read` made it, as one text view, with the note under it. Raw HTML shows
 /// as its text, a picture as a line of text, and a link or picture press only reports, to
 /// Kumochi's opener.
-pub(super) fn rich(document: Memo<Document>, strings: &Rc<Strings>) -> impl IntoElement + use<> {
+#[expect(
+    clippy::too_many_lines,
+    reason = "one text view with its menu, actions, previews and note"
+)]
+pub(super) fn rich<S>(
+    document: Memo<Document>,
+    strings: &Rc<Strings>,
+    conversation: super::Conversation,
+    key: RowKey,
+    send: S,
+) -> impl IntoElement + use<S>
+where
+    S: Fn(Input) + 'static,
+{
     let notes = Notes::new(NOTE_FOR);
+    let links = computed(move || document.with(link_urls));
+    let load = move |url: String| send(Input::LoadPreview { key, url });
     let parts = PROSE.into_iter().fold(TextViewParts::new(), |parts, part| {
         parts.part(part, |style| style.max_w(relative(READING_WIDTH)))
     });
@@ -185,6 +205,7 @@ pub(super) fn rich(document: Memo<Document>, strings: &Rc<Strings>) -> impl Into
             }),
     );
     let pictures = Rc::clone(strings);
+    let preview_strings = Rc::clone(strings);
     view()
         .child(
             text_view()
@@ -204,12 +225,26 @@ pub(super) fn rich(document: Memo<Document>, strings: &Rc<Strings>) -> impl Into
                     code_block_header: Some("focus-within:opacity-100".into()),
                     ..TextViewClasses::default()
                 })
+                // shortcut: nsh shows an app's menu items everywhere in the view, so Load
+                // preview also appears on plain text and does nothing there; scoping items to a
+                // hit-tested link is the nsh extension tracked in OSC-1803.
                 .context_menu(vec![
+                    TextViewMenuItem::new(TextViewMenuItem::COPY),
                     TextViewMenuItem::new(TextViewMenuItem::OPEN_LINK)
                         .with_label(strings.get(Text::ChatOpenLink)),
                     TextViewMenuItem::new(TextViewMenuItem::COPY_LINK)
                         .with_label(strings.get(Text::ChatCopyLink)),
+                    TextViewMenuItem::new(LOAD_PREVIEW)
+                        .with_label(strings.get(Text::ChatLoadPreview)),
                 ])
+                .on_context_menu_select(move |event: &TextViewContextMenuSelectEvent| {
+                    if event.id.as_ref() == LOAD_PREVIEW
+                        && let Some(url) = &event.url
+                        && previewable(url)
+                    {
+                        load(url.to_string());
+                    }
+                })
                 .code_block_actions(vec![
                     TextViewCodeAction::new(COPY_CODE).with_label(strings.get(Text::ChatCopyCode)),
                 ])
@@ -238,7 +273,140 @@ pub(super) fn rich(document: Memo<Document>, strings: &Rc<Strings>) -> impl Into
                 .line_height(|| px(length(Size::LeadingBody, 20.0)))
                 .text_color(|| theme().foreground),
         )
+        .child(dynamic(move || {
+            previews(conversation, links, key, &preview_strings)
+        }))
         .child(notes.caption(Rc::clone(strings)))
+}
+
+/// The previews of the links asked about in this answer, under its text.
+fn previews(
+    conversation: super::Conversation,
+    links: Memo<Vec<String>>,
+    key: RowKey,
+    strings: &Rc<Strings>,
+) -> impl IntoElement + use<> {
+    let shown = conversation.previews(key);
+    links.with(|links| {
+        let mut rows = view().flex_col().gap(px(4.0));
+        for (_, shown) in in_text(links, shown) {
+            rows = rows.child(preview(shown, strings));
+        }
+        rows
+    })
+}
+
+/// Every link address in `document`, in the order it reads: the same values a click reports.
+fn link_urls(document: &Document) -> Vec<String> {
+    fn blocks(list: &[Block], out: &mut Vec<String>) {
+        for block in list {
+            match block {
+                Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
+                    inlines(content, out);
+                }
+                Block::Blockquote { children, .. } => blocks(children, out),
+                Block::Details {
+                    summary, children, ..
+                } => {
+                    inlines(summary, out);
+                    blocks(children, out);
+                }
+                Block::List { items, .. } => {
+                    for item in items {
+                        blocks(&item.children, out);
+                    }
+                }
+                Block::CodeBlock(code) => inlines(&code.content, out),
+                Block::Table(table) => {
+                    for row in std::iter::once(&table.head).chain(&table.rows) {
+                        for cell in row {
+                            inlines(&cell.content, out);
+                        }
+                    }
+                }
+                Block::Custom(node) => {
+                    inlines(&node.content, out);
+                    blocks(&node.children, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    fn inlines(content: &[Inline], out: &mut Vec<String>) {
+        for inline in content {
+            match inline {
+                Inline::Link { url, content, .. } => {
+                    out.push(url.clone());
+                    inlines(content, out);
+                }
+                Inline::Strong { content }
+                | Inline::Emphasis { content }
+                | Inline::Strikethrough { content }
+                | Inline::Underline { content }
+                | Inline::Highlight { content, .. }
+                | Inline::Superscript { content }
+                | Inline::Subscript { content }
+                | Inline::Small { content } => inlines(content, out),
+                Inline::Custom(node) => {
+                    inlines(&node.content, out);
+                    blocks(&node.children, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    blocks(&document.blocks, &mut out);
+    for footnote in &document.footnotes {
+        blocks(&footnote.children, &mut out);
+    }
+    out
+}
+
+/// The cards this row shows: every part of a run shares its cards, so a part keeps only the
+/// links asked about in its own text.
+fn in_text(links: &[String], previews: Vec<(String, PreviewShown)>) -> Vec<(String, PreviewShown)> {
+    previews
+        .into_iter()
+        .filter(|(url, _)| links.contains(url))
+        .collect()
+}
+
+/// One preview: the link's host with its title and description, or what became of the request.
+fn preview(shown: PreviewShown, strings: &Rc<Strings>) -> impl IntoElement + use<> {
+    let strings = Rc::clone(strings);
+    match shown {
+        PreviewShown::Loading => caption(strings.get(Text::ChatLoadingPreview)).into_element(),
+        PreviewShown::Failed => caption(strings.get(Text::ChatPreviewUnavailable)).into_element(),
+        PreviewShown::Loaded(loaded) => {
+            let mut card = view()
+                .flex_col()
+                .gap(px(2.0))
+                .p(px(length(Size::GapCard, 8.0)))
+                .rounded(px(length(Size::RadiusCard, 8.0)))
+                .bg(|| theme().card);
+            if let Some(host) = &loaded.host {
+                card = card.child(
+                    text(host.clone())
+                        .text_size(|| px(length(Size::TextCaption, 12.0)))
+                        .line_height(|| px(length(Size::LeadingCaption, 16.0)))
+                        .text_color(|| theme().muted_foreground),
+                );
+            }
+            if let Some(title) = loaded.title {
+                card = card.child(text(title).text_color(|| theme().foreground));
+            }
+            if let Some(description) = loaded.description {
+                card = card.child(
+                    text(description)
+                        .text_size(|| px(length(Size::TextCaption, 12.0)))
+                        .line_height(|| px(length(Size::LeadingCaption, 16.0)))
+                        .text_color(|| theme().muted_foreground),
+                );
+            }
+            card.into_element()
+        }
+    }
 }
 
 /// A link's colour: the theme's `info`.
@@ -326,6 +494,42 @@ fn shown_address(address: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_part_shows_only_the_links_in_its_own_text() {
+        let cards = |urls: &[&str]| -> Vec<(String, PreviewShown)> {
+            urls.iter()
+                .map(|url| ((*url).to_owned(), PreviewShown::Loading))
+                .collect()
+        };
+        let shown = |text: &str, urls: &[&str]| {
+            super::in_text(&super::link_urls(&super::read(text)), cards(urls))
+        };
+        assert_eq!(
+            shown(
+                "Read [a](https://a.example/1).",
+                &["https://a.example/1", "https://b.example/2"]
+            ),
+            cards(&["https://a.example/1"])
+        );
+        assert_eq!(
+            shown("Nothing linked here.", &["https://a.example/1"]),
+            Vec::new()
+        );
+        // The parser's address is the click's, even when the source spells it differently.
+        assert_eq!(
+            shown(
+                "See www.start.example/guide",
+                &["http://www.start.example/guide"]
+            ),
+            cards(&["http://www.start.example/guide"])
+        );
+        // A card belongs to the link it was asked for, not to one whose address starts the same.
+        assert_eq!(
+            shown("Read [a](https://a.example/10).", &["https://a.example/1"]),
+            Vec::new()
+        );
+    }
+
     use crate::words::catalog;
     use nsh_core::element::{Component, NoEvent, Root, Scope};
     use nsh_core::platform::InputModality;
@@ -334,7 +538,19 @@ mod tests {
 
     use super::*;
     use crate::platform::TextEngine;
+    use crate::platform::shell::chat::Chat;
     use crate::ui::theme::tokens;
+
+    /// The answer as a mounted conversation row would show it, with nothing to preview.
+    fn mounted(document: Memo<Document>, strings: &Rc<Strings>) -> impl IntoElement + use<> {
+        rich(
+            document,
+            strings,
+            super::super::Conversation::new(Chat::default()),
+            RowKey::Answer(kumochi_protocol::message::RunId(0)),
+            |_| {},
+        )
+    }
 
     #[test]
     fn copy_reads_at_rest_on_solid_and_blurred_code_blocks() {
@@ -347,7 +563,7 @@ mod tests {
             type Event = NoEvent;
 
             fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-                rich(computed(|| read("```\nx\n```")), &catalog())
+                mounted(computed(|| read("```\nx\n```")), &catalog())
             }
         }
 
@@ -407,7 +623,7 @@ mod tests {
                         false,
                     )
                 });
-                rich(document(body), &catalog())
+                mounted(document(body), &catalog())
             }
         }
 

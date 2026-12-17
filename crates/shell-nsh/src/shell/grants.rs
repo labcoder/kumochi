@@ -9,7 +9,7 @@ use kumochi_shell_core::grants::{Access, AttemptId, Effect, End, Grant, Grants, 
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::role::Report;
 
-use super::voice_settings::Admission;
+use super::voice_settings::{Admission, SettingsHost};
 use super::{KeysLoss, KeysState, Next, Owed, Shell};
 use crate::platform::erase::Page as Shown;
 use crate::platform::grants_view::{GrantRow, GrantsDisplay};
@@ -83,6 +83,8 @@ pub(crate) enum GrantPress {
     NotNow(AttemptId),
     /// The section's `visit` unmounted or its window lost focus.
     Left(u64),
+    /// The person picked another Settings section in the host that sent it.
+    Dismissed,
     /// A page with rows showed or its window took focus again, or Check again: read every row.
     Check,
 }
@@ -119,6 +121,9 @@ impl Shell {
     /// `page` is still shown and active, under the same settings view and session, and the shell
     /// neither quits nor erases.
     fn grant_page_admitted(&self, page: GrantPage) -> bool {
+        if self.link.is_quitting() {
+            return false;
+        }
         let generation = match page {
             GrantPage::Settings(admission) => {
                 if !self.settings_admitted(admission) {
@@ -147,9 +152,18 @@ impl Shell {
     /// An attempt it opens keeps both; the check read is admitted against them again, and the
     /// section's end, if it reaches the pump first, ends the attempt before anything is asked.
     pub(super) fn grant_pressed(&mut self, page: GrantPage, press: GrantPress) {
-        if let GrantPress::Left(visit) = press {
-            self.grant_left(|pressed| pressed.visit.id == visit);
-            return;
+        match press {
+            GrantPress::Left(visit) => {
+                self.grant_left(|pressed| pressed.visit.id == visit);
+                return;
+            }
+            GrantPress::Dismissed => {
+                if let GrantPage::Settings(admission) = page {
+                    self.grant_host_dismissed(admission.host);
+                }
+                return;
+            }
+            _ => {}
         }
         if !self.grant_page_admitted(page)
             || matches!(&press, GrantPress::Ask { visit, .. } if !visit.live())
@@ -168,7 +182,7 @@ impl Shell {
             ),
             GrantPress::NotNow(id) => (self.grants.end(id, End::NotNow), None),
             GrantPress::Check => (self.grants.refresh(), None),
-            GrantPress::Left(_) => return,
+            GrantPress::Left(_) | GrantPress::Dismissed => return,
         };
         if self.pressed.is_none()
             && let (Some(attempt), Some((grant, visit))) = (self.grants.open(), drawn)
@@ -183,10 +197,47 @@ impl Shell {
         self.grant_effects(effects);
     }
 
-    /// Welcome's Shortcut page left: an attempt it pressed for that hasn't asked yet ends, so a
-    /// return to the page can't revive it.
+    /// Welcome's Shortcut page left, by Continue, Back or closing Welcome: the attempt it pressed
+    /// for ends, handed off or not, so neither a return to the page nor its helper outlives it.
     pub(super) fn grant_welcome_left(&mut self) {
-        self.grant_left(|pressed| matches!(pressed.page, GrantPage::Welcome { .. }));
+        let welcome = |pressed: &Pressed| matches!(pressed.page, GrantPage::Welcome { .. });
+        self.grant_left(welcome);
+        if self.pressed.as_ref().is_some_and(welcome) {
+            self.grant_end_open(End::Dismissed);
+        }
+    }
+
+    /// The pressing Settings host was dismissed: Esc, Back to the dock, its window closed, or
+    /// another of its sections picked. The attempt it pressed for ends, handed off or not. A panel
+    /// that only lost the keyboard to System Settings isn't dismissed and never comes here.
+    pub(super) fn grant_host_dismissed(&mut self, host: SettingsHost) {
+        let pressed_here = self
+            .pressed
+            .as_ref()
+            .is_some_and(|pressed| match pressed.page {
+                GrantPage::Settings(admission) => match (admission.host, host) {
+                    (SettingsHost::Panel(pressed), SettingsHost::Panel(dismissed)) => {
+                        pressed == dismissed
+                    }
+                    (SettingsHost::Window(pressed), SettingsHost::Window(dismissed)) => {
+                        pressed == dismissed
+                    }
+                    _ => false,
+                },
+                GrantPage::Welcome { .. } => false,
+            });
+        if pressed_here {
+            self.grant_end_open(End::Dismissed);
+        }
+    }
+
+    /// Ends the open attempt, whatever page pressed it: the session it was admitted under went,
+    /// or the profile is being erased.
+    pub(super) fn grant_end_open(&mut self, why: End) {
+        if let Some(id) = self.grants.open() {
+            let effects = self.grants.end(id, why);
+            self.grant_effects(effects);
+        }
     }
 
     /// Ends the open attempt `left` names, while it still checks: once its ask is out, the handoff
@@ -227,7 +278,30 @@ impl Shell {
                 self.grants.read(grant, id, seen, page)
             }
             GrantReport::Asked(id, route) => self.grants.asked(id, route),
+            GrantReport::Anchor(id, anchor) => {
+                if self.grants.open() == Some(id) {
+                    self.owed.push(Owed::Next(Next::GrantAnchor(id, anchor)));
+                }
+                return;
+            }
+            GrantReport::Gone(id) => self.grants.end(id, End::Gone),
+            GrantReport::Due(id) => {
+                for effect in self.grants.due(id) {
+                    if let Effect::Read(grant, read) = effect {
+                        self.owed.push(Owed::Next(Next::GrantPoll(id, grant, read)));
+                    }
+                }
+                self.publish_shortcut();
+                return;
+            }
+            GrantReport::Unread(grant, read) => self.grants.unread(grant, read),
         };
+        self.grant_effects(effects);
+    }
+
+    /// Not now on the helper: it ends the attempt it was shown for, wherever its row is.
+    pub(super) fn grant_helper_dismissed(&mut self, id: AttemptId) {
+        let effects = self.grants.end(id, End::NotNow);
         self.grant_effects(effects);
     }
 
@@ -280,6 +354,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use kumochi_protocol::message::{DockPosition, Incarnation};
+    use kumochi_shell_core::grants::place::Area;
     use kumochi_shell_core::grants::{Access, Guide, Offer, Open, Route, Seen};
     use kumochi_shell_core::link::{LinkEvent, LinkHandle, Session};
 
@@ -378,6 +453,207 @@ mod tests {
             effects(&mut shell),
             [Effect::Helper(None), Effect::Release(attempt, End::NotNow)]
         );
+    }
+
+    /// An attempt handed to System Settings, with the helper it opened.
+    fn handed(shell: &mut Shell, page: GrantPage) -> AttemptId {
+        let [Effect::Read(Grant::Keys, read)] = press(shell, page, How::Main)[..] else {
+            panic!("one read");
+        };
+        shell.grant_told(GrantReport::Read(Grant::Keys, read, Some(OFF)));
+        let [Effect::Ask(attempt, ..)] = effects(shell)[..] else {
+            panic!("one ask");
+        };
+        shell.grant_told(GrantReport::Asked(
+            attempt,
+            Ok(Route::Settings(Guide::List)),
+        ));
+        effects(shell);
+        attempt
+    }
+
+    /// Where System Settings' window is goes to the root for the open attempt's helper only, and a
+    /// due read polls the attempt's row only while that attempt is open, one poll at a time, and a
+    /// poll that didn't run frees the row. Mutations: pass on a stale attempt's anchor; read for a
+    /// stale attempt; read due as a plain read; leave the row reading after an unread poll.
+    #[test]
+    fn the_follow_s_reports_reach_the_helper_and_rows_only_for_the_open_attempt() {
+        let (mut shell, page) = shell();
+        let attempt = handed(&mut shell, page);
+        let window = Area {
+            x: 500.0,
+            y: 200.0,
+            width: 715.0,
+            height: 600.0,
+        };
+        shell.grant_told(GrantReport::Anchor(attempt, Some(window)));
+        let anchors: Vec<_> = shell
+            .owed
+            .drain(..)
+            .filter_map(|owed| match owed {
+                Owed::Next(Next::GrantAnchor(id, anchor)) => Some((id, anchor)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(anchors, [(attempt, Some(window))]);
+        let polls = |shell: &mut Shell| -> Vec<_> {
+            std::mem::take(&mut shell.owed)
+                .into_iter()
+                .filter_map(|owed| match owed {
+                    Owed::Next(Next::GrantPoll(id, grant, read)) => Some((id, grant, read)),
+                    _ => None,
+                })
+                .collect()
+        };
+        shell.grant_told(GrantReport::Due(attempt));
+        let [(id, Grant::Keys, read)] = polls(&mut shell)[..] else {
+            panic!("one poll");
+        };
+        assert_eq!(id, attempt);
+        shell.grant_told(GrantReport::Due(attempt));
+        assert_eq!(polls(&mut shell), [], "one poll at a time");
+        shell.grant_told(GrantReport::Unread(Grant::Keys, read));
+        assert_eq!(polls(&mut shell), [], "an unread poll queues none");
+        shell.grant_told(GrantReport::Due(attempt));
+        assert!(
+            matches!(polls(&mut shell)[..], [(id, Grant::Keys, next)] if id == attempt && next != read),
+            "the unread poll freed the row"
+        );
+
+        shell.grant_helper_dismissed(attempt);
+        assert_eq!(
+            effects(&mut shell),
+            [Effect::Helper(None), Effect::Release(attempt, End::NotNow)],
+            "Not now on the helper ends its attempt"
+        );
+        shell.grant_told(GrantReport::Anchor(attempt, Some(window)));
+        shell.grant_told(GrantReport::Due(attempt));
+        assert!(
+            shell.owed.is_empty(),
+            "a stale attempt's reports change nothing"
+        );
+    }
+
+    /// A handoff ends when the page that pressed it is dismissed, another of its host's sections
+    /// is picked, or its session goes, never only because System Settings took the keyboard.
+    /// Mutations: end only a checking attempt on Welcome's exit; end on any host's dismissal; keep
+    /// a handoff across a section change, a new session or a lost link.
+    #[test]
+    fn a_dismissed_page_or_a_lost_session_ends_the_handoff() {
+        let ended = |shell: &mut Shell, attempt, why| {
+            let effects = effects(shell);
+            assert_eq!(
+                effects,
+                [Effect::Helper(None), Effect::Release(attempt, why)]
+            );
+            assert_eq!(shell.grants.open(), None);
+        };
+        let (mut shell, page) = shell();
+        let attempt = handed(&mut shell, page);
+        shell.show(Shown::Welcome(Welcome::Voice));
+        ended(&mut shell, attempt, End::Dismissed);
+
+        let (mut shell, page) = self::shell();
+        let attempt = handed(&mut shell, page);
+        if let Some(pressed) = &mut shell.pressed {
+            pressed.page = GrantPage::Settings(Admission {
+                host: SettingsHost::Panel(3),
+                generation: 1,
+            });
+        }
+        shell.grant_host_dismissed(SettingsHost::Panel(4));
+        assert_eq!(effects(&mut shell), [], "another panel");
+        shell.grant_host_dismissed(SettingsHost::Panel(3));
+        ended(&mut shell, attempt, End::Dismissed);
+
+        let (mut shell, page) = self::shell();
+        let attempt = handed(&mut shell, page);
+        let at = |panel| {
+            GrantPage::Settings(Admission {
+                host: SettingsHost::Panel(panel),
+                generation: 1,
+            })
+        };
+        let visit = shell.pressed.as_mut().map(|pressed| {
+            pressed.page = at(3);
+            pressed.visit.id
+        });
+        shell.grant_pressed(at(3), GrantPress::Left(visit.expect("pressed")));
+        assert_eq!(
+            effects(&mut shell),
+            [],
+            "only the keyboard went to System Settings"
+        );
+        shell.grant_pressed(at(4), GrantPress::Dismissed);
+        assert_eq!(effects(&mut shell), [], "another panel's section change");
+        shell.grant_pressed(at(3), GrantPress::Dismissed);
+        ended(&mut shell, attempt, End::Dismissed);
+
+        let (mut shell, page) = self::shell();
+        let attempt = handed(&mut shell, page);
+        shell.apply(LinkEvent::Connected(Session::detached(2, Incarnation(1))));
+        ended(&mut shell, attempt, End::Invalid);
+
+        let (mut shell, page) = self::shell();
+        let attempt = handed(&mut shell, page);
+        shell.apply(LinkEvent::State(
+            kumochi_shell_core::link::LinkState::Connecting,
+        ));
+        ended(&mut shell, attempt, End::Invalid);
+    }
+
+    /// The system's quit ends a handoff as it begins, so the follow's late reports and a late
+    /// answer change nothing while the link takes its time to close, and no press starts one.
+    /// Mutations: keep the handoff until the link's end; admit a press while quitting.
+    #[test]
+    fn a_begun_quit_ends_the_handoff_and_late_reports_change_nothing() {
+        let (mut shell, page) = shell();
+        let attempt = handed(&mut shell, page);
+        assert!(
+            shell.link.begin_quit(),
+            "as `Quit::begin` does before the quit begins"
+        );
+        let (proved, _proof) = async_channel::bounded(1);
+        shell.native(
+            super::super::NativeEvent::QuitBegun(proved),
+            std::time::Instant::now(),
+        );
+        assert_eq!(
+            effects(&mut shell),
+            [Effect::Helper(None), Effect::Release(attempt, End::Quit)]
+        );
+        shell.grant_told(GrantReport::Anchor(attempt, None));
+        shell.grant_told(GrantReport::Due(attempt));
+        shell.grant_told(GrantReport::Asked(
+            attempt,
+            Ok(Route::Settings(Guide::List)),
+        ));
+        assert!(
+            shell.owed.iter().all(|owed| !matches!(
+                owed,
+                Owed::Next(Next::Grant(_) | Next::GrantAnchor(..) | Next::GrantPoll(..))
+            )),
+            "nothing follows a quit"
+        );
+        assert_eq!(press(&mut shell, page, How::Main), []);
+    }
+
+    /// System Settings' window gone ends the handoff and reads the row once more: a closed window
+    /// is never taken as allowed. Mutation: leave the attempt open.
+    #[test]
+    fn a_gone_window_ends_the_handoff_and_reads_once_more() {
+        let (mut shell, page) = shell();
+        let attempt = handed(&mut shell, page);
+        shell.grant_told(GrantReport::Gone(attempt));
+        assert!(matches!(
+            effects(&mut shell)[..],
+            [
+                Effect::Helper(None),
+                Effect::Release(id, End::Gone),
+                Effect::Read(Grant::Keys, _),
+            ] if id == attempt
+        ));
+        assert_eq!(shell.grants.open(), None);
     }
 
     /// A press from a page that isn't shown, or from another settings view, starts nothing.
