@@ -8,28 +8,12 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::message::GestureId;
 
 use super::{
-    Ask, Flags, KeysRefused, MacKeys, Port, Raw, Tap, admit, ask_for, exact, keyboard_ticks,
+    Flags, KeysRefused, MacKeys, Port, Raw, Tap, admit, exact, keyboard_ticks, unanswered,
 };
 use crate::input::hold::{Fence, Intent};
 use crate::input::{Edge, Event, Gesture, Key};
 use crate::platform::delivery::{EventTime, Refusal};
 use crate::platform::microphone::CollectionGate;
-
-/// A press prompts only while the user hasn't answered, since macOS prompts once; granted, denied
-/// or an unknown answer opens the list instead. Mutation: prompt whatever the answer.
-#[test]
-fn only_an_unanswered_grant_prompts_and_any_other_opens_the_list() {
-    assert_eq!(
-        [0, 1, 2, 3, u32::MAX].map(ask_for),
-        [
-            Ask::OpenSettings,
-            Ask::OpenSettings,
-            Ask::Prompt,
-            Ask::OpenSettings,
-            Ask::OpenSettings,
-        ]
-    );
-}
 
 #[test]
 fn the_keyboard_clock_is_nonzero_and_counts_nanoseconds() {
@@ -364,4 +348,19 @@ fn a_tick_loses_keys_without_the_grant_and_re_enables_a_disabled_tap() {
         1,
         "an enabled tap with the grant is left alone"
     );
+}
+
+/// Only an unanswered grant lets macOS show its alert: granted, denied and any value IO Kit adds
+/// later go to the list. Mutation: read anything but granted as unanswered.
+#[test]
+fn only_an_unanswered_read_can_show_the_alert() {
+    for (access, can) in [
+        (0, false),
+        (1, false),
+        (2, true),
+        (3, false),
+        (u32::MAX, false),
+    ] {
+        assert_eq!(unanswered(access), can, "{access}");
+    }
 }
