@@ -453,8 +453,6 @@ impl Shell {
                     Reopen::Done
                 };
                 self.owed.push(Owed::Next(Next::ReadKeptWindow));
-                // A window open since keeps itself right behind the read, never ahead of it.
-                self.owed.extend(peek.keep().map(Owed::Next));
             }
             Reopen::Owed if ready => self.surface(Event::OpenWindow(Tab::Chat), now),
             _ => {}
@@ -473,8 +471,12 @@ impl Shell {
             self.surface(Event::Peek(PeekEvent::Failed(now)), now);
             return;
         }
-        if self.capture.has_published_capture(now)
-            && (asks_for_chat || matches!(event, Event::OpenWindow(_) | Event::BackToDock(_)))
+        let window = matches!(event, Event::OpenWindow(_));
+        // No window before the profile, whoever asks: it loads the profile's placement from
+        // NativeShell's storage, and its record would read as the last run's.
+        if (self.capture.has_published_capture(now)
+            && (asks_for_chat || window || matches!(event, Event::BackToDock(_))))
+            || (window && !self.profile_open())
         {
             return;
         }
@@ -699,6 +701,25 @@ mod tests {
     use kumochi_shell_core::presence::wanted::Tab;
 
     use super::*;
+
+    /// The record's owner keeps nothing of the window before the last run's record is read, so
+    /// this run's state can't read as the last run's. Mutation: keep before the read.
+    #[test]
+    fn nothing_of_the_window_is_kept_before_the_record_is_read() {
+        let now = Instant::now();
+        let mut peek = Peek::default();
+        assert!(
+            peek.step(now, Event::OpenWindow(Tab::Chat), false)
+                .1
+                .is_none()
+        );
+        let generation = peek.surfaces.window().expect("asked").generation;
+        let shown = Event::Window(generation, WindowReport::Shown);
+        assert!(peek.step(now, shown, false).1.is_none(), "unread");
+        assert!(peek.surfaces.window().is_some_and(|window| window.shown));
+        peek.reopen = Reopen::Done;
+        assert!(matches!(peek.keep(), Some(Next::KeepWindow(true))), "read");
+    }
 
     #[test]
     fn a_dock_shows_at_its_bar_preview_and_keeps_its_place() {

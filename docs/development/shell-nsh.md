@@ -1662,10 +1662,11 @@ At the next start one owner, `Shell::reopen_window`, checked after every native 
 settings view, decides. Once this start's profile is open (`Shell::profile_open`: its link is up,
 which on the Mac means it took the instance lock at the brain's READY, an ordinary settings view
 came, and no erase is under way) and no quit is, it asks the root once (`Next::ReadKeptWindow`).
-Nothing of this run's window is kept before that read, so this run's state never reads as the last
-run's: a window open by then is kept right behind the read. The tray's Open as window and Settings
-wait for the open profile too, so a launch refused the instance never opens the window or loads
-NativeShell's storage. The root spends the record
+No window opens before then, whoever asks (the tray, the panel's handoff, the reopen):
+`surface_from_shortcut` refuses `Event::OpenWindow` until the profile is open, since an opening
+window loads the profile's placement from NativeShell's storage, so a launch refused the instance
+never touches it. The record's own owner, `Peek::keep`, also keeps nothing before the read, so this
+run's state never reads as the last run's. The root spends the record
 and, on the blocking pool, asks `Panels::popout_reopens`. Windows answers no, its default for an
 app that registers no restart. The Mac reads System Settings' "Close windows when quitting an
 application" (`NSQuitAlwaysKeepsWindows`, the toggle's inverse): the toggle on, the default, says

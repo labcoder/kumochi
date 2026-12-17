@@ -706,6 +706,17 @@ pub(super) fn place_with(mut shell: Shell, report: Report, now: Instant) -> (She
     (shell, bind.request.surface)
 }
 
+/// The profile opens on `shell`'s connection `generation`: its ordinary settings arrive, and what
+/// they owed is dropped. A window opens only once it has.
+pub(super) fn profile(shell: &mut Shell, generation: u64) {
+    assert!(
+        shell
+            .apply(settings_at(generation, DockPosition::Center))
+            .is_none()
+    );
+    shell.owed.clear();
+}
+
 /// What the events so far owed the root beyond their answers, in order. Kumo's facts go beside
 /// these and have their own tests, which read them with [`told`]; the Tasks overview, the
 /// sign-in entry and the kept window have their own tests too.
@@ -1876,6 +1887,8 @@ fn only_the_explicit_request_opens_the_panel() {
 fn a_minimized_popout_restores_on_chat_and_a_refused_back_keeps_it() {
     let now = Instant::now();
     let (mut shell, _) = placed(LinkHandle::detached(), now);
+    assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+    profile(&mut shell, 1);
     shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).0)), now);
     open(&mut shell);
     shell.typed(TypingEvent::Shown(1), now);
@@ -2214,23 +2227,26 @@ fn the_tray_opens_no_window_before_the_profile() {
     assert!(shell.popout().is_some(), "the profile is open");
 }
 
-/// A window the dock's panel opened before the profile keeps nothing until the record is read,
-/// then keeps itself right behind the read, and the answer doesn't take it over. Mutations: keep
-/// the window before the read; don't keep it once read; let the answer reopen over it.
+/// Before this start's profile is open no route opens the window, the dock panel's handoff
+/// included: the window would load the profile's placement from NativeShell's storage. The panel
+/// the user chose still ends the reopen, and the record is read once the profile opens. Mutation:
+/// let a window open before the profile.
 #[test]
-fn a_window_before_the_profile_is_kept_only_after_the_read() {
+fn the_panel_hands_no_window_over_before_the_profile() {
     let now = Instant::now();
     let (mut shell, _) = placed(LinkHandle::detached(), now);
     shell.native(NativeEvent::Picked(Pick::Open), now);
     assert_eq!(owed(&mut shell), ["Open { opening: 1, position: Center }"]);
     active(&mut shell, 1);
     shell.window_event(WindowEvent::Open(1, Tab::Settings), now);
-    let generation = shell.popout().expect("asked").generation;
-    shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
-    assert_eq!(storage(&mut shell), [""; 0], "no profile yet");
+    assert_eq!(shell.popout(), None);
+    assert_eq!(place_and_shows(&mut shell).1, Vec::<Tab>::new());
     assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+    shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
+    assert_eq!(shell.popout(), None, "the link alone");
+    assert_eq!(place_and_shows(&mut shell).1, Vec::<Tab>::new());
     assert!(shell.apply(settings_at(1, DockPosition::Center)).is_none());
-    assert_eq!(storage(&mut shell), ["read", "keep true"]);
+    assert_eq!(storage(&mut shell), ["read"]);
     shell.native(NativeEvent::ReopenWindow, now);
     assert_eq!(place_and_shows(&mut shell).1, Vec::<Tab>::new());
 }
