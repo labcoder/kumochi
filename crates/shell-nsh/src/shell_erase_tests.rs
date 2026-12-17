@@ -481,6 +481,7 @@ fn welcome_resumes_saved_progress_and_only_ready_can_finish() {
         (OnboardingStep::Greeting, Welcome::Greeting),
         (OnboardingStep::YourName, Welcome::YourName),
         (OnboardingStep::Accounts, Welcome::Connect),
+        (OnboardingStep::Permissions, Welcome::Voice),
         (OnboardingStep::Voice, Welcome::Voice),
         (OnboardingStep::Shortcut, Welcome::Shortcut),
         (OnboardingStep::Ready, Welcome::Ready),

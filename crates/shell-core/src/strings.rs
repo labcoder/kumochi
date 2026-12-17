@@ -778,6 +778,7 @@ texts! {
     OnboardingUserHelp => "onboarding-user-help",
     OnboardingConnect => "onboarding-connect",
     OnboardingConnectHelp => "onboarding-connect-help",
+    OnboardingPermissions => "onboarding-permissions",
     OnboardingShortcut => "onboarding-shortcut-title",
     OnboardingVoice => "onboarding-voice",
     OnboardingVoiceHelp => "onboarding-voice-help",

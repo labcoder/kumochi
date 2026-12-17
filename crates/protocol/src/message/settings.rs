@@ -276,6 +276,8 @@ pub enum OnboardingStep {
     Greeting,
     /// The `NativeShell` voice choices, between connecting accounts and the shortcut.
     Voice,
+    /// The `NativeShell` permissions page after connecting accounts.
+    Permissions,
 }
 
 impl OnboardingStep {
@@ -285,7 +287,8 @@ impl OnboardingStep {
         match self {
             Self::Welcome | Self::Greeting => Some(Self::YourName),
             Self::YourName => Some(Self::Accounts),
-            Self::Accounts => Some(Self::Voice),
+            Self::Accounts => Some(Self::Permissions),
+            Self::Permissions => Some(Self::Voice),
             Self::Voice => Some(Self::Shortcut),
             Self::Shortcut => Some(Self::Ready),
             Self::Ready => None,
@@ -301,9 +304,10 @@ impl OnboardingStep {
             Self::Greeting => 1,
             Self::YourName => 2,
             Self::Accounts => 3,
-            Self::Voice => 4,
-            Self::Shortcut => 5,
-            Self::Ready => 6,
+            Self::Permissions => 4,
+            Self::Voice => 5,
+            Self::Shortcut => 6,
+            Self::Ready => 7,
         }
     }
 }
@@ -930,7 +934,7 @@ mod tests {
         );
         assert!(postcard::from_bytes::<SettingsOp>(&[12]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[12, 2]).is_err());
-        assert!(postcard::from_bytes::<SettingsOp>(&[13, 8]).is_err());
+        assert!(postcard::from_bytes::<SettingsOp>(&[13, 9]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[14]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[14, 2]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[15]).is_err());
@@ -951,6 +955,7 @@ mod tests {
             ([13, 5], OnboardingStep::Language),
             ([13, 6], OnboardingStep::Greeting),
             ([13, 7], OnboardingStep::Voice),
+            ([13, 8], OnboardingStep::Permissions),
         ];
         for (bytes, step) in steps {
             let op = SettingsOp::CompleteOnboardingStep(step);
@@ -961,7 +966,7 @@ mod tests {
             );
         }
         let view = SettingsView {
-            onboarding_from: OnboardingStep::Shortcut,
+            onboarding_from: OnboardingStep::Permissions,
             talk_back: true,
             stt_unload: SttUnload::After1Hour,
             ..view()
