@@ -6012,10 +6012,51 @@ index 3287f81..6082c48 100644
      /// activates it.
      #[test]
 diff --git a/src/window.rs b/src/window.rs
-index bcb0a2c..7e3bc3f 100644
+index bcb0a2c..fa99e2c 100644
 --- a/src/window.rs
 +++ b/src/window.rs
-@@ -629,6 +629,10 @@ impl Sight {
+@@ -58,8 +58,9 @@ use objc2_app_kit::{
+     NSColor, NSEvent, NSEventType, NSFloatingWindowLevel, NSNormalWindowLevel, NSPanel,
+     NSProgressIndicator, NSProgressIndicatorStyle, NSRequestUserAttentionType, NSResponder,
+     NSScreen, NSStatusWindowLevel, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+-    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton, NSWindowCollectionBehavior,
+-    NSWindowDelegate, NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask,
++    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowAnimationBehavior, NSWindowButton,
++    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOcclusionState, NSWindowOrderingMode,
++    NSWindowStyleMask,
+ };
+ use objc2_core_graphics::kCGDesktopIconWindowLevel;
+ use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+@@ -301,7 +302,9 @@ fn make_window(
+                 defer: false
+             ]
+         };
+-        Retained::into_super(Retained::into_super(panel))
++        let panel: Retained<NSWindow> = Retained::into_super(Retained::into_super(panel));
++        own_ordering(&panel);
++        panel
+     } else {
+         new_window(mtm, rect, style, focusable, false, in_background(mtm))
+     };
+@@ -333,7 +336,16 @@ pub(crate) fn new_window(
+             defer: false
+         ]
+     };
+-    Retained::into_super(window)
++    let window: Retained<NSWindow> = Retained::into_super(window);
++    own_ordering(&window);
++    window
++}
++
++/// Turns AppKit's own animation of `window` coming and going off: the app draws that itself, and
++/// while AppKit's runs too, the window server holds this thread's layer commits back, 65 to 100 ms
++/// at a time on a 120 Hz display.
++fn own_ordering(window: &NSWindow) {
++    window.setAnimationBehavior(NSWindowAnimationBehavior::None);
+ }
+
+ /// Sets whether `window` may become key, when it is one of NSH's.
+@@ -629,6 +641,10 @@ impl Sight {
      fn placed(self) -> bool {
          self.shown && !self.minimized && self.on_screen
      }
@@ -6026,7 +6067,7 @@ index bcb0a2c..7e3bc3f 100644
  }
 
  /// The root view the surface's display link is made from
-@@ -1237,20 +1241,23 @@ fn set_look(
+@@ -1237,20 +1253,23 @@ fn set_look(
      }
  }
 
@@ -6056,7 +6097,7 @@ index bcb0a2c..7e3bc3f 100644
          let key = surface.key();
          let request = request.clone();
          DispatchQueue::main().exec_async(move || {
-@@ -1268,6 +1275,26 @@ fn request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
+@@ -1268,6 +1287,26 @@ fn request(surface: &Rc<Surface>, id: NodeId, request: &WindowRequest) {
          WindowRequest::Show => show(surface, id, &window, false),
          WindowRequest::Hide => hide(surface, id, &window),
          WindowRequest::Focus => show(surface, id, &window, true),
@@ -6083,7 +6124,7 @@ index bcb0a2c..7e3bc3f 100644
          WindowRequest::Close => close_request(surface, id, &window),
          WindowRequest::Minimize => {
              window.miniaturize(None);
-@@ -1411,6 +1438,17 @@ fn direct_restore(minimized: bool, key: bool, can_become_key: bool) -> bool {
+@@ -1411,6 +1450,17 @@ fn direct_restore(minimized: bool, key: bool, can_become_key: bool) -> bool {
      minimized && key && can_become_key
  }
 
@@ -6101,7 +6142,7 @@ index bcb0a2c..7e3bc3f 100644
  /// Orders `window` front: the app activates first when it may (ordering a
  /// window front in an inactive app leaves it behind the front app's), the
  /// window becomes key when it may.
-@@ -1424,12 +1462,7 @@ fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool,
+@@ -1424,12 +1474,7 @@ fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool,
      }
      activation(app.isActive(), in_background(surface.mtm), activate, focus).apply(&app);
      if key && can_become_key {
@@ -6115,26 +6156,28 @@ index bcb0a2c..7e3bc3f 100644
          became_key(surface, window);
      } else {
          window.orderFront(None);
-@@ -1942,8 +1975,17 @@ pub(crate) fn state_changed(surface: &Surface, id: NodeId) {
+@@ -1942,10 +1987,19 @@ pub(crate) fn state_changed(surface: &Surface, id: NodeId) {
          send(surface, id, WindowEvent::TitleBar(area));
      }
      if let Some(state) = state {
 -        send(surface, id, WindowEvent::State(Box::new(state)));
 +        report_state(surface, id, state);
-+    }
-+}
-+
+     }
+ }
+
 +pub(crate) fn report_state(surface: &Surface, id: NodeId, state: WindowState) {
 +    if (!state.visible || state.minimized)
 +        && let Some(root) = root_view(surface, id)
 +    {
 +        crate::text_input::retire_hidden(&root);
-     }
++    }
 +    send(surface, id, WindowEvent::State(Box::new(state)));
- }
-
++}
++
  /// The main window's state was read: its controls go back where the app
-@@ -2999,6 +3041,36 @@ mod tests {
+ /// put them, and losing the focus closes it with `closeOnBlur`.
+ pub(crate) fn main_changed(surface: &Surface, state: Option<&WindowState>) {
+@@ -2999,6 +3053,36 @@ mod tests {
          assert!(!direct_restore(true, true, false));
      }
 
