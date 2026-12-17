@@ -902,8 +902,8 @@ mod tests {
         );
     }
 
-    /// A greeting already shown stops naming the talk keys once they're lost. Mutations: read the
-    /// build's report; read the keys' state once.
+    /// A greeting already shown stops naming the talk keys once they're lost, on a host that
+    /// had them. Mutations: read the build's report; read the keys' state once.
     #[test]
     fn a_shown_greeting_drops_the_talk_keys_once_the_keys_are_lost() {
         use nsh_core::element::{Component, NoEvent, Root, Scope};
@@ -916,6 +916,7 @@ mod tests {
             type Event = NoEvent;
 
             fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+                crate::platform::shortcut::arm_keys();
                 crate::platform::shortcut::lose_keys_later();
                 greeting_caption(&Strings::english())
             }
