@@ -317,7 +317,6 @@ thread_local! {
 /// Without `AppKit`: the window goes where it's framed if that is on whole points, as `AppKit`
 /// floors a frame's half point (read on macOS 26.5 at 2x, OSC-1746), and elsewhere if not.
 #[cfg(test)]
-#[expect(clippy::float_cmp, reason = "a whole point is exactly whole")]
 fn reframe(g: DockGeometry) -> bool {
     let whole = frame(g.envelope, g.scale, 0.0).is_some_and(|frame| {
         [
