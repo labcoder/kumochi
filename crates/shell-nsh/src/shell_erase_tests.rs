@@ -167,7 +167,7 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
             let screen = SCREEN.take().expect("the pump's screen");
-            let settings = Settings::new(|| view().into_element());
+            let settings = Settings::new(|_| view().into_element());
             let window = screen.window;
             settings.screen.set(screen);
             view()
@@ -1802,8 +1802,31 @@ fn first_light_voice_refuses_old_presses_without_starting_work_or_changing_choic
     assert_eq!(sent(&heard), []);
     assert!(!shell.owed.iter().any(|work| matches!(
         work,
-        Owed::Next(Next::Microphone(_) | Next::Check(_)) | Owed::Act(Act::Preview(..))
+        Owed::Next(Next::Check(_)) | Owed::Act(Act::Preview(..))
     )));
+    // The Mac lists microphones, but its capture can't run a check, even once one is listed.
+    let ticket = microphone_check_ticket(&mut shell);
+    shell.microphone_observed(
+        ticket,
+        super::voice_settings::Observation::Available {
+            devices: std::sync::Arc::new([]),
+            access: kumochi_shell_core::settings::MicrophoneAccess::Allowed,
+        },
+    );
+    press(
+        &mut shell,
+        Press::WelcomeVoice {
+            window,
+            generation: 1,
+            press: VoicePress::CheckMicrophone,
+        },
+    );
+    assert!(
+        !shell
+            .owed
+            .iter()
+            .any(|work| matches!(work, Owed::Next(Next::Check(_))))
+    );
 }
 
 #[test]
@@ -1977,7 +2000,7 @@ fn leaving_welcome_voice_retires_its_microphone_check() {
 
     let (link, _) = recording();
     let mut shell = Shell::new(link);
-    shell.devices = super::voice_settings::Devices::default();
+    shell.devices = super::voice_settings::Devices::with::<true, true>();
     connect(&mut shell, 1);
     let mut event = fresh(1);
     let LinkEvent::Settings { view, .. } = &mut event else {
@@ -2203,7 +2226,7 @@ fn microphone_found(
             name: "friendly-sentinel".into(),
         }]
         .into(),
-        access_unverified: true,
+        access: kumochi_shell_core::settings::MicrophoneAccess::Unverified,
     }
 }
 
@@ -2399,7 +2422,7 @@ fn mounted_welcome(step: Welcome) -> (Core<ApproxTextEngine>, Vec<MountItem>, u6
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
             let screen = SCREEN.take().expect("the pump's screen");
             let window = screen.window;
-            let settings = Settings::new(|| view().into_element());
+            let settings = Settings::new(|_| view().into_element());
             settings.screen.set(screen);
             crate::platform::erase::content(
                 window,
@@ -2594,4 +2617,65 @@ fn a_new_welcome_step_clears_the_open_list_veto() {
         [window],
         "the step that replaced the open list hears Esc"
     );
+}
+
+/// Sol's same-host case: Allow pressed in Settings' Shortcut section, then the panel switches to
+/// another section before the check read lands. The section's end reaches the pump through the
+/// same host, which is still shown, and the attempt ends before it asks. Mutation: admit the check
+/// read by host and view alone.
+#[test]
+fn a_settings_section_switched_away_before_its_check_read_asks_nothing() {
+    use kumochi_shell_core::grants::{Access, Effect, End, Grant, Grants, How, Offer, Seen};
+
+    use crate::platform::GrantReport;
+    use crate::platform::shell::{GrantPress, Visit};
+
+    let (mut shell, _heard, panel) = with_panel(Instant::now());
+    shell.grants = Grants::new(&[Grant::Keys]);
+    shell.owed.clear();
+    let grant = |shell: &mut Shell| -> Vec<Effect> {
+        shell
+            .owed
+            .drain(..)
+            .filter_map(|owed| match owed {
+                Owed::Next(Next::Grant(effect)) => Some(effect),
+                _ => None,
+            })
+            .collect()
+    };
+    let revision = shell.grants.row(Grant::Keys).expect("the row").revision;
+    in_panel(
+        &mut shell,
+        panel,
+        SettingsPress::Grant {
+            generation: 1,
+            press: GrantPress::Ask {
+                grant: Grant::Keys,
+                revision,
+                how: How::Main,
+                visit: Visit::new(3).claim(),
+            },
+        },
+    );
+    let [Effect::Read(Grant::Keys, read)] = grant(&mut shell)[..] else {
+        panic!("the press from the shown panel reads");
+    };
+    let attempt = shell.grants.open().expect("an open attempt");
+    in_panel(
+        &mut shell,
+        panel,
+        SettingsPress::Grant {
+            generation: 1,
+            press: GrantPress::Left(3),
+        },
+    );
+    let off = Seen {
+        access: Access::Off,
+        offer: Offer::Prompt,
+    };
+    shell.native(
+        NativeEvent::Grant(GrantReport::Read(Grant::Keys, read, Some(off))),
+        Instant::now(),
+    );
+    assert_eq!(grant(&mut shell), [Effect::Release(attempt, End::Invalid)]);
 }

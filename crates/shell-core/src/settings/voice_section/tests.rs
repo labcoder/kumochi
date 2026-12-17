@@ -275,7 +275,7 @@ fn access_and_selection_follow_the_current_microphone_observation() {
     let available = Microphone::Available {
         devices: &devices,
         selected: Some(&a.id),
-        access_unverified: false,
+        access: MicrophoneAccess::Allowed,
     };
     let row = |microphone| {
         state.voice_section(VoiceHost {
@@ -296,14 +296,14 @@ fn access_and_selection_follow_the_current_microphone_observation() {
         ),
         (
             Microphone::Blocked {
-                windows_settings_available: false,
+                settings_available: false,
             },
             Some(Text::VoiceMicrophoneBlocked),
             false,
         ),
         (
             Microphone::Blocked {
-                windows_settings_available: true,
+                settings_available: true,
             },
             Some(Text::VoiceMicrophoneBlocked),
             true,
@@ -328,7 +328,7 @@ fn access_and_selection_follow_the_current_microphone_observation() {
     let unplugged = Microphone::Available {
         devices: &remaining,
         selected: Some(&a.id),
-        access_unverified: true,
+        access: MicrophoneAccess::Unverified,
     };
     assert_eq!(
         row(unplugged).microphone.notice(),
@@ -341,7 +341,7 @@ fn access_and_selection_follow_the_current_microphone_observation() {
     );
     assert!(row(unplugged).platform_action(select).is_none());
     let blocked = Microphone::Blocked {
-        windows_settings_available: true,
+        settings_available: true,
     };
     assert!(row(blocked).platform_action(select).is_none());
 }
@@ -508,4 +508,35 @@ fn pending_preferences_stay_with_the_ordered_settings_saves() {
     );
     assert!(section.speak_answers.pending);
     assert!(section.free_memory_when_idle.pending);
+}
+
+/// A listing whose access was never asked for says so, not that the check failed. Mutations:
+/// show an unasked listing as unknown, or an allowed one with any notice.
+#[test]
+fn an_unasked_listing_says_access_was_not_asked_and_only_a_failed_check_is_unknown() {
+    let notice = |access| {
+        Microphone::Available {
+            devices: &[],
+            selected: None,
+            access,
+        }
+        .notice()
+    };
+    assert_eq!(
+        [
+            MicrophoneAccess::Allowed,
+            MicrophoneAccess::Unasked,
+            MicrophoneAccess::Unverified,
+        ]
+        .map(notice),
+        [
+            None,
+            Some(Text::VoiceMicrophoneUnasked),
+            Some(Text::VoiceMicrophoneUnknown),
+        ]
+    );
+    assert_eq!(
+        crate::strings::Strings::english().get(Text::VoiceMicrophoneUnasked),
+        "Kumochi hasn’t asked for microphone access yet."
+    );
 }

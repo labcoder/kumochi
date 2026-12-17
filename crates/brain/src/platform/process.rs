@@ -8,21 +8,15 @@ use std::path::Path;
 
 use super::Mode;
 
-#[cfg(target_os = "macos")]
-#[expect(
-    unsafe_code,
-    reason = "posix_spawn, waitpid and kill keep custody of macOS workers"
-)]
-mod macos;
 #[cfg(not(windows))]
 mod unsupported;
 
+#[cfg(target_os = "macos")]
+pub use super::unix::process::{Helper, Job};
 #[cfg(windows)]
 pub(crate) use super::windows::spawn_if;
 #[cfg(windows)]
 pub use super::windows::{Container, Helper, Job, launch_detached, spawn, system_env};
-#[cfg(target_os = "macos")]
-pub use macos::{Helper, Job};
 #[cfg(not(windows))]
 pub(crate) use unsupported::spawn_if;
 #[cfg(not(windows))]
@@ -34,9 +28,9 @@ pub use unsupported::{Helper, Job};
 #[cfg(target_os = "macos")]
 pub(crate) type HelpersJob = Job;
 #[cfg(all(test, target_os = "macos"))]
-pub(crate) use macos::KillRefused;
+pub(crate) use super::unix::process::KillRefused;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::admit_helpers;
+pub(crate) use super::unix::process::admit_helpers;
 
 /// The helpers' job, which only macOS makes.
 #[cfg(not(target_os = "macos"))]

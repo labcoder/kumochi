@@ -20,7 +20,7 @@ use crate::test_support::Scratch;
 const BOUND: Duration = Duration::from_secs(10);
 const SPEECH: &str = crate::SPEECH_WORKER;
 const BRAIN: &str = "KUMOCHI_HELPERS_TEST_BRAIN";
-const HERE: &str = "platform::process::macos::helpers_tests::";
+const HERE: &str = "platform::unix::process::helpers_tests::";
 const RETRY: Duration = Duration::from_millis(20);
 
 /// The lock file and an executable leaf image in a fresh scratch folder.

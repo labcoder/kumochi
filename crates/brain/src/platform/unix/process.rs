@@ -1,4 +1,4 @@
-//! macOS custody of leaf workers. A `Job` holds every child it starts by exact pid until a
+//! POSIX custody of leaf workers. A `Job` holds every child it starts by exact pid until a
 //! terminal `waitpid`, and its reaper thread, running from its creation, kills and reaps any child
 //! still alive once the last `Job` handle drops. Outside tests a `Job` exists only while its
 //! brain holds the edition's helpers lock (`Job::admitted`), and starts only the brain's own image
@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::{ChildPipes, Container};
+use crate::platform::process::{ChildPipes, Container};
 
 /// How often a wait looks at a child again.
 const POLL: Duration = Duration::from_millis(10);
@@ -685,7 +685,7 @@ mod faults {
 }
 
 #[cfg(test)]
-#[path = "macos_tests.rs"]
+#[path = "process_tests.rs"]
 mod tests;
 
 #[cfg(test)]

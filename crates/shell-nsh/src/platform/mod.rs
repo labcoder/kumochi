@@ -74,7 +74,7 @@ mod listener;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg_attr(
-    not(any(windows, target_os = "macos", test)),
+    not(any(windows, target_os = "macos")),
     expect(
         dead_code,
         reason = "only Windows' and the Mac's backends read the microphone row"
@@ -141,6 +141,9 @@ use std::sync::{Arc, Weak};
 use async_channel::Sender;
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use kumochi_protocol::message::{GestureId, ModelChoice};
+use kumochi_shell_core::grants::{
+    AttemptId, Grant, How, ReadId, Refused, Route as GrantRoute, Seen,
+};
 use kumochi_shell_core::input::shortcut::binding::{Action, Route};
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart};
 use kumochi_shell_core::presence::exclusion::machine::Slot;
@@ -261,10 +264,6 @@ pub(crate) trait Keys {
         action: Action,
         live: Option<Arc<AtomicBool>>,
     );
-
-    /// Asks the system for the permission keys lost as `KeysLoss::NotGranted` need, on the UI
-    /// thread, only from the user's press. Keys that need none are never lost for one.
-    fn ask() {}
 }
 
 /// Something a backend reports from the UI thread, which writes no log: the root writes it from
@@ -416,6 +415,9 @@ pub(crate) trait Scheme {
 pub(crate) trait Aids {
     const MICROPHONES: bool = false;
 
+    /// The blocked microphone's button, named for the settings it opens.
+    const MICROPHONE_SETTINGS: kumochi_shell_core::strings::Text;
+
     /// Whether this system's package places Kumochi's own documents beside the executable, for
     /// About to look for and open.
     const DOCUMENTS: bool;
@@ -426,6 +428,49 @@ pub(crate) trait Aids {
 
     /// Carries out microphone settings `work` off the UI and engine threads, telling `natives`.
     fn microphones(natives: &Sender<NativeEvent>, work: Work);
+}
+
+/// What a permissions backend tells the pump, once per call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    all(not(target_os = "macos"), not(test)),
+    expect(
+        dead_code,
+        reason = "only the Mac's backend reads or asks for a permission"
+    )
+)]
+pub(crate) enum GrantReport {
+    /// A read's answer, none when it failed.
+    Read(Grant, ReadId, Option<Seen>),
+    /// Where a press led, or why nothing was asked.
+    Asked(AttemptId, Result<GrantRoute, Refused>),
+}
+
+/// The system's permissions, read and asked for by a backend that has any. Each call returns at
+/// once and does its work on the backend's own thread, never the UI or engine thread.
+pub(crate) trait Grants {
+    /// What this system puts behind a permission it can read and ask for. With none the pump has
+    /// no rows, so nothing below is ever called.
+    const GATED: &'static [Grant] = &[];
+
+    /// Reads `grant` without prompting, and tells `Read`.
+    fn read(_tell: impl Fn(GrantReport) + Clone + Send + 'static, _grant: Grant, _id: ReadId) {}
+
+    /// Carries out one press the pump admitted, reading the system afresh first, and tells
+    /// `Asked`. It refuses rather than guesses.
+    fn ask(
+        _tell: impl Fn(GrantReport) + Clone + Send + 'static,
+        _id: AttemptId,
+        _grant: Grant,
+        _how: How,
+    ) {
+    }
+
+    /// Opens the attempt's fixed link again.
+    fn show(_id: AttemptId) {}
+
+    /// Marks `id` dead and returns: nothing queued for it reaches the system or tells.
+    fn retire(_id: AttemptId) {}
 }
 
 /// Whether Kumochi opens when the user signs in, as the system's own entry says. The entry is the

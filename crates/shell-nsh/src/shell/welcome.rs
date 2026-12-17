@@ -96,6 +96,12 @@ impl Shell {
                 }
             }
             WelcomeInput::Finish => {}
+            WelcomeInput::Grant(press) => {
+                self.grant_pressed(
+                    super::grants::GrantPage::Welcome { window, generation },
+                    press,
+                );
+            }
         }
     }
 

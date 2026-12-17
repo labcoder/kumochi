@@ -77,9 +77,9 @@ flowchart LR
   they catch a wrong or stale profile early but aren't the authority: the system is, when it
   launches each app.
 - **The build.** `cargo build --profile bundle`. The workspace's `bundle` profile inherits
-  `dev`, so debug assertions stay on and the bundle is still the Dev edition under the Dev names,
-  and it carries the `[profile.dev.package]` overrides. It differs in `opt-level = 3`, line-table
-  debug info and no incremental cache. A plain dev build ran the shell's frame work unoptimized
+  `dev` and pins debug assertions on, so the bundle is the Dev edition under the Dev names
+  whatever `dev` itself sets, and it carries the `[profile.dev.package]` overrides. It differs
+  in `opt-level = 3`, line-table debug info and no incremental cache. A plain dev build ran the shell's frame work unoptimized
   (OSC-1794): on a 120 Hz MacBook Pro display the largest gap between frames while the peek
   opened was 66 ms and while the panel opened 36 ms, against 28 ms and 19 ms optimized. A cold
   build took about 5 minutes there at four jobs, inside the task's 30-minute limit, and its
