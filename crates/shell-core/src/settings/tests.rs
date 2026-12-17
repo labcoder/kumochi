@@ -309,6 +309,10 @@ fn controller_saves_keep_their_wire_operations_and_only_the_dock_move_replays_af
     assert_eq!(state.voice_setup_intent(SpeechInput), None);
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one save's lifecycle: refusal, disconnect, rejection and retry"
+)]
 #[test]
 fn a_failed_privacy_save_still_retires_the_screen_offer_and_marks() {
     use super::{AfterSave, BeforeSave, Save, SaveOutcome};
