@@ -5,8 +5,7 @@
 //! hears the dock's keys through an event tap once Input Monitoring is granted. It reads the pointer,
 //! the primary display, the input counter and Reduce Transparency, and announces the peek's status;
 //! its sign-in entry stays off until a signed check, the screen and fullscreen watches answer
-//! dormant until their own steps, and its microphone list is read with the row off until
-//! `MICROPHONES`.
+//! dormant until their own steps, and its microphone list reads Core Audio.
 
 use std::io::Write as _;
 use std::process::ExitCode;
