@@ -91,8 +91,11 @@ no rows and never calls it. Each call returns at once:
 - `read` reads one grant without prompting and tells `Read` once, with none when it failed;
 - `ask` carries out one press the pump admitted, reading the system afresh first, and tells
   `Asked` once with the route or why nothing was asked, unless the attempt was retired first;
-- `show` opens the attempt's fixed link again, and `retire` marks the attempt dead. Neither
-  tells anything.
+- `follow` follows the System Settings window the attempt opened and tells `Anchor` when where
+  the helper can show changes, `Gone` once when the window is gone, and `Due` when the grant is
+  due a read while the helper shows;
+- `show` opens the attempt's fixed link again, and `retire` marks the attempt dead and ends its
+  follow. Neither tells anything.
 
 The Mac gates Input Monitoring. Its reads and asks run on one worker thread, so a hung system call
 holds that thread and never multiplies them; each job drains its own Objective-C temporaries. The
@@ -109,8 +112,18 @@ can still show its alert. A press asks:
 | Ask macOS instead | No | Nothing | `Refused(Spent)` |
 
 The links are constants in shell-core's `platform/macos/privacy.rs`; Chat's link allowlist isn't
-widened. A link that opened means a handler took it, not that the pane showed. The window follower and the microphone's and Screen Recording's arms come with their
-consumers.
+widened. A link that opened means a handler took it, not that the pane showed. The microphone's
+and Screen Recording's arms come with their consumers.
+
+The Mac's follow runs `Follow` on a thread of its own, one per attempt, which sleeps until the
+follow's next look or a wake. Its samples come from shell-core's `platform/macos/settings_window.rs`:
+`CGWindowListCopyWindowInfo` for the windows of the process whose bundle is System Settings, read
+for their id, layer, bounds and on-screen flag only, which needs no permission. Its wakes are the
+workspace's notices, observed on the main thread: an app activated, hid or came back, which hides
+or returns the helper only when System Settings' place in front changed; and a Space change or a
+wake, which looks afresh. Show System Settings wakes it too, to look again for a window never
+found. The follow starts, and ends with `retire`, on the main thread, in the order the pump
+asked; the thread ends when the window is gone or the follow is let go.
 
 ## The pump
 
@@ -134,7 +147,9 @@ to the root, so the backend stops serving it. The section draws Input Monitoring
 lost as `NotGranted`: **Allow Input Monitoring…** while no attempt is open and the row doesn't read
 on, disabled while one checks or launches, then **Show System Settings** once System Settings was
 opened, and **Not now** whenever an attempt is open. The keys' own line says where the switch is and that Kumochi needs a
-reopen. `Follow` and `Helper` are carried out by nothing yet: they come with the helper.
+reopen. The root carries out `Follow` through the backend and `Helper` with the helper window.
+The follow's `Anchor` reaches the root only for the open attempt, `Gone` ends the attempt as
+`Gone`, which reads the row once more, and `Due` reads the rows while that attempt is open.
 
 ## The rows
 
@@ -203,3 +218,20 @@ the pump's channel is unbounded. A red-button close leaves System Settings runni
 ends on the window, not the process. A window whose bounds aren't numbers is never picked and
 counts as lost. A window never found stays quiet; Show System Settings starts a
 new follow.
+While the helper shows, the grant is due a read at most twice a second, so the row turns allowed
+soon after the switch does.
+
+## The helper
+
+`grant_helper.rs` is the helper's window, kept by the root. The machine's `Helper` says which
+attempt it's for and its guide; the follow's `Anchor` says where System Settings' window is.
+While both are there and `place` finds room, the helper shows there, 340 by 116 points: what to
+do in the pane (turn Kumochi on in the list, and for a list pane, add it with + if it isn't
+there), that macOS may ask for Touch ID or a password, and **Not now**, which ends the attempt it
+shows for. Without an anchor, or without room, it hides; when the handoff ends, it closes. The
+displays changing places it again.
+
+It's a NativeShell panel, set explicitly to never take the keyboard (`focusable` off; NativeShell's
+panels are focusable by default) or bring Kumochi forward (`activate` off), at the floating level
+on the Space it opened on. It takes the app's sixth window slot. A refused open means no helper:
+the row has every control.

@@ -733,6 +733,7 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Offer(Some(id))) => format!("offer {id}"),
             Owed::Next(Next::Offer(None)) => "withdraw".to_owned(),
             Owed::Next(Next::Grant(effect)) => format!("{effect:?}"),
+            Owed::Next(Next::GrantAnchor(id, anchor)) => format!("GrantAnchor({id:?}, {anchor:?})"),
             Owed::Next(Next::Note(_)) => "note".to_owned(),
             Owed::Next(Next::Post(post)) => format!("{:?}", post.request.op),
             Owed::Next(Next::Bound(_) | Next::Destroyed) => "log".to_owned(),

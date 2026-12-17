@@ -51,6 +51,8 @@ pub(crate) mod dock_view;
 mod dormant;
 #[path = "../erase.rs"]
 pub(crate) mod erase;
+#[path = "../grant_helper.rs"]
+pub(crate) mod grant_helper;
 #[path = "../grants_view.rs"]
 pub(crate) mod grants_view;
 #[path = "../hold_source.rs"]
@@ -436,7 +438,7 @@ pub(crate) trait Aids {
 }
 
 /// What a permissions backend tells the pump, once per call.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     all(not(target_os = "macos"), not(test)),
     expect(

@@ -63,11 +63,6 @@ mod pair;
 )]
 pub mod permission;
 pub mod privacy;
-#[expect(
-    unsafe_code,
-    reason = "reads the window list and the workspace's exported names"
-)]
-pub mod settings_window;
 #[cfg_attr(
     not(test),
     expect(
@@ -80,6 +75,11 @@ pub mod settings_window;
     reason = "the ring's slots are shared with the CoreAudio IO thread"
 )]
 mod ring;
+#[expect(
+    unsafe_code,
+    reason = "reads the window list and the workspace's exported names"
+)]
+pub mod settings_window;
 #[expect(
     unsafe_code,
     reason = "observes the shared workspace's VoiceOver state by key-value observing"

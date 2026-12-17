@@ -13,6 +13,7 @@ use kumochi_shell_core::grants::{
 };
 use kumochi_shell_core::platform::macos::keys::{self, ListenAccess};
 use kumochi_shell_core::platform::macos::{privacy, settings_window};
+use nsh_core::element::run_on_main_thread;
 use nsh_platform_macos::objc2::rc::autoreleasepool;
 
 use super::Mac;
@@ -84,32 +85,19 @@ impl Grants for Mac {
     }
 
     fn follow(tell: impl Fn(GrantReport) + Clone + Send + 'static, id: AttemptId) {
-        let (wake, wakes) = mpsc::channel();
-        let heard = wake.clone();
-        let watch = settings_window::watch(move |fresh| {
-            let front = settings_window::in_front();
-            drop(heard.send(Wake::Front { front, fresh }));
-        });
-        let started = std::thread::Builder::new()
-            .name("grants-follow".into())
-            .spawn(move || follow_window(id, &wakes, &tell));
-        if started.is_err() {
-            tracing::warn!("the permissions follow didn't start");
-            return;
-        }
-        FOLLOWING.set(Some(Following {
-            id,
-            wake,
-            _watch: watch,
-        }));
+        // The workspace's observers live on the main thread, so the follow starts and ends there,
+        // in the order the pump asked.
+        drop(run_on_main_thread(move || start_following(tell, id)));
     }
 
     fn show(id: AttemptId) {
-        FOLLOWING.with_borrow(|following| {
-            if let Some(following) = following.as_ref().filter(|f| f.id == id) {
-                drop(following.wake.send(Wake::Show));
-            }
-        });
+        drop(run_on_main_thread(move || {
+            FOLLOWING.with_borrow(|following| {
+                if let Some(following) = following.as_ref().filter(|f| f.id == id) {
+                    following.wake.send(Wake::Show).ok();
+                }
+            });
+        }));
         if ATTEMPTS.want_reopen(id) != Some(Grant::Keys) {
             return;
         }
@@ -120,12 +108,37 @@ impl Grants for Mac {
 
     fn retire(id: AttemptId) {
         ATTEMPTS.retire(id);
-        FOLLOWING.with_borrow_mut(|following| {
-            if following.as_ref().is_some_and(|f| f.id == id) {
-                *following = None;
-            }
-        });
+        drop(run_on_main_thread(move || {
+            FOLLOWING.with_borrow_mut(|following| {
+                if following.as_ref().is_some_and(|f| f.id == id) {
+                    *following = None;
+                }
+            });
+        }));
     }
+}
+
+/// Starts following for `id` on the main thread, in place of any follow before it; nothing when
+/// the system refused the thread, and the row still has every control.
+fn start_following(tell: impl Fn(GrantReport) + Send + 'static, id: AttemptId) {
+    let (wake, wakes) = mpsc::channel();
+    let heard = wake.clone();
+    let watch = settings_window::watch(move |fresh| {
+        let front = settings_window::in_front();
+        heard.send(Wake::Front { front, fresh }).ok();
+    });
+    let started = std::thread::Builder::new()
+        .name("grants-follow".into())
+        .spawn(move || follow_window(id, &wakes, &tell));
+    if started.is_err() {
+        tracing::warn!("the permissions follow didn't start");
+        return;
+    }
+    FOLLOWING.set(Some(Following {
+        id,
+        wake,
+        _watch: watch,
+    }));
 }
 
 /// Follows System Settings' window for attempt `id` until the window is gone or the follow is let
@@ -134,7 +147,8 @@ fn follow_window(id: AttemptId, wakes: &mpsc::Receiver<Wake>, tell: &impl Fn(Gra
     let mut follower = Follower::new(id, Instant::now());
     loop {
         let woke = match follower.follow.next() {
-            Some((at, _)) => match wakes.recv_timeout(at.saturating_duration_since(Instant::now())) {
+            Some((at, _)) => match wakes.recv_timeout(at.saturating_duration_since(Instant::now()))
+            {
                 Ok(wake) => Some(wake),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -162,11 +176,11 @@ fn follow_window(id: AttemptId, wakes: &mpsc::Receiver<Wake>, tell: &impl Fn(Gra
     }
 }
 
-/// One attempt's follow, and whether System Settings was in front when last told.
+/// One attempt's follow, and whether System Settings was in front as last told.
 struct Follower {
     id: AttemptId,
     follow: Follow,
-    front: Option<bool>,
+    front: bool,
 }
 
 impl Follower {
@@ -174,7 +188,8 @@ impl Follower {
         Self {
             id,
             follow: Follow::new(now),
-            front: None,
+            // The link just brought System Settings forward.
+            front: true,
         }
     }
 
@@ -188,7 +203,7 @@ impl Follower {
     ) -> Vec<GrantReport> {
         let told = match woke {
             Some(Wake::Front { front, fresh }) => {
-                let changed = self.front.replace(front) != Some(front);
+                let changed = std::mem::replace(&mut self.front, front) != front;
                 match (front, fresh || changed) {
                     (_, false) => None,
                     (true, true) => self.follow.front(now),
@@ -381,6 +396,9 @@ fn keys_route(
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
+    use std::time::Duration;
+
+    use kumochi_shell_core::grants::place::Area;
 
     use super::*;
 
@@ -579,5 +597,93 @@ mod tests {
         attempts.retire(id);
         reopen(&attempts, id, open);
         assert_eq!(opened.get(), 1);
+    }
+
+    const SETTINGS: Area = Area {
+        x: 500.0,
+        y: 200.0,
+        width: 715.0,
+        height: 600.0,
+    };
+
+    fn settings_window() -> Window {
+        Window {
+            id: 7,
+            layer: 0,
+            bounds: SETTINGS,
+            on_screen: true,
+        }
+    }
+
+    /// A follow found and shown at `start` plus 200 ms, with what it told on the way.
+    fn followed(id: AttemptId, start: Instant) -> (Follower, Vec<GrantReport>) {
+        let mut follower = Follower::new(id, start);
+        let mut told = Vec::new();
+        for after in [0, 50, 100, 150, 200] {
+            told.extend(follower.turn(
+                start + Duration::from_millis(after),
+                None,
+                || Some(vec![settings_window()]),
+                |_| Some(settings_window()),
+            ));
+        }
+        (follower, told)
+    }
+
+    /// The follow scans for the window, looks at it, tells where it is once it's still, and then
+    /// that the grant is due a read. Mutations: tell nothing; never say a read is due.
+    #[test]
+    fn a_follow_tells_where_the_window_is_and_when_a_read_is_due() {
+        let (id, _) = two_attempts();
+        let (_, told) = followed(id, Instant::now());
+        assert_eq!(
+            told,
+            [
+                GrantReport::Anchor(id, Some(SETTINGS)),
+                GrantReport::Due(id)
+            ]
+        );
+    }
+
+    /// Another app coming forward hides the helper, and System Settings coming back shows it once
+    /// still again; a notice that changes nothing tells nothing, and a Space change looks afresh.
+    /// Mutations: act on every notice; ignore a fresh one.
+    #[test]
+    fn the_workspace_s_notices_hide_and_return_the_helper() {
+        let (id, _) = two_attempts();
+        let start = Instant::now();
+        let (mut follower, _) = followed(id, start);
+        let at = |after| start + Duration::from_millis(after);
+        let mut wake = |after, front, fresh| {
+            follower.turn(
+                at(after),
+                Some(Wake::Front { front, fresh }),
+                || None,
+                |_| None,
+            )
+        };
+        assert_eq!(wake(300, true, false), [], "already in front");
+        assert_eq!(wake(310, true, false), [], "nothing changed");
+        assert_eq!(
+            wake(400, false, false),
+            [GrantReport::Anchor(id, None)],
+            "another app came forward"
+        );
+        assert_eq!(wake(410, false, false), []);
+        assert_eq!(wake(500, true, false), [], "back, waiting to settle");
+        let (mut moved, _) = followed(id, start);
+        assert_eq!(
+            moved.turn(
+                at(300),
+                Some(Wake::Front {
+                    front: true,
+                    fresh: true
+                }),
+                || None,
+                |_| None
+            ),
+            [GrantReport::Anchor(id, None)],
+            "a Space change looks afresh"
+        );
     }
 }

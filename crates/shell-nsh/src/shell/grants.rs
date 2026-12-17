@@ -227,7 +227,22 @@ impl Shell {
                 self.grants.read(grant, id, seen, page)
             }
             GrantReport::Asked(id, route) => self.grants.asked(id, route),
+            GrantReport::Anchor(id, anchor) => {
+                if self.grants.open() == Some(id) {
+                    self.owed.push(Owed::Next(Next::GrantAnchor(id, anchor)));
+                }
+                return;
+            }
+            GrantReport::Gone(id) => self.grants.end(id, End::Gone),
+            GrantReport::Due(id) if self.grants.open() == Some(id) => self.grants.refresh(),
+            GrantReport::Due(_) => return,
         };
+        self.grant_effects(effects);
+    }
+
+    /// Not now on the helper: it ends the attempt it was shown for, wherever its row is.
+    pub(super) fn grant_helper_dismissed(&mut self, id: AttemptId) {
+        let effects = self.grants.end(id, End::NotNow);
         self.grant_effects(effects);
     }
 
@@ -280,6 +295,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use kumochi_protocol::message::{DockPosition, Incarnation};
+    use kumochi_shell_core::grants::place::Area;
     use kumochi_shell_core::grants::{Access, Guide, Offer, Open, Route, Seen};
     use kumochi_shell_core::link::{LinkEvent, LinkHandle, Session};
 
@@ -378,6 +394,84 @@ mod tests {
             effects(&mut shell),
             [Effect::Helper(None), Effect::Release(attempt, End::NotNow)]
         );
+    }
+
+    /// An attempt handed to System Settings, with the helper it opened.
+    fn handed(shell: &mut Shell, page: GrantPage) -> AttemptId {
+        let [Effect::Read(Grant::Keys, read)] = press(shell, page, How::Main)[..] else {
+            panic!("one read");
+        };
+        shell.grant_told(GrantReport::Read(Grant::Keys, read, Some(OFF)));
+        let [Effect::Ask(attempt, ..)] = effects(shell)[..] else {
+            panic!("one ask");
+        };
+        shell.grant_told(GrantReport::Asked(
+            attempt,
+            Ok(Route::Settings(Guide::List)),
+        ));
+        effects(shell);
+        attempt
+    }
+
+    /// Where System Settings' window is goes to the root for the open attempt's helper only, and a
+    /// due read reads the rows only while that attempt is open. Mutations: pass on a stale
+    /// attempt's anchor; read for a stale attempt.
+    #[test]
+    fn the_follow_s_reports_reach_the_helper_and_rows_only_for_the_open_attempt() {
+        let (mut shell, page) = shell();
+        let attempt = handed(&mut shell, page);
+        let window = Area {
+            x: 500.0,
+            y: 200.0,
+            width: 715.0,
+            height: 600.0,
+        };
+        shell.grant_told(GrantReport::Anchor(attempt, Some(window)));
+        let anchors: Vec<_> = shell
+            .owed
+            .drain(..)
+            .filter_map(|owed| match owed {
+                Owed::Next(Next::GrantAnchor(id, anchor)) => Some((id, anchor)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(anchors, [(attempt, Some(window))]);
+        shell.grant_told(GrantReport::Due(attempt));
+        assert!(matches!(
+            effects(&mut shell)[..],
+            [Effect::Read(Grant::Keys, _)]
+        ));
+
+        shell.grant_helper_dismissed(attempt);
+        assert_eq!(
+            effects(&mut shell),
+            [Effect::Helper(None), Effect::Release(attempt, End::NotNow)],
+            "Not now on the helper ends its attempt"
+        );
+        shell.grant_told(GrantReport::Anchor(attempt, Some(window)));
+        shell.grant_told(GrantReport::Due(attempt));
+        assert!(
+            shell.owed.is_empty(),
+            "a stale attempt's reports change nothing"
+        );
+    }
+
+    /// System Settings' window gone ends the handoff and reads the row once more: a closed window
+    /// is never taken as allowed. Mutation: leave the attempt open.
+    #[test]
+    fn a_gone_window_ends_the_handoff_and_reads_once_more() {
+        let (mut shell, page) = shell();
+        let attempt = handed(&mut shell, page);
+        shell.grant_told(GrantReport::Gone(attempt));
+        assert!(matches!(
+            effects(&mut shell)[..],
+            [
+                Effect::Helper(None),
+                Effect::Release(id, End::Gone),
+                Effect::Read(Grant::Keys, _),
+            ] if id == attempt
+        ));
+        assert_eq!(shell.grants.open(), None);
     }
 
     /// A press from a page that isn't shown, or from another settings view, starts nothing.

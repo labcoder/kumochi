@@ -866,6 +866,11 @@ grant-allow = Allow
 grant-open-settings = Open Settings
 grant-check-again = Check again
 grant-ask-macos = Ask macOS instead
+# The helper beside System Settings, for a pane with a list Kumochi can be added to, and for one
+# with a switch only.
+grant-helper-list = Turn on { $app } in the list. If it isn't there, add it with +.
+grant-helper-switch = Turn on { $app } in the list.
+grant-helper-password = macOS may ask for Touch ID or your password.
 shortcut-unwired = This build of { $app } doesn’t listen for a shortcut yet.
 shortcut-global-unavailable = The custom shortcut is saved, but isn’t active outside this control.
 shortcut-old-value = The saved combination isn’t supported. The profile uses the default choice.

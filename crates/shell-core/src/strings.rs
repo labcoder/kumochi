@@ -675,6 +675,9 @@ texts! {
     GrantOpenSettings => "grant-open-settings",
     GrantCheckAgain => "grant-check-again",
     GrantAskMacos => "grant-ask-macos",
+    GrantHelperList => "grant-helper-list",
+    GrantHelperSwitch => "grant-helper-switch",
+    GrantHelperPassword => "grant-helper-password",
     // Delete everything
     EraseTooOld => "erase-too-old",
     EraseOthersLeft => "erase-others-left",
