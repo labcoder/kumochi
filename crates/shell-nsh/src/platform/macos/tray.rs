@@ -204,6 +204,15 @@ fn item(row: Row<'_>, chosen: &Rc<Cell<Option<TrayPick>>>) -> MenuItem {
 
 impl crate::platform::Dock for super::Mac {
     type CleanupFailure = ();
+    type TrayAnchor = TrayAnchor;
+
+    #[cfg(test)]
+    fn test_tray_anchor(point: [i32; 2]) -> TrayAnchor {
+        TrayAnchor {
+            center: nsh_core::Point::new(point[0], point[1]),
+            binding: 7,
+        }
+    }
 
     fn present(want: crate::platform::shell::Presentation) {
         super::dock::present(want);
