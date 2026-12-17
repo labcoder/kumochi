@@ -798,7 +798,7 @@ mod tests {
         let old = DockGeometry::new(Position::MiddleLeft, placed.area, placed.scale, None)
             .expect("the old position fits");
         let now = Instant::now();
-        let mut wait = Wait::new(5, now - Duration::from_secs(1));
+        let mut wait = Wait::new(5, now.checked_sub(Duration::from_secs(1)).unwrap());
         let expired = wait
             .offer(now, old.panel_site(), None)
             .expect("the deadline passed");
