@@ -16,7 +16,7 @@ use super::*;
 use crate::shader::host::fail_visual_waits_for_test;
 use crate::shader::host::{
     bitmaps_for_test, host_for_test, presented_for_test, promoting_for_test, serial_for_test,
-    unpresented_promote_for_test, visual_shown_for_test,
+    target_visual_for_test, unpresented_promote_for_test, visual_shown_for_test,
 };
 
 const WINDOW: NodeId = 96;
@@ -322,6 +322,66 @@ fn a_hidden_window_ends_its_fills_hosting() {
     release_surface(&w.window);
     assert_eq!(w.host(), "drawn");
     assert!(!visual_shown_for_test(&w.fill), "no visual shows it");
+}
+
+/// Ending a hosted fill lets its visual go of the swap chain it showed, so
+/// DirectComposition frees it. The hidden window's path is where this shows:
+/// no new frame arranges the visual away, so only the end can release it.
+///
+/// The reference lives in the visual's content, and the visual lives only as
+/// long as the portal or the composition tree holds it: this test keeps the
+/// visual itself, so a release it sees is the end's and not the teardown's.
+#[test]
+#[ignore = "requires a GPU and its shader device; run cargo test -p nsh-platform-windows --lib a_hidden_window_lets_go_of_its_fills_swap_chain -- --ignored"]
+fn a_hidden_window_lets_go_of_its_fills_swap_chain() {
+    use windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG;
+
+    let w = Hosting::new(MOVING).expect("a GPU and its shader device");
+    let _ = w.run_until("hosted");
+    assert_eq!(w.host(), "hosted");
+    let gfx = crate::gfx::get().expect("a GPU and its shader device");
+    let swap = crate::compose::composition_swap_chain(&gfx, (80, 60), DXGI_SWAP_CHAIN_FLAG(0))
+        .expect("a swap chain");
+    let visual = target_visual_for_test(&w.fill).expect("the hosted fill's target visual");
+    let alone = references(&swap);
+    // SAFETY: the live visual and swap chain this test owns.
+    unsafe { visual.SetContent(&swap) }.expect("the visual shows the swap chain");
+    let held = references(&swap);
+    assert!(
+        held > alone,
+        "the visual holds a reference while it shows the swap chain: {held} against {alone}"
+    );
+
+    release_surface(&w.window);
+    assert_eq!(w.host(), "drawn");
+
+    let left = references(&swap);
+    assert_eq!(
+        left + 1,
+        held,
+        "ending the fill released the visual's reference to its swap chain"
+    );
+}
+
+/// The COM reference count of `swap`, read by taking one reference and
+/// giving it back.
+fn references(swap: &windows::Win32::Graphics::Dxgi::IDXGISwapChain1) -> u32 {
+    use windows::core::Interface as _;
+
+    #[repr(C)]
+    struct Vtable {
+        _query_interface: usize,
+        add_ref: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+        release: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+    }
+    let unknown = swap.as_raw();
+    // SAFETY: a live COM pointer's first word is its interface's vtable.
+    let vtable = unsafe { *unknown.cast::<*const Vtable>() };
+    // SAFETY: the vtable's own entries, called with the live pointer.
+    let counted = unsafe { ((*vtable).add_ref)(unknown) };
+    // SAFETY: as above; this gives back the reference it just took.
+    let _ = unsafe { ((*vtable).release)(unknown) };
+    counted - 1
 }
 
 /// A window hidden while its fill is hosted draws the fill in its first

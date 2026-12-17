@@ -535,3 +535,16 @@ pub(crate) fn host_for_test(view: &NshView) -> (&'static str, Option<Rc<dyn Host
         _ => ("drawn", None),
     }
 }
+
+/// The visual `view`'s hosted fill presents its frames to (tests only).
+#[cfg(test)]
+pub(crate) fn target_visual_for_test(view: &NshView) -> Option<IDCompositionVisual2> {
+    let state = view.state();
+    let shader = state.shader.as_ref()?;
+    match &shader.host {
+        Host::Promoting(item) | Host::Hosted(item) | Host::Leaving(item) => {
+            Some(item.portal.target().clone())
+        }
+        Host::Drawn => None,
+    }
+}
