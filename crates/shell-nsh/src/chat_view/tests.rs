@@ -3482,3 +3482,132 @@ fn a_stopped_tasks_note_reads_its_words_and_carry_on_sends_its_event() {
     m.change(Change::Publish);
     assert!(m.words().contains(&busy));
 }
+
+#[test]
+fn a_load_preview_click_shows_the_answered_host_and_title_without_remounting_its_row() {
+    use kumochi_protocol::preview::PreviewText;
+    use kumochi_shell_core::strings::Text;
+    use kumochi_shell_core::threads::chat::RowKey;
+    use nsh_core::desktop::{DesktopCommand, MenuItem};
+    use nsh_core::keymap::Modifiers;
+    use nsh_core::{ContextMenuEvent, ROOT_ID};
+
+    use crate::platform::shell::chat::PreviewShown;
+    use crate::words::catalog;
+
+    const LINK: &str = "https://start.example/guide";
+    let row = || PageEvent {
+        id: EventId(1),
+        created_ms: 0,
+        run: None,
+        kind: PageEventKind::AssistantText,
+        text: format!("Read [the guide]({LINK}) today."),
+        cut: false,
+    };
+    let page_with_link = |threads: &mut Threads| {
+        let request = request(threads, &older(None));
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events: vec![row()],
+                next: None,
+            },
+            1,
+        );
+    };
+    let mut m = Mounted::new(0);
+    m.chat.fixture_update(|threads, _| page_with_link(threads));
+    m.change(Change::Publish);
+    let link = m
+        .text
+        .values()
+        .flat_map(|t| {
+            t.link_hrefs.iter().map(move |href| {
+                (
+                    href.href.to_string(),
+                    t.links[usize::try_from(href.link).expect("a link index fits")].node,
+                )
+            })
+        })
+        .find_map(|(href, node)| (href == LINK).then_some(node))
+        .expect("the guide link is mounted");
+
+    // A right click on the link asks the platform for its menu; choose Load preview.
+    let at = point(px(1.0), px(1.0));
+    assert!(
+        m.core.component_event(
+            link,
+            EventKind::ContextMenu,
+            &EventPayload::ContextMenu(ContextMenuEvent::new(at, at, Modifiers::default(), None))
+        ),
+        "the link opens its menu"
+    );
+    let mut menu = None;
+    m.flush_with_mounts(Frames::Advance, |item| {
+        if let MountItem::Command {
+            command: Command::Desktop(command),
+            ..
+        } = item
+            && let DesktopCommand::PopupMenu { items, .. } = command.as_ref()
+        {
+            menu = Some(items.to_vec());
+        }
+    });
+    let wanted = catalog().get(Text::ChatLoadPreview);
+    let load = menu
+        .expect("the link's menu was asked of the platform")
+        .iter()
+        .find_map(|item| match item {
+            MenuItem::Action(action)
+                if {
+                    let label: &str = &action.label;
+                    label == wanted.as_str()
+                } =>
+            {
+                Some(action.id)
+            }
+            _ => None,
+        })
+        .expect("Load preview is in the menu");
+    assert!(
+        m.core.component_event(
+            ROOT_ID,
+            EventKind::Menu,
+            &EventPayload::Map(vec![("id", PayloadValue::Number(f64::from(load)))])
+        ),
+        "the menu reports the choice"
+    );
+    m.settle();
+    let key = RowKey::Event(EventId(1));
+    let Ok(Input::LoadPreview { key: asked, url }) = m.inputs.try_recv() else {
+        panic!("Load preview asks for the clicked link");
+    };
+    assert_eq!((asked, url.as_str()), (key, LINK));
+
+    // The answer arrives later, as the brain sends it, and the mounted row shows it.
+    let answer = |m: &mut Mounted, shown: PreviewShown| {
+        m.chat.fixture_preview(key, LINK, shown);
+        m.change(Change::Publish);
+    };
+    answer(&mut m, PreviewShown::Loading);
+    let loading = catalog().get(Text::ChatLoadingPreview);
+    assert!(
+        m.words().contains(&loading.as_str()),
+        "the click shows its request waiting"
+    );
+    answer(
+        &mut m,
+        PreviewShown::Loaded(PreviewText {
+            title: Some("The guide".into()),
+            description: None,
+            host: Some("final.example".into()),
+        }),
+    );
+    let words = m.words();
+    assert!(
+        words.contains(&"final.example"),
+        "the final host shows: {words:?}"
+    );
+    assert!(words.contains(&"The guide"), "the title shows: {words:?}");
+}

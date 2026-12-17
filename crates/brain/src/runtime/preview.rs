@@ -88,35 +88,6 @@ struct PreviewDone {
     result: Result<PreviewText, PreviewFailure>,
 }
 
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::*;
-
-    const WAIT: Duration = Duration::from_secs(5);
-
-    #[tokio::test]
-    async fn a_finished_request_is_answered_once() {
-        let mut previews = PreviewWork::default();
-        // An empty URL is refused at once, so the fetch finishes before it is read.
-        previews.spawn(1, String::new());
-        let (request, result) = previews.next().await.expect("one answer");
-        assert_eq!(request, 1);
-        assert_eq!(result, Err(PreviewFailure::Refused));
-        assert!(tokio::time::timeout(WAIT, previews.next()).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn a_cancelled_request_is_never_answered() {
-        let mut previews = PreviewWork::default();
-        previews.spawn(1, String::new());
-        // The race the owner decides: a task that finished before its cancel is not answered.
-        previews.cancel(1);
-        assert!(tokio::time::timeout(WAIT, previews.next()).await.is_err());
-    }
-}
-
 impl Link<'_, '_> {
     /// Starts loading a preview of `url`, or answers that it didn't start because this
     /// connection already loads the most it does.
@@ -167,5 +138,36 @@ impl Link<'_, '_> {
                 None => Ok(()),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    #[tokio::test]
+    async fn a_finished_request_is_answered_once() {
+        let mut previews = PreviewWork::default();
+        // An empty URL is refused at once, so the fetch finishes before it is read.
+        previews.spawn(1, String::new());
+        let (request, result) = previews.next().await.expect("one answer");
+        assert_eq!(request, 1);
+        assert_eq!(result, Err(PreviewFailure::Refused));
+        assert!(tokio::time::timeout(WAIT, previews.next()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_request_is_never_answered() {
+        let mut previews = PreviewWork::default();
+        previews.spawn(1, String::new());
+        // The fetch finishes before the cancel arrives, so its answer is queued: the race the
+        // owner decides, with the check removed answering it.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        previews.cancel(1);
+        assert!(tokio::time::timeout(WAIT, previews.next()).await.is_err());
     }
 }
