@@ -2159,9 +2159,10 @@ and the tab's accessible name says "Tasks, n need you". A typed search is read o
 for 150 ms (a pump wake); until then the list and its rows stay as they were, and only then does
 `Threads::search` clear them for the new read.
 
-A card's time is read against `Cards::shown_ms`, the projection's clock. A later clock alone
-doesn't post the overview, but entering the tab forgets what was told, so each visit posts it again
-and its times are read then.
+A card's time is read against `Cards::shown_ms`, the projection's clock. The candidate page carries
+the time last told, so an unchanged page compares equal without a copy; only a change, or a visit
+that forgot what was told, stamps the current time. A later clock alone doesn't post the overview,
+but entering the tab forgets what was told, so each visit posts it again and its times are read then.
 
 Known limit: a fresh design would keep `Attention` beside `Runs` in the Chat model, so the view could
 read the overview as it reads chat rows; it stays on the Shell, which the bar, the peek and the
@@ -2807,8 +2808,9 @@ receipt. The drawing slot is the pump's (below), and every other slot answers th
   the quit. A lost route is final: an ask the UI thread drops unanswered revokes any lease, granted
   or not. An ask the UI thread never gets to isn't lost; the bound fails a snapshot or exclude, and
   a restore waits.
-- The pump wakes once for each instant, the bound and then the deadline, and again for one whose
-  tick came early.
+- The pump wakes once for each instant, the bound and then the deadline. A tick from another
+  clock never arms an instant again; only the timer's own delivery before its instant is asked
+  for again.
 - `CaptureDone` or `CaptureFailed` for the lease's own connection and input releases it.
   `ExclusionLapsed` goes to the brain once, only for a lease a `ScreenRelease` named that stopped
   protecting capture before its capture ended.

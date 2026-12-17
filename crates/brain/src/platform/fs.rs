@@ -219,6 +219,12 @@ pub fn replace_file(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
+/// Whether this host can replace the store's file, which a purge's swap needs.
+///
+/// True only where [`replace_file`] is implemented. The macOS release build waits for the
+/// Mac store swap, so its purge can't run whatever the free-space check says.
+pub const STORE_SWAP: bool = cfg!(all(test, any(target_os = "linux", target_os = "macos")));
+
 /// The bytes available to the caller on the filesystem containing a Unix test path.
 ///
 /// # Errors

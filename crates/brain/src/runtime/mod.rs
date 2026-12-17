@@ -963,6 +963,15 @@ impl Brain {
                     })]
                 });
             }
+            Input::MainChatUnsupported { key, thread } => {
+                return (key.epoch == self.epoch).then(|| {
+                    vec![Effect::Control(ControlToShell::MainChatCleared {
+                        request: key.request,
+                        thread,
+                        outcome: ClearChatOutcome::CleanupUnsupported,
+                    })]
+                });
+            }
             Input::IssueWritten { serial, reply } => {
                 return Some(self.issue_written(serial, reply));
             }
