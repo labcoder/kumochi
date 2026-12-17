@@ -638,7 +638,13 @@ fn the_tally_counts_every_listed_task_moving_only_the_cards_shown_elsewhere() {
                 done: 10,
                 earlier: 5,
                 sleeping: 7,
-                working: None,
+                working: Some(kumochi_protocol::message::TaskWorking {
+                    task: kumochi_protocol::message::WorkingTask {
+                        thread: ThreadId(8),
+                        run: RunId(80),
+                    },
+                    saved: TaskState::Done,
+                }),
                 as_of_ms: AT,
             },
         },
@@ -700,5 +706,134 @@ fn the_tally_counts_every_listed_task_moving_only_the_cards_shown_elsewhere() {
         (ids(&searched.groups), searched.hidden),
         (vec![(Group::Sleeping, vec![6])], 0),
         "a search shows its sleeping hits, so nothing is hidden behind Show sleeping"
+    );
+}
+
+#[test]
+fn the_tally_counts_the_working_task_even_off_this_page() {
+    use kumochi_protocol::message::{
+        DataToBrain, DataToShell, TaskResult, TaskTotals, TaskWorking, WorkingTask,
+    };
+
+    let (mut browse, _) = Threads::task_pair();
+    browse.connected();
+    browse.show();
+    let [DataToBrain::PageRequest { request, .. }] = browse.requests()[..] else {
+        panic!("one task page read");
+    };
+    browse.apply(DataToShell::TaskPage {
+        request,
+        result: TaskResult::Window {
+            tasks: vec![row(2, TaskState::NeedsYou, AT - 30, "Which folder?")],
+            previous: None,
+            next: None,
+            totals: TaskTotals {
+                needs_you: 1,
+                done: 10,
+                working: Some(TaskWorking {
+                    task: WorkingTask {
+                        thread: ThreadId(9),
+                        run: RunId(90),
+                    },
+                    saved: TaskState::Done,
+                }),
+                as_of_ms: AT,
+                ..TaskTotals::default()
+            },
+        },
+    });
+    let mut attention = Attention::paired_for_tests(GENERATION, MAIN);
+    let run_state = |phase| LinkEvent::RunState {
+        generation: GENERATION,
+        thread: ThreadId(9),
+        run: RunId(90),
+        phase,
+        origin: None,
+        error: None,
+    };
+    attention.apply(&run_state(Phase::Thinking), || {
+        panic!("run phases read no clock")
+    });
+    let runs = connected_runs();
+    let hidden = shown(&browse, (&attention, &runs), Sleeping::Hidden);
+    assert_eq!(
+        hidden.tally,
+        Tally {
+            needs_you: 1,
+            working: 1,
+            done: 9,
+            earlier: 0,
+            sleeping: 0,
+        },
+        "the working task counts under Working even when its card is on another page"
+    );
+    assert_eq!(ids(&hidden.groups), [(Group::NeedsYou, vec![2])]);
+    attention.apply(&run_state(Phase::Done), || {
+        panic!("run phases read no clock")
+    });
+    let ended = shown(&browse, (&attention, &runs), Sleeping::Hidden);
+    assert_eq!(
+        ended.tally,
+        Tally {
+            needs_you: 1,
+            working: 0,
+            done: 10,
+            earlier: 0,
+            sleeping: 0,
+        },
+        "once Attention says the run ended, the task counts back in its saved bucket"
+    );
+}
+
+#[test]
+fn the_tally_counts_a_working_task_only_while_attention_names_it_live() {
+    use kumochi_protocol::message::{
+        DataToBrain, DataToShell, TaskResult, TaskTotals, TaskWorking, WorkingTask,
+    };
+
+    let (mut browse, _) = Threads::task_pair();
+    browse.connected();
+    browse.show();
+    let [DataToBrain::PageRequest { request, .. }] = browse.requests()[..] else {
+        panic!("one task page read");
+    };
+    browse.apply(DataToShell::TaskPage {
+        request,
+        result: TaskResult::Window {
+            tasks: vec![row(8, TaskState::Done, AT - 20, "Old answer")],
+            previous: None,
+            next: None,
+            totals: TaskTotals {
+                done: 10,
+                working: Some(TaskWorking {
+                    task: WorkingTask {
+                        thread: ThreadId(8),
+                        run: RunId(80),
+                    },
+                    saved: TaskState::Done,
+                }),
+                as_of_ms: AT,
+                ..TaskTotals::default()
+            },
+        },
+    });
+    let attention = Attention::paired_for_tests(GENERATION, MAIN);
+    let runs = connected_runs();
+    let page = shown(&browse, (&attention, &runs), Sleeping::Hidden);
+    assert_eq!(
+        ids(&page.groups),
+        [(Group::Done, vec![8])],
+        "with no live run its card shows in its saved group"
+    );
+    assert_eq!(
+        page.tally,
+        Tally {
+            needs_you: 0,
+            working: 0,
+            done: 10,
+            earlier: 0,
+            sleeping: 0,
+        },
+        "the totals' working task moves only while Attention names it live"
     );
 }

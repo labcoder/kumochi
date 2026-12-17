@@ -201,10 +201,9 @@ pub struct Overview<'a> {
     pub list: List,
     /// The sleeping tasks Sleeping hides: every one the list holds once its totals arrive.
     pub hidden: u32,
-    /// Every listed task by group, not just this page's: the read's totals, with each card here
-    /// that shows in another group than it was read in, such as the working task, moved there.
-    // shortcut: the working task moves only while its card is on this page; off it, it counts
-    // where it was read until the page holds it again.
+    /// Every listed task by group, not just this page's: the read's totals, with the admitted
+    /// working task and each card here that shows in another group than it was read in moved
+    /// there.
     pub tally: Tally,
 }
 
@@ -223,7 +222,17 @@ pub fn overview<'a>(
     let searching = browse.searching();
     let mut hidden = 0_u32;
     let totals = browse.task_totals();
+    // The totals say which bucket to take it from; Attention says whether it still runs. A reader
+    // that shows it as Working moves it there, and the card's own move must then leave it alone.
+    let working = totals.and_then(|totals| totals.working).filter(|working| {
+        attention
+            .working()
+            .is_some_and(|live| live.thread == working.task.thread)
+    });
     let mut tally = totals.map_or_default(Tally::from);
+    if let Some(working) = working {
+        tally.moved(group(working.saved), Group::Working);
+    }
     let kept = runs
         .deleting()
         .iter()
@@ -243,6 +252,9 @@ pub fn overview<'a>(
             };
             match (totals, row.task) {
                 _ if !on_page => {}
+                // The tally already moved the admitted working task, from the totals.
+                (Some(_), Some(_))
+                    if working.is_some_and(|working| working.task.thread == row.id) => {}
                 (Some(_), Some(read)) => tally.moved(self::group(read.state), group),
                 (None, _) => *tally.slot(group) += 1,
                 (Some(_), None) => {}

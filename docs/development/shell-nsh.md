@@ -616,8 +616,10 @@ status and its size (`Strings::voice_model_line`, from the catalog's `installed_
 model's name is that line's accessible description and its buttons' hint, so screen readers
 still hear which model a button acts on. A ready model says Installed, and Install and Remove
 say only the verb (`button_label`), so the line fits beside them. With both models installed
-or neither, the Voice page fits the panel without scrolling; a setup in progress may still
-scroll.
+or neither, the Voice page fits the panel without scrolling, checked where the native text
+engine measures it (DirectWrite on Windows, CoreText on the Mac); elsewhere the test checks
+only that every setting mounts inside the page's one scroll view, since the approximation
+overstates text. A setup in progress may still scroll.
 
 General also shows **Ask before quitting during a task** just above Quit. It is shared by
 the panel and pop-out and reads the confirmed [working quit warning](settings.md#working-quit-warning).
@@ -712,8 +714,8 @@ is Blurred on Windows.
 - **Glass** (macOS 26 and later): the `glass-thin` tint over NativeShell's `glass_effect`
   (Regular), an `NSGlassEffectView` under the view's box and corners. It asks for no
   `macos_backdrop`, which NativeShell would draw instead. The glass picks a light or a dark base
-  whatever the look, so the tint is as thick as muted text needs over either: Day's 84% is a
-  little lighter than its `glass`, Dusk's 80% matches it.
+  whatever the look, so the tint is as thick as muted text needs over either: both looks are
+  80%, a little lighter than Day's `glass`.
 - **Blurred:** the `glass` tint over NativeShell's per-view Windows backdrop
   (`windows_backdrop`), a host backdrop brush placed under the view's box and corners, or on
   the Mac its behind-window, always active `NSVisualEffectView` (`macos_backdrop`).

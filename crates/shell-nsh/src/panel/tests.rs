@@ -2490,53 +2490,94 @@ impl<const INSTALLED: bool> Component for VoicePanel<INSTALLED> {
     }
 }
 
+/// The Voice page's one scroll view, found from a label inside it, and its viewport and content
+/// heights.
+fn voice_page(items: &[MountItem]) -> (NodeId, Points, Points) {
+    use kumochi_shell_core::strings::Text;
+    let label = items_text(items, &catalog().get(Text::VoiceHearingYou));
+    let scrolls: Vec<NodeId> = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Create {
+                id,
+                kind: nsh_core::ViewKind::Scroll,
+            } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let parent = |of: NodeId| {
+        items.iter().find_map(|item| match item {
+            MountItem::Insert { parent, child, .. } if *child == of => Some(*parent),
+            _ => None,
+        })
+    };
+    let page = std::iter::successors(Some(label), |&id| parent(id))
+        .find(|id| scrolls.contains(id))
+        .expect("the Voice page scrolls inside the panel");
+    let viewport = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::Frame { id, frame } if *id == page => Some(frame.size.height),
+            _ => None,
+        })
+        .expect("the page's scroll view has a frame");
+    let content = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ScrollContent { id, size } if *id == page => Some(size.height),
+            _ => None,
+        })
+        .expect("the page's content has a size");
+    (page, viewport, content)
+}
+
+/// Every voice setting mounts inside the page's one scroll view, whichever models are installed:
+/// layout the text engine doesn't decide.
+#[test]
+fn the_voice_page_holds_every_setting_in_one_scroll() {
+    use kumochi_shell_core::strings::Text;
+    let strings = catalog();
+    for (models, items) in [
+        ("both models installed", mount::<VoicePanel<true>>().1),
+        ("neither model installed", mount::<VoicePanel<false>>().1),
+    ] {
+        let (page, viewport, content) = voice_page(&items);
+        assert!(viewport > Points(0.0), "a {viewport:?} view with {models}");
+        assert!(content > Points(0.0), "content with {models}");
+        for row in [
+            Text::VoiceUse,
+            Text::VoiceHearingYou,
+            Text::VoiceMicrophone,
+            Text::SpeakAnswersAloud,
+            Text::VoiceTalkingBack,
+        ] {
+            let label = items_text(&items, &strings.get(row));
+            assert!(
+                path_from_root(&items, label).contains(&page),
+                "{row:?} sits in the page with {models}"
+            );
+        }
+    }
+}
+
+/// The real panel height holds the Voice page with both models installed and with neither, as
+/// the native text engines measure it. Elsewhere the approximation overstates text, so only the
+/// page's content is checked there.
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn the_voice_page_fits_the_panel_without_scrolling() {
-    use kumochi_shell_core::strings::Text;
-    fn fits(models: &str, items: &[MountItem]) {
-        let label = items_text(items, &catalog().get(Text::VoiceHearingYou));
-        let scrolls: Vec<NodeId> = items
-            .iter()
-            .filter_map(|item| match item {
-                MountItem::Create {
-                    id,
-                    kind: nsh_core::ViewKind::Scroll,
-                } => Some(*id),
-                _ => None,
-            })
-            .collect();
-        let parent = |of: NodeId| {
-            items.iter().find_map(|item| match item {
-                MountItem::Insert { parent, child, .. } if *child == of => Some(*parent),
-                _ => None,
-            })
-        };
-        let page = std::iter::successors(Some(label), |&id| parent(id))
-            .find(|id| scrolls.contains(id))
-            .expect("the Voice page scrolls inside the panel");
-        let viewport = items
-            .iter()
-            .rev()
-            .find_map(|item| match item {
-                MountItem::Frame { id, frame } if *id == page => Some(frame.size.height),
-                _ => None,
-            })
-            .expect("the page's scroll view has a frame");
-        let content = items
-            .iter()
-            .rev()
-            .find_map(|item| match item {
-                MountItem::ScrollContent { id, size } if *id == page => Some(size.height),
-                _ => None,
-            })
-            .expect("the page's content has a size");
+    for (models, items) in [
+        ("both models installed", mount::<VoicePanel<true>>().1),
+        ("neither model installed", mount::<VoicePanel<false>>().1),
+    ] {
+        let (_, viewport, content) = voice_page(&items);
         assert!(
             content <= viewport,
             "with {models}, the Voice page is {content:?} tall in a {viewport:?} view"
         );
     }
-    fits("both models installed", &mount::<VoicePanel<true>>().1);
-    fits("neither model installed", &mount::<VoicePanel<false>>().1);
 }
 
 /// A node's distance from the top of the window, from the frames along its path.

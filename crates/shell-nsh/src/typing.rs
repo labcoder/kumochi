@@ -193,6 +193,8 @@ pub(crate) fn header(
         .child(switch)
         .child(
             text(move || word().unwrap_or_default())
+                .flex_shrink(1.0)
+                .truncate()
                 .accessibility_live_region(|| LiveRegion::Polite)
                 .text_size(px(12.0))
                 .line_height(px(16.0))
@@ -1404,6 +1406,9 @@ mod tests {
         static ASKED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
         static SHOWN: std::cell::Cell<compose::Composer> = std::cell::Cell::default();
         static DRAFT: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
+        /// Arms the keys before mounting, for the loss fixture; every other mount keeps the
+        /// host's report.
+        static ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     struct Sending;
@@ -1413,6 +1418,9 @@ mod tests {
         type Event = NoEvent;
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            if ARMED.replace(false) {
+                crate::platform::shortcut::arm_keys();
+            }
             crate::platform::shortcut::lose_keys_later();
             let state = BoxState {
                 composer: signal(SHOWN.take()),
@@ -1480,6 +1488,7 @@ mod tests {
     /// report instead of the keys' state.
     #[test]
     fn the_empty_composer_unmounts_its_keycaps_once_the_keys_are_lost() {
+        ARMED.set(true);
         DRAFT.set(Some(String::new()));
         SHOWN.set(compose::Composer::default());
         let mut core = Core::new(
