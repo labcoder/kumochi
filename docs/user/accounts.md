@@ -210,20 +210,20 @@ Old copies may stay on this computer until cleanup can run.
 from this computer. It's in Settings → Privacy → **Your data**: choose **Delete…**. The
 confirmation asks first, with Cancel selected. **Also remove downloaded voice models** starts
 unchecked, which keeps fully installed voice models. Kumochi restarts into a window that shows
-the deletion. You can't use the
-profile until deletion finishes. Closing that window, Alt+F4 included, quits Kumochi; the
-deletion continues the next time you open Kumochi. If it can't finish, the window lists what's
-still to clear and offers **Try again**.
+the deletion. You can't use the profile until deletion finishes. Closing that window, Alt+F4
+included, quits Kumochi; the deletion continues the next time you open Kumochi. If it can't
+finish, the window lists what's still to clear and offers **Try again**.
 
 When it's done, Welcome's first step opens with a receipt: "This profile's local data was
-deleted." If it left saved sign-ins that this profile didn't create in Credential Manager or
-Keychain, the receipt says how many ([below](#if-delete-everything-leaves-connections-behind)).
+deleted." To sign out of a provider yourself, use its portal to review or end your
+sessions with that provider. If saved sign-ins that this profile didn't create were left in
+Credential Manager, it also says how many ([below](#if-delete-everything-leaves-connections-behind)).
 
 Delete everything doesn't remove what you already sent to a provider, issues filed on GitHub,
 files you saved outside Kumochi's folders, or your provider accounts and API keys. It doesn't sign
-out with providers or revoke keys. Use each provider's portal if you want to review or end
-sessions or revoke keys. A Claude Code sign-in that some versions keep in Credential Manager
-stays, and so do files Claude Code wrote in your own folders (see [Claude Code](#claude-code)).
+out with providers or revoke keys; manage those keys with their providers. A Claude Code sign-in
+that some versions keep in Credential Manager stays, and so do files Claude Code wrote in your own
+folders (see [Claude Code](#claude-code)).
 
 Downloaded voice models can be kept only while the settings file can be read, since it lists
 them. If it can't, a request to keep them changes nothing and Kumochi says so; reopen Kumochi and
