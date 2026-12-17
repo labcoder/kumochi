@@ -165,24 +165,57 @@ impl ProductIdentity {
     };
 }
 
-/// An edition's macOS identifiers, each prefixed with the signing team when signed.
+const _: () = {
+    if cfg!(feature = "mac-bundle-dev") {
+        require_bundle_identity(ProductIdentity::DEV);
+    }
+    if cfg!(feature = "mac-bundle-release") {
+        require_bundle_identity(ProductIdentity::RELEASE);
+    }
+};
+
+const fn require_bundle_identity(expected: ProductIdentity) {
+    let expected = expected.object_prefix.as_bytes();
+    let active = ProductIdentity::ACTIVE.object_prefix.as_bytes();
+    let mut matched = 0;
+    while matched < expected.len() && matched < active.len() && expected[matched] == active[matched]
+    {
+        matched += 1;
+    }
+    assert!(
+        matched == expected.len() && matched == active.len(),
+        "macOS bundle edition does not match the compiled product identity"
+    );
+}
+
+/// An edition's macOS bundle identifiers and group names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AppleIds {
     /// The shell's bundle identifier, which is also the App ID its profile names.
     pub shell: &'static str,
     /// The nested brain's bundle identifier and App ID.
     pub brain: &'static str,
-    /// The keychain group the shell and the brain share for the instance capability.
+    /// The app group suffix reserved under the signing team. No bundle claims it yet.
+    pub app_group: &'static str,
+    /// The keychain group suffix the shell and brain share, under their App ID prefix.
     pub instance_group: &'static str,
 }
 
 impl AppleIds {
-    /// The Dev edition's identifiers; `ai.kumochi.shell` and `ai.kumochi.brain` stay reserved for
-    /// release builds.
+    /// The Dev edition's isolated identifiers.
     pub const DEV: Self = Self {
-        shell: "ai.kumochi.dev.shell",
+        shell: ProductIdentity::DEV.shell_app_id,
         brain: "ai.kumochi.dev.brain",
+        app_group: "ai.kumochi.dev.shared",
         instance_group: "ai.kumochi.dev.instance",
+    };
+
+    /// The Release edition's identifiers for packaging. They do not admit a running app.
+    pub const RELEASE: Self = Self {
+        shell: ProductIdentity::RELEASE.shell_app_id,
+        brain: "ai.kumochi.brain",
+        app_group: "ai.kumochi.shared",
+        instance_group: "ai.kumochi.instance",
     };
 }
 

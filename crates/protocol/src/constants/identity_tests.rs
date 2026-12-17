@@ -160,6 +160,38 @@ fn each_edition_has_its_own_shell_app_id() {
 }
 
 #[test]
+fn mac_packaging_names_are_pinned_and_do_not_overlap() {
+    let names = |ids: AppleIds| [ids.shell, ids.brain, ids.app_group, ids.instance_group];
+    let dev = names(AppleIds::DEV);
+    let release = names(AppleIds::RELEASE);
+    assert_eq!(
+        dev,
+        [
+            "ai.kumochi.dev.shell",
+            "ai.kumochi.dev.brain",
+            "ai.kumochi.dev.shared",
+            "ai.kumochi.dev.instance",
+        ]
+    );
+    assert_eq!(
+        release,
+        [
+            "ai.kumochi.shell",
+            "ai.kumochi.brain",
+            "ai.kumochi.shared",
+            "ai.kumochi.instance",
+        ]
+    );
+    assert_eq!(
+        dev.into_iter()
+            .chain(release)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        8
+    );
+}
+
+#[test]
 fn each_edition_has_its_own_voice_container() {
     assert_eq!(
         [
