@@ -171,18 +171,13 @@ impl Tally {
 
 impl From<TaskTotals> for Tally {
     fn from(totals: TaskTotals) -> Self {
-        let mut tally = Self {
+        Self {
             needs_you: totals.needs_you,
             working: 0,
             done: totals.done,
             earlier: totals.earlier,
             sleeping: totals.sleeping,
-        };
-        if let Some(working) = totals.working {
-            // The totals count it in its saved bucket; showing it as Working moves it there.
-            tally.moved(group(working.saved), Group::Working);
         }
-        tally
     }
 }
 
@@ -227,10 +222,17 @@ pub fn overview<'a>(
     let searching = browse.searching();
     let mut hidden = 0_u32;
     let totals = browse.task_totals();
-    let working = totals
-        .and_then(|totals| totals.working)
-        .map(|working| working.task.thread);
+    // The totals say which bucket to take it from; Attention says whether it still runs. A reader
+    // that shows it as Working moves it there, and the card's own move must then leave it alone.
+    let working = totals.and_then(|totals| totals.working).filter(|working| {
+        attention
+            .working()
+            .is_some_and(|live| live.thread == working.task.thread)
+    });
     let mut tally = totals.map_or_default(Tally::from);
+    if let Some(working) = working {
+        tally.moved(group(working.saved), Group::Working);
+    }
     let kept = runs
         .deleting()
         .iter()
@@ -251,7 +253,8 @@ pub fn overview<'a>(
             match (totals, row.task) {
                 _ if !on_page => {}
                 // The tally already moved the admitted working task, from the totals.
-                (Some(_), Some(_)) if working == Some(row.id) => {}
+                (Some(_), Some(_))
+                    if working.is_some_and(|working| working.task.thread == row.id) => {}
                 (Some(_), Some(read)) => tally.moved(self::group(read.state), group),
                 (None, _) => *tally.slot(group) += 1,
                 (Some(_), None) => {}

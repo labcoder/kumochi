@@ -156,6 +156,14 @@ impl Threads {
             };
             *count = count.saturating_sub(1);
         }
+        if let Some(totals) = &mut window.totals
+            && totals
+                .working
+                .is_some_and(|working| Some(working.task.thread) == row.map(|row| row.id))
+        {
+            // It left the list with the task, so its bucket isn't moved to Working again.
+            totals.working = None;
+        }
         self.list_needed.get_or_insert(Read::Repair);
     }
 
