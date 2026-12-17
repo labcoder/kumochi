@@ -102,7 +102,10 @@ until NativeShell's restart takes the erase). When the link reports `Failed`, th
 a short line from `locales/en/`; anything else keeps the plain failure line, and Busy and a full
 store keep their own states. A link without Retry that fails with such a recovery doesn't quit:
 the dock shows it where it is, or places itself where a cold dock goes by default, and its peek
-shows and says the line with nothing offered, until the owner quits.
+shows and says the line with nothing offered, until the owner quits. The link's channel ends right
+after its Failed, so the pump stops reading it and keeps serving the native route until the quit's
+retire. Once the dock is placed, the shell tells the backstop it waits for the user, as a shown
+Retry does, so the 30-second start limit doesn't end it. A dock that can't be placed still quits.
 
 `Mac::run` starts `run_app` on the main thread as an accessory app (no Dock icon or app menu),
 with NativeShell's image cache off and the dock's, the typing panel's and the pop-out's markers as its native components.
@@ -921,7 +924,8 @@ the framework. What it does with each event:
   come back: the shell quits, and that's final; nothing after it is taken. `Failed` quits the same
   way, unless the link can retry (`LinkHandle::retries`; the Mac's first light link can't) and
   the dock is placed with a live tray that confirms it shows Retry: then the shell waits for a
-  Retry or Quit pick ([the tray](#the-tray)).
+  Retry or Quit pick ([the tray](#the-tray)). A link that can't retry and names a recovery (78, 79
+  or 80) doesn't quit either: its dock shows the recovery until the user quits, as described above.
 - **`Data` and `SceneData`**: every delivered frame goes to `Refuser::data` once, with
   `link::scene_naming`'s naming, or `Naming::Other` when it names none. Its credit is granted on
   that frame's own connection, so the brain's writer refills its 512 KiB window, and a scene a call

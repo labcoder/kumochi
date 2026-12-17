@@ -1825,11 +1825,22 @@ impl Shell {
     /// A failed link's recovery, on a link that can't retry: shown where the dock is, or where a
     /// cold dock goes by default, with nothing offered. A dock that can't show it ends the shell.
     fn show_recovery(&mut self) -> Option<Act> {
-        if matches!(self.placing.shown(), Shown::At(_)) || self.place_for_retry() {
+        if matches!(self.placing.shown(), Shown::At(_)) {
+            self.owed.push(Owed::Act(Act::Waiting));
+            None
+        } else if self.place_for_retry() {
             None
         } else {
             self.ask_quit()
         }
+    }
+
+    /// The link ended on a recovery the dock shows, or is placed to show, until the user quits.
+    fn holds_recovery(&self) -> bool {
+        !self.quit
+            && self.linked == LinkState::Failed
+            && !self.link.retries()
+            && copy::has_recovery(self.failed)
     }
 
     /// The dock placed for Retry offers it, if the link can retry; one that can't be placed ends
@@ -1839,7 +1850,10 @@ impl Shell {
             return;
         }
         match self.placing.shown() {
-            Shown::At(_) if !self.link.retries() => self.offer = Offer::None,
+            Shown::At(_) if !self.link.retries() => {
+                self.offer = Offer::None;
+                self.owed.push(Owed::Act(Act::Waiting));
+            }
             Shown::At(_) => self.ask_offer(),
             Shown::Uncertain => self.lose_offer(),
             Shown::Hidden if self.dock.settled() => self.lose_offer(),
@@ -2720,7 +2734,9 @@ pub(crate) type NoDrawing = Drawing<fn(Instant) -> Pending<()>>;
 /// and the native events beside them, telling `post` what to ask the UI thread and how the bind
 /// ended; when both routes have one, each takes its turn, and after `TURNS` it lets the engine run
 /// its other tasks. When the link's channel ends the binding retires and the pump asks for quit,
-/// whatever the native route holds; the native route's end only stops its reads. `link` is
+/// whatever the native route holds, unless the shell holds the failed link's recovery: then the
+/// pump serves the native route until the quit's retire, or that route's end. Otherwise the native
+/// route's end only stops its reads. `link` is
 /// `None` when it never started. With `drawing`, the shell draws scenes and its stage route
 /// is the pump's third; without it, every scene is refused. `cuts` is what the dock keys read of
 /// the pump's hold gates from the UI thread.
@@ -2785,12 +2801,16 @@ pub(crate) async fn run<F: Future<Output = ()>>(
     let mut due = pin!(None::<F>);
     wake.settle(&mut shell, due.as_mut());
     settle(&mut shell, &mut act, &mut post);
+    let mut linked = true;
     let mut natives = Some(natives);
     let mut turn = Route::Link;
     let mut ready = 0;
     loop {
+        if !linked && (shell.quitting.is_some() || natives.is_none()) {
+            break;
+        }
         let heard = heard(
-            &links,
+            linked.then_some(&links),
             natives.as_ref(),
             events.as_ref(),
             due.as_mut(),
@@ -2812,6 +2832,7 @@ pub(crate) async fn run<F: Future<Output = ()>>(
                 settle(&mut shell, &mut act, &mut post);
                 turn = Route::Native;
             }
+            Heard::Link(Err(RecvError)) if shell.holds_recovery() => linked = false,
             Heard::Link(Err(RecvError)) => break,
             Heard::Native(Ok(event)) => {
                 if let Some(next) = shell.native(event, Instant::now()) {
@@ -2962,14 +2983,14 @@ impl Route {
 /// none. `ready` counts the turns taken since the pump last waited: at `turns` this returns once,
 /// already woken, before it polls anything.
 async fn heard<F: Future<Output = ()>>(
-    links: &Receiver<LinkEvent>,
+    links: Option<&Receiver<LinkEvent>>,
     natives: Option<&Receiver<NativeEvent>>,
     stage: Option<&Events>,
     mut due: Pin<&mut Option<F>>,
     first: Route,
     (ready, turns): (&mut usize, usize),
 ) -> Heard {
-    let mut link = pin!(links.recv());
+    let mut link = pin!(links.map(Receiver::recv));
     let mut native = pin!(natives.map(Receiver::recv));
     let mut next = |cx: &mut Context<'_>| {
         if let Some(timer) = due.as_mut().as_pin_mut()
@@ -2981,7 +3002,9 @@ async fn heard<F: Future<Output = ()>>(
         // the idle others.
         for route in first.order() {
             let queued = match route {
-                Route::Link => taken(links.try_recv()).map(Heard::Link),
+                Route::Link => links
+                    .and_then(|links| taken(links.try_recv()))
+                    .map(Heard::Link),
                 Route::Native => natives
                     .and_then(|natives| taken(natives.try_recv()))
                     .map(Heard::Native),
@@ -2995,7 +3018,10 @@ async fn heard<F: Future<Output = ()>>(
         }
         for route in first.order() {
             let heard = match route {
-                Route::Link => link.as_mut().poll(cx).map(Heard::Link),
+                Route::Link => match link.as_mut().as_pin_mut() {
+                    Some(link) => link.poll(cx).map(Heard::Link),
+                    None => Poll::Pending,
+                },
                 Route::Native => match native.as_mut().as_pin_mut() {
                     Some(native) => native.poll(cx).map(Heard::Native),
                     None => Poll::Pending,

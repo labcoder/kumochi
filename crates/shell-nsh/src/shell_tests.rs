@@ -2985,7 +2985,11 @@ fn a_link_that_cannot_retry_shows_a_named_recovery_and_offers_nothing() {
         .expect("a placement");
     assert_eq!(place.request.op, Op::Place(DockPosition::default().into()));
     assert!(shell.native(answered(&place), now).is_none());
-    assert!(owed(&mut shell).is_empty(), "nothing is offered");
+    assert_eq!(
+        owed(&mut shell),
+        ["waiting"],
+        "nothing is offered, and the backstop waits for the user"
+    );
     shell.native(NativeEvent::DockPlaced(Some(resting())), now);
     shell.native(NativeEvent::Tick, now);
     assert_eq!(
@@ -3007,6 +3011,12 @@ fn a_link_that_cannot_retry_shows_a_named_recovery_and_offers_nothing() {
     let (mut shell, _) = placed(link.clone(), now);
     link.set_reason(Some(LinkRefusal::FolderUntrusted));
     assert!(shell.apply(failed()).is_none(), "placed: no quit");
+    let waiting = |owed: &Owed| matches!(owed, Owed::Act(Act::Waiting));
+    assert_eq!(
+        shell.owed.iter().filter(|owed| waiting(owed)).count(),
+        1,
+        "placed: the backstop waits for the user"
+    );
     shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).1)), now);
     assert_eq!(
         said(&mut shell),
@@ -3014,6 +3024,75 @@ fn a_link_that_cannot_retry_shows_a_named_recovery_and_offers_nothing() {
         "placed: shown and said"
     );
     assert_eq!(shell.offer, Offer::None, "placed: no Retry");
+}
+
+/// The Mac's link ends its channel right after a Failed that names a recovery. The pump keeps
+/// serving the dock, which is placed, shows the recovery and tells the backstop to wait, until the
+/// user's quit and its retire end the pump. Mutations: the channel's end quits whatever the shell
+/// holds; the placed recovery leaves the backstop armed.
+#[test]
+fn a_named_recovery_outlives_the_links_end_until_the_user_quits() {
+    let link = LinkHandle::detached_without_retry();
+    link.set_reason(Some(LinkRefusal::FolderUntrusted));
+    let (links, link_events) = async_channel::unbounded();
+    let (natives, native_events) = async_channel::unbounded();
+    let acts = std::cell::RefCell::new(Vec::new());
+    let posts = std::cell::RefCell::new(Vec::new());
+    let mut running = pin!(serve(
+        Some(link),
+        chat::Chat::default(),
+        CutView::default(),
+        link_events,
+        native_events,
+        None::<NoDrawing>,
+        WIRED,
+        |act| acts.borrow_mut().push(name(Some(&act))),
+        |next| {
+            if let Next::Post(post) = next {
+                posts.borrow_mut().push(post);
+            }
+        },
+    ));
+    let mut poll = || {
+        running
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+    };
+    assert_eq!(poll(), Poll::Pending);
+    let bind = posts.borrow_mut().remove(0);
+    natives.try_send(answered(&bind)).expect("unbounded");
+    assert_eq!(poll(), Poll::Pending, "bound");
+    links.try_send(failed()).expect("unbounded");
+    drop(links);
+    assert_eq!(
+        poll(),
+        Poll::Pending,
+        "the link's end doesn't end the shell"
+    );
+    assert!(acts.borrow().is_empty(), "no quit: {:?}", acts.borrow());
+    let at = posts
+        .borrow()
+        .iter()
+        .position(|post| post.request.op == Op::Place(DockPosition::default().into()))
+        .expect("the default placement");
+    let place = posts.borrow_mut().remove(at);
+    natives.try_send(answered(&place)).expect("unbounded");
+    assert_eq!(poll(), Poll::Pending);
+    assert_eq!(
+        *acts.borrow(),
+        ["waiting"],
+        "the backstop waits for the user"
+    );
+    natives
+        .try_send(NativeEvent::Picked(Pick::Quit))
+        .expect("unbounded");
+    assert_eq!(poll(), Poll::Pending, "the quit's retire is still to come");
+    assert_eq!(*acts.borrow(), ["waiting", "quit"]);
+    let (told, _settled) = async_channel::bounded(1);
+    natives
+        .try_send(NativeEvent::Quitting(told))
+        .expect("unbounded");
+    assert_eq!(poll(), Poll::Ready(()), "the retire ends the pump");
 }
 
 /// A dock that can't be placed for Retry ends the shell, refused or late. Mutation: wait on.
