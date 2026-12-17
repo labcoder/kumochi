@@ -368,3 +368,78 @@ fn an_esc_preview_cancel_yields_the_last_control_slot_to_stop() {
         "the cancel goes at the settle after the Stop"
     );
 }
+
+impl Opened {
+    /// A loading preview on `key`, and the request the click sent for it.
+    fn loading_preview(&mut self) -> u32 {
+        let _ = self.send("first");
+        let _ = self.shell.apply(typed_state(5, 1, Phase::Thinking));
+        let key = RowKey::Answer(RunId(5));
+        let url = "https://example.com/page";
+        let _ = self.shell.native(
+            NativeEvent::Chat(
+                self.visit.clone(),
+                ChatInput::LoadPreview {
+                    key,
+                    url: url.to_owned(),
+                },
+            ),
+            Instant::now(),
+        );
+        assert_eq!(
+            self.shell.chat.previews(key),
+            vec![(url.to_owned(), PreviewShown::Loading)],
+            "the clicked link shows its card while the brain fetches it"
+        );
+        controls_of(&self.controls)
+            .into_iter()
+            .find_map(|control| match control {
+                ControlToBrain::LinkPreview { request, .. } => Some(request),
+                _ => None,
+            })
+            .expect("the click asks the brain for the preview")
+    }
+
+    /// The card on `key` is gone and its one fetch is cancelled.
+    fn assert_preview_retired(&mut self, key: RowKey, request: u32) {
+        assert_eq!(self.shell.chat.previews(key), [], "the card is gone");
+        let cancels: Vec<_> = controls_of(&self.controls)
+            .into_iter()
+            .filter(|control| matches!(control, ControlToBrain::CancelLinkPreview { .. }))
+            .collect();
+        assert_eq!(cancels, [ControlToBrain::CancelLinkPreview { request }]);
+    }
+}
+
+/// A host lost under the open visit retires its previews: the card goes and the fetch in flight
+/// is cancelled. Mutation: drop the host check from `chat_settle`.
+#[test]
+fn a_lost_host_retires_the_open_visits_previews() {
+    let mut chat = chat_open();
+    let request = chat.loading_preview();
+    let key = RowKey::Answer(RunId(5));
+    for event in [
+        TypingEvent::Deactivated(1, Front::Other),
+        TypingEvent::Hidden(1),
+    ] {
+        chat.shell
+            .native(NativeEvent::Typing(event), Instant::now());
+    }
+    assert!(chat.shell.panel().is_none(), "the host is lost");
+    chat.shell.chat_settle(Instant::now());
+    chat.assert_preview_retired(key, request);
+}
+
+/// Esc retires the open visit's previews: the card goes and the fetch in flight is cancelled.
+/// Mutation: drop the retirement from Esc's stop.
+#[test]
+fn an_esc_retires_the_open_visits_previews() {
+    use kumochi_shell_core::escape::SpeechEscapeOwner;
+
+    let mut chat = chat_open();
+    let request = chat.loading_preview();
+    let key = RowKey::Answer(RunId(5));
+    super::super::escape::press(&mut chat.shell, SpeechEscapeOwner::Outside);
+    chat.shell.chat_settle(Instant::now());
+    chat.assert_preview_retired(key, request);
+}

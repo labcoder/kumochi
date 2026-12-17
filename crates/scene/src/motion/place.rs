@@ -3,67 +3,100 @@ use super::{PreparedActivation, SceneView};
 use crate::{
     Begin,
     geom::{Affine, Rect},
-    layout::{self, LayoutState},
+    layout::{CardBand, CardRect, LayoutState},
     record::{ScreenDisplay, Surface},
     screen,
     text::Finite,
 };
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(super) struct Placement {
     fit: Fit,
     pub(super) transform: Affine,
 }
 
-/// What places the drawing; one tag, so a view is no larger than with a stage alone.
+/// What places the drawing.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 enum Fit {
     /// At its own scale until the host gives a stage.
     #[default]
     Free,
-    /// Fitted into the host's stage box.
-    Stage(Rect),
+    /// The card and its transform come from the same full-stage fit.
+    Stage {
+        stage: CardBand,
+        band: CardBand,
+        card: CardRect,
+        edges: CardBand,
+    },
     /// A screen scene, which no stage moves: whether it is placed on its overlay.
     Screen { placed: bool },
 }
 
 impl Placement {
-    pub(super) fn for_layout(self, layout: &LayoutState) -> Self {
-        let Fit::Stage(stage) = self.fit else {
-            return self;
+    fn staged(layout: &LayoutState, stage: CardBand, band: CardBand) -> Self {
+        let (placed, edges, fits) = layout.project_in_band(stage, band);
+        let (placed, edges) = if fits {
+            (placed, edges)
+        } else {
+            let (placed, edges, _) = layout.project_in_band(band, band);
+            (placed, edges)
         };
         Self {
-            fit: self.fit,
-            transform: layout::place(layout.fit_extent(), stage, layout.presentation_scale()),
+            fit: Fit::Stage {
+                stage,
+                band,
+                card: placed.card,
+                edges,
+            },
+            transform: placed.transform,
+        }
+    }
+
+    pub(super) fn for_layout(self, layout: &LayoutState) -> Self {
+        match self.fit {
+            Fit::Stage { stage, band, .. } => Self::staged(layout, stage, band),
+            Fit::Free | Fit::Screen { .. } => self,
         }
     }
 }
 
 impl SceneView {
     /// The host box this view fits into, if it isn't free or screen-positioned.
-    pub fn stage(&self) -> Option<Rect> {
+    pub fn band(&self) -> Option<CardBand> {
         match self.placement.fit {
-            Fit::Stage(stage) => Some(stage),
+            Fit::Stage { band, .. } => Some(band),
             Fit::Free | Fit::Screen { .. } => None,
         }
     }
 
-    /// The fitted extent reserved by a nonempty 2D drawing on the host's stage.
-    pub fn staged_2d_bounds(&self) -> Option<Rect> {
-        self.stage()?;
-        (!self.paint.is_empty() && self.view.is_none())
-            .then(|| self.placement.transform.bounds(self.layout.fit_extent()))
+    /// The card a nonempty 2D drawing reserves on the host's stage.
+    pub fn card(&self) -> Option<CardRect> {
+        self.card_geometry().map(|(card, _)| card)
+    }
+
+    /// The drawn card and its unrounded bounds for cutting free bands.
+    pub fn card_geometry(&self) -> Option<(CardRect, CardBand)> {
+        let Fit::Stage { card, edges, .. } = self.placement.fit else {
+            return None;
+        };
+        (!self.paint.is_empty() && self.view.is_none()).then_some((card, edges))
     }
 
     /// Snaps the drawing into a host-selected box without preparing it again.
     pub fn set_stage(&mut self, stage: Rect) -> bool {
-        if matches!(self.placement.fit, Fit::Screen { .. })
-            || self.placement.fit == Fit::Stage(stage)
-        {
+        self.set_band(stage, stage.into())
+    }
+
+    /// Fits against the whole stage, then moves into a free band without re-dividing rounded pixels.
+    pub fn set_band(&mut self, stage: Rect, band: CardBand) -> bool {
+        if matches!(self.placement.fit, Fit::Screen { .. }) {
             return false;
         }
-        self.placement.fit = Fit::Stage(stage);
-        self.placement = self.placement.for_layout(&self.layout);
+        let placement = Placement::staged(&self.layout, stage.into(), band);
+        if self.placement == placement {
+            return false;
+        }
+        self.placement = placement;
         true
     }
 
@@ -100,7 +133,12 @@ impl SceneView {
 impl PreparedActivation {
     /// Places the candidate before installation, without changing its source view.
     pub fn set_stage(&mut self, stage: Rect) {
+        self.set_band(stage, stage.into());
+    }
+
+    /// Places the candidate in a band at its full-stage scale.
+    pub fn set_band(&mut self, stage: Rect, band: CardBand) {
         let (view, ..) = &mut *self.0;
-        view.set_stage(stage);
+        view.set_band(stage, band);
     }
 }

@@ -4,10 +4,11 @@ use super::{
     commit, controls, data, described, header, kept, live, ms, only_job, painted_rects, presenter,
     recovering, recovery, rect, snapshot, step,
 };
-use kumochi_protocol::message::{ControlToBrain, DataToShell, SceneId};
+use kumochi_protocol::message::{ControlToBrain, DataToShell, MAX_VISIBLE_SCENES, SceneId};
 use kumochi_scene::{
     Frame, WireId,
     geom::{Affine, Rect, Vec2},
+    layout::CardRect,
     record::Others,
 };
 
@@ -20,7 +21,7 @@ fn stage() -> Rect {
 
 const WIDE: Rect = Rect {
     origin: Vec2::new(32.0, 177.0),
-    size: Vec2::new(2496.0, 1191.0),
+    size: Vec2::new(2600.0, 1191.0),
 };
 
 fn transform(presenter: &Presenter) -> Affine {
@@ -73,7 +74,8 @@ fn activate_step(
 #[test]
 fn a_new_kept_drawing_fits_beside_a_recovered_one_without_moving_it() {
     let (mut presenter, now, job) = recovering(vec![(LIVE, rect("old"))]);
-    presenter.set_stage(stage());
+    let wide = at(60.0, 200.0, 480.0, 300.0);
+    presenter.set_stage(wide);
     presenter
         .completed(job.run(&mut Shaper), now)
         .expect("recovered");
@@ -106,15 +108,11 @@ fn a_new_kept_drawing_fits_beside_a_recovered_one_without_moving_it() {
         "making room doesn't shrink the new drawing"
     );
     assert!(!new.intersects(first), "both drawings fit without overlap");
-    assert_eq!(
-        new.union(stage()),
-        stage(),
-        "the new drawing stays on stage"
-    );
+    assert_eq!(new.union(wide), wide, "the new drawing stays on stage");
 
     let small = Rect {
         origin: Vec2::new(20.0, 30.0),
-        size: Vec2::new(58.0, 58.0),
+        size: Vec2::new(98.0, 98.0),
     };
     presenter.set_stage(small);
     presenter.sample(60_000);
@@ -123,7 +121,7 @@ fn a_new_kept_drawing_fits_beside_a_recovered_one_without_moving_it() {
 
     let tall = Rect {
         origin: Vec2::new(-200.0, 400.0),
-        size: Vec2::new(160.0, 400.0),
+        size: Vec2::new(160.0, 480.0),
     };
     presenter.set_stage(tall);
     presenter.sample(60_000);
@@ -243,16 +241,18 @@ fn a_third_kept_drawing_stays_clear_of_two_older_ones() {
     presenter.sample(60_000);
     let first = painted_rects(&presenter)[0];
 
-    for (id, name) in [
-        (SceneId(LIVE.0 + 1), "second"),
-        (SceneId(LIVE.0 + 2), "third"),
-    ] {
-        begin_kept(&mut presenter, id, name, now);
-        presenter.sample(60_000);
-    }
+    begin_kept(&mut presenter, SceneId(LIVE.0 + 1), "second", now);
+    presenter.sample(60_000);
+    let second = painted_rects(&presenter)[1];
+    begin_kept(&mut presenter, SceneId(LIVE.0 + 2), "third", now);
+    presenter.sample(60_000);
     let drawn = painted_rects(&presenter);
     assert_eq!(drawn.len(), 3);
     assert_eq!(drawn[0], first, "the oldest drawing never moved");
+    assert_eq!(
+        drawn[1], second,
+        "the second, still clear, kept its exact box"
+    );
     assert_disjoint(&drawn);
 
     presenter.set_stage(Rect {
@@ -318,7 +318,8 @@ fn an_older_kept_drawing_growing_moves_every_younger_drawing() {
 #[test]
 fn a_full_width_kept_drawing_fits_at_its_normal_scale_in_a_vertical_band() {
     let (mut presenter, now) = live();
-    presenter.set_stage(WIDE);
+    let wide = at(32.0, 177.0, 2536.0, 1191.0);
+    presenter.set_stage(wide);
     for (id, name, others, size, picture) in [
         (
             LIVE,
@@ -357,7 +358,7 @@ fn a_full_width_kept_drawing_fits_at_its_normal_scale_in_a_vertical_band() {
         (new.size.x - 2402.4).abs() < 0.01,
         "the new drawing didn't shrink"
     );
-    assert_eq!(new.union(WIDE), WIDE);
+    assert_eq!(new.union(wide), wide);
 }
 
 #[test]
@@ -472,10 +473,7 @@ fn recovery_uses_the_latest_stage_and_a_stage_change_repaints_without_preparing(
     assert!(bound_everywhere(&presenter));
     let primitives = presenter.scenes[&LIVE].rest.items()[0].primitives.to_vec();
     let revision = presenter.scenes[&LIVE].rest.revision();
-    assert!(presenter.set_stage(Rect {
-        origin: Vec2::new(20.0, 30.0),
-        size: Vec2::new(58.0, 58.0)
-    }));
+    assert!(presenter.set_stage(at(0.0, 10.0, 98.0, 98.0)));
     assert_eq!(
         transform(&presenter),
         Affine::pose(1.0, 0.0, Vec2::new(44.0, 54.0))
@@ -518,10 +516,7 @@ fn a_pending_first_paint_is_placed_and_a_stage_change_keeps_its_clock_pending() 
     );
     presenter.sample_at(now).expect("a sample");
     presenter.sample_at(ms(now, 2000)).expect("a sample");
-    presenter.set_stage(Rect {
-        origin: Vec2::new(20.0, 30.0),
-        size: Vec2::new(58.0, 58.0),
-    });
+    presenter.set_stage(at(0.0, 10.0, 98.0, 98.0));
     assert!(
         presenter
             .sample_at(ms(now, 2000))
@@ -573,10 +568,7 @@ fn placement_preserves_an_empty_pending_slot_and_its_late_appearance_clamp() {
     );
     let frames = presenter.frames();
     let epoch = frames.borrow().epoch(LIVE).expect("epoch");
-    presenter.set_stage(Rect {
-        origin: Vec2::new(20.0, 30.0),
-        size: Vec2::new(58.0, 58.0),
-    });
+    presenter.set_stage(at(0.0, 10.0, 98.0, 98.0));
     assert_eq!(frames.borrow().epoch(LIVE), Some(epoch));
     assert_eq!(frames.borrow().painted(LIVE), None);
     assert!(!presenter.begin_painted(ms(now, 150)));
@@ -603,4 +595,940 @@ fn placement_preserves_an_empty_pending_slot_and_its_late_appearance_clamp() {
         [(Affine::pose(2.0, 0.0, Vec2::new(290.0, 340.0)), 0.5)]
     );
     assert!(!presenter.begin_painted(ms(now, 900)));
+}
+
+const fn at(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect {
+        origin: Vec2::new(x, y),
+        size: Vec2::new(w, h),
+    }
+}
+
+/// Begins and activates a drawing with a declared canvas holding one rectangle.
+fn draw(
+    presenter: &mut Presenter,
+    id: SceneId,
+    others: Others,
+    canvas: [u16; 2],
+    now: std::time::Instant,
+) {
+    let mut header = header();
+    header.begin.scene = WireId::try_from(format!("s{}", id.0)).expect("scene name");
+    header.begin.others = others;
+    header.begin.size = Some(canvas.map(|axis| f32::from(axis).try_into().expect("canvas axis")));
+    data(
+        presenter,
+        DataToShell::SceneBegin { scene: id, header },
+        now,
+    )
+    .expect("begin");
+    let [w, h] = canvas;
+    let picture = step(&format!(
+        r#"{{"step":{{"id":"r","put":[{{"shape":{{"id":"r","kind":"rect","box":[0,0,{w},{h}]}}}}]}}}}"#
+    ));
+    activate_step(presenter, id, 0, picture, now);
+}
+
+fn shown_cards(presenter: &mut Presenter) -> [Option<CardRect>; MAX_VISIBLE_SCENES] {
+    presenter.sample(60_000);
+    presenter.frames.borrow_mut().shown = true;
+    let mut cards = [Some(CardRect(at(0.0, 0.0, 1.0, 1.0))); MAX_VISIBLE_SCENES];
+    presenter.cards(&mut cards);
+    cards
+}
+
+#[test]
+fn a_kept_card_sits_beside_the_older_card_not_beside_its_ink() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 1000.0, 400.0));
+    let next = SceneId(LIVE.0 + 1);
+    draw(&mut presenter, LIVE, Others::Clear, [200, 100], now);
+    let first = Some(CardRect(at(280.0, 80.0, 440.0, 240.0)));
+    assert_eq!(shown_cards(&mut presenter), [first, None, None, None]);
+    draw(&mut presenter, next, Others::Keep, [120, 100], now);
+    assert_eq!(
+        shown_cards(&mut presenter),
+        [
+            first,
+            Some(CardRect(at(0.0, 80.0, 280.0, 240.0))),
+            None,
+            None
+        ],
+        "the cards touch and the older one stays centred"
+    );
+    assert_eq!(
+        painted_pair(&presenter),
+        [
+            at(300.0, 100.0, 400.0, 200.0),
+            at(20.0, 100.0, 240.0, 200.0)
+        ],
+        "using the older ink as the obstacle would leave only 30 pixels between inks"
+    );
+    presenter.set_stage(at(0.0, 0.0, 998.0, 400.0));
+    assert_eq!(
+        shown_cards(&mut presenter),
+        [
+            Some(CardRect(at(279.0, 80.0, 440.0, 240.0))),
+            Some(CardRect(at(359.0, 80.0, 280.0, 240.0))),
+            None,
+            None,
+        ],
+        "both side bands are one pixel short; neither padding nor scale is sacrificed"
+    );
+}
+
+#[test]
+fn a_stop_cut_refits_a_younger_card_that_no_longer_clears_its_older_peer() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 1000.0, 400.0));
+    let next = SceneId(LIVE.0 + 1);
+    for (id, others, w, h, delayed) in [
+        (LIVE, Others::Clear, 336.0, 20.0, 190.0),
+        (next, Others::Keep, 72.0, 50.0, 670.0),
+    ] {
+        let mut header = header();
+        header.begin.scene = WireId::try_from(format!("s{}", id.0)).expect("scene name");
+        header.begin.others = others;
+        header.begin.size = Some([w, h].map(|axis| axis.try_into().expect("canvas axis")));
+        data(
+            &mut presenter,
+            DataToShell::SceneBegin { scene: id, header },
+            now,
+        )
+        .expect("begin");
+        let picture = step(&format!(
+            r#"{{"step":{{"id":"s","put":[
+                {{"shape":{{"id":"r","kind":"rect","box":[0,0,{w},{h}],"enter":"none"}}}},
+                {{"shape":{{"id":"late","kind":"rect","box":[0,{h},{w},{delayed}],"delay":800}}}}
+            ]}}}}"#
+        ));
+        activate_step(&mut presenter, id, 0, picture, now);
+        presenter.sample(0);
+    }
+
+    presenter.frames.borrow_mut().shown = true;
+    let mut cards = [None; MAX_VISIBLE_SCENES];
+    let younger = CardRect(at(58.0, 0.0, 76.0, 400.0));
+    presenter.cards(&mut cards);
+    assert_eq!(
+        cards,
+        [
+            Some(CardRect(at(192.0, 0.0, 616.0, 400.0))),
+            Some(younger),
+            None,
+            None,
+        ]
+    );
+
+    let effects = presenter.stop(RUN, now).expect("stop");
+    let controls = controls(&effects);
+    let [ControlToBrain::StopScenes { cuts, .. }] = controls.as_slice() else {
+        panic!("one Stop for both cuts");
+    };
+    let [older_cut, younger_cut] = cuts.as_ref() else {
+        panic!("two cuts");
+    };
+    assert_eq!([older_cut.scene, younger_cut.scene], [LIVE, next]);
+    acknowledge(&mut presenter, LIVE, 1, older_cut.cut.clone(), now).expect("older cut");
+    presenter.sample(0);
+    presenter.cards(&mut cards);
+    let older = CardRect(at(144.0, 160.0, 712.0, 80.0));
+    assert_eq!(cards, [Some(older), Some(younger), None, None]);
+
+    acknowledge(&mut presenter, next, 1, younger_cut.cut.clone(), now).expect("younger cut");
+    presenter.sample(0);
+    presenter.cards(&mut cards);
+    assert_eq!(
+        cards,
+        [
+            Some(older),
+            Some(CardRect(at(408.0, 250.0, 184.0, 140.0))),
+            None,
+            None,
+        ],
+        "the younger cut grows in its stale band but can still fit at full scale below"
+    );
+    assert_eq!(
+        painted_pair(&presenter),
+        [
+            at(164.0, 180.0, 672.0, 40.0),
+            at(428.0, 270.0, 144.0, 100.0)
+        ]
+    );
+}
+
+#[test]
+fn an_exact_band_fit_is_not_lost_when_the_scaled_width_rounds_up() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 1000.0, 400.0));
+    draw(&mut presenter, LIVE, Others::Clear, [280, 100], now);
+    let next = SceneId(LIVE.0 + 1);
+    draw(&mut presenter, next, Others::Keep, [156, 351], now);
+    assert_eq!(
+        shown_cards(&mut presenter),
+        [
+            Some(CardRect(at(200.0, 80.0, 600.0, 240.0))),
+            Some(CardRect(at(0.0, 0.0, 200.0, 400.0))),
+            None,
+            None,
+        ],
+        "160 / 156 and 360 / 351 give the same scale"
+    );
+}
+
+#[test]
+fn an_exact_side_band_keeps_the_installed_full_stage_scale() {
+    for (width, older, kept, height, side) in [
+        (960.0, 170, 160, 210, 314.285_7),
+        (600.0, 246, 77, 300, 132.4),
+    ] {
+        let (mut presenter, now) = live();
+        presenter.set_stage(at(0.0, 0.0, width, 400.0));
+        draw(&mut presenter, LIVE, Others::Clear, [older, height], now);
+        for offset in [1, 2] {
+            draw(
+                &mut presenter,
+                SceneId(LIVE.0 + offset),
+                Others::Keep,
+                [kept, height],
+                now,
+            );
+        }
+        let [Some(first), Some(left), Some(right), None] = shown_cards(&mut presenter) else {
+            panic!("three cards");
+        };
+        assert_eq!(left.0, at(0.0, 0.0, side, 400.0));
+        assert_eq!(right.0, at(width - side, 0.0, side, 400.0));
+        assert_eq!(left.0.max().x.to_bits(), first.0.origin.x.to_bits());
+        assert_eq!(first.0.max().x.to_bits(), right.0.origin.x.to_bits());
+        let scale = 360.0 / f32::from(height);
+        let inks = painted(&presenter);
+        assert_eq!(inks.len(), 3);
+        for (transform, _) in inks {
+            assert_eq!(transform.0[0].to_bits(), scale.to_bits());
+            assert_eq!(transform.0[3].to_bits(), scale.to_bits());
+        }
+    }
+}
+
+#[test]
+fn subtracting_a_wide_card_preserves_both_exact_side_fits() {
+    for (older, kept) in [(504, 98), (544, 78)] {
+        let (mut presenter, now) = live();
+        presenter.set_stage(at(0.0, 0.0, 960.0, 400.0));
+        draw(&mut presenter, LIVE, Others::Clear, [older, 300], now);
+        for scene in [SceneId(21), SceneId(22)] {
+            draw(&mut presenter, scene, Others::Keep, [kept, 300], now);
+        }
+        let [Some(first), Some(left), Some(right), None] = shown_cards(&mut presenter) else {
+            panic!("three cards");
+        };
+        assert_eq!(left.0.origin, Vec2::default(), "older width {older}");
+        assert_eq!(left.0.max(), Vec2::new(first.0.origin.x, 400.0));
+        assert_eq!(right.0.origin, Vec2::new(first.0.max().x, 0.0));
+        assert_eq!(right.0.max(), Vec2::new(960.0, 400.0));
+        let inks = painted(&presenter);
+        assert_eq!(inks.len(), 3);
+        for (transform, _) in inks {
+            assert_eq!(transform.0[0].to_bits(), 1.2_f32.to_bits());
+            assert_eq!(transform.0[3].to_bits(), 1.2_f32.to_bits());
+        }
+    }
+}
+
+#[test]
+fn a_pixel_missing_on_each_side_of_a_wide_card_still_forces_the_fallback() {
+    for (older, kept) in [(504, 98), (544, 78)] {
+        let (mut presenter, now) = live();
+        presenter.set_stage(at(0.0, 0.0, 958.0, 400.0));
+        draw(&mut presenter, LIVE, Others::Clear, [older, 300], now);
+        draw(&mut presenter, SceneId(21), Others::Keep, [kept, 300], now);
+        let [Some(first), Some(second), None, None] = shown_cards(&mut presenter) else {
+            panic!("two cards");
+        };
+        assert_eq!(first.0.center(), Vec2::new(479.0, 200.0));
+        assert_eq!(second.0.center(), Vec2::new(479.0, 200.0));
+        let inks = painted(&presenter);
+        assert_eq!(inks.len(), 2);
+        let (transform, _) = inks[1];
+        assert_eq!(transform.0[0].to_bits(), 1.2_f32.to_bits());
+        assert_eq!(transform.0[3].to_bits(), 1.2_f32.to_bits());
+    }
+}
+
+fn full_scale_trio(area: Rect, older: [u16; 2], kept: [u16; 2], scale: f32) -> [Rect; 3] {
+    let (mut presenter, now) = live();
+    presenter.set_stage(area);
+    draw(&mut presenter, LIVE, Others::Clear, older, now);
+    for scene in [SceneId(21), SceneId(22)] {
+        draw(&mut presenter, scene, Others::Keep, kept, now);
+    }
+    let [Some(a), Some(b), Some(c), None] = shown_cards(&mut presenter) else {
+        panic!("three cards");
+    };
+    let inks = painted(&presenter);
+    assert_eq!(inks.len(), 3);
+    for (transform, _) in inks {
+        assert_eq!(transform.0[0].to_bits(), scale.to_bits());
+        assert_eq!(transform.0[3].to_bits(), scale.to_bits());
+    }
+    let cards = [a.0, b.0, c.0];
+    let rects = painted_rects(&presenter);
+    assert_eq!(rects.len(), 3);
+    for (card, ink) in cards.into_iter().zip(rects) {
+        assert!(card.origin.x < ink.origin.x && card.origin.y < ink.origin.y);
+        assert!(ink.max().x < card.max().x && ink.max().y < card.max().y);
+    }
+    cards
+}
+
+#[test]
+fn a_fractional_work_area_keeps_the_exact_left_then_right_fits() {
+    let area = at(80.0 / 1.5 + 32.0, 40.0 / 1.5 + 32.0, 1136.0, 572.0);
+    let [middle, left, right] = full_scale_trio(area, [436, 399], [163, 399], 4.0 / 3.0);
+    assert_eq!(left.origin, area.origin);
+    assert_eq!(left.max(), Vec2::new(342.666_63, area.max().y));
+    assert_eq!(middle.origin, Vec2::new(342.666_66, area.origin.y));
+    assert_eq!(middle.max(), Vec2::new(964.0, area.max().y));
+    assert_eq!(right.origin, Vec2::new(964.0, area.origin.y));
+    assert_eq!(right.max(), area.max());
+}
+
+#[test]
+fn a_fractional_top_keeps_the_exact_lower_then_upper_fits() {
+    let area = at(32.0, 176.8, 960.0, 960.0);
+    let [middle, below, above] = full_scale_trio(area, [1150, 468], [1150, 291], 0.8);
+    assert_eq!(above.origin, area.origin);
+    assert_eq!(above.max(), Vec2::new(992.0, 449.599_98));
+    assert_eq!(middle.origin, Vec2::new(32.0, 449.6));
+    assert_eq!(middle.max(), Vec2::new(992.0, 864.0));
+    assert_eq!(below.origin, Vec2::new(32.0, 864.0));
+    assert_eq!(below.max(), area.max());
+}
+
+#[test]
+fn translating_a_stage_does_not_hide_a_pixel_missing_from_each_band() {
+    let narrow = at(80.0 / 1.5 + 32.0, 40.0 / 1.5 + 32.0, 1134.0, 572.0);
+    let [_, second, third] = full_scale_trio(narrow, [436, 399], [163, 399], 4.0 / 3.0);
+    assert_eq!(second.origin, Vec2::new(523.666_7, narrow.origin.y));
+    assert_eq!(third, second);
+
+    let short = at(32.0, 176.8, 960.0, 958.0);
+    let [_, second, third] = full_scale_trio(short, [1150, 468], [1150, 291], 0.8);
+    assert_eq!(second.origin, Vec2::new(32.0, 519.4));
+    assert_eq!(third, second);
+}
+
+#[test]
+fn the_first_stage_places_an_already_shown_free_overlay_without_reactivation() {
+    let (mut presenter, now) = live();
+    draw(&mut presenter, LIVE, Others::Clear, [120, 80], now);
+    presenter.sample(60_000);
+    presenter.frames.borrow_mut().shown = true;
+    assert_eq!(presenter.on_screen(), [Some(LIVE), None, None, None]);
+    assert_eq!(painted_rects(&presenter), [at(0.0, 0.0, 120.0, 80.0)]);
+    presenter.set_stage(at(0.0, 0.0, 600.0, 300.0));
+    assert_eq!(
+        shown_cards(&mut presenter),
+        [
+            Some(CardRect(at(160.0, 50.0, 280.0, 200.0))),
+            None,
+            None,
+            None
+        ]
+    );
+    assert_eq!(painted_rects(&presenter), [at(180.0, 70.0, 240.0, 160.0)]);
+}
+
+fn pending_keep(
+    presenter: &mut Presenter,
+    scene: SceneId,
+    now: std::time::Instant,
+) -> super::super::PrepareJob {
+    let mut header = header();
+    header.begin.others = Others::Keep;
+    data(presenter, DataToShell::SceneBegin { scene, header }, now).expect("begin kept successor");
+    only_job(commit(presenter, scene, 0, rect("next"), now).expect("commit successor"))
+}
+
+#[test]
+fn a_queued_edit_avoids_both_live_and_frozen_older_cards() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 600.0, 300.0));
+    draw(&mut presenter, LIVE, Others::Clear, [200, 100], now);
+    draw(&mut presenter, SceneId(21), Others::Keep, [120, 80], now);
+    let edited = SceneId(23);
+    for scene in [SceneId(22), edited] {
+        draw(&mut presenter, scene, Others::Keep, [20, 20], now);
+    }
+    shown_cards(&mut presenter);
+    let grow = step(
+        r#"{"step":{"id":"grow","put":[{"shape":{"id":"more","kind":"rect","box":[0,20,20,30]}}]}}"#,
+    );
+    let edit = commit(&mut presenter, edited, 1, grow, now).expect("queue edit");
+    presenter
+        .completed(only_job(edit).run(&mut Shaper), now)
+        .expect("prepare edit");
+    let marker = DataToShell::ScenesReplaced {
+        scenes: vec![LIVE],
+        successor: SceneId(24),
+    };
+    data(&mut presenter, marker, now).expect("freeze oldest");
+    let _pending = pending_keep(&mut presenter, SceneId(24), now);
+    presenter
+        .consume_ready(edited, 1, now, 0, 0)
+        .expect("activate while the successor prepares");
+    assert_eq!(
+        shown_cards(&mut presenter),
+        [
+            CardRect(at(160.0, 50.0, 280.0, 200.0)),
+            CardRect(at(0.0, 110.0, 80.0, 80.0)),
+            CardRect(at(520.0, 80.0, 80.0, 140.0)),
+            CardRect(at(80.0, 30.0, 440.0, 240.0)),
+        ]
+        .map(Some),
+        "the left strip is occupied and the old picture still owns the middle"
+    );
+    assert_eq!(
+        painted_rects(&presenter),
+        [
+            at(100.0, 50.0, 400.0, 200.0),
+            at(180.0, 70.0, 240.0, 160.0),
+            at(20.0, 130.0, 40.0, 40.0),
+            at(540.0, 100.0, 40.0, 40.0),
+            at(540.0, 140.0, 40.0, 60.0),
+        ]
+    );
+}
+
+#[test]
+fn a_second_replacement_releases_only_the_previous_frozen_obstacle() {
+    let (mut presenter, now) = live();
+    let successor = evict_oldest(&mut presenter, now, Eviction::Handoff);
+    let _pending = pending_keep(&mut presenter, successor, now);
+    let marker = DataToShell::ScenesReplaced {
+        scenes: vec![SceneId(21)],
+        successor: SceneId(25),
+    };
+    data(&mut presenter, marker, now).expect("replace the next oldest");
+    assert_eq!(
+        shown_cards(&mut presenter),
+        [
+            Some(CardRect(at(0.0, 70.0, 160.0, 160.0))),
+            Some(CardRect(at(440.0, 70.0, 160.0, 160.0))),
+            Some(CardRect(at(160.0, 50.0, 280.0, 200.0))),
+            None,
+        ]
+    );
+    assert_eq!(
+        presenter.on_screen(),
+        [
+            Some(SceneId(22)),
+            Some(SceneId(23)),
+            Some(SceneId(21)),
+            None
+        ]
+    );
+    assert_eq!(
+        painted_rects(&presenter),
+        [
+            at(180.0, 70.0, 240.0, 160.0),
+            at(20.0, 90.0, 120.0, 120.0),
+            at(460.0, 90.0, 120.0, 120.0),
+        ]
+    );
+}
+
+#[test]
+fn a_fifth_keep_reclaims_the_frozen_obstacles_bands_only_at_handoff() {
+    let (mut presenter, now) = live();
+    let successor = evict_oldest(&mut presenter, now, Eviction::Handoff);
+    draw(&mut presenter, successor, Others::Keep, [10, 10], now);
+    assert_eq!(
+        presenter.on_screen(),
+        [
+            Some(SceneId(21)),
+            Some(SceneId(22)),
+            Some(SceneId(23)),
+            Some(LIVE)
+        ]
+    );
+    assert_eq!(
+        shown_cards(&mut presenter),
+        [
+            Some(CardRect(at(160.0, 50.0, 280.0, 200.0))),
+            Some(CardRect(at(0.0, 70.0, 160.0, 160.0))),
+            Some(CardRect(at(440.0, 70.0, 160.0, 160.0))),
+            Some(CardRect(at(50.0, 235.0, 60.0, 60.0))),
+        ]
+    );
+    assert_eq!(
+        painted_rects(&presenter),
+        [
+            at(180.0, 70.0, 240.0, 160.0),
+            at(20.0, 90.0, 120.0, 120.0),
+            at(460.0, 90.0, 120.0, 120.0),
+            at(70.0, 255.0, 20.0, 20.0),
+        ]
+    );
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Eviction {
+    Handoff,
+    Expiry,
+    Discard,
+    Unsampled,
+}
+
+fn evict_oldest(presenter: &mut Presenter, now: std::time::Instant, ending: Eviction) -> SceneId {
+    presenter.set_stage(at(0.0, 0.0, 600.0, 300.0));
+    draw(presenter, LIVE, Others::Clear, [200, 100], now);
+    draw(presenter, SceneId(21), Others::Keep, [120, 80], now);
+    for id in [SceneId(22), SceneId(23)] {
+        draw(presenter, id, Others::Keep, [60, 60], now);
+    }
+    if !matches!(ending, Eviction::Unsampled) {
+        shown_cards(presenter);
+    }
+    let successor = SceneId(24);
+    let marker = DataToShell::ScenesReplaced {
+        scenes: vec![LIVE],
+        successor,
+    };
+    data(presenter, marker, now).expect("replace the oldest");
+    if !matches!(ending, Eviction::Unsampled) {
+        let stacked = Some(CardRect(at(220.0, 70.0, 160.0, 160.0)));
+        assert_eq!(
+            shown_cards(presenter),
+            [
+                Some(CardRect(at(160.0, 50.0, 280.0, 200.0))),
+                stacked,
+                stacked,
+                Some(CardRect(at(80.0, 30.0, 440.0, 240.0))),
+            ]
+        );
+    }
+    match ending {
+        Eviction::Expiry => {
+            presenter.tick(ms(now, 250)).expect("expiry");
+        }
+        Eviction::Discard => presenter.discard_replacement(),
+        Eviction::Handoff | Eviction::Unsampled => {}
+    }
+    successor
+}
+
+#[test]
+fn an_eviction_without_a_successor_sample_still_releases_the_obstacle() {
+    for ending in [Eviction::Expiry, Eviction::Discard, Eviction::Unsampled] {
+        let (mut presenter, now) = live();
+        evict_oldest(&mut presenter, now, ending);
+        assert_eq!(
+            shown_cards(&mut presenter),
+            [
+                Some(CardRect(at(160.0, 50.0, 280.0, 200.0))),
+                Some(CardRect(at(0.0, 70.0, 160.0, 160.0))),
+                Some(CardRect(at(440.0, 70.0, 160.0, 160.0))),
+                None,
+            ],
+            "{ending:?}"
+        );
+    }
+}
+
+fn hidden_successor_and_keep(delay: u16) -> (Presenter, std::time::Instant) {
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 1000.0, 400.0));
+    draw(&mut presenter, LIVE, Others::Clear, [100, 100], now);
+    let marker = DataToShell::ScenesReplaced {
+        scenes: vec![LIVE],
+        successor: SceneId(21),
+    };
+    data(&mut presenter, marker, now).expect("replace before the first sample");
+    delayed_pair(&mut presenter, now, delay);
+    assert_eq!(presenter.deadline(), Some(ms(now, 250)));
+    assert_eq!(presenter.frames.borrow().swap(), None);
+    (presenter, now)
+}
+
+fn delayed_pair(presenter: &mut Presenter, now: std::time::Instant, delay: u16) {
+    let older = SceneId(21);
+    let mut header = header();
+    header.begin.size = Some([200.0_f32, 100.0].map(|n| n.try_into().expect("canvas axis")));
+    data(
+        presenter,
+        DataToShell::SceneBegin {
+            scene: older,
+            header,
+        },
+        now,
+    )
+    .expect("begin the delayed drawing");
+    let picture = step(&format!(
+        r#"{{"step":{{"id":"r","put":[{{"shape":{{"id":"r","kind":"rect","box":[0,0,200,100],"enter":"fade","dur":800,"delay":{delay}}}}}]}}}}"#
+    ));
+    activate_step(presenter, older, 0, picture, now);
+    draw(presenter, SceneId(22), Others::Keep, [120, 100], now);
+    presenter.frames.borrow_mut().shown = true;
+    assert_only_centered_keep(presenter, now);
+}
+
+fn assert_only_centered_keep(presenter: &mut Presenter, at_time: std::time::Instant) {
+    presenter.sample_at(at_time).expect("sample before reveal");
+    let mut cards = [None; MAX_VISIBLE_SCENES];
+    presenter.cards(&mut cards);
+    assert_eq!(
+        cards,
+        [
+            Some(CardRect(at(360.0, 80.0, 280.0, 240.0))),
+            None,
+            None,
+            None
+        ]
+    );
+    assert_eq!(painted_rects(presenter), [at(380.0, 100.0, 240.0, 200.0)]);
+}
+
+fn assert_revealed_pair(presenter: &mut Presenter, at_time: std::time::Instant) {
+    presenter.sample_at(at_time).expect("first nonempty sample");
+    let mut cards = [None; MAX_VISIBLE_SCENES];
+    presenter.cards(&mut cards);
+    assert_eq!(
+        cards,
+        [
+            Some(CardRect(at(280.0, 80.0, 440.0, 240.0))),
+            Some(CardRect(at(0.0, 80.0, 280.0, 240.0))),
+            None,
+            None,
+        ]
+    );
+    assert_eq!(
+        painted_pair(presenter),
+        [
+            at(300.0, 100.0, 400.0, 200.0),
+            at(20.0, 100.0, 240.0, 200.0)
+        ]
+    );
+}
+
+#[test]
+fn a_delayed_older_card_claims_space_at_reveal_even_without_a_replacement() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 1000.0, 400.0));
+    delayed_pair(&mut presenter, now, 200);
+    assert_revealed_pair(&mut presenter, ms(now, 200));
+}
+
+#[test]
+fn replacing_all_ink_does_not_move_a_kept_peer_before_the_new_ink_appears() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 1000.0, 700.0));
+    draw(&mut presenter, LIVE, Others::Clear, [200, 100], now);
+    let kept = SceneId(21);
+    draw(&mut presenter, kept, Others::Keep, [120, 80], now);
+    presenter.frames.borrow_mut().shown = true;
+    presenter.sample_at(now).expect("sample both drawings");
+    let mut cards = [None; MAX_VISIBLE_SCENES];
+    let kept_card = Some(CardRect(at(360.0, 485.0, 280.0, 200.0)));
+    let kept_ink = at(380.0, 505.0, 240.0, 160.0);
+    presenter.cards(&mut cards);
+    assert_eq!(
+        cards,
+        [
+            Some(CardRect(at(280.0, 230.0, 440.0, 240.0))),
+            kept_card,
+            None,
+            None,
+        ]
+    );
+    assert_eq!(
+        painted_pair(&presenter),
+        [at(300.0, 250.0, 400.0, 200.0), kept_ink]
+    );
+
+    let replace = step(
+        r#"{"step":{"id":"edit","remove":["r"],"put":[{"shape":{"id":"late","kind":"rect","box":[0,0,200,160],"enter":"fade","dur":800,"delay":800}}]}}"#,
+    );
+    activate_step(&mut presenter, LIVE, 1, replace, now);
+    let mut assert_only_kept = |presenter: &Presenter, phase: &str| {
+        presenter.cards(&mut cards);
+        assert_eq!(cards, [kept_card, None, None, None], "{phase}");
+        assert_eq!(painted_rects(presenter), [kept_ink], "{phase}");
+    };
+    assert_only_kept(&presenter, "after installing the empty generation");
+    for delay in [0, 799] {
+        presenter
+            .sample_at(ms(now, delay))
+            .expect("sample before the delayed ink arrives");
+        assert_only_kept(&presenter, "during the empty generation");
+    }
+
+    presenter
+        .sample_at(ms(now, 800))
+        .expect("first nonempty sample of the edited drawing");
+    presenter.cards(&mut cards);
+    assert_eq!(
+        cards,
+        [
+            Some(CardRect(at(280.0, 170.0, 440.0, 360.0))),
+            Some(CardRect(at(0.0, 250.0, 280.0, 200.0))),
+            None,
+            None,
+        ]
+    );
+    assert_eq!(
+        painted_pair(&presenter),
+        [
+            at(300.0, 190.0, 400.0, 320.0),
+            at(20.0, 270.0, 240.0, 160.0)
+        ]
+    );
+}
+
+#[test]
+fn a_handoff_without_a_frozen_picture_moves_the_keep_at_reveal() {
+    let (mut presenter, now) = hidden_successor_and_keep(200);
+    assert_only_centered_keep(&mut presenter, ms(now, 199));
+    assert_revealed_pair(&mut presenter, ms(now, 200));
+}
+
+#[test]
+fn expiry_without_a_frozen_picture_moves_the_keep_only_at_reveal() {
+    let (mut presenter, now) = hidden_successor_and_keep(300);
+    assert_only_centered_keep(&mut presenter, ms(now, 250));
+    assert_eq!(presenter.deadline(), None);
+    assert_revealed_pair(&mut presenter, ms(now, 300));
+}
+
+#[test]
+fn discarding_without_a_frozen_picture_moves_the_keep_only_at_reveal() {
+    let (mut presenter, now) = hidden_successor_and_keep(200);
+    presenter.discard_replacement();
+    assert_only_centered_keep(&mut presenter, ms(now, 199));
+    assert_eq!(presenter.deadline(), None);
+    assert_revealed_pair(&mut presenter, ms(now, 200));
+}
+
+#[test]
+fn a_tiny_band_cannot_claim_a_fit_by_clipping_the_padding() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 998.0, 300.0));
+    draw(&mut presenter, LIVE, Others::Clear, [440, 100], now);
+    let next = SceneId(LIVE.0 + 1);
+    draw(&mut presenter, next, Others::Keep, [1, 520], now);
+    assert_eq!(
+        shown_cards(&mut presenter),
+        [
+            Some(CardRect(at(39.0, 30.0, 920.0, 240.0))),
+            Some(CardRect(at(478.75, 0.0, 40.5, 300.0))),
+            None,
+            None,
+        ],
+        "the ink fits in 39 pixels at its usual scale, but the card does not"
+    );
+
+    presenter.set_stage(at(0.0, 0.0, 1001.0, 300.0));
+    let old = Some(CardRect(at(40.5, 30.0, 920.0, 240.0)));
+    let side = Some(CardRect(at(0.0, 0.0, 40.5, 300.0)));
+    assert_eq!(shown_cards(&mut presenter), [old, side, None, None]);
+    let removed = DataToShell::ScenesRemoved { scenes: vec![LIVE] };
+    data(&mut presenter, removed, now).expect("remove the first drawing");
+    assert_eq!(shown_cards(&mut presenter), [side, None, None, None]);
+    let grow = step(
+        r#"{"step":{"id":"grow","put":[{"shape":{"id":"more","kind":"rect","box":[1,0,1,520]}}]}}"#,
+    );
+    activate_step(&mut presenter, next, 1, grow, now);
+    let full = Some(CardRect(at(480.0, 0.0, 41.0, 300.0)));
+    assert_eq!(
+        shown_cards(&mut presenter),
+        [full, None, None, None],
+        "the scale stays at 0.5, but the old band can no longer hold both pads"
+    );
+}
+
+#[test]
+fn losing_an_obstacle_frees_a_band_for_a_kept_card_that_had_to_overlap() {
+    for remove_scene in [false, true] {
+        let (mut presenter, now) = live();
+        presenter.set_stage(at(0.0, 0.0, 600.0, 300.0));
+        let second = SceneId(LIVE.0 + 1);
+        let third = SceneId(LIVE.0 + 2);
+        draw(&mut presenter, LIVE, Others::Clear, [120, 80], now);
+        draw(&mut presenter, second, Others::Keep, [200, 100], now);
+        draw(&mut presenter, third, Others::Keep, [60, 60], now);
+        let first = Some(CardRect(at(160.0, 50.0, 280.0, 200.0)));
+        assert_eq!(
+            shown_cards(&mut presenter),
+            [
+                first,
+                Some(CardRect(at(80.0, 30.0, 440.0, 240.0))),
+                Some(CardRect(at(220.0, 70.0, 160.0, 160.0))),
+                None,
+            ]
+        );
+        if remove_scene {
+            let removed = DataToShell::ScenesRemoved {
+                scenes: vec![second],
+            };
+            data(&mut presenter, removed, now).expect("remove the middle drawing");
+        } else {
+            let empty = step(r#"{"step":{"id":"empty","remove":["r"]}}"#);
+            activate_step(&mut presenter, second, 1, empty, now);
+        }
+        let moved = Some(CardRect(at(0.0, 70.0, 160.0, 160.0)));
+        assert_eq!(
+            shown_cards(&mut presenter),
+            [first, moved, None, None],
+            "remove_scene={remove_scene}"
+        );
+        assert_eq!(
+            painted_pair(&presenter),
+            [at(180.0, 70.0, 240.0, 160.0), at(20.0, 90.0, 120.0, 120.0)]
+        );
+        let removed = DataToShell::ScenesRemoved { scenes: vec![LIVE] };
+        data(&mut presenter, removed, now).expect("remove the first drawing");
+        assert_eq!(
+            shown_cards(&mut presenter),
+            [moved, None, None, None],
+            "a card already clear keeps its box"
+        );
+    }
+}
+
+#[test]
+fn a_third_and_fourth_kept_drawing_each_find_room_beside_every_older_card() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 1000.0, 700.0));
+    draw(&mut presenter, LIVE, Others::Clear, [200, 100], now);
+    for offset in 1..4 {
+        let id = SceneId(LIVE.0 + offset);
+        draw(&mut presenter, id, Others::Keep, [120, 80], now);
+    }
+    let expected = [
+        CardRect(at(280.0, 230.0, 440.0, 240.0)),
+        CardRect(at(360.0, 485.0, 280.0, 200.0)),
+        CardRect(at(40.0, 485.0, 280.0, 200.0)),
+        CardRect(at(680.0, 485.0, 280.0, 200.0)),
+    ];
+    assert_eq!(shown_cards(&mut presenter), expected.map(Some));
+
+    presenter.set_stage(at(0.0, 0.0, 1000.0, 400.0));
+    presenter.set_stage(at(0.0, 0.0, 1000.0, 700.0));
+    assert_eq!(
+        shown_cards(&mut presenter),
+        expected.map(Some),
+        "a stage change places all four again the same way"
+    );
+
+    let grow = step(
+        r#"{"step":{"id":"grow","put":[{"shape":{"id":"more","kind":"rect","box":[0,100,200,60]}}]}}"#,
+    );
+    activate_step(&mut presenter, LIVE, 1, grow, now);
+    assert_eq!(
+        shown_cards(&mut presenter),
+        [
+            CardRect(at(280.0, 170.0, 440.0, 360.0)),
+            CardRect(at(0.0, 250.0, 280.0, 200.0)),
+            CardRect(at(0.0, 475.0, 280.0, 200.0)),
+            CardRect(at(0.0, 25.0, 280.0, 200.0)),
+        ]
+        .map(Some),
+        "an older edit moves all three obstructed peers, each around the preceding ones"
+    );
+}
+
+#[test]
+fn a_kept_drawing_with_no_room_beside_the_older_card_takes_the_whole_stage() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 600.0, 300.0));
+    let next = SceneId(LIVE.0 + 1);
+    draw(&mut presenter, LIVE, Others::Clear, [120, 80], now);
+    draw(&mut presenter, next, Others::Keep, [200, 100], now);
+    for offset in 2..4 {
+        let id = SceneId(LIVE.0 + offset);
+        draw(&mut presenter, id, Others::Keep, [20, 20], now);
+    }
+    assert_eq!(
+        shown_cards(&mut presenter),
+        [
+            CardRect(at(160.0, 50.0, 280.0, 200.0)),
+            CardRect(at(80.0, 30.0, 440.0, 240.0)),
+            CardRect(at(0.0, 110.0, 80.0, 80.0)),
+            CardRect(at(0.0, 205.0, 80.0, 80.0)),
+        ]
+        .map(Some),
+        "only the second needs the fallback; the smaller cards fit beside both"
+    );
+}
+
+/// A centred first drawing, a narrow second below it and a wide third above it: their union
+/// spans the stage's height, but the gap left of the second is free.
+fn gap_beside_the_second(fourth: [u16; 2]) -> (Presenter, std::time::Instant) {
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 600.0, 500.0));
+    draw(&mut presenter, LIVE, Others::Clear, [200, 100], now);
+    let canvases = [[20, 45], [180, 45], fourth];
+    for (offset, canvas) in (1..).zip(canvases) {
+        draw(
+            &mut presenter,
+            SceneId(LIVE.0 + offset),
+            Others::Keep,
+            canvas,
+            now,
+        );
+    }
+    (presenter, now)
+}
+
+const FIRST: CardRect = CardRect(at(80.0, 130.0, 440.0, 240.0));
+const SECOND: CardRect = CardRect(at(260.0, 370.0, 80.0, 130.0));
+const THIRD: CardRect = CardRect(at(100.0, 0.0, 400.0, 130.0));
+
+/// A kept card takes a gap between older cards that their bounding box would hide, and an
+/// older drawing's edit that leaves it clear doesn't move it, though a fresh search would now
+/// centre it a little further left. Mutations: search around the union of the older cards;
+/// search afresh for a card that is still clear.
+#[test]
+fn a_kept_card_takes_the_gap_the_older_cards_union_would_hide() {
+    let (mut presenter, now) = gap_beside_the_second([70, 45]);
+    let fourth = CardRect(at(40.0, 370.0, 180.0, 130.0));
+    assert_eq!(
+        shown_cards(&mut presenter),
+        [FIRST, SECOND, THIRD, fourth].map(Some),
+        "the gap left of the second card, not a centred overlap"
+    );
+
+    let wider = step(
+        r#"{"step":{"id":"wider","put":[{"shape":{"id":"w","kind":"rect","box":[0,0,35,45]}}]}}"#,
+    );
+    activate_step(&mut presenter, SceneId(LIVE.0 + 1), 1, wider, now);
+    assert_eq!(
+        shown_cards(&mut presenter),
+        [
+            FIRST,
+            CardRect(at(245.0, 370.0, 110.0, 130.0)),
+            THIRD,
+            fourth
+        ]
+        .map(Some),
+        "the second widens in its band; the fourth, still clear, keeps its exact box"
+    );
+}
+
+/// The control: a fourth card the gap can't hold takes the whole stage, centred over the
+/// older cards, at its normal scale.
+#[test]
+fn a_kept_card_too_wide_for_any_gap_is_centred_over_the_older_cards() {
+    let (mut presenter, _) = gap_beside_the_second([120, 45]);
+    assert_eq!(
+        shown_cards(&mut presenter),
+        [
+            FIRST,
+            SECOND,
+            THIRD,
+            CardRect(at(160.0, 185.0, 280.0, 130.0))
+        ]
+        .map(Some)
+    );
 }

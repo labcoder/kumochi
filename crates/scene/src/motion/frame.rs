@@ -28,7 +28,9 @@ impl SceneView {
         for node in &self.nodes {
             let parent = node.parent.map(|parent| out.world[parent]);
             let timing = node.timing;
-            if parent.is_some_and(|parent| !parent.visible) || (!settled && now < timing.start) {
+            if parent.is_some_and(|parent| !parent.visible)
+                || now < timing.appearance(self.deadline)
+            {
                 out.world.push(HIDDEN);
                 continue;
             }
