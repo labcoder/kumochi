@@ -659,6 +659,12 @@ pub(super) fn retire(window: Option<HWND>) {
 
 impl crate::platform::Dock for super::Windows {
     type CleanupFailure = CleanupFailure;
+    type TrayAnchor = [i32; 2];
+
+    #[cfg(test)]
+    fn test_tray_anchor(point: [i32; 2]) -> [i32; 2] {
+        point
+    }
 
     fn present(want: Presentation) {
         present(want);

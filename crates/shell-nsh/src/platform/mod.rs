@@ -284,28 +284,25 @@ pub(crate) trait Surfaces {
     fn exclude(slot: Slot, op: Op, held: Option<Held>) -> Reply;
 }
 
-#[cfg(target_os = "macos")]
-pub(crate) use nsh_core::desktop::TrayAnchor;
-#[cfg(not(target_os = "macos"))]
-pub(crate) type TrayAnchor = [i32; 2];
+/// Where this system's tray item was clicked.
+pub(crate) type TrayAnchor = <Os as Dock>::TrayAnchor;
 
 #[cfg(test)]
 pub(crate) fn test_tray_anchor(point: [i32; 2]) -> TrayAnchor {
-    #[cfg(target_os = "macos")]
-    {
-        TrayAnchor {
-            center: nsh_core::Point::new(point[0], point[1]),
-            binding: 7,
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    point
+    Os::test_tray_anchor(point)
 }
 
 /// The dock's presentation and its tray, on the UI thread unless a function says otherwise.
 pub(crate) trait Dock {
     /// A dock resource that couldn't be released, reported as it happens.
     type CleanupFailure: Log;
+
+    /// Where the tray item was clicked, as this system's tray reports it.
+    type TrayAnchor: Copy + std::fmt::Debug + Eq;
+
+    /// An anchor at `point`, for a test's tray click.
+    #[cfg(test)]
+    fn test_tray_anchor(point: [i32; 2]) -> Self::TrayAnchor;
 
     /// Shows the dock as the pump wants it.
     fn present(want: Presentation);
@@ -334,7 +331,7 @@ pub(crate) trait Dock {
     /// thread, from a task `root` owns, telling `natives` if it never opens.
     fn tray_menu(
         ticket: Ticket,
-        at: TrayAnchor,
+        at: Self::TrayAnchor,
         escape: Option<kumochi_shell_core::escape::Escape>,
         root: Owner,
         natives: &Sender<NativeEvent>,
