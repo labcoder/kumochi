@@ -1181,6 +1181,7 @@ fn inline_question(mut request: RunRequest) -> RunRequest {
         user: None,
         choice: request.request.choice.clone(),
         connection: ConnectionTag(1),
+        help_instructions: None,
     };
     let read = Snapshot::begin(db.conn_for_tests()).expect("read");
     let (compact, _) = crate::context::compact::rewrite(&read, &run, thread, 4096)

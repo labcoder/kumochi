@@ -359,7 +359,6 @@ fn a_typed_chatgpt_tool_round_reuses_the_first_granted_effort() {
         AssistantName, ConnectionKind, Effort, EffortSet, ModelChoice, ModelInfo, ModelName,
         ModelSlug,
     };
-
     let model = ModelSlug::new("sparse").unwrap();
     let catalog = |effort| {
         Input::Engines(
@@ -410,6 +409,7 @@ fn a_typed_chatgpt_tool_round_reuses_the_first_granted_effort() {
         user: None,
         choice: Some(wanted.clone()),
         connection: ConnectionTag(0),
+        help_instructions: None,
     };
     let assert_body = |effects: &[Effect]| {
         let [Effect::StartEngine { request }] = effects else {
@@ -436,10 +436,9 @@ fn a_typed_chatgpt_tool_round_reuses_the_first_granted_effort() {
     grant(&mut core, sent);
     core.handle(catalog(Effort::Medium)).unwrap();
     play(&mut core, called(1));
+    let stored = core.handle_without_work(completed(&core)).unwrap();
     assert!(matches!(
-        core.handle_without_work(completed(&core))
-            .unwrap()
-            .as_slice(),
+        stored.as_slice(),
         [Effect::Store(StoreOp::RoundItems(_))]
     ));
     let effects = core
@@ -1279,6 +1278,7 @@ fn a_key_round_ends_the_run_when_a_source_it_carries_on_has_gone() {
             user: None,
             choice: Some(choice.clone()),
             connection: ConnectionTag(41),
+            help_instructions: None,
         };
         let first = super::engine_key(&core, R);
         let effects = core
@@ -1349,6 +1349,7 @@ fn admitted_key_round(sources: Vec<ThreadId>) -> Coordinator {
                 effort: Effort::Low,
             }),
             connection: tag,
+            help_instructions: None,
         }),
         result: Ok(Built {
             request: request(),

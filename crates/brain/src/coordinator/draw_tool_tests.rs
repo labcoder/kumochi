@@ -59,6 +59,7 @@ fn built(key: BuildKey, sources: Vec<ThreadId>) -> Input {
             user: None,
             choice: None,
             connection: ConnectionTag(0),
+            help_instructions: None,
         }),
         result: Ok(Built {
             request: crate::context::ModelRequest {
