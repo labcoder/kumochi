@@ -102,8 +102,11 @@ no rows and never calls it. Each call returns at once:
   follow. Neither tells anything.
 
 The Mac gates Input Monitoring. Its reads and asks run on one worker thread, so a hung system call
-holds that thread and never multiplies them; each job drains its own Objective-C temporaries. The
-backend serves one attempt at a time, and each system call claims it just before it's made, after
+holds that thread and never multiplies them; each job drains its own Objective-C temporaries.
+Each grant has one pending read slot on the worker: a newer read replaces the job in that slot
+without adding another queue entry. If the worker cannot start, one best-effort warning is written
+off the UI and engine threads. The backend serves one attempt at a time, and each
+system call claims it just before it's made, after
 the fresh read: an attempt retired before then, even while its read was blocked, asks nothing and
 tells nothing. Show presses behind a busy worker queue one reopen of the link, not one each. A
 read is `CGPreflightListenEventAccess` for the access and `IOHIDCheckAccess` for whether macOS
@@ -170,9 +173,11 @@ Connections (sent as `GrantPress::Dismissed`), ends it
 `Dismissed`. A new or lost session, and an erase once it's asked, end it
 `Invalid`. The quit ends the open attempt as it begins, before the link closes, and so does the
 link's end, whose release goes straight to the root, so the backend stops serving it. The section draws Input Monitoring's row for keys
-lost as `NotGranted`: **Allow Input Monitoring…** while no attempt is open and the row doesn't read
-on, disabled while one checks or launches, then **Show System Settings** once System Settings was
-opened, and **Not now** whenever an attempt is open. The keys' own line says where the switch is and that Kumochi needs a
+lost as `NotGranted`: **Allow Input Monitoring…** while a prompt is still possible or the row
+hasn't been read, and **Open Settings** when only Settings is available or the check failed.
+While an attempt checks or launches, Allow is disabled; once System Settings was opened, the
+button is **Show System Settings**. **Not now** is available throughout the attempt. The keys'
+own line says where the switch is and that Kumochi needs a
 reopen. The root carries out `Follow` through the backend and `Helper` with the helper window.
 The follow's `Anchor` reaches the root only for the open attempt, `Gone` ends the attempt as
 `Gone`, which reads the row once more, and `Due` polls the attempt's own row while that attempt

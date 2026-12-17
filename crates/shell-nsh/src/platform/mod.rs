@@ -289,6 +289,16 @@ pub(crate) trait Log: Send + 'static {
     fn log(self);
 }
 
+/// Writes a startup failure's log line off the UI and engine threads. The runtime's blocking
+/// pool can panic when the OS refuses a thread, so this warning is best-effort.
+pub(crate) fn note_failure(log: impl FnOnce() + Send + 'static) {
+    drop(
+        std::thread::Builder::new()
+            .name("kumochi-note".into())
+            .spawn(log),
+    );
+}
+
 /// Nothing to report, for a backend with nothing to clean up or watch.
 impl Log for () {
     fn log(self) {}
