@@ -826,3 +826,49 @@ fn another_page_s_failed_rename_read_keeps_its_retry_through_the_shown_page_s_re
         );
     }
 }
+
+#[test]
+fn deleting_the_working_task_clears_it_from_the_totals_once() {
+    use kumochi_protocol::message::{TaskWorking, WorkingTask};
+
+    let (mut browse, _) = Threads::task_pair();
+    browse.connected();
+    browse.show();
+    let [DataToBrain::PageRequest { request, .. }] = browse.requests()[..] else {
+        panic!("one task page read");
+    };
+    let working = ThreadRow {
+        task: Some(TaskFact {
+            latest_run: None,
+            last_activity_ms: 5,
+            state: TaskState::Done,
+        }),
+        ..task(7)
+    };
+    browse.apply(DataToShell::TaskPage {
+        request,
+        result: TaskResult::Window {
+            tasks: vec![working],
+            previous: None,
+            next: None,
+            totals: TaskTotals {
+                done: 2,
+                working: Some(TaskWorking {
+                    task: WorkingTask {
+                        thread: ThreadId(7),
+                        run: RunId(70),
+                    },
+                    saved: TaskState::Done,
+                }),
+                ..TOTALS
+            },
+        },
+    });
+    browse.deleted(ThreadId(7));
+    let totals = browse.task_totals().expect("the page's totals");
+    assert_eq!(
+        (totals.done, totals.working),
+        (1, None),
+        "the task left Done once, and is no longer moved to Working"
+    );
+}
