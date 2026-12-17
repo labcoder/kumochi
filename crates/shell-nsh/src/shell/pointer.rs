@@ -49,6 +49,8 @@ struct ReleaseWatch {
 
 /// How many checks in a row may find a held press's release still queued before it counts as
 /// lost: about a second at the Mac's 100 ms watch, and 160 ms on Windows' 16 ms timer.
+// shortcut: a release still queued after ten checks counts as lost, so a stalled run loop
+// cancels the drag instead of dropping it; upgrade if a real drop is ever cancelled.
 pub(crate) const QUEUED_CHECKS: u8 = 10;
 
 impl ReleaseWatch {
@@ -567,7 +569,8 @@ mod tests {
         assert!(!pointer.lost(Left::Up), "the first up check waits");
         assert!(pointer.lost(Left::Up), "the second in a row ends it");
         let (pointer, _) = pressed_bar(2);
-        for check in 1..QUEUED_CHECKS {
+        // Nine literal checks pin the policy boundary apart from the constant.
+        for check in 1..10 {
             assert!(
                 !pointer.lost(Left::Released),
                 "a queued release waits: check {check}"

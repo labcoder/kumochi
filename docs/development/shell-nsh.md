@@ -1277,7 +1277,9 @@ with nothing queued ends the press. A release still queued is real and only wait
 dispatched, which the Mac's default-mode watch can run ahead of, so it is given ten checks (about
 a second on the Mac, 160 ms on Windows) before it counts as lost. These are two consecutive
 observations, not a wall-clock deadline: a run loop that doesn't run the check holds the drag
-until it does. A check that finds the button down starts the count again. An unreadable state on
+until it does. So a release still queued after ten checks counts as lost: a stalled run loop
+cancels the drag instead of dropping it. A check that finds the button down starts the count
+again. An unreadable state on
 Windows cancels at once; it cannot save, since Windows also returns zero when the foreground
 thread is inaccessible. Only the proxy's matching button-up is evidence for a drop. The watch
 ends with the press.

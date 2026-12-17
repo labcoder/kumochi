@@ -927,14 +927,17 @@ fn a_release_waiting_behind_a_busy_main_thread_is_bounded() {
     assert_eq!(rest.at(Contact::Up(SIDE), AWAY), None, "nothing dropped");
 }
 
-/// A real release seen still queued is not lost: it gets its longer wait, and the up then drops.
-/// Mutation: end the press on a second non-down check.
+/// A real release seen still queued is not lost: it gets its longer wait, and the up arriving
+/// after the ninth check drops. Nine is literal so the policy boundary is pinned apart from
+/// the constant. Mutation: end the press on the first queued check.
 #[test]
 fn a_queued_release_still_drops_when_it_arrives() {
     let mut rest = pointer(Visibility::Rest);
     rest.at(Contact::Down(BAND), AWAY);
     rest.at(Contact::Dragged(SIDE), AWAY);
-    assert_eq!(rest.watch(Left::Released), Watch::Again);
+    for check in 1..10 {
+        assert_eq!(rest.watch(Left::Released), Watch::Again, "check {check}");
+    }
     assert_eq!(rest.at(Contact::Up(SIDE), AWAY), Some(dropped_at_side(1)));
 }
 
