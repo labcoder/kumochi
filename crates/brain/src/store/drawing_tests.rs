@@ -1312,13 +1312,18 @@ fn a_screen_scene_has_no_preview() {
     let mut store = Store::open(&scratch.db()).expect("store");
     let ids = begin(&mut store);
     let screen: SceneHeader = serde_json::from_value(serde_json::json!({
-        "begin": {"v":1,"scene":"screen","surface":"screen","alt":"privatealt",
-                  "display":{"origin":[0,0],"size":[10,10],"dpi":96}},
+        "begin": {"v":1,"scene":"screen","surface":"screen","alt":"privatealt"},
         "layout_version":2
     }))
     .expect("screen header");
+    let mark = Arc::new(
+        serde_json::from_value(serde_json::json!({
+            "id":"marks","put":[{"highlight":{"id":"m","target":{"box":[1,1,5,5]}}}]
+        }))
+        .expect("a screen mark"),
+    );
     let Reply::Step(scene) =
-        write(&mut store, ids, Target::New(screen), 1, step("marks")).expect("screen step")
+        write(&mut store, ids, Target::New(screen), 1, mark).expect("screen step")
     else {
         panic!("step reply")
     };
@@ -1369,6 +1374,50 @@ fn a_log_that_does_not_replay_has_no_preview() {
             params![i64::try_from(ids.0.0).expect("id"), body],
         )
         .expect("a step that repeats the first step's id");
+    store.clear_scenes(&[scene]).expect("clear");
+    assert!(preview(&store, ids.0, scene).is_none());
+}
+
+#[test]
+fn a_scene_of_a_thread_being_deleted_has_no_preview() {
+    let scratch = Scratch::new("preview-deleting");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let (thread, scene) = settled(&mut store, "going");
+    store
+        .conn
+        .execute(
+            "UPDATE threads SET state = 'deleting' WHERE id = ?1",
+            params![i64::try_from(thread.0).expect("id")],
+        )
+        .expect("deleting");
+    assert!(preview(&store, thread, scene).is_none());
+}
+
+#[test]
+fn a_scene_laid_out_by_an_older_layout_has_no_preview() {
+    let scratch = Scratch::new("preview-layout");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let ids = begin(&mut store);
+    let older: SceneHeader = serde_json::from_value(serde_json::json!({
+        "begin": {"v":1,"scene":"older","surface":"overlay","alt":"privatealt"},
+        "layout_version":1
+    }))
+    .expect("older header");
+    let Reply::Step(scene) = store
+        .drawing_write(&Write::Step {
+            thread: ids.0,
+            run: ids.1,
+            clear: Vec::new(),
+            target: Target::New(older),
+            revision: 1,
+            layout_version: 1,
+            step: step("a"),
+            protected: false,
+        })
+        .expect("older step")
+    else {
+        panic!("step reply")
+    };
     store.clear_scenes(&[scene]).expect("clear");
     assert!(preview(&store, ids.0, scene).is_none());
 }
