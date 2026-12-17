@@ -216,7 +216,7 @@ yet.
 ## macOS capture ring
 
 On macOS, CoreAudio hands each input cycle to an IO block on its real-time thread.
-`platform::macos::ring` is where that block copies it: slots preallocated from the
+`platform::unix::ring` is where that block copies it: slots preallocated from the
 pinned configuration (140 ms of cycles, at most 256 slots and 256 KiB), filled in
 place by the shared `copy_batch` and drained in order by the one capture worker,
 which zeroizes each slot as it frees it. A fill or read that unwinds still
