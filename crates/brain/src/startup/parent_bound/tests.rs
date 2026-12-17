@@ -1362,9 +1362,10 @@ mod ordinary {
     use std::sync::OnceLock;
 
     use kumochi_protocol::constants::{
-        AUTHORITY_FILE, CONFIG_FILE, DATA_DIR, FIXTURE_ENV, LEGACY_STORE_FILE, LOGS_DIR,
-        SHELL_LOCK, STORE_FILE, STORE_STAGE_FILE,
+        AUTHORITY_FILE, CONFIG_FILE, DATA_DIR, FIXTURE_ENV, LOGS_DIR, SHELL_LOCK, STORE_FILE,
     };
+    #[cfg(draw_replay)]
+    use kumochi_protocol::constants::{LEGACY_STORE_FILE, STORE_STAGE_FILE};
     use objc2_security::{errSecInteractionNotAllowed, errSecItemNotFound, errSecSuccess};
 
     use super::*;
@@ -2018,6 +2019,7 @@ mod ordinary {
     }
 
     /// A draw start on a custody that lends nothing opens no replay and no receipt.
+    #[cfg(draw_replay)]
     #[test]
     fn a_draw_start_on_a_token_custody_opens_no_replay() {
         use crate::connections::model::text_observation::Observation;
