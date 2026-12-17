@@ -1416,7 +1416,7 @@ fn stopping_a_named_turn_before_its_first_scene_still_cancels_its_commit() {
     let pair = shell.session.clone().expect("connected");
     let before = pair.granted();
     shell.apply(typed_state(RUN, 1, Phase::Thinking));
-    shell.native(NativeEvent::Compose(visit, chat::compose::Input::Stop), now);
+    shell.native(NativeEvent::Compose(visit, shell.stop_for_tests()), now);
     shell.chat_settle(now);
     assert_eq!(
         controls(&heard),
@@ -1488,7 +1488,7 @@ fn a_stopped_turn_never_opens_its_scene_whichever_pipe_arrives_first() {
         if order == "commit first" {
             commit(&mut shell);
         }
-        shell.native(NativeEvent::Compose(visit, chat::compose::Input::Stop), now);
+        shell.native(NativeEvent::Compose(visit, shell.stop_for_tests()), now);
         shell.chat_settle(now);
         assert!(!shell.chat.runs().working());
         if matches!(order, "stop first" | "data ended") {
@@ -1551,7 +1551,7 @@ fn the_next_turns_drawing_waits_for_its_own_name_not_the_stopped_turns() {
     let (mut shell, heard, stage, visit, sent) = submitted_drawing(&jobs, now);
     let pair = shell.session.clone().expect("connected");
     let before = pair.granted();
-    shell.native(NativeEvent::Compose(visit, chat::compose::Input::Stop), now);
+    shell.native(NativeEvent::Compose(visit, shell.stop_for_tests()), now);
     shell.chat_settle(now);
     shell
         .chat

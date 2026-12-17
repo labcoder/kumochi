@@ -17,7 +17,9 @@ use super::{
 use crate::custody::Enqueued;
 use crate::link::{InputCancel, LinkHandle, Session};
 use crate::platform::microphone::{Generation, MicError, Mode};
-use crate::presence::teardown::{cancel_tracked_input, enqueue_hold_cancel};
+use crate::presence::teardown::{
+    cancel_tracked_input, enqueue_hold_cancel, enqueue_hold_cancel_of,
+};
 use crate::presence::wanted::Ending;
 use crate::runs::{Applied, Runs, ScreenNotice, ScreenTarget};
 use crate::speaker::Frontier;
@@ -478,8 +480,11 @@ impl Owner<'_> {
         if let Some((token, session)) = &ended.unused {
             unused(self.gates, cx.link, token, Some(session));
         }
-        cx.runs.cancel_hold();
-        let enqueued = enqueue(cx, covered.into_iter().chain(&deferred));
+        match ended.gesture {
+            Some(gesture) => cx.runs.cancel_hold_of(gesture),
+            None => cx.runs.cancel_hold(),
+        }
+        let enqueued = enqueue(cx, ended.gesture, covered.into_iter().chain(&deferred));
         if let Some((gesture, session)) = ended.gesture.zip(cx.session) {
             let pair = session.generation();
             // A press's own cancel for this hold went on its pair, not deferred: the brain was told.
@@ -708,15 +713,19 @@ pub fn unused(gates: &Gates, link: &LinkHandle, token: &Generation, session: Opt
 
 /// Sends the runs' owed hold cancel unless `covered` did; a refused one ends the session.
 pub fn drain<'a>(cx: &mut Ctx<'_>, covered: impl IntoIterator<Item = &'a InputCancel>) -> bool {
-    enqueue(cx, covered) != Enqueued::Failed
+    enqueue(cx, None, covered) != Enqueued::Failed
 }
 
-/// [`drain`], saying what became of the cancel.
+/// [`drain`], saying what became of the cancel: `gesture`'s alone when it names one.
 pub fn enqueue<'a>(
     cx: &mut Ctx<'_>,
+    gesture: Option<GestureId>,
     covered: impl IntoIterator<Item = &'a InputCancel>,
 ) -> Enqueued {
-    let enqueued = enqueue_hold_cancel(cx.link, cx.session, cx.runs, covered);
+    let enqueued = match gesture {
+        Some(gesture) => enqueue_hold_cancel_of(cx.link, cx.session, cx.runs, gesture, covered),
+        None => enqueue_hold_cancel(cx.link, cx.session, cx.runs, covered),
+    };
     if enqueued == Enqueued::Failed
         && let Some(session) = cx.session
     {

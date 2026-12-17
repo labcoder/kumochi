@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use kumochi_protocol::message::{
-    ControlToBrain, MicrophoneId, VoicePreviewAction, VoicePreviewState,
+    ControlToBrain, MicrophoneId, RunId, VoicePreviewAction, VoicePreviewState,
 };
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::wanted::Generation;
@@ -171,8 +171,21 @@ pub(crate) struct SampleView {
 #[derive(Debug, Default)]
 pub(super) struct Sample {
     request: u32,
+    /// Samples name their speech here instead of in `RunState`.
+    last_started: Option<(u32, RunId)>,
     submitting: Option<VoicePreviewAction>,
     view: SampleView,
+}
+
+impl Sample {
+    pub(super) fn last_run(&self) -> RunId {
+        self.last_started.map_or_default(|(_, run)| run)
+    }
+
+    pub(super) fn active_run(&self) -> Option<RunId> {
+        let (request, run) = self.last_started?;
+        (self.view.active && self.request == request).then_some(run)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -361,7 +374,7 @@ impl Shell {
     pub(super) fn sample_heard(&mut self, request: u32, state: VoicePreviewState) {
         if self.sample.view.active && self.sample.request == request {
             match state {
-                VoicePreviewState::Started(_) => {}
+                VoicePreviewState::Started(run) => self.sample.last_started = Some((request, run)),
                 VoicePreviewState::Finished | VoicePreviewState::Unavailable => {
                     self.sample.submitting = None;
                     self.sample.view = SampleView {
@@ -374,6 +387,7 @@ impl Shell {
     }
 
     pub(super) fn sample_disconnected(&mut self) {
+        self.sample.last_started = None;
         self.sample.submitting = None;
         self.sample.view = SampleView::default();
     }

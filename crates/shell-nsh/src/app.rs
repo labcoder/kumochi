@@ -314,7 +314,10 @@ impl Component for EmptyApp {
         shown_palette(natives.clone());
         let chat = shell::chat::Chat::new(super::chat_view::local_day);
         let conversation = super::chat_view::Conversation::new(chat.clone());
-        let shared_view = surface_view::ViewState::with_chat(conversation);
+        let shared_view = surface_view::ViewState::with_chat(
+            conversation,
+            link.as_ref().map(LinkHandle::input_fence),
+        );
         let panel = panel::Panel::new_with_reveal(
             natives.clone(),
             root,
@@ -420,7 +423,7 @@ impl Component for EmptyApp {
                 Next::Tasks(cards) => shared_view.show_tasks(cards),
                 Next::Renamed(thread, notice) => shared_view.renamed(thread, notice),
                 Next::Compose(told) => shared_view.told(told),
-                Next::Composer(composer) => shared_view.composer(composer),
+                Next::Composer(composer) => shared_view.composer(*composer),
                 Next::DockPlaced(placed) => {
                     geometry.set(placed);
                     panel.placed(placed);

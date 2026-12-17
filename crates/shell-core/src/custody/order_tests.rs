@@ -895,6 +895,7 @@ impl World {
     fn veto(&mut self, veto: Veto) {
         match veto {
             Veto::Stop => self.dispose(|_| true),
+            Veto::StopFor { .. } => unreachable!("the model never presses the box's Stop"),
             Veto::Delete(thread) => {
                 let key = SlotKey::Task(thread);
                 self.dispose(|entry| entry.target == Some(thread) || entry.home == key);

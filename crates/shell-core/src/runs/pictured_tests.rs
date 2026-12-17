@@ -217,3 +217,32 @@ fn release() -> TypedRelease {
         notice: NoticeRevision::FIRST,
     }
 }
+
+/// The box's Stop cancels the turns its press saw: their picture is cancelled once, only when one
+/// of the newly cancelled turns carried it, and never for an Esc-cancelled one. Mutations:
+/// `cancel_through` never asks to cancel a picture; it counts turns already cancelled.
+#[test]
+fn a_stop_cancels_the_picture_only_of_turns_it_newly_cancels() {
+    let mut runs = connected();
+    let pictured = || Claimed::Pictured(Pictured(release()));
+    runs.submit("plain", |_| true).expect("sent");
+    runs.submit_claimed("look", AudioSession::Legacy, pictured(), |_| true)
+        .expect("sent");
+    runs.submit("then this", |_| true).expect("sent");
+    assert_eq!(runs.cancel_through(1), None, "turn 1 has no picture");
+    assert_eq!(
+        runs.cancel_through(2),
+        Some(ControlToBrain::CancelPictured { through: 2 })
+    );
+    assert_eq!(runs.cancel_through(2), None, "already cancelled");
+    assert_eq!(runs.cancel_through(3), None, "turn 3 has no picture");
+
+    let mut runs = connected();
+    runs.submit_claimed("look", AudioSession::Legacy, pictured(), |_| true)
+        .expect("sent");
+    assert_eq!(
+        runs.stop().pictured,
+        Some(ControlToBrain::CancelPictured { through: 1 })
+    );
+    assert_eq!(runs.cancel_through(1), None, "Esc cancelled it");
+}

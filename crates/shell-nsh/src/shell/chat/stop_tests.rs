@@ -1,0 +1,136 @@
+//! The box's Stop on typed work (OSC-1666): it stops only what it was pressed for. The run it
+//! stops is resolved at delivery from proof, and later turns and newer waiting sends keep going.
+
+use super::*;
+use crate::platform::shell::chat::compose;
+
+impl Opened {
+    /// The box's Stop as its button posts it now, through the shared handoff.
+    fn stop_press(&mut self) -> Input {
+        self.shell.chat_settle(Instant::now());
+        let shown = self
+            .shell
+            .composer_for_tests()
+            .expect("the view was told a composer");
+        let stop = shown.stop.expect("the box shows Stop");
+        let fence = self.shell.link.input_fence();
+        let mut posted = None;
+        compose::press_stop(stop, Some(&fence), |input| posted = Some(input));
+        posted.expect("a Stop with its visit is posted")
+    }
+}
+
+fn typed_state(run: u64, turn: u32, phase: Phase) -> LinkEvent {
+    LinkEvent::RunState {
+        generation: 1,
+        run: RunId(run),
+        thread: ThreadId(1),
+        phase,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn }),
+    }
+}
+
+fn plain_stop(run: u64) -> ControlToBrain {
+    ControlToBrain::Stop {
+        run: RunId(run),
+        revealed: Vec::new(),
+    }
+}
+
+/// H2: Stop pressed on turn 1 before any run answers it; R5 is named for turn 1 before delivery,
+/// and is the run it stops. Mutation: drop the typed proof from `Runs::stoppable_for`.
+#[test]
+fn a_stop_pressed_before_its_turn_is_named_stops_the_run_named_by_delivery() {
+    let mut chat = chat_open();
+    let _ = chat.send("first");
+    assert_eq!(chat.turns().len(), 1, "turn 1 goes");
+    let stop = chat.stop_press();
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Thinking));
+    drop(controls_of(&chat.controls));
+
+    chat.ask(stop);
+    assert_eq!(controls_of(&chat.controls), [plain_stop(5)]);
+}
+
+/// H2: turn 2, sent after the press once R5 answered turn 1 and ended, keeps going: delivery
+/// cancels nothing of it, and R6, named for turn 2 after delivery, moves on unstopped.
+#[test]
+fn a_turn_sent_after_the_press_survives_it() {
+    let mut chat = chat_open();
+    let _ = chat.send("first");
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Thinking));
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Answering));
+    let stop = chat.stop_press();
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Done));
+    let _ = chat.shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::RunEnd { run: RunId(5) },
+        bytes: 1,
+    });
+    let told = chat.send("second");
+    assert_eq!(chat.turns().len(), 2, "turns 1 and 2 go: {told:?}");
+    drop(controls_of(&chat.controls));
+
+    chat.ask(stop);
+    assert_eq!(
+        controls_of(&chat.controls),
+        [],
+        "nothing moves that the press was for"
+    );
+    let _ = chat.shell.apply(typed_state(6, 2, Phase::Thinking));
+    drop(chat.step());
+    assert_eq!(
+        controls_of(&chat.controls),
+        [],
+        "turn 2's run isn't stopped"
+    );
+    assert_eq!(chat.shell.chat.runs().stoppable(), Some(RunId(6)));
+}
+
+/// H2: a send that waits on a question, pressed after the Stop, survives it: confirming it later
+/// sends it. Mutation: `Veto::StopFor` clears the waiting intent as Esc's veto does.
+#[test]
+fn a_newer_waiting_send_survives_a_stale_stop() {
+    let mut chat = chat_open();
+    let stale = chat.shell.stop_for_tests();
+    chat.asked("second");
+
+    chat.ask(stale);
+    chat.confirm("second");
+    assert_eq!(chat.turns().len(), 1, "the waiting send goes");
+}
+
+/// A stale Stop, delivered after turn 2 was sent, keeps turn 2's words: refused,
+/// they come home to the box once. Mutation: `Veto::StopFor` clears every claim.
+#[test]
+fn a_stale_stop_keeps_a_later_turn_s_words() {
+    let mut chat = chat_open();
+    let _ = chat.send("first");
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Thinking));
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Answering));
+    let stop = chat.stop_press();
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Done));
+    let _ = chat.shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::RunEnd { run: RunId(5) },
+        bytes: 1,
+    });
+    let _ = chat.send("second");
+    drop(chat.turns());
+    chat.ask(stop);
+    drop(chat.step());
+
+    let _ = chat.shell.apply(LinkEvent::TurnRefused {
+        generation: 1,
+        turn: 2,
+        thread: Some(ThreadId(1)),
+    });
+    let homes: Vec<_> = (chat.box_told().into_iter())
+        .filter_map(|told| match told {
+            BoxTold::Write(write) => Some(write.words.as_str().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(homes, ["second"], "turn 2's words come home once");
+}

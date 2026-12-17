@@ -206,6 +206,11 @@ pub(crate) struct OwedPermit {
 }
 
 impl OwedPermit {
+    /// The permit's id while it waits: unique to its press.
+    pub(super) fn id(&self) -> Option<u64> {
+        self.permit.as_ref().map(Permit::id)
+    }
+
     pub(super) fn take(mut self) -> Permit {
         self.permit.take().expect("an owed permit is taken once")
     }
@@ -235,6 +240,11 @@ pub(crate) struct DrainSend {
 impl DrainSend {
     pub(crate) fn pair(&self) -> u64 {
         self.pair
+    }
+
+    /// Its press, by its pair and permit.
+    pub(crate) fn press(&self) -> (u64, Option<u64>) {
+        (self.pair, self.owed.id())
     }
 
     /// A confirmed replacement: the working task it stops never refuses it.

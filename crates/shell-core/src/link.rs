@@ -1240,6 +1240,20 @@ fn presented(speaking: &output::Speaking) -> Option<RunId> {
         .map(|(run, _)| *run)
 }
 
+/// Revokes one hold's input from the view, before the pump hears the press that asked it. It
+/// sends nothing: the hold's cancel stays its owner's.
+#[derive(Clone, Debug)]
+pub struct InputFence(Arc<Shared>);
+
+impl InputFence {
+    /// [`LinkHandle::revoke_input_of`].
+    pub fn revoke(&self, gesture: GestureId) -> bool {
+        self.0
+            .revoke_input_if(|input| input == u64::from(gesture.0))
+            .is_some()
+    }
+}
+
 /// The UI's handle on the link.
 #[derive(Clone, Debug)]
 pub struct LinkHandle {
@@ -1500,6 +1514,10 @@ impl LinkHandle {
     pub fn was_revoked(&self, gesture: GestureId) -> bool {
         self.shared.recovery.load(Ordering::Acquire) & !(DEFERRED_CANCEL | MUTATION_CANCEL_SENT)
             == u64::from(gesture.0) | REVOKED
+    }
+    /// The view's fence on held input.
+    pub fn input_fence(&self) -> InputFence {
+        InputFence(Arc::clone(&self.shared))
     }
     /// Revokes `gesture`'s input if it is the tracked one, so none of its queued PCM is written;
     /// its wire cancel stays the owner's.

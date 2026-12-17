@@ -420,6 +420,20 @@ impl Runs {
         }
     }
 
+    /// [`Self::cancel_hold`] only while the hold is `gesture`'s.
+    pub fn cancel_hold_of(&mut self, gesture: GestureId) {
+        if self.hold.is_some_and(|hold| hold.gesture == gesture) {
+            self.cancel_hold();
+        }
+    }
+
+    /// The cancel `gesture`'s hold owes, and no other hold's.
+    pub fn take_hold_cancel_of(&mut self, gesture: GestureId) -> Option<ControlToBrain> {
+        self.hold_cancel
+            .take_if(|owed| *owed == gesture)
+            .map(|gesture| ControlToBrain::GestureCancel { gesture })
+    }
+
     pub fn take_hold_cancel(&mut self) -> Option<ControlToBrain> {
         self.hold_cancel
             .take()

@@ -1512,7 +1512,7 @@ mod detail {
             let (natives, events) = async_channel::unbounded();
             let (posts, updates) = async_channel::unbounded();
             let conversation = Conversation::new(shell.chat.clone());
-            let state = ViewState::with_chat(conversation);
+            let state = ViewState::with_chat(conversation, None);
             let writer = state.claim();
             shell
                 .chat
@@ -1525,6 +1525,7 @@ mod detail {
                 tasks,
                 move || state.owns(writer).then_some(chat::Host::Panel(1)),
                 natives,
+                state.fence(),
             );
             header.admitted.set(true);
             effect(move || {
@@ -1536,7 +1537,7 @@ mod detail {
                     match next {
                         Next::ChatChanged => conversation.changed(),
                         Next::Tasks(cards) => state.show_tasks(cards),
-                        Next::Composer(composer) => state.composer(composer),
+                        Next::Composer(composer) => state.composer(*composer),
                         Next::Compose(told) => {
                             if let Told::Box(told) = &told
                                 && state.editors().field(told) == Field::Card
