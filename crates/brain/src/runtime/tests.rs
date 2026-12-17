@@ -1269,7 +1269,7 @@ async fn lose_the_shell_mid_write(scratch: &Scratch) -> Brain {
 #[tokio::test]
 async fn runs_a_lost_shell_left_reach_the_store_before_another_connects() {
     let scratch = Scratch::new("idle");
-    let mut brain = lose_the_shell_mid_write(&scratch).await;
+    let mut brain = Box::pin(lose_the_shell_mid_write(&scratch)).await;
     let expected = [
         outcome("interrupted", "replaced"),
         outcome("interrupted", "shell_lost"),
@@ -1289,7 +1289,7 @@ async fn runs_a_lost_shell_left_reach_the_store_before_another_connects() {
 #[tokio::test]
 async fn closing_stores_what_a_lost_shell_left() {
     let scratch = Scratch::new("close");
-    let brain = lose_the_shell_mid_write(&scratch).await;
+    let brain = Box::pin(lose_the_shell_mid_write(&scratch)).await;
     brain.close().await;
     assert_eq!(
         outcomes(&scratch),

@@ -673,6 +673,12 @@ settings-user-name-help = Leave blank to unset.
 # NativeShell's General rows, as Paper words them.
 settings-kumo-name = Kumo’s name
 settings-user-name-hint = Leave it blank if you like
+settings-help-instructions = How { $assistant } should help
+settings-help-instructions-hint = Anything you want { $assistant } to keep in mind, like a language or a tone. Chat requests only.
+settings-help-count = { $count } of { $max } characters
+settings-help-empty = Type something, or clear the box.
+settings-help-too-long = Use { $max } characters or fewer.
+settings-help-control = Use plain text, without control characters.
 settings-bar-position = Bar position
 settings-bar-position-help = Or drag the bar along any edge
 settings-bar-position-custom = Custom position

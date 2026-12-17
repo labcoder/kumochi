@@ -655,11 +655,20 @@ fn the_perch_and_header_share_one_moving_cloud_and_the_header_keeps_the_small_tr
     }
 }
 
+/// An opening mounts Kumo before it moves: at no travel he stands on the bar's centre with no
+/// trail. Whether a resting dock mounts him is `on_peek`'s, which the mounted tests cover.
+/// Mutation: place nothing until the picture has left the bar.
 #[test]
-fn a_closed_peek_and_a_width_of_nothing_place_no_kumo() {
-    for visibility in [None, Some(Visibility::Rest)] {
+fn before_it_moves_kumo_is_on_the_bar_and_a_width_of_nothing_places_no_kumo() {
+    for visibility in [None, Some(Visibility::Rest), Some(Visibility::Open)] {
         let geometry = DockGeometry::new(Position::TopCenter, AREA, 1.0, visibility).expect("fits");
-        assert_eq!(place(geometry, None, 0.0, 0.0), None);
+        let at = place(geometry, None, 0.0, 0.0).expect("mounted before it moves");
+        let [left, top, across, down, _] = geometry.local_shape(geometry.shapes.pill());
+        let floor = [at.frame[0] + at.k[0], at.frame[1] + at.k[1]];
+        assert!((floor[0] - (left + across / 2.0)).abs() < 1e-3, "{floor:?}");
+        assert!((floor[1] - (top + down / 2.0)).abs() < 1e-3, "{floor:?}");
+        assert!(at.drawn());
+        assert_eq!(at.puffs.map(|[.., alpha]| alpha), [0.0; 3]);
     }
     for width in [0.0, -1.0, f32::NAN, f32::INFINITY] {
         assert_eq!(

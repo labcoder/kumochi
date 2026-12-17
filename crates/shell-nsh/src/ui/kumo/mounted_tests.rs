@@ -884,6 +884,276 @@ fn a_settled_kumo_mounts_nothing_more_and_has_no_clock() {
     assert_eq!(peek.core.next_task_timer(), None);
 }
 
+/// An opening peek mounts Kumo and the card's words and lays them out in the turn that asks for
+/// it, so nothing mounts or is first laid out while it moves. Mutations: mount the first line
+/// once the words show; place Kumo once the picture has left the bar; give the surface its bounds
+/// once the picture has.
+#[test]
+fn an_opening_peek_mounts_and_lays_out_before_it_moves() {
+    let rest = DockGeometry {
+        visibility: Some(Visibility::Rest),
+        ..open()
+    };
+    let (mut peek, first) = mount_placed("ready", vec![(0, Some(rest)), (100, Some(open()))]);
+    assert_eq!(texts(&first), [""; 0], "a resting dock keeps no words");
+    assert_eq!(layers(&first), [], "nor a shader view");
+    let settled = Size::new(Points(340.0), Points(92.0));
+    // The ask's timer starts on the first step, a frame in, so it fires on the step whose refresh
+    // is the first past 100 ms; nine more frames are the opening's 150 ms.
+    let asked = usize::try_from(Duration::from_millis(100).as_nanos() / FRAME.as_nanos())
+        .expect("small")
+        + 1;
+    let mut mounts = Vec::new();
+    let mut laid_out = std::collections::HashSet::new();
+    let mut late = Vec::new();
+    let mut clip = None;
+    let mut opened = None;
+    for step in 0..30 {
+        let items = peek.step();
+        if items
+            .iter()
+            .any(|item| matches!(item, MountItem::Insert { .. }))
+        {
+            assert_eq!(texts(&items), HINT);
+            assert!(
+                matches!(layers(&items).as_slice(), [Some(_)]),
+                "Kumo's shader view"
+            );
+            mounts.push(step);
+        }
+        for item in &items {
+            if let MountItem::Frame { id, .. } = item
+                && laid_out.insert(*id)
+                && step > asked
+            {
+                late.push((step, *id));
+            }
+        }
+        // The ground's settled frame, not that of the words' clip on the same bounds.
+        clip = clip.or(items.iter().find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref() == Some("Kumo") =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        }));
+        let open = items.iter().any(|item| {
+            matches!(item, MountItem::Frame { id, frame }
+                if frame.size == settled && Some(*id) != clip)
+        });
+        if open && opened.is_none() {
+            opened = Some(step);
+        }
+    }
+    assert_eq!(mounts, [asked]);
+    assert_eq!(late, [], "a view first laid out while the card moves");
+    assert_eq!(opened, Some(asked + 9));
+}
+
+/// One step of an opening, read from what it committed.
+#[derive(Clone, Copy, Debug)]
+struct Uncovered {
+    /// The words' opacity.
+    words: f32,
+    /// Whether the card's clip holds the first line's centre.
+    centre: bool,
+    /// Whether the first line is drawn.
+    drawn: bool,
+    /// Whether a reader is kept from the words' group and from the first line.
+    unread: [bool; 2],
+}
+
+/// A dock at the bottom of the desktop opening its peek, a step at a time from the ask to the
+/// settled card. Its card grows up from the bar, so the clip uncovers the first line from below.
+fn bottom_opening() -> Vec<Uncovered> {
+    use std::collections::HashMap;
+    let bottom = |visibility| {
+        let desktop = [0, 0, 1600, 900];
+        DockGeometry::new(Position::BottomCenter, desktop, 1.0, Some(visibility))
+            .expect("the desktop fits it")
+    };
+    let (mut peek, mut items) = mount_placed(
+        "working",
+        vec![
+            (0, Some(bottom(Visibility::Rest))),
+            (100, Some(bottom(Visibility::Open))),
+        ],
+    );
+    let lines = catalog().with_app(Text::OpenApp);
+    let (mut frames, mut parents) = (HashMap::new(), HashMap::new());
+    let (mut opacity, mut unread) = (HashMap::new(), HashMap::new());
+    let (mut words, mut canvas, mut line) = (None, None, None);
+    let mut steps = Vec::new();
+    while steps.len() < 10 {
+        for item in &items {
+            match item {
+                MountItem::Insert { parent, child, .. } => {
+                    parents.insert(*child, *parent);
+                }
+                MountItem::Frame { id, frame } => {
+                    frames.insert(*id, *frame);
+                }
+                MountItem::ViewStyle { id, style } => {
+                    opacity.insert(*id, style.opacity);
+                }
+                MountItem::ViewProps { id, props } => {
+                    unread.insert(*id, props.accessibility.hidden);
+                    match props.accessibility.label.as_deref() {
+                        Some("Kumo") => words = Some(*id),
+                        Some(label) if label == lines => canvas = Some(*id),
+                        _ => {}
+                    }
+                }
+                MountItem::Text { id, text, .. } if &*text.text == "Working" => line = Some(*id),
+                _ => {}
+            }
+        }
+        if let (Some(words), Some(canvas), Some(line)) = (words, canvas, line) {
+            // The line's holder is the canvas's child above it.
+            let mut holder = line;
+            while parents[&holder] != canvas {
+                holder = parents[&holder];
+            }
+            let top = |mut id: u32| {
+                let mut y = 0.0;
+                loop {
+                    y += frames.get(&id).map_or(0.0, |frame| frame.origin.y.0);
+                    match parents.get(&id) {
+                        Some(parent) => id = *parent,
+                        None => return y,
+                    }
+                }
+            };
+            let clip = top(words)..top(words) + frames[&words].size.height.0;
+            let centre = top(line) + frames[&line].size.height.0 / 2.0;
+            // A view that was sent no opacity is opaque, and one sent no flag is read.
+            let opacity = |id| opacity.get(&id).copied().unwrap_or(1.0);
+            let unread = |id| unread.get(&id).copied().unwrap_or(false);
+            steps.push(Uncovered {
+                words: opacity(words),
+                centre: clip.contains(&centre),
+                drawn: opacity(holder) > 0.0,
+                unread: [unread(words), unread(holder)],
+            });
+        }
+        items = peek.step();
+    }
+    steps
+}
+
+/// A first line mounted with the ask is drawn only once the words show and the card's clip has
+/// passed its centre, so a card growing up from the bar never shows the line's lower half alone.
+/// Mutation: draw the first line from its mount.
+#[test]
+fn a_bottom_docks_first_line_is_drawn_only_once_the_clip_has_passed_its_centre() {
+    let steps = bottom_opening();
+    assert!(
+        steps.iter().any(|at| at.words > 0.0 && !at.centre),
+        "the words show before the clip holds the line: {steps:?}"
+    );
+    for at in &steps {
+        assert_eq!(at.drawn, at.words > 0.0 && at.centre, "{at:?}");
+    }
+    assert!(steps.last().is_some_and(|at| at.drawn));
+}
+
+/// A reader finds the peek's words only while they show, and its first line only while it is
+/// drawn. Mutations: expose the first line from its mount; keep a reader from the words' group
+/// only while no peek is asked for.
+#[test]
+fn a_reader_finds_a_bottom_docks_words_only_while_they_show() {
+    let steps = bottom_opening();
+    assert!(
+        steps.first().is_some_and(|at| at.words <= 0.0),
+        "the ask shows nothing yet"
+    );
+    for at in &steps {
+        let shown = at.words > 0.0;
+        assert_eq!(at.unread, [!shown, !(shown && at.centre)], "{at:?}");
+    }
+    assert_eq!(steps.last().map(|at| at.unread), Some([false, false]));
+}
+
+/// A panel asked for from the resting bar never shows the peek's words, so it mounts no first
+/// line. Mutation: mount the first line whenever the card's lines mount.
+#[test]
+fn a_panel_asked_for_from_the_bar_mounts_no_first_line() {
+    let rest = DockGeometry {
+        visibility: Some(Visibility::Rest),
+        ..open()
+    };
+    let panel = DockGeometry {
+        panel: Some(19),
+        ..rest
+    };
+    let (mut peek, _) = mount_placed("working", vec![(0, Some(rest)), (100, Some(panel))]);
+    let (mut words, mut clouds) = (Vec::new(), 0);
+    for _ in 0..30 {
+        let items = peek.step();
+        words.extend(texts(&items).into_iter().map(str::to_owned));
+        clouds += layers(&items).iter().flatten().count();
+    }
+    assert!(clouds > 0, "the panel's Kumo mounted");
+    assert_eq!(words, [""; 0]);
+}
+
+/// An ask mounts at once, so one withdrawn before its first frame takes that back: every view it
+/// made goes, no frame or timer of its own is left, and the next ask mounts once more.
+#[test]
+fn an_ask_withdrawn_before_its_first_frame_takes_its_mount_back() {
+    for preset in ["ready", "ready:still"] {
+        let rest = DockGeometry {
+            visibility: Some(Visibility::Rest),
+            ..open()
+        };
+        let (mut peek, _) = mount_placed(
+            preset,
+            vec![
+                (0, Some(rest)),
+                (100, Some(open())),
+                (105, Some(rest)),
+                (400, Some(open())),
+            ],
+        );
+        // The placements' timers start on the first step.
+        peek.step();
+        let start = peek.at;
+        // A placement committed alone: its timer fires and no frame comes.
+        let placed = |peek: &mut Mounted, ms: u64| {
+            peek.at = start + Duration::from_millis(ms);
+            peek.clock.advance_to(peek.at);
+            peek.core.run_component_tasks();
+            let items = peek.core.commit().map_or_default(|batch| batch.items);
+            drawn(&mut peek.core, items)
+        };
+        let ids = |items: &[MountItem], made: bool| {
+            items
+                .iter()
+                .filter_map(|item| match item {
+                    MountItem::Create { id, .. } if made => Some(*id),
+                    MountItem::Delete { id, .. } if !made => Some(*id),
+                    _ => None,
+                })
+                .collect::<std::collections::HashSet<u32>>()
+        };
+        let asked = placed(&mut peek, 100);
+        assert_eq!(texts(&asked), HINT, "{preset}");
+        assert!(matches!(layers(&asked).as_slice(), [Some(_)]), "{preset}");
+        let withdrawn = placed(&mut peek, 105);
+        assert_eq!(ids(&withdrawn, false), ids(&asked, true), "{preset}");
+        assert!(!peek.core.wants_frame(), "{preset}");
+        assert_eq!(
+            peek.core.next_task_timer(),
+            Some(start + Duration::from_millis(400)),
+            "{preset}"
+        );
+        let again = placed(&mut peek, 400);
+        assert_eq!(texts(&again), HINT, "{preset}");
+        assert!(matches!(layers(&again).as_slice(), [Some(_)]), "{preset}");
+    }
+}
+
 /// The chord's key-down mounts the warm-up's transparent point for a second, ahead of the peek it
 /// may open. Mutation: drop the chord's warm-up.
 #[test]

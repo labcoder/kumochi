@@ -1768,6 +1768,7 @@ fn the_brain_s_first_frames_with_the_account_view_keep_the_connection() {
         appearance: kumochi_protocol::message::AppearanceSettings::default(),
         microphone: None,
         warn_on_working_quit: true,
+        help_instructions: None,
     };
     let origin = IssueSession {
         incarnation: Incarnation(4),

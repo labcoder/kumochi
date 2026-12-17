@@ -443,7 +443,7 @@ pub(crate) trait Aids {
     )
 )]
 pub(crate) enum GrantReport {
-    /// A read's answer, none when it failed.
+    /// The newest read's answer for its grant, none when it failed.
     Read(Grant, ReadId, Option<Seen>),
     /// Where a press led, or why nothing was asked.
     Asked(AttemptId, Result<GrantRoute, Refused>),
@@ -456,7 +456,8 @@ pub(crate) trait Grants {
     /// no rows, so nothing below is ever called.
     const GATED: &'static [Grant] = &[];
 
-    /// Reads `grant` without prompting, and tells `Read`.
+    /// Reads `grant` without prompting, and tells `Read` for the newest read of that grant; one
+    /// a newer read replaced tells nothing.
     fn read(_tell: impl Fn(GrantReport) + Clone + Send + 'static, _grant: Grant, _id: ReadId) {}
 
     /// Carries out one press the pump admitted, reading the system afresh first, and tells
