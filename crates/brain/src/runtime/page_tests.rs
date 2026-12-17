@@ -281,7 +281,7 @@ async fn session_eof_cancels_a_page_still_waiting_at_the_store_barrier() {
     .await
     .unwrap();
     assert_eq!(ended, Ended::Lost);
-    assert_eq!(key.control.check(), Err(crate::recall::Error::Ended));
+    assert_eq!(key.control.check(), Err(crate::recall::Error::Cancelled));
     release.send(()).unwrap();
     brain.close().await;
 }
@@ -340,7 +340,7 @@ async fn held_page_output_retains_its_original_admission_end_and_owner() {
         assert_eq!(ended, Ended::Lost);
         assert!(queue.borrow().has_reads());
         queue.borrow_mut().end_reads();
-        assert_eq!(key.control.check(), Err(crate::recall::Error::Ended));
+        assert_eq!(key.control.check(), Err(crate::recall::Error::Cancelled));
         brain.close().await;
     }
 }
@@ -598,7 +598,10 @@ async fn correlated_card_admission_never_holds_up_credit() {
     queue.borrow_mut().wrote();
     assert!(queue.borrow().has_reads());
     queue.borrow_mut().end_reads();
-    assert_eq!(cards.key.control.check(), Err(crate::recall::Error::Ended));
+    assert_eq!(
+        cards.key.control.check(),
+        Err(crate::recall::Error::Cancelled)
+    );
 }
 
 #[tokio::test]
@@ -697,7 +700,7 @@ async fn a_repeated_active_page_id_breaks_before_a_second_read_is_forwarded() {
     assert_eq!(page, threads());
     assert_eq!(pages.try_recv(), Err(mpsc::error::TryRecvError::Empty));
     queue.borrow_mut().end_reads();
-    assert_eq!(key.control.check(), Err(crate::recall::Error::Ended));
+    assert_eq!(key.control.check(), Err(crate::recall::Error::Cancelled));
 }
 
 #[tokio::test]

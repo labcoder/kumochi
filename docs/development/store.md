@@ -443,7 +443,10 @@ goes back on the brain's input channel as before, so the epoch fence and held-pa
 unchanged. Admission creates one two-second absolute end and cancellation owner. The queued
 read, accepted-write barrier, side-slot/swap admission and scoped SQLite query share that end.
 SQLite checks cooperatively every 1,000 instructions, with no busy wait during the query; handler
-or timeout cleanup failure discards the side connection. Session loss cancels queued reads too.
+or timeout cleanup failure discards the side connection. Session loss cancels queued reads too:
+a model-choice read abandoned by its pair logs quietly and yields an internal
+`ChoiceRead::Failed`, with no stale shell reply, while one that ran out of time or lost its store
+is still logged as a failure.
 
 Commits never checkpoint. After every op and every read, the checkpoint helper, a thread with its
 own read-write connection, runs a passive checkpoint, which never waits on the writer or a

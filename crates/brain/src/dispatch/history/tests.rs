@@ -200,7 +200,7 @@ fn reading_joins_canonical_retries_and_refusal_cancels_without_revival() {
         ctx.ledger.refused(&read.key, ToolError::Ended),
         vec![caller.clone(), caller.clone()]
     );
-    assert_eq!(read.control.check(), Err(Error::Ended));
+    assert_eq!(read.control.check(), Err(Error::Cancelled));
     assert!(matches!(
         dispatch::call(
             &mut ctx,

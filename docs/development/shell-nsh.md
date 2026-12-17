@@ -3213,7 +3213,9 @@ a link that couldn't start. The first ask goes on and later asks do nothing:
 
 1. It switches the backstop to the quit grace, and sends the pump `QuitBegun`: the drawing owner
    retires the host for the last time and holds the sender it carries until that retire is
-   answered.
+   answered. The quit is an ending, not a failure: after it the owner refuses no drawing, so a
+   last retire that can no longer show them, or a receipt that faults on the way out, reports no
+   failed scene; the scenes go with the session.
 2. It calls `LinkHandle::begin_quit`.
 3. It waits for `finish_quit` on NativeShell's blocking pool, since that can take 13 s and quit
    hooks get 200 ms. A link that never started has nothing to wait for. However that wait
