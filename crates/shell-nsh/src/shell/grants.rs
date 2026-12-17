@@ -462,8 +462,9 @@ mod tests {
     }
 
     /// Where System Settings' window is goes to the root for the open attempt's helper only, and a
-    /// due read polls the attempt's row only while that attempt is open. Mutations: pass on a
-    /// stale attempt's anchor; read for a stale attempt; read due as a plain read.
+    /// due read polls the attempt's row only while that attempt is open, one poll at a time, and a
+    /// poll that didn't run frees the row. Mutations: pass on a stale attempt's anchor; read for a
+    /// stale attempt; read due as a plain read; leave the row reading after an unread poll.
     #[test]
     fn the_follow_s_reports_reach_the_helper_and_rows_only_for_the_open_attempt() {
         let (mut shell, page) = shell();
@@ -484,11 +485,29 @@ mod tests {
             })
             .collect();
         assert_eq!(anchors, [(attempt, Some(window))]);
+        let polls = |shell: &mut Shell| -> Vec<_> {
+            std::mem::take(&mut shell.owed)
+                .into_iter()
+                .filter_map(|owed| match owed {
+                    Owed::Next(Next::GrantPoll(id, grant, read)) => Some((id, grant, read)),
+                    _ => None,
+                })
+                .collect()
+        };
         shell.grant_told(GrantReport::Due(attempt));
-        assert!(matches!(
-            std::mem::take(&mut shell.owed)[..],
-            [Owed::Next(Next::GrantPoll(id, Grant::Keys, _))] if id == attempt
-        ));
+        let [(id, Grant::Keys, read)] = polls(&mut shell)[..] else {
+            panic!("one poll");
+        };
+        assert_eq!(id, attempt);
+        shell.grant_told(GrantReport::Due(attempt));
+        assert_eq!(polls(&mut shell), [], "one poll at a time");
+        shell.grant_told(GrantReport::Unread(Grant::Keys, read));
+        assert_eq!(polls(&mut shell), [], "an unread poll queues none");
+        shell.grant_told(GrantReport::Due(attempt));
+        assert!(
+            matches!(polls(&mut shell)[..], [(id, Grant::Keys, next)] if id == attempt && next != read),
+            "the unread poll freed the row"
+        );
 
         shell.grant_helper_dismissed(attempt);
         assert_eq!(

@@ -718,7 +718,7 @@ mod tests {
             access: Access::On,
             offer: Offer::Settings,
         };
-        let mut poll = || {
+        let poll = || {
             let mut asked = false;
             let told = polled(id, Grant::Keys, read, |_| {
                 asked = true;
