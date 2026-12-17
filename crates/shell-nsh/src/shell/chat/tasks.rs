@@ -287,9 +287,9 @@ pub(super) struct Pump {
     pane: u64,
     /// The intent was applied on the Tasks tab, so an open Done task is acknowledged.
     pub(super) acknowledge: bool,
-    /// The Done acknowledgment last queued, and what it was for. A refresh of the same pane and
-    /// pair sends nothing; a reopened task or a reconnected pair may try again, since a queued
-    /// write can be lost before the store applies it.
+    /// The Done acknowledgment last queued, and what it was for. A refresh of the same visit,
+    /// pane and pair sends nothing; a new visit, a reopened task or a reconnected pair may try
+    /// again, since a queued write can be lost before the store applies it.
     acknowledged: Option<Acknowledged>,
     /// The pump moved the open between New and its task, until the intent is applied again.
     pub(super) named: bool,
@@ -359,8 +359,10 @@ impl Pump {
     }
 
     /// A visit shows the overview again, so its times are read now even if nothing else changed.
+    /// A new visit may try a Done acknowledgment again, since the last one may have been lost.
     pub(super) fn entered(&mut self) {
         self.told = Cards::default();
+        self.acknowledged = None;
         self.dirty = true;
     }
 }
@@ -548,7 +550,8 @@ impl super::Model {
         }
         match self.overview.open {
             // Kept while the task shows, so a list read after a return can still acknowledge a
-            // completion the cached row predates; `acknowledged` sends each run once.
+            // completion the cached row predates; `Acknowledged` suppresses only a repeat on
+            // the same pane and pair.
             Open::Task(thread) if self.overview.acknowledge && self.overview.dirty => {
                 self.browse.row(thread).cloned()
             }

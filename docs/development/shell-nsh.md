@@ -2374,10 +2374,10 @@ stateDiagram-v2
   `TaskAttention.completed` names it. The check repeats with each overview change while the task
   shows, so a completion missed while the tab was hidden is acknowledged once Browse lists it on
   return. `Pump.acknowledged` keeps the last queued acknowledgment with its pane and the session
-  generation it went on: the same pane showing the same or an older run again sends nothing,
-  while a reopened task or a reconnected pair may send it again. A queued write can be lost
-  before the store applies it, and the store matches thread and run exactly and idempotently, so
-  a retry changes nothing when the first one landed.
+  generation it went on: the same visit and pane showing the same or an older run again sends
+  nothing, while a new visit, a reopened task or a reconnected pair may send it again. A queued
+  write can be lost before the store applies it, and the store matches thread and run exactly
+  and idempotently, so a retry changes nothing when the first one landed.
 - **Away.** A task deleted while the tab is away won't open on return.
 - **Empty.** With no task to list and no search, the tab shows "No tasks yet", its line and New
   task, centred, with Search hidden; a search that finds nothing keeps Search and its no-match line.
