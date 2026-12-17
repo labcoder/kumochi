@@ -706,8 +706,8 @@ pub(super) fn place_with(mut shell: Shell, report: Report, now: Instant) -> (She
 }
 
 /// What the events so far owed the root beyond their answers, in order. Kumo's facts go beside
-/// these and have their own tests, which read them with [`told`]; the Tasks overview and the
-/// sign-in entry have their own tests too.
+/// these and have their own tests, which read them with [`told`]; the Tasks overview, the
+/// sign-in entry and the kept window have their own tests too.
 pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
     shell
         .owed
@@ -725,6 +725,7 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
                         | Next::Appearance(_)
                         | Next::Tasks(_)
                         | Next::Login(_)
+                        | Next::KeepWindow(_)
                 )
             )
         })
@@ -772,6 +773,7 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Microphone(_)) => "microphone settings".to_owned(),
             Owed::Next(Next::Document(document)) => format!("open {document:?}"),
             Owed::Next(Next::Login(change)) => format!("login {change:?}"),
+            Owed::Next(Next::KeepWindow(open)) => format!("keep window {open}"),
             Owed::Next(Next::ProfileFolder) => "open the profile folder".to_owned(),
             Owed::Next(Next::Listen(_)) => "listen".to_owned(),
             Owed::Next(Next::Join(_)) => "join".to_owned(),
@@ -1947,6 +1949,152 @@ fn a_minimized_popout_restores_on_chat_and_a_refused_back_keeps_it() {
     );
     shell.window_event(WindowEvent::Report(generation, WindowReport::Closed), now);
     assert!(!shell.window_hiding());
+}
+
+/// What the events so far asked to keep of the window for the next start, in order.
+fn kept(shell: &mut Shell) -> Vec<bool> {
+    shell
+        .owed
+        .drain(..)
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::KeepWindow(open)) => Some(open),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The window asks to be shown on `tab` and reports it shown; its generation.
+fn shown_window(shell: &mut Shell, tab: Tab, now: Instant) -> Generation {
+    shell.native(NativeEvent::Picked(Pick::Window(tab)), now);
+    let generation = shell.popout().expect("asked").generation;
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
+    generation
+}
+
+/// The window is kept once it arrives and until the user closes it or goes back to the dock,
+/// minimized or not; a quit closes it without a word, so the next start finds it open. Mutations:
+/// keep an asked window that never arrived; forget a minimized one; keep a closed one; forget it
+/// as the quit closes it.
+#[test]
+fn the_window_is_kept_while_it_is_open_and_a_quit_leaves_it_kept() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.native(NativeEvent::Picked(Pick::Window(Tab::Chat)), now);
+    assert_eq!(kept(&mut shell), [false; 0], "asked, not arrived");
+    let generation = shell.popout().expect("asked").generation;
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
+    shell.window_event(
+        WindowEvent::Report(generation, WindowReport::Minimized),
+        now,
+    );
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Closed), now);
+    assert_eq!(kept(&mut shell), [true, false]);
+
+    let generation = shown_window(&mut shell, Tab::Settings, now);
+    let (told, _settled) = async_channel::bounded(1);
+    shell.native(NativeEvent::Quitting(told), now);
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Closed), now);
+    assert_eq!(kept(&mut shell), [true], "the quit's close keeps it");
+}
+
+/// Going back to the dock closes the window, so it isn't kept.
+#[test]
+fn back_to_the_dock_forgets_the_window() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).0)), now);
+    let generation = shown_window(&mut shell, Tab::Chat, now);
+    shell.window_event(WindowEvent::Back(generation, Tab::Chat), now);
+    let opening = shell.panel().expect("Back asked for a panel").opening.id();
+    shell.typed(TypingEvent::Shown(opening), now);
+    shell.typed(TypingEvent::Activated(opening), now);
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Closed), now);
+    assert_eq!(kept(&mut shell), [true, false]);
+}
+
+/// A window the last run left open comes back on Chat once the dock is placed and settings say
+/// Welcome is done, whichever of the dock, the settings and the record comes last, and only once.
+/// Mutations: open it before the dock is placed or before settings arrive; open it twice; open it
+/// on another tab; miss it when the dock or the settings come last.
+#[test]
+fn a_left_open_window_reopens_on_chat_once_the_dock_and_settings_allow() {
+    let now = Instant::now();
+    let show_chat = |shell: &mut Shell| {
+        owed(shell)
+            .into_iter()
+            .filter(|owed| owed.starts_with("Show"))
+            .collect::<Vec<_>>()
+    };
+    let mut shell = Shell::new(LinkHandle::detached());
+    shell.native(NativeEvent::ReopenWindow, now);
+    assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+    assert!(shell.apply(settings_at(1, DockPosition::Center)).is_none());
+    let bind = shell.start(WIRED, now).expect("wired");
+    let place = shell.native(answered(&bind), now).expect("the saved place");
+    assert!(shell.native(answered(&place), now).is_none(), "placed");
+    assert_eq!(show_chat(&mut shell), [""; 0], "the dock isn't shown yet");
+    shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).0)), now);
+    assert_eq!(
+        show_chat(&mut shell),
+        ["Show { generation: Generation(1), tab: Chat }"]
+    );
+    let generation = shell.popout().expect("reopened").generation;
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Closed), now);
+    shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).0)), now);
+    assert!(shell.apply(settings_at(1, DockPosition::Center)).is_none());
+    assert_eq!(show_chat(&mut shell), [""; 0], "once");
+
+    let (mut unset, _) = placed(LinkHandle::detached(), now);
+    unset.native(NativeEvent::ReopenWindow, now);
+    assert_eq!(show_chat(&mut unset), [""; 0], "no settings yet");
+    assert!(unset.apply(LinkEvent::Connected(session(1))).is_some());
+    assert!(unset.apply(settings_at(1, DockPosition::Center)).is_none());
+    assert_eq!(
+        show_chat(&mut unset),
+        ["Show { generation: Generation(1), tab: Chat }"],
+        "settings came last"
+    );
+
+    let (mut later, _) = placed(LinkHandle::detached(), now);
+    assert!(later.apply(LinkEvent::Connected(session(1))).is_some());
+    assert!(later.apply(settings_at(1, DockPosition::Center)).is_none());
+    owed(&mut later);
+    later.native(NativeEvent::ReopenWindow, now);
+    assert_eq!(
+        show_chat(&mut later),
+        ["Show { generation: Generation(1), tab: Chat }"],
+        "settings came first"
+    );
+}
+
+/// Welcome isn't done: the window waits under it, so nothing opens.
+#[test]
+fn a_left_open_window_waits_for_welcome() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+    let LinkEvent::Settings {
+        generation,
+        mut view,
+        answer,
+    } = settings_at(1, DockPosition::Center)
+    else {
+        unreachable!("settings")
+    };
+    view.onboarded = false;
+    assert!(
+        shell
+            .apply(LinkEvent::Settings {
+                generation,
+                view,
+                answer
+            })
+            .is_none()
+    );
+    shell.native(NativeEvent::ReopenWindow, now);
+    assert_eq!(shell.popout(), None);
 }
 
 #[test]

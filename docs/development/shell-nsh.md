@@ -1598,7 +1598,21 @@ minimum. Under 720 points (`shell-core::tasks::wide`) it uses the panel's margin
 sidebar and the panel's Tasks; the wide layout uses 28-point Chat margins, a 190-point sidebar and
 Tasks in columns (see Tasks in a wide window). NativeShell remembers the placement
 under `popout`, keeps a reachable title strip in place and otherwise centers it on the primary
-work area. The normal frame retains native minimize, maximize and close; the empty header
+work area.
+
+**After a relaunch.** A window left open comes back where the system brings an app's windows
+back, and there's no Kumochi setting for it. The pump keeps whether the window is open
+(`Next::KeepWindow`, from `Surfaces::window` after each step: shown or minimized counts, asked
+doesn't), and the root writes it to NativeShell's storage beside the placement, under
+`kumochi/window-open`. A Close or Back to the dock clears it. A quit takes the surfaces without a
+step, so its close leaves it set. At the next start the root spends the record and asks
+`Panels::popout_reopens`. Windows answers no, its default for an app that registers no restart.
+The Mac reads System Settings' "Close windows when quitting an application"
+(`NSQuitAlwaysKeepsWindows`): on, the default, says no; off says yes. A relaunch by "Reopen
+windows when logging back in" follows the same setting for now (a `shortcut:` in
+`platform/macos.rs`). `NativeEvent::ReopenWindow` then opens the window on Chat, once, as a tray
+pick of Open as window would, as soon as the dock is placed, settings say Welcome is done and no
+erase holds the profile. The normal frame retains native minimize, maximize and close; the empty header
 space drags it too. The window is opaque whatever the Backdrop setting, which is the dock's.
 Its header draws its own Kumo (`kumo::view::header_face`, through `surface_view::Mount::kumo`):
 the peek's facts, shaded at a header's pace (`Focus::Ambient`: Balanced's calm pace of every second

@@ -8,7 +8,7 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{DockArea, RoundedRect, Shapes, Visibility};
 use kumochi_shell_core::presence::wanted::{
     Asker, DockState, Effect, Event, Generation, Live, PanelReport, PanelStatus, PeekEvent,
-    Surfaces, WindowReport, WindowStatus,
+    Surfaces, Tab, WindowReport, WindowStatus,
 };
 
 use super::voice_settings::SettingsHost;
@@ -188,6 +188,10 @@ pub(super) struct Peek {
     window_hiding: Option<Generation>,
     window_binding_expected: bool,
     shortcut: Option<(u64, super::ShortcutLease)>,
+    /// The window the last run left open is owed to this start.
+    pub(super) reopen: bool,
+    /// Whether the window was open at the last step, as last kept for the next start.
+    kept: bool,
 }
 
 #[derive(Debug)]
@@ -205,6 +209,8 @@ impl Default for Peek {
             window_hiding: None,
             window_binding_expected: false,
             shortcut: None,
+            reopen: false,
+            kept: false,
         }
     }
 }
@@ -235,6 +241,13 @@ impl Peek {
         }
         mask.requested = want;
         Some(want)
+    }
+
+    /// Keep whether the window is open after the last step, when that changed. A quit takes the
+    /// surfaces without a step, so its close leaves the window kept for the next start.
+    fn keep(&mut self) -> Option<Next> {
+        let open = self.surfaces.window().is_some_and(|window| window.shown);
+        (open != std::mem::replace(&mut self.kept, open)).then_some(Next::KeepWindow(open))
     }
 
     pub(super) fn placed(&mut self, geometry: Option<DockGeometry>) -> Event {
@@ -343,6 +356,21 @@ impl Shell {
         self.surface_from_shortcut(event, now, None);
     }
 
+    /// Opens on Chat the window the last run left open, once: when the dock is placed, settings
+    /// say Welcome is done and no erase holds the profile, as a tray pick of Open as window would.
+    pub(super) fn reopen_window(&mut self, now: Instant) {
+        let ready = !self.quit
+            && !self.inert()
+            && self.prefs.view().is_some_and(|view| view.onboarded)
+            && matches!(self.placing.shown(), Shown::At(_));
+        if ready
+            && let Some(peek) = &mut self.peek
+            && std::mem::take(&mut peek.reopen)
+        {
+            self.surface(Event::OpenWindow(Tab::Chat), now);
+        }
+    }
+
     pub(super) fn surface_from_shortcut(
         &mut self,
         event: Event,
@@ -371,6 +399,7 @@ impl Shell {
         }
         let before = peek.surfaces.panel().map(|p| p.opening.id());
         let [native, waited, wake] = peek.surfaces.step(now, event);
+        self.owed.extend(peek.keep().map(Owed::Next));
         let after = peek.surfaces.panel().map(|p| p.opening.id());
         if before != after {
             peek.shortcut = after.zip(lease);

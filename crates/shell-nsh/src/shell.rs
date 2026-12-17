@@ -210,6 +210,8 @@ pub(crate) enum NativeEvent {
     Noted(&'static str),
     /// The one explicit request to type: the typing panel opens, if it can.
     OpenTyping,
+    /// The last run left the window open and this start brings it back, once it can open.
+    ReopenWindow,
     /// A press in the app window.
     Erase(Press),
     Connections(connections::Host, connections::Input),
@@ -312,6 +314,7 @@ impl fmt::Debug for NativeEvent {
             Self::TrayLost(_) => "TrayLost",
             Self::Noted(_) => "Noted",
             Self::OpenTyping => "OpenTyping",
+            Self::ReopenWindow => "ReopenWindow",
             Self::Erase(_) => "Erase",
             Self::Connections(_, _) => "Connections",
             Self::KeyClipboard(..) => "KeyClipboard",
@@ -686,6 +689,8 @@ pub(crate) enum Next {
     /// A request for the typing panel.
     Typing(TypingAsk),
     Window(WindowAsk),
+    /// Keep whether the window is open, for the next start to bring back; a quit keeps the last.
+    KeepWindow(bool),
     /// A fixed line to log off the engine thread.
     Note(&'static str),
     /// One of the capture exclusion's asks, with the receipt it carries.
@@ -1207,6 +1212,7 @@ impl Shell {
                 if let Some(peek) = &mut self.peek {
                     let event = peek.placed(geometry);
                     self.surface(event, now);
+                    self.reopen_window(now);
                 }
                 match geometry {
                     Some(g) => self.drive(|driver| driver.docked(g)),
@@ -1323,6 +1329,13 @@ impl Shell {
             }
             NativeEvent::OpenTyping => {
                 self.surface(SurfaceEvent::DoubleTap, now);
+                None
+            }
+            NativeEvent::ReopenWindow => {
+                if let Some(peek) = &mut self.peek {
+                    peek.reopen = true;
+                }
+                self.reopen_window(now);
                 None
             }
             NativeEvent::TrayClicked => {
@@ -1826,6 +1839,7 @@ impl Shell {
             }
             let now = Instant::now();
             self.sync_welcome(now);
+            self.reopen_window(now);
             if let Some(answer) = self.prefs.take_quit_warning_answer() {
                 self.quit_warning_answered(generation, answer, now);
             }

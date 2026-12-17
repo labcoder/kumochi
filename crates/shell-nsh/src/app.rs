@@ -39,6 +39,7 @@ use nsh_core::element::{
     Scope, Signal, blocking, computed, dark, effect, element_ref, global, native, open_path, px,
     run_on_main_thread, signal, spawn, timer, timer_until,
 };
+use nsh_core::storage::Storage;
 
 use crate::drawing::{Drawings, text_profiles};
 use crate::launch::Launch;
@@ -53,8 +54,8 @@ use crate::platform::shell::{
 };
 use crate::platform::shortcut::{self, Section as ShortcutSection};
 use crate::platform::{
-    Aids as _, DOCK_MARKER, Dock, Host as _, Keys, Log as _, Login as _, Os, Scheme as _, Surfaces,
-    Watch as _,
+    Aids as _, DOCK_MARKER, Dock, Host as _, Keys, Log as _, Login as _, Os, Panels as _,
+    Scheme as _, Surfaces, Watch as _,
 };
 use crate::platform::{
     check_source, clipboard, dock_view, hold_source, panel, popout, surface_view,
@@ -205,6 +206,9 @@ static KUMO: OnceLock<Preset> = OnceLock::new();
 
 /// Set when an admitted launch asked to time a drawing ([`Launch::draw_timing`]).
 static DRAW_TIMING: OnceLock<()> = OnceLock::new();
+
+/// The pop-out's key in `NativeShell`'s storage, beside its placement: there while it's open.
+const WINDOW_OPEN: &str = "kumochi/window-open";
 
 /// Whether this launch asks the brain's offline replay: `Draw` only for a `--draw-timing` the
 /// shell's drawing admission took. The live presenter is the platform's (`drawing::draws`).
@@ -361,6 +365,7 @@ impl Component for EmptyApp {
             });
         }
         scheduled_typing(&natives);
+        reopen_left_window(&natives);
         if Os::DOCUMENTS {
             let found = natives.clone();
             drop(blocking(move || {
@@ -521,6 +526,8 @@ impl Component for EmptyApp {
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
                 Next::Window(ask) => popout.ask(ask),
+                Next::KeepWindow(true) => keep_window(),
+                Next::KeepWindow(false) => Storage::remove_item(WINDOW_OPEN),
                 Next::Tray(shell::tray::Ask::Menu(ticket, at, escape)) => {
                     Os::tray_menu(ticket, at, escape, root, &poster);
                 }
@@ -820,6 +827,30 @@ fn exclude(asked: Ask, held: Option<Held>, natives: &Sender<NativeEvent>, root: 
             natives.try_send(NativeEvent::Exclusion(answer)).ok();
         },
     );
+}
+
+/// Brings back the window the last run left open where the system brings an app's windows back.
+/// The record is spent here; the window's next open writes it again.
+fn reopen_left_window(natives: &Sender<NativeEvent>) {
+    if Storage::get_item(WINDOW_OPEN).is_none() {
+        return;
+    }
+    Storage::remove_item(WINDOW_OPEN);
+    let natives = natives.clone();
+    drop(blocking(move || {
+        if Os::popout_reopens() {
+            natives.try_send(NativeEvent::ReopenWindow).ok();
+        }
+    }));
+}
+
+/// Keeps that the window is open, for the next start.
+fn keep_window() {
+    if Storage::set_item(WINDOW_OPEN, "open").is_err() {
+        drop(blocking(|| {
+            tracing::warn!("the open window wasn't kept for the next start");
+        }));
+    }
 }
 
 fn scheduled_typing(natives: &Sender<NativeEvent>) {
