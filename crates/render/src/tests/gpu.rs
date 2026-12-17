@@ -29,16 +29,16 @@ pub(super) mod surface;
 /// Room for every test's resources on the shared device.
 const BUDGET: u64 = 64 * 1024 * 1024;
 /// What every device charges at open: its record buffer, 6,000 records and the hold line's one
-/// of 64 bytes, and the line's slot: 77,824 vertices of 28 bytes, 245,760 indices of 4 and 2
+/// of 64 bytes, and the line's slot: 77,824 vertices of 32 bytes, 245,760 indices of 4 and 2
 /// pieces of 32.
-const OPEN_BYTES: u64 = 6_001 * 64 + 77_824 * 28 + 245_760 * 4 + 2 * 32;
+const OPEN_BYTES: u64 = 6_001 * 64 + 77_824 * 32 + 245_760 * 4 + 2 * 32;
 /// An 8 by 8 target: four samples and the resolved pixel, four bytes each.
 const TARGET_8_BYTES: u64 = 8 * 8 * 4 * 5;
 /// A 1 by 1 target.
 const PIXEL_BYTES: u64 = 4 * 5;
-/// A filled square's upload: lyon fills it with 4 vertices of 28 bytes and 2 triangles of
+/// A filled square's upload: lyon fills it with 4 vertices of 32 bytes and 2 triangles of
 /// 4-byte indices, and it paints 1 piece of 32 bytes.
-const SQUARE_BYTES: u64 = 4 * 28 + 6 * 4 + 32;
+const SQUARE_BYTES: u64 = 4 * 32 + 6 * 4 + 32;
 const ORIGIN: View = View {
     origin: [0.0, 0.0],
     scale: 1.0,
@@ -193,7 +193,7 @@ fn an_empty_geometry_uploads_one_padding_item_of_each() {
     let empty = upload(&mut gpu, &mut mesh, 11, 0, &[]);
     assert_eq!(
         gpu.charged(),
-        OPEN_BYTES + 28 + 4 + 32,
+        OPEN_BYTES + 32 + 4 + 32,
         "one vertex, one index and one piece of padding"
     );
     gpu.release_built(empty).expect("its own geometry");
@@ -475,7 +475,7 @@ fn a_refused_submission_retires_nothing() {
     let buf = frame(&[(first.geometry(), &[posed(0, 0, 1, [0.0, 0.0])])]);
     gpu.draw(&target, &buf, None, &[&first], ORIGIN)
         .expect("it draws");
-    let second = upload(&mut gpu, &mut mesh, 28, 1, &[red_square([0.0, 0.0])]);
+    let second = upload(&mut gpu, &mut mesh, 32, 1, &[red_square([0.0, 0.0])]);
     gpu.release_built(second).expect("its own geometry");
     let doomed = gpu.target(8, 8).expect("a target");
     doomed.destroy_image();

@@ -4,7 +4,9 @@ use std::io::Write;
 
 use image::ExtendedColorType;
 use image::codecs::jpeg::JpegEncoder;
-use kumochi_protocol::geometry::{LogicalPoint, OverviewPoint, PhysicalPoint, PhysicalRect};
+use kumochi_protocol::geometry::{
+    LogicalPoint, OverviewPoint, PathPoint, PhysicalPoint, PhysicalRect,
+};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -129,7 +131,7 @@ pub(crate) fn overview_within(frame: &SanitizedFrame<'_>, cap: usize) -> Result<
 pub(crate) fn overview_inked(
     frame: &SanitizedFrame<'_>,
     cap: usize,
-    ink: &[PhysicalPoint],
+    ink: &[PathPoint],
 ) -> Result<(Encoded, Option<InkBounds>), Failure> {
     let (meta, _) = frame.image();
     let size = overview_size(meta.display.size);
@@ -201,7 +203,7 @@ fn encode(
     size: [u32; 2],
     crop: Option<PhysicalRect>,
     cap: usize,
-    ink: &[PhysicalPoint],
+    ink: &[PathPoint],
 ) -> Result<(Encoded, Option<InkBounds>), Failure> {
     let mut rgb = Zeroizing::new(resample(frame, region, size));
     let inked = paint(&mut rgb, size, region, ink);

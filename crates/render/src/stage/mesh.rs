@@ -47,6 +47,8 @@ pub struct Vertex {
     pub weight: f32,
     /// Its piece, for paint.
     pub piece: u32,
+    /// The fade the hold line draws it at, 0 to 1; 1 everywhere else.
+    pub fade: f32,
 }
 
 /// Positions are drawing content: nothing.
@@ -243,7 +245,12 @@ impl Mesh {
     ///
     /// # Errors
     /// [`Failure::Build`] past [`ROUND_POINTS`] or [`ROUND_WIDTH`], or past the mesh's caps.
-    pub(crate) fn hold_line(&mut self, points: &[[f32; 2]], width: f32) -> Result<(), Failure> {
+    pub(crate) fn hold_line(
+        &mut self,
+        points: &[[f32; 2]],
+        alphas: &[u8],
+        width: f32,
+    ) -> Result<(), Failure> {
         self.begin(GeometryId(u64::MAX));
         self.cancel();
         let line = Polyline {
@@ -252,7 +259,7 @@ impl Mesh {
         };
         HOLD_LINE.iter().try_for_each(|&(rgb, share)| {
             let piece = stroke(Color { rgb, opacity: 1.0 }, Layer::Ink);
-            self.line(line, width * share, Ends::Round, piece)
+            self.line(line, width * share, Ends::Round, piece, Some(alphas))
         })
     }
 
@@ -349,6 +356,7 @@ impl Mesh {
                     width + HALO * 2.0,
                     Ends::Scene,
                     piece,
+                    None,
                 )
             }
             _ => Ok(()),
@@ -409,6 +417,7 @@ impl Mesh {
                         dashed,
                         ..stroke(color, Layer::Ink)
                     },
+                    None,
                 )
             }
             Shape::Text { .. } => Ok(()),
@@ -426,6 +435,7 @@ impl Mesh {
         width: f32,
         ends: Ends,
         piece: Piece,
+        fade: Option<&[u8]>,
     ) -> Result<(), Failure> {
         let points = line.points;
         let round = ends == Ends::Round;
@@ -459,7 +469,7 @@ impl Mesh {
         };
         let ends = index(points.len())?;
         let out = self.piece(piece)?;
-        self.stroke(walk.events(0..ends), line, &options, out, &mut walk)?;
+        self.stroke(walk.events(0..ends), line, &options, out, &mut walk, fade)?;
         let Some(turn) = turn else {
             return Ok(());
         };
@@ -473,6 +483,7 @@ impl Mesh {
             &options,
             back,
             &mut walk,
+            fade,
         )
     }
 
@@ -483,8 +494,15 @@ impl Mesh {
         options: &StrokeOptions,
         piece: u32,
         walk: &mut Walk<'_>,
+        fade: Option<&[u8]>,
     ) -> Result<(), Failure> {
-        let mut sink = Sink::new(&mut self.vertices, &mut self.indices, piece, Some(walk));
+        let mut sink = Sink::new(
+            &mut self.vertices,
+            &mut self.indices,
+            piece,
+            Some(walk),
+            fade,
+        );
         let result = self
             .stroke
             .tessellate_with_ids(events, &line, None, options, &mut sink);
@@ -520,7 +538,7 @@ impl Mesh {
                 close: false,
             },
         ];
-        let mut sink = Sink::new(&mut self.vertices, &mut self.indices, piece, None);
+        let mut sink = Sink::new(&mut self.vertices, &mut self.indices, piece, None, None);
         let result = self
             .stroke
             .tessellate_with_ids(events, &line, None, options, &mut sink);
@@ -547,7 +565,7 @@ impl Mesh {
             retrace: false,
             layer: Layer::Ink,
         })?;
-        let mut sink = Sink::new(&mut self.vertices, &mut self.indices, piece, None);
+        let mut sink = Sink::new(&mut self.vertices, &mut self.indices, piece, None, None);
         let result = tessellate_fill(&mut self.fill, points, &mut sink);
         finished(&result, &sink)
     }
@@ -608,6 +626,7 @@ impl Mesh {
                     reveal,
                     weight,
                     piece,
+                    fade: 1.0,
                 });
             }
             self.indices
@@ -925,6 +944,8 @@ struct Sink<'a, 'w> {
     piece: u32,
     /// A stroke's distances; none for a fill.
     walk: Option<&'a mut Walk<'w>>,
+    /// The hold line's fade at each of its points; none for any other stroke.
+    fade: Option<&'a [u8]>,
     mark: [usize; 2],
     full: bool,
     /// A closed line's first closing vertex and first opening vertex, once emitted. lyon
@@ -941,6 +962,7 @@ impl<'a, 'w> Sink<'a, 'w> {
         indices: &'a mut Vec<u32>,
         piece: u32,
         walk: Option<&'a mut Walk<'w>>,
+        fade: Option<&'a [u8]>,
     ) -> Self {
         let mark = [vertices.len(), indices.len()];
         Self {
@@ -948,6 +970,7 @@ impl<'a, 'w> Sink<'a, 'w> {
             indices,
             piece,
             walk,
+            fade,
             mark,
             full: false,
             seam: [None; 2],
@@ -959,6 +982,7 @@ impl<'a, 'w> Sink<'a, 'w> {
         &mut self,
         at: [f32; 2],
         [along, skip]: [f64; 2],
+        fade: f32,
     ) -> Result<VertexId, GeometryBuilderError> {
         if self.vertices.len() >= MESH_VERTICES {
             return Err(GeometryBuilderError::TooManyVertices);
@@ -972,6 +996,7 @@ impl<'a, 'w> Sink<'a, 'w> {
             reveal: 0.0,
             weight: 1.0,
             piece: self.piece,
+            fade,
         });
         Ok(VertexId(id))
     }
@@ -993,7 +1018,7 @@ impl<'a, 'w> Sink<'a, 'w> {
         let at = self.vertices.get(usize::try_from(corner.0).ok()?)?.at;
         let open = *self.vertices.get(usize::try_from(opening).ok()?)?;
         let copy = self
-            .vertex(at, [open.along, open.skip].map(f64::from))
+            .vertex(at, [open.along, open.skip].map(f64::from), open.fade)
             .ok()?;
         self.copy = Some([corner.0, copy.0]);
         Some(copy)
@@ -1045,7 +1070,7 @@ impl FillGeometryBuilder for Sink<'_, '_> {
         &mut self,
         vertex: FillVertex<'_>,
     ) -> Result<VertexId, GeometryBuilderError> {
-        self.vertex(vertex.position().to_array(), [0.0; 2])
+        self.vertex(vertex.position().to_array(), [0.0; 2], 1.0)
     }
 }
 
@@ -1061,7 +1086,11 @@ impl StrokeGeometryBuilder for Sink<'_, '_> {
             Some(walk) => walk.vertex(id.to_usize(), vertex.advancement()),
             None => ([0.0; 2], Seam::Away),
         };
-        let made = self.vertex(vertex.position().to_array(), distance)?;
+        let fade = self.fade.map_or(1.0, |alphas| {
+            let at = id.to_usize().min(alphas.len().saturating_sub(1));
+            f32::from(alphas[at]) / 255.0
+        });
+        let made = self.vertex(vertex.position().to_array(), distance, fade)?;
         let side = match seam {
             Seam::Away => return Ok(made),
             Seam::Closing => 0,

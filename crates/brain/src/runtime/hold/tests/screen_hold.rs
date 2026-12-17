@@ -2,7 +2,9 @@
 
 use std::any::Any;
 
-use kumochi_protocol::geometry::{MAX_PATH_POINTS, PhysicalPoint, PointerPath, ReleasePointer};
+use kumochi_protocol::geometry::{
+    MAX_PATH_POINTS, PathPoint, PhysicalPoint, PointerPath, ReleasePointer,
+};
 use kumochi_protocol::message::{CaptureFailure, CaptureFor};
 
 use super::*;
@@ -110,7 +112,7 @@ pub(in crate::runtime) fn release(
         t_qpc,
         excluded_qpc,
         pointer: ReleasePointer(PhysicalPoint([5, 5])),
-        path: PointerPath(vec![PhysicalPoint([5, 5]); points]),
+        path: PointerPath(vec![PathPoint::opaque(PhysicalPoint([5, 5])); points]),
         notice: Some(kumochi_protocol::message::NoticeRevision::FIRST),
     }
 }
@@ -174,7 +176,10 @@ async fn a_screen_hold_arms_at_recognition_and_captures_the_display_at_release()
     assert!(matches!(part(&brain), ScreenPart::Armed));
     assert!(!controls(&mut output).contains(&failed(KEY.gesture)));
     prepared(&mut brain);
-    let path = vec![PhysicalPoint([5, 5]), PhysicalPoint([40, 5])];
+    let path = vec![
+        PathPoint::opaque(PhysicalPoint([5, 5])),
+        PathPoint::opaque(PhysicalPoint([40, 5])),
+    ];
     let mut released = release(KEY.gesture, 100, 200, 0);
     if let ControlToBrain::ScreenRelease { path: sent, .. } = &mut released {
         sent.0.clone_from(&path);

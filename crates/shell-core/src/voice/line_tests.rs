@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use kumochi_protocol::geometry::PhysicalRect;
+use kumochi_protocol::geometry::{PathPoint, PhysicalRect};
 
 use super::*;
 
@@ -48,15 +48,34 @@ fn the_line_is_the_recorder_s_points_and_then_the_pointer_as_pixel_centres() {
     assert!(sampler.sample(PhysicalPoint([31, 40]), after(1_012)));
     assert_eq!(sampler.line(), [kept[0], kept[1], Vec2::new(31.5, 40.5)]);
     assert!(!sampler.sample(PhysicalPoint([31, 40]), after(2_012)));
+    // Two points are older than the fade by the release, and the last is a second old.
     assert_eq!(
         sampler.finish(PhysicalPoint([33, 44])),
         PointerPath(vec![
-            PhysicalPoint([0, 0]),
-            PhysicalPoint([19, 25]),
-            PhysicalPoint([31, 40]),
-            PhysicalPoint([33, 44])
+            PathPoint {
+                at: PhysicalPoint([31, 40]),
+                alpha: 85
+            },
+            PathPoint::opaque(PhysicalPoint([33, 44])),
         ])
     );
+}
+
+/// Each point's alpha follows the clock, and the release reads the clock of the last sampled
+/// frame. Mutation: stamp the line once, or finish at another clock.
+#[test]
+fn the_line_s_alpha_follows_the_clock_and_the_release_keeps_its_last_frame() {
+    let start = Instant::now();
+    let after = |millis: u64| start + Duration::from_millis(millis);
+    let mut sampler = Sampler::new(GestureId(3), recorder(REFERENCE_DISPLAY));
+    assert!(sampler.sample(PhysicalPoint([100, 0]), after(0)));
+    let faded = |sampler: &Sampler, millis| sampler.faded(after(millis)).collect::<Vec<_>>();
+    assert_eq!(faded(&sampler, 0), [255, 255]);
+    assert_eq!(faded(&sampler, 750), [127, 127]);
+    assert_eq!(faded(&sampler, 1_500), [0, 0]);
+    assert!(!sampler.sample(PhysicalPoint([100, 0]), after(1_500)));
+    let released = sampler.finish(PhysicalPoint([104, 0]));
+    assert_eq!(released.0.len(), 1, "only the release's own point is drawn");
 }
 
 #[test]

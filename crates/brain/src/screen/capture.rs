@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
+use kumochi_protocol::geometry::{PathPoint, PhysicalPoint, PhysicalRect};
 
 use super::context::ScreenContext;
 use super::elements::{
@@ -128,7 +128,7 @@ struct Held {
     spent: bool,
     shown: Option<Shown>,
     /// The pointer's path to paint on the image, in physical pixels.
-    ink: Vec<PhysicalPoint>,
+    ink: Vec<PathPoint>,
 }
 
 /// The earlier of the local ticket limit and the stamped grant. Only the local bound wakes waits.
@@ -259,7 +259,7 @@ impl Screen {
     }
 
     /// Keeps what the frame shows for the seal's check, and the path the seal paints.
-    pub(super) fn pin(&mut self, shown: Shown, ink: Vec<PhysicalPoint>) {
+    pub(super) fn pin(&mut self, shown: Shown, ink: Vec<PathPoint>) {
         if let Some(held) = &mut self.held {
             held.shown = Some(shown);
             held.ink = ink;

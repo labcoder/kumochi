@@ -179,7 +179,7 @@ platform module names (`platform::BACKEND`). Only the stage side names wgpu.
   textures ask wgpu for, not measured video memory. The record buffer, 6,001 records of 64
   bytes, is the first charge: the most one of the stage's lists holds
   (`limits::STAGE_RECORDS`), and the hold line's record. The line's slot comes with it,
-  3,162,176 bytes (below).
+  3,473,440 bytes (below).
   An operation reserves its whole charge with checked arithmetic
   before it creates anything and creates inside validation and out-of-memory error scopes.
   wgpu holds a resource until the last submission that uses it, so a released charge waits for
@@ -1585,7 +1585,8 @@ flowchart LR
   D --> E["encode: one indexed draw after the pictures"]
 ```
 
-- **Owner.** `Painter::set_line` copies the points into a buffer reserved at `ROUND_POINTS`.
+- **Owner.** `Painter::set_line` copies the points, and their fade of one byte each, into a
+  buffer reserved at `ROUND_POINTS`.
   A line past `ROUND_POINTS` or `ROUND_WIDTH`, or with a point not finite, is no line. Only a
   change moves its revision and owes a frame. Every frame `paint` submits carries the current
   line, or none, copied only into a buffer holding another revision, so a frame never depends
@@ -1594,9 +1595,11 @@ flowchart LR
   revision differs from the one built, so an unchanged line costs a compare. It reuses the
   stage's `Mesh`, and while that mesh holds an unfinished geometry it waits: the
   continuation comes with the next frame. A barrier keeps the line, and a host's end clears it.
+  Each vertex carries the fade of the point lyon names for it, 0 to 1, which the fragment
+  multiplies into its piece's alpha; every other vertex of the frame carries 1.
 - **GPU.** `Gpu::open` makes the slot's vertex, index and piece buffers at the caps of an edge
   and a core, `LINE_VERTICES` and `LINE_INDICES` (2 × `ROUND_VERTICES`, 2 ×
-  `ROUND_INDICES`) and 2 pieces, and charges them to the budget: 3,162,176 bytes. A
+  `ROUND_INDICES`) and 2 pieces, and charges them to the budget: 3,473,440 bytes. A
   `write_line` only queues writes of the used part, so nothing is created or charged per tick.
   The line's record is the record buffer's last slot, an identity pose in target pixels, staged
   with each present while the line draws. Points are in the target's pixels, not world units.
@@ -1612,17 +1615,17 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 
 | Buffer | Sized for | Bytes |
 |---|---|---|
-| Three `FrameBuf`s | 4 pictures, 3,000 64-byte records (both passes of 1,500 objects) and a hold's line of 2,048 points | 3 × 208,736 |
-| The painter's hold line | 2,048 points of 8 bytes | 16,384 |
-| The stage's two lists | 5 pictures and 6,000 records each, for its one host | 2 × 384,392 |
+| Three `FrameBuf`s | 4 pictures, 3,000 64-byte records (both passes of 1,500 objects) and a hold's line of 2,048 points and their fade | 3 × 210,808 |
+| The painter's hold line | 2,048 points of 8 bytes and a fade of 1 | 18,432 |
+| The stage's two lists | 5 pictures and 6,000 records each, for its one host | 2 × 384,416 |
 | One `BuildInput` batch | 4 views with their halo paint, 1,500 objects, 27,449 primitive headers, 42,048 points, 262,144 bytes of text | 2,038,188 |
-| One `Mesh` | 165,120 28-byte vertices, 376,896 indices, 47,602 16-byte pieces | 7,008,928 |
+| One `Mesh` | 165,120 32-byte vertices, 376,896 indices, 47,602 16-byte pieces | 7,669,408 |
 | Five geometry slots' range tables | 27,450 primitive starts, 1,500 object starts and 4,096 label primitives each | 5 × 132,256 |
 | lyon's working memory | an allowance, main's 2 MiB for the same tessellators | 2,097,152 |
 | One label `Sheet` | 4,096 36-byte placements | 147,544 |
 | The label page | 2,048 by 320 pixels, premultiplied BGRA | 2,621,440 |
 | The label raster's copy of one label | 1,600 UTF-16 units, its longest UTF-8 length | 3,200 |
-| Total | | 15,989,108 |
+| Total | | 16,657,900 |
 
 The range tables are reserved when a `Gpu` opens. The page and the label's copy are charged
 ahead of the label raster that reserves them. What the GPU's buffers and textures request is

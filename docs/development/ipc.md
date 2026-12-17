@@ -374,11 +374,13 @@ the exclusion lease the shell took at release, the release time, the time the le
 was excluded from capture (a frame drawn before it may still show the shell), the pointer, which
 picks the display, the pointer's path over the hold, and the recognition's `notice`.
 
-- `PointerPath` holds at most 2,048 `PhysicalPoint`s (`MAX_PATH_POINTS`), oldest first, and is
-  empty when the pointer never moved. `PointerPath::check` refuses a longer one, and whoever
+- `PointerPath` holds at most 2,048 `PathPoint`s (`MAX_PATH_POINTS`), oldest first, and is
+  empty when the pointer never moved. A `PathPoint` is a `PhysicalPoint` and the alpha, 1 to 255,
+  the overlay drew it at; the release keeps only points still drawn, so nothing faded out is
+  sent. `PointerPath::check` refuses a longer one, and whoever
   receives a path calls it before using the points.
-- A point is two varints of up to five bytes each, so the largest `ScreenRelease` is 20,534
-  payload bytes. It's the largest control, and inside the 64 KiB control cap.
+- A point is two varints of up to five bytes each and one alpha byte, so the largest
+  `ScreenRelease` is 22,582 payload bytes. It's the largest control, and inside the 64 KiB control cap.
 - Where the user pointed is theirs. `PointerPath`'s `Debug` prints only its count and
   `ReleasePointer`'s prints no numbers. Neither message is on the tap's content-free list, so a
   recording holds only their op and length.

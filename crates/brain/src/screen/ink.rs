@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
+use kumochi_protocol::geometry::{PathPoint, PhysicalRect};
 use serde::{Deserialize, Serialize};
 
 const PINK: [u8; 3] = [255, 20, 147];
@@ -43,55 +43,70 @@ pub(crate) fn paint(
     rgb: &mut [u8],
     size: [u32; 2],
     region: PhysicalRect,
-    path: &[PhysicalPoint],
+    path: &[PathPoint],
 ) -> Option<InkBounds> {
     // A physical pixel's centre maps to where its area lands in the image, with no refusal off it.
-    let place = |point: PhysicalPoint| -> [f64; 2] {
+    let place = |point: PathPoint| -> [f64; 2] {
         std::array::from_fn(|axis| {
-            (f64::from(point.0[axis]) - f64::from(region.origin[axis]) + 0.5)
+            (f64::from(point.at.0[axis]) - f64::from(region.origin[axis]) + 0.5)
                 * f64::from(size[axis])
                 / f64::from(region.size[axis])
         })
     };
     let mut bounds: Option<[u32; 4]> = None;
-    for (radius, colour) in [(EDGE, WHITE), (CORE, PINK)] {
-        for pair in path.windows(2) {
-            let (a, b) = (place(pair[0]), place(pair[1]));
-            let Some((top, bottom)) =
-                span(a[1].min(b[1]) - radius, a[1].max(b[1]) + radius, size[1])
-            else {
+    for pair in path.windows(2) {
+        let (a, b) = (place(pair[0]), place(pair[1]));
+        // A segment is no brighter than its fainter end.
+        let alpha = f64::from(pair[0].alpha.min(pair[1].alpha)) / 255.0;
+        if alpha <= 0.0 {
+            continue;
+        }
+        let Some((top, bottom)) = span(a[1].min(b[1]) - EDGE, a[1].max(b[1]) + EDGE, size[1])
+        else {
+            continue;
+        };
+        let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+        let length = dx.hypot(dy);
+        for y in top..=bottom {
+            let row = f64::from(y) + 0.5;
+            // Where the segment crosses this row, and how far either side its band can reach.
+            let (centre, half) = if dy.abs() < 1.0 {
+                (f64::midpoint(a[0], b[0]), dx.abs() / 2.0 + EDGE + 1.0)
+            } else {
+                let t = ((row - a[1]) / dy).clamp(0.0, 1.0);
+                (a[0] + t * dx, EDGE * length / dy.abs() + EDGE + 1.0)
+            };
+            let Some((left, right)) = span(centre - half, centre + half, size[0]) else {
                 continue;
             };
-            let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
-            let length = dx.hypot(dy);
-            for y in top..=bottom {
-                let row = f64::from(y) + 0.5;
-                // Where the segment crosses this row, and how far either side its band can reach.
-                let (centre, half) = if dy.abs() < 1.0 {
-                    (f64::midpoint(a[0], b[0]), dx.abs() / 2.0 + radius + 1.0)
+            for x in left..=right {
+                let distance = distance_squared([f64::from(x) + 0.5, row], a, b);
+                // The innermost layer that covers the pixel, blended over it once.
+                let colour = if distance <= CORE * CORE {
+                    PINK
+                } else if distance <= EDGE * EDGE {
+                    WHITE
                 } else {
-                    let t = ((row - a[1]) / dy).clamp(0.0, 1.0);
-                    (a[0] + t * dx, radius * length / dy.abs() + radius + 1.0)
-                };
-                let Some((left, right)) = span(centre - half, centre + half, size[0]) else {
                     continue;
                 };
-                for x in left..=right {
-                    let distance = distance_squared([f64::from(x) + 0.5, row], a, b);
-                    if distance.is_nan() || distance > radius * radius {
-                        continue;
-                    }
-                    let at =
-                        usize::try_from((u64::from(y) * u64::from(size[0]) + u64::from(x)) * 3)
-                            .expect("a pixel inside the image");
-                    rgb[at..at + 3].copy_from_slice(&colour);
-                    bounds = Some(bounds.map_or(
-                        [x, y, x + 1, y + 1],
-                        |[left, top, right, bottom]| {
-                            [left.min(x), top.min(y), right.max(x + 1), bottom.max(y + 1)]
-                        },
-                    ));
+                let at = usize::try_from((u64::from(y) * u64::from(size[0]) + u64::from(x)) * 3)
+                    .expect("a pixel inside the image");
+                for (pixel, ink) in rgb[at..at + 3].iter_mut().zip(colour) {
+                    #[expect(
+                        clippy::as_conversions,
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "a blend of two u8 values with a fraction between them"
+                    )]
+                    let blended =
+                        (f64::from(*pixel) * (1.0 - alpha) + f64::from(ink) * alpha).round() as u8;
+                    *pixel = blended;
                 }
+                bounds = Some(
+                    bounds.map_or([x, y, x + 1, y + 1], |[left, top, right, bottom]| {
+                        [left.min(x), top.min(y), right.max(x + 1), bottom.max(y + 1)]
+                    }),
+                );
             }
         }
     }

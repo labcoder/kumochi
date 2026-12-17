@@ -13,7 +13,7 @@ const RECORD_WORDS: usize = 16;
 /// Bytes per encoded record.
 pub(super) const RECORD_BYTES: usize = RECORD_WORDS * 4;
 /// The vertex stride: `VERTEX_WORDS` of four bytes.
-const VERTEX_STRIDE: u64 = 28;
+const VERTEX_STRIDE: u64 = 32;
 /// The hold line's record slot, past every slot a frame's pictures use.
 #[expect(
     clippy::as_conversions,
@@ -366,7 +366,8 @@ pub(super) fn pipeline(
         zero_initialize_workgroup_memory: false,
     };
     let attributes = wgpu::vertex_attr_array![
-        0 => Float32x2, 1 => Float32, 2 => Float32, 3 => Float32, 4 => Float32, 5 => Uint32
+        0 => Float32x2, 1 => Float32, 2 => Float32, 3 => Float32, 4 => Float32, 5 => Uint32,
+        6 => Float32
     ];
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: None,

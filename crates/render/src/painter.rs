@@ -222,9 +222,11 @@ impl Painter {
     /// The hold's line as last set; none without one.
     #[must_use]
     pub fn line(&self) -> Option<Line<'_>> {
-        self.line
-            .get()
-            .map(|(points, width)| Line { points, width })
+        self.line.get().map(|(points, alphas, width)| Line {
+            points,
+            alphas,
+            width,
+        })
     }
 
     /// Asks for one tick at the next refresh.

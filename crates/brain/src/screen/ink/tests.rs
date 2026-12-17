@@ -1,4 +1,4 @@
-use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
+use kumochi_protocol::geometry::{PathPoint, PhysicalPoint, PhysicalRect};
 
 use super::{InkBounds, PINK, WHITE, paint};
 
@@ -15,8 +15,11 @@ fn blank(size: [u32; 2]) -> (Vec<u8>, PhysicalRect) {
     )
 }
 
-fn points(path: &[[i32; 2]]) -> Vec<PhysicalPoint> {
-    path.iter().copied().map(PhysicalPoint).collect()
+fn points(path: &[[i32; 2]]) -> Vec<PathPoint> {
+    path.iter()
+        .copied()
+        .map(|at| PathPoint::opaque(PhysicalPoint(at)))
+        .collect()
 }
 
 /// Every pixel of `colour`, by position.
@@ -54,6 +57,37 @@ fn within(size: [u32; 2], a: [f64; 2], b: [f64; 2], radius: f64) -> Vec<[u32; 2]
             (p[0] - a[0] - t * dx).powi(2) + (p[1] - a[1] - t * dy).powi(2) <= radius * radius
         })
         .collect()
+}
+
+/// A faded segment is blended towards what it covers, and one faded out paints nothing.
+/// Mutation: paint every segment opaque.
+#[test]
+fn a_faded_segment_blends_and_a_vanished_one_paints_nothing() {
+    let path = |alpha| {
+        [
+            PathPoint {
+                at: PhysicalPoint([4, 10]),
+                alpha,
+            },
+            PathPoint {
+                at: PhysicalPoint([32, 10]),
+                alpha,
+            },
+        ]
+    };
+    let (mut rgb, region) = blank([40, 24]);
+    paint(&mut rgb, [40, 24], region, &path(128)).expect("a painted line");
+    // A core pixel at the middle of the line: half the pink over the blank image.
+    let at = (10 * 40 + 18) * 3;
+    assert_eq!(rgb[at..at + 3], [128, 10, 74]);
+    assert!(
+        coloured(&rgb, 40, PINK).is_empty(),
+        "nothing at full strength"
+    );
+
+    let (mut rgb, region) = blank([40, 24]);
+    assert_eq!(paint(&mut rgb, [40, 24], region, &path(0)), None);
+    assert!(rgb.iter().all(|byte| *byte == 0), "nothing painted");
 }
 
 #[test]
@@ -160,9 +194,9 @@ fn a_full_path_between_the_corners_stays_inside_a_scaled_image() {
     let path: Vec<_> = (0..2_048)
         .map(|index| {
             if index % 2 == 0 {
-                PhysicalPoint([-2560, 0])
+                PathPoint::opaque(PhysicalPoint([-2560, 0]))
             } else {
-                PhysicalPoint([-1, 1439])
+                PathPoint::opaque(PhysicalPoint([-1, 1439]))
             }
         })
         .collect();

@@ -74,13 +74,20 @@ pub struct Swap {
 pub struct Line<'a> {
     /// Its points in target pixels, at most [`ROUND_POINTS`].
     pub points: &'a [[f32; 2]],
+    /// Each point's fade, 0 to 255, in step with `points`.
+    pub alphas: &'a [u8],
     /// Its edge's width, at most [`ROUND_WIDTH`]; its core is three fifths of that.
     pub width: f32,
 }
 
+/// A hold line as a buffer keeps it: its points, their fade and its width.
+pub(crate) type LineView<'a> = (&'a [[f32; 2]], &'a [u8], f32);
+
 /// A hold's line in a buffer reserved once, and the revision each change moves.
 pub(crate) struct LineBuf {
     points: Vec<[f32; 2]>,
+    /// Each point's fade, in step with `points`.
+    alphas: Vec<u8>,
     /// None while there is no line.
     width: Option<f32>,
     revision: u64,
@@ -99,6 +106,7 @@ impl LineBuf {
     pub(crate) fn with_capacity(points: usize) -> Self {
         Self {
             points: Vec::with_capacity(points),
+            alphas: Vec::with_capacity(points),
             width: None,
             revision: 0,
         }
@@ -109,33 +117,38 @@ impl LineBuf {
     pub(crate) fn set(&mut self, line: Option<Line<'_>>) -> bool {
         let line = line.filter(|line| {
             line.points.len() <= ROUND_POINTS
+                && line.alphas.len() == line.points.len()
                 && (0.0..=ROUND_WIDTH).contains(&line.width)
                 && line.points.iter().flatten().all(|at| at.is_finite())
         });
-        if self.get() == line.map(|line| (line.points, line.width)) {
+        if self.get() == line.map(|line| (line.points, line.alphas, line.width)) {
             return false;
         }
         self.points.clear();
         self.points
             .extend_from_slice(line.map_or(&[][..], |line| line.points));
+        self.alphas.clear();
+        self.alphas
+            .extend_from_slice(line.map_or(&[][..], |line| line.alphas));
         self.width = line.map(|line| line.width);
         self.revision += 1;
         true
     }
 
-    /// The line's points and width; none without one.
-    pub(crate) fn get(&self) -> Option<(&[[f32; 2]], f32)> {
-        self.width.map(|width| (&self.points[..], width))
+    /// The line's points, their fade and its width; none without one.
+    pub(crate) fn get(&self) -> Option<LineView<'_>> {
+        self.width
+            .map(|width| (&self.points[..], &self.alphas[..], width))
     }
 
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }
 
-    /// The bytes its points really reserve.
+    /// The bytes its points and their fade really reserve.
     #[cfg(test)]
     pub(crate) fn reserved(&self) -> usize {
-        self.points.capacity() * size_of::<[f32; 2]>()
+        self.points.capacity() * size_of::<[f32; 2]>() + self.alphas.capacity()
     }
 }
 
@@ -163,7 +176,7 @@ impl FrameBuf {
     pub const BYTES: usize = size_of::<Self>()
         + PICTURES * size_of::<Picture>()
         + RECORDS * size_of::<Record>()
-        + ROUND_POINTS * size_of::<[f32; 2]>();
+        + ROUND_POINTS * (size_of::<[f32; 2]>() + size_of::<u8>());
     /// Bytes one of the stage's lists reserves.
     pub(crate) const STAGE_BYTES: usize =
         size_of::<Self>() + UPLOADED * size_of::<Picture>() + STAGE_RECORDS * size_of::<Record>();
@@ -205,6 +218,8 @@ impl FrameBuf {
     pub(crate) fn set_line(&mut self, line: &LineBuf) {
         self.line.points.clear();
         self.line.points.extend_from_slice(&line.points);
+        self.line.alphas.clear();
+        self.line.alphas.extend_from_slice(&line.alphas);
         self.line.width = line.width;
         self.line.revision = line.revision;
     }
@@ -369,6 +384,7 @@ impl FrameBuf {
             + self.pictures.capacity() * size_of::<Picture>()
             + self.records.capacity() * size_of::<Record>()
             + self.line.points.capacity() * size_of::<[f32; 2]>()
+            + self.line.alphas.capacity()
     }
 }
 

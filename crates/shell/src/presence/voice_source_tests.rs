@@ -2416,7 +2416,7 @@ fn the_native_callback_reads_the_pointer_at_recognition_and_when_the_keys_come_u
 ) {
     use super::super::screen_hold_tests::{luna, on, screen_ready};
     use crate::platform::cursor_fixture;
-    use kumochi_protocol::geometry::{PhysicalPoint, PointerPath, ReleasePointer};
+    use kumochi_protocol::geometry::{PathPoint, PhysicalPoint, PointerPath, ReleasePointer};
 
     const ORIGIN: [i32; 2] = [1_613, 977];
     const MOVED: [i32; 2] = [1_777, 1_013];
@@ -2463,9 +2463,9 @@ fn the_native_callback_reads_the_pointer_at_recognition_and_when_the_keys_come_u
         Some((
             ReleasePointer(PhysicalPoint(RELEASED)),
             PointerPath(vec![
-                PhysicalPoint(ORIGIN),
-                PhysicalPoint(MOVED),
-                PhysicalPoint(RELEASED)
+                PathPoint::opaque(PhysicalPoint(ORIGIN)),
+                PathPoint::opaque(PhysicalPoint(MOVED)),
+                PathPoint::opaque(PhysicalPoint(RELEASED))
             ])
         ))
     );

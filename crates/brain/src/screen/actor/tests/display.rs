@@ -1,8 +1,8 @@
-use kumochi_protocol::geometry::PointerPath;
+use kumochi_protocol::geometry::{PathPoint, PointerPath};
 
 use super::*;
 
-fn display(id: u64, point: PhysicalPoint, ink: Vec<PhysicalPoint>) -> Request {
+fn display(id: u64, point: PhysicalPoint, ink: Vec<PathPoint>) -> Request {
     Request::Display {
         key: key(id),
         ticket: TicketWire::new(CaptureId(id), id, [91; 16], 30_000, FAR),
@@ -17,7 +17,11 @@ fn a_display_frame_commits_with_its_monitors_bounds() {
     let rig = Rig::start(None, None, None);
     rig.send(
         1,
-        &display(1, PhysicalPoint([1, 1]), vec![PhysicalPoint([2, 2]); 2]),
+        &display(
+            1,
+            PhysicalPoint([1, 1]),
+            vec![PathPoint::opaque(PhysicalPoint([2, 2])); 2],
+        ),
     );
     let (request, reply) = rig.reply();
     let Reply::Acquired(actual, meta) = reply else {
@@ -35,7 +39,7 @@ fn a_display_frame_commits_with_its_monitors_bounds() {
 fn a_sealed_display_paints_the_path_its_request_carried() {
     let rig = Rig::start(None, None, None);
     // The fake's 4×3 frame is its monitor at one image pixel per physical pixel, from x = -4.
-    let corner = PhysicalPoint([-4, 0]);
+    let corner = PathPoint::opaque(PhysicalPoint([-4, 0]));
     rig.send(1, &display(1, PhysicalPoint([1, 1]), vec![corner, corner]));
     assert!(matches!(rig.reply(), (1, Reply::Acquired(..))));
     assert_eq!(rig.reply(), (1, Reply::Complete(key(1))));
@@ -84,12 +88,16 @@ fn a_display_ticket_is_spent_once_and_an_older_one_is_stale() {
 #[test]
 fn a_path_over_the_limit_is_refused_and_still_spends_its_ticket() {
     let rig = Rig::start(None, None, None);
-    let over = vec![PhysicalPoint([1, 1]); kumochi_protocol::geometry::MAX_PATH_POINTS + 1];
+    let over = vec![
+        PathPoint::opaque(PhysicalPoint([1, 1]));
+        kumochi_protocol::geometry::MAX_PATH_POINTS + 1
+    ];
     rig.send(1, &display(1, PhysicalPoint([1, 1]), over));
     assert_eq!(rig.reply(), (1, Reply::Refused(Refusal::Invalid)));
     rig.send(2, &display(1, PhysicalPoint([1, 1]), Vec::new()));
     assert_eq!(rig.reply(), (2, Reply::Refused(Refusal::Reused)));
-    let full = vec![PhysicalPoint([1, 1]); kumochi_protocol::geometry::MAX_PATH_POINTS];
+    let full =
+        vec![PathPoint::opaque(PhysicalPoint([1, 1])); kumochi_protocol::geometry::MAX_PATH_POINTS];
     rig.send(3, &display(3, PhysicalPoint([1, 1]), full));
     assert!(matches!(rig.reply(), (3, Reply::Acquired(..))));
     assert_eq!(rig.reply(), (3, Reply::Complete(key(3))));

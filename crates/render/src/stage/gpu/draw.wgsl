@@ -37,6 +37,7 @@ struct Corner {
     @location(3) reveal: f32,
     @location(4) weight: f32,
     @location(5) piece: u32,
+    @location(6) fade: f32,
 }
 
 struct Sample {
@@ -47,6 +48,7 @@ struct Sample {
     @location(3) @interpolate(flat, first) skip: f32,
     @location(4) @interpolate(flat, first) piece: u32,
     @location(5) @interpolate(flat, first) record: u32,
+    @location(6) @interpolate(linear, sample) fade: f32,
 }
 
 @vertex
@@ -64,6 +66,7 @@ fn vertex(corner: Corner, @builtin(instance_index) record: u32) -> Sample {
         corner.skip,
         corner.piece,
         record,
+        corner.fade,
     );
 }
 
@@ -103,7 +106,7 @@ fn fragment(s: Sample) -> @location(0) vec4<f32> {
         let over = select(r.over.xyz, piece.color.xyz, (piece.flags & HALO) != 0u);
         color = vec4(over, r.over.w * piece.color.w);
     }
-    let alpha = clamp(color.w * r.place.z, 0.0, 1.0);
+    let alpha = clamp(color.w * r.place.z * s.fade, 0.0, 1.0);
     return vec4(color.xyz * alpha, alpha);
 }
 

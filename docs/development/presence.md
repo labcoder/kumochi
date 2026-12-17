@@ -943,6 +943,12 @@ painter's numbers; the shell's `presence/ink.rs` builds the strokes from them.
   it, so on a 2,560 by 1,440 display the line is 6 physical pixels of pink inside 10 of white.
   Neither crate sees the other's numbers: the brain's test and the shell's stroke test pin the
   same literals, and a core-side pin comes with the first NativeShell consumer.
+- **The fade.** A point's alpha falls linearly from opaque to nothing over 1,500 ms of the
+  frame's clock (`input/path.rs`'s `FADE` and `alpha`), so the trail clears about a second and a
+  half after it was drawn. `Sampler::faded` yields them for the painter on every frame, since the
+  clock moves them even when the line doesn't change, and `Sampler::finish` reads them at the
+  clock of the last sampled frame, so the release carries what was drawn. The painter
+  interpolates a fade along each segment and the brain blends the picture's ink by it.
 - **What a frame costs.** GPUI takes each path by value, so the line is two exactly sized
   allocations per frame, handed to GPUI like every other stroke in the overlay. A line that
   needs more vertices than the stroke scratch holds is refused, not grown.

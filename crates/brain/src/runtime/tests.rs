@@ -141,7 +141,7 @@ fn a_clear_that_cant_be_purged_here_is_answered_as_cleanup_unsupported() {
 
 #[test]
 fn a_screen_holds_controls_never_become_coordinator_input() {
-    use kumochi_protocol::geometry::{PhysicalPoint, PointerPath, ReleasePointer};
+    use kumochi_protocol::geometry::{PathPoint, PhysicalPoint, PointerPath, ReleasePointer};
     use kumochi_protocol::message::{GestureId, LeaseGeneration};
     let gesture = GestureId(9);
     for message in [
@@ -158,7 +158,7 @@ fn a_screen_holds_controls_never_become_coordinator_input() {
             t_qpc: 2,
             excluded_qpc: 3,
             pointer: ReleasePointer(PhysicalPoint([-1, 2])),
-            path: PointerPath(vec![PhysicalPoint([-1, 2])]),
+            path: PointerPath(vec![PathPoint::opaque(PhysicalPoint([-1, 2]))]),
             notice: None,
         },
     ] {

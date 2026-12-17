@@ -260,6 +260,8 @@ pub(crate) struct Drawings {
     line: Option<Sampler>,
     /// The line's points as the painter takes them, reserved once.
     points: Vec<[f32; 2]>,
+    /// Each point's fade, in step with `points`, reserved once.
+    alphas: Vec<u8>,
     /// Where the pointer is, and the primary display the host covers.
     pub(crate) cursor: fn() -> Option<PhysicalPoint>,
     pub(crate) primary: fn() -> Option<(PhysicalRect, f32)>,
@@ -322,6 +324,7 @@ impl Drawings {
             presented: None,
             line: None,
             points: Vec::with_capacity(ROUND_POINTS),
+            alphas: Vec::with_capacity(ROUND_POINTS),
             cursor: Os::cursor,
             primary: Os::primary_display,
             relay,
@@ -538,13 +541,25 @@ impl Drawings {
         let Some(sampler) = self.line.as_mut() else {
             return false;
         };
-        if (self.cursor)().is_some_and(|point| sampler.sample(point, now)) {
-            let line = sampler.line();
-            self.points.clear();
-            self.points.extend(line.iter().map(|at| [at.x, at.y]));
+        if let Some(point) = (self.cursor)() {
+            sampler.sample(point, now);
+        }
+        // The fade moves with the clock alone, so the painter is handed the line every frame.
+        self.alphas.clear();
+        self.alphas.extend(sampler.faded(now));
+        let line = sampler.line();
+        self.points.clear();
+        self.points.extend(line.iter().map(|at| [at.x, at.y]));
+        if self.points.is_empty() {
+            self.painter.set_line(None);
+        } else {
             let width = 2.0 * EDGE * shrink(sampler.display());
-            let points = &self.points;
-            self.painter.set_line(Some(Line { points, width }));
+            let (points, alphas) = (&self.points, &self.alphas);
+            self.painter.set_line(Some(Line {
+                points,
+                alphas,
+                width,
+            }));
         }
         true
     }

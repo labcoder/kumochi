@@ -13,7 +13,7 @@ use kumochi_protocol::geometry::{MAX_PATH_POINTS, PhysicalPoint, PointerPath};
 use kumochi_protocol::message::GestureId;
 use kumochi_scene::geom::Vec2;
 
-use crate::input::path::PathRecorder;
+use crate::input::path::{PathRecorder, alpha};
 
 /// The painter's colours.
 pub const PINK: [u8; 3] = [255, 20, 147];
@@ -57,6 +57,11 @@ pub struct Sampler {
     /// The recorder's points and then the pointer's own place, as the overlay strokes them,
     /// copied only when either changes.
     line: Vec<Vec2>,
+    /// When each point of `line` was drawn, so its alpha can follow the frame's clock.
+    stamps: Vec<Instant>,
+    /// The clock of the last frame sampled: the release reads the alphas at it, so the picture
+    /// carries the line the user last saw.
+    frame: Instant,
 }
 
 impl Sampler {
@@ -65,6 +70,8 @@ impl Sampler {
             gesture,
             recorder,
             line: Vec::with_capacity(MAX_PATH_POINTS),
+            stamps: Vec::with_capacity(MAX_PATH_POINTS),
+            frame: Instant::now(),
         }
     }
 
@@ -75,6 +82,7 @@ impl Sampler {
     /// Records where the pointer is at `now`. True when the line changed and the overlay must
     /// repaint: a point was kept, or the pointer the line ends at moved.
     pub fn sample(&mut self, point: PhysicalPoint, now: Instant) -> bool {
+        self.frame = now;
         let end = self.recorder.end();
         let changed = self.recorder.sample(point, now) || self.recorder.end() != end;
         if changed {
@@ -84,8 +92,21 @@ impl Sampler {
             self.line.clear();
             self.line
                 .extend(points.iter().copied().chain(end).map(centre));
+            self.stamps.clear();
+            self.stamps.extend_from_slice(self.recorder.stamps());
+            if end.is_some() {
+                self.stamps.push(now);
+            }
         }
         changed
+    }
+
+    /// The alpha each point of [`Self::line`] is drawn at at `now`, oldest first: the fade takes
+    /// a point from opaque to nothing over [`crate::input::path::FADE`].
+    pub fn faded(&self, now: Instant) -> impl Iterator<Item = u8> + '_ {
+        self.stamps
+            .iter()
+            .map(move |stamp| alpha(now.saturating_duration_since(*stamp)))
     }
 
     /// The line so far, in physical pixels from the primary display's origin, which is the
@@ -102,7 +123,7 @@ impl Sampler {
     /// Stops sampling and gives the path a release carries, which ends at `pointer`: where
     /// the pointer was when the keys came up.
     pub fn finish(self, pointer: PhysicalPoint) -> PointerPath {
-        self.recorder.finish(pointer)
+        self.recorder.finish(pointer, self.frame)
     }
 }
 

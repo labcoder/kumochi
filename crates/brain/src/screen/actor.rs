@@ -5,7 +5,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::time::Instant;
 
 use kumochi_protocol::frame;
-use kumochi_protocol::geometry::{PhysicalPoint, PointerPath};
+use kumochi_protocol::geometry::{PathPoint, PhysicalPoint, PointerPath};
 use serde::{Deserialize, Serialize};
 
 use super::capture::{Capturer, Deadline, Failure, Screen};
@@ -180,7 +180,7 @@ struct Capture {
     key: Key,
     ticket: TicketWire,
     received: Instant,
-    ink: Vec<PhysicalPoint>,
+    ink: Vec<PathPoint>,
     expired: bool,
 }
 

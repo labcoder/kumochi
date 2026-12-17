@@ -7,26 +7,30 @@ use kumochi_shell_core::voice::line::{CORE, EDGE, PINK, WHITE};
 
 use super::painter::{presenter_of, shown_host};
 use crate::{
-    FrameBuf, Line, Painter, Renderer,
+    FrameBuf, Line, Mesh, Painter, Renderer,
     limits::{FRAME_BUFFERS, ROUND_POINTS, ROUND_WIDTH},
     stage::{HOLD_LINE, LineBuf},
 };
 
 const POINTS: [[f32; 2]; 3] = [[1.0, 2.0], [5.0, 2.0], [5.0, 6.0]];
+const ALPHAS: [u8; 3] = [255, 128, 0];
 
 fn line() -> Line<'static> {
     Line {
         points: &POINTS,
+        alphas: &ALPHAS,
         width: 4.0,
     }
 }
 
 /// What a frame carries of the line: its revision, and its points and width.
-type Carried = (u64, Option<(Vec<[f32; 2]>, f32)>);
+type Carried = (u64, Option<(Vec<[f32; 2]>, Vec<u8>, f32)>);
 
 fn carried(buf: &FrameBuf) -> Carried {
     let line = buf.line();
-    let got = line.get().map(|(points, width)| (points.to_vec(), width));
+    let got = line
+        .get()
+        .map(|(points, alphas, width)| (points.to_vec(), alphas.to_vec(), width));
     (line.revision(), got)
 }
 
@@ -36,6 +40,71 @@ fn carried(buf: &FrameBuf) -> Carried {
 fn the_stage_s_line_is_the_sampler_s_colours_and_widths() {
     let rgb = |[red, green, blue]: [u8; 3]| u32::from_be_bytes([0, red, green, blue]);
     assert_eq!(HOLD_LINE, [(rgb(WHITE), 1.0), (rgb(PINK), CORE / EDGE)]);
+}
+
+/// The fade each point was given reaches the line's vertices, clamped to its ends.
+/// Mutation: drop the fade from the vertices.
+#[test]
+fn the_line_s_fade_reaches_its_vertices() {
+    let mut mesh = Mesh::new();
+    mesh.hold_line(&POINTS, &ALPHAS, 4.0)
+        .expect("the line builds");
+    let fades: Vec<f32> = mesh.vertices().iter().map(|vertex| vertex.fade).collect();
+    for alpha in ALPHAS {
+        let fade = f32::from(alpha) / 255.0;
+        assert!(
+            fades.iter().any(|at| (at - fade).abs() < 1e-6),
+            "{fade} is drawn"
+        );
+    }
+    assert!(fades.iter().all(|fade| (0.0..=1.0).contains(fade)));
+}
+
+/// The join is one tessellated stroke, not overlapping capsules: no piece covers a point of the
+/// line twice, so a faded joint is not blended twice. Mutation: stroke each pair on its own.
+#[test]
+fn no_piece_paints_the_line_twice() {
+    let mut mesh = Mesh::new();
+    mesh.hold_line(&POINTS, &ALPHAS, 4.0)
+        .expect("the line builds");
+    let covers = |piece: u32, point: [f32; 2]| {
+        mesh.indices()
+            .chunks(3)
+            .filter(|triangle| {
+                let Ok(corners) = <[u32; 3]>::try_from(*triangle) else {
+                    return false;
+                };
+                let corners = corners.map(|corner| {
+                    let vertex = &mesh.vertices()[usize::try_from(corner).expect("an index")];
+                    (vertex.piece, vertex.at)
+                });
+                corners.iter().all(|(of, _)| *of == piece)
+                    && inside(point, corners.map(|(_, at)| at))
+            })
+            .count()
+    };
+    // Points on the line's own middle, on both segments and either side of the join.
+    for point in [[3.0, 2.0], [4.5, 2.0], [5.0, 2.5], [5.0, 4.0]] {
+        for piece in [0, 1] {
+            assert!(
+                covers(piece, point) <= 1,
+                "{point:?} is painted twice by piece {piece}"
+            );
+        }
+    }
+}
+
+/// Whether `point` is inside the triangle `corners`, its edges excluded.
+fn inside(point: [f32; 2], corners: [[f32; 2]; 3]) -> bool {
+    let side = |a: [f32; 2], b: [f32; 2]| {
+        (b[0] - a[0]) * (point[1] - a[1]) - (b[1] - a[1]) * (point[0] - a[0])
+    };
+    let edges = [
+        side(corners[0], corners[1]),
+        side(corners[1], corners[2]),
+        side(corners[2], corners[0]),
+    ];
+    edges.iter().all(|edge| *edge > 0.0) || edges.iter().all(|edge| *edge < 0.0)
 }
 
 #[test]
@@ -55,7 +124,7 @@ fn every_frame_carries_the_line_and_only_a_change_moves_it_and_owes_a_frame() {
         let frame = inbox.frame().expect("a frame is queued");
         seen.push((carried(&frame.buf), painter.owed()));
     }
-    let first = (1, Some((POINTS.to_vec(), 4.0)));
+    let first = (1, Some((POINTS.to_vec(), ALPHAS.to_vec(), 4.0)));
     assert_eq!(
         seen,
         vec![(first, false); FRAME_BUFFERS],
@@ -63,6 +132,7 @@ fn every_frame_carries_the_line_and_only_a_change_moves_it_and_owes_a_frame() {
     );
     painter.set_line(Some(Line {
         points: &POINTS[..2],
+        alphas: &ALPHAS[..2],
         width: 4.0,
     }));
     assert!(painter.owed(), "a changed line owes a frame");
@@ -71,17 +141,23 @@ fn every_frame_carries_the_line_and_only_a_change_moves_it_and_owes_a_frame() {
 #[test]
 fn a_line_past_the_round_caps_is_no_line_and_one_at_them_is_carried_whole() {
     let at_caps = vec![[3.0, 4.0]; ROUND_POINTS];
+    let fades = vec![200; ROUND_POINTS];
     let over = vec![[3.0, 4.0]; ROUND_POINTS + 1];
     let mut line = LineBuf::with_capacity(ROUND_POINTS);
     let mut buf = FrameBuf::new();
     assert!(line.set(Some(Line {
         points: &at_caps,
+        alphas: &fades,
         width: ROUND_WIDTH,
     })));
     buf.set_line(&line);
-    assert_eq!(buf.line().get(), Some((&at_caps[..], ROUND_WIDTH)));
+    assert_eq!(
+        buf.line().get(),
+        Some((&at_caps[..], &fades[..], ROUND_WIDTH))
+    );
     assert!(line.set(Some(Line {
         points: &over,
+        alphas: &fades,
         width: ROUND_WIDTH,
     })));
     buf.set_line(&line);
@@ -93,6 +169,7 @@ fn a_line_past_the_round_caps_is_no_line_and_one_at_them_is_carried_whole() {
     for width in [ROUND_WIDTH + 0.5, -1.0, f32::NAN] {
         let refused = Line {
             points: &POINTS,
+            alphas: &ALPHAS,
             width,
         };
         assert!(!line.set(Some(refused)), "a width off the caps is no line");
@@ -100,6 +177,7 @@ fn a_line_past_the_round_caps_is_no_line_and_one_at_them_is_carried_whole() {
     for at in [f32::NAN, f32::INFINITY] {
         let refused = Line {
             points: &[[1.0, 2.0], [at, 3.0]],
+            alphas: &[255, 255],
             width: 4.0,
         };
         assert!(!line.set(Some(refused)), "a point not finite is no line");
@@ -114,17 +192,20 @@ fn no_debug_output_carries_the_line_s_points() {
     let mut painter = Painter::with(renderer);
     painter.set_line(Some(Line {
         points: &marked,
+        alphas: &[255; 3],
         width: 4.0,
     }));
     let mut line = LineBuf::with_capacity(ROUND_POINTS);
     line.set(Some(Line {
         points: &marked,
+        alphas: &[255; 3],
         width: 4.0,
     }));
     let mut buf = FrameBuf::new();
     buf.set_line(&line);
     let public = Line {
         points: &marked,
+        alphas: &[255; 3],
         width: 4.0,
     };
     let printed = format!("{painter:?} {painter:#?} {buf:?} {buf:#?} {line:?} {public:?}");
@@ -160,9 +241,9 @@ mod device {
 
     const BUDGET: u64 = 64 * 1024 * 1024;
     /// A device's charge at open, worked by hand: 6,001 records of 64 bytes, and the line's slot
-    /// of an edge and a core, each 19 vertices of 28 bytes and 60 indices of 4 a point for 2,048
+    /// of an edge and a core, each 19 vertices of 32 bytes and 60 indices of 4 a point for 2,048
     /// points, and 2 pieces of 32.
-    const OPEN: u64 = 6_001 * 64 + 2 * 19 * 2_048 * 28 + 2 * 60 * 2_048 * 4 + 2 * 32;
+    const OPEN: u64 = 6_001 * 64 + 2 * 19 * 2_048 * 32 + 2 * 60 * 2_048 * 4 + 2 * 32;
     const BLUE: [u8; 4] = [0xFF, 0x00, 0x00, 0xFF];
     /// The core's pink, 0xFF1493, as `[B, G, R, A]`.
     const PINK: [u8; 4] = [0x93, 0x14, 0xFF, 0xFF];
@@ -207,7 +288,7 @@ mod device {
             });
             assert_eq!(listed, Ok(true));
         }
-        mesh.hold_line(&[[0.0, 4.0], [8.0, 4.0]], 4.0)
+        mesh.hold_line(&[[0.0, 4.0], [8.0, 4.0]], &[255, 255], 4.0)
             .expect("the line builds");
         gpu.write_line(&mesh).expect("the line is written");
         let target = gpu.target(8, 8).expect("a target");
@@ -257,7 +338,7 @@ mod device {
             })
             .collect();
         let mut mesh = Mesh::new();
-        mesh.hold_line(&zigzag, ROUND_WIDTH)
+        mesh.hold_line(&zigzag, &vec![255; ROUND_POINTS], ROUND_WIDTH)
             .expect("a line at the caps builds");
         gpu.write_line(&mesh).expect("and fits the slot");
         assert_eq!(
@@ -267,7 +348,8 @@ mod device {
         );
         let over = vec![[0.0, 0.0]; ROUND_POINTS + 1];
         assert!(
-            mesh.hold_line(&over, ROUND_WIDTH).is_err(),
+            mesh.hold_line(&over, &vec![255; ROUND_POINTS + 1], ROUND_WIDTH)
+                .is_err(),
             "one more is refused"
         );
     }
@@ -390,6 +472,7 @@ mod device {
         let first = slot(&mut rig);
         line.set(Some(Line {
             points: &super::POINTS[..2],
+            alphas: &super::ALPHAS[..2],
             width: 4.0,
         }));
         trace();
