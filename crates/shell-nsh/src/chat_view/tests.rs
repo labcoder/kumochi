@@ -285,7 +285,7 @@ impl Mounted {
                 );
             }
         });
-        chat.fixture_input(Input::Enter);
+        chat.fixture_input(&Input::Enter);
         let (changes, feed) = async_channel::unbounded();
         let (send, inputs) = async_channel::unbounded();
         let connections = Rc::new(Cell::new(0));
@@ -606,7 +606,7 @@ impl Mounted {
                 edge, expected,
                 "an unmarked cell still reports the reader's edge"
             );
-            self.chat.fixture_input(input);
+            self.chat.fixture_input(&input);
             input = self
                 .inputs
                 .try_recv()
@@ -624,7 +624,7 @@ impl Mounted {
             self.inputs.is_empty(),
             "no duplicate reading for this scroll"
         );
-        self.chat.fixture_input(input);
+        self.chat.fixture_input(&input);
         at
     }
 
@@ -646,7 +646,7 @@ impl Mounted {
             self.inputs.is_empty(),
             "no anchor until fresh geometry arrives"
         );
-        self.chat.fixture_input(input);
+        self.chat.fixture_input(&input);
     }
 
     fn stale_size_reading(&mut self, sample: ReaderScrollEvent) -> HistoryAnchor {
@@ -1274,7 +1274,7 @@ fn latest_returns_to_the_true_end_without_following_a_reader_near_it() {
     m.press("Kumo is answering ↓");
     let input = m.inputs.try_recv().expect("Latest requests the true end");
     assert!(matches!(input, Input::Latest));
-    m.chat.fixture_input(input);
+    m.chat.fixture_input(&input);
     assert!(
         m.inputs.is_empty(),
         "one request to return to the newest page"
@@ -1297,7 +1297,7 @@ fn latest_returns_to_the_true_end_without_following_a_reader_near_it() {
         .try_recv()
         .expect("Latest changes the history owner's reading intent");
     assert!(matches!(input, Input::Latest));
-    m.chat.fixture_input(input);
+    m.chat.fixture_input(&input);
     m.chat.fixture_update(|threads, _| {
         assert!(
             threads.requests().is_empty(),
@@ -1370,7 +1370,7 @@ fn arrived(m: &mut Mounted) {
         panic!("arriving at the end follows it");
     };
     assert!(m.inputs.is_empty(), "one arrival");
-    m.chat.fixture_input(input);
+    m.chat.fixture_input(&input);
 }
 
 struct ThumbHost {
@@ -1609,7 +1609,7 @@ fn a_failed_history_read_offers_retry_until_the_page_is_read_or_history_goes_off
     let retry = m.inputs.try_recv().expect("Try again retries history");
     assert!(matches!(retry, Input::Retry));
     assert!(m.inputs.is_empty());
-    m.chat.fixture_input(retry);
+    m.chat.fixture_input(&retry);
     m.change(Change::Publish);
     assert_eq!(m.words(), ["Loading messages…"]);
     m.chat
@@ -1876,7 +1876,7 @@ fn an_unmarked_native_gesture_remeasures_before_the_scroll_report_and_keeps_its_
     );
     while let Ok(input) = m.inputs.try_recv() {
         assert!(!matches!(input, Input::Scrolled(_, Reading::Following, _)));
-        m.chat.fixture_input(input);
+        m.chat.fixture_input(&input);
     }
     check_unmarked_gestures_in_stored_answer(&mut m);
 }
@@ -1969,7 +1969,7 @@ fn two_unmeasured_gestures_across_a_row_boundary_cannot_advance_the_verified_fal
         assert!(
             matches!(input, Input::Scrolled(map, Reading::Paused, HistoryEdge::Inside) if map == mapping)
         );
-        m.chat.fixture_input(input);
+        m.chat.fixture_input(&input);
     }
     assert!(
         m.inputs.is_empty(),
@@ -2023,7 +2023,7 @@ fn page_down_walks_an_evicted_edge_but_follows_at_the_true_end() {
             ),
             "PageDown at the true end cannot pause the reader"
         );
-        m.chat.fixture_input(input);
+        m.chat.fixture_input(&input);
     }
     m.chat.fixture_update(|_, runs| {
         runs.apply_state(RunId(7), MAIN, Phase::Answering, None);
@@ -2077,7 +2077,7 @@ fn page_down_walks_an_evicted_edge_but_follows_at_the_true_end() {
                         "PageDown cannot request older history"
                     );
                 }
-                m.chat.fixture_input(input);
+                m.chat.fixture_input(&input);
             }
             if let Some(reading) = edge_reading {
                 return reading;
@@ -2152,7 +2152,7 @@ fn older_pages_through_a_short_notice_only_window_then_a_short_message_window() 
         input,
         Input::Scrolled(_, Reading::Paused, HistoryEdge::Older)
     ));
-    m.chat.fixture_input(input);
+    m.chat.fixture_input(&input);
     m.chat
         .fixture_update(|threads, _| reply(threads, &older(Some(80)), 79..=79, Some(79)));
     m.change(Change::Publish);
@@ -2177,7 +2177,7 @@ fn older_pages_through_a_short_notice_only_window_then_a_short_message_window() 
             )
         );
         assert!(m.inputs.is_empty(), "one receipt at each stage");
-        m.chat.fixture_input(input);
+        m.chat.fixture_input(&input);
     };
     accept(&mut m, HistoryEdge::Inside);
     m.press("Older messages");
@@ -2205,7 +2205,7 @@ fn retiring_hidden_chat_drops_mounted_history_and_live_text_without_a_display_fr
     });
     m.change(Change::Publish);
     m.change(Change::Active(false));
-    m.chat.fixture_input(Input::Leave);
+    m.chat.fixture_input(&Input::Leave);
     let sensitive = [
         "Row 7 with text that wraps at a narrow width.",
         "private preview",
@@ -2740,7 +2740,7 @@ pub(crate) fn stored_chat(events: &[(PageEventKind, &str)]) -> Chat {
         threads.connected();
         threads.show_for(Some(MAIN));
     });
-    chat.fixture_input(Input::Enter);
+    chat.fixture_input(&Input::Enter);
     chat.fixture_update(|threads, _| page(threads, events));
     chat
 }

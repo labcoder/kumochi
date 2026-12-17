@@ -158,6 +158,7 @@ fn gate_control(message: &ControlToBrain) -> bool {
             | ControlToBrain::AudioOutputUnavailable { .. }
             | ControlToBrain::FocusHint { .. }
             | ControlToBrain::ScreenOfferFor(None)
+            | ControlToBrain::LinkPreview { .. }
     )
 }
 
@@ -203,6 +204,7 @@ fn reaches_out(message: &ControlToBrain) -> bool {
             | ControlToBrain::Connection(_)
             | ControlToBrain::GitHub(_)
             | ControlToBrain::Issue { .. }
+            | ControlToBrain::LinkPreview { .. }
     )
 }
 
@@ -340,6 +342,7 @@ pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, En
         | ControlToBrain::Connection(_)
         | ControlToBrain::Warm { .. }
         | ControlToBrain::ScreenOfferFor(_)
+        | ControlToBrain::LinkPreview { .. }
         // The typed screen owner records it first.
         | ControlToBrain::CancelPictured { .. } => None,
     })
@@ -452,6 +455,10 @@ impl Brain {
         }
         if let ControlToBrain::VoicePreview { request, action } = message {
             self.voice_preview(request, action, link)?;
+            return Ok(None);
+        }
+        if let ControlToBrain::LinkPreview { request, url } = &message {
+            link.preview_started(*request, url)?;
             return Ok(None);
         }
         let hold = self.hold_control(&message, link);

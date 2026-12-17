@@ -676,6 +676,12 @@ both use `foreground` at 75% opacity at rest and in full under the pointer or wi
 A press says Copied or Couldn't copy in the answer's note. On the pinned text view the button
 itself can't say it, and it has no focus ring of its own (OSC-1477).
 
+A link's context menu also offers Load preview: only that click starts a request for that link,
+and nothing is fetched before it. The brain loads it and the answer shows its title and
+description under the text, or Loading preview… while it waits and Preview unavailable when it
+couldn't load. The request is numbered on the open pair; an answer from another pair is dropped
+with its generation, and a disconnect forgets the requests still out.
+
 A token is named for its role, never its look or the component that first used it
 (`attention`, not `peach`). Dusk and Day define the same names. A new need adds its token to the
 file and to `Tone` or `Size` first, then uses it. Tests fail when NativeShell's reader reports

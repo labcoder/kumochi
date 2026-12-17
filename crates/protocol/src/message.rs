@@ -683,6 +683,15 @@ pub enum ControlToBrain {
     /// chat's own committed choice; none for the default. Answered by exactly one `ScreenHolds`.
     /// It authorizes nothing. Appended.
     ScreenOfferFor(Option<ScreenRecipient>),
+    /// The user asked to load a preview of one link, by clicking "Load preview" on it. The brain
+    /// fetches only the page's Open Graph title and description. Answered by exactly one
+    /// [`ControlToShell::LinkPreview`] on this connection. Appended.
+    LinkPreview {
+        /// The shell's number for this request on this connection, echoed in its answer.
+        request: u32,
+        /// The link, which the brain refuses unless it is http(s) and public.
+        url: crate::preview::PreviewUrl,
+    },
 }
 
 /// The requested change to the local Settings audition.
@@ -1041,6 +1050,14 @@ pub enum ControlToShell {
         request: u64,
         /// Its state; one terminal outcome per attempt.
         outcome: KeyCheckOutcome,
+    },
+    /// The answer to one [`ControlToBrain::LinkPreview`], sent only on the connection that
+    /// asked. Appended.
+    LinkPreview {
+        /// The request's number.
+        request: u32,
+        /// The page's Open Graph text, or why it wasn't loaded.
+        result: Result<crate::preview::PreviewText, crate::preview::PreviewFailure>,
     },
 }
 

@@ -40,8 +40,10 @@ Every crate and folder: `CONTRIBUTING.md`. `shell-core` and `render` name no UI 
 - Commits are the owner's: no AI attribution, no `Co-authored-by` or "Generated with" lines.
 
 ## Rules that protect users
-- No telemetry. Network calls are limited to the accounts the user sets up and model downloads they
-  authorize. During those HTTPS handshakes, including setup, macOS trust services may fetch
+- No telemetry. Network calls are limited to the accounts the user sets up, model downloads they
+  authorize, and a link preview the user asks for by clicking "Load preview" on that link: it
+  fetches only that page's Open Graph title and description, never an image, and only from public
+  http(s) addresses. During those HTTPS handshakes, including setup, macOS trust services may fetch
   certificate status and missing chain certificates. An OS trust evaluation admitted before refusal
   or cancellation can still make those lookups; Kumochi sends no credentials or application data to them.
 - Secrets live only in Windows Credential Manager: never in logs, command lines, files or the

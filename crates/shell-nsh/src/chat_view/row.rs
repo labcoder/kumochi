@@ -188,7 +188,9 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
                 selected: current.get(),
                 ..Default::default()
             })
-            .child(answer::rich(document, &strings))
+            .child(answer::rich(document, &strings, c, key, move |input| {
+                list.send(input);
+            }))
             .into_element()
     } else {
         message_text(writing, body, name, focus, current, target, row)
@@ -476,10 +478,12 @@ fn issue(list: List, event: EventId, draft: DraftId) -> View {
         )
     };
     let visit = list.visit.get();
-    let press = move |input| {
+    let press = move |input: Input| {
+        #[expect(clippy::redundant_clone, reason = "an Fn press sends its own copy")]
+        let input = input.clone();
         move || {
             if list.accepts(visit) {
-                list.send(input);
+                list.send(input.clone());
             }
         }
     };

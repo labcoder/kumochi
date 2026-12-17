@@ -5,11 +5,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::threads::chat::RowKey;
 use nsh_base::text_view::{Document, Image, Parser};
 use nsh_base::{
     MarkdownOptions, TextViewClasses, TextViewCodeAction, TextViewCodeActionEvent,
-    TextViewImageContext, TextViewLinkPressEvent, TextViewLinks, TextViewMenuItem, TextViewPart,
-    TextViewParts, text_view, theme,
+    TextViewContextMenuSelectEvent, TextViewImageContext, TextViewLinkPressEvent, TextViewLinks,
+    TextViewMenuItem, TextViewPart, TextViewParts, text_view, theme,
 };
 use nsh_core::LiveRegion;
 use nsh_core::canvas::{LineCap, LineJoin};
@@ -21,11 +22,15 @@ use nsh_core::element::{
 use nsh_core::geometry::{Length, bounds, point, size};
 
 use super::row::caption;
+use crate::platform::shell::chat::Input;
+use crate::platform::shell::chat::{PreviewShown, previewable};
 use crate::ui::theme::{Size, Tone, length};
 
 /// The schemes an answer's link may open; the app's `openUrl` grant holds the same.
 pub(crate) const LINK_SCHEMES: [&str; 3] = ["https", "http", "mailto"];
 const COPY_CODE: &str = "copy-code";
+/// The link menu's item that asks the brain for this link's preview.
+const LOAD_PREVIEW: &str = "loadPreview";
 /// The longest picture address shown: a `data:` address can run to megabytes.
 const ADDRESS_CHARS: usize = 80;
 const NOTE_FOR: Duration = Duration::from_secs(3);
@@ -136,8 +141,22 @@ pub(super) fn document(body: Memo<(SharedString, bool)>) -> Memo<Document> {
 /// The stored answer, as `read` made it, as one text view, with the note under it. Raw HTML shows
 /// as its text, a picture as a line of text, and a link or picture press only reports, to
 /// Kumochi's opener.
-pub(super) fn rich(document: Memo<Document>, strings: &Rc<Strings>) -> impl IntoElement + use<> {
+#[expect(
+    clippy::too_many_lines,
+    reason = "one text view with its menu, actions, previews and note"
+)]
+pub(super) fn rich<S>(
+    document: Memo<Document>,
+    strings: &Rc<Strings>,
+    conversation: super::Conversation,
+    key: RowKey,
+    send: S,
+) -> impl IntoElement + use<S>
+where
+    S: Fn(Input) + 'static,
+{
     let notes = Notes::new(NOTE_FOR);
+    let load = move |url: String| send(Input::LoadPreview { key, url });
     let parts = PROSE.into_iter().fold(TextViewParts::new(), |parts, part| {
         parts.part(part, |style| style.max_w(relative(READING_WIDTH)))
     });
@@ -209,7 +228,17 @@ pub(super) fn rich(document: Memo<Document>, strings: &Rc<Strings>) -> impl Into
                         .with_label(strings.get(Text::ChatOpenLink)),
                     TextViewMenuItem::new(TextViewMenuItem::COPY_LINK)
                         .with_label(strings.get(Text::ChatCopyLink)),
+                    TextViewMenuItem::new(LOAD_PREVIEW)
+                        .with_label(strings.get(Text::ChatLoadPreview)),
                 ])
+                .on_context_menu_select(move |event: &TextViewContextMenuSelectEvent| {
+                    if event.id.as_ref() == LOAD_PREVIEW
+                        && let Some(url) = &event.url
+                        && previewable(url)
+                    {
+                        load(url.to_string());
+                    }
+                })
                 .code_block_actions(vec![
                     TextViewCodeAction::new(COPY_CODE).with_label(strings.get(Text::ChatCopyCode)),
                 ])
@@ -238,7 +267,50 @@ pub(super) fn rich(document: Memo<Document>, strings: &Rc<Strings>) -> impl Into
                 .line_height(|| px(length(Size::LeadingBody, 20.0)))
                 .text_color(|| theme().foreground),
         )
+        .child(previews(conversation, key, strings))
         .child(notes.caption(Rc::clone(strings)))
+}
+
+/// The previews of the links asked about in this answer, under its text.
+fn previews(
+    conversation: super::Conversation,
+    key: RowKey,
+    strings: &Rc<Strings>,
+) -> impl IntoElement {
+    let mut rows = view().flex_col().gap(px(4.0));
+    for (_, shown) in conversation.previews(key) {
+        rows = rows.child(preview(shown, strings));
+    }
+    rows
+}
+
+/// One preview: its title and description, or what became of the request.
+fn preview(shown: PreviewShown, strings: &Rc<Strings>) -> impl IntoElement {
+    let strings = Rc::clone(strings);
+    match shown {
+        PreviewShown::Loading => caption(strings.get(Text::ChatLoadingPreview)).into_element(),
+        PreviewShown::Failed => caption(strings.get(Text::ChatPreviewUnavailable)).into_element(),
+        PreviewShown::Loaded(loaded) => {
+            let mut card = view()
+                .flex_col()
+                .gap(px(2.0))
+                .p(px(length(Size::GapCard, 8.0)))
+                .rounded(px(length(Size::RadiusCard, 8.0)))
+                .bg(|| theme().card);
+            if let Some(title) = loaded.title {
+                card = card.child(text(title).text_color(|| theme().foreground));
+            }
+            if let Some(description) = loaded.description {
+                card = card.child(
+                    text(description)
+                        .text_size(|| px(length(Size::TextCaption, 12.0)))
+                        .line_height(|| px(length(Size::LeadingCaption, 16.0)))
+                        .text_color(|| theme().muted_foreground),
+                );
+            }
+            card.into_element()
+        }
+    }
 }
 
 /// A link's colour: the theme's `info`.
@@ -334,7 +406,19 @@ mod tests {
 
     use super::*;
     use crate::platform::TextEngine;
+    use crate::platform::shell::chat::Chat;
     use crate::ui::theme::tokens;
+
+    /// The answer as a mounted conversation row would show it, with nothing to preview.
+    fn mounted(document: Memo<Document>, strings: &Rc<Strings>) -> impl IntoElement + use<> {
+        rich(
+            document,
+            strings,
+            super::super::Conversation::new(Chat::default()),
+            RowKey::Answer(kumochi_protocol::message::RunId(0)),
+            |_| {},
+        )
+    }
 
     #[test]
     fn copy_reads_at_rest_on_solid_and_blurred_code_blocks() {
@@ -347,7 +431,7 @@ mod tests {
             type Event = NoEvent;
 
             fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-                rich(computed(|| read("```\nx\n```")), &catalog())
+                mounted(computed(|| read("```\nx\n```")), &catalog())
             }
         }
 
@@ -407,7 +491,7 @@ mod tests {
                         false,
                     )
                 });
-                rich(document(body), &catalog())
+                mounted(document(body), &catalog())
             }
         }
 

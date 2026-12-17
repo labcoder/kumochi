@@ -19,6 +19,7 @@ pub mod ipc;
 pub mod issues;
 mod jobs;
 mod json;
+mod link_preview;
 pub mod logging;
 pub mod platform;
 mod recall;

@@ -1,0 +1,142 @@
+//! A link preview's text: the Open Graph title and description the brain loaded for one link
+//! the user asked to preview, and why one didn't load.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+/// The longest URL a preview request carries, in bytes.
+pub const MAX_URL_BYTES: usize = 2048;
+/// The most characters a preview's title keeps.
+pub const MAX_TITLE_CHARS: usize = 200;
+/// The most characters a preview's description keeps.
+pub const MAX_DESCRIPTION_CHARS: usize = 500;
+
+/// A link's address, carried to the brain for a preview the user asked to load.
+///
+/// Its Debug shows only its length: a URL is the user's content, and default Debug output of
+/// the control messages that carry it would print it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviewUrl(String);
+
+impl PreviewUrl {
+    /// `url` as a preview request carries it.
+    ///
+    /// # Errors
+    /// Refuses an empty URL or one over [`MAX_URL_BYTES`].
+    pub fn new(url: impl Into<String>) -> Result<Self, PreviewFailure> {
+        let url = url.into();
+        if url.is_empty() || url.len() > MAX_URL_BYTES {
+            return Err(PreviewFailure::Refused);
+        }
+        Ok(Self(url))
+    }
+
+    /// The address.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for PreviewUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("PreviewUrl").field(&self.0.len()).finish()
+    }
+}
+
+/// One loaded link's Open Graph text, cleaned, bounded and with neither present when absent.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviewText {
+    /// The page's `og:title`.
+    pub title: Option<String>,
+    /// The page's `og:description`.
+    pub description: Option<String>,
+}
+
+impl PreviewText {
+    /// Whether the page gave neither.
+    pub fn is_empty(&self) -> bool {
+        self.title.is_none() && self.description.is_none()
+    }
+}
+
+impl fmt::Debug for PreviewText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PreviewText")
+            .field(
+                "title_chars",
+                &self.title.as_ref().map(|s| s.chars().count()),
+            )
+            .field(
+                "description_chars",
+                &self.description.as_ref().map(|s| s.chars().count()),
+            )
+            .finish()
+    }
+}
+
+/// Why a link preview didn't load. Closed and content-free: never a parser diagnostic or page
+/// text, so it can be logged and shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PreviewFailure {
+    /// The link, an address it named, or a redirect it took was refused.
+    Refused,
+    /// The request or response failed, or ran out of time.
+    Failed,
+    /// The page was larger than a preview reads.
+    TooLarge,
+    /// The page carried no Open Graph title or description.
+    Empty,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::{ControlToBrain, ControlToShell};
+
+    const MARKER: &str = "SECRET-MARKER-7f3a";
+
+    fn assert_absent(debug: &str) {
+        assert!(!debug.contains(MARKER), "{debug}");
+        assert!(
+            !debug
+                .as_bytes()
+                .windows(MARKER.len())
+                .any(|window| window == MARKER.as_bytes()),
+            "{debug}"
+        );
+    }
+
+    #[test]
+    fn a_preview_url_and_its_text_never_print_their_content() {
+        let url = PreviewUrl::new(format!("https://example.com/{MARKER}")).unwrap();
+        let text = PreviewText {
+            title: Some(format!("Title {MARKER}")),
+            description: Some(format!("Description {MARKER}")),
+        };
+        assert_absent(&format!("{url:?}"));
+        assert_absent(&format!("{text:?}"));
+        assert_absent(&format!(
+            "{:?}",
+            ControlToBrain::LinkPreview { request: 1, url }
+        ));
+        assert_absent(&format!(
+            "{:?}",
+            ControlToShell::LinkPreview {
+                request: 1,
+                result: Ok(text),
+            }
+        ));
+    }
+
+    #[test]
+    fn a_preview_url_is_bounded() {
+        assert!(PreviewUrl::new("").is_err());
+        assert!(PreviewUrl::new("https://example.com").is_ok());
+        assert!(PreviewUrl::new("a".repeat(MAX_URL_BYTES)).is_ok());
+        assert_eq!(
+            PreviewUrl::new("a".repeat(MAX_URL_BYTES + 1)),
+            Err(PreviewFailure::Refused)
+        );
+    }
+}

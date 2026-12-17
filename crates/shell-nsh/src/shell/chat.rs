@@ -38,6 +38,9 @@ pub(crate) mod issues;
 mod model;
 #[path = "chat/pick.rs"]
 pub(crate) mod pick;
+#[path = "chat/preview.rs"]
+mod preview;
+pub(crate) use preview::{PreviewShown, previewable};
 #[path = "chat/screen_send.rs"]
 mod screen_send;
 #[path = "chat/tasks.rs"]
@@ -76,7 +79,7 @@ impl PartialEq for Visit {
 
 impl Eq for Visit {}
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum Input {
     Enter,
     Leave,
@@ -104,6 +107,11 @@ pub(crate) enum Input {
     IssueFile(issues::Ticket),
     /// The File issue question's Cancel or Esc.
     IssueCancel(issues::Ticket),
+    /// The link context menu's Load preview, for `url` in the answer under `key`.
+    LoadPreview {
+        key: kumochi_shell_core::threads::chat::RowKey,
+        url: String,
+    },
 }
 
 /// The Tasks tab's visit: Browse lists tasks only while a tab shows it. Its Debug prints no
@@ -210,6 +218,8 @@ struct Model {
     /// names the turn's run or refuses it, so the turn keeps its thread and a hold meanwhile goes
     /// to the task; [`Shell::tasks_settle`] then returns input to the tab's intent.
     lent: Option<ThreadId>,
+    /// The link previews asked for, and what each shows.
+    previews: preview::Previews,
 }
 
 /// Kumo's note that the user's turn stopped a task, as it reads now. It holds the task's title,
@@ -379,6 +389,7 @@ impl Model {
         self.phase = None;
         self.handoff = None;
         self.retry_at = None;
+        self.previews.disconnected();
         if had_history {
             self.refresh();
             self.retired_at = self.version;
@@ -425,6 +436,7 @@ impl Chat {
             connected: Connected::Something,
             issues: issues::Issues::default(),
             lent: None,
+            previews: preview::Previews::default(),
         })))
     }
 
@@ -457,6 +469,14 @@ impl Chat {
             waiting,
             refused: refused.map(|text| strings.get(text)),
         }
+    }
+
+    /// The previews `key`'s answer shows, by URL.
+    pub(crate) fn previews(
+        &self,
+        key: kumochi_shell_core::threads::chat::RowKey,
+    ) -> Vec<(String, PreviewShown)> {
+        self.0.borrow().preview_of(key)
     }
 
     /// The catalogs changed: model-change lines name what they now offer.
@@ -611,7 +631,7 @@ impl Chat {
         m.disconnected(None);
     }
 
-    fn input(&self, visit: Visit, input: Input) {
+    fn input(&self, visit: Visit, input: &Input) {
         let mut m = self.0.borrow_mut();
         match input {
             Input::Leave => {
@@ -624,8 +644,8 @@ impl Chat {
             _ if m.visit.as_ref() != Some(&visit) => return,
             Input::Scrolled(mapping, reading, edge) => {
                 m.project();
-                if mapping != m.member().1.mapping()
-                    || !m.conversation().chat_scrolled(reading, edge)
+                if *mapping != m.member().1.mapping()
+                    || !m.conversation().chat_scrolled(*reading, *edge)
                 {
                     return;
                 }
@@ -634,6 +654,7 @@ impl Chat {
             Input::Retry => m.conversation().retry_chat_history(),
             Input::Repeat(..)
             | Input::CarryOn(_)
+            | Input::LoadPreview { .. }
             | Input::PickModel
             | Input::IssueDismiss(_)
             | Input::IssueCheckAgain(_)
@@ -711,7 +732,7 @@ impl Chat {
     }
 
     #[cfg(test)]
-    pub(crate) fn fixture_input(&self, input: Input) {
+    pub(crate) fn fixture_input(&self, input: &Input) {
         let visit = self.0.borrow().visit.clone();
         if let Some(visit) =
             visit.or_else(|| matches!(input, Input::Enter).then(|| Visit::new(Host::Panel(1))))
@@ -887,7 +908,7 @@ impl Shell {
     }
 
     pub(super) fn chat_input(&mut self, visit: Visit, input: Input) {
-        if self.issue_input(&visit, input) {
+        if self.issue_input(&visit, &input) {
             return;
         }
         if let Input::Repeat(event, how) = input {
@@ -899,8 +920,10 @@ impl Shell {
                 let pick = compose::Input::Pick(pick::PickInput::Open);
                 self.compose(&visit, pick, Instant::now());
             }
+        } else if let Input::LoadPreview { key, url } = input {
+            self.load_preview(&visit, key, url);
         } else if matches!(input, Input::Leave) || self.admits_chat(visit.host()) {
-            self.chat.input(visit, input);
+            self.chat.input(visit, &input);
         }
     }
 
@@ -1031,6 +1054,16 @@ impl Shell {
             LinkEvent::ThreadsChanged => {
                 m.threads.changed();
                 m.browse.changed();
+            }
+            LinkEvent::LinkPreview {
+                generation,
+                request,
+                result,
+            } => {
+                self.session
+                    .as_ref()
+                    .filter(|s| s.generation() == *generation)?;
+                m.previews.settle(*request, result.clone());
             }
             &LinkEvent::RunState {
                 generation,

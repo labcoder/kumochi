@@ -37,6 +37,7 @@ impl LinkEvent {
             | Self::DrawingNotice { generation, .. }
             | Self::ModelChoice { generation, .. }
             | Self::MainChatCleared { generation, .. }
+            | Self::LinkPreview { generation, .. }
             | Self::HistoryCleanupPending { generation, .. }
             | Self::ProfileErase { generation, .. }
             | Self::VoicePreview { generation, .. }

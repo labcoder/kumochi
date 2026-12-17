@@ -846,6 +846,13 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   connection. The shell sends no text; the brain only accepts Play for Ready spoken replies and
   a registered idle output. The transient ID then uses the same queued speech, `RunEnd`, and
   quiet receipts, without a `RunState`, thread, or provider request.
+- **Link previews** append `ControlToBrain::LinkPreview` (46) and its answer
+  `ControlToShell::LinkPreview` (48). The shell sends one only when the user clicks
+  "Load preview" on a link, numbered per connection, and the brain answers exactly once on that
+  connection with the page's Open Graph title and description or a closed failure. The URL and
+  the page's text are the user's content: the tap records only the op and length, and neither is
+  logged. The brain requests only public http(s) addresses, checked after DNS resolution and
+  again on every redirect, follows at most 5 redirects, and reads at most 256 KiB.
 - **Errors** the user should see travel as `Error(UserError)`: a closed `ErrorKey` into the
   shell's Fluent catalog, at most 4 typed arguments (`Seconds`, `Count`; never text) and at most
   3 actions. Both limits are checked when one is built and when it's decoded, so a frame over

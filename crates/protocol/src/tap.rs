@@ -101,6 +101,7 @@ impl Tapped for ControlToBrain {
             Self::VoicePreview { .. } => "VoicePreview",
             Self::CancelPictured { .. } => "CancelPictured",
             Self::ScreenOfferFor(_) => "ScreenOfferFor",
+            Self::LinkPreview { .. } => "LinkPreview",
         }
     }
 
@@ -189,6 +190,7 @@ impl Tapped for ControlToShell {
             Self::VoicePreview { .. } => "VoicePreview",
             Self::TaskCounts(_) => "TaskCounts",
             Self::AnthropicKeyCheck { .. } => "AnthropicKeyCheck",
+            Self::LinkPreview { .. } => "LinkPreview",
             Self::Voice(_) => "Voice",
             Self::GitHubError(_) => "GitHubError",
             Self::DrawingReplacementFailed { .. } => "DrawingReplacementFailed",
