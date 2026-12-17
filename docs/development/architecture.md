@@ -357,9 +357,9 @@ On the Mac:
   the parent-bound brain in its arguments, not its environment, which stays empty. The brain's
   start log records the cap, and the shell does not relaunch or offer Retry for a capped brain:
   a fresh brain would reset the count. An ordinary Mac launch has no cap. The detached Windows
-  path still reads `KUMOCHI_LIVE_BUDGET` in debug builds. OAuth and catalog traffic don't draw on
-  the model-request budget. The draw replay's single run comes from its own receipt, not from
-  this budget.
+  path still reads `KUMOCHI_LIVE_BUDGET` in debug builds. OAuth, catalog calls and local inference
+  don't draw on the model-send budget. The draw replay's single run comes from its own receipt,
+  not from this budget.
 
 ## Crates
 
