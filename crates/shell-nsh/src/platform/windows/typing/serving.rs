@@ -10,7 +10,8 @@ use kumochi_shell_core::presence::geometry::Position;
 use windows::Win32::Foundation::HWND;
 
 use super::menu::{Handoff, Menu};
-use super::{Location, Placement, Shaped, TypingAsk, TypingEvent, binding, dock, shape, transient};
+use super::{Location, Shaped, TypingAsk, TypingEvent, binding, dock, shape, transient};
+use crate::platform::panel::Placement;
 use crate::platform::panel::serving::{self as shared, Slot};
 
 /// What the claim took: the panel read back in front, and the window in front before it.
@@ -42,21 +43,21 @@ thread_local! {
 }
 
 /// Serves `opening` from now, and gives its frame in points against the dock placed at
-/// `position` in the primary work area, at the dock's scale; `NotWin32` without the dock to
-/// measure, and `None` inside a dock turn or while the last opening holds or changes the
-/// foreground, to ask again.
-pub(super) fn frame(opening: u64, position: Position) -> Option<Result<Placement, WindowError>> {
+/// `position` in the primary work area, at the dock's scale. A missing dock refuses the frame;
+/// a changed site rejects the permit. Only a busy turn asks again.
+pub(super) fn frame(
+    opening: u64,
+    position: Position,
+    permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
+) -> Option<crate::platform::PanelFrame> {
     let continuity = Continuity {
         handoff: Handoff::new(transient::event_clock()),
         ..Continuity::default()
     };
-    SERVING
-        .with(|slot| shared::serve(slot, opening, dock::busy, continuity))
-        .then(|| {
-            dock::admit_panel(opening, position)
-                .map(Placement::from)
-                .ok_or(WindowError::NotWin32)
-        })
+    if !SERVING.with(|slot| shared::serve(slot, opening, dock::busy, continuity)) {
+        return None;
+    }
+    Some(dock::admit_placed_panel(opening, position, permit).map(|g| g.map(Placement::from)))
 }
 
 /// Installs the region of the placement the dock confirms for `opening` now, once the panel is

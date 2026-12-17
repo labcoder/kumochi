@@ -10,7 +10,7 @@ use nsh_core::NodeId;
 use nsh_core::desktop::{WindowAttributes, WindowPointerEvents};
 
 use super::{binding, dock};
-use crate::platform::panel::{self, Location, Placement, Shaped};
+use crate::platform::panel::{self, Location, Shaped};
 use crate::platform::shell::connections::{Host, KeyBinding};
 use crate::platform::shell::{DockGeometry, TypingAsk, TypingEvent};
 
@@ -112,8 +112,12 @@ impl crate::platform::Panels for super::Windows {
         dock::busy()
     }
 
-    fn frame(opening: u64, position: Position) -> Option<Option<Placement>> {
-        serving::frame(opening, position).map(Result::ok)
+    fn frame(
+        opening: u64,
+        position: Position,
+        permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
+    ) -> Option<crate::platform::PanelFrame> {
+        serving::frame(opening, position, permit)
     }
 
     fn ensure_shape(opening: u64, due: Instant) -> Option<Shaped> {
