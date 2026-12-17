@@ -63,6 +63,11 @@ mod pair;
 )]
 pub mod permission;
 pub mod privacy;
+#[expect(
+    unsafe_code,
+    reason = "reads the window list and the workspace's exported names"
+)]
+pub mod settings_window;
 #[cfg_attr(
     not(test),
     expect(

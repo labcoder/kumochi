@@ -38,14 +38,19 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
     "NSAccessibility",
     "NSApplication",
     "NSResponder",
+    "NSRunningApplication",
     "NSScreen",
     "NSWindow",
     "NSWorkspace",
+    "libc",
 ] }
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = [
     "std",
+    "CFArray",
     "CFDate",
+    "CFDictionary",
     "CFMachPort",
+    "CFNumber",
     "CFRunLoop",
     "CFString",
 ] }
@@ -85,6 +90,7 @@ objc2-core-graphics = { version = "=0.3.2", default-features = false, features =
     "CGEventSource",
     "CGEventTypes",
     "CGRemoteOperation",
+    "CGWindow",
     "libc",
 ] }
 

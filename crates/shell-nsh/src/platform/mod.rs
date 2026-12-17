@@ -145,6 +145,7 @@ use std::sync::{Arc, Weak};
 use async_channel::Sender;
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use kumochi_protocol::message::{GestureId, ModelChoice};
+use kumochi_shell_core::grants::place::Area;
 use kumochi_shell_core::grants::{
     AttemptId, Grant, How, ReadId, Refused, Route as GrantRoute, Seen,
 };
@@ -448,6 +449,12 @@ pub(crate) enum GrantReport {
     Read(Grant, ReadId, Option<Seen>),
     /// Where a press led, or why nothing was asked.
     Asked(AttemptId, Result<GrantRoute, Refused>),
+    /// Where System Settings' window is now, or that the helper has nowhere to show.
+    Anchor(AttemptId, Option<Area>),
+    /// System Settings' window is gone, told once.
+    Gone(AttemptId),
+    /// The helper shows, and the grant is due a read.
+    Due(AttemptId),
 }
 
 /// The system's permissions, read and asked for by a backend that has any. Each call returns at
@@ -469,6 +476,10 @@ pub(crate) trait Grants {
         _how: How,
     ) {
     }
+
+    /// Follows the System Settings window the attempt opened, telling `Anchor`, `Gone` and `Due`
+    /// within the follow's bounds. Called on the UI thread.
+    fn follow(_tell: impl Fn(GrantReport) + Clone + Send + 'static, _id: AttemptId) {}
 
     /// Opens the attempt's fixed link again.
     fn show(_id: AttemptId) {}

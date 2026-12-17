@@ -2,14 +2,17 @@
 //! system call holds that thread and never multiplies them. The fixed link is opened here; Chat's
 //! link allowlist isn't widened. How it fits: docs/development/permissions.md.
 
-use std::sync::mpsc;
+use std::cell::RefCell;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Instant;
 
+use kumochi_shell_core::grants::follow::{Follow, Look, Told, Window};
 use kumochi_shell_core::grants::{
     Access, AttemptId, Grant, Guide, How, Offer, ReadId, Refused, Route, Seen,
 };
 use kumochi_shell_core::platform::macos::keys::{self, ListenAccess};
-use kumochi_shell_core::platform::macos::privacy;
+use kumochi_shell_core::platform::macos::{privacy, settings_window};
 use nsh_platform_macos::objc2::rc::autoreleasepool;
 
 use super::Mac;
@@ -22,6 +25,26 @@ static WORKER: OnceLock<Option<mpsc::Sender<Job>>> = OnceLock::new();
 
 /// The attempt this backend serves.
 static ATTEMPTS: Attempts = Attempts::new();
+
+thread_local! {
+    /// The UI thread's follow of System Settings' window: its attempt, its thread's wakes and the
+    /// workspace's notices, all let go when the attempt is retired.
+    static FOLLOWING: RefCell<Option<Following>> = const { RefCell::new(None) };
+}
+
+struct Following {
+    id: AttemptId,
+    wake: mpsc::Sender<Wake>,
+    _watch: settings_window::Watch,
+}
+
+/// What wakes a follow before its own clock: the front app as the workspace says it now, and
+/// whether the screen may have changed under it; or Show System Settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wake {
+    Front { front: bool, fresh: bool },
+    Show,
+}
 
 impl Grants for Mac {
     const GATED: &'static [Grant] = &[Grant::Keys];
@@ -60,7 +83,33 @@ impl Grants for Mac {
         }
     }
 
+    fn follow(tell: impl Fn(GrantReport) + Clone + Send + 'static, id: AttemptId) {
+        let (wake, wakes) = mpsc::channel();
+        let heard = wake.clone();
+        let watch = settings_window::watch(move |fresh| {
+            let front = settings_window::in_front();
+            drop(heard.send(Wake::Front { front, fresh }));
+        });
+        let started = std::thread::Builder::new()
+            .name("grants-follow".into())
+            .spawn(move || follow_window(id, &wakes, &tell));
+        if started.is_err() {
+            tracing::warn!("the permissions follow didn't start");
+            return;
+        }
+        FOLLOWING.set(Some(Following {
+            id,
+            wake,
+            _watch: watch,
+        }));
+    }
+
     fn show(id: AttemptId) {
+        FOLLOWING.with_borrow(|following| {
+            if let Some(following) = following.as_ref().filter(|f| f.id == id) {
+                drop(following.wake.send(Wake::Show));
+            }
+        });
         if ATTEMPTS.want_reopen(id) != Some(Grant::Keys) {
             return;
         }
@@ -71,6 +120,104 @@ impl Grants for Mac {
 
     fn retire(id: AttemptId) {
         ATTEMPTS.retire(id);
+        FOLLOWING.with_borrow_mut(|following| {
+            if following.as_ref().is_some_and(|f| f.id == id) {
+                *following = None;
+            }
+        });
+    }
+}
+
+/// Follows System Settings' window for attempt `id` until the window is gone or the follow is let
+/// go, which closes `wakes`. Sleeps until the follow's next look or a wake.
+fn follow_window(id: AttemptId, wakes: &mpsc::Receiver<Wake>, tell: &impl Fn(GrantReport)) {
+    let mut follower = Follower::new(id, Instant::now());
+    loop {
+        let woke = match follower.follow.next() {
+            Some((at, _)) => match wakes.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                Ok(wake) => Some(wake),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            },
+            None => match wakes.recv() {
+                Ok(wake) => Some(wake),
+                Err(_) => return,
+            },
+        };
+        let reports = autoreleasepool(|_| {
+            follower.turn(
+                Instant::now(),
+                woke,
+                settings_window::windows,
+                settings_window::window,
+            )
+        });
+        for report in reports {
+            let gone = report == GrantReport::Gone(id);
+            tell(report);
+            if gone {
+                return;
+            }
+        }
+    }
+}
+
+/// One attempt's follow, and whether System Settings was in front when last told.
+struct Follower {
+    id: AttemptId,
+    follow: Follow,
+    front: Option<bool>,
+}
+
+impl Follower {
+    fn new(id: AttemptId, now: Instant) -> Self {
+        Self {
+            id,
+            follow: Follow::new(now),
+            front: None,
+        }
+    }
+
+    /// One wake, or the follow's own clock when there's none: what the pump is told.
+    fn turn(
+        &mut self,
+        now: Instant,
+        woke: Option<Wake>,
+        windows: impl FnOnce() -> Option<Vec<Window>>,
+        window: impl FnOnce(u32) -> Option<Window>,
+    ) -> Vec<GrantReport> {
+        let told = match woke {
+            Some(Wake::Front { front, fresh }) => {
+                let changed = self.front.replace(front) != Some(front);
+                match (front, fresh || changed) {
+                    (_, false) => None,
+                    (true, true) => self.follow.front(now),
+                    (false, true) => self.follow.behind(now),
+                }
+            }
+            Some(Wake::Show) => {
+                self.follow.show(now);
+                None
+            }
+            None => match self.follow.next() {
+                Some((at, Look::Scan)) if at <= now => {
+                    self.follow.scanned(now, windows().as_deref())
+                }
+                Some((at, Look::Window(id))) if at <= now => self.follow.looked(now, window(id)),
+                _ => None,
+            },
+        };
+        let mut reports: Vec<_> = told
+            .map(|told| match told {
+                Told::Anchor(anchor) => GrantReport::Anchor(self.id, anchor),
+                Told::Gone => GrantReport::Gone(self.id),
+            })
+            .into_iter()
+            .collect();
+        if self.follow.due(now) {
+            reports.push(GrantReport::Due(self.id));
+        }
+        reports
     }
 }
 

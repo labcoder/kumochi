@@ -238,3 +238,39 @@ fn a_window_whose_bounds_arent_numbers_is_never_followed() {
     );
     assert_eq!(follow.next(), None);
 }
+
+/// The grant is read only while the helper shows, at most twice a second, and not once it hides.
+/// Mutations: read while hidden; read at every look.
+#[test]
+fn the_grant_is_due_a_read_twice_a_second_only_while_the_helper_shows() {
+    let start = Instant::now();
+    let mut follow = Follow::new(start);
+    follow.scanned(start, Some(&[window(7, SETTINGS)]));
+    assert!(!follow.due(start), "not shown yet");
+    let mut follow = shown(start);
+    let due: Vec<u64> = (0..=10)
+        .map(|tick| 1000 + tick * 200)
+        .filter(|&after| follow.due(ms(start, after)))
+        .collect();
+    assert_eq!(due, [1000, 1600, 2200, 2800]);
+    follow.behind(ms(start, 3000));
+    assert!(!follow.due(ms(start, 3600)), "hidden");
+}
+
+/// Show System Settings looks again for a window never found, and changes nothing for one being
+/// followed. Mutations: never look again; restart a followed window.
+#[test]
+fn show_looks_again_for_a_window_never_found() {
+    let start = Instant::now();
+    let mut follow = Follow::new(start);
+    for scan in 0..30 {
+        follow.scanned(ms(start, scan * 100), Some(&[]));
+    }
+    assert_eq!(follow.next(), None, "abandoned");
+    follow.show(ms(start, 5000));
+    assert_eq!(follow.next(), Some((ms(start, 5000), Look::Scan)));
+    let mut tracked = shown(start);
+    let before = tracked.next();
+    tracked.show(ms(start, 5000));
+    assert_eq!(tracked.next(), before);
+}

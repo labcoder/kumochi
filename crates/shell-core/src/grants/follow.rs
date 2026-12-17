@@ -45,6 +45,8 @@ pub const MOVING_EVERY: Duration = Duration::from_millis(33);
 pub const MOVING_FOR: Duration = Duration::from_millis(300);
 /// How long a frame stays still before the helper first shows beside it.
 pub const SETTLE: Duration = Duration::from_millis(120);
+/// While the helper shows, the grant is read at most this often.
+pub const READ_EVERY: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug)]
 enum Stage {
@@ -72,6 +74,8 @@ pub struct Follow {
     /// When to look next; none while the followed app isn't in front or after the end.
     at: Option<Instant>,
     told: Option<Area>,
+    /// When the grant was last due a read.
+    read: Option<Instant>,
 }
 
 impl Follow {
@@ -81,7 +85,27 @@ impl Follow {
             stage: Stage::Finding { scans: 0 },
             at: Some(now),
             told: None,
+            read: None,
         }
+    }
+
+    /// Show System Settings was pressed: a window never found is looked for again from now.
+    pub fn show(&mut self, now: Instant) {
+        if matches!(self.stage, Stage::Abandoned) {
+            *self = Self::new(now);
+        }
+    }
+
+    /// Whether the grant is due a read: only while the helper shows, at most every `READ_EVERY`.
+    pub fn due(&mut self, now: Instant) -> bool {
+        let due = self.told.is_some()
+            && self
+                .read
+                .is_none_or(|read| now.duration_since(read) >= READ_EVERY);
+        if due {
+            self.read = Some(now);
+        }
+        due
     }
 
     /// When to look next and at what; none while nothing is scheduled.
