@@ -125,6 +125,7 @@ chat-sending = Sending…
 chat-asked-again-below = Asked again below
 chat-repeat-superseded = A newer message went first.
 chat-repeat-refused = This one can't be sent again.
+chat-repeat-model-unavailable = This thread's model isn't available. Pick another in Settings.
 chat-unavailable = Conversation history is unavailable.
 chat-latest = Latest ↓
 chat-answering-latest = { $assistant } is answering ↓

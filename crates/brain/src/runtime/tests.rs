@@ -57,6 +57,8 @@ mod loops;
 mod pages;
 #[path = "registration_tests.rs"]
 mod registration;
+#[path = "scene_preview_tests.rs"]
+mod scene_previews;
 #[path = "scene_tests.rs"]
 mod scenes;
 #[path = "settings_tests.rs"]

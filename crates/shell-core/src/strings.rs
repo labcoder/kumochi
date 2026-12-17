@@ -158,6 +158,7 @@ texts! {
     ChatAskedAgainBelow => "chat-asked-again-below",
     ChatRepeatSuperseded => "chat-repeat-superseded",
     ChatRepeatRefused => "chat-repeat-refused",
+    ChatRepeatModelUnavailable => "chat-repeat-model-unavailable",
     ChatUnavailable => "chat-unavailable",
     ChatLatest => "chat-latest",
     ChatAnsweringLatest => "chat-answering-latest",

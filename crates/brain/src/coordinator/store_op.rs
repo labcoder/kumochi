@@ -328,6 +328,15 @@ pub enum StoreOp {
         /// that run is active.
         working: Option<WorkingTask>,
     },
+    /// Read one settled scene for history on the page reader, in one snapshot.
+    ReadScenePreview {
+        /// The admitted preview.
+        key: super::PageKey,
+        /// The thread whose history names the scene.
+        thread: ThreadId,
+        /// The scene.
+        scene: SceneId,
+    },
     /// Read authoritative cards on the page reader, in one snapshot.
     ReadCards {
         /// The original admission and requested source identities.
@@ -587,6 +596,7 @@ impl StoreOp {
             Self::Issue { .. }
             | Self::Drawing { .. }
             | Self::ReadPage { .. }
+            | Self::ReadScenePreview { .. }
             | Self::ReadCards { .. }
             | Self::BuildContext(_)
             | Self::ReadJob(_)
@@ -654,6 +664,11 @@ impl StoreOp {
                 reply: DataToShell::PageFailed {
                     request: key.request,
                 },
+            },
+            Self::ReadScenePreview { key, thread, .. } => Input::ScenePreviewRead {
+                key: key.clone(),
+                thread: *thread,
+                chunks: Err(()),
             },
             Self::BuildContext(build) => Input::ContextBuilt(super::ContextBuilt {
                 key: build.key,

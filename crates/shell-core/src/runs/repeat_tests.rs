@@ -2,7 +2,8 @@
 //! turns sent since, the selection and the page right before it sends the event, never words.
 
 use kumochi_protocol::message::{
-    DataToBrain, EventId, Incarnation, Phase, RepeatHow, RunId, RunOrigin, ThreadId, WorkingTask,
+    DataToBrain, ErrorKey, EventId, Incarnation, Phase, RepeatHow, RunId, RunOrigin, ThreadId,
+    WorkingTask,
 };
 
 use super::{Asking, RepeatDecision, RepeatRefusal, Runs};
@@ -34,6 +35,25 @@ fn repeat(turn: u32, how: RepeatHow, working: Option<WorkingTask>) -> DataToBrai
         how,
         working,
     }
+}
+
+/// A repeat the store refused for the thread's model says so, not that Kumo is busy.
+/// Mutation: map every reason but `NotRepeatable` to `Busy`.
+#[test]
+fn a_model_unavailable_refusal_is_not_busy() {
+    let mut runs = ready();
+    assert!(runs.ask_repeat(EVENT, RepeatHow::TryAgain));
+    let page = page(Some(RepeatHow::TryAgain));
+    assert_eq!(
+        runs.decide_repeat(Admission::Proceed, &page, |_| Ok(())),
+        RepeatDecision::Sent
+    );
+    let reason = ErrorKey::ModelUnavailable.into();
+    assert_eq!(runs.refused(1, Some(KUMO), Some(&reason)), None);
+    assert_eq!(
+        runs.asking(EVENT),
+        Asking::Refused(RepeatRefusal::ModelUnavailable)
+    );
 }
 
 #[test]

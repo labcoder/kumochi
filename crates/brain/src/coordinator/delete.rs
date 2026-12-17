@@ -58,6 +58,11 @@ impl Coordinator {
             || self.deleting.iter().any(|entry| entry.thread == thread)
     }
 
+    /// A thread being deleted or cleared, or any while an erase is fenced, shows no history.
+    pub(super) fn refuses_history(&self, thread: ThreadId) -> bool {
+        self.erasing.is_some() || self.deleting_thread(thread)
+    }
+
     pub(crate) fn main_clearing(&self) -> bool {
         self.clearing_main.is_some()
     }
@@ -403,6 +408,9 @@ impl Coordinator {
         self.expose(thread, &mut effects);
         self.fence_mcp(&mut effects);
         self.provider_sources_changed(&mut effects);
+        effects.push(Effect::RetirePreviews {
+            thread: Some(thread),
+        });
         effects.push(Effect::Store(StoreOp::ClearMain { key, thread }));
         effects
     }

@@ -348,6 +348,7 @@ fn delivery_line(
             RepeatRefusal::Busy => Text::TurnBusy,
             RepeatRefusal::Superseded => Text::ChatRepeatSuperseded,
             RepeatRefusal::Unrepeatable => Text::ChatRepeatRefused,
+            RepeatRefusal::ModelUnavailable => Text::ChatRepeatModelUnavailable,
         })),
         _ => None,
     };

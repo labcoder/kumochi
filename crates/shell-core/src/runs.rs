@@ -1460,6 +1460,7 @@ impl Runs {
         let submitted = self.submitted.remove(at)?;
         let refusal = match reason.map(UserError::key) {
             Some(ErrorKey::NotRepeatable) => RepeatRefusal::Unrepeatable,
+            Some(ErrorKey::ModelUnavailable) => RepeatRefusal::ModelUnavailable,
             _ => RepeatRefusal::Busy,
         };
         self.repeat_answered(turn, Some(refusal));
@@ -1899,6 +1900,7 @@ impl Runs {
             | DataToShell::TaskPage { .. }
             | DataToShell::Page { .. }
             | DataToShell::PageFailed { .. }
+            | DataToShell::ScenePreview { .. }
             | DataToShell::SceneSnapshot { .. }
             | DataToShell::ScenesRemoved { .. }
             | DataToShell::ScenesReplaced { .. }
@@ -1995,6 +1997,7 @@ fn run_of(message: &DataToShell) -> Option<RunId> {
         | DataToShell::TaskPage { .. }
         | DataToShell::Page { .. }
         | DataToShell::PageFailed { .. }
+        | DataToShell::ScenePreview { .. }
         | DataToShell::SceneSnapshot { .. }
         | DataToShell::ScenesRemoved { .. }
         | DataToShell::ScenesReplaced { .. }

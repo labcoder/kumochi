@@ -1386,6 +1386,21 @@ impl Brain {
                 return None;
             }
         }
+        if let Input::ReadScenePreview { key, .. } = &input
+            && (key.epoch != self.epoch || !link.queue.borrow_mut().dispatch_preview(key))
+        {
+            link.ready.notify_one();
+            return None;
+        }
+        if let Input::ScenePreviewRead { key, .. } = &input {
+            if key.epoch != self.epoch || !link.queue.borrow().accepts_preview(key) {
+                return None;
+            }
+            if link.queue.borrow().bytes() >= DATA_CAP {
+                link.held_pages.push_back(input);
+                return None;
+            }
+        }
         if let Input::PageRead { key, .. } = &input {
             if key.epoch != self.epoch || !link.queue.borrow().accepts_page(key) {
                 return None;
@@ -1470,6 +1485,8 @@ impl Brain {
             let first_pcm_due = first_pcm.is_some_and(|due| due.at <= Instant::now());
             let send_due = self.next_send_deadline();
             let take_engine = link.queue.borrow().bytes() < DATA_CAP;
+            let owes_preview = take_engine && link.queue.borrow().owes_preview();
+            let streams_preview = link.queue.borrow().streams_preview();
             let take_turns = self.admits_turn(&link);
             let feed = Self::feeds(&link);
             let input = select_connection!(WATCH_FATAL, [
@@ -1576,7 +1593,13 @@ impl Brain {
                     }
                 }
                 Some(input) = self.engine_events.recv(), if take_engine => input,
-                () = room.notified(), if !take_engine => continue,
+                // After live engine work: a preview takes only room it leaves.
+                () = std::future::ready(()), if owes_preview => {
+                    link.queue.borrow_mut().feed_owed();
+                    link.ready.notify_one();
+                    continue;
+                }
+                () = room.notified(), if !take_engine || streams_preview => continue,
                 () = sleep_until(self.retry_at) => {
                     self.retry_at = None;
                     Input::Retry
@@ -2007,6 +2030,19 @@ impl Brain {
                     }
                 }
                 Effect::Control(message) => {
+                    // A hidden task's history leaves with it, previews already queued included.
+                    if let ControlToShell::ThreadDeleted {
+                        thread, outcome, ..
+                    } = &message
+                        && *outcome != Deleted::NotHidden
+                        && let Some(shell) = link.as_deref_mut()
+                    {
+                        shell
+                            .queue
+                            .borrow_mut()
+                            .retire_previews(|owner| owner == *thread);
+                        shell.ready.notify_one();
+                    }
                     if let Some(shell) = link.as_deref_mut()
                         && shell.control(&message).is_err()
                     {
@@ -2060,6 +2096,12 @@ impl Brain {
                             }
                             Err(_) => full = true,
                         }
+                    }
+                }
+                Effect::ScenePreview { key, chunks } => {
+                    if let Some(shell) = link.as_deref_mut() {
+                        shell.queue.borrow_mut().push_preview(&key, chunks);
+                        shell.ready.notify_one();
                     }
                 }
                 Effect::Cards { cards, reply } => {
@@ -2164,6 +2206,15 @@ impl Brain {
                             recovery.drop_scenes(&scenes);
                         }
                         shell.queue.borrow_mut().revoke_scenes(&scenes);
+                    }
+                }
+                Effect::RetirePreviews { thread } => {
+                    if let Some(shell) = link.as_deref_mut() {
+                        shell
+                            .queue
+                            .borrow_mut()
+                            .retire_previews(|owner| thread.is_none_or(|thread| thread == owner));
+                        shell.ready.notify_one();
                     }
                 }
                 Effect::RevokeMainReads { thread } => {
@@ -2421,6 +2472,23 @@ async fn read_data<const WATCH_FATAL: bool>(
                     Err(TrySendError::Closed(_)) => return Ended::Lost,
                 }
             }
+            Ok(Some(DataToBrain::ScenePreviewRequest {
+                request,
+                thread,
+                scene,
+            })) => {
+                let Some(key) = queue.borrow_mut().admit_preview(epoch, request, thread) else {
+                    return Ended::Broken("too many unanswered page requests");
+                };
+                ready.notify_one();
+                match pages.try_send(Input::ReadScenePreview { key, thread, scene }) {
+                    Ok(()) => {}
+                    Err(TrySendError::Full(_)) => {
+                        return Ended::Broken("too many unanswered page requests");
+                    }
+                    Err(TrySendError::Closed(_)) => return Ended::Lost,
+                }
+            }
             // Never waits for the core, so credit behind a turn is always read.
             Ok(Some(
                 DataToBrain::TextSubmit { .. }
@@ -2633,6 +2701,9 @@ async fn write_data(
             }
         }
         queue.borrow_mut().wrote();
+        if queue.borrow().owes_preview() {
+            room.notify_one();
+        }
     }
 }
 
@@ -2763,6 +2834,7 @@ impl<'a, 't> Link<'a, 't> {
             | DataToShell::TaskPage { .. }
             | DataToShell::Page { .. }
             | DataToShell::PageFailed { .. }
+            | DataToShell::ScenePreview { .. }
             | DataToShell::IssueCardRead { .. }
             | DataToShell::IssueCardsDone { .. } => return Err(Full),
             DataToShell::ScenesRemoved { .. } | DataToShell::ScenesReplaced { .. } => {
