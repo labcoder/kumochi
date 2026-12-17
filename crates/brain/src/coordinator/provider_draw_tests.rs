@@ -5278,3 +5278,89 @@ fn a_failed_local_draw_round_leaves_what_a_failed_key_round_leaves() {
     assert_eq!(key, (vec!["s1".to_owned()], vec![false], false, true));
     assert_eq!(local, key);
 }
+
+/// A streamed call's scene that the shell couldn't prepare stops the call and logs the shell's
+/// reason, and its round still ends with the stopped result for the model, whether the shell's
+/// failure lands before or after the provider finishes the arguments.
+#[test]
+fn a_shell_preparation_failure_mid_stream_logs_its_reason_and_keeps_the_run() {
+    use kumochi_protocol::message::SceneFailure;
+
+    for failed_first in [true, false] {
+        let logs = crate::test_support::Captured::default();
+        let _logging = logs.install();
+        let scratch = Scratch::new("provider-draw-shell-prepare-failed");
+        let mut store = store(&scratch);
+        let mut core = offered(vec![T]);
+        start(&mut core, "sketch");
+        let lookup = delta(&mut core, "sketch", PREFIX);
+        let mut effects = drain(&mut core, &mut store, lookup);
+        let scene = store.drawing_scenes().expect("scene").scenes[0].scene;
+        let fail = |core: &mut Coordinator, store: &mut Store| {
+            let failed = core
+                .handle(Input::Drawing(crate::drawing::Input::StepFailed {
+                    run: R,
+                    scene,
+                    index: 0,
+                    reason: SceneFailure::TextMeasure,
+                    cut: kumochi_scene::StopCut {
+                        activated: 0,
+                        revealed: kumochi_scene::text::Bounded::new(Vec::new()).expect("none"),
+                    },
+                }))
+                .expect("a committed step");
+            drain(core, store, failed)
+        };
+        if failed_first {
+            effects.extend(fail(&mut core, &mut store));
+        }
+        effects.extend(delta(&mut core, "sketch", END));
+        effects.extend(ready(&mut core, "sketch", &format!("{PREFIX}{END}")));
+        if !failed_first {
+            effects.extend(fail(&mut core, &mut store));
+        }
+        assert_eq!(failure_of(&effects, R), None, "failed_first={failed_first}");
+        let result = result(&effects);
+        assert!(
+            matches!(&result.output, ToolOutput::Text(text) if text.contains("drawing.PreparationFailed")),
+            "failed_first={failed_first}: {:?}",
+            result.output
+        );
+        let acked = commit_result(&mut core, &mut store, &scratch, &result);
+        assert_eq!(failure_of(&acked, R), None, "failed_first={failed_first}");
+        let finished = send(&mut core, TurnEvent::Finished(Finish::Completed));
+        assert_eq!(
+            failure_of(&finished, R),
+            None,
+            "failed_first={failed_first}"
+        );
+        let rounds: Vec<_> = finished
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Store(StoreOp::RoundItems(round)) => Some(round),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rounds.len(), 1, "failed_first={failed_first}");
+        assert_eq!(
+            rounds[0].calls,
+            [(id("sketch"), result.output.clone())],
+            "failed_first={failed_first}"
+        );
+        let text = logs.text();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains(" WARN "))
+            .filter_map(|line| line.split_once(' '))
+            .map(|(_, line)| line.trim_start())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "WARN kumochi_brain::drawing: the shell couldn't prepare a step reason=TextMeasure",
+                "WARN kumochi_brain::coordinator::drawing: draw call stopped code=drawing.PreparationFailed",
+            ],
+            "failed_first={failed_first}"
+        );
+    }
+}

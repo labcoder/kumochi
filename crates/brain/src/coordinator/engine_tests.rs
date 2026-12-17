@@ -268,6 +268,44 @@ fn arguments_for_a_call_never_started_fail_the_run() {
 /// OSC-722: a round's usage is one debug line of its run, its round and its counts, changes
 /// nothing else, and carries none of the round's text.
 #[test]
+fn a_failed_run_logs_its_kind_and_the_line_that_ended_it_and_no_content() {
+    const SENTINEL: &str = "zqxprivatefailure";
+    let logs = crate::test_support::Captured::default();
+    let _logging = logs.install();
+    let mut core = started();
+    core.handle(engine(
+        super::engine_key(&core, R),
+        TurnEvent::TextDelta(SENTINEL.to_owned()),
+    ))
+    .expect("current");
+    let finish = TurnEvent::Finished(Finish::Failed(EngineFailure::Provider));
+    core.handle(engine(super::engine_key(&core, R), finish))
+        .expect("current");
+    let text = logs.text();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("run failed"))
+        .filter_map(|line| line.split_once(' '))
+        .map(|(_, line)| line.trim_start())
+        .collect();
+    let source = include_str!("run.rs");
+    let call = "fail(run, failure, effects)?;";
+    let (row, column) = source
+        .lines()
+        .enumerate()
+        .find_map(|(row, text)| text.find(call).map(|column| (row + 1, column + 1)))
+        .expect("the round's failure call");
+    assert_eq!(
+        lines,
+        [format!(
+            "WARN kumochi_brain::coordinator: run failed run=10 failure=Engine \
+             at=crates/brain/src/coordinator/run.rs:{row}:{column}"
+        )]
+    );
+    crate::test_support::assert_no_preview(&text, SENTINEL);
+}
+
+#[test]
 fn a_rounds_usage_is_logged_as_counts_only() {
     const SENTINEL: &str = "zqxprivateusage";
     let logs = crate::test_support::Captured::default();

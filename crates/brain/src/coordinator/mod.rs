@@ -1998,6 +1998,8 @@ impl Coordinator {
     /// Ends a run: the engine is cancelled first, so it produces nothing more, and data it
     /// still held is dropped. Every ending but `Done` tells the shell at once; `Done` waits
     /// until the store has it. The outcome is written once the run's earlier writes are answered.
+    /// A failure logs its kind and the line that ended the run, content-free.
+    #[track_caller]
     fn end(
         &mut self,
         mut run: Run,
@@ -2006,6 +2008,10 @@ impl Coordinator {
         notify: Notify,
         effects: &mut Vec<Effect>,
     ) {
+        if let RunEnd::Failed(failure) = outcome {
+            let at = std::panic::Location::caller();
+            tracing::warn!(run = run.id.0, ?failure, %at, "run failed");
+        }
         run.progress.mood = reply_mood::Opening::default();
         run.retain_drawing_reply(&self.drawing);
         if let RunEnd::Failed(failure) = outcome

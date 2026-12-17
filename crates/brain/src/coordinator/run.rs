@@ -581,6 +581,7 @@ impl Coordinator {
         )
     }
 
+    #[track_caller]
     pub(super) fn fail(
         &mut self,
         run: RunId,

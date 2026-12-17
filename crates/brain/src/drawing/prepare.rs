@@ -425,14 +425,22 @@ impl PrepareJob {
                 shortened,
             },
             Ok(None) => Prepared::VerifiedUncounted,
-            Err(error) => match Prepared::from(error) {
-                Prepared::Refused(error)
-                    if failed_prefix && error.code != ErrorCode::OutOfRange =>
-                {
-                    Prepared::Failed
+            Err(error) => {
+                // Codes and sanitized field paths only, as a refused draw logs them.
+                let code = error.to_string();
+                let outcome = match Prepared::from(error) {
+                    Prepared::Refused(error)
+                        if failed_prefix && error.code != ErrorCode::OutOfRange =>
+                    {
+                        Prepared::Failed
+                    }
+                    outcome => outcome,
+                };
+                if outcome == Prepared::Failed {
+                    tracing::warn!(error = %code, "the brain couldn't lay out a step");
                 }
-                outcome => outcome,
-            },
+                outcome
+            }
         }
     }
 }

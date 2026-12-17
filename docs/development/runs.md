@@ -229,6 +229,11 @@ request.
 
 `StepShown`, `StepReady` and `StepFailed` validate lifetime indices and the run that committed
 the step.
+Both sides log why a drawing stopped, content-free: the shell's presenter logs each `StepFailed`
+with its `SceneFailure` reason and each `SceneFailed` as it sends them (and NativeShell a scene it
+refuses because it draws nothing), and the brain logs the reason it takes for a committed step,
+a live scene's `SceneFailed`, and its own preparation's error code when a step fails to lay out
+there. Each one's `draw call stopped` line then names the code the model hears.
 Bad observations or held-scene cuts break the connection; removed scenes are stale. Pending
 thread deletion holds late drawing frames until the outcome: a refusal releases them in
 order, while a hide or removal discards them and retires the canonical scenes. A run's owed
@@ -418,6 +423,11 @@ never lost:
 | A store write failed | `failed(store)` | at once |
 
 `revealed` keeps only indices of steps already sent to the shell, each once, in order.
+
+Every failed ending logs one warning, `run failed`, with the run id, the failure's kind and the
+source line that ended the run (`#[track_caller]` through `Coordinator::fail` and `end`), so a
+generic `failed(engine)`, which the store keeps as `engine` alone, still names the site that chose
+it. The line carries no text, tool arguments or model ids.
 
 ### Draining a spoken run
 
