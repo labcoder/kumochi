@@ -529,7 +529,7 @@ registers its own components under them in `Host::run`.
 | | `popout_reopens() -> bool`, whether the system brings a quit app's windows back | any; the root asks it on the blocking pool |
 | | `POPOUT_CAN_REOPEN`, whether it ever can; where it can't, the window-open record is neither kept nor read | const |
 | `Scheme` | `system_dark() -> bool`, the system's own scheme, whatever look the app shows | any; the pump reads it on the engine thread |
-| `Aids` | `DOCUMENTS`: whether the package places Kumochi's own documents beside the executable | any |
+| `Aids` | `DOCUMENTS`: whether the package includes Kumochi's own documents (in `Contents/Resources` on the Mac, beside the executable on Windows) | any |
 | | `announce_start(link, root) -> Sender<(Announcement, Instant)>` | engine |
 | | `microphones(natives, work)` | engine, working on a thread of its own |
 
