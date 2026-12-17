@@ -223,6 +223,11 @@ pub(crate) trait Host {
     /// released. The quit writes nothing after it, and a later line from anywhere may be dropped.
     fn release();
 
+    /// Hands off an erase after the backend releases its process resources.
+    fn restart() {
+        std::process::exit(i32::from(kumochi_protocol::constants::SHELL_EXIT_RESTART));
+    }
+
     /// Registers the backend's marker components and runs `root` until the app quits.
     fn run(root: Root) -> ExitCode;
 }

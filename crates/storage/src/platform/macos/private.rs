@@ -87,7 +87,7 @@ fn owner_only_at(parent: &File, name: &CStr, user: libc::uid_t) -> Result<File, 
 /// `name` in `parent`, looked at without following it, opened, and checked as a private folder
 /// on its parent's device that the name still gives. `Missing` only when the first look finds
 /// nothing.
-fn private_folder(
+pub(super) fn private_folder(
     parent: &File,
     name: &CStr,
     user: libc::uid_t,

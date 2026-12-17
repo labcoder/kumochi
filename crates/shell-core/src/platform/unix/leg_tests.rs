@@ -19,7 +19,7 @@ use super::super::child::NotStarted;
 use super::wipes;
 use super::*;
 use crate::instance::FirstTouchError;
-use crate::link::DrawingText;
+use crate::link::{DrawingText, ReadyAccess};
 use crate::platform::Connection;
 use crate::platform::SpawnWord;
 use crate::platform::connect::LinkError;
@@ -447,6 +447,7 @@ fn attempt(
         None,
         deadline,
         drawing,
+        ReadyAccess::Ordinary,
     );
     (result, brain)
 }
@@ -942,7 +943,7 @@ fn after_spawn_hardened(
         deadline,
         |_| DrawingText::default(),
         harden,
-        || Ok(()),
+        || Ok(ReadyAccess::Ordinary),
         |into| {
             reads.set(reads.get() + 1);
             buffer.set(Some((wipes::len(), into.as_ptr().addr())));
@@ -1011,7 +1012,7 @@ fn after_ready_in_order(
         },
         || {
             order.borrow_mut().push("first touch");
-            touch
+            touch.map(|()| ReadyAccess::Ordinary)
         },
         |into| {
             order.borrow_mut().push("item");
@@ -1043,6 +1044,92 @@ fn a_refused_first_touch_reads_no_item_and_writes_nothing() {
     );
     assert_eq!(order, ["harden", "first touch"]);
     nothing_written(&mut brain_control, &mut brain_data);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a private STORAGE_ADMISSION_FIXTURE_PARENT; run: cargo test -p kumochi-shell-core --lib -- --ignored a_plain_logs_file_admits_only_the_maintenance_pair"]
+fn a_plain_logs_file_admits_only_the_maintenance_pair() {
+    use std::fs;
+    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+    use std::path::PathBuf;
+
+    use crate::instance::InstanceLock;
+    use crate::platform::macos::Admitted;
+    use kumochi_protocol::constants::{DATA_DIR, LOGS_DIR};
+
+    let support = PathBuf::from(
+        std::env::var_os("STORAGE_ADMISSION_FIXTURE_PARENT").expect("approved fixture parent"),
+    )
+    .join(format!("leg-erase-logs-{}", std::process::id()));
+    let product = support.join(DATA_DIR);
+    for dir in [&support, &product] {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(dir)
+            .expect("exclusive private fixture");
+    }
+    fs::File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(product.join(LOGS_DIR))
+        .expect("plain logs file");
+
+    let lock = InstanceLock::try_acquire_existing(&support).expect("retain the shell lock");
+    let mut admitted = Admitted::start(lock).expect("defer logs only for maintenance");
+    let maintained = attempt_with_first_touch(Commit::Maintenance, || Ok(admitted.access()));
+    let ordinary = attempt_with_first_touch(Commit::Settings, || admitted.retry_ready());
+    fs::remove_file(product.join(LOGS_DIR)).expect("maintenance removed the plain leaf");
+    let recovered = attempt_with_first_touch(Commit::Settings, || admitted.retry_ready());
+    drop(admitted);
+    let named_logs = fs::read_dir(product.join(LOGS_DIR))
+        .expect("ordinary READY installed logs")
+        .count();
+    fs::remove_dir_all(&support).expect("remove the owned fixture");
+    assert!(
+        maintained.is_ok(),
+        "maintenance could not connect: {maintained:?}"
+    );
+    assert!(matches!(
+        ordinary,
+        Err(LinkError::FirstTouch(FirstTouchError::Log))
+    ));
+    assert!(
+        recovered.is_ok(),
+        "ordinary READY after removal: {recovered:?}"
+    );
+    assert_eq!(named_logs, 1);
+}
+
+#[cfg(target_os = "macos")]
+fn attempt_with_first_touch(
+    commit: Commit,
+    first_touch: impl FnOnce() -> Result<ReadyAccess, FirstTouchError>,
+) -> Result<(), LinkError> {
+    let (shell, brain_control, brain_data) = ready_queued();
+    let by = by();
+    let brain = thread::spawn(move || {
+        scripted(brain_control, brain_data, AudioSession::Legacy, commit, by)
+    });
+    let opened = after_ready(
+        shell,
+        Channel::Dev,
+        AudioSession::Legacy,
+        None,
+        by,
+        |_| DrawingText::default(),
+        || Ok(()),
+        first_touch,
+        |into| {
+            *into = SECRET;
+            Ok(())
+        },
+        || false,
+    )
+    .map(drop);
+    brain.join().expect("the authenticated fixture completed");
+    opened
 }
 
 #[test]
@@ -1136,7 +1223,7 @@ fn core_dumps_entry() {
             hardened.set(true);
             limit_core_dumps()
         },
-        || Ok(()),
+        || Ok(ReadyAccess::Ordinary),
         |into| {
             seen.set(Some((hardened.get(), core_limit().ok())));
             *into = SECRET;

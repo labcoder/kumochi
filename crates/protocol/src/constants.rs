@@ -348,6 +348,9 @@ pub const BRAIN_EXIT_STORE_FULL: u8 = 77;
 /// crash backoff and no drawing clear.
 pub const SHELL_EXIT_RESTART: u8 = 76;
 
+/// Grace a parent shell gives its owned brain before forcing retirement.
+pub const BRAIN_CHILD_QUIT_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// The shell's exit code when it refused to start before linking, since it must draw and its
 /// drawing owner didn't start: the brain counts no crash, clears no drawing and relaunches nothing.
 pub const SHELL_EXIT_REFUSED: u8 = 71;

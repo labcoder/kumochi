@@ -1438,10 +1438,11 @@ reads and local-server probes create nothing remote and go on. Local writes go o
 start takes the profile lock before it reads the marker, and the old brain holds that lock until
 it exits, so whatever it writes is in the folder that start empties. A write to the profile folder
 that runs off the brain's thread, a settings write or a voice model delete, holds a clone of that
-lock until it ends.
+lock until it ends. On Mac, the settings writer also uses the session's held directory to stage
+and replace the settings, so a queued write cannot enter a replacement at the old pathname.
 
 Once the marker may exist the brain ends as Quit however the pair ended, even when the answer
-couldn't be queued. Its quit settles as any other, with the remote sign-outs beside it. Then the
+couldn't be queued. On Windows its quit settles as any other, with the remote sign-outs beside it. Then the
 restart barrier: the shell that asked has exited, every shutdown stage settled, the capability is
 deleted, and the pipes and the profile lock are released. Only when all of that is shown within
 its wait does `main`, once the runtime is gone, start a fresh shell from the brain's sibling image
@@ -1516,11 +1517,28 @@ and an erase that couldn't be queued owes nothing. `Stop`, `StopScenes`, `ClearD
 `Erasing` or `Incomplete`, the first frame after `ShellTuning`, is the only thing that makes a
 maintenance connection: one later on the connection, or one that answers a request, changes
 nothing, and the unasked `Complete` an ordinary connection may get first is only a notice. On a maintenance connection, an `Incomplete` with
-its request lets the next Try again go out. `Restarting`, or that connection ending
-unanswered, ends the link: the shell exits with `SHELL_EXIT_RESTART` without sending `Quitting`,
-and the brain starts a fresh shell, so no state of the old profile outlives the erase. A link that
-never relaunches (drawing replay or capped launch) ends lost instead, and a maintenance connection's Try again never
-restarts the shell. A `Complete` is only a notice.
+its request lets the next Try again go out. `Restarting`, or an ordinary erase ending
+unanswered, ends the link without sending `Quitting`. On Windows the shell exits with
+`SHELL_EXIT_RESTART` and the brain starts a fresh shell. On the Mac, the shell first reaps
+its child and releases its own storage, then asks NativeShell to restart. If the link couldn't
+confirm the reap, the shell quits without starting another instance and leaves the erase owed.
+For a Mac bundle, NativeShell waits up to its exit limit for the old shell, then uses `open -n`
+with the same bundle. It forwards launch arguments after `--args` when present, and adds no
+`--args` otherwise. A recorded Mac erase sets one cutoff, one second from recording,
+for both revocation work and confirmation. Quit advances the sign-out first, then uses the
+remaining time on the same three-second close budget; it does not grant a second close budget.
+Unabortable local settlement still follows its usual rules and the parent can retire the child
+at its own deadline. The detached Windows wait stays 15 seconds. A sign-out not confirmed before
+its cutoff is reported unconfirmed.
+
+A plain private file at the Mac's `logs` name leaves first touch holding its checked lock but
+without a logger. The pair must authenticate normally and its first frame must be maintenance's
+unasked `Erasing`; an ordinary `Settings` cannot pass without the logger. A link or otherwise
+unsafe `logs` leaf still refuses before the item read. After maintenance removes the plain
+file, a later READY makes and admits `logs` through the same lock and starts logging.
+
+A link that never relaunches (drawing replay or capped launch) ends lost instead, and a
+maintenance connection's Try again never restarts the shell. A `Complete` is only a notice.
 
 `Runs` (`runs/erase.rs`) holds the shell's side and gives every view one `EraseStatus`.
 

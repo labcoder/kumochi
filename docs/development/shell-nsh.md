@@ -90,14 +90,17 @@ touch runs on the link's worker at the brain's READY: it takes the lock in the p
 brain holds (`InstanceLock::try_acquire_existing`, which never creates it), starts the shell's log
 in the lock's storage, keeps both (`Admitted`) in the backend's slot and logs `shell started`
 (`main`'s line came before there was a log). A refused first touch leaves the slot empty and
-releases the lock at once, a log refusal's included, and the link ends `Failed`. The slot fills once.
-A later brain's READY checks the held lock's folders again (`InstanceLock::check`) instead: a root
-that still passes answers Ok with no second log or `shell started`, and a moved or replaced one
-refuses while the slot keeps the original lock. After the quit nothing fills it. An uncapped Normal
+releases the lock at once, and the link ends `Failed`. The one exception is a checked plain file
+at `logs`: the slot keeps the lock and allows only authenticated maintenance, not ordinary
+settings. Its next READY checks the same lock and can start the deferred logger after maintenance
+removed the file. Otherwise a later READY just checks the held folders again (`InstanceLock::check`);
+a moved or replaced root refuses while the slot keeps the original lock. After quit nothing
+fills it. An uncapped Normal
 start relaunches a lost brain once and then offers Retry, as on Windows. A drawing replay or capped
-start doesn't relaunch or offer Retry: its `Failed` quits, unless it names a recovery of its own. An
-erase ends the link `Lost` and the owner opens the app again (a `shortcut:` until NativeShell's
-restart takes the erase). When the link reports `Failed`, the shell reads
+start doesn't relaunch or offer Retry: its `Failed` quits, unless it names a recovery of its own.
+When an uncapped Normal erase is recorded, the shell asks NativeShell to restart only after
+the parent has reaped its brain; if it cannot confirm the reap, the user reopens the app.
+When the link reports `Failed`, the shell reads
 `LinkHandle::reason` once and the peek names a refusal that has its own recovery (78, 79, 80) with
 a short line from `locales/en/`; anything else keeps the plain failure line, and Busy and a full
 store keep their own states. A link without Retry that fails with such a recovery doesn't quit:
@@ -3370,9 +3373,10 @@ as `Act::Restart` instead: `Quit::restart` arms the grace but never calls `begin
 restart on the owed `Restarting` answer itself, before anything hears it, so a quit asked after
 that, before the pump heard it, finds `LinkHandle::restarting` and ends as the restart too. If the restart outstays its grace, the backstop exits with 76, not 124. The pump owes
 the window's deleting row before the restart, so the root hears them in that order. Steps 1, 4 and the host's
-proof run as above, then `Host::release`, and then the root ends the process itself with `SHELL_EXIT_RESTART` (76),
-because `run_app` would end it with 0 or 1. Every later ask, an event channel's end, a quit
-request or the tray's Quit, finds the ask taken and does nothing. The brain starts the fresh shell.
+proof run as above, then `Host::release` and `Host::restart`. On Windows that exits with
+`SHELL_EXIT_RESTART` (76) and the brain starts the fresh shell. On Mac that requests NativeShell's
+relaunch only when the outgoing brain was reaped; otherwise the shell quits and the erase stays
+owed. Every later ask finds the quit already taken and does nothing.
 
 With `--quit-after-ms`, `main` takes the deadline from the start. The app can't carry an
 instant in its props, which take numbers, so the engine samples the milliseconds left when it

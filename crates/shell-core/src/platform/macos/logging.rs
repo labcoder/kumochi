@@ -1,6 +1,8 @@
 //! The shell's logger in its lock's admitted storage.
 
+use crate::instance::FirstTouchError;
 use crate::instance::InstanceLock;
+use crate::link::ReadyAccess;
 use kumochi_logging::platform::Logger;
 use kumochi_protocol::constants;
 use tracing_subscriber::filter::{LevelFilter, Targets};
@@ -8,7 +10,7 @@ use tracing_subscriber::filter::{LevelFilter, Targets};
 /// Startup admission: the logger and the lock whose storage it writes to.
 /// Field order is drop order, so the logger closes and joins before the lock is released.
 pub struct Admitted {
-    _logging: Logger,
+    logging: Option<Logger>,
     instance: InstanceLock,
 }
 
@@ -25,19 +27,45 @@ impl Admitted {
     /// # Errors
     /// Hands the lock back when the log can't start in its storage.
     pub fn start(instance: InstanceLock) -> Result<Self, InstanceLock> {
-        let Some(storage) = instance.storage().cloned() else {
-            return Err(instance);
+        let logging = match logger(&instance) {
+            Ok(logging) => Some(logging),
+            Err(()) if instance.storage().is_none() && instance.plain_logs_leaf() => None,
+            Err(()) => return Err(instance),
         };
-        // No target filter beyond the build's level, which the logger applies.
-        let filter = Targets::new().with_default(LevelFilter::TRACE);
-        match Logger::install(storage, constants::SHELL_LOG, filter) {
-            Ok(logging) => Ok(Self {
-                _logging: logging,
-                instance,
-            }),
-            Err(_) => Err(instance),
+        Ok(Self { logging, instance })
+    }
+
+    #[must_use]
+    pub fn access(&self) -> ReadyAccess {
+        if self.logging.is_some() {
+            ReadyAccess::Ordinary
+        } else {
+            ReadyAccess::MaintenanceOnly
         }
     }
+
+    /// Rechecks the held lock, and starts deferred logging once maintenance cleared the leaf.
+    /// # Errors
+    /// An untrusted chain or a logging fault other than the same kind of plain `logs` leaf.
+    pub fn retry_ready(&mut self) -> Result<ReadyAccess, FirstTouchError> {
+        self.instance.check()?;
+        if self.logging.is_none() {
+            self.instance.retry_log_storage();
+            match logger(&self.instance) {
+                Ok(logging) => self.logging = Some(logging),
+                Err(()) if self.instance.storage().is_none() && self.instance.plain_logs_leaf() => {
+                }
+                Err(()) => return Err(FirstTouchError::Log),
+            }
+        }
+        Ok(self.access())
+    }
+}
+
+fn logger(instance: &InstanceLock) -> Result<Logger, ()> {
+    let storage = instance.storage().cloned().ok_or(())?;
+    let filter = Targets::new().with_default(LevelFilter::TRACE);
+    Logger::install(storage, constants::SHELL_LOG, filter).map_err(|_| ())
 }
 
 #[cfg(test)]
