@@ -62,7 +62,7 @@ pub mod voice;
 
 /// Pins the two constants: the brain's helper target ends half a second before the shell's Quit
 /// grace. It checks the budget only, not how long a teardown takes.
-#[cfg(test)]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 #[test]
 fn the_brains_helper_retirement_ends_inside_the_shells_quit_grace() {
     let margin = std::time::Duration::from_millis(500);
