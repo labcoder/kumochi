@@ -1697,11 +1697,11 @@ came, and no erase is under way) and no quit is, it asks the root once (`Next::R
 No window opens before then, whoever asks (the tray, the panel's handoff, the reopen):
 `Shell::held` refuses `Event::OpenWindow` and `Event::OpenSettings` until the profile is open,
 since an opening window loads the profile's placement from NativeShell's storage, so a launch
-refused the instance never touches it. The record's own owner, `Peek::keep`, also keeps nothing before the read, so this
-run's state never reads as the last run's. The root spends the record
+refused the instance never touches it. The record's own owner, `Peek::keep`, also keeps nothing
+before the read, so this run's state never reads as the last run's. The root spends the record
 and, on the blocking pool, asks `Panels::popout_reopens`. The Mac reads System Settings' "Close
-windows when quitting an application" (`NSQuitAlwaysKeepsWindows`, the toggle's inverse): the toggle on, the default, says
-no; off says yes. A relaunch by "Reopen windows when logging back in" follows the same setting for
+windows when quitting an application" (`NSQuitAlwaysKeepsWindows`, the toggle's inverse): the
+toggle on, the default, says no; off says yes. A relaunch by "Reopen windows when logging back in" follows the same setting for
 now (a `shortcut:` in `platform/macos.rs`). A yes comes back as `NativeEvent::ReopenWindow`, and
 the window opens on Chat, once, as a tray pick of Open as window would, when the dock's placement
 is confirmed (its receipt; the Mac sends the geometry first) and Welcome is done. A window action
