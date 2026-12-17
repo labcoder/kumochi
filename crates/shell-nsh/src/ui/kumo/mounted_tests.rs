@@ -10,7 +10,7 @@ use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{Action, Visibility};
 use kumochi_shell_core::presence::kumo::{Facts, Mood, Run};
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_core::desktop::{Display, DisplayId};
 use nsh_core::element::{

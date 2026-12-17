@@ -2,13 +2,11 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use async_channel::{Receiver, Sender};
-use kumochi_shell_core::strings::Strings;
 use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
 use nsh_core::element::{
     Component, Environment, IntoElement, NoEvent, Root, Scope, SharedString, computed, signal,

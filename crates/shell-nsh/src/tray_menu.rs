@@ -4,7 +4,7 @@ use kumochi_protocol::message::DockPosition;
 use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::presence::tray::{TrayMenu, TrayPick};
 use kumochi_shell_core::presence::wanted::Tab;
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::strings::Text;
 
 use crate::platform::shell::Pick;
 use crate::words::catalog;
