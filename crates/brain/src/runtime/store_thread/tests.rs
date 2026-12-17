@@ -1295,10 +1295,9 @@ fn a_main_clear_is_answered_on_a_host_without_a_swap_before_a_busy_run_ends() {
             outcome: MainChatStored::Committed { last_run: None },
         }
     );
-    assert_eq!(
-        next(&attempts),
-        Attempt::Unsupported,
-        "the commit settles the purge without asking the busy run"
+    assert!(
+        attempts.try_recv().is_err(),
+        "the commit answers without settling an attempt or touching a retry"
     );
     assert_eq!(
         replies.try_recv().unwrap(),
@@ -1413,7 +1412,72 @@ fn a_refused_clear_on_a_host_without_a_swap_is_not_said_to_owe_cleanup() {
         attempts.recv_timeout(Duration::from_millis(200)).is_err(),
         "a refused clear doesn't settle the purge"
     );
+
+    // A clear the store can't run fails the same way, with no settle either.
+    let failed = ClearMainKey {
+        epoch: 2,
+        request: 2,
+    };
+    assert!(store_thread.send(StoreOp::ClearMain {
+        key: failed,
+        thread: ThreadId(99),
+    }));
+    assert_eq!(
+        replies.blocking_recv().expect("reply"),
+        Input::MainChatStored {
+            key: failed,
+            outcome: MainChatStored::Failed,
+        }
+    );
+    assert!(
+        attempts.recv_timeout(Duration::from_millis(200)).is_err(),
+        "a failed clear doesn't settle the purge either"
+    );
     store_thread.close().blocking_recv().expect("closed");
+}
+
+#[test]
+fn a_clear_keeps_a_file_removal_retry() {
+    let scratch = Scratch::new("retry-kept");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    store.recover().expect("recover");
+    let main = store.main_thread().expect("main thread");
+    // The old store a crash can leave, as a folder, so removing it keeps failing.
+    let old = beside(&scratch.db(), ".purge-old");
+    std::fs::create_dir(&old).expect("folder");
+    std::fs::write(old.join("held"), b"x").expect("held file");
+    let (acks, mut replies) = mpsc::unbounded_channel();
+    let (heard, attempts) = std_mpsc::channel();
+    let schedule = Schedule {
+        // Long enough that only the retry set before the clear can bring the next attempt.
+        first_retry: Duration::from_millis(600),
+        last_retry: Duration::from_millis(600),
+        store_swap: false,
+        attempts: Some(heard),
+        ..Schedule::default()
+    };
+    let custody = crate::test_support::custody(&store);
+    let store_thread = StoreThread::spawn(store, custody, acks, schedule).expect("thread");
+    assert_eq!(next(&attempts), Attempt::Failed);
+    let key = ClearMainKey {
+        epoch: 2,
+        request: 1,
+    };
+    assert!(store_thread.send(StoreOp::ClearMain { key, thread: main }));
+    assert_eq!(
+        replies.blocking_recv().expect("reply"),
+        Input::MainChatStored {
+            key,
+            outcome: MainChatStored::Committed { last_run: None },
+        }
+    );
+    assert_eq!(
+        next(&attempts),
+        Attempt::Failed,
+        "the retry set before the clear still runs after its answer"
+    );
+    store_thread.close().blocking_recv().expect("closed");
+    std::fs::remove_dir_all(&old).expect("cleanup");
 }
 
 #[test]
