@@ -57,7 +57,12 @@ pub(super) fn read_model(
         })
     });
     let result = result.unwrap_or_else(|error| {
-        tracing::warn!(%error, "a model choice read failed");
+        if read.control.cancelled() {
+            // Its pair was lost or the shell quit: the answer has nowhere to go.
+            tracing::debug!(%error, "a cancelled model choice read answered nothing");
+        } else {
+            tracing::warn!(%error, "a model choice read failed");
+        }
         kumochi_protocol::message::ChoiceRead::Failed
     });
     crate::coordinator::Input::ModelRead { read, result }

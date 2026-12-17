@@ -71,6 +71,12 @@ impl Control {
         self.cancel.store(true, Ordering::SeqCst);
     }
 
+    /// Whether this read was cancelled by its owner or a parent, rather than running out of
+    /// time: a cancelled read is an expected no-op, not a failure.
+    pub(crate) fn cancelled(&self) -> bool {
+        matches!(self.check(), Err(Error::Ended))
+    }
+
     pub(crate) fn check(&self) -> Result<(), Error> {
         if self.cancel.load(Ordering::SeqCst)
             || self.parents.iter().any(|flag| flag.load(Ordering::SeqCst))

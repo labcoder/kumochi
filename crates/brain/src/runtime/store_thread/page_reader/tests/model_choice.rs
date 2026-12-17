@@ -4,6 +4,7 @@ use kumochi_protocol::message::{ChoiceRead, ChoiceRev, SavedChoice};
 
 use crate::coordinator::ModelRead;
 use crate::recall::control::{Control, READ_TIME};
+use crate::runtime::store_thread::page_reader::context;
 
 const TASK: ThreadId = ThreadId(2);
 
@@ -100,4 +101,23 @@ fn a_cancelled_or_late_read_answers_failed() {
         })));
         assert_eq!(answered(running.ack()), (1, ChoiceRead::Failed));
     }
+}
+
+/// A read cancelled by its owner (a lost pair, a quit) is an expected no-op: it answers
+/// Failed without the failure warning. Mutation: log every failed read as a failure.
+#[test]
+fn a_cancelled_read_is_quiet() {
+    let captured = crate::test_support::Captured::default();
+    let _guard = captured.install();
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let read = ModelRead {
+        session: 1,
+        request: 1,
+        thread: TASK,
+        control: Control::new(std::time::Instant::now() + READ_TIME).observe(cancel),
+    };
+    let reply = context::read_model(None, read, || {});
+    assert_eq!(answered(reply), (1, ChoiceRead::Failed));
+    let text = captured.text();
+    assert!(!text.contains("a model choice read failed"), "{text}");
 }
