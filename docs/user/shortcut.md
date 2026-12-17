@@ -12,7 +12,8 @@ Settings → Privacy & Security → Input Monitoring**, then quit Kumochi and op
 its window isn't enough. Until you allow it, Kumochi says it needs Input Monitoring, and the
 Shortcut section in Settings and Welcome offers **Allow Input Monitoring…**. If macOS hasn't
 asked before, the button can show its request; otherwise it opens Input Monitoring. Kumochi asks
-only when you press it. Input Monitoring lets an app see the keys you press. Kumochi
+only when you press it. Once System Settings is open, **Show System Settings** brings it forward
+again, and **Not now**, shown while Kumochi is asking, stops the request. Input Monitoring lets an app see the keys you press. Kumochi
 uses only when the shortcut's two keys go down and up, and whether another key was pressed
 with them; it keeps nothing you type and sends none of it anywhere. To stop it listening, turn
 Kumochi off in Input Monitoring. You can change and practice a shortcut in Settings or Welcome

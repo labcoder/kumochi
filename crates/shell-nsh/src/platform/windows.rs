@@ -92,6 +92,9 @@ use crate::launch::{Launch, LaunchError};
 /// The Windows backend's process edges.
 pub(crate) struct Windows;
 
+/// Windows' microphone access is the Voice section's, so it has no rows.
+impl super::Grants for Windows {}
+
 impl super::Host for Windows {
     const VOICE_MODELS: kumochi_shell_core::settings::VoiceModels =
         kumochi_shell_core::settings::VoiceModels::BOTH;

@@ -39,6 +39,7 @@ use crate::launch::{Launch, LaunchError};
 mod aids;
 mod binding;
 mod dock;
+mod grants;
 mod keys;
 mod login;
 mod pointer;
@@ -88,11 +89,6 @@ impl Keys for Mac {
         live: Option<Arc<AtomicBool>>,
     ) {
         shortcut::press(opening, node, serial, action, live);
-    }
-
-    /// The system's Input Monitoring prompt, or its list once the prompt was answered.
-    fn ask() {
-        kumochi_shell_core::platform::macos::keys::ask();
     }
 }
 
