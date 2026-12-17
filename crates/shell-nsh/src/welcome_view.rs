@@ -66,6 +66,7 @@ pub(super) fn welcome(
 ) -> impl IntoElement {
     let screen = settings.screen;
     let strings = Rc::new(Strings::english());
+    let grant_onboard = onboard.clone();
     let send = move |input| {
         if let Some(generation) = screen.with_untracked(|s| {
             (s.page == super::erase::Page::Welcome(step))
@@ -115,10 +116,18 @@ pub(super) fn welcome(
                     .into_element(),
                 Welcome::Shortcut => view()
                     .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-                    .child((settings.shortcut)({
-                        let send = send.clone();
-                        Rc::new(move |press| send(WelcomeInput::Grant(press)))
-                    }))
+                    .child({
+                        let onboard = grant_onboard;
+                        dynamic(move || {
+                            let drawn = screen.with(|s| s.welcome.generation);
+                            let onboard = onboard.clone();
+                            (settings.shortcut)(Rc::new(move |press| {
+                                if let Some(generation) = drawn {
+                                    onboard(window, generation, step, WelcomeInput::Grant(press));
+                                }
+                            }))
+                        })
+                    })
                     .child(screen_disclosure(screen, &strings))
                     .into_element(),
                 Welcome::Voice => {

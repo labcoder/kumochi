@@ -2,7 +2,7 @@
 //! drew them, hands the backend's reports in, and owes the root each read, ask, link and release.
 //! How it fits: docs/development/permissions.md.
 
-use kumochi_shell_core::grants::{AttemptId, Effect, End, Grant, Grants, How, Page};
+use kumochi_shell_core::grants::{AttemptId, Effect, End, Grant, Grants, How, Open, Page};
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::role::Report;
 
@@ -12,17 +12,20 @@ use crate::platform::erase::Page as Shown;
 use crate::platform::shortcut::keys_wired_for;
 use crate::platform::{GrantReport, Grants as _, Os};
 
-/// A press on a permission row, as drawn.
+/// A press on a permission row, or the end of the section that drew it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GrantPress {
-    /// One of the row's buttons, at the revision it was drawn with.
+    /// One of the row's buttons, with the revision it was drawn at, from the section's `visit`.
     Ask {
         grant: Grant,
         revision: u64,
         how: How,
+        visit: u64,
     },
     /// Not now, for the attempt the row drew.
     NotNow(AttemptId),
+    /// The section's `visit` unmounted or its window lost focus.
+    Left(u64),
 }
 
 /// The page whose row was pressed, which must still be shown until the attempt's ask goes out.
@@ -32,6 +35,15 @@ pub(super) enum GrantPage {
     Settings(Admission),
     /// Welcome's Shortcut page.
     Welcome { window: u64, generation: u64 },
+}
+
+/// The open attempt's press: its row, the page and the mounted section that drew it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Pressed {
+    attempt: AttemptId,
+    grant: Grant,
+    page: GrantPage,
+    visit: u64,
 }
 
 impl Shell {
@@ -73,25 +85,63 @@ impl Shell {
     }
 
     /// A press from `page`, taken only while that page is admitted. An attempt it opens keeps the
-    /// page, which its check read is admitted against again before anything is asked.
+    /// page and the section's visit; the check read is admitted against the page again, and the
+    /// visit ending first ends the attempt, before anything is asked.
     pub(super) fn grant_pressed(&mut self, page: GrantPage, press: GrantPress) {
+        if let GrantPress::Left(visit) = press {
+            self.grant_left(|pressed| pressed.visit == visit);
+            return;
+        }
         if !self.grant_page_admitted(page) {
             return;
         }
-        let effects = match press {
+        let (effects, drawn) = match press {
             GrantPress::Ask {
                 grant,
                 revision,
                 how,
-            } => self.grants.press(grant, revision, how),
-            GrantPress::NotNow(id) => self.grants.end(id, End::NotNow),
+                visit,
+            } => (
+                self.grants.press(grant, revision, how),
+                Some((grant, visit)),
+            ),
+            GrantPress::NotNow(id) => (self.grants.end(id, End::NotNow), None),
+            GrantPress::Left(_) => return,
         };
-        if self.grant_page.is_none()
-            && let Some(id) = self.open_attempt()
+        if self.pressed.is_none()
+            && let (Some(attempt), Some((grant, visit))) = (self.grants.open(), drawn)
         {
-            self.grant_page = Some((id, page));
+            self.pressed = Some(Pressed {
+                attempt,
+                grant,
+                page,
+                visit,
+            });
         }
         self.grant_effects(effects);
+    }
+
+    /// Welcome's Shortcut page left: an attempt it pressed for that hasn't asked yet ends, so a
+    /// return to the page can't revive it.
+    pub(super) fn grant_welcome_left(&mut self) {
+        self.grant_left(|pressed| matches!(pressed.page, GrantPage::Welcome { .. }));
+    }
+
+    /// Ends the open attempt `left` names, while it still checks: once its ask is out, the handoff
+    /// outlives the page, whose window System Settings may have just taken focus from.
+    fn grant_left(&mut self, left: impl FnOnce(&Pressed) -> bool) {
+        let Some(pressed) = self.pressed.filter(left) else {
+            return;
+        };
+        let checking = self
+            .grants
+            .row(pressed.grant)
+            .and_then(|row| row.open)
+            .is_some_and(|open| open == (pressed.attempt, Open::Checking));
+        if checking {
+            let effects = self.grants.end(pressed.attempt, End::Invalid);
+            self.grant_effects(effects);
+        }
     }
 
     /// The backend's report. A check read is admitted against the pressing page: the press already
@@ -99,8 +149,8 @@ impl Shell {
     pub(super) fn grant_told(&mut self, report: GrantReport) {
         let effects = match report {
             GrantReport::Read(grant, id, seen) => {
-                let page = match self.grant_page {
-                    Some((_, page)) if !self.grant_page_admitted(page) => Page::Stale,
+                let page = match self.pressed {
+                    Some(pressed) if !self.grant_page_admitted(pressed.page) => Page::Stale,
                     _ => Page::Current,
                 };
                 self.grants.read(grant, id, seen, page)
@@ -110,27 +160,21 @@ impl Shell {
         self.grant_effects(effects);
     }
 
-    /// The open attempt ends with the shell, so nothing it queued reaches the system.
-    pub(super) fn grants_quit(&mut self) {
-        if let Some(id) = self.open_attempt() {
-            let effects = self.grants.end(id, End::Quit);
-            self.grant_effects(effects);
-        }
-    }
-
-    fn open_attempt(&self) -> Option<AttemptId> {
-        Os::GATED
-            .iter()
-            .find_map(|&grant| self.grants.row(grant)?.open)
-            .map(|(id, _)| id)
+    /// The open attempt ends with the shell, and its effects go straight to the root, since the
+    /// pump settles nothing after the link's end.
+    pub(super) fn grants_quit(&mut self) -> Vec<Effect> {
+        self.pressed = None;
+        self.grants
+            .open()
+            .map_or_else(Vec::new, |id| self.grants.end(id, End::Quit))
     }
 
     fn grant_effects(&mut self, effects: Vec<Effect>) {
         if self
-            .grant_page
-            .is_some_and(|(id, _)| self.open_attempt() != Some(id))
+            .pressed
+            .is_some_and(|pressed| self.grants.open() != Some(pressed.attempt))
         {
-            self.grant_page = None;
+            self.pressed = None;
         }
         self.owed.extend(
             effects
@@ -154,6 +198,9 @@ mod tests {
         access: Access::Off,
         offer: Offer::Prompt,
     };
+
+    /// The mounted shortcut section every press in these tests comes from.
+    const VISIT: u64 = 7;
 
     /// A shell on Welcome's Shortcut page under session and settings view 1, whose build gates
     /// Input Monitoring whatever system runs the test.
@@ -190,6 +237,7 @@ mod tests {
                 grant: Grant::Keys,
                 revision,
                 how,
+                visit: VISIT,
             },
         );
         effects(shell)
@@ -303,5 +351,94 @@ mod tests {
         shell.grant_told(GrantReport::Read(Grant::Keys, read, Some(OFF)));
         assert_eq!(effects(&mut shell), []);
         assert_eq!(press(&mut shell, page, How::Main), []);
+    }
+
+    /// Leaving Welcome's Shortcut page and coming back before the check read lands ends the
+    /// attempt: the page that drew the press is gone, though the window and view are the same.
+    /// Mutation: admit the check read by window, page and view alone.
+    #[test]
+    fn leaving_welcome_s_shortcut_page_and_returning_asks_nothing() {
+        let (mut shell, page) = shell();
+        let [Effect::Read(Grant::Keys, read)] = press(&mut shell, page, How::Main)[..] else {
+            panic!("one read");
+        };
+        let (attempt, _) = open(&shell).expect("an open attempt");
+        shell.show(Shown::Welcome(Welcome::Voice));
+        shell.show(Shown::Welcome(Welcome::Shortcut));
+        shell.grant_told(GrantReport::Read(Grant::Keys, read, Some(OFF)));
+        assert_eq!(
+            effects(&mut shell),
+            [Effect::Release(attempt, End::Invalid)]
+        );
+    }
+
+    /// The section that drew the press ending before the check read lands ends the attempt; any
+    /// other section's end, or one after the ask went out, leaves it. Mutations: end on any
+    /// section's end; end a handoff the ask already opened.
+    #[test]
+    fn the_drawing_section_ending_before_the_check_read_asks_nothing() {
+        let (mut shell, page) = shell();
+        let [Effect::Read(Grant::Keys, read)] = press(&mut shell, page, How::Main)[..] else {
+            panic!("one read");
+        };
+        let (attempt, _) = open(&shell).expect("an open attempt");
+        shell.grant_pressed(page, GrantPress::Left(VISIT + 1));
+        assert_eq!(effects(&mut shell), []);
+        shell.grant_pressed(page, GrantPress::Left(VISIT));
+        assert_eq!(
+            effects(&mut shell),
+            [Effect::Release(attempt, End::Invalid)]
+        );
+        shell.grant_told(GrantReport::Read(Grant::Keys, read, Some(OFF)));
+        assert_eq!(effects(&mut shell), []);
+
+        let [Effect::Read(Grant::Keys, read)] = press(&mut shell, page, How::Main)[..] else {
+            panic!("one read");
+        };
+        shell.grant_told(GrantReport::Read(Grant::Keys, read, Some(OFF)));
+        let [Effect::Ask(attempt, ..)] = effects(&mut shell)[..] else {
+            panic!("one ask");
+        };
+        shell.grant_pressed(page, GrantPress::Left(VISIT));
+        assert_eq!(effects(&mut shell), []);
+        assert_eq!(open(&shell).map(|(id, _)| id), Some(attempt));
+    }
+
+    /// The link's end, the pump's last event, still hands the root the open attempt's release, so
+    /// the backend stops serving it. Mutation: leave the release owed when the pump returns.
+    #[test]
+    fn the_link_s_end_hands_the_root_the_attempt_s_release() {
+        use std::pin::pin;
+        use std::task::{Context, Poll, Waker};
+
+        use kumochi_shell_core::presence::role::Role;
+
+        let (mut shell, page) = shell();
+        press(&mut shell, page, How::Main);
+        let (attempt, _) = open(&shell).expect("an open attempt");
+        let (links, links_out) = async_channel::unbounded();
+        let (natives, natives_out) = async_channel::unbounded();
+        drop((links, natives));
+        let mut posts = Vec::new();
+        {
+            let running = pin!(super::super::run(
+                shell,
+                links_out,
+                natives_out,
+                None::<super::super::NoStage>,
+                Report::wired(&[Role::Keys]),
+                drop,
+                |next| {
+                    if let Next::Grant(effect) = next {
+                        posts.push(effect);
+                    }
+                },
+            ));
+            assert_eq!(
+                running.poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Ready(())
+            );
+        }
+        assert_eq!(posts, [Effect::Release(attempt, End::Quit)]);
     }
 }

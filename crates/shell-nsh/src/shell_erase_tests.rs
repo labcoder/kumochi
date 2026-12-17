@@ -2595,3 +2595,64 @@ fn a_new_welcome_step_clears_the_open_list_veto() {
         "the step that replaced the open list hears Esc"
     );
 }
+
+/// Sol's same-host case: Allow pressed in Settings' Shortcut section, then the panel switches to
+/// another section before the check read lands. The section's end reaches the pump through the
+/// same host, which is still shown, and the attempt ends before it asks. Mutation: admit the check
+/// read by host and view alone.
+#[test]
+fn a_settings_section_switched_away_before_its_check_read_asks_nothing() {
+    use kumochi_shell_core::grants::{Access, Effect, End, Grant, Grants, How, Offer, Seen};
+
+    use crate::platform::GrantReport;
+    use crate::platform::shell::GrantPress;
+
+    let (mut shell, _heard, panel) = with_panel(Instant::now());
+    shell.grants = Grants::new(&[Grant::Keys]);
+    shell.owed.clear();
+    let grant = |shell: &mut Shell| -> Vec<Effect> {
+        shell
+            .owed
+            .drain(..)
+            .filter_map(|owed| match owed {
+                Owed::Next(Next::Grant(effect)) => Some(effect),
+                _ => None,
+            })
+            .collect()
+    };
+    let revision = shell.grants.row(Grant::Keys).expect("the row").revision;
+    in_panel(
+        &mut shell,
+        panel,
+        SettingsPress::Grant {
+            generation: 1,
+            press: GrantPress::Ask {
+                grant: Grant::Keys,
+                revision,
+                how: How::Main,
+                visit: 3,
+            },
+        },
+    );
+    let [Effect::Read(Grant::Keys, read)] = grant(&mut shell)[..] else {
+        panic!("the press from the shown panel reads");
+    };
+    let attempt = shell.grants.open().expect("an open attempt");
+    in_panel(
+        &mut shell,
+        panel,
+        SettingsPress::Grant {
+            generation: 1,
+            press: GrantPress::Left(3),
+        },
+    );
+    let off = Seen {
+        access: Access::Off,
+        offer: Offer::Prompt,
+    };
+    shell.native(
+        NativeEvent::Grant(GrantReport::Read(Grant::Keys, read, Some(off))),
+        Instant::now(),
+    );
+    assert_eq!(grant(&mut shell), [Effect::Release(attempt, End::Invalid)]);
+}

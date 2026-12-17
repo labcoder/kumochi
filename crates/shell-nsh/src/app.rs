@@ -37,8 +37,8 @@ use nsh_core::element::desktop::{
 };
 use nsh_core::element::{
     AnyElement, Component, Element, ElementRef, IntoElement, Memo, NoEvent, Owner, Props, Root,
-    Scope, Signal, blocking, computed, dark, effect, element_ref, global, native, open_path, px,
-    run_on_main_thread, signal, spawn, timer, timer_until,
+    Scope, Signal, blocking, cleanup, computed, dark, effect, element_ref, global, native,
+    open_path, px, run_on_main_thread, signal, spawn, timer, timer_until,
 };
 
 use crate::drawing::{Drawings, text_profiles};
@@ -154,17 +154,27 @@ pub(crate) fn app_capabilities() -> Capabilities {
     capabilities
 }
 
-/// Each mounted section owns an opening, including a revisit in the same window.
+/// Each mounted section owns an opening, including a revisit in the same window. Its permission
+/// row's presses go to `ask` from a focused window, and the opening's end, by unmount or a lost
+/// focus, follows them so an attempt it started can't ask after it.
 pub(crate) fn shortcut_section(ask: Rc<dyn Fn(GrantPress)>) -> AnyElement {
     let opening = NEXT_OPENING.fetch_add(1, Ordering::Relaxed) + 1;
     let model = global::<ShortcutSection>();
     let window = nsh_core::element::desktop::current_window();
     let focused = window.clone();
+    let left = Rc::clone(&ask);
+    cleanup(move || left(GrantPress::Left(opening)));
+    let left = Rc::clone(&ask);
+    window.on_focus_change(move |now| {
+        if !now {
+            left(GrantPress::Left(opening));
+        }
+    });
     let area = element_ref();
     let current = Rc::new(RefCell::new(None::<Arc<AtomicBool>>));
     shortcut::section(
         model,
-        area,
+        (area, opening),
         move |serial, action| {
             if action != Action::Leave && !window.state().is_some_and(|state| state.focused) {
                 return;

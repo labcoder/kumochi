@@ -840,8 +840,8 @@ pub(crate) struct Shell {
     check: check::CheckOwner,
     /// The permission rows and their one attempt.
     grants: kumochi_shell_core::grants::Grants,
-    /// The open attempt and the page that pressed for it.
-    grant_page: Option<(kumochi_shell_core::grants::AttemptId, grants::GrantPage)>,
+    /// The open attempt's press, and the page and section that drew it.
+    pressed: Option<grants::Pressed>,
     /// The link's state as its events last told it.
     linked: LinkState,
     /// Kumo's facts as the root last heard them.
@@ -942,7 +942,7 @@ impl Shell {
             sample: voice_settings::Sample::default(),
             check: check::CheckOwner::default(),
             grants,
-            grant_page: None,
+            pressed: None,
             linked: Told::UNLINKED.facts.link,
             kumo: Told::UNLINKED,
             heard: None,
@@ -2566,7 +2566,12 @@ impl Shell {
         self.voice.quit();
         self.hold_quit();
         self.check_end();
-        self.grants_quit();
+        let released = self.grants_quit();
+        self.owed.extend(
+            released
+                .into_iter()
+                .map(|effect| Owed::Next(Next::Grant(effect))),
+        );
         self.offer = Offer::None;
         self.attention.disconnected();
         self.prefs.shortcut.disconnected();
@@ -2795,7 +2800,19 @@ pub(crate) async fn run<F: Future<Output = ()>>(
             post(Next::ChatChanged);
         }
     }
-    if let Some(events) = &events {
+    close(shell, events.as_ref(), act, post);
+}
+
+/// The pump's last step once the link ended: the stage's queued events settled, the surfaces,
+/// the watch and the dock retired, and the open permission attempt released, so the backend stops
+/// serving it, before the root hears the shell closed.
+fn close(
+    mut shell: Shell,
+    events: Option<&Events>,
+    mut act: impl FnMut(Act),
+    mut post: impl FnMut(Next),
+) {
+    if let Some(events) = events {
         shell.drain(events);
     }
     for hide in shell.close_surfaces().into_iter().flatten() {
@@ -2807,6 +2824,9 @@ pub(crate) async fn run<F: Future<Output = ()>>(
     }
     if let Some(next) = shell.retire() {
         post(Next::Post(next));
+    }
+    for effect in shell.grants_quit() {
+        post(Next::Grant(effect));
     }
     if let Some(next) = shell.closed() {
         act(next);

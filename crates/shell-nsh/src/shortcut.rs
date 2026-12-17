@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use kumochi_protocol::message::{ShortcutChord, ShortcutView};
-use kumochi_shell_core::grants::{Grant, How, Open, RowState};
+use kumochi_shell_core::grants::{Access, Grant, How, Open, RowState};
 use kumochi_shell_core::input::shortcut::{
     self as keys, Practiced,
     binding::{Action, Binding, Feedback, Listener, Route, Target},
@@ -17,8 +17,9 @@ use nsh_core::element::desktop::current_window;
 use nsh_core::{
     LiveRegion,
     element::{
-        AccessibilityRole, Accessible, Element, ElementRef, If, Interactive, IntoElement,
-        ParentElement, Signal, Styled, cleanup, element_ref, global, px, signal, text, view, when,
+        AccessibilityRole, Accessible, Element, ElementRef, Interactive, IntoElement,
+        ParentElement, Signal, Styled, cleanup, computed, dynamic, element_ref, global, px, signal,
+        text, view, when,
     },
     keyboard::KeyCapture,
     keymap::{Key, Keystroke, Modifiers},
@@ -197,7 +198,7 @@ impl Default for Section {
 /// press on the permission row the keys were lost for, only ever from the user's press.
 pub(crate) fn section(
     model: Signal<Section>,
-    area: ElementRef,
+    (area, visit): (ElementRef, u64),
     press: impl Fn(u64, Action) + Clone + 'static,
     ask: impl Fn(GrantPress) + Clone + 'static,
 ) -> impl IntoElement {
@@ -300,76 +301,70 @@ pub(crate) fn section(
             move || model.get().can_listen(),
             move || text(pass_through.clone()).text_color(|| theme().muted_foreground),
         ))
-        .child(allow(model, &strings, ask))
+        .child(allow(model, &strings, visit, ask))
 }
 
-/// Input Monitoring's row for keys lost for want of it, shown only then: Allow while no attempt is
-/// open; once System Settings was opened, Show System Settings and Not now. Each press carries the
-/// revision it was drawn with.
+/// Input Monitoring's row for keys lost for want of it, shown only then and drawn afresh from each
+/// row: Allow while no attempt is open and the read isn't on, disabled while one checks or
+/// launches; Show System Settings once System Settings was opened; Not now whenever an attempt is
+/// open. Each press carries the revision, attempt and section `visit` it was drawn with.
 fn allow(
     model: Signal<Section>,
     strings: &Strings,
+    visit: u64,
     ask: impl Fn(GrantPress) + Clone + 'static,
-) -> If {
-    let row = move || {
+) -> impl IntoElement {
+    let row = computed(move || {
         let section = model.get();
         (section.role == KeysState::Lost(KeysLoss::NotGranted))
             .then_some(section.grant)
             .flatten()
-    };
+    });
     let labels = [
         Text::ShortcutAllow,
         Text::ShortcutShowSettings,
         Text::ShortcutNotNow,
     ]
     .map(|text| strings.get(text));
-    when(
-        move || row().is_some(),
-        move || {
-            let [allow, show, not_now] = labels.clone();
-            let opened =
-                move || row().is_some_and(|row| matches!(row.open, Some((_, Open::Settings(_)))));
-            let dismiss = ask.clone();
-            let asks = ask.clone();
-            let pressed = move |how| {
-                let ask = asks.clone();
-                move || {
-                    if let Some(row) = row() {
-                        ask(GrantPress::Ask {
-                            grant: Grant::Keys,
-                            revision: row.revision,
-                            how,
-                        });
-                    }
-                }
-            };
-            let (main, settings) = (pressed(How::Main), pressed(How::Settings));
-            view()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(8.0))
-                .child(when(
-                    move || !opened(),
-                    move || {
-                        action_button(allow.clone(), Kind::Primary, move || {
-                            row().is_none_or(|row| row.open.is_some())
-                        })
-                        .on_press(main.clone())
-                    },
-                ))
-                .child(when(opened, move || {
-                    action_button(show.clone(), Kind::Primary, || false).on_press(settings.clone())
-                }))
-                .child(when(opened, move || {
-                    let dismiss = dismiss.clone();
-                    action_button(not_now.clone(), Kind::Secondary, || false).on_press(move || {
-                        if let Some((id, _)) = row().and_then(|row| row.open) {
-                            dismiss(GrantPress::NotNow(id));
-                        }
-                    })
-                }))
-        },
-    )
+    dynamic(move || {
+        let Some(row) = row.get() else {
+            return view().into_element();
+        };
+        let [allow, show, not_now] = labels.clone();
+        let pressed = |how| {
+            let ask = ask.clone();
+            move || {
+                ask(GrantPress::Ask {
+                    grant: Grant::Keys,
+                    revision: row.revision,
+                    how,
+                    visit,
+                });
+            }
+        };
+        let open = row.open;
+        let allows = match open {
+            None => row.seen.access != Access::On,
+            Some((_, state)) => matches!(state, Open::Checking | Open::Launching),
+        };
+        let dismiss = ask.clone();
+        view()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(8.0))
+            .children(allows.then(|| {
+                action_button(allow, Kind::Primary, move || open.is_some())
+                    .on_press(pressed(How::Main))
+            }))
+            .children(matches!(open, Some((_, Open::Settings(_)))).then(|| {
+                action_button(show, Kind::Primary, || false).on_press(pressed(How::Settings))
+            }))
+            .children(open.map(|(id, _)| {
+                action_button(not_now, Kind::Secondary, || false)
+                    .on_press(move || dismiss(GrantPress::NotNow(id)))
+            }))
+            .into_element()
+    })
 }
 
 fn pad_view(
@@ -591,7 +586,7 @@ pub(super) mod tests {
     use std::cell::RefCell;
 
     use kumochi_shell_core::grants::{
-        Access, Effect, Grants, Guide, Offer, Page, Route as GrantRoute, Seen,
+        Access, Effect, End, Grants, Guide, Offer, Page, Route as GrantRoute, Seen,
     };
     use nsh_core::element::{Component, NoEvent, Root, Scope};
     use nsh_core::tailwind::state::FOCUSED;
@@ -727,7 +722,7 @@ pub(super) mod tests {
                     saved: Some(ShortcutView::Default),
                     ..Section::project(&Binding::default(), KeysState::Armed)
                 }),
-                element_ref(),
+                (element_ref(), 1),
                 |_, action| ACTIONS.with_borrow_mut(|actions| actions.push(action)),
                 |_| {},
             )
@@ -759,7 +754,7 @@ pub(super) mod tests {
             }
             section(
                 model,
-                element_ref(),
+                (element_ref(), 1),
                 move |serial, action| {
                     PRESSES.with_borrow_mut(|presses| presses.push((serial, action)));
                     // The binding's answer to a write: its Check route, saving.
@@ -807,89 +802,163 @@ pub(super) mod tests {
             .expect("control")
     }
 
-    /// Input Monitoring's row read off, and the same row once its attempt opened System Settings.
-    fn keys_rows() -> (RowState, RowState) {
-        let off = Seen {
-            access: Access::Off,
-            offer: Offer::Settings,
+    /// Input Monitoring's row in each state the section draws.
+    struct Rows {
+        /// Read off, macOS's alert still possible.
+        idle: RowState,
+        /// The same row again after a press that ended: a newer revision.
+        later: RowState,
+        /// Read on.
+        on: RowState,
+        /// A press's check read is out.
+        checking: RowState,
+        /// System Settings was opened at the list.
+        opened: RowState,
+    }
+
+    fn rows() -> Rows {
+        let seen = |access| Seen {
+            access,
+            offer: Offer::Prompt,
         };
-        let read = |effects: Vec<Effect>| {
-            effects
+        let read = |grants: &mut Grants, effects: Vec<Effect>, access| {
+            let id = effects
                 .into_iter()
                 .find_map(|effect| match effect {
                     Effect::Read(_, id) => Some(id),
                     _ => None,
                 })
-                .expect("a read")
+                .expect("a read");
+            grants.read(Grant::Keys, id, Some(seen(access)), Page::Current)
         };
+        let row = |grants: &Grants| grants.row(Grant::Keys).expect("the row");
         let mut grants = Grants::new(&[Grant::Keys]);
-        let id = read(grants.refresh());
-        grants.read(Grant::Keys, id, Some(off), Page::Current);
-        let idle = grants.row(Grant::Keys).expect("the row");
-        let id = read(grants.press(Grant::Keys, idle.revision, How::Main));
-        let attempt = grants
-            .read(Grant::Keys, id, Some(off), Page::Current)
-            .into_iter()
-            .find_map(|effect| match effect {
-                Effect::Ask(attempt, ..) => Some(attempt),
-                _ => None,
-            })
-            .expect("an ask");
+        let effects = grants.refresh();
+        read(&mut grants, effects, Access::Off);
+        let idle = row(&grants);
+        grants.press(Grant::Keys, idle.revision, How::Main);
+        let checking = row(&grants);
+        let (attempt, _) = checking.open.expect("an attempt");
+        grants.end(attempt, End::NotNow);
+        let later = row(&grants);
+        let effects = grants.press(Grant::Keys, later.revision, How::Main);
+        let asked = read(&mut grants, effects, Access::Off);
+        let [Effect::Ask(attempt, ..)] = asked[..] else {
+            panic!("one ask");
+        };
         grants.asked(attempt, Ok(GrantRoute::Settings(Guide::List)));
-        (idle, grants.row(Grant::Keys).expect("the row"))
+        let opened = row(&grants);
+        let mut on = Grants::new(&[Grant::Keys]);
+        let effects = on.refresh();
+        read(&mut on, effects, Access::On);
+        Rows {
+            idle,
+            later,
+            on: row(&on),
+            checking,
+            opened,
+        }
     }
 
-    fn offers(items: &[MountItem], label: &str) -> bool {
-        items
-            .iter()
-            .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == label))
+    fn lost(grant: RowState) -> Section {
+        Section::project(&Binding::default(), KeysState::Lost(KeysLoss::NotGranted))
+            .granting(Some(grant))
+    }
+
+    /// The buttons a mount shows, by label, each with whether it's disabled.
+    fn buttons(items: &[MountItem]) -> Vec<(&'static str, bool)> {
+        ["Allow Input Monitoring…", "Show System Settings", "Not now"]
+            .into_iter()
+            .filter(|label| {
+                items
+                    .iter()
+                    .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == *label))
+            })
+            .map(|label| {
+                let button = control(items, label);
+                let disabled = items
+                    .iter()
+                    .rev()
+                    .find_map(|item| match item {
+                        MountItem::ViewProps { id, props } if *id == button => {
+                            Some(props.accessibility.state.disabled)
+                        }
+                        _ => None,
+                    })
+                    .expect("the button's state");
+                (label, disabled)
+            })
+            .collect()
+    }
+
+    fn allow(revision: u64) -> GrantPress {
+        GrantPress::Ask {
+            grant: Grant::Keys,
+            revision,
+            how: How::Main,
+            visit: 1,
+        }
     }
 
     /// Only keys lost for want of the grant, with its row, offer Allow, and only its press asks,
-    /// once, at the row's revision, with no editor action. Mutations: offer it for any loss or
-    /// without a row; ask on mount; send another revision.
+    /// once, at the row's revision, from the section's visit, with no editor action. Mutations:
+    /// offer it for any loss or without a row; ask on mount; send another revision.
     #[test]
     fn only_keys_lost_for_the_grant_offer_allow_and_only_its_press_asks() {
-        let allow = "Allow Input Monitoring…";
-        let (idle, _) = keys_rows();
-        let lost = KeysState::Lost(KeysLoss::NotGranted);
+        let Rows { idle, .. } = rows();
         for (role, grant) in [
             (KeysState::Armed, Some(idle)),
             (KeysState::Unwired, Some(idle)),
             (KeysState::Lost(KeysLoss::Failed), Some(idle)),
-            (lost, None),
+            (KeysState::Lost(KeysLoss::NotGranted), None),
         ] {
             let (_, items) = mount(Section::project(&Binding::default(), role).granting(grant));
-            assert!(!offers(&items, allow), "{role:?} {grant:?}");
+            assert_eq!(buttons(&items), [], "{role:?} {grant:?}");
             assert_eq!(ASKS.take(), [], "{role:?}");
         }
-        let (mut core, items) =
-            mount(Section::project(&Binding::default(), lost).granting(Some(idle)));
+        let (mut core, items) = mount(lost(idle));
+        assert_eq!(buttons(&items), [("Allow Input Monitoring…", false)]);
         assert_eq!(ASKS.take(), [], "mounting asks nothing");
-        let button = control(&items, allow);
+        let button = control(&items, "Allow Input Monitoring…");
         assert!(core.component_event(button, EventKind::Press, &EventPayload::None));
-        assert_eq!(
-            ASKS.take(),
-            [GrantPress::Ask {
-                grant: Grant::Keys,
-                revision: idle.revision,
-                how: How::Main,
-            }]
-        );
+        assert_eq!(ASKS.take(), [allow(idle.revision)]);
         assert_eq!(PRESSES.take(), [], "no editor action");
     }
 
-    /// Once System Settings was opened, the row offers Show System Settings and Not now instead
-    /// of Allow, and Not now names the attempt drawn. Mutations: keep Allow; show System Settings
-    /// with the main button; end another attempt.
+    /// Each state draws its own buttons: none once the read is on, a disabled Allow with Not now
+    /// while the check is out, and Show System Settings with Not now once System Settings was
+    /// opened. Mutations: offer Allow when on; drop Not now before System Settings opens; keep
+    /// Allow after.
     #[test]
-    fn an_opened_handoff_offers_show_and_not_now_for_its_attempt() {
-        let (_, opened) = keys_rows();
-        let (attempt, _) = opened.open.expect("an open attempt");
-        let lost = KeysState::Lost(KeysLoss::NotGranted);
-        let (mut core, items) =
-            mount(Section::project(&Binding::default(), lost).granting(Some(opened)));
-        assert!(!offers(&items, "Allow Input Monitoring…"));
+    fn each_row_state_draws_its_own_buttons() {
+        let Rows {
+            on,
+            checking,
+            opened,
+            ..
+        } = rows();
+        assert_eq!(buttons(&mount(lost(on)).1), []);
+        assert_eq!(
+            buttons(&mount(lost(checking)).1),
+            [("Allow Input Monitoring…", true), ("Not now", false)]
+        );
+        assert_eq!(
+            buttons(&mount(lost(opened)).1),
+            [("Show System Settings", false), ("Not now", false)]
+        );
+    }
+
+    /// Show System Settings and Not now send what the row drew: its revision and its attempt.
+    /// Mutations: show System Settings with the main button; end another attempt.
+    #[test]
+    fn an_opened_handoff_s_buttons_send_its_revision_and_attempt() {
+        let Rows {
+            checking, opened, ..
+        } = rows();
+        let (checked, _) = checking.open.expect("an attempt");
+        let (attempt, _) = opened.open.expect("an attempt");
+        assert_ne!(checked, attempt);
+        let (mut core, items) = mount(lost(opened));
         for label in ["Show System Settings", "Not now"] {
             let button = control(&items, label);
             assert!(core.component_event(button, EventKind::Press, &EventPayload::None));
@@ -901,10 +970,32 @@ pub(super) mod tests {
                     grant: Grant::Keys,
                     revision: opened.revision,
                     how: How::Settings,
+                    visit: 1,
                 },
                 GrantPress::NotNow(attempt),
             ]
         );
+    }
+
+    /// A row drawn again is new buttons: the old Allow is gone, so it can't send the newer row's
+    /// revision, and the new one sends its own. Mutation: read the revision when pressed.
+    #[test]
+    fn a_redrawn_row_s_press_carries_the_revision_it_was_drawn_with() {
+        let Rows { idle, later, .. } = rows();
+        assert_ne!(idle.revision, later.revision);
+        let (post, updates) = async_channel::bounded(1);
+        UPDATES.set(Some(updates));
+        let (mut core, mut items) = mount(lost(idle));
+        let old = control(&items, "Allow Input Monitoring…");
+        post.try_send(lost(later)).expect("room for one");
+        core.run_component_tasks();
+        let commit = core.commit().expect("the row drawn again");
+        assert!(!core.component_event(old, EventKind::Press, &EventPayload::None));
+        assert_eq!(ASKS.take(), []);
+        items = commit.items;
+        let new = control(&items, "Allow Input Monitoring…");
+        assert!(core.component_event(new, EventKind::Press, &EventPayload::None));
+        assert_eq!(ASKS.take(), [allow(later.revision)]);
     }
 
     pub(in crate::platform) fn mounted_practice(

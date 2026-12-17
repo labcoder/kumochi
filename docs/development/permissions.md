@@ -79,8 +79,8 @@ The rules, each held by a test in `grants/tests.rs`:
 
 The machine has no timers and no deadlines on the person. Not now is drawn in the row whenever
 `RowState::open` is set, helper or not, and ends the attempt by the ticket drawn with it. A press
-raises the revision, so the pump compares a check's admission against the revision drawn after the
-press.
+raises the revision, so a press carrying the revision drawn before it is refused; the check read
+is admitted against the pressing page, not a revision.
 
 ## The backend
 
@@ -119,14 +119,18 @@ Monitoring's only while the build has keys. It owes each `Read`, `Ask`, `Show` a
 root, which hands it to the backend, and the backend's `GrantReport` comes back as a native
 event. A press comes from the shortcut section as `GrantPress`, only from a focused window, with
 the page that drew it: Settings' host and settings view, as Voice's presses carry them, or
-Welcome's window and view. The pump takes it only while that page is still shown and active,
-under the same settings view and session, with the shell neither quitting nor erasing. An attempt
-keeps its page, and its check read is admitted against it again just before anything is asked:
-a page closed or a session replaced in between ends the attempt `Invalid`. The quit ends the open
-attempt. The section draws Input
-Monitoring's row for keys lost as `NotGranted`: **Allow Input Monitoring…** while no attempt is
-open, disabled while one checks or launches, then **Show System Settings** and **Not now** once
-System Settings was opened. The keys' own line says where the switch is and that Kumochi needs a
+Welcome's window and view. It carries what the row drew: the revision for Allow and Show System
+Settings, the attempt for Not now, and the section's visit, one per mount. The pump takes it only
+while that page is still shown and active, under the same settings view and session, with the
+shell neither quitting nor erasing. An attempt keeps its page and visit until its ask goes out:
+the visit unmounting or its window losing focus, or Welcome's Shortcut page being left, ends it
+`Invalid`, and its check read is admitted against the page again just before anything is asked.
+Once the ask is out, the handoff outlives the page, since System Settings or macOS's alert takes
+the focus. The quit ends the open attempt, and so does the link's end, whose release goes straight
+to the root, so the backend stops serving it. The section draws Input Monitoring's row for keys
+lost as `NotGranted`: **Allow Input Monitoring…** while no attempt is open and the row doesn't read
+on, disabled while one checks or launches, then **Show System Settings** once System Settings was
+opened, and **Not now** whenever an attempt is open. The keys' own line says where the switch is and that Kumochi needs a
 reopen. `Follow`, `Helper` and `Say` are carried out by nothing yet: they come with the Privacy
 rows and the helper.
 
