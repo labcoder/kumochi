@@ -163,6 +163,11 @@ pub fn within_tap(start: [i32; 2], at: [i32; 2], scale: f32) -> bool {
 mod tests {
     use super::*;
     use crate::presence::geometry::peek::DisplayTop;
+    use kumochi_protocol::message::Permille;
+
+    fn place(value: u16) -> Permille {
+        Permille::new(value).expect("a test permille is within the span")
+    }
 
     fn pressed() -> BarDrag {
         let mut drag = BarDrag::default();
@@ -185,10 +190,10 @@ mod tests {
     #[test]
     fn a_drag_over_either_inset_side_above_the_work_area_stays_on_top() {
         for (left, menu, from, to, permille, position) in [
-            (72, 24, 82, 70, 0, DockPosition::TopLeft),
-            (0, 24, 1918, 1930, 1000, DockPosition::TopRight),
-            (72, 0, 82, 70, 0, DockPosition::TopLeft),
-            (0, 0, 1918, 1930, 1000, DockPosition::TopRight),
+            (72, 24, 82, 70, Permille::ZERO, DockPosition::TopLeft),
+            (0, 24, 1918, 1930, Permille::MAX, DockPosition::TopRight),
+            (72, 0, 82, 70, Permille::ZERO, DockPosition::TopLeft),
+            (0, 0, 1918, 1930, Permille::MAX, DockPosition::TopRight),
         ] {
             let area = DockArea {
                 work: [left, menu, 1928, 1124 - menu],
@@ -224,7 +229,7 @@ mod tests {
             drag.preview(),
             Some(Position::Along {
                 edge: DockEdge::Top,
-                permille: 505
+                permille: place(505)
             })
         );
         assert_eq!(
@@ -241,7 +246,7 @@ mod tests {
             drag.preview(),
             Some(Position::Along {
                 edge: DockEdge::Top,
-                permille: 504
+                permille: place(504)
             })
         );
         assert_eq!(
@@ -250,7 +255,7 @@ mod tests {
                 stamp: 1,
                 position: DockPosition::Along {
                     edge: DockEdge::Right,
-                    permille: 533
+                    permille: place(533)
                 }
             }
         );
@@ -282,7 +287,7 @@ mod tests {
                 drag.preview(),
                 Some(Position::Along {
                     edge: DockEdge::Bottom,
-                    permille: 500
+                    permille: place(500)
                 })
             );
             assert_eq!(drag.handle(event), Action::Lost);
@@ -297,7 +302,7 @@ mod tests {
         let at = [-1080, -4];
         let bottom = Some(Position::Along {
             edge: DockEdge::Bottom,
-            permille: 500,
+            permille: place(500),
         });
         drag.handle(moved(at));
         drag.handle(up(at));

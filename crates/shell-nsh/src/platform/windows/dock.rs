@@ -1369,7 +1369,7 @@ pub(super) mod tests {
     }
 
     fn drag_from_hidden_proxy(ui: &DockUi, told: &async_channel::Receiver<NativeEvent>) {
-        use kumochi_protocol::message::{DockEdge, DockPosition};
+        use kumochi_protocol::message::{DockEdge, DockPosition, Permille};
         use windows::Win32::Foundation::{LPARAM, WPARAM};
         use windows::Win32::UI::Controls::WM_MOUSELEAVE;
         use windows::Win32::UI::WindowsAndMessaging::{
@@ -1393,7 +1393,7 @@ pub(super) mod tests {
             ui.pointer.preview(),
             Some(Position::Along {
                 edge: DockEdge::Top,
-                permille: 505
+                permille: Permille::new(505).expect("within the span")
             })
         );
         send(WM_MOUSELEAVE, 0, 0);
@@ -1417,7 +1417,7 @@ pub(super) mod tests {
             ui.pointer.preview(),
             Some(Position::Along {
                 edge: DockEdge::Bottom,
-                permille: 500
+                permille: Permille::MID
             })
         );
         ui.pointer.settle(stamp);
