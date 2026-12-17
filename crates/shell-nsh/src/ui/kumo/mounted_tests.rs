@@ -533,7 +533,7 @@ fn last_glow(peek: &mut Mounted, steps: usize) -> Option<[f32; 4]> {
     let mut glow = None;
     for _ in 0..steps {
         let words = layers(&peek.step()).into_iter().flatten();
-        for layer in words.filter(|layer| layer.len() == 4 * 18) {
+        for layer in words.filter(|layer| layer.len() == 4 * 19) {
             let word = layer[4 * 6..4 * 7].iter().map(|bits| f32::from_bits(*bits));
             glow = <[f32; 4]>::try_from(word.collect::<Vec<_>>()).ok();
         }
@@ -749,8 +749,19 @@ fn a_refused_pipeline_shows_the_plain_body_and_both_eyes_for_the_rest_of_the_mou
     assert!(!peek.core.wants_frame(), "the plain Kumo is still");
 }
 
+/// A dimmed plain Kumo fades toward the ground by its opacity and stays opaque, so the card's
+/// edge never shows through it (#997). The core draws Day here, on theme.json's light background.
+/// Mutation: scale the fills toward black, as before OSC-1765, or fade the group's opacity.
 #[test]
-fn the_dimmed_plain_kumo_has_darker_fills_and_stays_opaque() {
+fn the_dimmed_plain_kumo_fades_toward_the_ground_and_stays_opaque() {
+    const GROUND: [u8; 3] = [0xFA, 0xF9, 0xFF];
+    let toward_ground = |fill: &[u8; 4], opacity: f32| -> [f32; 3] {
+        std::array::from_fn(|i| {
+            f32::from(fill[i]) * opacity + f32::from(GROUND[i]) * (1.0 - opacity)
+        })
+    };
+    let near =
+        |got: &[u8; 4], want: [f32; 3]| (0..3).all(|i| (f32::from(got[i]) - want[i]).abs() <= 1.0);
     let fills = |preset| {
         let (_, items) = mount(preset, &[]);
         let card = card_id(&items);
@@ -776,13 +787,26 @@ fn the_dimmed_plain_kumo_has_darker_fills_and_stays_opaque() {
     assert_eq!(offline.len(), 6);
     for ((ready, quiet), offline) in ready.iter().zip(&quiet).zip(&offline) {
         assert_eq!([quiet[3], offline[3]], [255; 2]);
-        for channel in 0..3 {
-            assert!(offline[channel] < quiet[channel] && quiet[channel] < ready[channel]);
-        }
+        let lightness = |fill: &[u8; 4]| fill[..3].iter().map(|&c| u32::from(c)).sum::<u32>();
+        assert!(lightness(quiet) > lightness(ready) && lightness(offline) > lightness(ready));
+        assert!(
+            near(quiet, toward_ground(ready, 0.8)),
+            "{quiet:?} from {ready:?}"
+        );
     }
-    for [r, g, b, _] in &offline[..4] {
-        assert_eq!(r, g, "Offline's body uses the shader's cool grey");
-        assert!(b > r && b - r <= 15, "Offline's body is not saturated");
+    for (ready, offline) in ready[4..].iter().zip(&offline[4..]) {
+        assert!(
+            near(offline, toward_ground(ready, 0.5)),
+            "Offline's eyes {offline:?}"
+        );
+    }
+    // theme.json's light `kumo-mid`, #C9C3FA, fully greyed by the shader's cool grey, then half
+    // over the ground.
+    for body in &offline[..4] {
+        assert!(
+            near(body, [215.35, 214.85, 229.68]),
+            "Offline's body {body:?}"
+        );
     }
 }
 
@@ -813,12 +837,12 @@ fn the_renderer_gets_the_placement_words_at_the_expected_offsets() {
     let [Some(sent)] = <[_; 1]>::try_from(layers(&first)).expect("one shader view") else {
         panic!("the cloud has a layer to draw");
     };
-    // `kumo.wgsl` reads 18 words of four numbers: the pose's eight, then `K`, `REACH` and the
-    // three of `PUFF`, then the palette's five. The peek's Kumo is 64 points wide.
+    // `kumo.wgsl` reads 19 words of four numbers: the pose's eight, then `K`, `REACH` and the
+    // three of `PUFF`, then the palette's five and the ground. The peek's Kumo is 64 points wide.
     let place = super::place(open(), Some(64.0), 1.0, 0.0).expect("the peek holds Kumo");
     let [near, mid, far] = place.puffs;
     let placed = [place.k, [place.reach, 0.0, 0.0, 0.0], near, mid, far];
-    assert_eq!(sent.len(), 4 * 18);
+    assert_eq!(sent.len(), 4 * 19);
     assert_eq!(
         sent[4 * 8..4 * 13],
         placed
