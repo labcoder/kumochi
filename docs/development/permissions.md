@@ -159,19 +159,20 @@ drop on the main thread, the drop queued by `retire`.
 `shell/grants.rs` keeps the machine for the rows `Os::GATED` names whose feature is wired: Input
 Monitoring's only while the build has keys. It owes each `Read`, `Ask`, `Show` and `Release` to the
 root, which hands it to the backend, and the backend's `GrantReport` comes back as a native
-event. A press comes from a section that draws rows, the shortcut editor or Privacy, as
+event. A press comes from a section that draws rows, the shortcut editor, Privacy or Welcome's
+Permissions page, as
 `GrantPress`, only from a focused window, with the page that drew it: Settings' host and settings view, as Voice's presses carry them, or
-Welcome's window and view. It carries what the row drew: the revision for Allow and Show System
+Welcome's exact page, window and view. It carries what the row drew: the revision for Allow and Show System
 Settings, the attempt for Not now, and a claim on the section's `Visit`, one per mount. The section
 revokes its visit itself when it unmounts or its window loses focus, so a host that drops the
 section's end, as the pop-out does once Settings isn't selected, can't leave a claim alive.
 The pump takes a press only while its claim holds and its page is still shown and active, under
 the same settings view and session, with the shell neither quitting nor erasing. An attempt keeps
 its page and claim until its ask goes out, and its check read is admitted against both again just
-before anything is asked: a revoked claim, a page that closed, or Welcome's Shortcut page being
-left ends it `Invalid`. The section's `Left`, when its host passes it on, ends the check at once.
+before anything is asked: a revoked claim or a page that closed ends it `Invalid`. The
+section's `Left`, when its host passes it on, ends the check at once.
 Once the ask is out, the handoff outlives the page losing the keyboard, since System Settings or
-macOS's alert takes the focus, but not the page itself: Welcome's Shortcut page left by Continue,
+macOS's alert takes the focus, but not the page itself: leaving Permissions or Shortcut by Continue,
 Back or closing Welcome, or the pressing Settings host dismissed by Esc, Back to the dock, its
 window's close or any change of its section, by the sidebar or a link such as Chat's Open
 Connections (sent as `GrantPress::Dismissed`), ends it
@@ -190,8 +191,13 @@ is open: the machine's `due` reads it only when no read is in flight and queues 
 
 ## The rows
 
-`grants_view.rs` draws every row the pump keeps, in Settings › Privacy (the Welcome page will reuse
-it). The pump puts them on the screen as `GrantsDisplay`: each row's `RowState`, and for Input
+`grants_view.rs` draws every row the pump keeps, in Settings › Privacy and Welcome › Permissions.
+The pump enables the Welcome page when the backend exposes at least one wired grant row, not when
+a particular grant is off. Today the Mac shows Input Monitoring; Windows has no separate
+Permissions page and keeps microphone privacy in Voice. A read never asks and no grant blocks
+Continue.
+
+The pump puts them on the screen as `GrantsDisplay`: each row's `RowState`, and for Input
 Monitoring whether the keys were lost for want of the grant. A row shows the grant's name, what
 it's for, and a line and buttons for its state:
 
@@ -204,8 +210,12 @@ it's for, and a line and buttons for its state:
 | Checking or launching | Name and purpose | **Allow**, disabled, and **Not now** |
 | macOS's own question is up | Answer macOS's question | **Not now** |
 | System Settings was opened | Dashed: finish in System Settings, and the path | **Show System Settings**, **Ask macOS instead** while macOS can still ask, **Not now** |
-| On | Allowed | None |
+| On | Allowed, with a decorative check | None |
 | On, the keys lost for want of it | Allowed. Quit and reopen Kumochi to use it | None |
+
+Permission rows put multiple actions in a wrapping strip below the description, so the pane
+path and controls stay visible in a narrow Welcome window. One action stays beside the
+description at the normal text size.
 
 Every section that draws rows holds a `Visit` from `grants_view::visit`, the shortcut editor
 too. Showing it, or its window taking focus again, sends `Check`, and the pump reads every row
@@ -218,7 +228,7 @@ reconnects, the rows have no route and every button is disabled, as **Clear Kumo
 
 The machine's `Say` stays in the pump: an attempt that ends allowed raises the display's count.
 A rows view announces a rise it sees while its window is shown and not minimized, once across
-both Settings hosts: they share the last count announced, so the panel handing Settings to the
+Welcome and both Settings hosts: they share the last count announced, so the panel handing Settings to the
 pop-out says it once. Each view spends every rise it sees, shown or not, so a view mounted
 later, or a window shown again, doesn't repeat it.
 

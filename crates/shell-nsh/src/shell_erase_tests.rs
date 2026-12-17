@@ -488,6 +488,7 @@ fn welcome_resumes_saved_progress_and_only_ready_can_finish() {
     ] {
         let (link, heard) = recording();
         let mut shell = Shell::new(link);
+        shell.grants = kumochi_shell_core::grants::Grants::new(&[]);
         connect(&mut shell, 1);
         let mut event = fresh(1);
         let LinkEvent::Settings { view, .. } = &mut event else {
@@ -555,6 +556,7 @@ fn continue_records_each_step_without_requiring_an_account_or_name() {
 
     let (link, heard) = recording();
     let mut shell = Shell::new(link);
+    shell.grants = kumochi_shell_core::grants::Grants::new(&[]);
     connect(&mut shell, 1);
     shell.apply(fresh(1));
     shell.erase_screen();
@@ -579,6 +581,60 @@ fn continue_records_each_step_without_requiring_an_account_or_name() {
             )]
         );
     }
+}
+
+#[test]
+fn welcome_with_grant_rows_records_permissions_without_waiting_for_access() {
+    use kumochi_protocol::message::OnboardingStep;
+    use kumochi_shell_core::grants::{Grant, Grants};
+    use kumochi_shell_core::onboarding::WelcomePages;
+
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    shell.grants = Grants::new(&[Grant::Keys]);
+    connect(&mut shell, 1);
+    let LinkEvent::Settings { mut view, .. } = fresh(1) else {
+        unreachable!("fixture settings");
+    };
+    view.onboarding_from = OnboardingStep::Accounts;
+    shell.apply(LinkEvent::Settings {
+        generation: 1,
+        view: view.clone(),
+        answer: false,
+    });
+    shell.erase_screen();
+    sent(&heard);
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Connect));
+    welcome_input(&mut shell, 1, WelcomeInput::Continue);
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Permissions));
+    assert_eq!(shell.screen.welcome.pages, WelcomePages::WithPermissions);
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(
+            SettingsOp::CompleteOnboardingStep(OnboardingStep::Accounts)
+        )]
+    );
+    welcome_input(&mut shell, 1, WelcomeInput::Continue);
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Voice));
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(
+            SettingsOp::CompleteOnboardingStep(OnboardingStep::Permissions)
+        )]
+    );
+    welcome_input(&mut shell, 1, WelcomeInput::Back);
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Permissions));
+
+    let mut resumed = Shell::new(LinkHandle::detached());
+    resumed.grants = Grants::new(&[Grant::Keys]);
+    connect(&mut resumed, 1);
+    view.onboarding_from = OnboardingStep::Permissions;
+    resumed.apply(LinkEvent::Settings {
+        generation: 1,
+        view,
+        answer: false,
+    });
+    assert_eq!(resumed.page, Page::Welcome(Welcome::Permissions));
 }
 
 #[test]

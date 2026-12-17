@@ -14,16 +14,22 @@ pub(super) enum FinishOffer {
     Unsent,
 }
 
-const PAGES: WelcomePages = WelcomePages::WithoutPermissions;
-
 impl Shell {
+    fn welcome_pages(&self) -> WelcomePages {
+        if self.grants.has_rows() {
+            WelcomePages::WithPermissions
+        } else {
+            WelcomePages::WithoutPermissions
+        }
+    }
+
     pub(super) fn welcome_detail(&self) -> (Detail, &str) {
         let Page::Welcome(step) = self.page else {
             return (Detail::default(), "");
         };
         let mut detail = Detail {
             generation: self.prefs.view_generation(),
-            pages: PAGES,
+            pages: self.welcome_pages(),
             ..Detail::default()
         };
         if step == Welcome::Language {
@@ -54,7 +60,7 @@ impl Shell {
                 self.advance_welcome(step);
             }
         } else if !self.inert()
-            && let Some(step) = PAGES.begin(view, self.onboarding_run)
+            && let Some(step) = self.welcome_pages().begin(view, self.onboarding_run)
         {
             self.show(Page::Welcome(step));
             self.withdraw_profile_surfaces(now);
@@ -94,7 +100,7 @@ impl Shell {
                 }
             }
             WelcomeInput::Back => {
-                if let Some(next) = PAGES.previous(step) {
+                if let Some(next) = self.welcome_pages().previous(step) {
                     if let Some(field) = step.field() {
                         self.save_name(field);
                         self.prefs.cancel(field);
@@ -126,7 +132,11 @@ impl Shell {
             WelcomeInput::Finish => {}
             WelcomeInput::Grant(press) => {
                 self.grant_pressed(
-                    super::grants::GrantPage::Welcome { window, generation },
+                    super::grants::GrantPage::Welcome {
+                        window,
+                        generation,
+                        step,
+                    },
                     press,
                 );
             }
@@ -134,7 +144,7 @@ impl Shell {
     }
 
     fn advance_welcome(&mut self, step: Welcome) {
-        let Some(next) = PAGES.next(step) else {
+        let Some(next) = self.welcome_pages().next(step) else {
             return;
         };
         if step == Welcome::Language {

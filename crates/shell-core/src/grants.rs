@@ -491,6 +491,11 @@ impl Grants {
         self.attempt.map(|attempt| attempt.id)
     }
 
+    /// Whether this build has permission rows, before or after any reads.
+    pub fn has_rows(&self) -> bool {
+        !self.rows.is_empty()
+    }
+
     /// What a view draws for `grant`'s row; none for a grant this build has no row for.
     pub fn row(&self, grant: Grant) -> Option<RowState> {
         self.index(grant).map(|index| self.state(index))

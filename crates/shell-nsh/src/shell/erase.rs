@@ -143,7 +143,9 @@ impl Shell {
             if self.page == Page::Welcome(Welcome::Connect) {
                 self.connections_welcome(Leave::HandOverSignIns);
             }
-            if self.page == Page::Welcome(Welcome::Shortcut) {
+            if let Page::Welcome(step) = self.page
+                && super::grants::grants_in_welcome(step)
+            {
                 self.grant_welcome_left();
             }
         }

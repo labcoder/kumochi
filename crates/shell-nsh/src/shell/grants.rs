@@ -94,8 +94,16 @@ pub(crate) enum GrantPress {
 pub(super) enum GrantPage {
     /// Settings' Shortcut section, in the dock's panel or the app window.
     Settings(Admission),
-    /// Welcome's Shortcut page.
-    Welcome { window: u64, generation: u64 },
+    /// A Welcome page that draws permissions.
+    Welcome {
+        window: u64,
+        generation: u64,
+        step: Welcome,
+    },
+}
+
+pub(super) fn grants_in_welcome(step: Welcome) -> bool {
+    matches!(step, Welcome::Permissions | Welcome::Shortcut)
 }
 
 /// The open attempt's press: its row, the page and the mounted section's claim that drew it.
@@ -134,11 +142,16 @@ impl Shell {
                 }
                 admission.generation
             }
-            GrantPage::Welcome { window, generation } => {
+            GrantPage::Welcome {
+                window,
+                generation,
+                step,
+            } => {
                 if self.quit
                     || self.inert()
                     || window != self.window
-                    || self.page != Shown::Welcome(Welcome::Shortcut)
+                    || !grants_in_welcome(step)
+                    || self.page != Shown::Welcome(step)
                     || self.prefs.view_generation() != Some(generation)
                 {
                     return false;
@@ -200,7 +213,7 @@ impl Shell {
         self.grant_effects(effects);
     }
 
-    /// Welcome's Shortcut page left, by Continue, Back or closing Welcome: the attempt it pressed
+    /// A Welcome page with grants left, by Continue, Back or closing Welcome: the attempt it pressed
     /// for ends, handed off or not, so neither a return to the page nor its helper outlives it.
     pub(super) fn grant_welcome_left(&mut self) {
         let welcome = |pressed: &Pressed| matches!(pressed.page, GrantPage::Welcome { .. });
@@ -388,6 +401,7 @@ mod tests {
         let page = GrantPage::Welcome {
             window: shell.window,
             generation: 1,
+            step: Welcome::Shortcut,
         };
         (shell, page)
     }
@@ -419,6 +433,56 @@ mod tests {
 
     fn open(shell: &Shell) -> Option<(AttemptId, Open)> {
         shell.grants.row(Grant::Keys).and_then(|row| row.open)
+    }
+
+    #[test]
+    fn welcome_permissions_refreshes_then_hands_off_and_leaving_retires_the_helper() {
+        use crate::platform::welcome_view::WelcomeInput;
+
+        let (mut shell, _) = shell();
+        let step = Welcome::Permissions;
+        shell.show(Shown::Welcome(step));
+        let window = shell.window;
+        let tell = |shell: &mut Shell, press| {
+            shell.welcome_pressed(window, 1, step, WelcomeInput::Grant(press));
+            effects(shell)
+        };
+        let [Effect::Read(Grant::Keys, read)] = tell(&mut shell, GrantPress::Check)[..] else {
+            panic!("show reads the row before any press");
+        };
+        shell.grant_told(GrantReport::Read(Grant::Keys, read, Some(OFF)));
+        assert_eq!(effects(&mut shell), []);
+        let state = shell.grants_display().rows[0].state;
+        assert_eq!(state.seen, OFF);
+        let visit = Visit::new(10);
+        let ask = GrantPress::Ask {
+            grant: Grant::Keys,
+            revision: state.revision,
+            how: How::Settings,
+            visit: visit.claim(),
+        };
+        let [Effect::Read(Grant::Keys, read)] = tell(&mut shell, ask.clone())[..] else {
+            panic!("the button checks again before asking");
+        };
+        shell.grant_told(GrantReport::Read(Grant::Keys, read, Some(OFF)));
+        let [Effect::Ask(id, Grant::Keys, How::Settings)] = effects(&mut shell)[..] else {
+            panic!("the fresh read permits the handoff");
+        };
+        shell.grant_told(GrantReport::Asked(id, Ok(Route::Settings(Guide::List))));
+        assert_eq!(
+            effects(&mut shell),
+            [
+                Effect::Follow(id),
+                Effect::Helper(Some((id, Grant::Keys, Guide::List)))
+            ]
+        );
+        shell.welcome_pressed(window, 1, step, WelcomeInput::Continue);
+        assert_eq!(shell.page, Shown::Welcome(Welcome::Voice));
+        assert_eq!(
+            effects(&mut shell),
+            [Effect::Helper(None), Effect::Release(id, End::Dismissed)]
+        );
+        assert_eq!(tell(&mut shell, ask), []);
     }
 
     /// A press reads first, its read asks, and the shortcut section draws the opened handoff.
@@ -681,6 +745,7 @@ mod tests {
         let stale = GrantPage::Welcome {
             window: shell.window,
             generation: 2,
+            step: Welcome::Shortcut,
         };
         assert_eq!(press(&mut shell, stale, How::Main), []);
         shell.page = Shown::Welcome(Welcome::Voice);
