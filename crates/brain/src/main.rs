@@ -9,7 +9,8 @@ use kumochi_brain::{
     StartMode, VOICE_WORKER, logging,
 };
 use kumochi_protocol::constants::{
-    self, BRAIN_EXIT_BUSY, BRAIN_EXIT_FOLDER_UNTRUSTED, BRAIN_EXIT_STORE_FULL, ProductIdentity,
+    self, BRAIN_EXIT_BUSY, BRAIN_EXIT_FOLDER_UNTRUSTED, BRAIN_EXIT_STORE_FULL, ParentBoundStart,
+    ProductIdentity,
 };
 
 #[path = "main/platform.rs"]
@@ -26,7 +27,7 @@ const REFUSED: u8 = 76;
 #[derive(PartialEq, Eq)]
 enum Route {
     Detached,
-    ParentBound(StartMode),
+    ParentBound(ParentBoundStart),
     BadArguments,
     Bridge(String),
     Screen,
@@ -48,18 +49,9 @@ enum DevCheck {
 
 fn route(mut args: impl Iterator<Item = OsString>) -> Route {
     match args.next().as_deref() {
-        Some(arg) if arg == PARENT_BOUND => match (args.next(), args.next()) {
-            (None, _) => Route::ParentBound(StartMode::Normal),
-            (Some(mode), None)
-                if mode == constants::DRAW_REPLAY_ARG
-                    && supports(Mode::ParentBound)
-                    && kumochi_brain::draw_replay(StartMode::Draw, ProductIdentity::ACTIVE)
-                        == Ok(StartMode::Draw) =>
-            {
-                Route::ParentBound(StartMode::Draw)
-            }
-            _ => Route::BadArguments,
-        },
+        Some(arg) if arg == PARENT_BOUND => {
+            parent_bound_args(args).map_or(Route::BadArguments, Route::ParentBound)
+        }
         Some(arg) if arg == MCP_BRIDGE => Route::Bridge(
             args.next()
                 .and_then(|arg| arg.into_string().ok())
@@ -94,6 +86,35 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
         }
         _ => Route::Detached,
     }
+}
+
+fn parent_bound_args(mut args: impl Iterator<Item = OsString>) -> Option<ParentBoundStart> {
+    let first = args.next();
+    let (mode, budget) = if first
+        .as_deref()
+        .is_some_and(|arg| arg == constants::DRAW_REPLAY_ARG)
+    {
+        if !supports(Mode::ParentBound)
+            || kumochi_brain::draw_replay(StartMode::Draw, ProductIdentity::ACTIVE)
+                != Ok(StartMode::Draw)
+        {
+            return None;
+        }
+        (StartMode::Draw, args.next())
+    } else {
+        (StartMode::Normal, first)
+    };
+    let live_budget = match budget {
+        None => None,
+        Some(arg) if cfg!(debug_assertions) && admits_parent_bound(ProductIdentity::ACTIVE) => {
+            let count = arg.to_str()?.strip_prefix(constants::LIVE_BUDGET_ARG)?;
+            Some(constants::live_budget_count(count)?)
+        }
+        Some(_) => return None,
+    };
+    args.next()
+        .is_none()
+        .then_some(ParentBoundStart { mode, live_budget })
 }
 
 fn gate_shell(mut args: impl Iterator<Item = OsString>) -> Option<std::num::NonZeroU32> {
@@ -167,14 +188,14 @@ fn main() -> ExitCode {
 
 /// Takes descriptors 3 and 4 only after the mode and identity checks, and before anything else in
 /// the process can open a descriptor. Only a supporting build's Dev edition gets that far.
-fn parent_bound(mode: StartMode) -> u8 {
+fn parent_bound(start: ParentBoundStart) -> u8 {
     if !admits_parent_bound(ProductIdentity::ACTIVE) {
         return UNAVAILABLE;
     }
     let Ok(fds) = platform::claim_inherited() else {
         return REFUSED;
     };
-    parent_bound_exit(kumochi_brain::run_parent_bound(fds, mode))
+    parent_bound_exit(kumochi_brain::run_parent_bound(fds, start))
 }
 
 fn parent_bound_exit(ran: Result<(), ParentBoundError>) -> u8 {

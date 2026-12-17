@@ -93,9 +93,9 @@ in the lock's storage, keeps both (`Admitted`) in the backend's slot and logs `s
 releases the lock at once, a log refusal's included, and the link ends `Failed`. The slot fills once.
 A later brain's READY checks the held lock's folders again (`InstanceLock::check`) instead: a root
 that still passes answers Ok with no second log or `shell started`, and a moved or replaced one
-refuses while the slot keeps the original lock. After the quit nothing fills it. A Normal start
-relaunches a lost brain once and then offers Retry, as on Windows. The drawing replay doesn't
-relaunch, so it offers no Retry: its `Failed` quits, unless it names a recovery of its own. An
+refuses while the slot keeps the original lock. After the quit nothing fills it. An uncapped Normal
+start relaunches a lost brain once and then offers Retry, as on Windows. A drawing replay or capped
+start doesn't relaunch or offer Retry: its `Failed` quits, unless it names a recovery of its own. An
 erase ends the link `Lost` and the owner opens the app again (a `shortcut:` until NativeShell's
 restart takes the erase). When the link reports `Failed`, the shell reads
 `LinkHandle::reason` once and the peek names a refusal that has its own recovery (78, 79, 80) with
@@ -385,8 +385,14 @@ daily log file.
 
 **The flag.** `--quit-after-ms=<n>`, from 1 to 120000 milliseconds (shell-core's
 `quit_after_ms`), at most once, is optional: the brain relaunches a lost shell with no flags, and
-the link is now a way to quit. A repeated or out-of-range value, or any other argument, is refused
+the link is now a way to quit. A repeated or out-of-range value, or an unrecognized argument, is refused
 with fixed text and exit 1; no argument value reaches the log or an error.
+
+**The live request cap.** An owned Dev debug launch can take one `--live-budget=<count>` (an
+positive unsigned 32-bit count). NativeShell passes only that count to the parent-bound
+brain as an argument, never as environment. The brain logs it at startup. A capped link never
+relaunches or offers Retry; an uncapped start keeps the ordinary link policy. See
+[Engines](engines.md) for the approved launch form.
 
 **The typing opener.** A Gate build (`GATE_IDENTITY`, the `kumochi-protocol/gate-identity`
 feature) also takes `--open-typing-after-ms=<n>`, the same range, at most once: that long after the
