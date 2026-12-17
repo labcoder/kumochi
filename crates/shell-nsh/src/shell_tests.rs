@@ -3792,6 +3792,12 @@ fn a_held_recovery_waits_a_bounded_time_for_its_hidden_dock() {
     );
     assert_eq!(shell.recovery, Recovery::Ended, "the pump ends");
     assert!(!shell.link_ended());
+    shell.native(NativeEvent::DockPlaced(Some(resting())), bound);
+    assert_eq!(
+        shell.recovery,
+        Recovery::Ended,
+        "a dock shown after the quit holds nothing again"
+    );
 }
 
 /// The real pump keeps serving a held recovery whose dock is hidden: the hide asks no quit, and
