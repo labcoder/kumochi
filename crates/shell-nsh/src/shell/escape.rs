@@ -89,6 +89,11 @@ impl Shell {
                 self.stop_sample();
                 return false;
             }
+            // A stored drawing asked for or shown takes the press, and nothing else does.
+            EscapeTaker::Panel(_) if self.preview_up() => {
+                self.hide_drawing(None);
+                return false;
+            }
             EscapeTaker::Panel(_) => self.typed_gave_way(now),
         }
         match decision {
@@ -404,6 +409,7 @@ impl Shell {
             return speaking;
         };
         speaking
+            || self.preview_up()
             || drawings.presenter().drawn()
             || (self.chat.runs().drawing() && self.panel().is_some())
     }
@@ -419,7 +425,11 @@ impl Shell {
     /// [`Self::escape`] decides it for the key.
     /// None while the press would go to something else first.
     pub(super) fn escape_control(&self, now: Instant) -> Option<Escape> {
-        if !(self.plain_escape.refused || self.plain_escape.failed) || !self.escape_wanted(now) {
+        // A stored drawing takes the press, and its row offers Cancel or Hide instead.
+        if !(self.plain_escape.refused || self.plain_escape.failed)
+            || !self.escape_wanted(now)
+            || self.preview_up()
+        {
             return None;
         }
         let EscapeTaker::Panel(panel) = self.escape_taker(Panel::Closed) else {
@@ -452,12 +462,18 @@ impl Shell {
         escape::local_decision(activity, panel, presenter)
     }
 
-    /// Esc's clear of an idle drawing: the presenter's own clear when it holds the scenes, which
-    /// tells the brain, else the runs' `ClearDrawing`.
+    /// Esc's clear of an idle drawing: a stored drawing shown again goes first; else the
+    /// presenter's own clear when it holds the scenes, which tells the brain, else the runs'
+    /// `ClearDrawing`.
     fn clear_drawings(&mut self) {
         let Scenes::Drawn(drawings) = &self.scenes else {
             return;
         };
+        // A stored drawing shown again is never live, so Esc takes it down without a clear.
+        if drawings.presenter().preview().is_some() {
+            self.hide_drawing(None);
+            return;
+        }
         let cleared = escape::clear(&mut self.chat.runs_mut(), drawings.presenter());
         self.drive(|driver| {
             driver.grant(cleared.credit);

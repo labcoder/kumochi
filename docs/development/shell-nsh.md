@@ -1203,6 +1203,28 @@ flowchart LR
   since the stage answered the presented frame that counted the step. No other launch opens
   the file.
 
+### A stored drawing from history
+
+A work row offers Show drawing for each stored drawing it names (`chat_view/work.rs`), numbered
+when there are several, then Cancel while it comes and Hide once it shows. `shell/chat/stored_drawing.rs`
+gives it one owner: the conversation visit that pressed, its member's history (Kumo's chat or the
+task it shows) and that history's open thread. The press asks that history, whose pump sends
+the request with its pages, and the visit is kept as `Model::drawing`. `follow_preview` checks
+the owner before anything else, at the start of each host settle (`Shell::drawn`) and again in
+`chat_settle` after the hosts are checked: it revokes the ask once the visit is gone or no longer
+admitted, the conversation moved to another history or thread, that thread's Clear or delete is
+under way, an erase is requested, or the pair has closed: a replay answered after the session
+closed but before its end reaches the pump never opens the host. Then it hands the whole log to `Driver::show_preview`,
+takes down a drawing no longer wanted, and marks the ask unavailable when the presenter refused
+it or stopped showing it; a change made in `chat_settle` asks the pump to wake at once, so the
+host follows in the next turn rather than at an unrelated event. Each ask carries an id
+(`Threads::drawing_ask`), and a row's Cancel or Hide names it, so it counts only from the visit
+that asked and only for that ask, never for a newer one. While a drawing is still coming or
+shown, Esc after a hold, consent, question or voice sample takes it down and nothing else, and
+plain Esc is held for it; an unavailable ask only offers its retry and takes no press. The peek's
+fallback Esc control (`escape_control`) stays away meanwhile, since a press would only hide it. The rules are in
+[presence.md](presence.md#a-stored-drawing-shown-again).
+
 ## The hidden window's binding
 
 The backend's `Host::REPORT` fixes the roles' `Report`

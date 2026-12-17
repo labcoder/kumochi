@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{
-    ConnectionKind, DataToShell, DraftId, EventId, ModelInfo, PageEventKind, Phase, RunId,
+    ConnectionKind, DataToShell, DraftId, EventId, ModelInfo, PageEventKind, Phase, RunId, SceneId,
     SettingsView, TaskRun, TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
 };
 use kumochi_shell_core::custody::Veto;
@@ -43,6 +43,8 @@ mod preview;
 pub(crate) use preview::{PreviewShown, previewable};
 #[path = "chat/screen_send.rs"]
 mod screen_send;
+#[path = "chat/stored_drawing.rs"]
+mod stored_drawing;
 #[path = "chat/tasks.rs"]
 pub(crate) mod tasks;
 
@@ -101,6 +103,10 @@ pub(crate) enum Input {
     ),
     /// Carry on, on Kumo's note that the user's turn stopped a task.
     CarryOn(EventId),
+    /// A work row's Show drawing, for a stored drawing its work made.
+    ShowDrawing(SceneId),
+    /// A row's Cancel or Hide drawing, naming the ask it showed.
+    HideDrawing(u32),
     /// A saved issue's Dismiss.
     IssueDismiss(DraftId),
     /// A saved issue's Check again, for an outcome it couldn't confirm.
@@ -229,6 +235,8 @@ struct Model {
     /// names the turn's run or refuses it, so the turn keeps its thread and a hold meanwhile goes
     /// to the task; [`Shell::tasks_settle`] then returns input to the tab's intent.
     lent: Option<ThreadId>,
+    /// The conversation visit whose history asked for a stored drawing, which alone may show it.
+    drawing: Option<Visit>,
     /// The link previews asked for, and what each shows.
     previews: preview::Previews,
     /// Preview requests to cancel: their cards were retired.
@@ -433,6 +441,7 @@ impl Chat {
             threads,
             browse,
             tasks: None,
+            drawing: None,
             runs: Runs::for_chat_history(),
             phase: None,
             day_at,
@@ -684,6 +693,8 @@ impl Chat {
             Input::Retry => m.conversation().retry_chat_history(),
             Input::Repeat(..)
             | Input::CarryOn(_)
+            | Input::ShowDrawing(_)
+            | Input::HideDrawing(_)
             | Input::LoadPreview { .. }
             | Input::PickModel
             | Input::IssueDismiss(_)
@@ -896,6 +907,7 @@ pub(super) fn takes(message: &DataToShell) -> bool {
             | DataToShell::IssueCardsDone { .. }
             | DataToShell::IssueReview { .. }
             | DataToShell::EventsChanged { .. }
+            | DataToShell::ScenePreview { .. }
     )
 }
 
@@ -965,6 +977,10 @@ impl Shell {
             self.repeat(visit, event, how);
         } else if let Input::CarryOn(event) = input {
             self.carry_on_from_chat(&visit, event);
+        } else if let Input::ShowDrawing(scene) = input {
+            self.show_drawing(&visit, scene);
+        } else if let Input::HideDrawing(ask) = input {
+            self.hide_drawing(Some((&visit, ask)));
         } else if let Input::PickModel = input {
             if self.chat.card() == Some(Card::PlanUsedUp { pick: true }) {
                 let pick = compose::Input::Pick(pick::PickInput::Open);
@@ -1028,6 +1044,10 @@ impl Shell {
             if tasks == Some(false) {
                 model.leave_tasks();
             }
+        }
+        // Taken down after the host checks, the host follows at once rather than at the next event.
+        if self.follow_preview() {
+            self.owed.push(Owed::Next(Next::Wake(now)));
         }
         self.send_preview_cancels();
         self.compose_settle(now);
@@ -1223,6 +1243,7 @@ impl Shell {
             | DataToShell::PageFailed { request }
             | DataToShell::IssueCardRead { request, .. }
             | DataToShell::IssueCardsDone { request, .. }
+            | DataToShell::ScenePreview { request, .. }
                 if m.threads.owns_request(request) =>
             {
                 let credit = m.threads.receive(message, bytes);
@@ -1235,6 +1256,7 @@ impl Shell {
             | DataToShell::PageFailed { request }
             | DataToShell::IssueCardRead { request, .. }
             | DataToShell::IssueCardsDone { request, .. }
+            | DataToShell::ScenePreview { request, .. }
                 if m.browse.owns_request(request) =>
             {
                 m.requests = true;
