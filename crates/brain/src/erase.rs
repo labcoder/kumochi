@@ -213,6 +213,38 @@ pub(crate) fn remote_confirmed(local: &Path) -> bool {
         && matches!(platform::marker(&local.join(REMOTE_CONFIRMED)), Ok(Some(_)))
 }
 
+/// Proof from this maintenance run that only marker removal remains. A final unlink can
+/// succeed before its flush fails, so absence alone cannot reconstruct this proof.
+#[derive(Default)]
+pub(crate) struct Finalization(Option<(Models, u32)>);
+
+impl Finalization {
+    pub(crate) fn resume(&mut self, local: &Path) -> Option<Result<u32, Remaining>> {
+        self.0.map(|_| {
+            self.finish(|name| match platform::marker(&local.join(name))? {
+                Some(marker) => platform::unmark(marker),
+                None => Ok(()),
+            })
+        })
+    }
+
+    fn finish(
+        &mut self,
+        mut remove: impl FnMut(&str) -> Result<(), Untrusted>,
+    ) -> Result<u32, Remaining> {
+        let (models, others) = self.0.expect("the completed sweep left a proof");
+        for name in [REMOTE_CONFIRMED, models.pending(), models.proved()] {
+            if remove(name).is_err() {
+                let mut remaining = Remaining::default();
+                remaining.add(Category::Other);
+                return Err(remaining);
+            }
+        }
+        self.0 = None;
+        Ok(others)
+    }
+}
+
 /// Erases the profile `lock` holds, which must owe an erase, and removes its markers once
 /// nothing is left. It blocks; it runs at start, before logging, the store or the vault open.
 /// `models` is Try again's choice: `Remove` turns an owed erase that keeps the models into one that
@@ -223,6 +255,10 @@ pub(crate) fn remote_confirmed(local: &Path) -> bool {
 /// What's still on this computer. A complete erase answers how many generation names other
 /// profiles wrote its proof found in the credential store, never touched; the proof's length,
 /// one more than that count, keeps it for a resume, which never asks the store again.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the maintenance owner keeps finalization across attempts"
+)]
 pub(crate) fn run<S: CredentialStore>(
     lock: &Arc<SessionLock>,
     profile: &Profile,
@@ -231,6 +267,7 @@ pub(crate) fn run<S: CredentialStore>(
     stage: PasteStage,
     service: &str,
     forget_container: impl FnOnce() -> std::io::Result<()>,
+    finalization: &mut Finalization,
 ) -> Result<u32, Remaining> {
     let mut refused = Remaining::default();
     refused.add(Category::Other);
@@ -300,6 +337,11 @@ pub(crate) fn run<S: CredentialStore>(
         }),
         kept: kept.as_deref(),
         settings: &profile.settings,
+        logs: if lock.custody().is_some() {
+            Logs::Empty
+        } else {
+            Logs::Remove
+        },
     };
     let pass = settle(Instant::now() + SETTLE, || {
         let mut pass = Pass::default();
@@ -318,23 +360,13 @@ pub(crate) fn run<S: CredentialStore>(
         // Nothing was left to see, but no pass found nothing to do.
         remaining.add(Category::Other);
     }
-    if remaining.is_empty() {
-        let unmarked = [
-            REMOTE_CONFIRMED,
-            owed.models.pending(),
-            owed.models.proved(),
-        ]
-        .into_iter()
-        .all(|name| match platform::marker(&local.join(name)) {
-            Ok(Some(marker)) => platform::unmark(marker).is_ok(),
-            Ok(None) => true,
-            Err(_) => false,
-        });
-        if !unmarked {
-            remaining.add(Category::Other);
-        }
+    if remaining.is_empty()
+        && let Some(others) = others
+    {
+        finalization.0 = Some((owed.models, others));
+        return finalization.resume(local).expect("the proof was set");
     }
-    others.filter(|_| remaining.is_empty()).ok_or(remaining)
+    Err(remaining)
 }
 
 /// Changes an owed erase that keeps the models to one that removes them. One marker is renamed,
@@ -426,6 +458,14 @@ struct Rules<'a> {
     kept: Option<&'a [VoicePart]>,
     /// Where the settings are: in the local folder, its sweep treats them as the roaming one does.
     settings: &'a Settings,
+    logs: Logs,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Logs {
+    /// The parent-bound shell's retained lock still checks this directory at the next READY.
+    Empty,
+    Remove,
 }
 
 /// How an entry is deleted: through checked handles, or unlinked at once even while another
@@ -479,6 +519,8 @@ fn sweep_local(local: &Path, rules: &Rules<'_>, pass: &mut Pass) {
             pass.remaining.add(category);
         } else if matches!(rules.settings, Settings::Local) && starts(&name, CONFIG_FILE) {
             sweep_setting(&path, rules.kept, pass);
+        } else if is(&name, LOGS_DIR) && rules.logs == Logs::Empty {
+            sweep_logs(&path, pass);
         } else if is(&name, MODELS_DIR) {
             match rules.kept {
                 None => {}
@@ -493,6 +535,27 @@ fn sweep_local(local: &Path, rules: &Rules<'_>, pass: &mut Pass) {
                 platform::remove_tree
             };
             pass.remove(&path, category, remove);
+        }
+    }
+}
+
+fn sweep_logs(logs: &Path, pass: &mut Pass) {
+    let _held = match platform::hold_model_chain(logs) {
+        Ok(held) => held,
+        Err(Untrusted::Missing) => return,
+        Err(_) => {
+            pass.remaining.add(Category::Logs);
+            return;
+        }
+    };
+    let Ok(entries) = std::fs::read_dir(logs) else {
+        pass.remaining.add(Category::Logs);
+        return;
+    };
+    for entry in entries {
+        match entry {
+            Ok(entry) => pass.remove(&entry.path(), Category::Logs, platform::remove_model_entry),
+            Err(_) => pass.remaining.add(Category::Logs),
         }
     }
 }

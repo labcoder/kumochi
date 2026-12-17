@@ -45,10 +45,16 @@ pub(crate) use gate::HelpersGate;
 #[error("parent-bound startup isn't ready")]
 pub(in crate::startup) struct NotReady;
 
-type EraseProfile = fn(&Arc<SessionLock>, Models) -> Result<u32, Remaining>;
+pub(crate) type EraseProfile =
+    fn(&Arc<SessionLock>, Models, &mut crate::erase::Finalization) -> Result<u32, Remaining>;
+
+// shortcut: production keeps the owed-erase refusal until PR C binds the sweep and markers to custody.
+const ENABLE_BOUND_ERASE: bool = false;
 
 /// What parent-bound startup takes from outside the shared stages.
 pub(in crate::startup) trait Prerequisites {
+    /// Probe a committed-on-disk erase under custody before READY starts the socket greeting.
+    fn probe_erase(&mut self, _: &SessionCustody) {}
     /// Checks what must hold before any state opens, once the session is committed, asking `live`
     /// before each native call and stopping for good once it says no; a call already made may
     /// finish.
@@ -135,6 +141,7 @@ pub(in crate::startup) struct Ordinary {
     opened: bool,
     /// The latched legacy check: the platform's, or a test's.
     legacy: fn(&mut dyn FnMut() -> bool) -> Result<(), CredentialStoreError>,
+    erase_probe: Option<Result<(), BrainError>>,
 }
 
 impl Ordinary {
@@ -168,6 +175,7 @@ impl Ordinary {
             mode: StartMode::Normal,
             opened: false,
             legacy: platform::credential::legacy_preflight,
+            erase_probe: None,
         }
     }
 }
@@ -222,6 +230,10 @@ fn untouched(folder: &Path) -> bool {
 }
 
 impl Prerequisites for Ordinary {
+    fn probe_erase(&mut self, custody: &SessionCustody) {
+        self.erase_probe = Some(custody.lock().ok_or_else(no_lock).and_then(clear_held));
+    }
+
     fn preflight(&mut self, live: &mut dyn FnMut() -> bool) -> Result<(), ParentBoundError> {
         (self.legacy)(live).map_err(|error| match error {
             CredentialStoreError::Legacy => ParentBoundError::Busy,
@@ -238,11 +250,17 @@ impl Prerequisites for Ordinary {
     }
 
     fn clear(&mut self, custody: &SessionCustody) -> Result<(), BrainError> {
-        clear_held(custody.lock().ok_or_else(no_lock)?)
+        let lock = custody.lock().ok_or_else(no_lock)?;
+        if !lock.intact() {
+            return Err(root_refusal());
+        }
+        self.erase_probe.take().unwrap_or_else(|| clear_held(lock))
     }
 
     fn erase_profile(&self) -> Option<EraseProfile> {
-        (self.mode == StartMode::Normal && !kumochi_protocol::constants::SCOPED_GATE)
+        (ENABLE_BOUND_ERASE
+            && self.mode == StartMode::Normal
+            && !kumochi_protocol::constants::SCOPED_GATE)
             .then_some(super::erase_profile)
     }
 
@@ -595,6 +613,11 @@ impl<S: InstanceStore> Root<S> {
         custody: impl FnOnce() -> Result<SessionCustody, CustodyError>,
         store: impl FnOnce() -> Result<S, S::Error>,
     ) -> (Result<Served, ParentBoundError>, Option<P::Greeted>) {
+        let custody = || {
+            let held = custody()?;
+            pre.probe_erase(&held);
+            Ok(held)
+        };
         let (mut greeted, committed) = match self.admit(pair, shell, by, custody, store).await {
             Ok(admitted) => admitted,
             Err(refused) => return (Err(refused), None),

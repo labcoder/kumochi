@@ -1302,6 +1302,17 @@ fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
     };
     let quitting = Ok(Served::Ordinary(Ended::Quit { deadline: later() }));
     assert_eq!(exit(&quitting, quit(Quit::Complete)), Ok(()));
+    assert_eq!(exit(&Ok(Served::Maintained), clean), Ok(()));
+    assert_eq!(
+        exit(
+            &Ok(Served::Maintained),
+            Settled {
+                item: Stage::Failed,
+                ..clean
+            }
+        ),
+        Err(ParentBoundError::Incomplete)
+    );
     assert_eq!(
         exit(&quitting, quit(Quit::Incomplete)),
         Err(ParentBoundError::Incomplete)
@@ -1366,6 +1377,19 @@ fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
     }
 }
 
+#[test]
+fn normal_production_keeps_the_erase_owed_refusal_until_custody_is_bound() {
+    assert!(
+        Ordinary::production(StartMode::Normal)
+            .erase_profile()
+            .is_none()
+    );
+    assert!(matches!(
+        erase_gate::<()>(&Ok(Some(()))),
+        Err(BrainError::EraseOwed)
+    ));
+}
+
 /// Every build but the macOS `first-light` debug one refuses the draw mode before anything opens.
 #[cfg(not(all(target_os = "macos", draw_replay)))]
 #[test]
@@ -1404,6 +1428,43 @@ mod ordinary {
     /// Custody's bootstrap under a test's own Support folder.
     fn custody_at(support: &Path) -> Result<SessionCustody, CustodyError> {
         SessionCustody::bootstrap_at(support)
+    }
+
+    #[tokio::test]
+    async fn an_erase_attempt_refuses_a_replacement_before_starting_the_worker() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        use kumochi_protocol::message::{Category, EraseState};
+
+        let scratch = Scratch::trusted("erase-moved-before-attempt");
+        let support = scratch.dir();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(support)
+            .expect("a private Support fixture");
+        let custody = custody_at(support).expect("fixture custody");
+        let lock = custody.lend().expect("a custody loan");
+        let local = lock.data_dir();
+        std::fs::rename(local, support.join("moved")).expect("the held root was moved");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(local)
+            .expect("a private replacement");
+        let sentinel = local.join("sentinel");
+        std::fs::write(&sentinel, b"replacement").expect("replacement only");
+        let mut erase = crate::startup::attempts(&lock, |_, _, _| {
+            panic!("the replacement must not be erased")
+        });
+        let mut remaining = Remaining::default();
+        remaining.add(Category::Other);
+        assert_eq!(
+            crate::ipc::attempt(erase(Models::Keep)).await,
+            EraseState::Incomplete { remaining }
+        );
+        assert_eq!(
+            std::fs::read(&sentinel).expect("replacement left alone"),
+            b"replacement"
+        );
     }
 
     /// The legacy check on status answers that find every name absent.

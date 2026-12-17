@@ -624,11 +624,14 @@ fn counted_erase(
     left: Option<Category>,
 ) -> (
     Attempts,
-    impl Fn(&Arc<SessionLock>, erase::Models) -> Result<u32, Remaining> + Clone + Send + 'static,
+    impl Fn(&Arc<SessionLock>, erase::Models, &mut erase::Finalization) -> Result<u32, Remaining>
+    + Clone
+    + Send
+    + 'static,
 ) {
     let runs = Attempts::default();
     let counted = Arc::clone(&runs);
-    let erase = move |_: &Arc<SessionLock>, models| {
+    let erase = move |_: &Arc<SessionLock>, models, _: &mut erase::Finalization| {
         counted.lock().expect("the attempts").push(models);
         let Some(category) = left else {
             return Ok(3);

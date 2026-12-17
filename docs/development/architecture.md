@@ -247,7 +247,7 @@ itself, so a link at the WAL name, even a dangling one, blocks the swap.
 
 ```mermaid
 flowchart TD
-  admit["admit: fence, custody, fence, item, READY,<br/>handshake, greeting, fence, claim"]
+  admit["admit: fence, custody, marker probe, fence, item, READY,<br/>handshake, greeting, fence, claim"]
   stage["stage: fence, ready, fence, erase gate,<br/>preflight, live check, log, fence, open, accounts, Brain, containment"]
   serve["serve: ShellTuning, then both legs"]
   settle["settle: quit or close, the helpers, the legs,<br/>the item, custody, then the log off the dispatcher"]
@@ -306,15 +306,14 @@ On the Mac:
   settlement deletes the item; no store, authority, settings file or vault has opened. Every other
   build refuses at `ready` first.
 - `clear` is the erase gate, for the product folder custody holds. A root moved from custody's
-  chain refuses first (`Refused`, 76, and 70 at exit, since settlement then fails the instance),
-  before anything is read or made in it. Then it reads the erase markers through custody's held
-  chain (`AdmittedLock::marker_len`), with no pathname and no descriptor lent. An erase the markers
-  confirm routes a normal start to maintenance on the committed pair, before the ordinary
-  Keychain preflight or brain log. The worker opens the credential store through its own
-  admission and performs the shared erase under a custody loan. A start that cannot serve
-  maintenance refuses with `EraseOwed` (80). A read that fails, a marker it can't admit, or
-  markers for both model choices confirm nothing either way, so they're
-  `Refused` (76), never owed and never nothing owed. Under custody the root can't be missing.
+  chain refuses before any ordinary stage; if it moves after admission, settlement also fails
+  the instance (70). Before READY, the initial probe reads markers through custody's held
+  chain (`AdmittedLock::marker_len`), with no pathname and no descriptor lent. Under custody
+  the root can't be missing. After commit the gate checks that custody is still intact.
+  In production an owed marker refuses with `EraseOwed` (80), before ordinary Keychain preflight
+  or the brain log. The dormant maintenance route lends custody to the worker, which has its
+  own vault admission and uses the shared erase. A read that fails, a marker it can't admit, or
+  markers for both model choices are `Refused` (76), never owed and never nothing owed.
 - `log` installs the panic hook and starts deferred scene destruction on the calling thread, so
   the scene service runs before `open` and any intake. Then it makes or admits `logs` through the
   held chain (`AdmittedLock::open_logs`), which refuses a moved root, a link or anything unsafe

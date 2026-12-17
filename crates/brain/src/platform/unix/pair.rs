@@ -252,9 +252,30 @@ impl AdmissionPair for InheritedPair {
             owed.finish(1).await;
         }
         match served {
-            Ok(Some(_)) => Ok(()),
+            Ok(Some(ipc::Maintained::Complete(_))) => wait_for_receipt_close(pair, shell).await,
+            Ok(Some(ipc::Maintained::Quit)) => Ok(()),
             Ok(None) | Err(_) => Err(ParentBoundError::Refused),
         }
+    }
+}
+
+/// A clean handover keeps both legs open until the shell reads Complete and closes control.
+/// Peeking never consumes a frame sent after the maintenance loop stopped.
+async fn wait_for_receipt_close(
+    pair: &AuthenticatedPair,
+    shell: &ShellProcess,
+) -> Result<(), ParentBoundError> {
+    let mut loss = shell.loss();
+    let closed = async {
+        while !pair.control.peer_closed() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = Verdict::lost(&mut loss) => Err(ParentBoundError::Refused),
+        done = tokio::time::timeout(ipc::HANDSHAKE_TIMEOUT, closed) =>
+            done.map_err(|_| ParentBoundError::Refused),
     }
 }
 
