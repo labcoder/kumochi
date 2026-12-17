@@ -88,7 +88,7 @@ codegen-units = 1
 strip = true
 panic = "abort"
 
-# What `cargo xtask mac-bundle` builds: the Dev edition, optimized. Debug assertions are pinned on
+# What `cargo xtask mac-bundle` builds without `--beta`: the Dev edition, optimized. Debug assertions are pinned on
 # here, whatever `dev` sets, because the Dev names key on them. At opt-level 0 the shell missed
 # frames in every transition.
 [profile.bundle]
