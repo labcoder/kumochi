@@ -5,7 +5,9 @@
 use std::rc::Rc;
 
 use kumochi_protocol::message::Content;
-use kumochi_shell_core::custody::{Answer, EditorId, Entered, Field, Pane, SlotKey, Source, Write};
+use kumochi_shell_core::custody::{
+    Answer, EditorId, Entered, Field, Offer, Pane, SlotKey, Source, Write,
+};
 use kumochi_shell_core::strings::Text;
 use nsh_core::element::{Owner, Signal, Stored, create_root, signal, stored, untracked};
 
@@ -433,13 +435,17 @@ impl BoxEditor {
         }
     }
 
-    pub(crate) fn not_now(self) {
-        self.post_at(|source, _| BoxInput::NotNow { source });
+    pub(crate) fn not_now(self, offer: Option<Offer>) {
+        self.post_at(|source, _| BoxInput::NotNow { source, offer });
     }
 
-    /// Send and stop it.
-    pub(crate) fn confirm(self) {
-        self.post_at(|source, words| BoxInput::Confirm { source, words });
+    /// Send and stop it, for the question `offer` was shown with.
+    pub(crate) fn confirm(self, offer: Option<Offer>) {
+        self.post_at(|source, words| BoxInput::Confirm {
+            source,
+            words,
+            offer,
+        });
     }
 
     /// Restore: the slot's unsent item goes first in the field.

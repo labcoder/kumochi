@@ -31,13 +31,6 @@ pub(super) enum Act {
     Repeat,
 }
 
-impl Act {
-    /// Whether this is a message's repeat, which never stops a task.
-    fn repeats(&self) -> bool {
-        matches!(self, Self::Repeat)
-    }
-}
-
 /// A canned press the pump holds while it waits for its pair or while its question shows.
 pub(super) struct Canned {
     pub(super) visit: Visit,
@@ -199,11 +192,13 @@ impl Shell {
         }
     }
 
-    /// Send and stop it, for a canned press's question at `visit`. A box's own question is
-    /// custody's (`box_press`).
-    pub(super) fn confirm_asked(&mut self, visit: &Visit) {
+    /// Send and stop it, for a canned press's question at `visit`, answered for `offer`. A box's
+    /// own question is custody's (`box_press`).
+    pub(super) fn confirm_asked(&mut self, visit: &Visit, offer: Option<Offer>) {
         let question = (self.chat.0.borrow_mut().compose.asking).take_if(|(asked, question)| {
-            asked == visit && matches!(question, Question::Canned(..))
+            asked == visit
+                && matches!(question, Question::Canned(..))
+                && Some(question.offer()) == offer
         });
         if let Some((_, Question::Canned(canned, offer, replacement))) = question {
             self.canned_press(canned, How::Confirm(offer, replacement));
@@ -240,7 +235,6 @@ impl Shell {
         let facts = m.runs.facts(admission, &[]);
         let custody = &mut m.compose.boxes.custody;
         let (pressed, consent) = match how {
-            How::Fresh if canned.act.repeats() => (custody.press_repeat(slot, &facts), None),
             How::Fresh => (custody.press_canned(slot, &facts), None),
             How::Resume(ticket) => (custody.resume_canned(ticket, &facts), None),
             How::Confirm(offer, replacement) => {
@@ -258,7 +252,8 @@ impl Shell {
                     Act::Repeat => {
                         m.project();
                         let offered = (m.runs.repeat_asked()).and_then(|e| m.member().1.offered(e));
-                        Some(Claimed::Repeat { offered })
+                        let confirmed = permit.replaces();
+                        Some(Claimed::Repeat { offered, confirmed })
                     }
                     Act::CarryOn(thread, action) => {
                         (m.carry_on_row(thread).cloned()).map(|task| Claimed::CarryOn {

@@ -87,16 +87,6 @@ pub enum Kind {
     Plain,
     Pictured,
     Canned,
-    /// A message's repeat, which never stops a task, so never asks about one.
-    Repeat,
-}
-
-impl Kind {
-    /// Whether the press carries a control's own words, not the field's: a Carry on or a repeat.
-    #[must_use]
-    pub const fn is_canned(self) -> bool {
-        matches!(self, Self::Canned | Self::Repeat)
-    }
 }
 
 /// Why a press on a live editor sent nothing; its words stay in the field.
@@ -174,14 +164,20 @@ impl Permit {
     }
 }
 
-/// A question shown before a send that would stop `working`.
-#[derive(Debug, PartialEq, Eq)]
+/// A question shown before a send that would stop `working`. Its identity: a view carries it
+/// back with the answer, so a stale answer can't settle a newer question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Offer {
     id: u64,
     working: WorkingTask,
 }
 
 impl Offer {
+    /// Unique to the question it offers.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     pub fn working(&self) -> WorkingTask {
         self.working
     }
@@ -602,13 +598,6 @@ impl Custody {
         self.decide(slot, None, Kind::Canned, facts, None)
     }
 
-    /// A message's repeat: a canned press that never asks about stopping a task.
-    pub fn press_repeat(&mut self, slot: SlotKey, facts: &Facts<'_>) -> Pressed {
-        self.pending = None;
-        self.make(slot);
-        self.decide(slot, None, Kind::Repeat, facts, None)
-    }
-
     /// Answers exactly the question a canned press's `offer` asked, once.
     pub fn confirm_canned(&mut self, offer: &Offer, facts: &Facts<'_>) -> Pressed {
         self.answer(None, offer, facts)
@@ -630,7 +619,7 @@ impl Custody {
             intent.id == id && intent.source.is_none() && intent.asking.is_none()
         };
         match self.pending.take_if(ours) {
-            Some(intent) => self.decide(intent.slot, None, intent.kind, facts, None),
+            Some(intent) => self.decide(intent.slot, None, Kind::Canned, facts, None),
             None => Pressed::Stale,
         }
     }
@@ -727,7 +716,7 @@ impl Custody {
             return Pressed::Stale;
         };
         // A canned press has its own words, so the field's unsent item or sent words don't hold it.
-        if !kind.is_canned() {
+        if kind != Kind::Canned {
             if slot.unsent.is_some() {
                 return Pressed::Kept(Keep::Held);
             }
@@ -760,9 +749,7 @@ impl Custody {
                 self.pending = Some(intent);
                 Pressed::Waiting
             }
-            (Admission::Proceed, Some(working))
-                if kind != Kind::Repeat && confirmed != Some(working) =>
-            {
+            (Admission::Proceed, Some(working)) if confirmed != Some(working) => {
                 intent.asking = Some((facts.turn, working));
                 self.pending = Some(intent);
                 Pressed::Asked(Offer {

@@ -977,15 +977,29 @@ fn card_told(
         }
         Does::NotNow(thread) => {
             let thread = ThreadId(thread);
-            card_field(shell, visit, thread)
-                .map(|(source, _)| TasksInput::Card(thread, BoxInput::NotNow { source }))
+            card_field(shell, visit, thread).map(|(source, _)| {
+                TasksInput::Card(
+                    thread,
+                    BoxInput::NotNow {
+                        source,
+                        offer: None,
+                    },
+                )
+            })
         }
         Does::Confirm(thread, words) => {
             let thread = ThreadId(thread);
             PRESSED.set(Some(thread));
             card_typed(shell, visit, thread, words).map(|source| {
                 let words = words.into();
-                TasksInput::Card(thread, BoxInput::Confirm { source, words })
+                TasksInput::Card(
+                    thread,
+                    BoxInput::Confirm {
+                        source,
+                        words,
+                        offer: None,
+                    },
+                )
             })
         }
         Does::Tasks(input) => Some(input),
@@ -1100,6 +1114,7 @@ fn a_reply_while_another_task_works_asks_first_and_not_now_sends_nothing() {
     let (mut shell, visit, sent) = answerable_over_task_4();
     let asking = compose::Asking {
         task: Some("task 4".into()),
+        offer: None,
     };
     assert_eq!(
         card_told(&mut shell, &visit, Does::Press(3, "21 to 25")),
@@ -1122,6 +1137,7 @@ fn another_cards_reply_closes_a_question_its_field_left() {
     let (mut shell, visit, sent) = answerable_over_task_4();
     let asking = || compose::Asking {
         task: Some("task 4".into()),
+        offer: None,
     };
     drop(card_told(&mut shell, &visit, Does::Press(3, "21 to 25")));
     assert_eq!(
@@ -1208,6 +1224,7 @@ fn a_cards_question_closes_once_the_working_task_ends() {
     let (mut shell, visit, sent) = answerable_over_task_4();
     let asking = compose::Asking {
         task: Some("task 4".into()),
+        offer: None,
     };
     assert_eq!(
         card_told(&mut shell, &visit, Does::Press(3, "21 to 25")),
@@ -1281,6 +1298,7 @@ fn only_a_needs_you_card_on_the_shown_tab_answers_in_place() {
     }
     let asking = compose::Asking {
         task: Some("task 4".into()),
+        offer: None,
     };
     assert_eq!(
         card_told(&mut shell, &visit, Does::Press(3, "21 to 25")),
@@ -1852,6 +1870,7 @@ fn a_hidden_card_reply_cannot_take_another_cards_question() {
     drop(card_field(&mut shell, &visit, ThreadId(5)).expect("card 5 writes"));
     let question = compose::Asking {
         task: Some("task 4".into()),
+        offer: None,
     };
     assert_eq!(
         card_told(&mut shell, &visit, Does::Press(3, "21 to 25")),
@@ -2485,6 +2504,7 @@ fn carried_on_over_task_4() -> (Shell, Visit, Receiver<DataToBrain>, Vec<DataToB
     let confirm = BoxInput::Confirm {
         source: field,
         words: "box words".into(),
+        offer: shell.asking_offer_for_tests(),
     };
     let _ = shell.native(
         NativeEvent::Compose(visit.clone(), compose::Input::Box(confirm)),
@@ -2571,15 +2591,24 @@ fn carry_on_while_another_task_works_asks_first_and_names_the_task_it_stopped() 
         let _ = shell.native(event, Instant::now());
     };
     assert_eq!(press(&mut shell), (vec![], Some(true)));
-    answer(&mut shell, BoxInput::NotNow { source: field });
+    let offer = shell.asking_offer_for_tests();
+    answer(
+        &mut shell,
+        BoxInput::NotNow {
+            source: field,
+            offer,
+        },
+    );
     assert_eq!(box_told(&mut shell), (vec![], Some(false)));
     assert_eq!(press(&mut shell), (vec![], Some(true)));
     let words = "box words".into();
+    let offer = shell.asking_offer_for_tests();
     answer(
         &mut shell,
         BoxInput::Confirm {
             source: field,
             words,
+            offer,
         },
     );
     assert_eq!(carry_on_told(&mut shell), (None, 0));
@@ -3014,6 +3043,7 @@ fn a_card_reply_reads_the_working_task_beside_its_own_task() {
     assert!(shell.chat.runs_mut().select_thread(Some(ThreadId(4))));
     let asking = compose::Asking {
         task: Some("task 4".into()),
+        offer: None,
     };
     assert_eq!(
         card_told(&mut shell, &visit, Does::Press(3, "21 to 25")),

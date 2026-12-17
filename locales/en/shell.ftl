@@ -127,7 +127,6 @@ chat-ask-again = Ask again
 chat-sending = Sending…
 chat-asked-again-below = Asked again below
 chat-repeat-busy = Couldn't send this again. Try again in a moment.
-chat-repeat-task-working = A task is working. Stop it to try again.
 chat-repeat-superseded = A newer message went first.
 chat-repeat-refused = This one can't be sent again.
 chat-repeat-model-unavailable = This thread's model isn't available. Pick another in Settings.

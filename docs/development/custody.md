@@ -259,7 +259,9 @@ NativeShell's chat model (`shell/chat/boxed.rs`) wires custody in and decides no
   permit's, and otherwise gives the permit back. The drain's refusal gives it back with the drain's notice.
 - A press waits while a question or a pictured cover stands. Not now and Confirm
   find the editor's question at any later source; Confirm then answers the offer only from the source it
-  asked at, so after an edit it just closes the question and sends nothing.
+  asked at, so after an edit it just closes the question and sends nothing. Both carry the offer they
+  were shown for, and only the question holding it takes them: a press queued before a newer question
+  replaced it sends nothing and leaves the newer one standing.
 - A Needs you card's reply field is an editor too (`Field::Card`) on its task's slot, entered while the
   overview shows. The pump lets its press on only from a card under Needs you on the current Tasks visit
   (`Model::card_ready`); custody then decides it as the box's, against the overview with the task under

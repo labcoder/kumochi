@@ -1067,6 +1067,9 @@ struct Ending {
     drew_nothing: bool,
     /// It settles a repeat's stored begin that the shell was never told about.
     unnamed: bool,
+    /// The thread whose turn stopped this run for a repeat: Kumo's note is written after the
+    /// outcome.
+    stopped_in: Option<ThreadId>,
 }
 
 impl Ending {
@@ -1912,6 +1915,7 @@ impl Coordinator {
             stored: false,
             drew_nothing: false,
             unnamed: true,
+            stopped_in: None,
         });
         let id = run.id;
         self.ending.push(run);
@@ -2408,6 +2412,14 @@ impl Coordinator {
             && outcome != RunEnd::Done
             && !quieting
             && self.drawing.pending_for(run.id);
+        // A run an admitting repeat stopped carries the note its turn's thread shows, written
+        // with its outcome however it settles.
+        let stopped_in = self.current.repeat().and_then(|repeat| {
+            repeat
+                .stopped
+                .filter(|(_, stopped)| *stopped == run.id)
+                .map(|_| repeat.thread)
+        });
         if notify == Notify::Shell && outcome != RunEnd::Done && !quieting {
             let phase = terminal(outcome);
             if deferred_data {
@@ -2429,6 +2441,7 @@ impl Coordinator {
             stored: false,
             drew_nothing,
             unnamed: false,
+            stopped_in,
         });
         let id = run.id;
         self.ending.push(run);
@@ -2454,6 +2467,7 @@ impl Coordinator {
             return;
         };
         ending.written = true;
+        let stopped_in = ending.stopped_in;
         let tell_end = std::mem::take(&mut ending.deferred_data) && ending.notify == Notify::Shell;
         if let (Some(revealed), Some(scene)) = (&ending.revealed, scene)
             && !ending.trimmed
@@ -2478,6 +2492,13 @@ impl Coordinator {
             self.data_end(run, thread, effects);
         }
         effects.push(Effect::Store(op));
+        if let Some(note) = stopped_in {
+            effects.push(Effect::Store(StoreOp::NoteTaskStopped {
+                thread: note,
+                task: thread,
+                run,
+            }));
+        }
         self.promote_repeat(effects);
     }
 
