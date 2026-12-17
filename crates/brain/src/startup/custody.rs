@@ -62,7 +62,7 @@ impl SessionCustody {
         Some(Arc::new(SessionLock::lent(Loan(Arc::clone(lock)))))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn lend_fixture(&self) -> Option<Arc<SessionLock>> {
         self.lend()
     }

@@ -17,6 +17,13 @@ pub(crate) enum Removal {
 
 pub(crate) type Names = Box<dyn Iterator<Item = Result<OsString, Untrusted>>>;
 
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        clippy::unused_self,
+        reason = "shared erase operations use the session to resolve paths under Mac custody"
+    )
+)]
 impl EraseFiles<'_> {
     pub(crate) fn local(&self) -> &Path {
         self.0.data_dir()
