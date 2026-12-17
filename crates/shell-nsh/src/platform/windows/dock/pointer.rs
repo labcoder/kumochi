@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::super::keys::{DragEscape, EscapeLease, escape_lease};
 use super::{KeysUi, Preview, binding};
-use crate::platform::shell::pointer::{Dragged, PeekPointer};
+use crate::platform::shell::pointer::{Dragged, Left, PeekPointer};
 use crate::platform::shell::{DockGeometry, NativeEvent};
 
 /// The note for keys that couldn't give plain Esc back, so Windows may still hold it for them.
@@ -39,7 +39,6 @@ struct Hold {
     hwnd: HWND,
     escape: DragEscape,
     timer: usize,
-    deferred_up: bool,
 }
 
 fn timer_id(stamp: u64) -> Option<usize> {
@@ -268,7 +267,6 @@ impl Pointer {
             hwnd,
             escape,
             timer,
-            deferred_up: false,
         }));
         native::take(hwnd);
         if self.rules.held_stamp() != Some(stamp) {
@@ -289,28 +287,29 @@ impl Pointer {
         if self.rules.held_stamp() != Some(stamp) {
             return;
         }
-        let deferred = self
-            .lease
-            .borrow()
-            .as_ref()
-            .is_some_and(|hold| hold.deferred_up);
-        let state = if deferred { None } else { sample() };
+        let state = sample();
         if self.rules.held_stamp() != Some(stamp) {
             return;
         }
-        if state == Some(true) {
-            return;
+        let left = match state {
+            Some(true) => Left::Down,
+            Some(false) => {
+                // Peeking may dispatch sent messages, including a loss and a newer press.
+                let queued = queued_up();
+                if self.rules.held_stamp() != Some(stamp) {
+                    return;
+                }
+                if queued { Left::Released } else { Left::Up }
+            }
+            // An unreadable button is no proof of a press: end it as before.
+            None => {
+                self.interrupt();
+                return;
+            }
+        };
+        if self.rules.lost(left) {
+            self.interrupt();
         }
-        let defer = state == Some(false) && queued_up();
-        // Peeking may dispatch sent messages, including a loss and a newer press.
-        if self.rules.held_stamp() != Some(stamp) {
-            return;
-        }
-        if defer && let Some(hold) = self.lease.borrow_mut().as_mut() {
-            hold.deferred_up = true;
-            return;
-        }
-        self.interrupt();
     }
 
     fn dragging(
@@ -671,6 +670,7 @@ mod tests {
     use windows::Win32::UI::WindowsAndMessaging::WM_HOTKEY;
 
     use super::*;
+    use crate::platform::shell::pointer::QUEUED_CHECKS;
     use crate::platform::windows::keys::tests::plain_id;
 
     #[test]
@@ -756,6 +756,50 @@ mod tests {
             || panic!("the previous press must not peek a newer queue"),
         );
         assert_eq!(pointer.rules.held_stamp(), Some(10));
+    }
+
+    /// The shared rule on the timer: one more tick after the button reads up with nothing
+    /// queued, ten while the release is still queued, and a tick that finds it down starts the
+    /// count again.
+    #[test]
+    fn a_missing_release_is_lost_after_one_more_tick_even_when_queued() {
+        let pointer = Pointer::new(DOCK_SURFACE, None);
+        let press = |stamp| {
+            pointer
+                .rules
+                .press_bar([300, 4], [0, 0, 800, 600], 1.0, stamp)
+        };
+        assert!(press(7));
+        for tick in 1..QUEUED_CHECKS {
+            pointer.tick(7, || Some(false), || true);
+            assert_eq!(
+                pointer.rules.held_stamp(),
+                Some(7),
+                "a queued release waits: tick {tick}"
+            );
+        }
+        pointer.tick(7, || Some(false), || true);
+        assert_eq!(pointer.rules.held_stamp(), None, "and then it is lost");
+        assert!(press(8));
+        pointer.tick(8, || Some(false), || false);
+        assert_eq!(
+            pointer.rules.held_stamp(),
+            Some(8),
+            "the first up tick waits"
+        );
+        pointer.tick(8, || Some(false), || false);
+        assert_eq!(pointer.rules.held_stamp(), None);
+        assert!(press(9));
+        pointer.tick(9, || Some(false), || false);
+        pointer.tick(9, || Some(true), || panic!("a down never peeks for an up"));
+        pointer.tick(9, || Some(false), || false);
+        assert_eq!(
+            pointer.rules.held_stamp(),
+            Some(9),
+            "a down restarts the count"
+        );
+        pointer.tick(9, || Some(false), || false);
+        assert_eq!(pointer.rules.held_stamp(), None);
     }
 
     #[test]
