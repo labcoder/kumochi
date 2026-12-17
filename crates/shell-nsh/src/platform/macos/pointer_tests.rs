@@ -111,6 +111,72 @@ fn pointer(visibility: Visibility) -> Pointer {
     pointer
 }
 
+#[test]
+fn the_mask_matches_the_shared_rows_including_every_card_corner() {
+    for (scale, area) in [(1.0, [0, 0, 1440, 900]), (2.0, [0, 0, 2880, 1800])] {
+        for position in [
+            Position::TopCenter,
+            Position::MiddleLeft,
+            Position::BottomRight,
+        ] {
+            for visibility in [Visibility::Rest, Visibility::Open] {
+                let g = DockGeometry::new(position, area, scale, Some(visibility)).unwrap();
+                let regions = Regions::requested(Some(&g));
+                let [x, y, width, height] = g.shapes.bounds();
+                let bounds = regions.bounds().expect("visible mask");
+                let mut painted = vec![false; usize::try_from(width + 2).unwrap()];
+                for row in y - 1..=y + height {
+                    painted.fill(false);
+                    for [left, right] in regions.spans(&g, row) {
+                        assert!(
+                            contains(bounds, [left, row]) && contains(bounds, [right - 1, row])
+                        );
+                        let at = |v| usize::try_from(v - x + 1).unwrap();
+                        painted[at(left)..at(right)].fill(true);
+                    }
+                    for (offset, &owned) in painted.iter().enumerate() {
+                        let at = [x + i32::try_from(offset).unwrap() - 1, row];
+                        assert_eq!(
+                            owned,
+                            g.shapes.hit(at, visibility).is_some(),
+                            "{position:?} {visibility:?} at {at:?}, scale {scale}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tracking_notice_checks_the_live_point_not_the_rectangle_it_crossed() {
+    let mut pointer = pointer(Visibility::Open);
+    let corner = [550, 64];
+    native::AT.set(Some(corner));
+    assert_eq!(pointer.at(Contact::Tracking, AWAY), None);
+    native::AT.set(Some(CARD));
+    assert_eq!(pointer.at(Contact::Tracking, AWAY), ENTERED);
+    native::AT.set(Some(corner));
+    assert_eq!(pointer.at(Contact::Tracking, AWAY), LEFT);
+    native::AT.set(None);
+}
+
+#[test]
+fn a_stationary_point_loses_the_card_when_the_mask_shrinks() {
+    let mut pointer = Pointer::default();
+    let open = placed(Visibility::Open);
+    let grown = DockGeometry {
+        panel: Some(1),
+        ..open
+    };
+    assert_eq!(pointer.to(Some(open), Some(CARD)), ENTERED);
+    assert_eq!(pointer.to(Some(grown), Some(CARD)), LEFT);
+    assert_eq!(pointer.regions.spans(&grown, CARD[1]).next(), None);
+    assert_eq!(pointer.to(Some(open), Some(CARD)), ENTERED);
+    assert_eq!(pointer.to(None, Some(CARD)), LEFT);
+    assert_eq!(pointer.regions.bounds(), None);
+}
+
 /// The top-centre bar let go where it stays, under `stamp`.
 fn dropped(stamp: u64) -> Told {
     Told::Dropped {
@@ -173,6 +239,10 @@ fn the_menu_keeps_all_but_the_mark_and_the_open_corridor_resumes_below_it() {
         owned(&g),
         [mark, Some([952, 24, 96, 40]), Some([830, 64, 340, 92])]
     );
+    let regions = Regions::requested(Some(&g));
+    assert_eq!(regions.spans(&g, 0).collect::<Vec<_>>(), [[968, 1032]]);
+    assert_eq!(regions.spans(&g, 23).next(), None);
+    assert_eq!(regions.spans(&g, 24).collect::<Vec<_>>(), [[952, 1048]]);
     let mut pointer = Pointer::default();
     assert_eq!(pointer.to(Some(g), Some([1000, 0])), ENTERED);
     for point in [[967, 1], [1032, 1], [1000, 6], [1000, 23]] {
@@ -206,6 +276,8 @@ fn approaching_either_side_of_the_cutout_reveals_the_peek_without_taking_menu_cl
                 })
                 .collect::<Vec<_>>();
             assert_eq!(covering, [PanelInput::HoverOnly]);
+            assert!(contains(pointer.regions.bounds().unwrap(), edge));
+            assert_eq!(pointer.regions.spans(&g, edge[1]).next(), None);
             assert_eq!(pointer.target(edge), None);
             assert_eq!(pointer.at(Contact::Moved(outside), AWAY), LEFT);
         }

@@ -467,6 +467,13 @@ pub(super) fn primary(mtm: MainThreadMarker) -> Option<f64> {
     Some(NSScreen::screens(mtm).firstObject()?.frame().size.height)
 }
 
+#[cfg(not(test))]
+pub(super) fn visual_number() -> Option<isize> {
+    let window = SURFACE.get().and_then(binding::window)?;
+    let number = window.windowNumber();
+    (window.isVisible() && number > 0).then_some(number)
+}
+
 /// `envelope` (`[x, y, width, height]`, top-left physical pixels) as a bottom-left frame in points
 /// on a primary display `primary` points high; none for an empty rectangle or no scale.
 pub(super) fn frame(envelope: [i32; 4], scale: f32, primary: f64) -> Option<NSRect> {
