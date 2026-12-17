@@ -7,7 +7,6 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::navigation::{Intent, Section, SettingsTarget};
 use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::settings::{AppearanceChange, Settings as Prefs, Update};
-use kumochi_shell_core::strings::Strings;
 #[cfg(windows)]
 use nsh_core::element::JsEvent;
 use nsh_core::element::{Component, Environment, NoEvent, Root, Runtime, Scope};
@@ -26,6 +25,7 @@ use crate::platform::settings_view::{
     PrivacyDisplay, PrivacyPress,
 };
 use crate::platform::shell::tray::QuitAction;
+use crate::words::catalog;
 
 #[test]
 fn a_queued_shortcut_open_loses_authority_before_it_can_take_focus() {
@@ -658,7 +658,7 @@ fn drive_bare_position(screen: Signal<Screen>, mut prefs: Prefs) {
                         assistant: std::mem::take(&mut general.assistant),
                         user: std::mem::take(&mut general.user),
                         quit_warning: std::mem::take(&mut general.quit_warning),
-                        ..GeneralDisplay::new(&prefs, &Strings::english(), QuitAction::Quit)
+                        ..GeneralDisplay::new(&prefs, &catalog(), QuitAction::Quit)
                     };
                 });
             }
@@ -707,7 +707,7 @@ impl<
                     offered: LOGIN,
                     ..LoginDisplay::default()
                 },
-                ..GeneralDisplay::new(&prefs, &Strings::english(), QuitAction::Quit)
+                ..GeneralDisplay::new(&prefs, &catalog(), QuitAction::Quit)
             }),
             ..Screen::default()
         });
@@ -1379,9 +1379,9 @@ fn mounted_dusk_shortcut() -> Vec<MountItem> {
 
 #[test]
 fn shortcut_editor_status_uses_the_dusk_foreground() {
-    use kumochi_shell_core::strings::{Strings, Text};
+    use kumochi_shell_core::strings::Text;
 
-    let strings = Strings::english();
+    let strings = catalog();
     let status = if crate::platform::shortcut::keys_wired() {
         strings.get(Text::ShortcutUnverified)
     } else {
@@ -2423,7 +2423,7 @@ fn an_appearance_card_takes_no_tint_while_its_choice_cant_be_made() {
 
 #[test]
 fn the_theme_says_match_system_follows_your_system() {
-    use kumochi_shell_core::strings::{Strings, Text};
+    use kumochi_shell_core::strings::Text;
     let (_core, items) = mount::<BareSettings>();
     let parent = |of: NodeId| {
         items.iter().find_map(|item| match item {
@@ -2435,7 +2435,7 @@ fn the_theme_says_match_system_follows_your_system() {
         &items,
         "Match system follows your system’s light or dark setting",
     );
-    let theme = items_text(&items, &Strings::english().get(Text::AppearanceLook));
+    let theme = items_text(&items, &catalog().get(Text::AppearanceLook));
     assert_eq!(
         parent(help),
         parent(theme).and_then(parent),
@@ -2492,9 +2492,9 @@ impl<const INSTALLED: bool> Component for VoicePanel<INSTALLED> {
 
 #[test]
 fn the_voice_page_fits_the_panel_without_scrolling() {
-    use kumochi_shell_core::strings::{Strings, Text};
+    use kumochi_shell_core::strings::Text;
     fn fits(models: &str, items: &[MountItem]) {
-        let label = items_text(items, &Strings::english().get(Text::VoiceHearingYou));
+        let label = items_text(items, &catalog().get(Text::VoiceHearingYou));
         let scrolls: Vec<NodeId> = items
             .iter()
             .filter_map(|item| match item {
@@ -2569,9 +2569,9 @@ fn name_fields(items: &[MountItem]) -> [NodeId; 2] {
 /// rate and Quit.
 #[test]
 fn general_shows_paper_s_rows_with_both_names_as_fields() {
-    use kumochi_shell_core::strings::{Strings, Text};
+    use kumochi_shell_core::strings::Text;
     let (core, items) = mount::<BareSettings<false, true>>();
-    let quit = Strings::english().with_app(Text::QuitApp);
+    let quit = catalog().with_app(Text::QuitApp);
     let rows = [
         "Kumo’s name",
         "Your name",
@@ -2882,7 +2882,7 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
 fn a_refused_preset_save_restores_the_custom_projection() {
     use crate::platform::shell::tests::settings_at;
     use kumochi_protocol::message::{ErrorKey, SettingsOp};
-    use kumochi_shell_core::strings::{Strings, Text};
+    use kumochi_shell_core::strings::Text;
 
     let custom = DockPosition::Along {
         edge: DockEdge::Top,
@@ -2898,13 +2898,13 @@ fn a_refused_preset_save_restores_the_custom_projection() {
         true
     }));
     assert_eq!(
-        GeneralDisplay::new(&prefs, &Strings::english(), QuitAction::Quit).position,
+        GeneralDisplay::new(&prefs, &catalog(), QuitAction::Quit).position,
         Some(0)
     );
     prefs.error(ErrorKey::SettingsRefused.into());
     prefs.set_view(view, Update::Answer);
 
-    let restored = GeneralDisplay::new(&prefs, &Strings::english(), QuitAction::Quit);
+    let restored = GeneralDisplay::new(&prefs, &catalog(), QuitAction::Quit);
     assert_eq!(prefs.dock_position_choice(), Some(custom));
     assert_eq!(restored.position_notice, Some(Text::DockError));
     assert_eq!(restored.position, None);
@@ -2915,7 +2915,7 @@ fn a_refused_preset_save_restores_the_custom_projection() {
 #[test]
 fn general_sends_its_presses_under_their_settings_view() {
     use kumochi_shell_core::settings::Field;
-    use kumochi_shell_core::strings::{Strings, Text};
+    use kumochi_shell_core::strings::Text;
     GENERAL_PRESSES.with(|all| all.borrow_mut().clear());
     let (mut core, items) = mount::<BareSettings<false, true>>();
     let [kumo, _] = name_fields(&items);
@@ -2928,7 +2928,7 @@ fn general_sends_its_presses_under_their_settings_view() {
             count: 1,
         }
     ));
-    let quit = Strings::english().with_app(Text::QuitApp);
+    let quit = catalog().with_app(Text::QuitApp);
     let quit_button = path_from_root(&items, items_text(&items, &quit))
         .into_iter()
         .rev()
@@ -3179,7 +3179,7 @@ fn an_unadmitted_quit_warning_shows_the_saved_value_without_dispatching() {
 
 #[test]
 fn privacy_describes_what_the_screen_switch_can_do_on_this_host() {
-    use kumochi_shell_core::strings::{Strings, Text};
+    use kumochi_shell_core::strings::Text;
 
     let (_core, items) = mount::<OfferedPrivacy>();
     let switch = labelled(&items, "Kumo can see what you see");
@@ -3200,7 +3200,7 @@ fn privacy_describes_what_the_screen_switch_can_do_on_this_host() {
             _ => None,
         })
         .collect();
-    let strings = Strings::english();
+    let strings = catalog();
     let expected = "The shortcut can’t take or send screenshots in this session. The setting saves your choice, which may apply after a restart.";
     assert_eq!(described, [expected]);
     items_text(&items, &strings.with_app(Text::PrivacyLeavesHelp));

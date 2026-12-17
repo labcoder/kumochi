@@ -13,12 +13,12 @@ use kumochi_shell_core::presence::geometry::peek::{RoundedRect, Visibility};
 use kumochi_shell_core::presence::kumo::{
     Facts, FrameState, Mood, Motion, Presenter, Run, Voice, Wake,
 };
-use kumochi_shell_core::strings::Strings;
 use kumochi_shell_core::voice::level::VoiceLevel;
 
 use super::{Input, Place, Preset, SPREAD, Stage, Words, place, words};
 use crate::platform::shell::{DockGeometry, Told};
 use crate::ui::theme::{Backdrop, Look, Size};
+use crate::words::catalog;
 
 const STATES: [(&str, Mood); 10] = [
     ("ready", Mood::Ready),
@@ -114,7 +114,7 @@ fn the_peek_only_advertises_opening_by_shortcut_on_a_host_with_keys() {
 
     use crate::platform::{Host as _, Os};
 
-    let strings = Strings::english();
+    let strings = catalog();
     let expected = match Os::REPORT.get(Role::Keys) {
         Capability::Available => strings.with_app(Text::PeekKeyboardOpen),
         Capability::Unavailable(_) => strings.with_app(Text::PeekMenuOpen),
@@ -128,7 +128,7 @@ fn the_peek_only_advertises_opening_by_shortcut_on_a_host_with_keys() {
 fn the_peek_points_at_the_menu_once_the_keys_are_lost() {
     use kumochi_shell_core::strings::Text;
 
-    let strings = Strings::english();
+    let strings = catalog();
     assert_eq!(
         open_hints(),
         [Text::PeekKeyboardOpen, Text::PeekMenuOpen].map(|hint| Some(strings.with_app(hint)))
@@ -225,7 +225,7 @@ fn each_channel_of_a_pose_reaches_its_word_in_the_drawing_s_units() {
 #[test]
 fn each_state_shows_its_word_and_sets_no_channel_the_shader_lacks() {
     let now = Instant::now();
-    let strings = Strings::english();
+    let strings = catalog();
     for ((name, state), word) in STATES.into_iter().zip([
         "Ready",
         "Listening",

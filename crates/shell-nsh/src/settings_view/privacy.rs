@@ -19,6 +19,7 @@ use crate::ui::question::question;
 use crate::ui::setting::{self, title};
 use crate::ui::text::{body, caption, muted};
 use crate::ui::theme::{Size, length};
+use crate::words::catalog;
 
 /// What Privacy shows, read from the shared settings and the shell each time the screen is made.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -95,7 +96,7 @@ pub(super) fn consent(
         }
     };
     let question = move || {
-        let strings = Strings::english();
+        let strings = catalog();
         let assistant = screen.with_untracked(|s| s.assistant.clone());
         let preference = preference.clone();
         question(
@@ -130,7 +131,7 @@ pub(super) fn content(
     press: impl Fn(PrivacyPress) + 'static,
     (clear, delete): (impl Fn() + 'static, impl Fn() + 'static),
 ) -> impl IntoElement {
-    let strings = Rc::new(Strings::english());
+    let strings = catalog();
     let press = Rc::new(press);
     let open_folder = Rc::clone(&press);
     let assistant = screen.with(|screen| screen.assistant.clone());
@@ -165,7 +166,7 @@ pub(super) fn content(
 
 /// Your files: the profile's folder opens in the system's file manager.
 fn your_files(screen: Signal<Screen>, open: impl Fn() + 'static) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let failed = screen.with(|screen| screen.privacy.folder_failed);
     let title = strings.get(Text::PrivacyFiles);
     let under = if failed {
@@ -187,7 +188,7 @@ fn your_data(
     clear: impl Fn() + 'static,
     delete: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let (status, link, clearing, clear_said, generation) = screen.with(|screen| {
         (
             screen.status,

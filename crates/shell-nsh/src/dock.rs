@@ -164,6 +164,7 @@ pub(super) fn content(
 
 #[cfg(test)]
 mod tests {
+    use crate::words::catalog;
     use std::time::Duration;
 
     use kumochi_shell_core::presence::kumo::{Facts, Run};
@@ -174,7 +175,7 @@ mod tests {
     fn the_tooltip_shows_only_the_product_and_localized_state() {
         use kumochi_protocol::constants::DISPLAY_NAME;
 
-        let strings = kumochi_shell_core::strings::Strings::english();
+        let strings = catalog();
         assert_eq!(
             strings.dock_tooltip(Mood::NeedsYou.word()),
             format!("{DISPLAY_NAME} · Needs you")

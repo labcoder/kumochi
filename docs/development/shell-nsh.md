@@ -429,6 +429,10 @@ compile on every system, though only Windows runs them yet, and their headless t
 Windows and macOS with `platform::TextEngine`. The root reads what a Gate launch asked for (the
 typing opener, a Kumo preset) from the `Launch` that `main` hands `app::run`.
 
+**English text.** `words::catalog` parses the English catalog once per thread and hands out a
+shared `Rc<Strings>`; every view, row and helper formats through it instead of building a catalog
+at its call site. It is immutable once built, so sharing it takes no lock and no mutable global.
+
 Off Windows the compiler finds dead only what Windows' backend alone reports or reads: key and
 shortcut events, tray picks, the panel's foreground and shape, the screen watch's lease,
 announcements' openings, the dock's picture and placement, the microphone list and privacy
@@ -631,7 +635,7 @@ and that same ticket before taking the dialog's Cancel path. Quit is disabled wh
 capture retirement or dismissal. This neither raises the question nor opens a menu. It needs
 a reachable Settings host; a status-item click alone cannot cancel.
 
-The pump borrows its existing thread-local English catalog to format both name fields' notes.
+The pump formats both name fields' notes through the shared English catalog (`words::catalog`).
 Each screen still owns its projected names and notes, and unchanged screens are not posted.
 
 Buttons draw Buttons v2 ([buttons.md](buttons.md)). Every other pressable control takes its

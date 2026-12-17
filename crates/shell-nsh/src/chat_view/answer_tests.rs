@@ -26,6 +26,7 @@ use nsh_platform_windows::DWriteTextEngine;
 
 use super::answer::{document, rich};
 use crate::platform::app::app_capabilities;
+use crate::words::catalog;
 
 thread_local! {
     static BODY: RefCell<Option<(String, Receiver<String>)>> = const { RefCell::new(None) };
@@ -45,10 +46,7 @@ impl Component for App {
                 body.set(next.into());
             }
         });
-        rich(
-            document(computed(move || (body.get(), false))),
-            &Rc::new(Strings::english()),
-        )
+        rich(document(computed(move || (body.get(), false))), &catalog())
     }
 }
 

@@ -20,6 +20,7 @@ use crate::platform::shell::chat::tasks::{
     Card, CardLine, Cards, Opened, Pager, SEARCH_DELAY, Stopped, StoppedBy,
 };
 use crate::platform::shell::chat::{self, Host, TasksInput, Visit};
+use crate::words::catalog;
 
 pub(super) fn reads(sent: &Receiver<DataToBrain>) -> Vec<DataToBrain> {
     std::iter::from_fn(|| sent.try_recv().ok()).collect()
@@ -2495,7 +2496,6 @@ fn a_task_card_reply_is_applied_and_frees_its_slot() {
         ActionState, ContentHash, DraftId, EventId, IssueBody, IssueCard, IssueCardsStatus,
         IssueTitle, PageEvent, PageEventKind, StateVersion,
     };
-    use kumochi_shell_core::strings::Strings;
 
     let (mut shell, visit, sent, _) = openable();
     let _ = intend(
@@ -2563,7 +2563,7 @@ fn a_task_card_reply_is_applied_and_frees_its_slot() {
         request: cards,
         status: IssueCardsStatus::Complete,
     }));
-    let strings = Strings::english();
+    let strings = catalog();
     let row = shell.chat.issue_row(EventId(1), DraftId(7), &strings);
     assert_eq!(row.text.title, "Issue: Read title");
     assert_eq!(row.text.status, "Draft");

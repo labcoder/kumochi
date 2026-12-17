@@ -4,7 +4,7 @@
 
 use kumochi_protocol::message::Effort;
 use kumochi_shell_core::picker::{Click, Key, connection_title, effort_name};
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::strings::Text;
 use nsh_base::{PopoverEvent, popover, theme};
 use nsh_core::element::{
     Accessible, Element, ElementRef, Interactive, IntoElement, KeyOptions, Memo, ParentElement,
@@ -20,13 +20,14 @@ use super::control::{clear, pressable_view};
 use super::text::{caption, muted};
 use super::theme::text_input;
 use crate::platform::shell::chat::pick::{ChipShown, ModelRow, ModelShown, PickInput, PickerShown};
+use crate::words::catalog;
 
 /// The popover's one height, so it never grows or moves as the list filters.
 const HEIGHT: f32 = 320.0;
 
 /// The chip's words: the model and its level, or what to do without one.
 pub(crate) fn chip_text(model: &ModelShown) -> String {
-    let strings = Strings::english();
+    let strings = catalog();
     match model {
         ModelShown::Unknown | ModelShown::Checking => strings.get(Text::ModelChoose),
         ModelShown::Model { name, effort: None } => name.clone(),
@@ -41,7 +42,7 @@ pub(crate) fn chip_text(model: &ModelShown) -> String {
 /// What the chip says to assistive technology: its words, or that it's still Checking.
 fn chip_label(model: &ModelShown) -> String {
     match model {
-        ModelShown::Checking => Strings::english().get(Text::ModelChecking),
+        ModelShown::Checking => catalog().get(Text::ModelChecking),
         model => chip_text(model),
     }
 }
@@ -123,7 +124,7 @@ fn content(
     search_field: ElementRef,
     pick: impl Fn(PickInput) + Clone + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let (search, submit) = (pick.clone(), pick.clone());
     view()
         .w(px(440.0))
@@ -182,9 +183,7 @@ fn model_list(
                     view()
                         .flex_col()
                         .pb(px(4.0))
-                        .child(caption(
-                            Strings::english().get(connection_title(connection)),
-                        ))
+                        .child(caption(catalog().get(connection_title(connection))))
                         .child(each(
                             move || group.with(|(_, rows)| rows.clone()),
                             |row| (row.place, row.name.clone()),
@@ -204,7 +203,7 @@ fn level_list(
         .w(px(132.0))
         .flex_col()
         .gap(px(2.0))
-        .child(muted(Strings::english().get(Text::ModelThinking)))
+        .child(muted(catalog().get(Text::ModelThinking)))
         .child(each(
             move || shown(chip, |p| p.levels.clone()),
             |effort| Effort::ALL.iter().position(|level| level == effort),
@@ -273,7 +272,7 @@ fn default_row(chip: Memo<ChipShown>, pick: impl Fn(PickInput) + 'static) -> imp
         .pb(px(4.0))
         .child(
             choice_row(
-                Strings::english().get(Text::ModelUseDefault),
+                catalog().get(Text::ModelUseDefault),
                 move || entry().is_some_and(|(entry, _)| entry.ticked),
                 highlighted,
             )
@@ -299,12 +298,8 @@ fn level_row(
                 .is_some_and(|p| p.level_highlight == Some(effort))
         })
     };
-    choice_row(
-        Strings::english().get(effort_name(effort)),
-        picked,
-        highlighted,
-    )
-    .on_press(move || pick(PickInput::Level(effort)))
+    choice_row(catalog().get(effort_name(effort)), picked, highlighted)
+        .on_press(move || pick(PickInput::Level(effort)))
 }
 
 /// One row of either side: its name and, when picked, a tick. The keys' place is tinted; the

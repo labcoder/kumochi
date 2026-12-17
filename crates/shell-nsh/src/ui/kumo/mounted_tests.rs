@@ -30,6 +30,7 @@ use crate::platform::{counting, fine_held};
 use crate::ui::motion::Reveal;
 use crate::ui::theme::Backdrop;
 use crate::ui::{card, theme};
+use crate::words::catalog;
 
 thread_local! {
     static OFFER: RefCell<Weak<Action>> = const { RefCell::new(Weak::new()) };
@@ -1057,7 +1058,7 @@ fn a_still_done_turns_ready_at_its_deadline_and_a_peek_closed_before_it_drops_th
 
 /// The peek's words, whose keycaps and dot are not Kumo's fills.
 fn lines_subtree(items: &[MountItem]) -> std::collections::HashSet<u32> {
-    let open = Strings::english().with_app(Text::OpenApp);
+    let open = catalog().with_app(Text::OpenApp);
     let ids: std::collections::HashSet<u32> = items
         .iter()
         .filter_map(|item| match item {
@@ -1334,7 +1335,7 @@ fn live_lines_are_passive_and_retry_is_centered_in_the_proxy_target() {
 #[test]
 fn the_passive_peek_names_its_keyboard_counterparts() {
     let (_, items) = mount("", &[]);
-    let strings = Strings::english();
+    let strings = catalog();
     let retry_hint = strings.get(Text::PeekKeyboardRetry);
     for (role, name, hint) in [
         (
@@ -1377,7 +1378,7 @@ fn the_passive_peek_names_its_keyboard_counterparts() {
 
 #[test]
 fn the_peek_names_its_stop_and_clear_controls_and_their_keyboard_counterpart() {
-    let hint = Strings::english().get(Text::PeekKeyboardEscape);
+    let hint = catalog().get(Text::PeekKeyboardEscape);
     for (escape, label) in [(Escape::Stop, "Stop"), (Escape::Clear, "Clear")] {
         PEEK_COPY.set(Some(PeekCopy::escape_for_tests(escape)));
         let (_, items) = mount("", &[]);

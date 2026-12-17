@@ -1,7 +1,7 @@
 //! Settings › Models: a row per job, each a button that opens the message box's picker. Chat is
 //! Kumo's default, the value the chip in Kumo's chat writes too.
 
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::strings::Text;
 use nsh_core::element::{IntoElement, ParentElement, Signal, computed, view};
 use nsh_core::overlay::Placement;
 
@@ -10,6 +10,7 @@ use super::PreferencePress;
 use crate::ui::picker::model_chip;
 use crate::ui::setting::{row, title};
 use crate::ui::text::caption;
+use crate::words::catalog;
 
 // shortcut: Chat is the only job; Drawing's row waits on its own setting (OSC-1539).
 pub(super) fn content(
@@ -18,7 +19,7 @@ pub(super) fn content(
     generation: Option<u64>,
     preference: impl Fn(u64, PreferencePress) + Clone + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let pick = move |input| {
         if let Some(generation) = generation {
             preference(generation, PreferencePress::Pick(input));
