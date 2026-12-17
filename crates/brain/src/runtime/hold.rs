@@ -667,7 +667,7 @@ impl Brain {
                 return Ok(false);
             }
             ControlToBrain::Settings(op)
-                if link.registration.is_some() && super::settings::changes_hold_consent(op) =>
+                if link.registration.is_some() && op.changes_hold_consent() =>
             {
                 self.hold_end(HoldStatus::Failed(HoldFailure::ChoiceChanged), link)?;
                 return Ok(false);

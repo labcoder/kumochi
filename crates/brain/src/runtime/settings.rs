@@ -110,16 +110,6 @@ pub(super) type Written = (
     Result<(Pending, Result<(), ConfigError>), JoinError>,
 );
 
-pub(super) fn changes_hold_consent(op: &SettingsOp) -> bool {
-    matches!(
-        op,
-        SettingsOp::SetTalkBack(_)
-            | SettingsOp::SetShowScreen(_)
-            | SettingsOp::SetScreenHolds(_)
-            | SettingsOp::InstallVoice(VoicePart::SpokenReplies)
-    )
-}
-
 impl Brain {
     /// Whether `off` is queued or being written, so its setting already counts as off.
     fn turning_off(&self, off: &SettingsOp) -> bool {
@@ -153,10 +143,13 @@ impl Brain {
             ) && self.config.implicit_talk_back()
         };
         self.config_write.as_ref().is_some_and(|write| {
-            write.op.as_ref().is_some_and(changes_hold_consent)
+            write
+                .op
+                .as_ref()
+                .is_some_and(SettingsOp::changes_hold_consent)
                 || write.voice.is_some_and(activates_talk_back)
         }) || self.settings_ops.iter().any(|queued| match &queued.change {
-            Change::User(op) => changes_hold_consent(op),
+            Change::User(op) => op.changes_hold_consent(),
             Change::Voice(write) => activates_talk_back(*write),
             _ => false,
         })

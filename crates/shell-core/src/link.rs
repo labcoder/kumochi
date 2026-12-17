@@ -640,16 +640,6 @@ struct QueuedInput {
     consent_answers: u32,
 }
 
-fn changes_hold_consent(op: &SettingsOp) -> bool {
-    matches!(
-        op,
-        SettingsOp::SetTalkBack(_)
-            | SettingsOp::SetShowScreen(_)
-            | SettingsOp::SetScreenHolds(_)
-            | SettingsOp::InstallVoice(VoicePart::SpokenReplies)
-    )
-}
-
 impl Session {
     // shortcut: a SetModel revokes held input and bumps `choice_revision`, which stands in for
     // the chat's committed `ChoiceRev` because this shell is its only writer; a second writer
@@ -666,7 +656,7 @@ impl Session {
         ) || matches!(message, ControlToBrain::AccountOp(op) if op.changes_hold_route())
             || matches!(message, ControlToBrain::Connection(op) if op.changes_hold_route())
             || self.io.queued
-                && matches!(message, ControlToBrain::Settings(op) if changes_hold_consent(op))
+                && matches!(message, ControlToBrain::Settings(op) if op.changes_hold_consent())
     }
 }
 
@@ -1100,7 +1090,7 @@ impl Shared {
             let Some(answers) = input.settings_answers.checked_add(1) else {
                 return false;
             };
-            let consent = changes_hold_consent(op);
+            let consent = op.changes_hold_consent();
             if out.try_send(message).is_err() {
                 return false;
             }

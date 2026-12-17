@@ -1500,6 +1500,10 @@ still owed. The pair's own blockers, its consent among them, are the exact `hold
 so no wake takes the outbox's blocking lock. An Enter held for a pair still starting never cuts
 speech.
 
+A settings change that can end an active hold's consent, the four
+`SettingsOp::changes_hold_consent` names, is classified once in the protocol: the shell's queue
+and the brain's admission read the same rule, so a new such operation lands on both sides at once.
+
 The stop is decided once, from the queue's exact active run (`SpeechPress::interrupt`): a live
 run is fenced and its `Stop` or `StopScenes` queued before its speaker stops; a run whose
 control ended stops at its speaker only; a run whose state hasn't reached the UI waits for it.
