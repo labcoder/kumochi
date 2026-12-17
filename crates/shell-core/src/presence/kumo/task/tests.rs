@@ -93,37 +93,50 @@ fn view(attention: &Attention, now: Instant, ms: i64) -> Projection<'_> {
     attention.project(Facts::READY, now, wall(ms))
 }
 
+/// An attention whose main chat's run 7 failed.
+fn failed_chat(now: Instant) -> Attention {
+    let mut attention = Attention::default();
+    pair(&mut attention, 1, now);
+    attention.apply(
+        &LinkEvent::RunState {
+            generation: 1,
+            thread: MAIN,
+            run: RunId(7),
+            phase: Phase::Failed,
+            error: Some(ErrorKey::AnthropicCredit.into()),
+            origin: None,
+        },
+        || (now, wall(AT)),
+    );
+    assert_eq!(view(&attention, now, AT).facts.run, Run::Failed(now));
+    attention
+}
+
 #[test]
-fn only_a_completed_chat_clear_or_a_newer_run_retires_the_failed_chat() {
+fn only_a_chat_clear_commit_or_a_newer_run_retires_the_failed_chat() {
     let now = Instant::now();
-    let failed = || {
-        let mut attention = Attention::default();
-        pair(&mut attention, 1, now);
-        attention.apply(
-            &LinkEvent::RunState {
-                generation: 1,
-                thread: MAIN,
-                run: RunId(7),
-                phase: Phase::Failed,
-                error: Some(ErrorKey::AnthropicCredit.into()),
-                origin: None,
-            },
-            || (now, wall(AT)),
-        );
-        assert_eq!(view(&attention, now, AT).facts.run, Run::Failed(now));
-        attention
-    };
     for (outcome, run) in [
         (ClearChatOutcome::Busy, Run::Failed(now)),
-        (ClearChatOutcome::Complete, Run::None),
+        (ClearChatOutcome::Complete, Run::Failed(now)),
+        (ClearChatOutcome::CleanupUnsupported, Run::Failed(now)),
         (
             ClearChatOutcome::CleanupPending {
                 last_run: Some(RunId(7)),
             },
             Run::None,
         ),
+        (
+            ClearChatOutcome::CleanupPending {
+                last_run: Some(RunId(6)),
+            },
+            Run::Failed(now),
+        ),
+        (
+            ClearChatOutcome::CleanupPending { last_run: None },
+            Run::Failed(now),
+        ),
     ] {
-        let mut attention = failed();
+        let mut attention = failed_chat(now);
         attention.apply(
             &LinkEvent::MainChatCleared {
                 generation: 1,
@@ -135,9 +148,58 @@ fn only_a_completed_chat_clear_or_a_newer_run_retires_the_failed_chat() {
         );
         assert_eq!(view(&attention, now, AT).facts.run, run);
     }
-    let mut attention = failed();
+    let mut attention = failed_chat(now);
     phase(&mut attention, 1, MAIN, 8, Phase::Thinking, None);
     assert_eq!(view(&attention, now, AT).facts.run, Run::Thinking);
+}
+
+#[test]
+fn a_terminal_cleanup_reply_does_not_retire_a_newer_chat_failure() {
+    let now = Instant::now();
+    let mut attention = failed_chat(now);
+    attention.apply(
+        &LinkEvent::MainChatCleared {
+            generation: 1,
+            request: 1,
+            thread: MAIN,
+            outcome: ClearChatOutcome::CleanupPending {
+                last_run: Some(RunId(7)),
+            },
+        },
+        || panic!("clear does not read the clock"),
+    );
+    assert_eq!(view(&attention, now, AT).facts.run, Run::None);
+    attention.apply(
+        &LinkEvent::RunState {
+            generation: 1,
+            thread: MAIN,
+            run: RunId(8),
+            phase: Phase::Failed,
+            error: None,
+            origin: None,
+        },
+        || (now, wall(AT)),
+    );
+    assert_eq!(view(&attention, now, AT).facts.run, Run::Failed(now));
+    for terminal in [
+        ClearChatOutcome::Complete,
+        ClearChatOutcome::CleanupUnsupported,
+    ] {
+        attention.apply(
+            &LinkEvent::MainChatCleared {
+                generation: 1,
+                request: 1,
+                thread: MAIN,
+                outcome: terminal,
+            },
+            || panic!("disk replies do not read the clock"),
+        );
+        assert_eq!(
+            view(&attention, now, AT).facts.run,
+            Run::Failed(now),
+            "{terminal:?} keeps the newer failure"
+        );
+    }
 }
 
 #[test]
