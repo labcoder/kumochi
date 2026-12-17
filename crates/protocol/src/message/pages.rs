@@ -114,6 +114,11 @@ pub struct TaskTotals {
     /// only when this names a different run than its newest announcement, or when a committed
     /// change invalidates the list; `None` is not evidence that the task stopped, since a list
     /// that excludes it reports none too.
+    ///
+    /// The payload is positional, so this field's place between `sleeping` and `as_of_ms` is part
+    /// of the wire: a later field goes after `as_of_ms`, never between existing ones, unless the
+    /// payload is versioned on purpose. An optional field is not a compatibility story, since an
+    /// old reader doesn't skip what it doesn't know; the task-page fixture pins both layouts.
     pub working: Option<TaskWorking>,
     /// Unix milliseconds the states were read at, which a page's task facts share.
     pub as_of_ms: i64,
@@ -613,26 +618,30 @@ mod tests {
             assert!(!shown.contains("needle"), "{shown}");
             assert!(!shown.contains(&format!("{:?}", b"needle")), "{shown}");
         }
-        let window = DataToShell::TaskPage {
+        let working = TaskWorking {
+            task: WorkingTask {
+                thread: ThreadId(7),
+                run: RunId(9),
+            },
+            saved: TaskState::Earlier,
+        };
+        // The totals are positional, so both layouts are pinned: an absent `working` is no bytes
+        // where a present one is four, and the timestamp after it stays nonzero either way.
+        let totals = |working| TaskTotals {
+            needs_you: 1,
+            done: 2,
+            earlier: 3,
+            sleeping: 4,
+            working,
+            as_of_ms: 5,
+        };
+        let window = |working| DataToShell::TaskPage {
             request: 9,
             result: TaskResult::Window {
                 tasks: Vec::new(),
                 previous: None,
                 next: Some(edge),
-                totals: TaskTotals {
-                    needs_you: 1,
-                    done: 2,
-                    earlier: 3,
-                    sleeping: 4,
-                    working: Some(TaskWorking {
-                        task: WorkingTask {
-                            thread: ThreadId(7),
-                            run: RunId(9),
-                        },
-                        saved: TaskState::Earlier,
-                    }),
-                    as_of_ms: 5,
-                },
+                totals: totals(working),
             },
         };
         let changed = DataToShell::TaskPage {
@@ -645,7 +654,11 @@ mod tests {
         };
         for (page, bytes) in [
             (
-                window,
+                window(None),
+                &[29, 9, 0, 0, 0, 1, 10, 7, 0, 0xac, 2, 1, 2, 3, 4, 0, 10][..],
+            ),
+            (
+                window(Some(working)),
                 &[
                     29, 9, 0, 0, 0, 1, 10, 7, 0, 0xac, 2, 1, 2, 3, 4, 1, 7, 9, 0, 10,
                 ][..],

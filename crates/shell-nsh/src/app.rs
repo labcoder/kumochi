@@ -890,13 +890,13 @@ fn playback_wakes(link: Option<&LinkHandle>, natives: &Sender<NativeEvent>, root
     });
 }
 
-/// Tells the pump `Tick` at `at`, from a task `root` owns.
+/// Tells the pump the timer armed for `at` came, from a task `root` owns.
 fn wake(at: Instant, natives: &Sender<NativeEvent>, root: Owner) {
     let natives = natives.clone();
     root.run(|| {
         spawn(async move {
             timer_until(at).await;
-            natives.try_send(NativeEvent::Tick).ok();
+            natives.try_send(NativeEvent::Woke(at)).ok();
         })
     });
 }
