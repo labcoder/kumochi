@@ -845,7 +845,7 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   `SettingsOp::SetHelpInstructions` appends tag 23, and `SettingsView.help_instructions` follows
   the working-quit warning in both settings snapshots. An older brain ends the connection on the
   unknown tag instead of reading it as another setting, and the existing build check refuses a
-  mixed pair first. The settings exchanges still carry only name and length in KTAP v2.
+  mixed pair first. The settings exchanges still carry only name and length in KTAP v3.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
   Greeting at 4–6, then Voice at 7. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.
@@ -1219,7 +1219,7 @@ readers can skip their fields. Neither bootstrap messages nor existing recorded 
 |---|---|---|
 | `DeleteThread` | Control, shell to brain | `thread`, `after_turns` (the `TextSubmit`s this connection queued before it), `resend` |
 | `ThreadDeleted` | Control, brain to shell | `thread`, `outcome` (`NotHidden`, `Hidden` or `Removed`), `last_run` |
-| `TurnRefused` | Control, brain to shell | `turn` and the `thread` the refused submit named |
+| `TurnRefused` | Control, brain to shell | `turn`, the `thread` the refused submit named, and the store's `reason` when it refused the turn (absent otherwise) |
 | `ScenesRemoved` | Data, brain to shell | the deleted thread's visible scenes |
 
 ```mermaid

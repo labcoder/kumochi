@@ -629,6 +629,7 @@ fn a_refused_or_blank_reply_returns_input_to_kumo() {
         generation: 1,
         turn: 1,
         thread: Some(ThreadId(3)),
+        reason: None,
     });
     assert_eq!(card_told(&mut shell, &visit, Does::Settle).0, [unsent()]);
     assert_eq!(target(&shell), Target::Kumo);
@@ -686,6 +687,7 @@ fn a_peer_refusal_keeps_the_cards_exact_words_without_resending() {
         generation: 1,
         turn: 2,
         thread: Some(ThreadId(3)),
+        reason: None,
     });
     assert_eq!(
         card_told(&mut shell, &visit, Does::Settle).0,
@@ -739,6 +741,7 @@ fn a_refused_card_turn_whose_field_closed_comes_home_through_custody() {
         generation: 1,
         turn: 1,
         thread: Some(ThreadId(3)),
+        reason: None,
     });
     assert_eq!(card_told(&mut shell, &visit, Does::Settle).0, [unsent()]);
     assert_eq!(target(&shell), Target::Kumo);
@@ -2503,6 +2506,7 @@ fn a_refused_carry_on_gives_nothing_back_and_records_no_stop() {
         generation: 1,
         turn: 1,
         thread: Some(ThreadId(3)),
+        reason: None,
     });
     assert_eq!(carry_on_told(&mut shell), (Some(Text::TurnNotSent), 0));
     // StoppedBy carries a title, so it has no Debug to compare with.
@@ -2872,6 +2876,7 @@ fn a_reply_custody_keeps_lends_nothing() {
         generation: 1,
         turn: 1,
         thread: Some(ThreadId(3)),
+        reason: None,
     });
     assert_eq!(card_told(&mut shell, &visit, Does::Settle).0, [unsent()]);
     assert_eq!(card_words(3), "more", "the newer edit stays");
@@ -2926,6 +2931,7 @@ fn esc_or_a_delete_ends_an_unnamed_card_turn_and_its_lend() {
             generation: 1,
             turn: 1,
             thread: Some(ThreadId(3)),
+            reason: None,
         });
         assert_eq!(
             card_told(&mut shell, &visit, Does::Settle).0,

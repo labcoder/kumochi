@@ -928,7 +928,8 @@ async fn submit_numbers_reach_refusals_and_only_the_first_run_state_in_fifo_orde
             shell.control().await,
             Some(ControlToShell::TurnRefused {
                 turn: 73,
-                thread: None
+                thread: None,
+                reason: None,
             })
         );
         assert_eq!(
@@ -1506,7 +1507,8 @@ async fn a_dormant_typed_screen_turn_is_answered_at_once() {
             shell.control().await,
             Some(ControlToShell::TurnRefused {
                 turn: 1,
-                thread: None
+                thread: None,
+                reason: None,
             })
         );
         assert_eq!(

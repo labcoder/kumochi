@@ -136,7 +136,11 @@ impl Coordinator {
         if self.admits_typed(turn, thread, working) && !text.trim().is_empty() {
             self.turn(turn, thread, text, effects);
         } else {
-            let refused = ControlToShell::TurnRefused { turn, thread };
+            let refused = ControlToShell::TurnRefused {
+                turn,
+                thread,
+                reason: None,
+            };
             effects.push(Effect::Control(refused));
         }
     }
@@ -159,6 +163,7 @@ impl Coordinator {
         effects.push(Effect::Control(ControlToShell::TurnRefused {
             turn,
             thread,
+            reason: None,
         }));
         if let Some(reason) = owed {
             effects.push(Effect::Control(ControlToShell::CaptureFailed {
@@ -195,6 +200,7 @@ impl Coordinator {
             effects.push(Effect::Control(ControlToShell::TurnRefused {
                 turn,
                 thread,
+                reason: None,
             }));
             return;
         }
@@ -237,6 +243,7 @@ impl Coordinator {
             let refused = ControlToShell::TurnRefused {
                 turn,
                 thread: Some(thread),
+                reason: None,
             };
             effects.push(Effect::Control(refused));
             return;
@@ -267,15 +274,13 @@ impl Coordinator {
         self.last_run = RunId(self.last_run.0 + 1);
         let run = self.last_run;
         let arrived = self.arrived_now();
-        let local = arrived
-            .get(kumochi_protocol::message::ConnectionKind::LocalChat)
-            .map(|tag| tag.0);
+        let local = arrived.get(kumochi_protocol::message::ConnectionKind::LocalChat);
         let begin = StoreOp::BeginRepeat {
             thread,
             run,
             repeats,
             local_default: self.local_default,
-            local,
+            local: local.map(|tag| tag.0),
             replaced: None,
         };
         let live = self.current.take_live();
@@ -287,6 +292,7 @@ impl Coordinator {
                     thread,
                     run,
                     begin: Some(begin),
+                    local,
                     stored: false,
                     doomed: false,
                 },
@@ -304,7 +310,6 @@ impl Coordinator {
         working: Option<WorkingTask>,
     ) -> bool {
         self.admits(thread)
-            && self.current.repeat().is_none()
             && !self.preview_busy()
             && self.replacement_for(thread) == working
             && (working.is_none() || turn == self.turns_read)
@@ -324,6 +329,7 @@ impl Coordinator {
     pub(super) fn admits(&mut self, thread: Option<ThreadId>) -> bool {
         let read = self.turns_read;
         let refused = self.erasing.is_some()
+            || self.current.repeat().is_some()
             || self.preview_busy()
             || thread.is_some_and(|thread| {
                 self.deleting_thread(thread)
@@ -373,6 +379,10 @@ impl Coordinator {
                 .owned()
                 .chain(&self.ending)
                 .any(|run| run.thread == thread || (run.key_granted && run.sent.contains(&thread)))
+            || self
+                .current
+                .repeat()
+                .is_some_and(|repeat| repeat.thread == thread)
             || self.leased().contains(&thread)
         {
             return vec![main_chat_answer(key, thread, ClearChatOutcome::Busy)];
@@ -521,6 +531,7 @@ impl Coordinator {
                     let refused = ControlToShell::TurnRefused {
                         turn: repeat.turn,
                         thread: Some(repeat.thread),
+                        reason: None,
                     };
                     effects.push(Effect::Control(refused));
                 }
@@ -594,11 +605,23 @@ impl Coordinator {
             self.current.owned().all(|run| run.thread != thread),
             "a turn naming a thread being deleted is refused"
         );
+        // The shell fences every run through `last_run`, whatever its thread: a fence above a
+        // still-live run would drop its text and its Stop. The store can name a run the shell
+        // never heard of (a repeat's begin), so the fence stops below that owner.
+        let mut last_run = stored.max(named);
+        if let Some(stored) = stored
+            && Some(stored) > named
+            && let Some(live) = self.current.live().map(|run| run.id)
+            && stored >= live
+        {
+            let below = RunId(live.0.saturating_sub(1));
+            last_run = Some(named.map_or(below, |named| named.max(below)));
+        }
         let removed = self.remove_thread_scenes(thread);
         effects.push(Effect::Control(ControlToShell::ThreadDeleted {
             thread,
             outcome,
-            last_run: stored.max(named),
+            last_run,
         }));
         Self::revoke_thread_scenes(removed, effects);
         self.ending.retain(|run| {

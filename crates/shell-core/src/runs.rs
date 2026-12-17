@@ -1433,8 +1433,13 @@ impl Runs {
 
     /// Settles a refusal before a run was named. The latest confirmed input may give its
     /// still-owned text back once, for an empty composer. No run or target changes.
-    pub fn refused(&mut self, turn: u32, thread: Option<ThreadId>) -> Option<Content> {
-        self.refused_turn(turn, thread)
+    pub fn refused(
+        &mut self,
+        turn: u32,
+        thread: Option<ThreadId>,
+        reason: Option<&UserError>,
+    ) -> Option<Content> {
+        self.refused_turn(turn, thread, reason)
             .filter(|submitted| {
                 !submitted.claimed && (submitted.replaces.is_some() || submitted.pictured)
             })?
@@ -1442,13 +1447,22 @@ impl Runs {
     }
 
     /// Settles a refusal, returning its submission only while it still owns the input.
-    fn refused_turn(&mut self, turn: u32, thread: Option<ThreadId>) -> Option<Submitted> {
+    fn refused_turn(
+        &mut self,
+        turn: u32,
+        thread: Option<ThreadId>,
+        reason: Option<&UserError>,
+    ) -> Option<Submitted> {
         let at = self
             .submitted
             .iter()
             .position(|submitted| submitted.turn == turn && submitted.thread == thread)?;
         let submitted = self.submitted.remove(at)?;
-        self.repeat_answered(turn, Some(RepeatRefusal::Busy));
+        let refusal = match reason.map(UserError::key) {
+            Some(ErrorKey::NotRepeatable) => RepeatRefusal::Unrepeatable,
+            _ => RepeatRefusal::Busy,
+        };
+        self.repeat_answered(turn, Some(refusal));
         let owned = at >= self.cancelled
             && turn == self.turns_sent
             && submitted.revision == self.revision

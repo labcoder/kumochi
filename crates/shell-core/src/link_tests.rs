@@ -111,7 +111,7 @@ fn correlation_keys_cross_real_control_frames_into_the_runs_owner() {
     assert_eq!(generation, session.generation());
     assert_eq!(turn, 1);
     assert_eq!(thread, Some(ThreadId(1)));
-    runs.refused(turn, thread);
+    runs.refused(turn, thread, None);
     let (applied, _) = runs.apply_run_state(
         RunId(11),
         ThreadId(1),
@@ -2028,7 +2028,7 @@ fn apply(runs: &mut Runs, handle: &LinkHandle, event: LinkEvent) -> u32 {
             credit
         }
         LinkEvent::TurnRefused { turn, thread, .. } => {
-            runs.refused(turn, thread);
+            runs.refused(turn, thread, None);
             0
         }
         other => panic!("unexpected {other:?}"),

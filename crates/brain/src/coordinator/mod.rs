@@ -1526,13 +1526,33 @@ impl Coordinator {
                     let lost = RunEnd::Interrupted(Interruption::ShellLost);
                     self.end(current, lost, None, Notify::Nobody, &mut effects);
                 }
-                if let Some((_, repeat)) = self.current.take_repeat() {
-                    effects.push(Effect::Control(ControlToShell::TurnRefused {
-                        turn: repeat.turn,
-                        thread: Some(repeat.thread),
-                    }));
-                }
                 self.output = None;
+                if let Some((_, repeat)) = self.current.take_repeat() {
+                    if repeat.begin.is_some() {
+                        // Never written: no row to answer.
+                        effects.push(Effect::Control(ControlToShell::TurnRefused {
+                            turn: repeat.turn,
+                            thread: Some(repeat.thread),
+                            reason: None,
+                        }));
+                    } else {
+                        // Its begin may be in the store, so the turn keeps an ending to
+                        // answer, counted by the quit drain.
+                        let mut run = self.begun(Begun {
+                            run: repeat.run,
+                            thread: repeat.thread,
+                            begin: None,
+                            arrived: self.arrived_now(),
+                            control: ReadControl::new(Instant::now() + self.tuning.wall_clock),
+                            hold: None,
+                            screen: None,
+                            finding: None,
+                        });
+                        run.turn_stored = repeat.stored;
+                        let lost = RunEnd::Interrupted(Interruption::ShellLost);
+                        self.end(run, lost, None, Notify::Nobody, &mut effects);
+                    }
+                }
                 self.withdrawn = None;
                 self.narration = None;
                 let runs: Vec<_> = self.ending.iter().map(|run| run.id).collect();
@@ -1676,6 +1696,9 @@ impl Coordinator {
         }
         self.drawing_settle(&mut effects);
         self.begin_turns(&mut effects);
+        // A later handler may have removed the last unwritten ending without settling it
+        // (a deleted thread, a failed write), so promotion is re-checked, not only told.
+        self.promote_repeat(&mut effects);
         self.release_model_reads(&mut effects);
         self.retry_with(&mut effects);
         self.arm_retry(&mut effects);
@@ -1720,7 +1743,7 @@ impl Coordinator {
             self.promote_repeat(effects);
             return;
         }
-        if let Some(live) = self.current.take_live() {
+        if let Some(live) = self.detach() {
             let end = RunEnd::Interrupted(Interruption::Replaced);
             self.end(live, end, None, Notify::Shell, effects);
         }
@@ -1745,6 +1768,7 @@ impl Coordinator {
             effects.push(Effect::Control(ControlToShell::TurnRefused {
                 turn: repeat.turn,
                 thread: Some(repeat.thread),
+                reason: None,
             }));
             return;
         }
@@ -1764,7 +1788,12 @@ impl Coordinator {
         let control = ReadControl::new(Instant::now() + self.tuning.wall_clock);
         let finding =
             (*self.claude_code() == Availability::Finding).then_some(availability::Finding::Due);
-        let arrived = self.arrived_now();
+        let mut arrived = self.arrived_now();
+        // The store bound the thread to the tag the begin carried, so the run reads that one.
+        arrived.set(
+            kumochi_protocol::message::ConnectionKind::LocalChat,
+            repeat.local,
+        );
         let run = self.begun(Begun {
             run: repeat.run,
             thread: repeat.thread,
@@ -1890,6 +1919,10 @@ impl Coordinator {
             screen,
             typed,
         } = start;
+        debug_assert!(
+            self.current.repeat().is_none(),
+            "a start while a repeat is admitting loses its answer"
+        );
         self.cancel_job(effects);
         let replaced = self.detach().map(|current| {
             let replaced = WorkingTask {
@@ -2110,14 +2143,11 @@ impl Coordinator {
             if let Some(live) = live {
                 self.current.set(owner::Current::Live(live));
             }
-            effects.push(Effect::Control(ControlToShell::RunState {
-                run: repeat.run,
-                thread: repeat.thread,
-                phase: Phase::Failed,
-                error: reason,
-                origin: None,
+            effects.push(Effect::Control(ControlToShell::TurnRefused {
+                turn: repeat.turn,
+                thread: Some(repeat.thread),
+                reason,
             }));
-            self.data_end(repeat.run, repeat.thread, effects);
             return Ok(());
         }
         if self.find(run)?.begin.is_some() {

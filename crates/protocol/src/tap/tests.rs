@@ -639,7 +639,7 @@ fn quit_warning_changes_do_not_add_a_settings_payload_to_the_tap() {
 fn headers_must_be_this_version() {
     use super::DumpError;
 
-    read_header(&mut &b"KTAP\x02"[..]).expect("version 2");
+    read_header(&mut &b"KTAP\x03"[..]).expect("version 3");
     assert!(matches!(
         read_header(&mut &b"KTA"[..]),
         Err(FrameError::Truncated)
@@ -652,7 +652,7 @@ fn headers_must_be_this_version() {
     }
     let mut out = Vec::new();
     assert!(matches!(
-        dump(&mut &b"KTAP\x01"[..], &mut out),
+        dump(&mut &b"KTAP\x02"[..], &mut out),
         Err(DumpError::Record {
             seq: 0,
             source: FrameError::Malformed(_)

@@ -581,6 +581,7 @@ fn run_origins_screen_choices_and_refusals_round_trip() {
         &ControlToShell::TurnRefused {
             turn: u32::MAX,
             thread: Some(ThreadId(u64::MAX)),
+            reason: Some(crate::message::ErrorKey::NotRepeatable.into()),
         },
         Pipe::Control,
     );
