@@ -14,7 +14,7 @@ use super::{
     Arc, Denied, Ordering, Output, OutputGeneration, OutputOwner, RunId, State, SyncSender,
 };
 use crate::link::{
-    Attendance, HANDSHAKE_TIMEOUT, Shared, narrated::Narrated, queued::MetadataFrame,
+    Attendance, HANDSHAKE_TIMEOUT, SendDenied, Shared, narrated::Narrated, queued::MetadataFrame,
 };
 use crate::speaker::DRAIN;
 use crate::speaker::conductor::Assignment;
@@ -714,20 +714,19 @@ impl OutputOwner {
         &self,
         session: u64,
         turn: Option<u32>,
-        send: impl FnOnce() -> bool,
-    ) -> bool {
+        send: impl FnOnce() -> Result<(), SendDenied>,
+    ) -> Result<(), SendDenied> {
         let mut state = self.lock();
         let capturing = state.inhibit.is_some();
-        state
+        let Some((_, owner)) = state
             .queue(session)
             .filter(|(_, owner)| owner.admits_turn(capturing))
-            .is_some_and(|(_, owner)| {
-                if !send() {
-                    return false;
-                }
-                owner.pending = turn;
-                true
-            })
+        else {
+            return Err(SendDenied::Busy);
+        };
+        send()?;
+        owner.pending = turn;
+        Ok(())
     }
 
     pub(in crate::link) fn queued_refused(&self, session: u64, turn: u32) {

@@ -91,7 +91,7 @@ impl Presence {
             if !self
                 .session
                 .as_ref()
-                .is_some_and(|session| self.link.send_data(session, request))
+                .is_some_and(|session| self.link.send_data(session, request).is_ok())
             {
                 if let Some(session) = &self.session {
                     self.link.end(session);

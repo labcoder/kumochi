@@ -12,6 +12,7 @@ use super::{
     CarryOn, RECONNECT, Refused, RepeatDecision, RepeatRefusal, Runs, TaskReplacement, UNKEPT,
 };
 use crate::custody::{End, Facts, Heard, Kind};
+use crate::link::SendDenied;
 use crate::presence::typing::{Admission, Pictured};
 
 /// The frame a claimed turn goes as.
@@ -59,7 +60,7 @@ impl Runs {
         text: &str,
         audio: AudioSession,
         frame: Claimed,
-        send: impl FnOnce(DataToBrain) -> bool,
+        send: impl FnOnce(DataToBrain) -> Result<(), SendDenied>,
     ) -> Result<u32, Refused> {
         match frame {
             Claimed::Plain => self.submit_with_audio(text, audio, send)?,

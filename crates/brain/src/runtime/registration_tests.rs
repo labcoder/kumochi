@@ -105,20 +105,33 @@ async fn a_registered_queued_pair_admits_repeat_and_ask_about_like_other_turns()
             shell.data_out.write_all(&bytes).await.unwrap();
             let answer = shell.control().await;
             if refused {
-                assert!(
-                    matches!(answer, Some(ControlToShell::TurnRefused { turn: 1, .. })),
-                    "the ask is answered, not dropped: {answer:?}"
+                assert_eq!(
+                    answer,
+                    Some(ControlToShell::TurnRefused {
+                        turn: 1,
+                        thread: None
+                    }),
+                    "the ask is answered, not dropped"
                 );
             } else {
-                assert!(
-                    matches!(
-                        answer,
-                        Some(ControlToShell::RunState {
-                            origin: Some(RunOrigin::Typed { turn: 1 }),
-                            ..
-                        })
-                    ),
-                    "the repeat starts a run named by its turn: {answer:?}"
+                let Some(ControlToShell::RunState {
+                    thread,
+                    phase,
+                    error,
+                    origin,
+                    ..
+                }) = answer
+                else {
+                    panic!("the repeat starts a run: {answer:?}");
+                };
+                assert_eq!(
+                    (thread, phase, error, origin),
+                    (
+                        ThreadId(1),
+                        kumochi_protocol::message::Phase::Thinking,
+                        None,
+                        Some(RunOrigin::Typed { turn: 1 })
+                    )
                 );
             }
             drop(shell);

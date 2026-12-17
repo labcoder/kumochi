@@ -539,7 +539,7 @@ fn settings_frames_keep_their_connection_generation_and_authoritative_view() {
     let mut runs = Runs::default();
     runs.connected(generation);
     runs.settings(view.main_thread);
-    runs.submit("home", |turn| link.handle.send_data(&session, turn))
+    runs.submit("home", |turn| link.handle.send_data(&session, turn).is_ok())
         .expect("sent");
     assert_eq!(
         frame::read::<DataToBrain>(&mut &*link.data, Pipe::Data).expect("read"),
@@ -563,7 +563,7 @@ fn page_frames_decode_on_their_session_and_earn_exact_credit_when_applied_or_dro
     threads.show();
     threads.connected();
     let request = threads.requests().remove(0);
-    assert!(link.handle.send_data(&session, request.clone()));
+    assert!(link.handle.send_data(&session, request.clone()).is_ok());
     assert_eq!(
         frame::read::<DataToBrain>(&mut &*link.data, Pipe::Data).expect("read"),
         Some(request)
@@ -627,16 +627,20 @@ fn page_frames_decode_on_their_session_and_earn_exact_credit_when_applied_or_dro
     );
     drop(link.control);
     assert!(link.link.join().expect("joined"));
-    assert!(!link.handle.send_data(
-        &session,
-        DataToBrain::PageRequest {
-            request: 3,
-            page: PageOf::Threads {
-                search: None,
-                after: None
-            }
-        }
-    ));
+    assert!(
+        link.handle
+            .send_data(
+                &session,
+                DataToBrain::PageRequest {
+                    request: 3,
+                    page: PageOf::Threads {
+                        search: None,
+                        after: None
+                    }
+                }
+            )
+            .is_err()
+    );
 }
 
 /// Bytes of text each data sample streams.
@@ -1635,7 +1639,7 @@ fn the_ui_s_messages_go_out_on_their_pipes_and_credit_adds_up() {
         thread: None,
         text: "typed".into(),
     };
-    assert!(link.handle.send_data(&session, submit.clone()));
+    assert!(link.handle.send_data(&session, submit.clone()).is_ok());
     session.grant(100);
     session.grant(28);
     let read = frame::read::<DataToBrain>(&mut &*link.data, Pipe::Data);
@@ -1969,7 +1973,7 @@ fn an_ended_connection_s_sends_and_credit_never_reach_the_next() {
     runs.connected(a.generation());
     runs.settings(ThreadId(1));
     assert_eq!(
-        runs.submit("typed", |turn| handle.send_data(&a, turn)),
+        runs.submit("typed", |turn| handle.send_data(&a, turn).is_ok()),
         Err(Refused::Offline),
         "a turn through A's session never goes to B, so its draft stays"
     );
@@ -1978,7 +1982,7 @@ fn an_ended_connection_s_sends_and_credit_never_reach_the_next() {
     runs.connected(b.generation());
     runs.settings(ThreadId(1));
     assert_eq!(
-        runs.submit("typed", |turn| handle.send_data(&b, turn)),
+        runs.submit("typed", |turn| handle.send_data(&b, turn).is_ok()),
         Ok(())
     );
     b.grant(7);
@@ -2096,7 +2100,7 @@ fn clear_carries_the_transport_submit_frontier_and_echoes_the_originating_sessio
     let session = connected(next(&events));
     let main = ThreadId(1);
     let submit = submit_message(1, main, "queued before Clear");
-    assert!(link.handle.send_data(&session, submit.clone()));
+    assert!(link.handle.send_data(&session, submit.clone()).is_ok());
     let mut runs = ready_runs(&session);
     runs.confirm_clear_main_chat(|message| link.handle.send_control(&session, message))
         .unwrap();
@@ -2149,7 +2153,7 @@ fn a_delete_counts_the_turns_queued_before_it_and_runs_settle_the_brain_s_answer
     let events = patient(link.events);
     let session = connected(next(&events));
     let handle = &link.handle;
-    let send = |turn| handle.send_data(&session, turn);
+    let send = |turn| handle.send_data(&session, turn).is_ok();
     let mut runs = ready_runs(&session);
     assert!(runs.select_thread(Some(u)));
     runs.submit("u", send).expect("queued");
@@ -2322,7 +2326,7 @@ fn a_delete_answered_before_a_new_brain_never_fences_the_new_brain_s_runs() {
 
     // The new brain numbers its runs afresh, so its run 4 isn't the deleted thread's.
     assert!(runs.select_thread(Some(u)));
-    runs.submit("next", |turn| handle.send_data(&b, turn))
+    runs.submit("next", |turn| handle.send_data(&b, turn).is_ok())
         .expect("queued");
     assert_eq!(
         frame::read::<DataToBrain>(&mut &b_data, Pipe::Data).expect("read"),
@@ -2623,15 +2627,19 @@ fn queued_owner_refuses_turns_and_ends_both_pipes_on_withdrawal() {
         link.handle.output().acquire(GestureId(3)),
         Err(Denied::Inhibited)
     ));
-    assert!(!link.handle.send_data(
-        &session,
-        DataToBrain::TextSubmit {
-            turn: 1,
-            thread: None,
-            screen: ScreenChoice::None,
-            text: "early".into(),
-        }
-    ));
+    assert!(
+        link.handle
+            .send_data(
+                &session,
+                DataToBrain::TextSubmit {
+                    turn: 1,
+                    thread: None,
+                    screen: ScreenChoice::None,
+                    text: "early".into(),
+                }
+            )
+            .is_err()
+    );
     link.handle.output().end(session.generation() + 1);
     assert!(session.open(), "a stale end cannot affect this pair");
     link.handle.output().withdraw();
@@ -2768,7 +2776,7 @@ fn queued_talk_back_waits_for_both_ends_of_a_deleted_reply() {
         assert!(matches!(next(&events), LinkEvent::Settings { .. }));
         text_ready(&events);
         let text = queued_text(1, "before deletion");
-        assert!(link.handle.send_data(&session, text.clone()));
+        assert!(link.handle.send_data(&session, text.clone()).is_ok());
         assert_eq!(
             frame::read(&mut &*link.data, Pipe::Data).unwrap(),
             Some(text)
@@ -2906,7 +2914,7 @@ fn queued_admission_waits_for_the_outbox_but_the_first_voice_edge_refuses() {
     let after_release = (typed.recv_timeout(PATIENCE), voiced.recv_timeout(PATIENCE));
 
     let text = queued_text(1, "accepted after the outbox is released");
-    assert!(handle.send_data(pair, text.clone()));
+    assert!(handle.send_data(pair, text.clone()).is_ok());
     assert_eq!(
         frame::read(&mut &*link.data, Pipe::Data).unwrap(),
         Some(text)
@@ -3245,7 +3253,7 @@ fn authenticated_queued_hold_cancels_or_transfers_only_the_released_gesture() {
     let cancelled = GestureId(17);
     handle.track_input(cancelled);
     assert!(!handle.send_control(&session, recognized(cancelled)));
-    assert!(!handle.send_data(&session, packet(cancelled)));
+    assert!(handle.send_data(&session, packet(cancelled)).is_err());
     assert!(!handle.voice_stop_pending());
     probe.release_ack();
     probe.allow_data_credit();
@@ -3288,7 +3296,7 @@ fn authenticated_queued_hold_cancels_or_transfers_only_the_released_gesture() {
     expect_status(cancelled, HoldStatus::Admitted);
     let writer = &handle.shared.hold_pcm_writer;
     writer.store(1, std::sync::atomic::Ordering::Release);
-    assert!(handle.send_data(&session, packet(cancelled)));
+    assert!(handle.send_data(&session, packet(cancelled)).is_ok());
     let until = Instant::now() + PATIENCE;
     while writer.load(std::sync::atomic::Ordering::Acquire) != 2 {
         assert!(
@@ -3303,7 +3311,7 @@ fn authenticated_queued_hold_cancels_or_transfers_only_the_released_gesture() {
     );
     writer.store(0, std::sync::atomic::Ordering::Release);
     assert!(cancelled_sent);
-    assert!(!handle.send_data(&session, packet(cancelled)));
+    assert!(handle.send_data(&session, packet(cancelled)).is_err());
     expect_status(cancelled, HoldStatus::Cancelled);
     stop(cancelled);
     assert_eq!(probe.decoded(), 0);
@@ -3312,10 +3320,10 @@ fn authenticated_queued_hold_cancels_or_transfers_only_the_released_gesture() {
     handle.track_input(gesture);
     assert!(handle.send_control(&session, recognized(gesture)));
     expect_status(gesture, HoldStatus::Admitted);
-    assert!(!handle.send_data(&session, packet(cancelled)));
+    assert!(handle.send_data(&session, packet(cancelled)).is_err());
     handle
         .output()
-        .with_locked(|| assert!(handle.send_data(&session, packet(gesture))));
+        .with_locked(|| assert!(handle.send_data(&session, packet(gesture)).is_ok()));
     stop(gesture);
     assert!(
         !handle.admits_text(Some(&session)),
@@ -3330,7 +3338,7 @@ fn authenticated_queued_hold_cancels_or_transfers_only_the_released_gesture() {
     handle
         .output()
         .with_locked(|| assert!(handle.send_control(&session, released(gesture))));
-    assert!(!handle.send_data(&session, packet(gesture)));
+    assert!(handle.send_data(&session, packet(gesture)).is_err());
     assert!(
         !handle.admits_voice(generation),
         "a released hold not yet named keeps the pair from another"
@@ -3406,16 +3414,20 @@ fn authenticated_queued_hold_cancels_or_transfers_only_the_released_gesture() {
                 &session,
                 ControlToBrain::Settings(super::SettingsOp::SetTaskbar(false))
             ));
-            assert!(handle.send_data(
-                &session,
-                DataToBrain::PageRequest {
-                    request: 37,
-                    page: PageOf::Threads {
-                        search: None,
-                        after: None
-                    },
-                }
-            ));
+            assert!(
+                handle
+                    .send_data(
+                        &session,
+                        DataToBrain::PageRequest {
+                            request: 37,
+                            page: PageOf::Threads {
+                                search: None,
+                                after: None
+                            },
+                        }
+                    )
+                    .is_ok()
+            );
         }
     }
     assert_eq!(answer, "An offline voice reply.");
@@ -3429,7 +3441,7 @@ fn authenticated_queued_hold_cancels_or_transfers_only_the_released_gesture() {
     assert!(handle.admits_text(Some(&session)));
     handle.end(&session);
     assert!(!handle.send_control(&session, recognized(GestureId(19))));
-    assert!(!handle.send_data(&session, packet(gesture)));
+    assert!(handle.send_data(&session, packet(gesture)).is_err());
     assert!(pipe.link.join().unwrap());
     assert!(brain.join().unwrap());
     drop(pipe.handle);
@@ -3496,7 +3508,7 @@ fn a_reset_s_revoked_queued_pcm_never_crosses_before_its_cancel() {
     expect_status(HoldStatus::Admitted);
     let writer = &handle.shared.hold_pcm_writer;
     writer.store(1, std::sync::atomic::Ordering::Release);
-    assert!(handle.send_data(&session, packet(gesture)));
+    assert!(handle.send_data(&session, packet(gesture)).is_ok());
     let until = Instant::now() + PATIENCE;
     while writer.load(std::sync::atomic::Ordering::Acquire) != 2 {
         assert!(Instant::now() < until && session.open());
@@ -3504,16 +3516,20 @@ fn a_reset_s_revoked_queued_pcm_never_crosses_before_its_cancel() {
     }
     assert_eq!(handle.revoke_tracked_input(), Some(gesture));
     writer.store(0, std::sync::atomic::Ordering::Release);
-    assert!(handle.send_data(
-        &session,
-        DataToBrain::PageRequest {
-            request: 37,
-            page: PageOf::Threads {
-                search: None,
-                after: None
-            },
-        }
-    ));
+    assert!(
+        handle
+            .send_data(
+                &session,
+                DataToBrain::PageRequest {
+                    request: 37,
+                    page: PageOf::Threads {
+                        search: None,
+                        after: None
+                    },
+                }
+            )
+            .is_ok()
+    );
     loop {
         if let LinkEvent::Data { message, bytes, .. } = next(&events) {
             session.grant(bytes);
@@ -3559,7 +3575,11 @@ fn authenticated_queued_text_replies_with_talk_back_off() {
     assert!(!view.talk_back);
     assert_eq!(pipe.handle.audio_session(), AudioSession::QueuedRequired);
     assert!(!pipe.handle.admits_text(Some(&session)));
-    assert!(!pipe.handle.send_data(&session, queued_text(1, "early")));
+    assert!(
+        pipe.handle
+            .send_data(&session, queued_text(1, "early"))
+            .is_err()
+    );
 
     probe.release_ack();
     probe.release_run();
@@ -3574,7 +3594,11 @@ fn authenticated_queued_text_replies_with_talk_back_off() {
     }
     for turn in 1..=2 {
         let id = RunId(u64::from(turn));
-        assert!(pipe.handle.send_data(&session, queued_text(turn, "write")));
+        assert!(
+            pipe.handle
+                .send_data(&session, queued_text(turn, "write"))
+                .is_ok()
+        );
         let mut answer = String::new();
         let (mut named, mut done, mut ended) = (false, false, false);
         while !(named && done && ended) {
@@ -3674,7 +3698,7 @@ fn a_queued_pair_admits_repeat_and_ask_about_as_turns() {
         working: None,
     };
     assert!(
-        pipe.handle.send_data(&session, repeat),
+        pipe.handle.send_data(&session, repeat).is_ok(),
         "a repeat is a queued turn"
     );
     let run = loop {
@@ -3682,11 +3706,12 @@ fn a_queued_pair_admits_repeat_and_ask_about_as_turns() {
             LinkEvent::RunState {
                 generation: connected,
                 run,
+                thread,
                 phase: Phase::Thinking,
                 origin,
                 ..
             } => {
-                assert_eq!(connected, generation);
+                assert_eq!((connected, thread), (generation, ThreadId(1)));
                 assert_eq!(origin, Some(RunOrigin::Typed { turn: 1 }));
                 break run;
             }
@@ -3697,16 +3722,26 @@ fn a_queued_pair_admits_repeat_and_ask_about_as_turns() {
             _ => {}
         }
     };
-    loop {
+    // The terminal state and the data end are on different pipes, so join both, in either order.
+    let (mut finished, mut ended) = (false, false);
+    while !(finished && ended) {
         match next(&events) {
+            LinkEvent::RunState {
+                run: id,
+                phase: Phase::Done | Phase::Failed | Phase::Interrupted,
+                ..
+            } => {
+                assert_eq!(id, run);
+                finished = true;
+            }
             LinkEvent::Data {
-                message: DataToShell::RunEnd { run: ended },
+                message: DataToShell::RunEnd { run: id },
                 bytes,
                 ..
             } => {
-                assert_eq!(ended, run);
+                assert_eq!(id, run);
                 session.grant(bytes);
-                break;
+                ended = true;
             }
             LinkEvent::Data { bytes, .. } => session.grant(bytes),
             _ => {}
@@ -3719,13 +3754,13 @@ fn a_queued_pair_admits_repeat_and_ask_about_as_turns() {
         element: kumochi_scene::Handle::new(1, 1).expect("in range"),
     };
     assert!(
-        pipe.handle.send_data(&session, ask),
+        pipe.handle.send_data(&session, ask).is_ok(),
         "an ask is a queued turn"
     );
     loop {
         match next(&events) {
-            LinkEvent::TurnRefused { turn, .. } => {
-                assert_eq!(turn, 2);
+            LinkEvent::TurnRefused { turn, thread, .. } => {
+                assert_eq!((turn, thread), (2, None));
                 break;
             }
             LinkEvent::RunState { .. } => panic!("the unresolvable ask starts no run"),
@@ -3733,6 +3768,8 @@ fn a_queued_pair_admits_repeat_and_ask_about_as_turns() {
             _ => {}
         }
     }
+    // The refusal released the turn slot.
+    admits();
     assert!(session.open());
     pipe.handle.end(&session);
     assert!(pipe.link.join().unwrap());
@@ -3762,7 +3799,11 @@ fn burst_playback_reports_the_entire_due_source_to_brain() {
         );
         thread::yield_now();
     }
-    assert!(pipe.handle.send_data(&session, queued_text(1, "speak")));
+    assert!(
+        pipe.handle
+            .send_data(&session, queued_text(1, "speak"))
+            .is_ok()
+    );
     let mut playback = pipe.playback.recv_timeout(PATIENCE).unwrap();
     let run = RunId(1);
     let limit = Instant::now() + PATIENCE;
@@ -3899,7 +3940,7 @@ fn assert_silent_speech_refused(label: &str, at: SilentSpeechAt) {
     text_ready(&events);
     let text = queued_text(1, "write");
     assert!(
-        link.handle.send_data(&session, text.clone()),
+        link.handle.send_data(&session, text.clone()).is_ok(),
         "the registered pair accepts text"
     );
     assert_eq!(
@@ -3962,7 +4003,7 @@ fn assert_silent_speech_refused(label: &str, at: SilentSpeechAt) {
         SilentSpeechAt::Future => {
             let text = queued_text(2, "next");
             assert!(
-                link.handle.send_data(&session, text.clone()),
+                link.handle.send_data(&session, text.clone()).is_ok(),
                 "the successor is pending but unnamed"
             );
             assert_eq!(
@@ -3994,9 +4035,9 @@ fn assert_silent_speech_refused(label: &str, at: SilentSpeechAt) {
     );
     queued_pair_closed(link.link, &link.control, &link.data);
     assert!(
-        !link
-            .handle
-            .send_data(&session, queued_text(3, "after refusal")),
+        link.handle
+            .send_data(&session, queued_text(3, "after refusal"))
+            .is_err(),
         "neither pipe remains available for another turn"
     );
     drop(link.handle);
@@ -4071,9 +4112,9 @@ fn refused_queued_stop_closes_admission_before_background_pair_teardown() {
     );
     assert!(!session.open(), "the old pair cannot accept another send");
     assert!(
-        !link
-            .handle
+        link.handle
             .send_data(&session, queued_text(1, "after failure"))
+            .is_err()
     );
     frame::write(&mut &link.control, &ControlToShell::Ping, Pipe::Control)
         .expect("the OS pipe is still open");
@@ -4302,7 +4343,7 @@ fn assert_queued_retry_after_local_quiet(old: &LinkHandle, lost: &Session, label
     old.end(lost);
     let text = queued_text(1, "fresh replacement");
     assert!(
-        next_pair.handle.send_data(&session, text.clone()),
+        next_pair.handle.send_data(&session, text.clone()).is_ok(),
         "the new owner accepts fresh intent"
     );
     assert_eq!(
@@ -4325,7 +4366,7 @@ fn queued_report_refusal_closes_the_full_control_mailbox_and_parked_data_head() 
     let output_generation = queued_registration(&link.control, &link.handle.shared);
     acknowledge_queued(&link.control, output_generation);
     let sent = queued_text(1, "old run");
-    assert!(link.handle.send_data(&session, sent.clone()));
+    assert!(link.handle.send_data(&session, sent.clone()).is_ok());
     assert_eq!(
         frame::read(&mut &*link.data, Pipe::Data).unwrap(),
         Some(sent)
@@ -5401,7 +5442,11 @@ fn queued_fresh_intent_and_full_enqueue_do_not_replay_or_reserve_a_turn() {
         !link.handle.admits_text(Some(&session)),
         "registration is not an ACK"
     );
-    assert!(!link.handle.send_data(&session, queued_text(1, "early")));
+    assert!(
+        link.handle
+            .send_data(&session, queued_text(1, "early"))
+            .is_err()
+    );
     acknowledge_queued(&link.control, output);
     assert!(link.handle.admits_text(Some(&session)));
 
@@ -5411,7 +5456,11 @@ fn queued_fresh_intent_and_full_enqueue_do_not_replay_or_reserve_a_turn() {
         let mut outbox = link.handle.shared.outbox.lock().unwrap();
         std::mem::replace(&mut outbox.as_mut().unwrap().data, full)
     };
-    assert!(!link.handle.send_data(&session, queued_text(1, "full")));
+    assert!(
+        link.handle
+            .send_data(&session, queued_text(1, "full"))
+            .is_err()
+    );
     let (_, mut history) = crate::threads::Threads::bounded_pair();
     history.connected();
     history.show_for(Some(ThreadId(1)));
@@ -5438,7 +5487,11 @@ fn queued_fresh_intent_and_full_enqueue_do_not_replay_or_reserve_a_turn() {
         .unwrap()
         .data = data;
 
-    assert!(link.handle.send_data(&session, queued_text(1, "fresh")));
+    assert!(
+        link.handle
+            .send_data(&session, queued_text(1, "fresh"))
+            .is_ok()
+    );
     assert_eq!(
         frame::read(&mut &*link.data, Pipe::Data).unwrap(),
         Some(queued_text(1, "fresh"))
@@ -5447,7 +5500,11 @@ fn queued_fresh_intent_and_full_enqueue_do_not_replay_or_reserve_a_turn() {
         !link.handle.admits_text(Some(&session)),
         "successful enqueue reserves exactly one turn"
     );
-    assert!(!link.handle.send_data(&session, queued_text(2, "overlap")));
+    assert!(
+        link.handle
+            .send_data(&session, queued_text(2, "overlap"))
+            .is_err()
+    );
     drop(link.control);
     assert!(link.link.join().expect("joined"));
 }
@@ -5492,7 +5549,7 @@ fn queued_plain_head_waits_for_the_exact_named_run_without_blocking_control() {
     );
     for (turn, run) in [(1, 7), (2, 8)] {
         let text = queued_text(turn, "name this run");
-        assert!(link.handle.send_data(&session, text.clone()));
+        assert!(link.handle.send_data(&session, text.clone()).is_ok());
         assert_eq!(
             frame::read(&mut &*link.data, Pipe::Data).unwrap(),
             Some(text)
@@ -6439,7 +6496,7 @@ fn an_in_flight_old_promise_drains_only_once_after_the_next_named_run() {
         stop(old);
         link.handle.output().with_locked(|| {});
         let submit = queued_text(2, "new owner");
-        assert!(link.handle.send_data(&session, submit.clone()));
+        assert!(link.handle.send_data(&session, submit.clone()).is_ok());
         assert_eq!(
             frame::read::<DataToBrain>(&mut &*link.data, Pipe::Data).unwrap(),
             Some(submit)
@@ -6565,10 +6622,10 @@ fn an_in_flight_old_promise_drains_only_once_after_the_next_named_run() {
             !link.handle.admits_text(Some(&session)),
             "B's RunEnd and quiet do not settle A"
         );
-        assert!(!link.handle.send_data(&session, draft.clone()));
+        assert!(link.handle.send_data(&session, draft.clone()).is_err());
         end(old);
         assert!(link.handle.admits_text(Some(&session)));
-        assert!(link.handle.send_data(&session, draft.clone()));
+        assert!(link.handle.send_data(&session, draft.clone()).is_ok());
         assert_eq!(
             frame::read::<DataToBrain>(&mut &*link.data, Pipe::Data).unwrap(),
             Some(draft)
@@ -6641,7 +6698,7 @@ fn a_lost_route_that_never_calls_back_goes_quiet_and_admits_the_next_turn() {
         )
     };
     admitted();
-    assert!(typed(1));
+    assert!(typed(1).is_ok());
     let mut playback = pipe
         .playback
         .recv_timeout(PATIENCE)
@@ -6664,7 +6721,7 @@ fn a_lost_route_that_never_calls_back_goes_quiet_and_admits_the_next_turn() {
         thread::sleep(Duration::from_millis(2));
     }
     admitted();
-    assert!(typed(2), "the next typed turn is accepted");
+    assert!(typed(2).is_ok(), "the next typed turn is accepted");
     let until = Instant::now() + PATIENCE;
     while !matches!(
         events.recv_timeout(PATIENCE),
@@ -6810,7 +6867,7 @@ fn a_queued_pair_refuses_screen_turns_while_typed_screen_is_dormant() {
             thread: Some(ThreadId(1)),
             text: "look".into(),
         };
-        assert!(!pipe.handle.send_data(&session, turn), "{screen:?}");
+        assert!(pipe.handle.send_data(&session, turn).is_err(), "{screen:?}");
     }
     pipe.handle.end(&session);
     assert!(pipe.link.join().unwrap());

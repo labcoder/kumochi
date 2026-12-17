@@ -5,6 +5,7 @@
 use kumochi_protocol::message::{DataToBrain, EventId, RepeatHow, WorkingTask};
 
 use super::{Runs, Submitted};
+use crate::link::SendDenied;
 use crate::presence::typing::Admission;
 
 /// Why a repeat wasn't sent, or wasn't kept.
@@ -16,6 +17,15 @@ pub enum RepeatRefusal {
     Superseded,
     /// The store wouldn't repeat it, or the page no longer offers it.
     Unrepeatable,
+}
+
+impl From<SendDenied> for RepeatRefusal {
+    fn from(denied: SendDenied) -> Self {
+        match denied {
+            SendDenied::Busy => Self::Busy,
+            SendDenied::Offline => Self::Offline,
+        }
+    }
 }
 
 /// What a message's repeat is doing, for its row.
@@ -112,7 +122,7 @@ impl Runs {
         admission: Admission,
         offered: impl Fn(EventId) -> Option<RepeatHow>,
         confirmed: Option<WorkingTask>,
-        send: impl FnOnce(DataToBrain) -> bool,
+        send: impl FnOnce(DataToBrain) -> Result<(), SendDenied>,
     ) -> RepeatDecision {
         let Some(Repeating::Asked {
             event,
@@ -156,10 +166,8 @@ impl Runs {
             how,
             working: confirmed,
         };
-        if !send(message) {
-            // The pair was open when the press was admitted, and a lost one arrives as its own
-            // link event, which clears the press: a refused send here is a local refusal.
-            return self.refuse_repeat(event, RepeatRefusal::Busy);
+        if let Err(denied) = send(message) {
+            return self.refuse_repeat(event, denied.into());
         }
         if confirmed.is_some() {
             self.forget_texts(|_| true);
