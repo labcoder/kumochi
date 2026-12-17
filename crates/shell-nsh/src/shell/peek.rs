@@ -421,6 +421,16 @@ impl Shell {
         None
     }
 
+    /// Whether `event` waits: a published capture holds what it would move, and no window opens
+    /// before the profile, whoever asks, since an opening window loads the profile's placement
+    /// from `NativeShell`'s storage and its record would read as the last run's.
+    fn held(&self, event: Event, now: Instant) -> bool {
+        let window = matches!(event, Event::OpenWindow(_));
+        (self.capture.has_published_capture(now)
+            && (asks_for_chat(event) || window || matches!(event, Event::BackToDock(_))))
+            || (window && !self.profile_open())
+    }
+
     pub(super) fn surface(&mut self, event: Event, now: Instant) {
         self.surface_from_shortcut(event, now, None);
     }
@@ -471,13 +481,7 @@ impl Shell {
             self.surface(Event::Peek(PeekEvent::Failed(now)), now);
             return;
         }
-        let window = matches!(event, Event::OpenWindow(_));
-        // No window before the profile, whoever asks: it loads the profile's placement from
-        // NativeShell's storage, and its record would read as the last run's.
-        if (self.capture.has_published_capture(now)
-            && (asks_for_chat || window || matches!(event, Event::BackToDock(_))))
-            || (window && !self.profile_open())
-        {
+        if self.held(event, now) {
             return;
         }
         let inert = self.inert();

@@ -2228,7 +2228,7 @@ fn the_tray_opens_no_window_before_the_profile() {
 }
 
 /// Before this start's profile is open no route opens the window, the dock panel's handoff
-/// included: the window would load the profile's placement from NativeShell's storage. The panel
+/// included: the window would load the profile's placement from `NativeShell`'s storage. The panel
 /// the user chose still ends the reopen, and the record is read once the profile opens. Mutation:
 /// let a window open before the profile.
 #[test]
