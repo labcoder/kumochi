@@ -109,6 +109,13 @@ impl EraseFiles<'_> {
         platform::hold_or_create_plain(path)
     }
 
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(
+            clippy::unnecessary_wraps,
+            reason = "held Mac custody can refuse the session lock"
+        )
+    )]
     pub(crate) fn check_session_lock(&self, name: &str) -> Result<(), Untrusted> {
         #[cfg(target_os = "macos")]
         if let Some(held) = self.held() {
@@ -118,6 +125,13 @@ impl EraseFiles<'_> {
         Ok(())
     }
 
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(
+            clippy::unnecessary_wraps,
+            reason = "Mac alias inspection can fail on the held volume"
+        )
+    )]
     pub(crate) fn bookkeeping_alias(
         &self,
         listed: &str,
@@ -136,6 +150,13 @@ impl EraseFiles<'_> {
         Ok(true)
     }
 
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(
+            clippy::unnecessary_wraps,
+            reason = "Mac custody refuses an unverifiable held shell lock"
+        )
+    )]
     pub(crate) fn held_shell_lock(&self, path: &Path) -> Result<bool, Untrusted> {
         #[cfg(target_os = "macos")]
         if self.held().is_some() {
