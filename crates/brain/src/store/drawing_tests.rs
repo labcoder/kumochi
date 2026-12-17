@@ -1236,3 +1236,139 @@ fn runs_from_before_the_marker_read_none() {
     let store = Store::open(&scratch.db()).expect("migrated");
     assert_eq!(protected(&store, RunId(7)), None);
 }
+
+/// One settled drawing scene: two steps, a cut keeping only the first, then cleared, so history
+/// may show it.
+fn settled(store: &mut Store, name: &str) -> (ThreadId, SceneId) {
+    let ids = begin(store);
+    let scene = first(store, ids, name);
+    write(store, ids, Target::Existing(scene), 2, step("second")).expect("second");
+    cut(store, scene, 2, 2).expect("cut");
+    store.clear_scenes(&[scene]).expect("clear");
+    (ids.0, scene)
+}
+
+fn preview(store: &Store, thread: ThreadId, scene: SceneId) -> Option<super::ScenePreview> {
+    crate::store::context::Snapshot::begin(&store.conn)
+        .expect("snapshot")
+        .scene_preview(thread, scene)
+        .expect("read")
+}
+
+#[test]
+fn a_settled_scene_reads_back_for_history_with_its_whole_log() {
+    let scratch = Scratch::new("preview-settled");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let (thread, scene) = settled(&mut store, "shown");
+    let read = preview(&store, thread, scene).expect("shown");
+    assert_eq!(read.revision, 2);
+    assert_eq!(read.log.len(), 3, "two steps and the cut");
+    assert!(
+        read.log
+            .iter()
+            .any(|event| matches!(event, SceneEvent::Stop(_))),
+        "the cut is replayed with the steps"
+    );
+    assert_eq!(read.header.layout_version, 2);
+}
+
+#[test]
+fn a_scene_still_live_or_of_another_thread_has_no_preview() {
+    let scratch = Scratch::new("preview-live");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let ids = begin(&mut store);
+    let scene = first(&mut store, ids, "live");
+    assert!(preview(&store, ids.0, scene).is_none(), "still live");
+    store.clear_scenes(&[scene]).expect("clear");
+    assert!(preview(&store, ids.0, scene).is_some());
+    let other = begin(&mut store);
+    assert!(
+        preview(&store, other.0, scene).is_none(),
+        "another thread's scene"
+    );
+}
+
+#[test]
+fn a_legacy_marker_has_no_preview() {
+    let scratch = Scratch::new("preview-legacy");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let ids = begin(&mut store);
+    let scene = store
+        .commit_step(
+            ids,
+            &[],
+            super::super::scenes::SceneTarget::New { evict: None },
+            0,
+            "a marker",
+        )
+        .expect("legacy step");
+    store.clear_scenes(&[scene]).expect("clear");
+    assert!(preview(&store, ids.0, scene).is_none());
+}
+
+#[test]
+fn a_screen_scene_has_no_preview() {
+    let scratch = Scratch::new("preview-screen");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let ids = begin(&mut store);
+    let screen: SceneHeader = serde_json::from_value(serde_json::json!({
+        "begin": {"v":1,"scene":"screen","surface":"screen","alt":"privatealt",
+                  "display":{"origin":[0,0],"size":[10,10],"dpi":96}},
+        "layout_version":2
+    }))
+    .expect("screen header");
+    let Reply::Step(scene) = write(&mut store, ids, Target::New(screen), 1, step("marks"))
+        .expect("screen step")
+    else {
+        panic!("step reply")
+    };
+    store.clear_scenes(&[scene]).expect("clear");
+    assert!(preview(&store, ids.0, scene).is_none());
+}
+
+#[test]
+fn a_scene_with_a_row_that_does_not_read_has_no_preview() {
+    let scratch = Scratch::new("preview-corrupt");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let (thread, scene) = settled(&mut store, "broken");
+    store
+        .conn
+        .execute(
+            "INSERT INTO events (thread, run, kind, text, body, created_ms)
+             VALUES (?1, NULL, 'scene_step', NULL, '{\"scene\":', 0)",
+            params![i64::try_from(thread.0).expect("id")],
+        )
+        .expect("a row that doesn't read");
+    assert!(preview(&store, thread, scene).is_none());
+}
+
+#[test]
+fn a_log_that_does_not_replay_has_no_preview() {
+    let scratch = Scratch::new("preview-replay");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let ids = begin(&mut store);
+    let scene = first(&mut store, ids, "twice");
+    write(&mut store, ids, Target::Existing(scene), 2, step("zz")).expect("second");
+    let body: String = store
+        .conn
+        .query_row(
+            "SELECT body FROM events WHERE kind = 'scene_step'
+                 AND json_extract(body, '$.revision') = 2",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the second step");
+    let body = body
+        .replace("\"id\":\"zz\"", "\"id\":\"a\"")
+        .replace("\"revision\":2", "\"revision\":3");
+    store
+        .conn
+        .execute(
+            "INSERT INTO events (thread, run, kind, text, body, created_ms)
+             VALUES (?1, NULL, 'scene_step', NULL, ?2, 0)",
+            params![i64::try_from(ids.0.0).expect("id"), body],
+        )
+        .expect("a step that repeats the first step's id");
+    store.clear_scenes(&[scene]).expect("clear");
+    assert!(preview(&store, ids.0, scene).is_none());
+}

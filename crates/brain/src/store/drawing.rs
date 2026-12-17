@@ -14,7 +14,10 @@ use kumochi_scene::{Begin, SceneEvent, Step, StopCut, WireId, limits, record::Su
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
-use super::{EventKind, Store, StoreError, insert_event, insert_events, now_ms, row_id, sql_id};
+use super::{
+    EventKind, Store, StoreError, context::Snapshot, insert_event, insert_events, now_ms, row_id,
+    sql_id,
+};
 use crate::drawing::{LAYOUT_VERSION, Reply, StoredScene, Target, Write};
 
 pub(super) const MAX_BODY_BYTES: usize = 256 * limits::MAX_RECORD_BYTES;
@@ -153,6 +156,124 @@ impl Store {
             return Err(StoreError::Closed);
         }
         recover(&self.conn).map_err(redact)
+    }
+}
+
+/// One stored scene read back for history: what it began with, its complete original log and the
+/// revision it settled at. The log is not proof of what was shown; a reader replays it and
+/// installs the final still.
+pub(crate) struct ScenePreview {
+    pub(crate) header: SceneHeader,
+    pub(crate) log: Vec<SceneEvent>,
+    pub(crate) revision: u32,
+}
+
+impl Snapshot<'_> {
+    /// One stored scene of a live thread for history, in this snapshot: its header, complete log
+    /// and settled revision, all replaying. `None` when nothing can be shown again: the scene is
+    /// unknown, another thread's, still live, a legacy marker, a screen scene, rows that don't
+    /// read, or a log that doesn't replay. Reads only; it never clears.
+    pub(crate) fn scene_preview(
+        &self,
+        thread: ThreadId,
+        scene: SceneId,
+    ) -> Result<Option<ScenePreview>, StoreError> {
+        let conn = &self.0;
+        let Ok(thread) = sql_id(thread.0, StoreError::NoThread) else {
+            return Ok(None);
+        };
+        let Ok(scene) = i64::try_from(scene.0) else {
+            return Ok(None);
+        };
+        let cap = body_cap()?;
+        let live: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM threads WHERE id = ?1 AND state = 'live'",
+                params![thread],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if live.is_none() {
+            return Ok(None);
+        }
+        let settled: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM events c WHERE c.thread = ?1 AND c.id > ?2
+                     AND c.kind = 'scene_cleared'
+                     AND CASE WHEN octet_length(c.body) <= ?3 THEN CASE WHEN json_valid(c.body)
+                         THEN json_extract(c.body, '$.scene') END END = ?2",
+                params![thread, scene, cap],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if settled.is_none() {
+            return Ok(None);
+        }
+        let body: Option<Vec<u8>> = conn
+            .query_row(
+                "SELECT CASE WHEN octet_length(body) <= ?3 THEN CAST(body AS BLOB) END
+                 FROM events WHERE id = ?1 AND thread = ?2 AND kind = 'scene_begin'",
+                params![scene, thread, cap],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        let Some(HeaderBody {
+            begin,
+            layout_version,
+        }) = body
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .filter(|body: &HeaderBody| body.layout_version == LAYOUT_VERSION)
+        else {
+            return Ok(None);
+        };
+        if begin.surface == Surface::Screen || begin.display.is_some() {
+            return Ok(None);
+        }
+        let mut reading = Reading {
+            header: SceneHeader {
+                begin,
+                layout_version,
+            },
+            log: Vec::new(),
+            bytes: 0,
+            revision: 0,
+        };
+        let mut query = conn.prepare(
+            "SELECT id, kind, CASE WHEN octet_length(body) <= ?3 THEN CASE WHEN json_valid(body)
+                     THEN json_extract(body, '$.scene') END END,
+                 CASE WHEN octet_length(body) <= ?3 THEN CAST(body AS BLOB) END
+             FROM events WHERE thread = ?1 AND id > ?2 AND kind IN ('scene_step', 'scene_cut')
+             ORDER BY id",
+        )?;
+        let mut rows = query.query(params![thread, scene, cap])?;
+        while let Some(row) = rows.next()? {
+            let kind = row.get_ref(1)?.as_str().map_err(|_| StoreError::Drawing)?;
+            let named = row.get_ref(2)?.as_i64().ok();
+            let bytes = row.get_ref(3)?.as_blob().ok();
+            match named {
+                Some(named) if named == scene => {}
+                // A row naming no scene might be this one's, so nothing after it is trusted.
+                None => return Ok(None),
+                Some(_) => continue,
+            }
+            if reading.append(kind, bytes).is_none() {
+                return Ok(None);
+            }
+        }
+        if reading.revision == 0 {
+            return Ok(None);
+        }
+        if kumochi_scene::state::SceneState::replay(reading.header.begin.clone(), &reading.log)
+            .is_err()
+        {
+            return Ok(None);
+        }
+        Ok(Some(ScenePreview {
+            header: reading.header,
+            log: reading.log,
+            revision: reading.revision,
+        }))
     }
 }
 
