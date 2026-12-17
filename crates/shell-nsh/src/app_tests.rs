@@ -70,12 +70,20 @@ mod mac_switcher {
                     }
                 }
             });
-            let [Some(Effect::ShowWindow { generation, tab }), ..] =
-                Surfaces::default().step(Instant::now(), Event::OpenWindow(Tab::Settings))
+            let [
+                Some(Effect::ShowWindow {
+                    generation,
+                    landing,
+                }),
+                ..,
+            ] = Surfaces::default().step(Instant::now(), Event::OpenWindow(Tab::Settings))
             else {
                 panic!("Settings requested a pop-out");
             };
-            popout.ask(shell::WindowAsk::Show { generation, tab });
+            popout.ask(shell::WindowAsk::Show {
+                generation,
+                landing,
+            });
             view()
         }
     }

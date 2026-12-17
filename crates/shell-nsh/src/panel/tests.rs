@@ -698,10 +698,6 @@ impl<
     type Props = ();
     type Event = NoEvent;
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one fixture records every kind of Settings press it's sent"
-    )]
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         use crate::platform::settings_view::{self, PreferencePress};
 
