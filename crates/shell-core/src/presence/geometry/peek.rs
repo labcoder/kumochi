@@ -180,19 +180,8 @@ impl Position {
         }
         let bar_span = top.map_or(span, |t| t.width);
         let center = along_center(bar_span, scale, permille);
-        // Each shape is a window's frame or is laid out from one, and a Mac's window sits only
-        // on whole logical pixels: where the scale has them, a shape starts on the nearest.
-        let step = if scale.fract() == 0.0 {
-            rounded(scale)
-        } else {
-            1
-        };
-        let whole = |along: i32| {
-            along
-                .saturating_add(step / 2)
-                .div_euclid(step)
-                .saturating_mul(step)
-        };
+        // Each shape is a window's frame or is laid out from one.
+        let whole = |along: i32| whole(along, scale);
         let bar_start = |size: i32| whole(center - size / 2).clamp(0, bar_span - size);
         let pill_span = px(64.0).min(bar_span);
         let offset = top.map_or(0, |_| x);
@@ -266,6 +255,20 @@ impl Position {
             corridor: rect([band_start, -rise, band_span, card_inset + rise]),
         })
     }
+}
+
+/// `along` on the nearest whole logical pixel where the scale has them, the only place a Mac's
+/// window sits; unmoved at any other scale.
+fn whole(along: i32, scale: f64) -> i32 {
+    let step = if scale.fract() == 0.0 {
+        rounded(scale)
+    } else {
+        1
+    };
+    along
+        .saturating_add(step / 2)
+        .div_euclid(step)
+        .saturating_mul(step)
 }
 
 impl Shapes {
