@@ -282,24 +282,12 @@ fn a_failed_run_logs_its_kind_and_the_line_that_ended_it_and_no_content() {
     core.handle(engine(super::engine_key(&core, R), finish))
         .expect("current");
     let text = logs.text();
-    let lines: Vec<&str> = text
-        .lines()
-        .filter(|line| line.contains("run failed"))
-        .filter_map(|line| line.split_once(' '))
-        .map(|(_, line)| line.trim_start())
-        .collect();
-    let source = include_str!("run.rs");
-    let call = "fail(run, failure, effects)?;";
-    let (row, column) = source
-        .lines()
-        .enumerate()
-        .find_map(|(row, text)| text.find(call).map(|column| (row + 1, column + 1)))
-        .expect("the round's failure call");
+    let (row, column) = super::site(include_str!("run.rs"), "fail(run, failure, effects)?;");
     assert_eq!(
-        lines,
+        super::failure_lines(&text),
         [format!(
             "WARN kumochi_brain::coordinator: run failed run=10 failure=Engine \
-             at=crates/brain/src/coordinator/run.rs:{row}:{column}"
+             at=coordinator/run.rs:{row}:{column}"
         )]
     );
     crate::test_support::assert_no_preview(&text, SENTINEL);

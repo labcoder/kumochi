@@ -1945,6 +1945,9 @@ impl Coordinator {
         }
         let (id, thread) = (ended.id, ended.thread);
         let ending = ended.ending.as_mut().expect("an ending run has an Ending");
+        if !ending.failed && !matches!(ending.outcome, RunEnd::Failed(_)) {
+            log_failure(id, Failure::Store);
+        }
         // A failed outcome was already told; any other ending now turns out failed. A quieting
         // one tells it once it's released.
         let tell_end = ending.notify == Notify::Shell
@@ -2009,8 +2012,7 @@ impl Coordinator {
         effects: &mut Vec<Effect>,
     ) {
         if let RunEnd::Failed(failure) = outcome {
-            let at = std::panic::Location::caller();
-            tracing::warn!(run = run.id.0, ?failure, %at, "run failed");
+            log_failure(run.id, failure);
         }
         run.progress.mood = reply_mood::Opening::default();
         run.retain_drawing_reply(&self.drawing);
@@ -2216,4 +2218,34 @@ fn title(text: &str) -> String {
         .chars()
         .take(TITLE_CHARS)
         .collect()
+}
+
+/// Logs `run`'s first turn to failure: its kind and the line that chose it, content-free.
+#[track_caller]
+fn log_failure(run: RunId, failure: Failure) {
+    let at = std::panic::Location::caller();
+    let file = source_path(at.file());
+    tracing::warn!(
+        run = run.0,
+        ?failure,
+        at = %format_args!("{file}:{}:{}", at.line(), at.column()),
+        "run failed"
+    );
+}
+
+/// `file` from the crate's `src` folder on, `/`-separated, so no build's folders or user name
+/// reach a log; a path with no `src` keeps only its file name.
+fn source_path(file: &str) -> String {
+    const SEPARATORS: [char; 2] = ['/', '\\'];
+    let src = |at: usize| {
+        file[..at]
+            .strip_suffix("src")
+            .is_some_and(|before| before.is_empty() || before.ends_with(SEPARATORS))
+    };
+    let start = file
+        .rmatch_indices(SEPARATORS)
+        .find(|&(at, _)| src(at))
+        .or_else(|| file.rmatch_indices(SEPARATORS).next())
+        .map_or(0, |(at, _)| at + 1);
+    file[start..].replace('\\', "/")
 }

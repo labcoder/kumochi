@@ -233,7 +233,8 @@ Both sides log why a drawing stopped, content-free: the shell's presenter logs e
 with its `SceneFailure` reason and each `SceneFailed` as it sends them (and NativeShell a scene it
 refuses because it draws nothing), and the brain logs the reason it takes for a committed step,
 a live scene's `SceneFailed`, and its own preparation's error code when a step fails to lay out
-there. Each one's `draw call stopped` line then names the code the model hears.
+there. When one of these ends an open call, the brain also logs `draw call stopped` with the code
+the model hears. The shell's line is written before the send, so it doesn't prove delivery.
 Bad observations or held-scene cuts break the connection; removed scenes are stale. Pending
 thread deletion holds late drawing frames until the outcome: a refusal releases them in
 order, while a hide or removal discards them and retires the canonical scenes. A run's owed
@@ -424,10 +425,13 @@ never lost:
 
 `revealed` keeps only indices of steps already sent to the shell, each once, in order.
 
-Every failed ending logs one warning, `run failed`, with the run id, the failure's kind and the
-source line that ended the run (`#[track_caller]` through `Coordinator::fail` and `end`), so a
-generic `failed(engine)`, which the store keeps as `engine` alone, still names the site that chose
-it. The line carries no text, tool arguments or model ids.
+A run's first turn to failure logs one warning, `run failed`, with the run id, the failure's kind
+and the source line that chose it (`#[track_caller]` through `Coordinator::fail` and `end`), so a
+generic `failed(engine)`, which the store keeps as `engine` alone, still names its site. That
+includes an ending whose last write fails after `done`, a Stop or a replacement, logged once as
+`Store` however often the write is retried. The line names the file from the crate's `src` folder
+on, `/`-separated, so no build path reaches the log, and carries no text, tool arguments or
+model ids.
 
 ### Draining a spoken run
 

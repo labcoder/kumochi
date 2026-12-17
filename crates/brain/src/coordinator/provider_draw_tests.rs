@@ -5321,10 +5321,10 @@ fn a_shell_preparation_failure_mid_stream_logs_its_reason_and_keeps_the_run() {
         }
         assert_eq!(failure_of(&effects, R), None, "failed_first={failed_first}");
         let result = result(&effects);
-        assert!(
-            matches!(&result.output, ToolOutput::Text(text) if text.contains("drawing.PreparationFailed")),
-            "failed_first={failed_first}: {:?}",
-            result.output
+        assert_eq!(
+            result.output,
+            ToolOutput::Text("drawn: [s1]; stopped: drawing.PreparationFailed".into()),
+            "failed_first={failed_first}"
         );
         let acked = commit_result(&mut core, &mut store, &scratch, &result);
         assert_eq!(failure_of(&acked, R), None, "failed_first={failed_first}");

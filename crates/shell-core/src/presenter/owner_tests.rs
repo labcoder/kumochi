@@ -415,7 +415,12 @@ fn a_step_or_scene_the_shell_fails_logs_its_reason_and_no_content() {
             "WARN kumochi_shell_core::presenter::owner: a scene failed",
         ]
     );
-    assert!(!log.contains("unshapeable"), "{log}");
+    let marker = "unshapeable";
+    let bytes = format!("{:?}", marker.as_bytes());
+    assert!(
+        !log.contains(marker) && !log.contains(&bytes[1..bytes.len() - 1]),
+        "{log}"
+    );
 }
 
 #[test]

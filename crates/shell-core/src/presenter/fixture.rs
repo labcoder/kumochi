@@ -850,7 +850,10 @@ pub fn logged(road: impl FnOnce()) -> String {
         .with_writer(move || writer.clone())
         .finish();
     let logging = tracing::subscriber::set_default(subscriber);
+    // A second live dispatcher keeps tracing asking each one about a new callsite, so another
+    // test's thread hitting it first can't cache it as never logged.
+    let second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     road();
-    drop(logging);
+    drop((logging, second));
     String::from_utf8(captured.0.lock().expect("the log").clone()).expect("text")
 }
