@@ -195,13 +195,14 @@ window:
   its frame and visible; otherwise it hides the window and answers `Os`. A bar preview's move
   reads back the same way. AppKit holds a window only on whole points and floors a half point
   (read on macOS 26.5 at 2x; frames over the menu, past the display's edges and larger than it
-  were kept), so shell core lays every place out on whole logical pixels
+  were kept), so shell core starts every shape on a whole logical pixel
   ([presence.md](presence.md#dock-shapes)). If the preview fails, the dock cancels the drag and releases its Esc
   hold, then frames the window once at the saved position. A hidden dock is shown again only
   if its frame matches first. The dock checks frame and visibility after showing it before
   restoring input. If the saved frame also fails, the dock hides and tells `DockPlaced(None)`;
   nobody asked that hide, so the pump asks the place again once
-  ([presence.md](presence.md#roles-and-surface-bindings)). Hide answers `Os`
+  ([presence.md](presence.md#roles-and-surface-bindings)), unless a quit or restart is under
+  way: then it stops the placing, and the retire settles the dock. Hide answers `Os`
   if the window still reads back visible. Unlike Windows, the Mac doesn't retry a refused
   frame or read the window level. A pointer panel moved off its requested frame orders out
   instead of taking clicks elsewhere.
@@ -236,7 +237,9 @@ and do nothing. Everything else outside the band, corridor and card passes it th
 included where it lies outside them.
 
 When a camera cutout pushes the centred bar down, a fourth, click-through panel tracks only
-entry and exit from the display top to the bottom of the mark. It extends the band's usual
+entry and exit from the display top to the bottom of the mark. The centred bar is the one the
+shared layout gives the top centre, half a point off the middle of a display an odd number of
+points wide. It extends the band's usual
 16-point margin beyond each side of the cutout, so either approach can reveal the peek.
 Its `ActiveAlways` tracking area feeds the same hover decision, never a press or drag.
 The panel needs the same frame and visibility confirmation, and goes away on Hide, during a
@@ -1364,7 +1367,7 @@ showing Windows' suggested DPI rectangle. A display change nested inside a move 
 before that turn returns. A hidden or retired dock isn't reopened.
 If Windows refuses the refresh, the line closes but keeps its tray, keys and wanted position
 for the next placement or display change, and the pump, told `DockPlaced(None)`, asks the place
-again once. Only a proxy that cannot be hidden or emptied is retired.
+again once unless a quit is under way. Only a proxy that cannot be hidden or emptied is retired.
 
 The window is shown by core's `SetWindowPos`, not by the framework's own first show, so the
 framework draws after it receives the confirmed geometry. The proxy can own the settled shapes

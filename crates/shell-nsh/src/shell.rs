@@ -1241,6 +1241,13 @@ impl Shell {
                 None
             }
             NativeEvent::DockPlaced(geometry) => {
+                // On the way out nothing is asked: the quit retires the dock, and a held
+                // recovery that loses its dock quits below.
+                if self.quitting_or_restarting()
+                    || (geometry.is_none() && self.recovery == Recovery::Held)
+                {
+                    self.placing.stop();
+                }
                 // A dock the system dropped is asked back to its place: nobody chose to hide it.
                 let back = geometry
                     .is_none_or(|g| g.preview.is_none())

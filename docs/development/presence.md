@@ -349,7 +349,8 @@ The caller gives each bind its deadline. Once bound, `Binding::ask` mints the bo
   display change or a drag's end moved or dropped it). A dock that left its place that way had no
   `Hide` asked: the system dropped it and nobody chose to, so it is wanted there again, once.
   If that `Place` fails the dock stays `Uncertain`, and a second word that it's gone asks nothing.
-  During Kumo's pull the want waits for the let-go, and a newer want replaces it.
+  During Kumo's pull the want waits for the let-go, and a newer want replaces it. A shell on its
+  way out stops the placing instead, so a quit asks nothing back.
 - At its deadline a `Place` has failed for good: the dock is `Uncertain`, a `Hide` goes out behind
   it unless something newer is wanted, and a late `Done` is dropped.
 - A `Hide` is an undo, so it has no deadline: it waits for its answer or the surface's end, and a
@@ -482,11 +483,13 @@ band and pass-through beyond it are desk checks.
 
 Shell core places every shape of the dock from one edge. `Position::peek_shapes` takes the saved
 place, the physical work area and the current scale, and returns all the shapes or none: an area
-too small for any of them refuses the whole place. A place's centre is computed in physical
-pixels and rounded once: to a whole logical pixel where the scale is a whole number, else to the
-physical pixel. At a whole scale every shape is then on whole logical pixels, as long as the work
-area is. That's the only place a Mac's window sits: AppKit floors a frame's half point, so a dock
-laid out on an odd pixel at 2x never read back where it was asked. Sizes below are logical pixels.
+too small for any of them refuses the whole place. Centres are computed in physical pixels and
+rounded once. Where the scale is a whole number, each shape then starts on the whole logical
+pixel nearest to where its centre and half its size put it, so every shape is on whole logical
+pixels as long as the work area is. A shape an odd number of logical pixels long, such as a
+side's panel clipped to 599, sits half a pixel off the centre. That's the only place a Mac's
+window sits: AppKit floors a frame's half point, so a dock laid out on an odd pixel at 2x never
+read back where it was asked. At other scales nothing is moved. Sizes below are logical pixels.
 
 - **Bar.** The pill is 64 × 6, normally 5 from its edge, upright on the side edges. Along-edge positions run
   left to right or top to bottom between the 76 centre insets, which keep the bar's ends 44 from
