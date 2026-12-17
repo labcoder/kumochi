@@ -444,7 +444,7 @@ fn comments_scripts_and_quoted_tags_are_not_metadata() {
 fn a_mismatched_quote_does_not_loop() {
     // The apostrophes run the tag past its own end; the stray `>` must still end the scan.
     assert_eq!(
-        open_graph(r#"<meta name=description content=Bob's><p>Alice's page</p>"#),
+        open_graph(r"<meta name=description content=Bob's><p>Alice's page</p>"),
         PreviewText::default()
     );
 }
@@ -458,7 +458,6 @@ fn format_characters_do_not_reach_the_card() {
 fn open_graph_text_is_cleaned_and_bounded() {
     assert_eq!(clean("  a\n\t b  ", 20), "a b");
     assert_eq!(clean("a\u{0}b\u{7}c", 20), "a b c");
-    assert_eq!(clean("&#65;&#x42;&quot;&apos;&nbsp;c", 20), "AB\"' c");
     assert_eq!(clean("&unknown; &amp", 20), "&unknown; &amp");
     assert_eq!(clean(&"é".repeat(10), 3), "ééé");
     let long = format!(

@@ -13,6 +13,10 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
+use html5ever::tendril::StrTendril;
+use html5ever::tokenizer::{
+    BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
+};
 use kumochi_protocol::preview::{
     MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, PreviewFailure, PreviewText,
 };
@@ -336,30 +340,65 @@ async fn read(response: reqwest::Response) -> Result<PreviewText, PreviewFailure
     }
 }
 
-/// The first `og:title` and `og:description` in `html`, cleaned and bounded.
+/// The first `og:title` and `og:description` in `html`, cleaned and bounded. The tokenizer
+/// decodes entities in attribute values and is total over any prefix, however it was cut.
 fn open_graph(html: &str) -> PreviewText {
-    let mut text = PreviewText::default();
-    let mut at = 0;
-    while let Some((tag, end)) = next_meta(html, at) {
-        at = end;
+    let mut tokenizer = Tokenizer::new(Metadata::default(), TokenizerOpts::default());
+    let mut input = BufferQueue::default();
+    input.push_back(StrTendril::from(html));
+    // The tokenizer's result carries nothing: this sink runs no script.
+    let _ = tokenizer.feed(&mut input);
+    tokenizer.end();
+    std::mem::take(&mut tokenizer.sink.text)
+}
+
+/// Collects the first Open Graph title and description from a page's tokens.
+#[derive(Default)]
+struct Metadata {
+    text: PreviewText,
+    /// How many script or style elements enclose the tokens read: their text is not metadata.
+    raw: u32,
+}
+
+impl TokenSink for Metadata {
+    type Handle = ();
+
+    fn process_token(&mut self, token: Token, _line: u64) -> TokenSinkResult<()> {
+        let Token::TagToken(tag) = token else {
+            return TokenSinkResult::Continue;
+        };
+        let name = tag.name.as_ref();
+        let start = matches!(tag.kind, TagKind::StartTag);
+        if name.eq_ignore_ascii_case("script") || name.eq_ignore_ascii_case("style") {
+            if start {
+                self.raw += 1;
+            } else {
+                self.raw = self.raw.saturating_sub(1);
+            }
+            return TokenSinkResult::Continue;
+        }
+        if self.raw > 0 || !start || !name.eq_ignore_ascii_case("meta") {
+            return TokenSinkResult::Continue;
+        }
         let mut property = None;
         let mut content = None;
-        for (name, value) in attributes(tag) {
+        for attr in &tag.attrs {
+            let name = attr.name.local.as_ref();
             if name.eq_ignore_ascii_case("property") || name.eq_ignore_ascii_case("name") {
-                property.get_or_insert(value);
+                property.get_or_insert(&attr.value);
             } else if name.eq_ignore_ascii_case("content") {
-                content.get_or_insert(value);
+                content.get_or_insert(&attr.value);
             }
         }
         let (Some(property), Some(content)) = (property, content) else {
-            continue;
+            return TokenSinkResult::Continue;
         };
         let (field, limit) = if property.eq_ignore_ascii_case("og:title") {
-            (&mut text.title, MAX_TITLE_CHARS)
+            (&mut self.text.title, MAX_TITLE_CHARS)
         } else if property.eq_ignore_ascii_case("og:description") {
-            (&mut text.description, MAX_DESCRIPTION_CHARS)
+            (&mut self.text.description, MAX_DESCRIPTION_CHARS)
         } else {
-            continue;
+            return TokenSinkResult::Continue;
         };
         if field.is_none() {
             let cleaned = clean(content, limit);
@@ -367,145 +406,17 @@ fn open_graph(html: &str) -> PreviewText {
                 *field = Some(cleaned);
             }
         }
-    }
-    text
-}
-
-/// The attributes of the next `<meta` tag at or after `at`, and the offset after it. Comments
-/// and the bodies of script and style are not metadata.
-fn next_meta(html: &str, at: usize) -> Option<(&str, usize)> {
-    let bytes = html.as_bytes();
-    let mut i = at;
-    loop {
-        let lt = i + bytes[i..].iter().position(|b| *b == b'<')?;
-        let name = lt + 1;
-        if has(bytes, name, b"!--") {
-            i = after(bytes, name + 3, b"-->")?;
-        } else if has_ci(bytes, name, b"script") {
-            i = after_ci(bytes, name, b"</script").unwrap_or(bytes.len());
-        } else if has_ci(bytes, name, b"style") {
-            i = after_ci(bytes, name, b"</style").unwrap_or(bytes.len());
-        } else if has_ci(bytes, name, b"meta")
-            && bytes
-                .get(name + 4)
-                .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'/' | b'>'))
-        {
-            let end = tag_end(bytes, name + 4);
-            // No closing `>` before the end: the page or its bounded prefix was cut inside the
-            // tag, so it is not metadata.
-            if end == bytes.len() {
-                return None;
-            }
-            return Some((&html[name + 4..end], end + 1));
-        } else {
-            i = lt + 1;
-        }
+        TokenSinkResult::Continue
     }
 }
 
-/// Whether `hay` holds `needle` at `at`.
-fn has(hay: &[u8], at: usize, needle: &[u8]) -> bool {
-    hay.get(at..at + needle.len()) == Some(needle)
-}
-
-/// Whether `hay` holds `needle`, ASCII case-insensitively, at `at`.
-fn has_ci(hay: &[u8], at: usize, needle: &[u8]) -> bool {
-    hay.get(at..at + needle.len())
-        .is_some_and(|part| part.eq_ignore_ascii_case(needle))
-}
-
-/// The offset after the first `needle` at or after `at`.
-fn after(hay: &[u8], at: usize, needle: &[u8]) -> Option<usize> {
-    (at..=hay.len().saturating_sub(needle.len()))
-        .find(|&i| has(hay, i, needle))
-        .map(|i| i + needle.len())
-}
-
-/// The offset after the first `needle` at or after `at`, ASCII case-insensitively.
-fn after_ci(hay: &[u8], at: usize, needle: &[u8]) -> Option<usize> {
-    (at..=hay.len().saturating_sub(needle.len()))
-        .find(|&i| has_ci(hay, i, needle))
-        .map(|i| i + needle.len())
-}
-
-/// The `>` ending a tag from `from`, ignoring one inside a quoted value.
-fn tag_end(bytes: &[u8], from: usize) -> usize {
-    let mut quote = None;
-    for (i, &b) in bytes.iter().enumerate().skip(from) {
-        if quote == Some(b) {
-            quote = None;
-        } else if quote.is_none() && matches!(b, b'"' | b'\'') {
-            quote = Some(b);
-        } else if quote.is_none() && b == b'>' {
-            return i;
-        }
-    }
-    bytes.len()
-}
-
-/// One tag's attributes, names and values as written, bounded by the tag.
-fn attributes(tag: &str) -> Vec<(&str, &str)> {
-    let bytes = tag.as_bytes();
-    let mut attributes = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
-            i += 1;
-        }
-        // A `>` inside a quoted value can end up here: it ends the tag, and looping on it
-        // would never advance.
-        if i >= bytes.len() || bytes[i] == b'>' {
-            break;
-        }
-        let name_start = i;
-        while i < bytes.len()
-            && !bytes[i].is_ascii_whitespace()
-            && !matches!(bytes[i], b'=' | b'/' | b'>')
-        {
-            i += 1;
-        }
-        let name = &tag[name_start..i];
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let mut value = "";
-        if i < bytes.len() && bytes[i] == b'=' {
-            i += 1;
-            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            if i < bytes.len() && matches!(bytes[i], b'"' | b'\'') {
-                let quote = bytes[i];
-                i += 1;
-                let start = i;
-                while i < bytes.len() && bytes[i] != quote {
-                    i += 1;
-                }
-                value = &tag[start..i];
-                i += usize::from(i < bytes.len());
-            } else {
-                let start = i;
-                while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
-                    i += 1;
-                }
-                value = &tag[start..i];
-            }
-        }
-        if !name.is_empty() {
-            attributes.push((name, value));
-        }
-    }
-    attributes
-}
-
-/// `value` with its entities decoded, whitespace and controls folded, and at most `limit`
+/// `value` with whitespace, controls and format characters folded, and at most `limit`
 /// characters.
 fn clean(value: &str, limit: usize) -> String {
-    let decoded = decode_entities(value);
-    let mut out = String::with_capacity(decoded.len().min(limit * 4));
+    let mut out = String::with_capacity(value.len().min(limit * 4));
     let mut count = 0;
     let mut space = false;
-    for c in decoded.chars() {
+    for c in value.chars() {
         if hidden(c) {
             continue;
         }
@@ -537,60 +448,4 @@ fn hidden(c: char) -> bool {
         | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
         | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
         | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
-}
-
-/// The named and numeric entities an attribute value may hold, decoded in one pass.
-fn decode_entities(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut out = String::with_capacity(value.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] != b'&' {
-            let c = value[i..]
-                .chars()
-                .next()
-                .expect("a char starts at a boundary");
-            out.push(c);
-            i += c.len_utf8();
-            continue;
-        }
-        // An entity is at most 11 ASCII bytes after the `&`. Searching them by bytes for the
-        // `;` never splits a multibyte character, whatever follows the `&`.
-        let end = bytes[i + 1..]
-            .iter()
-            .take(11)
-            .position(|b| *b == b';')
-            .map(|at| i + 1 + at);
-        let decoded = end.and_then(|end| {
-            let entity = std::str::from_utf8(&bytes[i + 1..end]).ok()?;
-            entity_char(entity).map(|c| (c, end))
-        });
-        if let Some((c, end)) = decoded {
-            out.push(c);
-            i = end + 1;
-        } else {
-            out.push('&');
-            i += 1;
-        }
-    }
-    out
-}
-
-fn entity_char(entity: &str) -> Option<char> {
-    match entity {
-        "amp" => Some('&'),
-        "lt" => Some('<'),
-        "gt" => Some('>'),
-        "quot" => Some('"'),
-        "apos" => Some('\''),
-        "nbsp" => Some(' '),
-        _ => {
-            let number = entity.strip_prefix('#')?;
-            let code = match number.strip_prefix(['x', 'X']) {
-                Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-                None => number.parse().ok()?,
-            };
-            char::from_u32(code)
-        }
-    }
 }
