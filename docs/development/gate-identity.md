@@ -106,9 +106,10 @@ cargo run --release --package xtask --features kumochi-protocol/gate-identity --
 fixture scripts.
 
 Without `--prebuilt`, a tool builds its own images in `<target>/gate-<checkout id>/{debug,release}`,
-one folder per checkout (a 16-digit hash of its path) so a target directory shared between
-checkouts can't reuse another checkout's artifacts. `bench idle --baseline <checkout>` builds
-older Gate source in that checkout's own folder.
+one folder per checkout (a 16-digit hash of its canonical path) so a target directory shared
+between checkouts can't reuse another checkout's artifacts. `bench idle --baseline <checkout>`
+builds older Gate source in that checkout's own folder. These folders are only a cache: delete
+one when you finish with its checkout.
 `bench idle` builds and measures NativeShell.
 Every image a gate tool launches, built or prebuilt, must carry its startup marker, the Gate
 edition and both override names, `KUMOCHI_GATE_LOCALAPPDATA` and `KUMOCHI_GATE_APPDATA`. The
