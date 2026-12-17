@@ -6,6 +6,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use kumochi_protocol::constants::BRAIN_CHILD_QUIT_GRACE;
 use kumochi_protocol::message::{AccountView, ControlToShell, EraseState};
 use tokio::time::Instant;
 
@@ -18,6 +19,7 @@ use crate::voice::installer::Installer;
 
 /// How long the exit waits for the remote sign-outs once the erase is recorded (design v3, 6).
 const REMOTE_CAP: Duration = Duration::from_secs(15);
+const OWNED_REMOTE_CAP: Duration = BRAIN_CHILD_QUIT_GRACE.saturating_sub(super::CLOSE_WAIT);
 
 /// The brain's side of Delete everything.
 #[derive(Debug, Default)]
@@ -63,6 +65,13 @@ fn answer(request: u32, state: EraseState) -> Vec<Effect> {
         request: Some(request),
         state,
     })]
+}
+
+#[cfg(test)]
+#[test]
+fn an_owned_erase_reserves_the_normal_shutdown_budget_before_the_parent_can_kill() {
+    assert_eq!(OWNED_REMOTE_CAP + super::CLOSE_WAIT, BRAIN_CHILD_QUIT_GRACE);
+    assert_eq!(OWNED_REMOTE_CAP, Duration::from_secs(1));
 }
 
 /// Whether `ChatGPT`'s sign-out ended, and whether its revocation was confirmed.
@@ -205,10 +214,15 @@ impl Brain {
         self.claude_generation_moved();
         let reported = self.claude_reported(None);
         debug_assert!(reported.is_ok(), "applying without a shell can't fail");
+        let cap = if self.profile.custody().is_some() {
+            OWNED_REMOTE_CAP
+        } else {
+            REMOTE_CAP
+        };
         self.erase.ending = Some(Ending {
             deadline,
             remote: Some(Remote {
-                until: Instant::now() + REMOTE_CAP,
+                until: Instant::now() + cap,
                 claude,
             }),
         });

@@ -1519,6 +1519,11 @@ unanswered, ends the link without sending `Quitting`. On Windows the shell exits
 `SHELL_EXIT_RESTART` and the brain starts a fresh shell. On the Mac, the shell first reaps
 its child and releases its own storage, then asks NativeShell to restart. If the link couldn't
 confirm the reap, the shell quits without starting another instance and leaves the erase owed.
+For a Mac bundle, NativeShell waits for the old shell to exit, then uses `open -n` with the same
+bundle. It forwards launch arguments after `--args` when present, and adds no `--args` otherwise.
+The Mac brain caps remote sign-outs at one second, leaving the ordinary two-second shutdown
+budget before its parent's three-second retirement grace ends. The detached Windows cap stays
+15 seconds. A sign-out not confirmed by the deadline is reported unconfirmed.
 A link that
 never relaunches (the drawing replay's) ends lost instead, and a maintenance connection's Try again never
 restarts the shell. A `Complete` is only a notice.

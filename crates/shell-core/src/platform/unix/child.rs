@@ -12,7 +12,9 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::constants::{DRAW_REPLAY_ARG, PARENT_BOUND, StartMode};
+use kumochi_protocol::constants::{
+    BRAIN_CHILD_QUIT_GRACE, DRAW_REPLAY_ARG, PARENT_BOUND, StartMode,
+};
 
 use super::pair::{self, Action, ChildEnds, ShellEnds};
 use crate::platform::child::{
@@ -64,7 +66,7 @@ pub(crate) fn start_brain(
 
 /// Starts the owner and waits for its spawn report, until `by` or for `SPAWN_REPORT` at most.
 fn reported(os: impl Os, word: Arc<SpawnWord>, by: Instant) -> Result<ChildOwner, NotStarted> {
-    let owner = ChildOwner::start(os, word, crate::link::QUIT_TIMEOUT).map_err(Refusal::Spawn)?;
+    let owner = ChildOwner::start(os, word, BRAIN_CHILD_QUIT_GRACE).map_err(Refusal::Spawn)?;
     started(owner.spawned(by.min(Instant::now() + SPAWN_REPORT))).map(|()| owner)
 }
 
