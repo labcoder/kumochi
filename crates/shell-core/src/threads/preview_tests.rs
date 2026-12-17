@@ -25,15 +25,20 @@ fn named_pair() -> (Threads, Threads) {
     let (browse, mut chat) = Threads::bounded_pair();
     chat.connected();
     chat.show_for(Some(THREAD));
-    chat.events = vec![PageEvent {
+    chat.events = vec![marker(SCENE)];
+    (browse, chat)
+}
+
+/// The drawing marker a history page carries for `scene`.
+fn marker(scene: SceneId) -> PageEvent {
+    PageEvent {
         id: kumochi_protocol::message::EventId(1),
         created_ms: 0,
         run: Some(RunId(1)),
-        kind: PageEventKind::NoVisual { scene: SCENE },
+        kind: PageEventKind::NoVisual { scene },
         text: String::new(),
         cut: false,
-    }];
-    (browse, chat)
+    }
 }
 
 /// The preview requests the history's pump sends now.
@@ -247,4 +252,16 @@ fn a_preview_slot_is_claimed_when_sent_and_ended_only_by_its_own_parts() {
     assert_eq!(state(&threads), Some(Preview::Asking));
     threads.receive(refused(request), 20);
     assert_eq!(pending(&threads), [page]);
+}
+
+/// A Latest page can replace the row naming the drawing while the ask waits for a read slot,
+/// without changing the visit or thread, so the send re-checks it: nothing is sent and the ask
+/// is revoked. Mutation: trust the press-time check.
+#[test]
+fn an_ask_whose_row_was_replaced_before_its_slot_sends_nothing() {
+    let mut threads = named();
+    assert!(threads.ask_drawing(SCENE));
+    threads.events = vec![marker(SceneId(9))];
+    assert_eq!(previews(&mut threads), [], "the row is gone");
+    assert_eq!(threads.drawing_ask(), None, "the ask is revoked");
 }

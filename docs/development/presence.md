@@ -737,8 +737,9 @@ same 64 MiB residency and paint limits a live scene gets; it paints at rest, bes
   a failed paint and the connection's end each end it; its replay is cancelled and its frame and
   view go to the dropper. A replay answered after its end installs nothing.
 - The shell keeps it to what the histories want: an ask revoked by a thread switch, a delete, a
-  main Clear, an erase or the connection's end takes it down at the next settle, and one the
-  presenter ended or refused marks the row's ask unavailable.
+  main Clear, an erase, a page that no longer names its row, or the connection's end takes it
+  down at the next settle, and one the presenter ended or refused marks the row's ask
+  unavailable.
 - A failed paint of it tells the brain nothing, but `owner::ack_paint` samples again, so the
   host follows it down in the same turn.
 
