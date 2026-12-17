@@ -275,7 +275,11 @@ impl Shell {
         let visit = m.visit.as_ref().map(Visit::id);
         if let Some(visit) = visit {
             let cancels = m.previews.leave(visit);
-            m.retiring.waiting.extend(cancels);
+            if !cancels.is_empty() {
+                m.retiring.waiting.extend(cancels);
+                // The rows showing the cards read the version: a retired Loading must go.
+                m.refresh();
+            }
         }
     }
 

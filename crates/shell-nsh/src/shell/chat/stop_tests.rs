@@ -171,8 +171,13 @@ fn a_stop_retires_the_open_visits_previews() {
         .expect("the click asks the brain for the preview");
 
     let stop = chat.stop_press();
-    let stop = chat.stop_press();
+    let version = chat.shell.chat.version();
     chat.ask(stop);
+
+    assert!(
+        chat.shell.chat.version() > version,
+        "the rows are told the card went"
+    );
     assert_eq!(
         chat.shell.chat.previews(key),
         [],
