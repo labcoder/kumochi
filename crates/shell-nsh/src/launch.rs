@@ -171,8 +171,7 @@ mod tests {
 
     #[test]
     fn a_dev_mac_takes_an_explicit_live_budget() {
-        let takes_budget = cfg!(debug_assertions)
-            && kumochi_protocol::platform::Os::CURRENT == kumochi_protocol::platform::Os::MacOs;
+        let takes_budget = cfg!(debug_assertions) && admits_owned(ProductIdentity::ACTIVE);
         for (flag, count) in [
             ("--live-budget=1", 1),
             ("--live-budget=4294967295", u32::MAX),

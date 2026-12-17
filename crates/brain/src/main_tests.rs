@@ -122,6 +122,7 @@ fn only_a_mac_first_light_debug_brain_takes_the_draw_replay_argument() {
 
 #[test]
 fn only_a_debug_owned_brain_takes_one_valid_live_budget() {
+    // Acceptance is exercised only by a Mac Dev debug build; elsewhere this tests refusal.
     let parse = |args: &[&str]| route(args.iter().map(Into::into));
     for (arg, count) in [
         ("--live-budget=1", 1),

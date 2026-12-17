@@ -1808,7 +1808,7 @@ impl LinkHandle {
     }
 
     /// Whether [`LinkHandle::retry`] can start another attempt after `Failed`: false for a link
-    /// with no worker, and for the drawing replay's, which ends on its first failure.
+    /// with no worker, a drawing replay or an owned launch with a live request cap.
     #[must_use]
     pub fn retries(&self) -> bool {
         self.retry_sender().is_some()
