@@ -476,7 +476,9 @@ fn a_stale_answer_to_an_earlier_question_sends_nothing() {
             offer: Some(stale),
         }));
         chat.step();
-        assert_eq!(chat.repeats(), [], "A's Send and stop it sends nothing");
+        // A's old answers send nothing at all: no turn, no repeat.
+        let sent: Vec<DataToBrain> = std::iter::from_fn(|| chat.sent.try_recv().ok()).collect();
+        assert_eq!(sent, [], "A's Send and stop it sends nothing");
         assert!(chat.shell.asking(), "B stays after A's Send and stop it");
         // B's own answer goes, naming the task it stops.
         chat.confirm("");
