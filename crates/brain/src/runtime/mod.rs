@@ -60,8 +60,8 @@ use crate::connections::account::Input as AccountInput;
 use crate::context::{ConnectionTag, Origin, RunSnapshot};
 use crate::coordinator::{Availability, Ready};
 use crate::coordinator::{
-    BuildContext, BuildKey, Coordinator, Effect, Input, JobKey, JobKind, LeaseId, SendKey, StoreOp,
-    Synthesized,
+    BuildContext, BuildKey, Coordinator, Effect, Input, JobKey, JobKind, LeaseId, MainChatStored,
+    SendKey, StoreOp, Synthesized,
 };
 use crate::engines::responses::AccessAsk;
 use crate::engines::{self, Answer, Asks, Cancel, Engine, SendGate, SendLease};
@@ -708,7 +708,7 @@ impl Brain {
                         outcome: Deleted::NotHidden,
                         ..
                     } | Input::MainChatStored {
-                        outcome: ClearChatOutcome::Busy | ClearChatOutcome::Failed,
+                        outcome: MainChatStored::Busy | MainChatStored::Failed,
                         ..
                     }
                 );
@@ -1003,7 +1003,7 @@ impl Brain {
         if matches!(
             input,
             Input::MainChatStored {
-                outcome: ClearChatOutcome::CleanupPending { .. },
+                outcome: MainChatStored::Committed { .. },
                 ..
             }
         ) {
