@@ -10,8 +10,10 @@ the store's presence checks, its empty-store check, and its removals (leftovers,
 unfinished adoption's copy). Adoption's publish, flush and confirm already did. Each host keeps
 its own bodies, so a host can hold these to the profile's folder without touching the store.
 Presence never follows a link at the name: a link whose target is missing counts as there, so it
-is opened, not created. Only the empty-store check follows a link. The store's folder is still
-created by pathname.
+is opened, not created. Only the empty-store check follows a link, except in a held store. The
+store's folder is created by pathname unless the store is held. On a parent-bound Mac these
+functions, and SQLite's own file calls, act only on the store's names in custody's folder ("The
+held store" in [architecture](architecture.md)).
 
 Store errors format as fixed messages and include the extended SQLite code when available.
 The typed SQLite error stays available for handling, but isn't exposed through the error chain.

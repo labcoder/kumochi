@@ -5,7 +5,9 @@
 use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
-use kumochi_protocol::message::{ControlToBrain, DockPosition, GestureId, Incarnation, RunId};
+use kumochi_protocol::message::{
+    ControlToBrain, DataToBrain, DockPosition, GestureId, Incarnation, RunId,
+};
 use kumochi_shell_core::input::{Edge, Event, TalkHeld};
 use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, Session};
@@ -32,13 +34,15 @@ struct Speaking {
     controls: Receiver<ControlToBrain>,
     keys: Hold<Fake>,
     told: Receiver<NativeEvent>,
+    /// The data the pair carries, kept so a page or a turn it sends reaches it.
+    _data: Receiver<DataToBrain>,
     t0: Instant,
 }
 
 impl Speaking {
     fn new() -> Self {
         let t0 = Instant::now();
-        let (link, cuts) = (LinkHandle::recording().0, CutView::default());
+        let ((link, data), cuts) = (LinkHandle::recording(), CutView::default());
         let connected = connected_on(t0, link.clone(), cuts.clone());
         let (shell, controls) = ready_on(connected, settings_at(1, DockPosition::Center));
         let (route, told) = async_channel::unbounded();
@@ -47,6 +51,7 @@ impl Speaking {
             controls,
             keys: Hold::new(link, route, cuts, || {}),
             told,
+            _data: data,
             t0,
         };
         speaking.present(Some(R7));
@@ -346,4 +351,98 @@ fn a_waiting_hold_s_end_ends_it_whatever_the_keys_did_first() {
     speaking.pair(TurnBlock::Open);
     speaking.tick(due + RECHECK);
     assert_eq!(speaking.key_downs(), []);
+}
+
+/// Kumo's own run speaks and works while a hold recognized over that speech waits on
+/// its drain. The box's Stop, pressed from the composer the view was told, names that hold: its
+/// input goes at the press, and once the pair takes turns, before the press is delivered or
+/// after, it sends no `KeyDown` and never listens. Mutation: leave a hold waiting on the drain
+/// out of the press.
+#[test]
+fn a_box_stop_ends_a_hold_waiting_on_the_speech_it_cut() {
+    use kumochi_protocol::message::{Phase, ThreadId};
+
+    use crate::platform::shell::chat::{self, Host, Visit, compose};
+    use crate::platform::shell::tests::{active, open};
+
+    for opens_first in [false, true] {
+        let mut speaking = Speaking::new();
+        open(&mut speaking.shell);
+        active(&mut speaking.shell, 1);
+        let visit = Visit::new(Host::Panel(1));
+        let enter = NativeEvent::Chat(visit.clone(), chat::Input::Enter);
+        speaking.shell.native(enter, speaking.t0);
+        speaking.shell.apply(LinkEvent::RunState {
+            generation: 1,
+            run: R7,
+            thread: ThreadId(1),
+            phase: Phase::Answering,
+            error: None,
+            origin: None,
+        });
+        let (due, _) = speaking.hold();
+        assert_eq!(speaking.shell.hold.state.status, Some(Text::HoldPreparing));
+        speaking.shell.chat_settle(due);
+        let shown = speaking
+            .shell
+            .composer_for_tests()
+            .expect("the box was told");
+        let stop = shown.stop.expect("Kumo's run works, so Stop shows");
+        let fence = speaking.shell.link.input_fence();
+        let mut posted = None;
+        compose::press_stop(stop, Some(&fence), |input| posted = Some(input));
+        let posted = posted.expect("a Stop with its visit is posted");
+        assert!(
+            !speaking.shell.link.input_is(G1),
+            "{opens_first}: G1's input goes at the press"
+        );
+
+        let open_pair = |speaking: &mut Speaking, at| {
+            speaking.present(None);
+            speaking.pair(TurnBlock::Open);
+            speaking.tick(at);
+        };
+        if opens_first {
+            open_pair(&mut speaking, due + RECHECK);
+        }
+        speaking
+            .shell
+            .native(NativeEvent::Compose(visit, posted), due + RECHECK);
+        open_pair(&mut speaking, due + RECHECK * 2);
+        assert_eq!(speaking.key_downs(), [], "{opens_first}: G1 never goes on");
+        assert_eq!(speaking.shell.hold.barge.gesture(), None, "{opens_first}");
+        assert!(!speaking.shell.hold.state.owns(G1), "{opens_first}");
+        assert_ne!(
+            speaking.shell.hold.state.status,
+            Some(Text::HoldListening),
+            "{opens_first}"
+        );
+    }
+}
+
+/// Chat's Stop, taken as the box would post it while a hold waits on the drain of the speech it
+/// cut, drops that hold: once the pair takes turns it sends no `KeyDown`. Mutation: leave the
+/// waiting hold out of the press.
+#[test]
+fn chat_stop_while_a_hold_waits_on_its_drain_never_opens_the_microphone() {
+    use crate::platform::shell::chat::{Host, Visit};
+
+    let mut speaking = Speaking::new();
+    let (due, _) = speaking.hold();
+    assert!(
+        speaking.shell.hold.barge.press().is_some(),
+        "the hold waits on its drain"
+    );
+    assert_eq!(speaking.key_downs(), []);
+    let stop = speaking.shell.stop_for_tests();
+    let compose = NativeEvent::Compose(Visit::new(Host::Panel(1)), stop);
+    speaking.shell.native(compose, due);
+    speaking.present(None);
+    speaking.pair(TurnBlock::Open);
+    speaking.tick(due + RECHECK);
+    assert_eq!(
+        speaking.key_downs(),
+        [],
+        "after Stop the waiting hold never opens the microphone"
+    );
 }

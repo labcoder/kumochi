@@ -31,6 +31,9 @@ use super::super::{
     Act, DockGeometry, HoldKey, Join, MicEvent, NativeEvent, Next, Owed, Page, PeekCopy, Shell,
 };
 
+#[path = "stop_voice_tests.rs"]
+mod stop_voice;
+
 const G1: GestureId = GestureId(1);
 const G2: GestureId = GestureId(2);
 

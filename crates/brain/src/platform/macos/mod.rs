@@ -11,6 +11,11 @@ pub(super) mod clock;
 )]
 pub(super) mod credential;
 pub(super) mod entry;
+#[expect(
+    unsafe_code,
+    reason = "installs the held store's hooks in SQLite's call table, which SQLite calls"
+)]
+pub(super) mod held_store;
 pub(super) mod instance;
 #[cfg_attr(
     not(test),

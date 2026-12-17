@@ -1534,3 +1534,95 @@ fn an_unsettled_target_names_no_model_and_says_the_screen_wasn_t_ready() {
         Some(Text::screen_not_included(ScreenClass::NotReady))
     );
 }
+
+/// The box's Stop names the moving run only with proof it was pressed for it: shown, a typed
+/// turn sent by the press, or the hold it was pressed for; a turn sent after the press is never
+/// proof. Mutation: drop the typed `turn <= newest` bound.
+#[test]
+fn a_stop_names_a_typed_run_only_for_a_turn_sent_by_its_press() {
+    let mut runs = ready();
+    runs.submit("first", |_| true).expect("sent");
+    let typed = |turn| Some(RunOrigin::Typed { turn });
+    runs.apply_state(RunId(5), ThreadId(1), Phase::Thinking, typed(1));
+    assert_eq!(
+        runs.stoppable_for(None, 1, None),
+        Some(RunId(5)),
+        "turn 1 was sent"
+    );
+    assert_eq!(
+        runs.stoppable_for(None, 0, None),
+        None,
+        "pressed before turn 1"
+    );
+    assert_eq!(
+        runs.stoppable_for(Some(RunId(5)), 0, None),
+        Some(RunId(5)),
+        "shown"
+    );
+    runs.apply_state(RunId(5), ThreadId(1), Phase::Done, None);
+    runs.submit("second", |_| true).expect("sent");
+    runs.apply_state(RunId(6), ThreadId(1), Phase::Thinking, typed(2));
+    assert_eq!(runs.stoppable(), Some(RunId(6)));
+    assert_eq!(
+        runs.stoppable_for(Some(RunId(5)), 1, None),
+        None,
+        "turn 2 came after"
+    );
+    assert_eq!(runs.stoppable_for(None, 2, None), Some(RunId(6)));
+}
+
+/// Design v3: a Stop that showed R4, delivered once G1's adopted run R7 moves, stops R7 for G1
+/// and never R4; no hold, or another, is no proof, and an unheld run is no hold's. Mutation:
+/// prove a hold's run by `held == hold`, so an unheld run matches a press with no hold.
+#[test]
+fn a_stop_pressed_for_a_hold_names_its_adopted_run_and_not_the_shown_one() {
+    let mut runs = ready();
+    recognized(&mut runs, 1);
+    let _ = state(&mut runs, 7, 1, 1, Phase::Thinking);
+    assert_eq!(runs.stoppable(), Some(RunId(7)));
+    let shown = Some(RunId(4));
+    assert_eq!(
+        runs.stoppable_for(shown, 0, Some(GestureId(1))),
+        Some(RunId(7))
+    );
+    assert_eq!(
+        runs.stoppable_for(shown, 0, Some(GestureId(2))),
+        None,
+        "another hold"
+    );
+    assert_eq!(runs.stoppable_for(shown, 0, None), None, "no hold");
+
+    let mut runs = ready();
+    runs.apply_state(RunId(8), ThreadId(1), Phase::Thinking, None);
+    assert_eq!(runs.stoppable(), Some(RunId(8)));
+    assert_eq!(
+        runs.stoppable_for(shown, 0, None),
+        None,
+        "an unheld run, no hold"
+    );
+}
+
+/// G1's retirement cancels and takes only G1's hold and debt: G2's hold, and then its owed
+/// cancel, stay. Mutations: `cancel_hold_of` cancels any hold; `take_hold_cancel_of` takes any
+/// debt.
+#[test]
+fn a_gesture_s_cancel_leaves_another_hold_and_its_debt() {
+    let mut runs = ready();
+    recognized(&mut runs, 2);
+    runs.cancel_hold_of(GestureId(1));
+    assert_eq!(
+        runs.hold.map(|hold| hold.gesture),
+        Some(GestureId(2)),
+        "G2 still holds"
+    );
+    assert_eq!(runs.take_hold_cancel_of(GestureId(1)), None);
+    runs.cancel_hold_of(GestureId(2));
+    assert_eq!(runs.hold.map(|hold| hold.gesture), None);
+    assert_eq!(
+        runs.take_hold_cancel_of(GestureId(1)),
+        None,
+        "G2's debt isn't G1's"
+    );
+    assert_eq!(runs.take_hold_cancel_of(GestureId(2)), cancel(2));
+    assert_eq!(runs.take_hold_cancel(), None);
+}

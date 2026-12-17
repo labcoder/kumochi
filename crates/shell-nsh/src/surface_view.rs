@@ -6,6 +6,7 @@ use std::rc::Rc;
 use async_channel::Sender;
 use kumochi_protocol::message::ThreadId;
 use kumochi_shell_core::custody::Field;
+use kumochi_shell_core::link::InputFence;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::navigation::{
     Focus, Intent, Navigation, Section, SettingsTarget,
@@ -16,9 +17,9 @@ use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{self, Open};
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::element::{
-    Accessible, ElementRef, Interactive, IntoElement, Memo, Owner, ParentElement, Signal, Styled,
-    View, cleanup, computed, effect, element_ref, on_key, provide_context, px,
-    request_animation_frame, signal, untracked, view, when,
+    Accessible, ElementRef, Interactive, IntoElement, Memo, Owner, ParentElement, Signal, Stored,
+    Styled, View, cleanup, computed, effect, element_ref, on_key, provide_context, px,
+    request_animation_frame, signal, stored, untracked, view, when,
 };
 
 use super::tasks_view::{self, TasksState};
@@ -43,20 +44,23 @@ pub(super) struct ViewState {
     composer: Signal<Composer>,
     refusal: Signal<Option<Text>>,
     tasks: TasksState,
+    /// Revokes the hold a box's Stop was pressed for, as it is pressed.
+    fence: Stored<Option<InputFence>>,
 }
 
 impl ViewState {
     #[cfg(test)]
     pub(super) fn new() -> Self {
-        Self::make(None)
+        Self::make(None, None)
     }
 
-    pub(super) fn with_chat(chat: Conversation) -> Self {
-        Self::make(Some(chat))
+    pub(super) fn with_chat(chat: Conversation, fence: Option<InputFence>) -> Self {
+        Self::make(Some(chat), fence)
     }
 
-    fn make(chat: Option<Conversation>) -> Self {
+    fn make(chat: Option<Conversation>, fence: Option<InputFence>) -> Self {
         Self {
+            fence: stored(fence),
             navigation: signal(Navigation::default()),
             writer: signal(0),
             chat,
@@ -69,6 +73,11 @@ impl ViewState {
     /// Each host's box and each card's reply field, as custody's editors.
     pub(super) fn editors(self) -> Editors {
         self.tasks.editors
+    }
+
+    /// The view's fence on held input.
+    pub(super) fn fence(self) -> Stored<Option<InputFence>> {
+        self.fence
     }
 
     /// The Tasks tab's state, which both hosts share.
@@ -234,6 +243,7 @@ pub(super) struct ChatMount {
     visit: Signal<Option<chat::Visit>>,
     tasks: Signal<Option<chat::Visit>>,
     natives: Sender<NativeEvent>,
+    fence: Stored<Option<InputFence>>,
     /// The conversation shows: on Chat, or on Tasks with a task or a new one open.
     converses: Memo<bool>,
     /// A new task's conversation, which shows what it's for until it has one.
@@ -271,7 +281,19 @@ impl ChatMount {
                 _ => None,
             }
         }
-        Self::editing(mount, |m| m.visit, editors, boxed, NativeEvent::Compose)
+        let route = Self::editing(mount, |m| m.visit, editors, boxed, NativeEvent::Compose);
+        let stops = mount.map(|m| (m.visit, m.fence));
+        move |input| match input {
+            compose::Input::Stop(stop) => {
+                // With no visit to go with, a Stop does nothing, its hold's input included.
+                if let Some((visit, fence)) = stops
+                    && visit.get_untracked().is_some()
+                {
+                    fence.with(|fence| compose::press_stop(stop, fence.as_ref(), &route));
+                }
+            }
+            input => route(input),
+        }
     }
 
     /// A Needs you card's reply field's asks for the Tasks visit, as `editing` routes them.
@@ -374,6 +396,7 @@ impl Header {
         tasks: TasksState,
         host: impl Fn() -> Option<chat::Host> + 'static,
         natives: Sender<NativeEvent>,
+        fence: Stored<Option<InputFence>>,
     ) -> ChatMount {
         let navigation = self.navigation;
         let converses = computed(move || {
@@ -442,6 +465,7 @@ impl Header {
             visit,
             tasks,
             natives,
+            fence,
             converses,
             fresh,
             caught_up,

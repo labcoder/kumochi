@@ -365,9 +365,10 @@ The admission owns the replay only. Whether a build draws is its stage's: `drawi
 that `Host::REPORT` wires the Drawing role and that render's stage hosts (`kumochi_render::HOSTS`),
 or else that the launch asks the replay, whose fresh profile holds no stored drawing. So a Windows
 build of any identity, flag or not, starts the live presenter, and a release build's normal app
-draws what its model sends without ever replaying. The Mac's stage hosts nothing while render's
-`HOSTING` is false, so normal first light keeps the refuser, which credits a retained drawing and
-leaves it alone, and only first light's replay starts the presenter
+draws what its model sends without ever replaying. The Mac's stage hosts since render's `HOSTING`
+is on, so first light starts the presenter with the replay or without; were it off, normal first
+light would keep the refuser, which credits a retained drawing and leaves it alone, and only its
+replay would start the presenter
 (`app_tests::the_launch_s_mode_follows_each_system_s_shell_rows`).
 
 ```mermaid
@@ -1939,7 +1940,8 @@ sequenceDiagram
   words home, when its pair or target goes, when an accepted send overtakes it, and when Esc, Stop
   or a committed clear of Kumo's chat cancels it, since no send may follow a cancel the user saw.
   A press waiting for its pair's `TextReady`, a box's or a card's, is taken back by the same
-  cancels (`Custody::withdraw`), so neither its ticket nor a later ready sends it.
+  cancels (`Custody::withdraw`), so neither its ticket nor a later ready sends it. The box's Stop
+  takes back only the waiting send it was pressed for (`Custody::withdraw_of`, by identity).
   It is refused, its words kept, when a task starts working (`AnotherTaskWorking`), at the drain's
   deadline (`TurnBusy`), or when the drain fails for any other reason, which the drain reports as
   `HoldFailed` (a successor run's speech, a blocker that isn't speech, speech not proven, the
@@ -1960,6 +1962,35 @@ sequenceDiagram
   press; a press on Send or Stop hands the focus back to the field, since that button leaves. An
   Esc from the field that stops or clears takes the focus back too, since the pin's navigation takes
   it on Esc.
+- **Stop.** The box's Stop stops only the work it was pressed for. The press carries a `StopFor`
+  from the last composer shown: the pair, run, newest turn sent, waiting intent, drain and cover
+  permits, and two possible gestures. A released hold can still own its run while a second hold
+  waits for that run's speech to drain. The mounted route (`ChatMount::composing`) checks the
+  visit first: with none it does nothing. Otherwise `compose::press_stop` revokes the waiting
+  gesture's input, or the held gesture's when there's no waiter, through the view's `InputFence`
+  before posting. No captured audio can cross while the press waits for the pump.
+
+  Delivery drops the exact waiter, following it into custody if the drain already opened. A
+  lost visit ends only the named holds. A press for a pictured cover cancels only that permit
+  and ends the holds; a duplicate never falls through to the run. Otherwise, on the same pair,
+  `Runs::stoppable_for` requires the shown run, a turn sent by then or a named gesture's run.
+  The pump fences that run and `stop_named` stops its own drawing and speaker before `Veto::StopFor`
+  retires the matching hold and ends only that pair's claims through the pressed turn. A barge
+  or Esc can already have stopped the speaker. `HoldOwner::stop_speaker` shares one stop per
+  exact pair and run. A local stop keeps its retry budget and cannot end the pair. The pump
+  still sends any owed run stop and scene cuts, but neither that send nor retirement queues a
+  second speaker stop. A refused send still seals the pair.
+
+  The speaker can move on before the pump applies `RunEnd` or names the next run. Each settle
+  keeps coverage for a stoppable run, a retiring adoption and cuts ahead of the control stream.
+  Those early cuts belong to outstanding inputs, not a history: fewer than `MAX_PENDING_TURNS`
+  typed turns can await names, and a new hold needs its admission back through that same control
+  stream. `VoicePreviewState::Started` names a sample without a chat `RunState`. That name
+  retires older cuts but keeps the active request's own stop covered until `Finished`,
+  `Unavailable` or pair loss. A new request or pair inherits no coverage.
+  `Runs::cancel_through` cancels those turns. A cancelled turn named late owns its stop, so
+  its late commits are cancelled too. Later turns keep their words, and new holds, waiting
+  sends and covers stay. Esc keeps its own order and stops whatever moves.
 - **Held Esc.** While a drawing is shown (the presenter's, or the runs' while the panel is open)
   or Kumo speaks, the pump asks the dock's keys to hold plain Esc system-wide, as D1 does. The
   ask follows that one yes or no, even while drawings are refused, so speech holds Esc in a build

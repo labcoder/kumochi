@@ -140,6 +140,11 @@ pub struct Permit {
 }
 
 impl Permit {
+    /// Unique to the press it permits.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     /// The frame's thread; `None` starts a new task.
     pub fn target(&self) -> Option<ThreadId> {
         self.target
@@ -293,6 +298,13 @@ pub enum Told {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Veto {
     Stop,
+    /// The box's Stop: only what it was pressed for on `pair`, the claims of turns through
+    /// `through` and the hold `hold`. The waiting intent is left to [`Custody::withdraw_of`].
+    StopFor {
+        pair: u64,
+        through: u32,
+        hold: Option<GestureId>,
+    },
     Delete(ThreadId),
     ClearMain,
     Erase,
@@ -629,6 +641,16 @@ impl Custody {
         self.close_pending(|intent| intent.asking.is_none());
     }
 
+    /// The pending intent, which a Stop pressed now takes back.
+    pub fn waiting(&self) -> Option<u64> {
+        self.pending.map(|intent| intent.id)
+    }
+
+    /// The pending intent `id` closes unsent, a question's too: a newer one stays.
+    pub fn withdraw_of(&mut self, id: u64) {
+        self.close_pending(|intent| intent.id == id);
+    }
+
     /// A canned press waits for its pair: the one pending intent has no field and asks nothing.
     pub fn waits_canned(&self) -> bool {
         self.pending
@@ -815,6 +837,17 @@ impl Custody {
                 let mut told = Vec::new();
                 self.settle(&mut told);
                 return (told, self.retire(|_| true));
+            }
+            Veto::StopFor {
+                pair,
+                through,
+                hold,
+            } => {
+                self.claims.retain(|c| c.pair != pair || c.turn > through);
+                let mut told = Vec::new();
+                self.settle(&mut told);
+                let retired = hold.map_or(Retirement::NOTHING, |gesture| self.end(gesture, pair));
+                return (told, retired);
             }
             Veto::Erase => {
                 let retired = self.retire(|_| true);

@@ -659,7 +659,7 @@ pub(crate) enum Next {
     /// The message box's answer to one of its sends, or words to give back.
     Compose(chat::compose::Told),
     /// What the message box shows from the pump changed.
-    Composer(chat::compose::Composer),
+    Composer(Box<chat::compose::Composer>),
     DockPlaced(Option<DockGeometry>),
     Present(Presentation),
     PeekCopy(PeekCopy),

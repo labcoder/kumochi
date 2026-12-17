@@ -258,7 +258,8 @@ pub struct Applied {
     pub registration: Registration,
     pub input_ended: bool,
     pub hold: Option<HoldState>,
-    /// A `Stop` for a run Esc cancelled before it was named.
+    /// A `Stop` for a run cancelled before it was named, a retired hold's or a turn Esc or Stop
+    /// cancelled: it names that run alone, whose later commits are stopped.
     pub stop: Option<ControlToBrain>,
     /// Credit for held data frames this state classified.
     pub credit: u32,
@@ -326,8 +327,9 @@ struct Live {
     thread: ThreadId,
     /// The turn number and selection of the submission it answered, when it answered one.
     typed: Option<(u32, u64)>,
-    /// A hold's run: the screen watch may be showing its marks, or expecting them.
-    held: bool,
+    /// A hold's run, by its gesture: the screen watch may be showing its marks, or expecting them,
+    /// and a Stop pressed for that hold stops it.
+    held: Option<GestureId>,
     state_ended: bool,
     data_ended: bool,
 }
@@ -983,6 +985,37 @@ impl Runs {
         }
     }
 
+    /// The stoppable run, only with proof it is the work a Stop pressed for `shown`, with turns
+    /// through `newest` sent and `hold` live, was pressed for: it is the shown run, it answers a
+    /// turn sent by then, or it is that hold's.
+    pub fn stoppable_for(
+        &self,
+        shown: Option<RunId>,
+        newest: u32,
+        hold: Option<GestureId>,
+    ) -> Option<RunId> {
+        let live = self
+            .live
+            .filter(|live| self.stoppable() == Some(live.run))?;
+        let pressed = shown == Some(live.run)
+            || live.typed.is_some_and(|(turn, _)| turn <= newest)
+            || live.held.is_some_and(|held| hold == Some(held));
+        pressed.then_some(live.run)
+    }
+
+    /// Cancels the turns sent through `newest` that no run answered yet; a later turn keeps
+    /// going. The `CancelPictured` to tell when a newly cancelled one carried a picture.
+    pub fn cancel_through(&mut self, newest: u32) -> Option<ControlToBrain> {
+        let through = (self.submitted.iter())
+            .take_while(|submitted| submitted.turn <= newest)
+            .count();
+        let pictured = (self.submitted.iter().take(through))
+            .skip(self.cancelled)
+            .any(|submitted| submitted.pictured);
+        self.cancelled = self.cancelled.max(through);
+        pictured.then_some(ControlToBrain::CancelPictured { through: newest })
+    }
+
     /// The moving run, unless Esc has stopped it.
     pub fn stoppable(&self) -> Option<RunId> {
         self.live
@@ -1600,12 +1633,15 @@ impl Runs {
                     run,
                     thread,
                     typed,
-                    held: matches!(origin, Some(RunOrigin::Hold { .. })),
+                    held: match origin {
+                        Some(RunOrigin::Hold { gesture }) => Some(gesture),
+                        _ => None,
+                    },
                     state_ended: false,
                     data_ended: false,
                 };
                 if let Some(old) = self.live.replace(live) {
-                    if old.held {
+                    if old.held.is_some() {
                         self.replaced = Some(old);
                     } else {
                         self.superseded = Some(old);

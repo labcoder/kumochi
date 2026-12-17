@@ -111,6 +111,49 @@ impl Shell {
         self.apply_barge(steps, now);
     }
 
+    /// The send waiting on the drain on `pair`, by its permit.
+    pub(in crate::platform::shell) fn drain_waiting(&self, pair: u64) -> Option<u64> {
+        (self.hold.barge.typed())
+            .map(DrainSend::press)
+            .filter(|(waits_on, _)| *waits_on == pair)
+            .and_then(|(_, permit)| permit)
+    }
+
+    /// The hold recognized over speech on `pair`, waiting on its drain.
+    pub(in crate::platform::shell) fn hold_waiting(&self, pair: u64) -> Option<GestureId> {
+        (self.hold.barge.held())
+            .filter(|held| held.stamp.session == pair)
+            .map(|held| held.gesture)
+    }
+
+    /// The box's Stop gives up only the send it was pressed for, waiting on the drain on `pair`
+    /// with `permit`: a newer one keeps its place.
+    pub(in crate::platform::shell) fn drain_gave_way(
+        &mut self,
+        pair: u64,
+        permit: u64,
+        now: Instant,
+    ) {
+        if self.drain_waiting(pair) == Some(permit) {
+            let steps = self.hold.barge.drop_typed(&self.hold.gates);
+            self.apply_barge(steps, now);
+        }
+    }
+
+    /// The box's Stop ends the hold `gesture` it was pressed for while it waits on the drain, so
+    /// stopping the speech never lets it go on.
+    pub(in crate::platform::shell) fn drain_hold_gave_way(
+        &mut self,
+        pair: u64,
+        gesture: GestureId,
+        now: Instant,
+    ) {
+        if self.hold_waiting(pair) == Some(gesture) {
+            let steps = self.hold.barge.drop_hold(&self.hold.gates, Some(gesture));
+            self.apply_barge(steps, now);
+        }
+    }
+
     /// One wake for the drain, read in one pass right before it decides.
     pub(super) fn hold_resume(&mut self, now: Instant) {
         let Some(press) = self.hold.barge.press() else {

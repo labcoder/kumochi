@@ -1,7 +1,7 @@
 //! The Mac's side of the stage's system: Metal as the back end, the alpha mode and configure step
 //! a surface will use, the device's marker watch and the stage thread's one wake, Core Text's
 //! shaping for the owner side's measure, the label raster, and the registry that owns host panels
-//! on main. No Mac build opens a host window yet.
+//! on main.
 
 mod hosts;
 mod panel;

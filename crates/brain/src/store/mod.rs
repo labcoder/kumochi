@@ -70,10 +70,10 @@ pub use drawing::DrawingRecovery;
 pub use held::UnsentScreen;
 #[cfg(test)]
 pub(crate) use pages::Pages;
-pub(crate) use purge::files as purge_files;
 pub use purge::{Cancel, Copied, Leftovers, Owed, Swap};
 #[cfg(test)]
 pub(crate) use purge::{Pause, Pauses, Point};
+pub(crate) use purge::{files as purge_files, held_names};
 pub(crate) use repeat::Begun;
 pub(crate) use scenes::cleared_body;
 pub use scenes::{SceneState, SceneTarget};
@@ -423,7 +423,8 @@ impl Store {
     /// another connection holds the file busy or holds one that needs migrating
     /// ([`StoreError::Shared`]), or SQLite fails.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        if let Some(dir) = path.parent() {
+        // A held store's folder is custody's, which made it; its name may now be another's.
+        if let Some(dir) = path.parent().filter(|_| !crate::platform::store_held()) {
             std::fs::create_dir_all(dir).map_err(StoreError::Folder)?;
         }
         Self::opened(path, OpenFlags::SQLITE_OPEN_CREATE)

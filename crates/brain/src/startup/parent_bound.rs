@@ -237,11 +237,25 @@ impl Prerequisites for FirstLight {
             return Err(root_refusal());
         }
         let profile = custody.lend().ok_or_else(no_lock)?;
-        // The store opens by pathname, so a root moved from custody's held chain opens nothing.
+        let lock = custody.lock().ok_or_else(no_lock)?;
+        // A root moved from custody's held chain opens nothing, and the store is held in the folder
+        // custody holds before SQLite's first call, so a later move or a new folder at its name
+        // can't redirect it.
         if !custody.intact() {
             return Err(root_refusal());
         }
-        self.open_lent(profile, acquired)
+        let store = profile.data_dir().join(STORE_FILE);
+        if !lock.hold_store(&crate::store::held_names(&store, profile.authority_path())) {
+            return Err(root_refusal());
+        }
+        let opened = self.open_lent(profile, acquired)?;
+        // The hooks must be seen serving the store's first open; on refusal that open closes.
+        if !lock.store_observed(&store) {
+            tracing::warn!("the store's first open didn't go through custody's folder");
+            return Err(root_refusal());
+        }
+        tracing::info!("the store's first open went through custody's folder");
+        Ok(opened)
     }
 
     fn accounts(
