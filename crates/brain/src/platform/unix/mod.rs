@@ -1,4 +1,5 @@
-//! Unix product-folder admission.
+//! POSIX platform code shared by the Unix targets: the product folder, file operations,
+//! process custody and the inherited entry.
 
 use std::fs::{self as std_fs, File};
 use std::io::{self, ErrorKind};

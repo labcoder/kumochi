@@ -20,9 +20,12 @@ impl InheritedFds {
     /// Checks both descriptors as the inherited pair; needs no runtime.
     ///
     /// # Errors
-    /// As [`super::pair::adopt`].
-    pub(crate) fn adopt(self) -> Result<super::pair::InheritedPair, super::pair::PairError> {
-        super::pair::adopt(self.control, self.data)
+    /// As [`crate::platform::macos::pair::adopt`].
+    pub(crate) fn adopt(
+        self,
+    ) -> Result<crate::platform::macos::pair::InheritedPair, crate::platform::macos::pair::PairError>
+    {
+        crate::platform::macos::pair::adopt(self.control, self.data)
     }
 }
 

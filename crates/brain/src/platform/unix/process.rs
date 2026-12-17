@@ -1,4 +1,4 @@
-//! macOS custody of leaf workers. A `Job` holds every child it starts by exact pid until a
+//! POSIX custody of leaf workers. A `Job` holds every child it starts by exact pid until a
 //! terminal `waitpid`, and its reaper thread, running from `Job::new`, kills and reaps any child
 //! still alive once the last `Job` handle drops. Dormant: only test builds can make a `Job`.
 
