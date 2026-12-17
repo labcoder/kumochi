@@ -410,6 +410,25 @@ fn connections_list_github_only_from_a_settings_host() {
         0,
         "the last Settings host takes the unsent intent with it"
     );
+
+    // Retiring the Settings host, rather than leaving it, ends the intent too.
+    let (mut shell, controls) = with_panel(now);
+    shell.show(Page::Welcome(Welcome::Connect));
+    shell.connections_input(PANEL, Input::Enter(Visit::default()), now);
+    shell.connections_input(
+        Host::Welcome(shell.window),
+        Input::Enter(Visit::default()),
+        now,
+    );
+    for event in [
+        TypingEvent::Deactivated(1, Front::Other),
+        TypingEvent::Hidden(1),
+    ] {
+        shell.native(NativeEvent::Typing(event), now);
+    }
+    shell.connections_settle(now);
+    shell.apply(unlisted());
+    assert_eq!(lists(&controls), 0, "a retired Settings host takes it too");
 }
 
 const EXPIRED: &str = "This code is no longer available. Cancel and connect again for a new code.";
