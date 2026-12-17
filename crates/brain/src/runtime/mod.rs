@@ -1465,7 +1465,6 @@ impl Brain {
                 reported_cleanup = Some(pending);
             }
             let running = self.coordinator.current_run();
-            let owner = self.coordinator.owner_generation();
             let deadline = self.deadline;
             let first_pcm = self.pump.as_ref().and_then(Pump::first_pcm_deadline);
             let first_pcm_due = first_pcm.is_some_and(|due| due.at <= Instant::now());
@@ -1654,6 +1653,7 @@ impl Brain {
             };
             #[cfg(test)]
             self.control_taken(&input);
+            let owner = self.coordinator.owner_generation();
             let (handled, hold_reply_failed) = self.handle_held(input, owner, &mut link);
             let Some(effects) = handled else {
                 if hold_reply_failed {

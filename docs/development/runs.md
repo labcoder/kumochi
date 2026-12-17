@@ -305,11 +305,15 @@ can be repeated and copies its words ([store](store.md#repeats)). While another 
 that begin is written first and the run keeps running: the store's answer decides, so a refused
 repeat stops nothing. Once the store accepts it, the live run ends `Interrupted(Replaced)` and
 the repeat is built and named after it, its engine starting only once that outcome is queued.
-A refusal answers the turn as a refusal with nothing current does: the row reads
-`NotRepeatable` for a message that can't be repeated. A repeat carries no screenshot.
+A refusal of that written begin answers the turn as a refusal with nothing current
+does: the row reads `NotRepeatable` for a message that can't be repeated. A repeat that
+starts with nothing current is an ordinary turn, so the store's refusal fails its run
+instead. A repeat carries no screenshot.
 
 A hold can't start while a repeat is admitting (`HoldFailure::Busy`), and a pending hold is
-cancelled when the owner changes. A typed turn is refused while a repeat is admitting. A `Stop`
+cancelled when a turn takes the owner or the run it would replace moves to another; a run
+that merely ends leaves it pending, and its submit answers a pin that moved. A typed turn is
+refused while a repeat is admitting. A `Stop`
 of the live run ends it, and the admitted repeat still starts; the shell's cancel of its sent
 repeat stops it once it's named.
 
@@ -323,8 +327,7 @@ first: `Superseded`), that the selection hasn't moved and that the page still of
 (`Unrepeatable`). That last check narrows the case above to a page read before its message was
 repeated. The repeat goes on the submitted turns with no words, so a refusal gives nothing back
 to the box; its run's first state settles it, and a `TurnRefused` leaves its reason on the
-message's row. The store's `NotRepeatable` answers the turn as a refusal, and the row shows
-it as an unrepeatable message.
+message's row.
 The live `Runs::retry` of a failed run's typed text is separate and unchanged.
 
 ## Ids and staleness

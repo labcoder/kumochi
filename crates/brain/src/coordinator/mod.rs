@@ -1262,13 +1262,14 @@ impl Coordinator {
     }
 
     /// How many owner changes happened, so a watcher can notice one.
-    pub(crate) const fn owner_generation(&self) -> u64 {
-        self.current.generation()
-    }
-
     /// Whether a repeat is waiting for the store, so no hold may start.
     pub(crate) fn owner_admitting(&self) -> bool {
         self.current.repeat().is_some()
+    }
+
+    /// How many owner changes happened, so a watcher can notice one.
+    pub(crate) const fn owner_generation(&self) -> u64 {
+        self.current.generation()
     }
 
     /// The run in flight, if any.

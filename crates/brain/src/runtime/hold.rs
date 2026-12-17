@@ -499,18 +499,33 @@ impl Brain {
         }
     }
 
-    /// Handles `input`, then cancels a pending hold if the owner changed since `owner`: any
-    /// owner change ends the choice the hold was pinned to, not only a direct turn. Returns the
-    /// effects, and whether the hold's answer couldn't be queued.
+    /// Handles `input`, then cancels a pending hold if a turn took the owner since `owner`
+    /// (even one later refused) or if the choice it was pinned to moved to another run. A run
+    /// that merely ends, a deadline, a stall or a Stop leaves it pending, and `submit_hold`
+    /// answers a pin that moved before it can start. Returns the effects, and whether the
+    /// hold's answer couldn't be queued.
     pub(super) fn handle_held(
         &mut self,
         input: Input,
         owner: u64,
         link: &mut Link<'_, '_>,
     ) -> (Option<Vec<Effect>>, bool) {
+        let direct = matches!(
+            input,
+            Input::Turn { .. }
+                | Input::TypedPicture(_)
+                | Input::ReplaceTask { .. }
+                | Input::Repeat { .. }
+                | Input::Ask { .. }
+        );
         let handled = self.handle(input);
-        let failed = self.coordinator.owner_generation() != owner
-            && self.hold_end(HoldStatus::Cancelled, link).is_err();
+        let moved = self
+            .holds
+            .pending
+            .as_ref()
+            .is_some_and(|hold| self.coordinator.hold_pin_moved(hold.snapshot.as_ref()));
+        let took_owner = direct && self.coordinator.owner_generation() != owner;
+        let failed = (moved || took_owner) && self.hold_end(HoldStatus::Cancelled, link).is_err();
         (handled, failed)
     }
 

@@ -2182,10 +2182,10 @@ fn a_delete_counts_the_turns_queued_before_it_and_runs_settle_the_brain_s_answer
     // refuses T's turn. Each frame is taken before the next is written.
     frame::write(&mut &*link.data, &text(1, "a"), Pipe::Data).expect("written");
     let held = next(&events);
-    let LinkEvent::Data { bytes, .. } = &held else {
-        panic!("U's text, got {held:?}");
+    let bytes = match &held {
+        LinkEvent::Data { bytes, .. } => *bytes,
+        other => panic!("U's text, got {other:?}"),
     };
-    let bytes = *bytes;
     assert_eq!(
         apply(&mut runs, handle, held),
         0,
@@ -2220,16 +2220,11 @@ fn a_delete_counts_the_turns_queued_before_it_and_runs_settle_the_brain_s_answer
     assert_eq!(credit, [bytes, 0, 0, 0], "the held text's credit, once");
     assert!(!runs.holds_for_tests(t));
     assert!(runs.working(), "U's data hasn't ended");
+    let shown = runs.shown().expect("U's text is shown");
+    assert_eq!(shown.text, "a");
     assert_eq!(
-        runs.shown(),
-        Some(&Shown {
-            run: RunId(1),
-            thread: Some(u),
-            text: "a".to_owned(),
-            cut: false,
-            done: true,
-            ..crate::runs::Shown::ended(1)
-        })
+        (shown.run, shown.thread, shown.cut, shown.done),
+        (RunId(1), Some(u), false, true)
     );
     session.grant(bytes);
     assert_eq!(

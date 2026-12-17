@@ -24,6 +24,9 @@ pub(super) struct Deleting {
     /// How many submits this connection's shell sent before the delete; `None` until a
     /// connection after the one that sent it names it again.
     watermark: Option<u32>,
+    /// The newest run the shell was told about in this thread when the delete started: an
+    /// answer never fences below it, even after its ending is released.
+    named: Option<RunId>,
     /// A lease still carries the thread, so its op isn't sent yet.
     held: bool,
 }
@@ -552,6 +555,7 @@ impl Coordinator {
         self.deleting.push(Deleting {
             thread,
             watermark: Some(after_turns),
+            named: self.newest_named(thread),
             held,
         });
         self.fence_mcp(effects);
@@ -574,7 +578,9 @@ impl Coordinator {
             .iter()
             .position(|entry| entry.thread == thread)
             .ok_or(Stale)?;
-        let Deleting { watermark, .. } = self.deleting.remove(at);
+        let Deleting {
+            watermark, named, ..
+        } = self.deleting.remove(at);
         if watermark.is_none() {
             self.crossed.push(thread);
         }
@@ -591,17 +597,7 @@ impl Coordinator {
         }
         self.drawing_deleted(thread, effects);
         // Before the runs retire: a turn still held behind an older outcome has no row yet.
-        // A run the shell was never told about, like a repeat's store-only settlement, isn't
-        // named work: fencing it would cross runs the shell still knows.
-        let named = self
-            .current
-            .owned()
-            .chain(&self.ending)
-            .filter(|run| {
-                run.thread == thread && run.ending.as_ref().is_none_or(|ending| !ending.unnamed)
-            })
-            .map(|run| run.id)
-            .max();
+        let named = self.newest_named(thread).max(named);
         if let Some(before) = watermark {
             self.fence_turns(thread, before, effects);
         }
@@ -651,6 +647,19 @@ impl Coordinator {
             false
         });
         Ok(())
+    }
+
+    /// The newest run the shell was told about in `thread`: a run that was never named, like a
+    /// repeat's store-only settlement, doesn't count.
+    fn newest_named(&self, thread: ThreadId) -> Option<RunId> {
+        self.current
+            .owned()
+            .chain(&self.ending)
+            .filter(|run| {
+                run.thread == thread && run.ending.as_ref().is_none_or(|ending| !ending.unnamed)
+            })
+            .map(|run| run.id)
+            .max()
     }
 
     fn fence_turns(&mut self, thread: ThreadId, before: u32, effects: &mut Vec<Effect>) {

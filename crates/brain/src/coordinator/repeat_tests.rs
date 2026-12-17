@@ -290,14 +290,12 @@ fn a_delete_of_the_repeats_thread_answers_its_stored_begin_and_never_builds_it()
     assert_eq!(core.current_run(), Some(other), "the live run is untouched");
 }
 
-/// Pins the coordinator contract the runtime's hold cancel reads: admission changes the owner
-/// generation while the live run stays the same, and a refusal changes nothing. The runtime
-/// comparison itself is one line and isn't exercised here.
+/// The Kumo to task case: a repeat sent to a task while Kumo's own run is live is admitted
+/// behind it, and the typed turn after it is refused by the repeat gate alone.
 #[test]
-fn admitting_a_repeat_changes_the_owner_generation_without_changing_the_run() {
+fn admitting_a_repeat_leaves_the_live_run_current_and_a_refused_turn_changes_nothing() {
     let main = ThreadId(1);
     let mut core = Coordinator::ready_for_tests(main, T, R, Vec::new());
-    // Kumo's own run: no consent is needed for a repeat sent elsewhere.
     core.handle(Input::Turn {
         turn: 1,
         thread: Some(main),
@@ -316,6 +314,7 @@ fn admitting_a_repeat_changes_the_owner_generation_without_changing_the_run() {
     .expect("the repeat is admitted");
     assert_ne!(core.owner_generation(), before, "the owner changed");
     assert_eq!(core.current_run(), Some(other), "but not the live run");
+    assert!(core.owner_admitting(), "the repeat is admitting");
     let admitted = core.owner_generation();
     // Only the repeat gate refuses this typed turn: Kumo's run needs no replacement consent.
     assert_eq!(
@@ -330,11 +329,13 @@ fn admitting_a_repeat_changes_the_owner_generation_without_changing_the_run() {
             reason: None,
         })]),
     );
+    assert_eq!(core.current_run(), Some(other), "still unchanged");
     assert_eq!(
         core.owner_generation(),
         admitted,
         "a refused turn is no owner change"
     );
+    assert!(core.owner_admitting(), "the refused turn left the repeat");
 }
 
 #[test]
@@ -549,4 +550,48 @@ fn a_deleted_repeats_thread_never_fences_the_live_run_it_did_not_name() {
         "the fence stops below the live run: {last:?} against {other:?}"
     );
     assert_eq!(core.current_run(), Some(other), "the live run is untouched");
+}
+
+#[test]
+fn a_delete_never_fences_below_a_run_it_already_named() {
+    let mut core =
+        Coordinator::ready_for_tests(kumochi_protocol::message::ThreadId(1), T, R, Vec::new());
+    let other = other_run(&mut core);
+    core.handle(Input::TurnStored { run: other })
+        .expect("the other turn is stored");
+    let working = core.working_task().expect("another thread works");
+    let repeat_run = RunId(other.0 + 1);
+    core.handle(repeat_turn(2, Some(working)))
+        .expect("the repeat is admitted");
+    core.handle(Input::TurnStored { run: repeat_run })
+        .expect("the repeat is promoted and named");
+    assert_eq!(core.current_run(), Some(repeat_run));
+    core.handle(Input::Delete {
+        thread: T,
+        after_turns: 0,
+        resend: false,
+    })
+    .expect("the delete is sent");
+    // The named repeat ends, and its ending is stored and released before the delete's own
+    // answer arrives.
+    core.handle(Input::RunStored { run: repeat_run })
+        .expect("the named run is stored");
+    let effects = core
+        .handle(Input::Deleted {
+            thread: T,
+            outcome: Deleted::Removed,
+            last_run: Some(RunId(9)),
+        })
+        .expect("the thread is removed");
+    let last = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Control(ControlToShell::ThreadDeleted { last_run, .. }) => *last_run,
+            _ => None,
+        })
+        .expect("the delete is answered");
+    assert!(
+        last >= repeat_run,
+        "the fence keeps the run the delete already named: {last:?} against {repeat_run:?}"
+    );
 }
