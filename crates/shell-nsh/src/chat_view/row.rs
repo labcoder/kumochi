@@ -403,6 +403,7 @@ fn cause(cause: HistoryFailureCause) -> (Text, Option<Text>) {
             Text::ChatCauseClaudeSignedOut,
             Some(Text::AccountSignInAgain),
         ),
+        HistoryFailureCause::LiveBudgetSpent => (Text::ChatCauseLiveBudgetSpent, None),
     }
 }
 

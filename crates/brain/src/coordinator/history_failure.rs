@@ -44,6 +44,10 @@ pub(super) fn from_finish(key: BuildKey, run: &Run, finish: &Finish) -> Failure 
             (cause, http_rejection(error.status()))
         }
         EngineFailure::ClaudeSignedOut { .. } => (HistoryFailureCause::ClaudeCodeSignedOut, None),
+        EngineFailure::Stream(Responses::Spent) => (
+            HistoryFailureCause::LiveBudgetSpent,
+            Some(DeliveryProof::NotSent),
+        ),
         _ => return Failure::Engine,
     };
     let first = match first {
@@ -85,8 +89,13 @@ pub(super) fn from_evidence(
     Failure::Connection(HistoryFailure { cause, delivery })
 }
 
-/// The delivery a cause keeps when nothing proves it: a usage limit is the account's state,
-/// whatever became of the request, so it's saved as `Unproven`; any other cause stays generic.
+/// The delivery a cause keeps when nothing proves it: a usage limit and a spent budget are
+/// session state, whatever became of the request, so they're saved as `Unproven`; any other
+/// cause stays generic.
 fn unproven(cause: HistoryFailureCause) -> Option<DeliveryProof> {
-    (cause == HistoryFailureCause::ChatGptUsageLimit).then_some(DeliveryProof::Unproven)
+    matches!(
+        cause,
+        HistoryFailureCause::ChatGptUsageLimit | HistoryFailureCause::LiveBudgetSpent
+    )
+    .then_some(DeliveryProof::Unproven)
 }

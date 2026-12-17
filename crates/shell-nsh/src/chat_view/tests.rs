@@ -3002,6 +3002,11 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
             "I’ve been signed out of Claude Code.",
             Some("Sign in again"),
         ),
+        (
+            HistoryFailureCause::LiveBudgetSpent,
+            "The test request budget for this session is used up. Relaunch to reset it.",
+            None,
+        ),
     ] {
         let mut m = stored(&[(not_accepted(cause), MINE)]);
         let mut expected = vec!["Copy", "Jan 1, 1970", MINE, "Not delivered", sentence];
