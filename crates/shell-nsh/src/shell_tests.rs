@@ -590,6 +590,7 @@ pub(in crate::platform) fn settings_at(generation: u64, position: DockPosition) 
             appearance: kumochi_protocol::message::AppearanceSettings::default(),
             microphone: None,
             warn_on_working_quit: true,
+            help_instructions: None,
         },
         answer: false,
     }

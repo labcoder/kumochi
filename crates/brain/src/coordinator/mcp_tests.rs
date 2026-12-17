@@ -76,6 +76,7 @@ fn built_from(key: BuildKey, tools: Vec<ToolSchema>, sources: Vec<ThreadId>) -> 
             user: None,
             choice: None,
             connection: ConnectionTag(0),
+            help_instructions: None,
         }),
         result: Ok(Built {
             request: crate::context::ModelRequest {

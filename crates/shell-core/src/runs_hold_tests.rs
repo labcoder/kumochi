@@ -707,7 +707,6 @@ fn refused_turn_keeps_thinking_hold(other: CompetingTurn) {
                 runs.decide_repeat(
                     Admission::Proceed,
                     |offered| (offered == event).then_some(RepeatHow::TryAgain),
-                    None,
                     send,
                 ) == RepeatDecision::Refused(RepeatRefusal::Busy)
             }

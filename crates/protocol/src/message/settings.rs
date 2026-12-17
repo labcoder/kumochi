@@ -105,6 +105,86 @@ name! {
     MicrophoneId, 1024
 }
 
+/// The most characters the help instructions may hold.
+///
+/// [guess] A page of text: long enough for a language, a tone and a few rules, short enough
+/// that every request of every round carries it without crowding the conversation's bound.
+pub const MAX_HELP_CHARS: usize = 2000;
+
+/// Why help instructions were refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum HelpError {
+    /// Nothing but whitespace.
+    #[error("the text is empty")]
+    Empty,
+    /// More characters than [`MAX_HELP_CHARS`].
+    #[error("the text is too long")]
+    TooLong,
+    /// A control character other than a line break or tab.
+    #[error("the text has a control character")]
+    Control,
+}
+
+/// What the person wrote about how the assistant should help them ("How Kumo should help" in
+/// Settings): free text, several lines allowed, at most [`MAX_HELP_CHARS`] characters. It joins
+/// every model request's instructions, and its `Debug` prints only a length, since it's the
+/// person's own words.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct HelpInstructions(String);
+
+impl HelpInstructions {
+    /// Checks `text`: `\r\n` and `\r` become line breaks, every other control character
+    /// besides `\n` and `\t` is refused (even one trimming would hide), then the text is
+    /// trimmed, not empty, and at most [`MAX_HELP_CHARS`] characters.
+    ///
+    /// # Errors
+    /// [`HelpError`] says which part of the rule it breaks.
+    pub fn new(text: &str) -> Result<Self, HelpError> {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        if text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+        {
+            return Err(HelpError::Control);
+        }
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(HelpError::Empty);
+        }
+        if text.chars().count() > MAX_HELP_CHARS {
+            return Err(HelpError::TooLong);
+        }
+        Ok(Self(text.to_owned()))
+    }
+
+    /// The instructions' text, trimmed as they were built.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for HelpInstructions {
+    type Error = HelpError;
+
+    fn try_from(text: String) -> Result<Self, HelpError> {
+        Self::new(&text)
+    }
+}
+
+impl From<HelpInstructions> for String {
+    fn from(help: HelpInstructions) -> String {
+        help.0
+    }
+}
+
+impl fmt::Debug for HelpInstructions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "HelpInstructions(len={})", self.0.chars().count())
+    }
+}
+
 /// An edge of the work area.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -330,6 +410,10 @@ pub enum SettingsOp {
     SetMicrophone(Option<MicrophoneId>),
     /// Save whether quitting while work is active requires a warning.
     SetWarnOnWorkingQuit(bool),
+    /// Save the person's own instructions for how the assistant should help them, or clear
+    /// them. An older brain ends the connection on this tag (an unknown variant), and every
+    /// later change with it.
+    SetHelpInstructions(Option<HelpInstructions>),
 }
 
 impl SettingsOp {
@@ -361,7 +445,8 @@ impl SettingsOp {
             | Self::SetBackdrop(_)
             | Self::SetKumoRate(_)
             | Self::SetMicrophone(_)
-            | Self::SetWarnOnWorkingQuit(_) => false,
+            | Self::SetWarnOnWorkingQuit(_)
+            | Self::SetHelpInstructions(_) => false,
         }
     }
 }
@@ -436,6 +521,10 @@ pub struct SettingsView {
     pub microphone: Option<MicrophoneId>,
     /// Whether the shell warns before quitting while work is active.
     pub warn_on_working_quit: bool,
+    /// The person's own instructions for how the assistant should help them; empty is none.
+    /// Appended last so an older shell reads it as trailing bytes and refuses the view, never
+    /// misreads an earlier field.
+    pub help_instructions: Option<HelpInstructions>,
 }
 
 /// The most frames a second Kumo draws. The shell paces to the display, so the rate it runs at
@@ -549,6 +638,7 @@ mod tests {
             appearance: crate::message::AppearanceSettings::default(),
             microphone: None,
             warn_on_working_quit: super::DEFAULT_WARN_ON_WORKING_QUIT,
+            help_instructions: None,
         }
     }
 
@@ -610,7 +700,7 @@ mod tests {
             (
                 wire_view(),
                 [1, b'K', 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
-                &[0, 0, 2, 0, 0, 1][..],
+                &[0, 0, 2, 0, 0, 1, 0][..],
             ),
             (
                 SettingsView {
@@ -625,10 +715,14 @@ mod tests {
                     },
                     microphone: Some(super::MicrophoneId::new("{a}").unwrap()),
                     warn_on_working_quit: false,
+                    help_instructions: Some(super::HelpInstructions::new("Hola\ny tu").unwrap()),
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0],
-                &[1, 2, 1, 24, 1, 1, 1, 1, 3, b'{', b'a', b'}', 0],
+                &[
+                    1, 2, 1, 24, 1, 1, 1, 1, 3, b'{', b'a', b'}', 0, 1, 9, b'H', b'o', b'l', b'a',
+                    10, b'y', b' ', b't', b'u',
+                ],
             ),
             (
                 SettingsView {
@@ -645,7 +739,7 @@ mod tests {
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1],
-                &[2, 2, 0, 0, 0, 1],
+                &[2, 2, 0, 0, 0, 1, 0],
             ),
             (
                 SettingsView {
@@ -653,7 +747,7 @@ mod tests {
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
-                &[3, 0, 2, 0, 0, 1],
+                &[3, 0, 2, 0, 0, 1, 0],
             ),
         ] {
             for (tag, suffix, message) in [
@@ -737,6 +831,67 @@ mod tests {
         }
         assert!(postcard::from_bytes::<SettingsOp>(&[22]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[22, 2]).is_err());
+    }
+
+    #[test]
+    fn help_instructions_are_appended_bounded_and_redacted() {
+        use super::{HelpError, HelpInstructions, MAX_HELP_CHARS, SettingsOp};
+
+        assert_eq!(
+            postcard::to_allocvec(&SettingsOp::SetHelpInstructions(None)).unwrap(),
+            [23, 0]
+        );
+        let help = HelpInstructions::new("Hola").unwrap();
+        let op = SettingsOp::SetHelpInstructions(Some(help));
+        assert_eq!(
+            postcard::to_allocvec(&op).unwrap(),
+            [23, 1, 4, b'H', b'o', b'l', b'a']
+        );
+        assert_eq!(
+            postcard::from_bytes::<SettingsOp>(&[23, 1, 4, b'H', b'o', b'l', b'a']).unwrap(),
+            op
+        );
+        assert!(postcard::from_bytes::<SettingsOp>(&[23, 1, 0]).is_err());
+
+        assert_eq!(HelpInstructions::new(""), Err(HelpError::Empty));
+        assert_eq!(HelpInstructions::new(" \n\t "), Err(HelpError::Empty));
+        assert_eq!(HelpInstructions::new("a\0b"), Err(HelpError::Control));
+        // Both Windows and old Mac line endings become line breaks, before anything is trimmed.
+        assert_eq!(HelpInstructions::new("a\r\nb").unwrap().as_str(), "a\nb");
+        assert_eq!(HelpInstructions::new("a\rb").unwrap().as_str(), "a\nb");
+        // A control character trimming would hide is still refused.
+        assert_eq!(HelpInstructions::new("\u{c}hello"), Err(HelpError::Control));
+        assert_eq!(
+            HelpInstructions::new("hello\u{85}"),
+            Err(HelpError::Control)
+        );
+        assert_eq!(HelpInstructions::new("\u{b}"), Err(HelpError::Control));
+        assert_eq!(
+            HelpInstructions::new("  line one\n\tline two  ")
+                .unwrap()
+                .as_str(),
+            "line one\n\tline two"
+        );
+        let longest = "é".repeat(MAX_HELP_CHARS);
+        assert_eq!(HelpInstructions::new(&longest).unwrap().as_str(), longest);
+        assert_eq!(
+            HelpInstructions::new(&format!("{longest}é")),
+            Err(HelpError::TooLong)
+        );
+        let bytes = postcard::to_allocvec(&format!("{longest}é")).unwrap();
+        assert!(postcard::from_bytes::<HelpInstructions>(&bytes).is_err());
+
+        let marked = HelpInstructions::new("Zebra-7731").unwrap();
+        let printed = format!(
+            "{marked:?} {:?}",
+            SettingsOp::SetHelpInstructions(Some(marked.clone()))
+        );
+        assert!(!printed.contains("Zebra-7731"), "{printed}");
+        assert_eq!(
+            printed,
+            "HelpInstructions(len=10) SetHelpInstructions(Some(HelpInstructions(len=10)))"
+        );
+        assert!(!op.changes_hold_consent());
     }
 
     #[test]
