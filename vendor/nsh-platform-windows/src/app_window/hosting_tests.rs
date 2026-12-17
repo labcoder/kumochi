@@ -15,8 +15,8 @@ use super::*;
 #[cfg(feature = "test-support")]
 use crate::shader::host::fail_visual_waits_for_test;
 use crate::shader::host::{
-    bitmaps_for_test, host_for_test, presented_for_test, promoting_for_test, serial_for_test,
-    target_visual_for_test, unpresented_promote_for_test, visual_shown_for_test,
+    bitmaps_for_test, commit_for_test, host_for_test, presented_for_test, promoting_for_test,
+    serial_for_test, target_visual_for_test, unpresented_promote_for_test, visual_shown_for_test,
 };
 
 const WINDOW: NodeId = 96;
@@ -331,6 +331,8 @@ fn a_hidden_window_ends_its_fills_hosting() {
 /// The reference lives in the visual's content, and the visual lives only as
 /// long as the portal or the composition tree holds it: this test keeps the
 /// visual itself, so a release it sees is the end's and not the teardown's.
+/// DirectComposition applies content changes on commit, so the test commits
+/// after setting it and waits for the count the compositor keeps.
 #[test]
 #[ignore = "requires a GPU and its shader device; run cargo test -p nsh-platform-windows --lib a_hidden_window_lets_go_of_its_fills_swap_chain -- --ignored"]
 fn a_hidden_window_lets_go_of_its_fills_swap_chain() {
@@ -346,7 +348,8 @@ fn a_hidden_window_lets_go_of_its_fills_swap_chain() {
     let alone = references(&swap);
     // SAFETY: the live visual and swap chain this test owns.
     unsafe { visual.SetContent(&swap) }.expect("the visual shows the swap chain");
-    let held = references(&swap);
+    commit_for_test(&w.fill);
+    let held = references_until(&swap, |count| count > alone);
     assert!(
         held > alone,
         "the visual holds a reference while it shows the swap chain: {held} against {alone}"
@@ -355,12 +358,29 @@ fn a_hidden_window_lets_go_of_its_fills_swap_chain() {
     release_surface(&w.window);
     assert_eq!(w.host(), "drawn");
 
-    let left = references(&swap);
+    let left = references_until(&swap, |count| count <= alone);
     assert_eq!(
-        left + 1,
-        held,
-        "ending the fill released the visual's reference to its swap chain"
+        left, alone,
+        "ending the fill released the visual's reference to its swap chain: {left} against {alone}"
     );
+}
+
+/// The COM reference count of `swap` once `reached` holds for it, or after
+/// two seconds: a committed content change is applied by the compositor,
+/// which may finish after the call that asked for it.
+fn references_until(
+    swap: &windows::Win32::Graphics::Dxgi::IDXGISwapChain1,
+    reached: impl Fn(u32) -> bool,
+) -> u32 {
+    let mut seen = references(swap);
+    for _ in 0..200 {
+        if reached(seen) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        seen = references(swap);
+    }
+    seen
 }
 
 /// The COM reference count of `swap`, read by taking one reference and
