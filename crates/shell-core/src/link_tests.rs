@@ -96,6 +96,7 @@ fn correlation_keys_cross_real_control_frames_into_the_runs_owner() {
         &ControlToShell::TurnRefused {
             turn: 1,
             thread: Some(ThreadId(1)),
+            reason: Some(ErrorKey::NotRepeatable.into()),
         },
         Pipe::Control,
     )
@@ -104,6 +105,7 @@ fn correlation_keys_cross_real_control_frames_into_the_runs_owner() {
         generation,
         turn,
         thread,
+        reason,
     } = next(&events)
     else {
         panic!("identified refusal");
@@ -111,7 +113,8 @@ fn correlation_keys_cross_real_control_frames_into_the_runs_owner() {
     assert_eq!(generation, session.generation());
     assert_eq!(turn, 1);
     assert_eq!(thread, Some(ThreadId(1)));
-    runs.refused(turn, thread);
+    assert_eq!(reason, Some(ErrorKey::NotRepeatable.into()));
+    runs.refused(turn, thread, reason.as_ref());
     let (applied, _) = runs.apply_run_state(
         RunId(11),
         ThreadId(1),
@@ -2028,7 +2031,7 @@ fn apply(runs: &mut Runs, handle: &LinkHandle, event: LinkEvent) -> u32 {
             credit
         }
         LinkEvent::TurnRefused { turn, thread, .. } => {
-            runs.refused(turn, thread);
+            runs.refused(turn, thread, None);
             0
         }
         other => panic!("unexpected {other:?}"),
@@ -2148,6 +2151,10 @@ fn clear_carries_the_transport_submit_frontier_and_echoes_the_originating_sessio
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: each answer is asserted in the order the shell reads it"
+)]
 fn a_delete_counts_the_turns_queued_before_it_and_runs_settle_the_brain_s_answers() {
     let (t, u, v) = (ThreadId(9), ThreadId(3), ThreadId(5));
     let link = attended("delete-history");
@@ -2179,10 +2186,10 @@ fn a_delete_counts_the_turns_queued_before_it_and_runs_settle_the_brain_s_answer
     // refuses T's turn. Each frame is taken before the next is written.
     frame::write(&mut &*link.data, &text(1, "a"), Pipe::Data).expect("written");
     let held = next(&events);
-    let LinkEvent::Data { bytes, .. } = &held else {
-        panic!("U's text, got {held:?}");
+    let bytes = match &held {
+        LinkEvent::Data { bytes, .. } => *bytes,
+        other => panic!("U's text, got {other:?}"),
     };
-    let bytes = *bytes;
     assert_eq!(
         apply(&mut runs, handle, held),
         0,
@@ -2198,6 +2205,7 @@ fn a_delete_counts_the_turns_queued_before_it_and_runs_settle_the_brain_s_answer
         ControlToShell::TurnRefused {
             turn: 2,
             thread: Some(t),
+            reason: None,
         },
         run_state(1, u, Phase::Done, None),
     ];
@@ -2224,7 +2232,7 @@ fn a_delete_counts_the_turns_queued_before_it_and_runs_settle_the_brain_s_answer
             text: "a".to_owned(),
             cut: false,
             done: true,
-            ..crate::runs::Shown::ended(1)
+            ..Shown::ended(1)
         })
     );
     session.grant(bytes);

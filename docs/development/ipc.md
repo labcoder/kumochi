@@ -845,7 +845,7 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   `SettingsOp::SetHelpInstructions` appends tag 23, and `SettingsView.help_instructions` follows
   the working-quit warning in both settings snapshots. An older brain ends the connection on the
   unknown tag instead of reading it as another setting, and the existing build check refuses a
-  mixed pair first. The settings exchanges still carry only name and length in KTAP v2.
+  mixed pair first. The settings exchanges still carry only name and length in KTAP v3.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
   Greeting at 4–6, then Voice at 7. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.
@@ -969,11 +969,13 @@ The pipe tap records only the operation and length. See [Reply mood](reply-mood.
 sends a stored message again as a new turn ([runs](runs.md#repeating-a-message)). It carries
 ids only: the brain reads the words from the store, and no screenshot goes. It's counted and
 answered like `TextSubmit`, with one run state or one `TurnRefused`, in the same FIFO of turns.
-`working` is `None` from the shell now: a repeat never stops a task, and one pressed while a
-task works is refused as `TaskWorking` instead of being asked about. A queued (audio-registration) pair
+`working` is the task the shell says is working. While another run is live, the brain admits the
+repeat behind it and stops that run only when the store accepts the repeat; a refused repeat
+stops nothing. The shell still sends `None` and refuses a press while a task works as
+`TaskWorking`. A queued (audio-registration) pair
 admits it as it admits `TextSubmit`: after its registration, through the same turn queue.
 `RepeatHow` is `TryAgain` (0) or `AskAgain` (1). A turn the store
-can't repeat fails its run with the appended `ErrorKey::NotRepeatable` (tag 59).
+can't repeat is answered with the appended `ErrorKey::NotRepeatable` (tag 59).
 
 History pages append `PageEventKind::Repeated { how, failure, screen }` (tag 12) for a failed
 user turn that a later turn repeated. It carries the failure and screen the turn was stored
@@ -986,7 +988,7 @@ side's data reader stops, which ends the connection (the brain's `data pipe fail
 `link/reader.rs`). Nothing reads it as a neighbouring kind. Mixed builds don't get that
 far anyway, because the handshake refuses a different build id first, and data traffic between
 builds isn't promised ([CONTRIBUTING](../../CONTRIBUTING.md)). The pipe tap names `Repeat` but
-records no fields, and it never records pages, so no recording format changes.
+records no fields, and it never records pages, so these messages add nothing to a recording.
 
 `DeliveryProof::Unproven` (tag 3) is appended for a saved failure whose cause is known but whose
 delivery nothing proves: any usage limit nothing ties to delivery, such as one refused before the
@@ -1218,7 +1220,7 @@ readers can skip their fields. Neither bootstrap messages nor existing recorded 
 |---|---|---|
 | `DeleteThread` | Control, shell to brain | `thread`, `after_turns` (the `TextSubmit`s this connection queued before it), `resend` |
 | `ThreadDeleted` | Control, brain to shell | `thread`, `outcome` (`NotHidden`, `Hidden` or `Removed`), `last_run` |
-| `TurnRefused` | Control, brain to shell | `turn` and the `thread` the refused submit named |
+| `TurnRefused` | Control, brain to shell | `turn`, the `thread` the refused submit named, and the store's `reason` when it refused the turn (absent otherwise) |
 | `ScenesRemoved` | Data, brain to shell | the deleted thread's visible scenes |
 
 ```mermaid

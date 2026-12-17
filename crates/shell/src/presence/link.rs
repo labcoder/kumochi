@@ -255,8 +255,13 @@ impl Presence {
                 | LinkEvent::HistoryCleanupPending { .. }
                 | LinkEvent::VoicePreview { .. }
                 | LinkEvent::VoicePreviewReady { .. } => {}
-                LinkEvent::TurnRefused { turn, thread, .. } => {
-                    if let Some(restore) = self.runs.refused(turn, thread) {
+                LinkEvent::TurnRefused {
+                    turn,
+                    thread,
+                    reason,
+                    ..
+                } => {
+                    if let Some(restore) = self.runs.refused(turn, thread, reason.as_ref()) {
                         self.restore_submitted_draft(restore, cx);
                     }
                     self.sync_deletes(cx);

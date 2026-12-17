@@ -1113,6 +1113,7 @@ mod tests {
             shell(&ControlToShell::TurnRefused {
                 turn: 1,
                 thread: None,
+                reason: None,
             }),
             bare(Direction::ToShell, "CaptureDone"),
         ];
