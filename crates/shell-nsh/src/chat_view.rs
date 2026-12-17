@@ -181,8 +181,9 @@ impl Conversation {
         }
     }
 
-    /// The previews `key`'s answer shows, by URL.
+    /// The previews `key`'s answer shows, by URL: read again when the chat's version moves.
     pub(crate) fn previews(self, key: RowKey) -> Vec<(String, PreviewShown)> {
+        self.version.get();
         self.chat.with(|chat| chat.previews(key))
     }
 

@@ -3,7 +3,7 @@
 use std::cell::{Ref, RefCell, RefMut};
 use std::fmt;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{
@@ -40,7 +40,7 @@ mod model;
 pub(crate) mod pick;
 #[path = "chat/preview.rs"]
 mod preview;
-pub(crate) use preview::{PreviewShown, previewable};
+pub(crate) use preview::{PreviewShown, host, previewable};
 #[path = "chat/screen_send.rs"]
 mod screen_send;
 #[path = "chat/tasks.rs"]
@@ -55,25 +55,31 @@ pub(crate) enum Host {
 #[derive(Clone)]
 pub(crate) struct Visit {
     host: Host,
-    identity: Arc<()>,
+    id: usize,
 }
 
 impl Visit {
     pub(crate) fn new(host: Host) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
         Self {
             host,
-            identity: Arc::default(),
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
         }
     }
 
     pub(crate) fn host(&self) -> Host {
         self.host
     }
+
+    /// What tells two visits apart: one per Visit value.
+    pub(crate) fn id(&self) -> usize {
+        self.id
+    }
 }
 
 impl PartialEq for Visit {
     fn eq(&self, other: &Self) -> bool {
-        self.host == other.host && Arc::ptr_eq(&self.identity, &other.identity)
+        self.host == other.host && self.id == other.id
     }
 }
 
@@ -540,12 +546,7 @@ impl Chat {
     }
 
     pub(crate) fn reading_life(&self) -> Option<(u64, ThreadId)> {
-        let model = self.0.borrow();
-        let (threads, _) = model.member();
-        threads
-            .open
-            .filter(|_| threads.online())
-            .map(|thread| (model.retired_at, thread))
+        self.0.borrow().reading()
     }
 
     /// Borrows the history preview without projecting the list or copying the body.
@@ -715,8 +716,9 @@ impl Chat {
         due
     }
 
-    /// The brain cleared Kumo's chat: both history views drop it and read it again.
-    pub(super) fn main_cleared(&self, main: ThreadId) {
+    /// The brain cleared Kumo's chat: both history views drop it and read it again. Returns the
+    /// preview requests to cancel.
+    pub(super) fn main_cleared(&self, main: ThreadId) -> Vec<u32> {
         let mut m = self.0.borrow_mut();
         m.veto(Veto::ClearMain);
         m.threads
@@ -724,6 +726,7 @@ impl Chat {
         m.browse
             .invalidate_main_history(main, MainHistoryInvalidation::CommittedClear);
         m.refresh();
+        m.previews.clear()
     }
 
     /// Something the overview reads may have changed.
@@ -911,6 +914,12 @@ impl Shell {
         if self.issue_input(&visit, &input) {
             return;
         }
+        if matches!(input, Input::Leave) {
+            // Leaving the view retires its previews, fetches included.
+            for request in self.chat.0.borrow_mut().previews.leave(visit.id()) {
+                self.cancel_preview(request);
+            }
+        }
         if let Input::Repeat(event, how) = input {
             self.repeat(visit, event, how);
         } else if let Input::CarryOn(event) = input {
@@ -1013,6 +1022,7 @@ impl Shell {
     }
 
     /// Follows `event` into the chat; a run state returns what the runs applied.
+    #[expect(clippy::too_many_lines, reason = "one arm per link event")]
     pub(super) fn chat_heard(&self, event: &LinkEvent) -> Option<Applied> {
         self.model_heard(event);
         if matches!(event, LinkEvent::Connected(_) | LinkEvent::State(_)) {
@@ -1113,6 +1123,13 @@ impl Shell {
             _ => return None,
         }
         m.refresh();
+        // A new reading starts empty: the old one's cards go, and its fetches are cancelled.
+        let reading = m.reading();
+        let cancels = m.previews.enter(reading);
+        drop(m);
+        for request in cancels {
+            self.cancel_preview(request);
+        }
         ran
     }
 

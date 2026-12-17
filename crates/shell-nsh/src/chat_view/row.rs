@@ -479,8 +479,6 @@ fn issue(list: List, event: EventId, draft: DraftId) -> View {
     };
     let visit = list.visit.get();
     let press = move |input: Input| {
-        #[expect(clippy::redundant_clone, reason = "an Fn press sends its own copy")]
-        let input = input.clone();
         move || {
             if list.accepts(visit) {
                 list.send(input.clone());

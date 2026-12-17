@@ -16,14 +16,14 @@ use nsh_core::LiveRegion;
 use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::element::{
     Accessible, AdaptiveColor, ClipboardWrite, InContext, IntoElement, Memo, Painter,
-    ParentElement, SharedString, Signal, Styled, canvas, color, computed, open_url,
+    ParentElement, SharedString, Signal, Styled, canvas, color, computed, dynamic, open_url,
     provide_context, px, relative, set_clipboard_text, set_timeout, signal, spawn, text, view,
 };
 use nsh_core::geometry::{Length, bounds, point, size};
 
 use super::row::caption;
 use crate::platform::shell::chat::Input;
-use crate::platform::shell::chat::{PreviewShown, previewable};
+use crate::platform::shell::chat::{PreviewShown, host, previewable};
 use crate::ui::theme::{Size, Tone, length};
 
 /// The schemes an answer's link may open; the app's `openUrl` grant holds the same.
@@ -204,6 +204,7 @@ where
             }),
     );
     let pictures = Rc::clone(strings);
+    let preview_strings = Rc::clone(strings);
     view()
         .child(
             text_view()
@@ -223,7 +224,11 @@ where
                     code_block_header: Some("focus-within:opacity-100".into()),
                     ..TextViewClasses::default()
                 })
+                // shortcut: nsh shows an app's menu items everywhere in the view, so Load
+                // preview also appears on plain text and does nothing there; scoping items to a
+                // hit-tested link is the nsh extension tracked in OSC-1803.
                 .context_menu(vec![
+                    TextViewMenuItem::new(TextViewMenuItem::COPY),
                     TextViewMenuItem::new(TextViewMenuItem::OPEN_LINK)
                         .with_label(strings.get(Text::ChatOpenLink)),
                     TextViewMenuItem::new(TextViewMenuItem::COPY_LINK)
@@ -267,7 +272,9 @@ where
                 .line_height(|| px(length(Size::LeadingBody, 20.0)))
                 .text_color(|| theme().foreground),
         )
-        .child(previews(conversation, key, strings))
+        .child(dynamic(move || {
+            previews(conversation, key, &preview_strings)
+        }))
         .child(notes.caption(Rc::clone(strings)))
 }
 
@@ -276,16 +283,16 @@ fn previews(
     conversation: super::Conversation,
     key: RowKey,
     strings: &Rc<Strings>,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     let mut rows = view().flex_col().gap(px(4.0));
-    for (_, shown) in conversation.previews(key) {
-        rows = rows.child(preview(shown, strings));
+    for (url, shown) in conversation.previews(key) {
+        rows = rows.child(preview(&url, shown, strings));
     }
     rows
 }
 
-/// One preview: its title and description, or what became of the request.
-fn preview(shown: PreviewShown, strings: &Rc<Strings>) -> impl IntoElement {
+/// One preview: the link's host with its title and description, or what became of the request.
+fn preview(url: &str, shown: PreviewShown, strings: &Rc<Strings>) -> impl IntoElement + use<> {
     let strings = Rc::clone(strings);
     match shown {
         PreviewShown::Loading => caption(strings.get(Text::ChatLoadingPreview)).into_element(),
@@ -296,7 +303,13 @@ fn preview(shown: PreviewShown, strings: &Rc<Strings>) -> impl IntoElement {
                 .gap(px(2.0))
                 .p(px(length(Size::GapCard, 8.0)))
                 .rounded(px(length(Size::RadiusCard, 8.0)))
-                .bg(|| theme().card);
+                .bg(|| theme().card)
+                .child(
+                    text(host(url).to_owned())
+                        .text_size(|| px(length(Size::TextCaption, 12.0)))
+                        .line_height(|| px(length(Size::LeadingCaption, 16.0)))
+                        .text_color(|| theme().muted_foreground),
+                );
             if let Some(title) = loaded.title {
                 card = card.child(text(title).text_color(|| theme().foreground));
             }
