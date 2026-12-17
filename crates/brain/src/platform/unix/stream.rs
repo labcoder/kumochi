@@ -6,6 +6,7 @@
 
 use std::fmt;
 use std::io;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 
@@ -67,6 +68,30 @@ pub(crate) struct RecordReader<R> {
     announced: Option<usize>,
     start: usize,
     end: usize,
+}
+
+/// Whether the peer closed `leg`, seen by a one-byte peek that reads nothing: no data, no error
+/// or a would-block is open; an end of stream or any other error is closed.
+pub(crate) fn peer_closed(leg: impl AsFd) -> bool {
+    let mut byte = [0u8; 1];
+    let flags = rustix::net::RecvFlags::PEEK | rustix::net::RecvFlags::DONTWAIT;
+    let mut peek = |leg: BorrowedFd<'_>| rustix::net::recv(leg, &mut byte, flags);
+    let answer = match peek(leg.as_fd()) {
+        Err(rustix::io::Errno::INTR) => peek(leg.as_fd()),
+        answer => answer,
+    };
+    match answer {
+        Ok((read, _)) => read == 0,
+        Err(rustix::io::Errno::AGAIN) => false,
+        Err(_) => true,
+    }
+}
+
+impl<R: AsRef<tokio::net::UnixStream>> RecordReader<R> {
+    /// Whether the peer closed this leg, without reading it.
+    pub(crate) fn peer_closed(&self) -> bool {
+        peer_closed(self.io.as_ref())
+    }
 }
 
 impl<R> RecordReader<R> {
