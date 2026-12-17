@@ -18,8 +18,8 @@ use nsh_core::platform::InputModality;
 use super::super::erase::Screen;
 use super::PreferencePress;
 use super::voice::{Preference, feedback};
-use crate::platform::LoginState;
 use crate::platform::shell::tray::{QuitAction, Ticket};
+use crate::platform::{Login as _, LoginState, LoginWords, Os};
 use crate::ui::button::{Kind, action, action_with_focus};
 use crate::ui::control::focus_ring;
 use crate::ui::dropdown::dropdown;
@@ -45,8 +45,8 @@ pub(crate) struct GeneralDisplay {
     pub(crate) login: LoginDisplay,
 }
 
-/// Open when Windows starts: the system's entry as last read, the one read or change in flight,
-/// whether the system refused the last change, and whether the last read failed.
+/// The sign-in row: the system's entry as last read, the one read or change in flight, whether
+/// the system refused the last change, and whether the last read failed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LoginDisplay {
     /// Whether this system keeps the entry, so the row shows.
@@ -64,18 +64,19 @@ pub(crate) enum LoginBusy {
 }
 
 impl LoginDisplay {
-    /// What the switch shows: unreadable, or turned off in Startup apps, leaves it inert.
-    fn preference(self) -> Preference<bool> {
+    /// What the switch shows, with why in the system's `words`: unreadable, or turned off in the
+    /// system's own startup settings, leaves it inert.
+    fn preference(self, words: LoginWords) -> Preference<bool> {
         Preference {
             choice: self.state.map(|state| state == LoginState::On),
             read_only: self.state != Some(LoginState::On) && self.state != Some(LoginState::Off),
             pending: self.busy == Some(LoginBusy::Changing),
             send_error: if self.state == Some(LoginState::OffInStartupApps) {
-                Some(Text::SettingsLoginStartupApps)
+                Some(words.held)
             } else if self.refused {
-                Some(Text::SettingsLoginRefused)
+                Some(words.refused)
             } else if self.unread {
-                Some(Text::SettingsLoginUnread)
+                Some(words.unread)
             } else {
                 None
             },
@@ -432,14 +433,14 @@ fn position(screen: Signal<Screen>, press: impl Fn(GeneralPress) + 'static) -> i
     })
 }
 
-/// Open when Windows starts: a switch over the system's entry, inert while it can't be read or
-/// the user turned it off in Startup apps, with why under it.
+/// The sign-in row, in this system's words: a switch over the system's entry, inert while it
+/// can't be read or the user turned it off in the system's own startup settings, with why under it.
 fn open_at_login(
     screen: Signal<Screen>,
     press: impl Fn(GeneralPress) + 'static,
 ) -> impl IntoElement {
-    let label = catalog().get(Text::SettingsOpenAtLogin);
-    let shown = computed(move || screen.with(|s| s.general.login.preference()));
+    let label = catalog().get(Os::WORDS.label);
+    let shown = computed(move || screen.with(|s| s.general.login.preference(Os::WORDS)));
     let unavailable = move || {
         let shown = shown.get();
         screen.with(|s| s.appearance_generation.is_none())
@@ -516,6 +517,12 @@ mod tests {
     /// refusal before Startup apps; say nothing for a failed read.
     #[test]
     fn the_sign_in_switch_shows_the_entry_read_back() {
+        const WORDS: LoginWords = LoginWords {
+            label: Text::SettingsOpenAtLoginWindows,
+            refused: Text::SettingsLoginRefusedWindows,
+            held: Text::SettingsLoginStartupApps,
+            unread: Text::SettingsLoginUnreadWindows,
+        };
         let shown = |state, busy, refused| {
             let login = LoginDisplay {
                 offered: true,
@@ -524,7 +531,7 @@ mod tests {
                 refused,
                 unread: false,
             };
-            let shown = login.preference();
+            let shown = login.preference(WORDS);
             (
                 shown.choice,
                 shown.read_only,
@@ -537,8 +544,8 @@ mod tests {
         let held = Some(LoginState::OffInStartupApps);
         let reading = Some(LoginBusy::Reading);
         let changing = Some(LoginBusy::Changing);
-        let refused = Some(Text::SettingsLoginRefused);
-        let startup = Some(Text::SettingsLoginStartupApps);
+        let refused = Some(WORDS.refused);
+        let startup = Some(WORDS.held);
         assert_eq!(shown(None, reading, false), (None, true, false, None));
         assert_eq!(shown(on, None, false), (Some(true), false, false, None));
         assert_eq!(
@@ -560,10 +567,10 @@ mod tests {
             unread: true,
             ..LoginDisplay::default()
         }
-        .preference();
+        .preference(WORDS);
         assert_eq!(
             (unread.choice, unread.read_only, unread.send_error),
-            (None, true, Some(Text::SettingsLoginUnread))
+            (None, true, Some(WORDS.unread))
         );
     }
 

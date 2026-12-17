@@ -592,23 +592,31 @@ points. A custom point shows **Custom position** and describes its nearest prese
 selecting it; only an explicit pick requests a save. The projection follows pending and refused
 saves through the existing Settings state. A `GeneralPress` carries a name's or the help box's
 text, so Settings presses aren't `Copy`, and its Debug prints only lengths. Show in the taskbar isn't drawn: NativeShell has no taskbar entry to show.
-**Open when Windows starts** is a switch over the system's own sign-in entry, its only record:
-nothing is saved beside it, so a choice the user made in Task Manager is what the row reads.
+**Open when Windows starts**, **Open at login** on a Mac, is a switch over the system's own
+sign-in entry, its only record: nothing is saved beside it, so a choice the user made in Task
+Manager or System Settings is what the row reads. The row's label and its three lines are the
+backend's (`Login::WORDS`), since each system has its own name for the setting and for the place
+its own switch lives.
 
 - The platform's `Login` trait owns the entry. On Windows (`platform/windows/login.rs`) it is the
   per-user Run value, named for the edition (`ProductIdentity::display_name`, so a Dev build
   never touches an installed Kumochi) and holding this executable's quoted path, read with Task
   Manager's Startup apps record of it (`login_state`). On the Mac (`platform/macos/login.rs`) it
   is NativeShell's `LoginItem`, `SMAppService.mainApp`, whose approval wait in System Settings'
-  Login Items reads as `OffInStartupApps`. `LOGIN` stays false there until a signed bundle's
-  register, approval and removal are checked, so the row isn't drawn and nothing asks the system.
+  Login Items reads as `OffInStartupApps`. A signed Dev bundle on macOS 26.5 showed registering
+  and removing: registering needs no approval and makes macOS post its own "Login Item Added"
+  notification, and removing leaves the item's record there, switched off. The approval line
+  wasn't seen, since a Dev-signed bundle is never made to wait, so `LOGIN` stays false there
+  until that line is read at a desk: the row isn't drawn and nothing asks the system. macOS keeps
+  one item per bundle id and points it at whichever copy last asked, a read included, so every
+  copy of an edition shares one item: showing General in a second Dev bundle moves the item to it.
 - General showing asks `GeneralPress::ReadLogin` where the system keeps an entry (as Voice asks
   for its microphones), since Startup apps can change it meanwhile; a switch press asks
   `OpenAtLogin` under the settings view it was pressed on. The pump keeps one read or change out
   at a time (`LoginDisplay::busy`) and owes `Next::Login`, which the root runs on the blocking
   pool: change, then read back. `NativeEvent::Login` brings the entry read back, which is the
-  row's state, whether the change was refused ("Windows said no to that one.") and whether the
-  read failed ("Couldn't read this from Windows.").
+  row's state, whether the change was refused ("Windows said no to that one.", or macOS) and
+  whether the read failed ("Couldn't read this from Windows.", or macOS).
 - A user's Startup apps choice is theirs. The entry reads `OffInStartupApps`, the switch is
   inert and says to turn it back on there, the adapter refuses to write over it, and nothing ever
   touches that record. A disabled record left without a Run value reads Off, since Task Manager
