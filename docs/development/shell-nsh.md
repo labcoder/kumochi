@@ -23,8 +23,8 @@ with the release identity exits with code 69 (unsupported) before it does anythi
 never touch an installed Kumochi's folders, pipe, lock or credentials. Builds with the Dev or
 Gate identity pass this check, including a release-profile build with
 `kumochi-protocol/gate-identity`; on Windows a build with no flags runs, since the flag is
-optional. On the Mac only a debug Dev build with the `first-light` feature passes
-([The Mac](#the-mac-first-light)); everywhere else off Windows every build exits 69.
+optional. On the Mac only a Dev build passes
+([The Mac](#the-mac)); everywhere else off Windows every build exits 69.
 
 The refusal also blocks the Windows package: it compares the active identity with the Dev and
 Gate ones, so a release image carries their names, and `cargo xtask package-windows --shell nsh`
@@ -73,28 +73,43 @@ On Windows, `main` goes in this order:
 
 `Os` is the system's backend, picked by the one OS `cfg` in `platform/mod.rs`; `main` reaches
 it only through `Host::start`, and the root through the traits [below](#platform-contract). On
-the Mac, `Os` is `Mac` ([The Mac](#the-mac-first-light)). On any other system it's
+the Mac, `Os` is `Mac` ([The Mac](#the-mac)). On any other system it's
 `Unsupported`, whose `start` exits 69 (unsupported) at step 3, before anything is admitted,
 opened or logged: there's no NativeShell backend here for other systems yet.
 
-### The Mac (first light)
+### The Mac
 
 The Mac's shell is its brain's parent, and the brain is a helper inside the shell's bundle, so
 nothing is taken before the brain is ready. `Mac::start` reads the flags and nothing else, and only
-in a debug Dev build with this crate's `first-light` feature, which turns on shell-core's; any
-other build exits 69. With no log yet, a bad flag exits 1 unlogged. The backstop arms right after,
+in a Dev build; any other build exits 69. With no log yet, a bad flag exits 1 unlogged. The backstop arms right after,
 at process start, since there's no lock to arm behind.
 
-`Mac::link` is shell-core's `prepare_first_light` with the ordinary queued speaker, on the
+`Mac::link` is shell-core's `prepare_owned` with the ordinary queued speaker, on the
 drawing replay when `--draw-timing` was given ([the flag](#the-draw-timing-flag)). Its first
 touch runs on the link's worker at the brain's READY: it takes the lock in the product folder the
 brain holds (`InstanceLock::try_acquire_existing`, which never creates it), starts the shell's log
 in the lock's storage, keeps both (`Admitted`) in the backend's slot and logs `shell started`
 (`main`'s line came before there was a log). A refused first touch leaves the slot empty and
-releases the lock at once, a log refusal's included, and the link ends `Failed`. The slot fills once:
-after that, or after the quit, nothing fills it again. The link never relaunches, so it offers no
-Retry: its `Failed` quits, and so does an erase, which ends it `Lost`; the owner opens the app
-again (a `shortcut:` until a relaunch owner is chosen).
+releases the lock at once, a log refusal's included, and the link ends `Failed`. The slot fills once.
+A later brain's READY checks the held lock's folders again (`InstanceLock::check`) instead: a root
+that still passes answers Ok with no second log or `shell started`, and a moved or replaced one
+refuses while the slot keeps the original lock. After the quit nothing fills it. A Normal start
+relaunches a lost brain once and then offers Retry, as on Windows. The drawing replay doesn't
+relaunch, so it offers no Retry: its `Failed` quits, unless it names a recovery of its own. An
+erase ends the link `Lost` and the owner opens the app again (a `shortcut:` until NativeShell's
+restart takes the erase). When the link reports `Failed`, the shell reads
+`LinkHandle::reason` once and the peek names a refusal that has its own recovery (78, 79, 80) with
+a short line from `locales/en/`; anything else keeps the plain failure line, and Busy and a full
+store keep their own states. A link without Retry that fails with such a recovery doesn't quit:
+the dock shows it where it is, or places itself where a cold dock goes by default, and its peek
+shows and says the line with nothing offered, until the owner quits. The link's channel ends right
+after its Failed. The shell holds the recovery (`Recovery::Held`) from the moment it shows the
+recovery or places the dock for it, so a terminal seen before the link's end still counts. Once
+the link's channel ends, the pump stops reading it but keeps serving the native route. Once the dock is placed, the shell tells the backstop
+it waits for the user, as a shown Retry does, so the 30-second start limit doesn't end it. The
+recovery ends, and the pump with it, at the quit's retire, when the native route ends, or when the
+dock is destroyed or hidden. A lost dock also quits, because nothing would show the recovery and no
+deadline would be left. A dock that can't be placed quits too.
 
 `Mac::run` starts `run_app` on the main thread as an accessory app (no Dock icon or app menu),
 with NativeShell's image cache off and the dock's, the typing panel's and the pop-out's markers as its native components.
@@ -150,7 +165,7 @@ with a build that can complete it (80). After a quit Apple event's quit, logout'
 `main` holds its lock, and empties it if the quit didn't.
 
 **The dock's window.** The Mac's `REPORT` wires `Surfaces`, `Escape`, `Drawing` and `Keys`,
-which only first light's Dev build reaches, and leaves the screen watch unwired. Keys whose event
+which only the Dev build reaches, and leaves the screen watch unwired. Keys whose event
 tap is refused tell the pump `KeysLost` with whether a grant would help (`KeysLoss`). Without
 Input Monitoring, the peek says Kumochi needs it, and Welcome and Settings' shared editor is
 disabled. The editor says to turn Kumochi on there, and offers **Allow Input Monitoring…**, which
@@ -178,10 +193,16 @@ window:
   pump sends one only after this Place's deadline, so the newer ask wins.
 - **Read back.** Like Windows' readback, Place answers `Done` only once the window reads back at
   its frame and visible; otherwise it hides the window and answers `Os`. A bar preview's move
-  reads back the same way. If the preview fails, the dock cancels the drag and releases its Esc
+  reads back the same way. AppKit holds a window only on whole points and floors a half point
+  (read on macOS 26.5 at 2x; frames over the menu, past the display's edges and larger than it
+  were kept), so shell core starts every shape on a whole logical pixel
+  ([presence.md](presence.md#dock-shapes)). If the preview fails, the dock cancels the drag and releases its Esc
   hold, then frames the window once at the saved position. A hidden dock is shown again only
   if its frame matches first. The dock checks frame and visibility after showing it before
-  restoring input. If the saved frame also fails, the dock hides. Hide answers `Os`
+  restoring input. If the saved frame also fails, the dock hides and tells `DockPlaced(None)`;
+  nobody asked that hide, so the pump asks the place again once
+  ([presence.md](presence.md#roles-and-surface-bindings)), unless a quit or restart is under
+  way: then it stops the placing, and the retire settles the dock. Hide answers `Os`
   if the window still reads back visible. Unlike Windows, the Mac doesn't retry a refused
   frame or read the window level. A pointer panel moved off its requested frame orders out
   instead of taking clicks elsewhere.
@@ -216,7 +237,9 @@ and do nothing. Everything else outside the band, corridor and card passes it th
 included where it lies outside them.
 
 When a camera cutout pushes the centred bar down, a fourth, click-through panel tracks only
-entry and exit from the display top to the bottom of the mark. It extends the band's usual
+entry and exit from the display top to the bottom of the mark. The centred bar is the one the
+shared layout gives the top centre, half a point off the middle of a display an odd number of
+points wide. It extends the band's usual
 16-point margin beyond each side of the cutout, so either approach can reveal the peek.
 Its `ActiveAlways` tracking area feeds the same hover decision, never a press or drag.
 The panel needs the same frame and visibility confirmation, and goes away on Hide, during a
@@ -369,8 +392,8 @@ that `Host::REPORT` wires the Drawing role and that render's stage hosts (`kumoc
 or else that the launch asks the replay, whose fresh profile holds no stored drawing. So a Windows
 build of any identity, flag or not, starts the live presenter, and a release build's normal app
 draws what its model sends without ever replaying. The Mac's stage hosts since render's `HOSTING`
-is on, so first light starts the presenter with the replay or without; were it off, normal first
-light would keep the refuser, which credits a retained drawing and leaves it alone, and only its
+is on, so the Mac starts the presenter with the replay or without; were it off, a normal Mac
+start would keep the refuser, which credits a retained drawing and leaves it alone, and only its
 replay would start the presenter
 (`app_tests::the_launch_s_mode_follows_each_system_s_shell_rows`).
 
@@ -472,6 +495,8 @@ registers its own components under them in `Host::run`.
 | | `route(to)` | engine |
 | `Watch` | `screen_prepare`, `screen_run`, `screen_shutdown`, `fullscreen_start`, `fullscreen_stop() -> Option<Summary>`, `backdrop_start(route) -> Result<(), Unwatched>`, `backdrop_stop` | UI |
 | `Panels` | the pop-out's, the typing panel's and the quit question's asks ([Open as window](#open-as-window), [The typing panel](#the-typing-panel)) | UI |
+| | `popout_reopens() -> bool`, whether the system brings a quit app's windows back | any; the root asks it on the blocking pool |
+| | `POPOUT_CAN_REOPEN`, whether it ever can; where it can't, the window-open record is neither kept nor read | const |
 | `Scheme` | `system_dark() -> bool`, the system's own scheme, whatever look the app shows | any; the pump reads it on the engine thread |
 | `Aids` | `DOCUMENTS`: whether the package places Kumochi's own documents beside the executable | any |
 | | `announce_start(link, root) -> Sender<(Announcement, Instant)>` | engine |
@@ -693,6 +718,20 @@ both use `foreground` at 75% opacity at rest and in full under the pointer or wi
 A press says Copied or Couldn't copy in the answer's note. On the pinned text view the button
 itself can't say it, and it has no focus ring of its own (OSC-1477).
 
+A link's context menu also offers Load preview: only that click starts a request for that link,
+and nothing is fetched before it. The brain loads it and the answer's preview area, a dynamic
+child of the row, shows the host the page was finally read from (after redirects) with its title
+and description under the text, or Loading preview… while it waits and Preview unavailable when
+it couldn't load. The request is
+numbered on the open pair; an answer from another pair is dropped with its generation. Previews
+belong to the conversation's reading and to the visit that asked: leaving the view, clearing the
+chat, deleting it or a replaced history cancels its fetches and drops its cards, so a late
+answer is discarded, and a disconnect forgets the requests still out (the brain aborts them with
+the connection). A fetch the brain still runs is cancelled by `CancelLinkPreview`; one that is
+gone is bounded at 10 seconds anyway.
+// shortcut: nsh shows an app's menu item everywhere in the view, so Load preview also appears on
+// plain text, where it does nothing, until OSC-1803 scopes items to a hit-tested link.
+
 A token is named for its role, never its look or the component that first used it
 (`attention`, not `peach`). Dusk and Day define the same names. A new need adds its token to the
 file and to `Tone` or `Size` first, then uses it. Tests fail when NativeShell's reader reports
@@ -853,7 +892,7 @@ rights the measuring session lacked), DWM's CPU, and the allocations above.
 
 The typing panel, pop-out and Welcome share Voice rows. The host declares support for speech
 input and spoken replies separately; `Aids` declares microphone support. Windows supplies all
-three. Mac first light supplies microphone support only: the speech rows say so instead of
+three. The Mac supplies microphone support only: the speech rows say so instead of
 showing download sizes. Saved choices remain visible but read-only. The pump checks
 support again before acting, including automatic microphone refresh. Only Welcome can start
 a microphone check, and only with an available device observation. Preview needs spoken
@@ -919,9 +958,10 @@ the framework. What it does with each event:
   next `Connected`. `Reconnecting` waits for the link, which reconnects on its own after a first
   loss, and with no flag re-arms the backstop's attempt limit. `OutputUnavailable` means it won't
   come back: the shell quits, and that's final; nothing after it is taken. `Failed` quits the same
-  way, unless the link can retry (`LinkHandle::retries`; the Mac's first light link can't) and
+  way, unless the link can retry (`LinkHandle::retries`; the Mac's drawing replay link can't) and
   the dock is placed with a live tray that confirms it shows Retry: then the shell waits for a
-  Retry or Quit pick ([the tray](#the-tray)).
+  Retry or Quit pick ([the tray](#the-tray)). A link that can't retry and names a recovery (78, 79
+  or 80) doesn't quit either: its dock shows the recovery until the user quits, as described above.
 - **`Data` and `SceneData`**: every delivered frame goes to `Refuser::data` once, with
   `link::scene_naming`'s naming, or `Naming::Other` when it names none. Its credit is granted on
   that frame's own connection, so the brain's writer refills its 512 KiB window, and a scene a call
@@ -1163,6 +1203,28 @@ flowchart LR
   since the stage answered the presented frame that counted the step. No other launch opens
   the file.
 
+### A stored drawing from history
+
+A work row offers Show drawing for each stored drawing it names (`chat_view/work.rs`), numbered
+when there are several, then Cancel while it comes and Hide once it shows. `shell/chat/stored_drawing.rs`
+gives it one owner: the conversation visit that pressed, its member's history (Kumo's chat or the
+task it shows) and that history's open thread. The press asks that history, whose pump sends
+the request with its pages, and the visit is kept as `Model::drawing`. `follow_preview` checks
+the owner before anything else, at the start of each host settle (`Shell::drawn`) and again in
+`chat_settle` after the hosts are checked: it revokes the ask once the visit is gone or no longer
+admitted, the conversation moved to another history or thread, that thread's Clear or delete is
+under way, an erase is requested, or the pair has closed: a replay answered after the session
+closed but before its end reaches the pump never opens the host. Then it hands the whole log to `Driver::show_preview`,
+takes down a drawing no longer wanted, and marks the ask unavailable when the presenter refused
+it or stopped showing it; a change made in `chat_settle` asks the pump to wake at once, so the
+host follows in the next turn rather than at an unrelated event. Each ask carries an id
+(`Threads::drawing_ask`), and a row's Cancel or Hide names it, so it counts only from the visit
+that asked and only for that ask, never for a newer one. While a drawing is still coming or
+shown, Esc after a hold, consent, question or voice sample takes it down and nothing else, and
+plain Esc is held for it; an unavailable ask only offers its retry and takes no press. The peek's
+fallback Esc control (`escape_control`) stays away meanwhile, since a press would only hide it. The rules are in
+[presence.md](presence.md#a-stored-drawing-shown-again).
+
 ## The hidden window's binding
 
 The backend's `Host::REPORT` fixes the roles' `Report`
@@ -1341,7 +1403,8 @@ key registrations stay live. NativeShell receives the resulting rectangle instea
 showing Windows' suggested DPI rectangle. A display change nested inside a move is reconciled
 before that turn returns. A hidden or retired dock isn't reopened.
 If Windows refuses the refresh, the line closes but keeps its tray, keys and wanted position
-for the next placement or display change. Only a proxy that cannot be hidden or emptied is retired.
+for the next placement or display change, and the pump, told `DockPlaced(None)`, asks the place
+again once unless a quit is under way. Only a proxy that cannot be hidden or emptied is retired.
 
 The window is shown by core's `SetWindowPos`, not by the framework's own first show, so the
 framework draws after it receives the confirmed geometry. The proxy can own the settled shapes
@@ -1607,7 +1670,7 @@ tests. It owns which opening is served and its one claim (ready, claiming, tried
 Each half keeps its own UI-thread slot and does its OS work in the machine's closures:
 - The Windows half (`platform/windows/typing.rs`) supplies the activation and read-back, the
   foreground to give back, the region, the foreground's owner and the tray menu's continuity.
-- The Mac half (`platform/macos/typing.rs`, [The Mac](#the-mac-first-light)) supplies making the
+- The Mac half (`platform/macos/typing.rs`, [The Mac](#the-mac)) supplies making the
   panel key and reading it back.
 
 Where no backend runs, the frame answers that no dock is placed, so every opening ends
@@ -1658,7 +1721,37 @@ minimum. Under 720 points (`shell-core::tasks::wide`) it uses the panel's margin
 sidebar and the panel's Tasks; the wide layout uses 28-point Chat margins, a 190-point sidebar and
 Tasks in columns (see Tasks in a wide window). NativeShell remembers the placement
 under `popout`, keeps a reachable title strip in place and otherwise centers it on the primary
-work area. The normal frame retains native minimize, maximize and close; the empty header
+work area.
+
+**After a relaunch.** A window left open comes back where the system brings an app's windows
+back, and there's no Kumochi setting for it. The pump keeps whether the window is open
+(`Next::KeepWindow`, from `Surfaces::window` after each step: shown or minimized counts, asked
+doesn't), and the root writes it to NativeShell's storage beside the placement, under
+`kumochi/window-open`. The press of the window's close clears it (`WindowEvent::Close`), before
+the hide is proved, so a quit right behind it can't keep it; so does Back to the dock. A quit
+takes the surfaces without a step, so its close leaves it set. While an erase is asked or owed
+nothing is kept or read: NativeShell's storage loads its whole map on first use and writes it all
+back, so it would put back what the erase swept. Where the system never brings windows back
+(`Panels::POPOUT_CAN_REOPEN`: false on Windows, its default for an app that registers no restart,
+and on the dormant platforms), the record is neither kept nor read (`Reopen::Never`).
+
+At the next start one owner, `Shell::reopen_window`, checked after every native event and every
+settings view, decides. Once this start's profile is open (`Shell::profile_open`: its link is up,
+which on the Mac means it took the instance lock at the brain's READY, an ordinary settings view
+came, and no erase is under way) and no quit is, it asks the root once (`Next::ReadKeptWindow`).
+No window opens before then, whoever asks (the tray, the panel's handoff, the reopen):
+`Shell::held` refuses `Event::OpenWindow` and `Event::OpenSettings` until the profile is open,
+since an opening window loads the profile's placement from NativeShell's storage, so a launch
+refused the instance never touches it. The record's own owner, `Peek::keep`, also keeps nothing
+before the read, so this run's state never reads as the last run's. The root spends the record
+and, on the blocking pool, asks `Panels::popout_reopens`. The Mac reads System Settings' "Close
+windows when quitting an application" (`NSQuitAlwaysKeepsWindows`, the toggle's inverse): the
+toggle on, the default, says no; off says yes. A relaunch by "Reopen windows when logging back in" follows the same setting for
+now (a `shortcut:` in `platform/macos.rs`). A yes comes back as `NativeEvent::ReopenWindow`, and
+the window opens on Chat, once, as a tray pick of Open as window would, when the dock's placement
+is confirmed (its receipt; the Mac sends the geometry first) and Welcome is done. A window action
+or a panel the user opens before then, or a quit, ends it; one taken before the read still spends
+the record. The normal frame retains native minimize, maximize and close; the empty header
 space drags it too. The window is opaque whatever the Backdrop setting, which is the dock's.
 Its header draws its own Kumo (`kumo::view::header_face`, through `surface_view::Mount::kumo`):
 the peek's facts, shaded at a header's pace (`Focus::Ambient`: Balanced's calm pace of every second
@@ -3260,7 +3353,7 @@ The root sets `QuitMode::Explicit`: closing an individual window, including the 
 doesn't end the app. It asks for the backend's `Host::quit_requests`: none beyond the app's own
 on Windows, the system's on the Mac. Once `quit()` runs on Windows, NativeShell stops the engine
 and `run_app` ends the process: 0 when the Windows message loop ends with 0, or 1 when it ends
-with a nonzero code. The Mac ends as [The Mac](#the-mac-first-light) says.
+with a nonzero code. The Mac ends as [The Mac](#the-mac) says.
 The OS closes the lock's file handle; nothing in `main` is dropped on that path. If the framework's
 host window can't be created, the error dialog precedes exit 1 unless the backstop ends the
 process first. The shell's own code uses no Tokio API; NativeShell runs its own runtime inside.

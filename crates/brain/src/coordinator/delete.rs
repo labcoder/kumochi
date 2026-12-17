@@ -203,7 +203,7 @@ impl Coordinator {
         if !self.admits_typed(turn, thread, None)
             || text.trim().is_empty()
             || thread.is_some() != snapshot.generation.is_some()
-            || !self.answers_on(snapshot.arrived, &snapshot.defaults)
+            || !self.answers_on(&snapshot.arrived, &snapshot.defaults)
         {
             effects.push(Effect::Control(ControlToShell::TurnRefused {
                 turn,
@@ -282,13 +282,13 @@ impl Coordinator {
         self.last_run = RunId(self.last_run.0 + 1);
         let run = self.last_run;
         let arrived = self.arrived_now();
-        let local = arrived.get(kumochi_protocol::message::ConnectionKind::LocalChat);
+        let local = arrived.local();
         let begin = StoreOp::BeginRepeat {
             thread,
             run,
             repeats,
             local_default: self.local_default,
-            local: local.map(|tag| tag.0),
+            local: local.clone(),
             replaced: None,
         };
         let live = self.current.take_live();

@@ -7,6 +7,7 @@ pub mod geometry;
 pub mod key_submission;
 pub mod message;
 pub mod platform;
+pub mod preview;
 mod secret;
 pub mod tap;
 pub mod voice;

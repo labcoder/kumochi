@@ -505,15 +505,15 @@ can use in-memory streams, but those streams don't authenticate clients or serve
 transport.
 
 On macOS a parent-bound brain uses two connected Unix stream pairs instead of the pipes. Only
-the debug Dev NativeShell build with the `first-light` feature starts one, through
-`prepare_first_light` ([shell-nsh.md](shell-nsh.md), "The Mac (first light)"); every other Mac
+the Dev NativeShell build starts one, through
+`prepare_owned` ([shell-nsh.md](shell-nsh.md), "The Mac"); every other Mac
 build exits before it links. The shell makes both pairs, sets `SO_NOSIGPIPE` on all four
 ends, keeps one end of each and starts the brain with `--parent-bound` and the other ends on
 its descriptors 3 (control) and 4 (data); see [processes.md](processes.md), "The shell's brain
 child". The sockets prove only that the two ends are connected; the session handshake on top of
 them authenticates.
 
-The brain's side lives in `platform/unix/pair.rs`, reached only by first light. `adopt` takes the two
+The brain's side lives in `platform/unix/pair.rs`, reached only parent-bound. `adopt` takes the two
 inherited descriptors and needs no runtime. It refuses unless each is a connected `AF_UNIX`
 stream with a stable identity: two `fstat` samples that agree and have a nonzero inode, because
 Darwin numbers a socket's inode lazily from zero. On macOS it also refuses an end without
@@ -535,7 +535,7 @@ these sets the pair cell, so the whole pair stays refused: a read out of order, 
 frame that isn't the greeting, a data greeting in the other mode, a missed deadline (checked
 again after ready I/O completes), or a greeting read that's dropped part way.
 
-`PairLegs` (`pair_legs.rs`, reached only by first light) runs the shared `greet` over an authenticated pair, with the
+`PairLegs` (`pair_legs.rs`, reached only parent-bound) runs the shared `greet` over an authenticated pair, with the
 same checks in the same order as the pipes. The control greeting is authorized as `SessionBound`
 (the zero placeholder) before a build mismatch is disclosed, Welcome goes out through the
 control sealer, and the data greeting and text metrics come through the pair's own reader.
@@ -567,7 +567,7 @@ then `into_legs` hands the same advanced readers and writers to `serve_split`. T
 text metrics go on as a value; a frame the shell sent right after them stays in the data
 reader, and a replayed TextMetrics would end serving as Broken.
 
-The shell's side lives in `shell-core`'s `platform/macos/leg.rs` and `connect_pair`
+The shell's side lives in `shell-core`'s `platform/unix/leg.rs` and `connect_pair`
 (`platform/connect/pair.rs`). The link reaches them through `platform::connect`, and only first
 light's link runs on the Mac. On macOS `session_id` is 0, since the instance item and lock are per user,
 and the named-pipe connector isn't built. On macOS the
@@ -578,17 +578,23 @@ keep the sibling `BRAIN_EXE`. After the spawn, `after_ready` reads exactly one b
 what's left of the attempt's deadline, before the shell writes anything. A byte other than
 READY, or the stream ending, is `Rejected`, and the deadline is `ConnectExpired`; none of them
 touch the Keychain. After READY the shell turns off its core dumps (K-7, session.md); a failure
-is `Harden`, with no read and no byte written. First light's link then runs its first touch (`AtReady`),
+is `Harden`, with no read and no byte written. The owned link then runs its first touch (`AtReady`),
 checked against the clock and custody on each side, so an answer past either doesn't count: the
 shell takes its lock in the product folder the brain made, never creating that folder, and makes
-`logs` only once the lock is held (`InstanceLock::try_acquire_existing`). When `logs` fails the
-lock stays held, with no storage, so its owner keeps it through settlement. A refusal is
+`logs` only once the lock is held (`InstanceLock::try_acquire_existing`). When `logs` fails,
+`Admitted::start` hands the lock back with the error; NativeShell's first touch drops it at once,
+before the attempt settles. A refusal is
 `FirstTouch`, with no read and no byte written, and a busy exit from the child doesn't replace it.
-That link never relaunches: its first failed attempt or loss offers Failed without waiting, ends
-the link thread and keeps the kind as `LinkHandle::refusal` (a child's busy exit is `BrainBusy`,
-a timeout at the deadline `Expired`), and a Quit after a refused first touch keeps that refusal
-beside its own receipt. `prepare_first_light` takes the audio session from its caller, and
-refuses as `Unsupported`, before any worker, outside the macOS Dev edition. After first touch
+Each failed attempt or loss replaces `LinkHandle::reason` with its kind (a child's busy exit is
+`BrainBusy`, a timeout at the deadline `Expired`), the attempts after it keep it, and a connect
+clears it. A Quit keeps only a definitive refusal (a refused first touch, 75, 78, 79 or 80,
+decided by `LinkError::definitive` before it reads as a `Refusal`, so a busy Windows pipe isn't 75)
+beside its own receipt, never its own teardown, and a loss seen before the Quit stays `Lost`.
+`prepare_owned` takes the audio session from its caller and refuses as `Unsupported`, before any
+worker and whatever the policy, outside the macOS Dev edition. Draw never relaunches: its first failed attempt or loss
+offers Failed without waiting and ends the link thread. Normal runs `NORMAL_OWNED`, which is
+`Ordinary`: it reconnects after a first loss and waits for Retry as the Windows link does,
+running first touch again at every READY. After first touch
 the shell reads the instance item, admitted as
 `Role::Shell`, into a `Secret`: a boxed buffer, allocated before first touch's closing checks, that wipes itself when
 dropped, so a move copies only the pointer. The clock is checked before the read and again after
@@ -604,7 +610,8 @@ Attendance asks once more as Connected goes out: the event is enqueued without w
 lock that publishes custody's outcome, and refused once there is one. The legacy start retries a
 full UI queue outside that lock and asks again each time; the queued start refuses a full queue,
 and also counts an ended custody as cancelled while it waits for the microphone to retire. Either
-way the link shows Failed and waits for Retry, with no Connected and no generation recorded.
+way the link shows Failed, and an Ordinary one waits for Retry, with no Connected and no generation
+recorded.
 A failed attempt shuts its ends down before it settles, so a child that exits on EOF is reaped,
 not killed. A child in Quit's grace is still owned and may finish connecting. A live child that
 closes only one leg holds the attempt until its deadline, then is settled. `initiate` takes the
@@ -857,6 +864,23 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   connection. The shell sends no text; the brain only accepts Play for Ready spoken replies and
   a registered idle output. The transient ID then uses the same queued speech, `RunEnd`, and
   quiet receipts, without a `RunState`, thread, or provider request.
+- **Link previews** append `ControlToBrain::LinkPreview` (46), its cancel
+  `ControlToBrain::CancelLinkPreview` (47), and the answer `ControlToShell::LinkPreview` (48).
+  The shell sends one only when the user clicks "Load preview" on a link, numbered per
+  connection, and the brain answers once on that connection with the page's Open Graph title
+  and description and the host (with a non-default port) it was finally read from after any
+  redirects, or a closed failure. It sends no answer when the shell cancels the request
+  first or the connection ends, and answers `Refused` when the erase fence refuses the work.
+  A cancel aborts the fetch if it still runs; the shell has already dropped what it would show.
+  The URL and the page's text are the user's content: the tap records only the op and length,
+  and neither is logged. The brain requests only public http(s) addresses, checked after DNS
+  resolution and again on every redirect, follows at most 5 redirects, and reads at most
+  256 KiB, keeping the prefix of a larger page.
+  **Old readers.** Both new messages are appended after every existing tag, so no existing tag
+  moves. An older build decoding one hits an unknown variant index, which postcard refuses: the
+  frame fails to decode and that side's reader stops, ending the connection. Mixed builds are
+  refused by the build-id handshake first, and data traffic between builds isn't promised
+  ([CONTRIBUTING](../../CONTRIBUTING.md)).
 - **Errors** the user should see travel as `Error(UserError)`: a closed `ErrorKey` into the
   shell's Fluent catalog, at most 4 typed arguments (`Seconds`, `Count`; never text) and at most
   3 actions. Both limits are checked when one is built and when it's decoded, so a frame over
@@ -1261,6 +1285,18 @@ sequenceDiagram
 - **Old readers.** Both tags are appended; an older build decoding one fails as for the tags
   above, and the handshake refuses a different build first. No recording format changes.
 
+In the shell, `Threads::ask_drawing` takes the ask only while connected, for a scene a
+`NoVisual` event of the open history names, once while its ask stands, and never for a thread
+being deleted or cleared; the history's pump sends it with its pages, so a full outbox claims
+nothing and a refused send ends the pair as a page's does. Its read slot is typed: only its own
+`ScenePreview` parts end it, at the terminal, whichever ask it belongs to, and a page or card
+reply carrying its id frees nothing. `threads/preview.rs` assembles the parts with the presenter's
+`snapshot::Stored`, which takes the descriptor in chunk 0 only, checks the ordinals, log length,
+revision and retained count against it, and refuses a log that keeps no step; any break, a
+part for another thread or `Refused` makes the ask unavailable. Switching threads, the thread's
+delete or main Clear, the connection's end and Hide or Esc revoke the ask, and the drawing owner
+takes the whole log once (`take_drawing`), see [presence.md](presence.md#a-stored-drawing-shown-again).
+
 ## Deleting a thread
 
 Clearing Kumo's chat is a separate, main-only operation: `ClearMainChat` (control to brain,
@@ -1465,7 +1501,7 @@ nothing, and the unasked `Complete` an ordinary connection may get first is only
 its request lets the next Try again go out. `Restarting`, or that connection ending
 unanswered, ends the link: the shell exits with `SHELL_EXIT_RESTART` without sending `Quitting`,
 and the brain starts a fresh shell, so no state of the old profile outlives the erase. A link that
-never relaunches (first light) ends lost instead, and a maintenance connection's Try again never
+never relaunches (the drawing replay's) ends lost instead, and a maintenance connection's Try again never
 restarts the shell. A `Complete` is only a notice.
 
 `Runs` (`runs/erase.rs`) holds the shell's side and gives every view one `EraseStatus`.

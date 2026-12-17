@@ -26,31 +26,39 @@ zeroize.workspace = true
 cpal = { version = "=0.18.2", default-features = false }
 kumochi-audio.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { version = "=0.6.2", default-features = false, features = ["std"] }
 kumochi-logging = { path = "../logging" }
 kumochi-session = { path = "../session" }
 kumochi-storage = { path = "../storage" }
-libc = "=0.2.191"
 objc2 = "=0.6.5"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
     "std",
     "NSAccessibility",
     "NSApplication",
     "NSResponder",
+    "NSRunningApplication",
     "NSScreen",
     "NSWindow",
     "NSWorkspace",
+    "libc",
 ] }
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = [
     "std",
+    "CFArray",
     "CFDate",
+    "CFDictionary",
     "CFMachPort",
+    "CFNumber",
     "CFRunLoop",
     "CFString",
 ] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = [
     "std",
+    "NSDictionary",
     "NSKeyValueObserving",
     "NSNotification",
     "NSOperation",
@@ -85,6 +93,7 @@ objc2-core-graphics = { version = "=0.3.2", default-features = false, features =
     "CGEventSource",
     "CGEventTypes",
     "CGRemoteOperation",
+    "CGWindow",
     "libc",
 ] }
 
@@ -144,7 +153,7 @@ kumochi-storage = { path = "../storage", features = ["test-support"] }
 [features]
 # The fixtures the shell's tests share with the core's.
 test-support = []
-# First light's link: first touch at READY and no relaunch. Debug builds only.
+# The Mac key row's Paste needs it with `key-paste-acceptance`. Debug builds only.
 first-light = []
 # The Mac key row's Paste, for the owner's acceptance run with `first-light`. Debug builds only.
 key-paste-acceptance = []

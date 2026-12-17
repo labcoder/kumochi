@@ -848,6 +848,26 @@ fn one_confirmation_per_opening_with_its_choice() {
     assert_eq!(sent(&heard), [erase(1, false)], "the checkbox as it stood");
 }
 
+/// An erase, once asked, ends the open permission attempt, so no helper or read outlives the
+/// profile. Mutation: keep the attempt across the erase.
+#[test]
+fn an_asked_erase_ends_the_open_permission_attempt() {
+    use kumochi_shell_core::grants::{Grant, Grants, How};
+    let (link, _heard) = recording();
+    let mut shell = Shell::new(link);
+    shell.delete_everything = true;
+    connect(&mut shell, 1);
+    shell.apply(settings_at(1, DockPosition::Center));
+    shell.grants = Grants::new(&[Grant::Keys]);
+    let revision = shell.grants.row(Grant::Keys).expect("the row").revision;
+    shell.grants.press(Grant::Keys, revision, How::Main);
+    assert!(shell.grants.open().is_some(), "an attempt");
+    let opening = shell.opening.expect("the open profile's opening");
+    confirm(&mut shell, opening, Models::Keep);
+    assert!(shell.inert());
+    assert_eq!(shell.grants.open(), None);
+}
+
 /// An erase that may be recorded ends the shell for a fresh one: once, with no quit after it.
 #[test]
 fn restarting_ends_the_shell_once_and_never_quits() {
@@ -2679,4 +2699,51 @@ fn a_settings_section_switched_away_before_its_check_read_asks_nothing() {
         Instant::now(),
     );
     assert_eq!(grant(&mut shell), [Effect::Release(attempt, End::Invalid)]);
+}
+
+/// An erase owed or begun holds the profile, so the window the last run left open stays unread
+/// and the window's close keeps nothing: the shell's storage would load the map the erase
+/// sweeps and write it back, and an answer already asked for opens nothing. Mutations: read the
+/// record on a maintenance connection; keep the window while an erase holds the profile; reopen
+/// it while an erase holds the profile.
+#[test]
+fn an_erase_leaves_the_kept_window_alone() {
+    use kumochi_shell_core::presence::wanted::{Tab, WindowReport};
+
+    let storage = |shell: &mut Shell| {
+        shell
+            .owed
+            .drain(..)
+            .filter(|owed| matches!(owed, Owed::Next(Next::ReadKeptWindow | Next::KeepWindow(_))))
+            .count()
+    };
+    let now = Instant::now();
+    let mut owed = Shell::new(LinkHandle::detached());
+    connect(&mut owed, 1);
+    owed.apply(erased(1, None, EraseState::Erasing));
+    owed.apply(settings_at(1, DockPosition::Center));
+    owed.native(NativeEvent::Due, now);
+    assert!(owed.inert());
+    assert_eq!(storage(&mut owed), 0, "an erase owed from the last run");
+
+    let (mut shell, _) = placed_with_a_profile(now);
+    shell.native(NativeEvent::Picked(Pick::Window(Tab::Chat)), now);
+    let window = shell.popout().expect("asked").generation;
+    shell.window_event(super::WindowEvent::Report(window, WindowReport::Shown), now);
+    shell.owed.clear();
+    shell.apply(erased(1, None, EraseState::Erasing));
+    shell.erase_screen();
+    assert!(shell.inert());
+    shell.window_event(super::WindowEvent::Close(window), now);
+    shell.window_event(
+        super::WindowEvent::Report(window, WindowReport::Closed),
+        now,
+    );
+    assert_eq!(storage(&mut shell), 0, "an erase begun");
+
+    let (mut asked, _) = placed_with_a_profile(now);
+    asked.apply(erased(1, None, EraseState::Erasing));
+    asked.erase_screen();
+    asked.native(NativeEvent::ReopenWindow, now);
+    assert_eq!(asked.popout(), None, "an answer under an erase");
 }

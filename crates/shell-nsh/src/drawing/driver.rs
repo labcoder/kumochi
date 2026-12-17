@@ -11,9 +11,10 @@ use kumochi_shell_core::link::policy::{self, Sent};
 use kumochi_shell_core::link::{LinkHandle, Session};
 use kumochi_shell_core::presence::frame_rate::FrameLoop;
 use kumochi_shell_core::presenter::owner::{self, Port};
-use kumochi_shell_core::presenter::{Completion, Presenter, Sample};
+use kumochi_shell_core::presenter::{Completion, Presenter, PreviewRefused, Sample};
 use kumochi_shell_core::runs::{Applied, Registration};
 use kumochi_shell_core::settings::Settings;
+use kumochi_shell_core::threads::StoredDrawing;
 
 use super::cover::HostDriver;
 use super::{Drawings, Watchdog};
@@ -125,6 +126,29 @@ impl Driver<'_> {
     /// A worker's preparation is done.
     pub(crate) fn prepared(&mut self, done: Completion) {
         let Ok(()) = owner::completed(self, done);
+    }
+
+    /// Replays a stored drawing from history, shown once nothing live owns the host.
+    pub(crate) fn show_preview(&mut self, stored: StoredDrawing) -> Result<(), PreviewRefused> {
+        let effects = self.drawings.presenter.show_preview(stored)?;
+        owner::scene_effects(self, Ok(effects));
+        Ok(())
+    }
+
+    /// The stored drawing's request, while it is being replayed or shown.
+    pub(crate) fn preview(&self) -> Option<u32> {
+        self.drawings.presenter.preview()
+    }
+
+    /// Whether the stored drawing's still is installed.
+    pub(crate) fn preview_shown(&self) -> bool {
+        self.drawings.presenter.preview_shown()
+    }
+
+    /// Takes the stored drawing down.
+    pub(crate) fn end_preview(&mut self) {
+        self.drawings.presenter.end_preview();
+        owner::draw_changed(self);
     }
 
     fn end(&mut self, session: Session) {

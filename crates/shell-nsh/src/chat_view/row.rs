@@ -166,7 +166,8 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
     };
     let body = writing.is_none().then(|| words(c, key));
     let current = computed(move || list.cursor.get() == Some(key));
-    let rich = body.filter(|_| !mine).map(answer::document);
+    let source = body.filter(|_| !mine);
+    let rich = source.map(answer::document);
     let focus = signal(0_u64);
     let name = names(&strings, speaker, writing, rich, body, focus, current);
     let target = element_ref();
@@ -189,7 +190,9 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
                 selected: current.get(),
                 ..Default::default()
             })
-            .child(answer::rich(document, &strings))
+            .child(answer::rich(document, &strings, c, key, move |input| {
+                list.send(input);
+            }))
             .into_element()
     } else {
         message_text(writing, body, name, focus, current, target, row)
@@ -482,10 +485,10 @@ fn issue(list: List, event: EventId, draft: DraftId) -> View {
         )
     };
     let visit = list.visit.get();
-    let press = move |input| {
+    let press = move |input: Input| {
         move || {
             if list.accepts(visit) {
-                list.send(input);
+                list.send(input.clone());
             }
         }
     };

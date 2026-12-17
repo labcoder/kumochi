@@ -238,6 +238,30 @@ fn approaching_either_side_of_the_cutout_reveals_the_peek_without_taking_menu_cl
     }
 }
 
+/// A display an odd number of points wide has no whole point at its middle, so the bar under
+/// the housing sits half a point from it, and the housing's sides still reveal its peek.
+/// Mutation: take the bar for the centred one only where its middle is the display's.
+#[test]
+fn the_cutouts_sides_reveal_the_peek_on_a_display_an_odd_number_of_points_wide() {
+    let area = DockArea {
+        work: [0, 76, 2882, 1724],
+        top: Some(DisplayTop {
+            width: 2882,
+            cutout: Some([1300, 1582, 64]),
+        }),
+    };
+    let g = DockGeometry::new(Position::TopCenter, area, 2.0, Some(Visibility::Rest)).unwrap();
+    assert_eq!(approach(&g), Some([1268, 0, 346, 76]));
+    let mut pointer = Pointer::default();
+    assert_eq!(pointer.to(Some(g), None), None);
+    for (edge, outside) in [([1268, 0], [1267, 0]), ([1613, 0], [1614, 0])] {
+        assert_eq!(pointer.at(Contact::Moved(edge), AWAY), ENTERED);
+        assert_eq!(pointer.at(Contact::Moved(outside), AWAY), LEFT);
+    }
+    let beside = DockGeometry::new(Position::TopLeft, area, 2.0, Some(Visibility::Rest)).unwrap();
+    assert_eq!(approach(&beside), None);
+}
+
 #[test]
 fn a_hidden_or_misframed_panel_cannot_synthesize_hover_beside_a_live_card() {
     let g = DockGeometry::new(Position::TopCenter, WITH_MENU, 1.0, Some(Visibility::Open)).unwrap();

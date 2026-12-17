@@ -14,7 +14,7 @@ use crate::platform::ProfileFolder;
 
 /// The profile's folder in Application Support, as [`profile_folder_in`] admits it.
 pub fn profile_folder() -> Option<ProfileFolder> {
-    profile_folder_in(&super::support_dir().ok()?)
+    profile_folder_in(&kumochi_storage::application_support_dir().ok()?)
 }
 
 /// This product's folder in `support` when it's there and admitted: held through plain names
@@ -41,7 +41,7 @@ pub(crate) fn read_instance(into: &mut [u8; INSTANCE_LEN]) -> Result<(), ItemErr
 /// another shell of this user and identity holds it. The storage stays with the lock.
 pub(crate) fn try_acquire_instance_lock()
 -> Result<Option<(AdmittedLock, ShellStorage)>, SessionLockError> {
-    try_acquire_under(super::support_dir().ok())
+    try_acquire_under(kumochi_storage::application_support_dir().ok())
 }
 
 /// Takes `<SHELL_LOCK>.lock` in the existing product folder under `support` without waiting,
@@ -173,6 +173,40 @@ mod tests {
             "the lock stays held while its owner settles"
         );
         assert_eq!(after, Ok(()), "dropping it releases the lock");
+    }
+
+    /// A later READY's check refuses a root that moved after first touch, and passes it back in
+    /// place. Mutation: the check answers Ok without inspecting.
+    #[test]
+    #[ignore = "needs STORAGE_ADMISSION_FIXTURE_PARENT set to a private native folder; run: cargo test -p kumochi-shell-core --lib -- --ignored --exact platform::macos::instance::tests::native_a_held_lock_refuses_its_root_once_moved"]
+    fn native_a_held_lock_refuses_its_root_once_moved() {
+        let support = support("moved");
+        let product = support.join(constants::DATA_DIR);
+        let aside = support.join("aside");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&product)
+            .expect("the brain's product folder");
+        let held = crate::instance::InstanceLock::try_acquire_existing(&support)
+            .expect("first touch takes the lock");
+        let before = held.check();
+        std::fs::rename(&product, &aside).expect("move the product folder aside");
+        let moved = held.check();
+        std::fs::rename(&aside, &product).expect("put the product folder back");
+        let back = held.check();
+        drop(held);
+        std::fs::remove_dir(product.join("logs")).expect("remove the fixture logs folder");
+        std::fs::remove_file(product.join(format!("{}.lock", constants::SHELL_LOCK)))
+            .expect("remove the fixture lock");
+        std::fs::remove_dir(&product).expect("remove the fixture product folder");
+        std::fs::remove_dir(&support).expect("remove the fixture anchor");
+        assert_eq!(before, Ok(()));
+        assert_eq!(moved, Err(FirstTouchError::Refused));
+        assert_eq!(
+            back,
+            Ok(()),
+            "the same folder, named where it was, passes again"
+        );
     }
 
     #[test]

@@ -1,8 +1,11 @@
 //! The box's Stop on typed work (OSC-1666): it stops only what it was pressed for. The run it
 //! stops is resolved at delivery from proof, and later turns and newer waiting sends keep going.
 
+use kumochi_shell_core::threads::chat::RowKey;
+
 use super::*;
 use crate::platform::shell::chat::compose;
+use crate::platform::shell::chat::{Input as ChatInput, PreviewShown};
 
 impl Opened {
     /// The box's Stop as its button posts it now, through the shared handoff.
@@ -134,4 +137,234 @@ fn a_stale_stop_keeps_a_later_turn_s_words() {
         })
         .collect();
     assert_eq!(homes, ["second"], "turn 2's words come home once");
+}
+
+/// A Stop pressed on the box retires the open visit's previews: the card it shows goes, and
+/// the fetch in flight is cancelled. Mutation: drop the queued retirement from `stop_for`.
+#[test]
+fn a_stop_retires_the_open_visits_previews() {
+    let mut chat = chat_open();
+    let _ = chat.send("first");
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Thinking));
+    let key = RowKey::Answer(RunId(5));
+    let url = "https://example.com/page";
+    let _ = chat.shell.native(
+        NativeEvent::Chat(
+            chat.visit.clone(),
+            ChatInput::LoadPreview {
+                key,
+                url: url.to_owned(),
+            },
+        ),
+        Instant::now(),
+    );
+    assert_eq!(
+        chat.shell.chat.previews(key),
+        vec![(url.to_owned(), PreviewShown::Loading)],
+        "the clicked link shows its card while the brain fetches it"
+    );
+    let request = controls_of(&chat.controls)
+        .into_iter()
+        .find_map(|control| match control {
+            ControlToBrain::LinkPreview { request, .. } => Some(request),
+            _ => None,
+        })
+        .expect("the click asks the brain for the preview");
+
+    let stop = chat.stop_press();
+    let version = chat.shell.chat.version();
+    chat.ask(stop);
+
+    assert!(
+        chat.shell.chat.version() > version,
+        "the rows are told the card went"
+    );
+    assert_eq!(
+        chat.shell.chat.previews(key),
+        [],
+        "the stopped answer's card is gone"
+    );
+    let cancels: Vec<_> = controls_of(&chat.controls)
+        .into_iter()
+        .filter(|control| matches!(control, ControlToBrain::CancelLinkPreview { .. }))
+        .collect();
+    assert_eq!(cancels, [ControlToBrain::CancelLinkPreview { request }]);
+}
+
+/// A Stop keeps the last control slot for itself: a retryable preview cancel waits in the
+/// retirement queue instead of taking it. Mutation: send the cancels before the press's Stop.
+#[test]
+fn a_preview_cancel_yields_the_last_control_slot_to_stop() {
+    use kumochi_protocol::message::ThreadOp;
+
+    let mut chat = chat_open();
+    let heard = chat.shell.link.record_controls_bounded();
+    let _ = chat.send("first");
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Thinking));
+    let key = RowKey::Answer(RunId(5));
+    let url = "https://example.com/page";
+    let _ = chat.shell.native(
+        NativeEvent::Chat(
+            chat.visit.clone(),
+            ChatInput::LoadPreview {
+                key,
+                url: url.to_owned(),
+            },
+        ),
+        Instant::now(),
+    );
+    let request = controls_of(&heard)
+        .into_iter()
+        .find_map(|control| match control {
+            ControlToBrain::LinkPreview { request, .. } => Some(request),
+            _ => None,
+        })
+        .expect("the click asks the brain for the preview");
+    let stop = chat.stop_press();
+    drop(controls_of(&heard));
+    let pair = chat.shell.session.clone().expect("connected");
+    let filler = || {
+        ControlToBrain::ThreadOp(ThreadOp::AcknowledgeDone {
+            thread: ThreadId(99),
+            run: RunId(1),
+        })
+    };
+    while chat.shell.link.send_control(&pair, filler()) {}
+    // One slot free: the Stop can go, and its retryable cancel cannot.
+    assert!(heard.try_recv().is_ok());
+
+    chat.ask(stop);
+
+    let sent = controls_of(&heard);
+    assert_eq!(
+        sent.last(),
+        Some(&plain_stop(5)),
+        "the Stop took the last slot"
+    );
+    assert!(
+        sent[..sent.len() - 1]
+            .iter()
+            .all(|control| matches!(control, ControlToBrain::ThreadOp(_)))
+    );
+    assert!(
+        chat.shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Next(Next::Wake(_)))),
+        "the refused cancel waits for a retry"
+    );
+
+    chat.shell.send_preview_cancels();
+    assert_eq!(
+        controls_of(&heard),
+        [ControlToBrain::CancelLinkPreview { request }],
+        "the cancel goes once a slot frees"
+    );
+}
+
+/// A Stop from an earlier pair retires nothing of the pair opened since: the new pair's
+/// preview keeps loading and no cancel goes for it. Mutation: retire on the visit alone.
+#[test]
+fn a_stale_stops_preview_retirement_leaves_the_new_pair_alone() {
+    let mut chat = chat_open();
+    let _ = chat.send("first");
+    let stop = chat.stop_press();
+    let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    chat.shell.link.set_recorded_generation(2);
+    let _ = chat.shell.apply(LinkEvent::Connected(session(2)));
+    let _ = chat.shell.apply(settings_at(2, DockPosition::Center));
+    let _ = chat.shell.native(
+        NativeEvent::Chat(chat.visit.clone(), ChatInput::Enter),
+        Instant::now(),
+    );
+    let key = RowKey::Answer(RunId(6));
+    let url = "https://example.com/new";
+    let _ = chat.shell.native(
+        NativeEvent::Chat(
+            chat.visit.clone(),
+            ChatInput::LoadPreview {
+                key,
+                url: url.to_owned(),
+            },
+        ),
+        Instant::now(),
+    );
+    assert_eq!(
+        chat.shell.chat.previews(key),
+        vec![(url.to_owned(), PreviewShown::Loading)]
+    );
+    drop(controls_of(&chat.controls));
+
+    chat.ask(stop);
+
+    assert_eq!(
+        chat.shell.chat.previews(key),
+        vec![(url.to_owned(), PreviewShown::Loading)],
+        "the old pair's press leaves the new pair's preview"
+    );
+    assert_eq!(controls_of(&chat.controls), [], "no cancel goes for it");
+}
+
+/// Esc keeps the last control slot for its Stop too: the cancel it queues waits for the settle
+/// after the Stop. Mutation: retire and send the cancel before the Stop.
+#[test]
+fn an_esc_preview_cancel_yields_the_last_control_slot_to_stop() {
+    use kumochi_protocol::message::ThreadOp;
+    use kumochi_shell_core::escape::SpeechEscapeOwner;
+
+    let mut chat = chat_open();
+    let heard = chat.shell.link.record_controls_bounded();
+    let _ = chat.send("first");
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Thinking));
+    let key = RowKey::Answer(RunId(5));
+    let url = "https://example.com/page";
+    let _ = chat.shell.native(
+        NativeEvent::Chat(
+            chat.visit.clone(),
+            ChatInput::LoadPreview {
+                key,
+                url: url.to_owned(),
+            },
+        ),
+        Instant::now(),
+    );
+    let request = controls_of(&heard)
+        .into_iter()
+        .find_map(|control| match control {
+            ControlToBrain::LinkPreview { request, .. } => Some(request),
+            _ => None,
+        })
+        .expect("the click asks the brain for the preview");
+    let pair = chat.shell.session.clone().expect("connected");
+    let filler = || {
+        ControlToBrain::ThreadOp(ThreadOp::AcknowledgeDone {
+            thread: ThreadId(99),
+            run: RunId(1),
+        })
+    };
+    while chat.shell.link.send_control(&pair, filler()) {}
+    // One slot free: the Stop can go, and its retryable cancel cannot.
+    assert!(heard.try_recv().is_ok());
+
+    super::super::escape::press(&mut chat.shell, SpeechEscapeOwner::Outside);
+
+    let sent = controls_of(&heard);
+    assert_eq!(
+        sent.last(),
+        Some(&plain_stop(5)),
+        "the Stop took the last slot"
+    );
+    assert!(
+        sent[..sent.len() - 1]
+            .iter()
+            .all(|control| matches!(control, ControlToBrain::ThreadOp(_)))
+    );
+
+    // The settle after the press sends the queued cancel.
+    chat.shell.chat_settle(Instant::now());
+    assert_eq!(
+        controls_of(&heard),
+        [ControlToBrain::CancelLinkPreview { request }],
+        "the cancel goes at the settle after the Stop"
+    );
 }

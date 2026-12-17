@@ -78,10 +78,15 @@ jobs:
       - name: Parent-bound tests (default features)
         run: |
           set -o pipefail
-          cargo test --locked --offline --no-fail-fast \
-            -p kumochi-brain --lib startup::parent_bound:: 2>&1 \
+          cargo test --locked --offline --no-fail-fast -p kumochi-brain --lib --bins -- \
+            startup::parent_bound:: platform::runtime_admission:: \
+            platform::tests::a_parent_bound_start_missing_its_data_leg_is_refused 2>&1 \
             | tee "$RUNNER_TEMP/parent-bound.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/parent-bound.log"
+          grep -qE 'runtime_admission::tests::only_the_dev_edition_of_a_supporting_build_admits_parent_bound \.\.\. ok' \
+            "$RUNNER_TEMP/parent-bound.log"
+          grep -qE 'platform::tests::a_parent_bound_start_missing_its_data_leg_is_refused \.\.\. ok' \
+            "$RUNNER_TEMP/parent-bound.log"
       # The ignored parent-bound sets make real product folders under a private fixture parent;
       # this disposable runner's temp folder is one, so they run here and don't rot (OSC-1771).
       - name: Parent-bound native fixture tests
@@ -94,10 +99,10 @@ jobs:
             -- --ignored --test-threads=1 platform::unix::pair::custody_tests:: 2>&1 \
             | tee "$RUNNER_TEMP/custody.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/custody.log"
-          cargo test --locked --offline --no-fail-fast -p kumochi-brain --features first-light --lib \
-            -- --ignored --test-threads=1 startup::parent_bound::tests::first_light:: 2>&1 \
-            | tee "$RUNNER_TEMP/fixture-first-light.log"
-          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/fixture-first-light.log"
+          cargo test --locked --offline --no-fail-fast -p kumochi-brain --lib \
+            -- --ignored --test-threads=1 startup::parent_bound::tests::ordinary:: 2>&1 \
+            | tee "$RUNNER_TEMP/fixture-ordinary.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/fixture-ordinary.log"
           cargo test --locked --offline --no-fail-fast -p kumochi-storage --lib \
             -- --ignored --test-threads=1 platform::macos::shell_files::tests::native_ 2>&1 \
             | tee "$RUNNER_TEMP/fixture-native.log"
@@ -125,13 +130,13 @@ jobs:
             -p kumochi-shell-core --lib platform::microphone:: 2>&1 \
             | tee "$RUNNER_TEMP/microphone.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/microphone.log"
-      - name: Shell-core POSIX ring tests
+      - name: Shell-core POSIX tests
         run: |
           set -o pipefail
           cargo test --locked --offline --no-fail-fast \
-            -p kumochi-shell-core --lib platform::unix::ring:: 2>&1 \
-            | tee "$RUNNER_TEMP/unix-ring.log"
-          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/unix-ring.log"
+            -p kumochi-shell-core --lib platform::unix:: 2>&1 \
+            | tee "$RUNNER_TEMP/unix.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/unix.log"
       - name: macOS TLS boundary tests (offline)
         run: |
           set -o pipefail

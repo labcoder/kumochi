@@ -244,7 +244,7 @@ fn seed_admission(shell: &mut Shell, at: Instant) {
 }
 
 /// The opens the stage was asked for, other requests dropped.
-fn opens(stage: &fixture::Stage) -> Vec<(HostId, RequestId)> {
+pub(super) fn opens(stage: &fixture::Stage) -> Vec<(HostId, RequestId)> {
     let asked = stage.controls().into_iter();
     let opens = asked.filter_map(|asked| match asked {
         Asked::Open { host, request, .. } => Some((host, request)),
@@ -812,7 +812,7 @@ fn artwork_after_dock_placement(placement_notice: Option<NativeEvent>) {
     assert_eq!(rig.heard(), [shown(b)]);
 }
 
-fn answered_paint(
+pub(super) fn answered_paint(
     stage: &fixture::Stage,
     tick: Option<Tick>,
     expected: (HostId, usize),
@@ -916,7 +916,7 @@ fn stopped(scene: SceneId, activated: u32) -> ControlToBrain {
 }
 
 /// Runs every job asked off the UI thread, and those their completions ask, inline: how many.
-fn prepare(shell: &mut Shell, jobs: &Jobs) -> usize {
+pub(super) fn prepare(shell: &mut Shell, jobs: &Jobs) -> usize {
     let mut ran = 0;
     loop {
         let asked: Vec<_> = jobs.borrow_mut().drain(..).collect();
@@ -1151,6 +1151,7 @@ fn from_the_popout_esc_stops_then_clears_a_drawing_and_never_closes_it() {
         shell.stage(event);
         shell.drawn();
     }
+    super::tests::profile(&mut shell, 1);
     shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
     let generation = shell.popout().expect("window requested").generation;
     shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
@@ -2559,6 +2560,7 @@ fn a_drawing_shell_wakes_its_stage_when_the_chat_window_is_shown() {
     let jobs = Jobs::default();
     let (mut shell, _heard, stage) = escapable(&jobs);
     let now = Instant::now();
+    super::tests::profile(&mut shell, 1);
     shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
     let generation = shell.popout().expect("window requested").generation;
     let asked = stage.warm();

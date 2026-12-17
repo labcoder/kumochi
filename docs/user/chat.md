@@ -1,7 +1,7 @@
 # Typing to Kumochi
 
-Double-tap the [shortcut](shortcut.md) to open the typing panel. In the macOS first-light
-build, choose **Open Kumochi** from the menu bar item instead. Enter sends your message to
+Double-tap the [shortcut](shortcut.md) to open the typing panel. On a Mac,
+choose **Open Kumochi** from the menu bar item instead. Enter sends your message to
 Kumo, or to the task you explicitly [switched to](tasks.md). Browsing Tasks doesn't change
 where your next message goes. Esc stops work, clears the drawing, then closes the panel;
 closing and reopening keeps your draft.
@@ -65,7 +65,10 @@ being written you see its plain text. **Copy** at a code block's top right copie
 and tells you if the clipboard refused it. Only web and email links open, in your browser or
 mail app; Kumochi never opens a file, a folder or another app from an answer, and says so.
 Tab reaches each link of an answer in reading order, and Enter opens it; screen readers name it
-as a link.
+as a link. A link's menu (right-click, or the menu key) offers **Load preview**: only that click
+contacts the linked site, from your machine and following its redirects, and the answer then
+shows that page's title and description under the text, with the site it came from. Nothing is
+fetched until you ask, and no image or other file from the page is requested.
 Pictures in an answer are never downloaded: you see their description and address instead, and
 pressing one opens that address in your browser, like a link. Line breaks show as they were
 written.

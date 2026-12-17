@@ -317,7 +317,7 @@ staged Anthropic targets in their dot form. These are 262 exact targets, not a s
 match. Ordinary opens don't read, write or delete legacy names, including the fixed staging
 name: no per-profile custody was recorded for them.
 
-A macOS `first-light` brain has a parent-bound preflight, once the pair is authenticated and before any store or
+A macOS brain has a parent-bound preflight, once the pair is authenticated and before any store or
 account opens, checks each of the 262 names by exact selector with a no-UI context and status
 alone, never asking for data or attributes back, and asks the start's `live` check (parent,
 session, clock) before each one. Only `errSecItemNotFound` is absence. A present item or any
@@ -1059,7 +1059,7 @@ on every exit, including panic unwinding. `CredentialStore` is the seam for a ma
 On macOS, `platform::macos::credential::MacCredentialStore` is the native store, and
 `admitted_store()` returns it only through `MacCredentialStore::admitted`. A process that claims no
 application identifier, such as an unsigned or ad-hoc build, gets `Unsupported` there, so its
-not-found reads can never pass for an empty store. The signed first-light Dev brain opens the
+not-found reads can never pass for an empty store. The signed Dev brain opens the
 private store after parent-bound admission when the profile's authority is ready, not on a
 history-only open. The separate paste stage, `StageStore`, only reads and deletes in the
 instance group (see above). The private store uses the data protection keychain, never the

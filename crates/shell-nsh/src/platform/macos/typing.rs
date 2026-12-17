@@ -14,7 +14,7 @@ use nsh_platform_macos::objc2::{MainThreadMarker, rc::Weak};
 use nsh_platform_macos::objc2_app_kit::{
     NSApplication, NSRunningApplication, NSScreen, NSWindow, NSWorkspace,
 };
-use nsh_platform_macos::objc2_foundation::NSRect;
+use nsh_platform_macos::objc2_foundation::{NSRect, NSUserDefaults};
 
 use super::{binding, dock};
 use crate::platform::panel::serving::{self, Slot};
@@ -145,6 +145,12 @@ impl crate::platform::Panels for super::Mac {
 
     fn popout_restore(_current: impl Fn() -> bool) -> bool {
         false
+    }
+
+    const POPOUT_CAN_REOPEN: bool = true;
+
+    fn popout_reopens() -> bool {
+        super::quit_keeps_windows(&NSUserDefaults::standardUserDefaults())
     }
 
     fn dock_geometry(opening: u64) -> Option<DockGeometry> {

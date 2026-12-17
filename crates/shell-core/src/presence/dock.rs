@@ -134,11 +134,23 @@ impl Dock {
         !self.stopped && self.out.is_none() && self.shown == Shown::At(from)
     }
 
-    /// A display refresh outside a requested move. A pending request still owns its answer.
-    pub fn refreshed(&mut self, shown: Shown) {
-        if !self.stopped && self.out.is_none() {
-            self.shown = shown;
+    /// A display refresh outside a requested move. A pending request still owns its answer. A dock
+    /// that left its place with no `Hide` asked is wanted there again, once: the system dropped
+    /// it, and nobody chose to.
+    pub fn refreshed(
+        &mut self,
+        shown: Shown,
+        binding: &mut Binding,
+        now: Instant,
+    ) -> Option<Request> {
+        if self.stopped || self.out.is_some() {
+            return None;
         }
+        if let (Shown::At(position), Shown::Uncertain) = (self.shown, shown) {
+            self.want.get_or_insert(Op::Place(position));
+        }
+        self.shown = shown;
+        self.send(binding, now)
     }
 
     /// The newest want, unless a request is out or the dock is already there; one the binding

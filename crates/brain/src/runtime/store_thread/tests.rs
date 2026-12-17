@@ -2709,7 +2709,14 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
         text: text.into(),
         screen,
         local_default: crate::config::DefaultIntent::Other,
-        local: local.map(|(tag, screen)| crate::coordinator::LocalArrival { tag, screen }),
+        local: local.map(|(tag, screen)| crate::coordinator::LocalArrival {
+            tag,
+            endpoint: crate::connections::local::endpoint::LoopbackEndpoint::for_tests(
+                "127.0.0.1:1",
+            ),
+            model: kumochi_protocol::message::ModelSlug::new("local-model").expect("slug"),
+            screen,
+        }),
         replaced: None,
         generation: None,
     };

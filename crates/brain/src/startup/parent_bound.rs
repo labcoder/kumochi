@@ -1,7 +1,7 @@
 //! The parent-bound start: admission, the stage driver, serving and settlement, through one root
 //! that owns the stages, the instance attempt and the process services and settles them in one
-//! order, so nothing that started outlives custody. Only a build that supports the mode, macOS
-//! `first-light`, has prerequisites that are ready; every other build refuses at `ready`.
+//! order, so nothing that started outlives custody. Only a build that supports the mode, macOS,
+//! has prerequisites that are ready; every other build refuses at `ready`.
 
 use std::io;
 use std::path::Path;
@@ -115,11 +115,11 @@ impl ProcessInit {
     }
 }
 
-/// First light's prerequisites: ready only where parent-bound is supported, the macOS
-/// `first-light` Dev build. No name an earlier build wrote may be in the Keychain. The root is the
+/// The parent-bound prerequisites: ready only where parent-bound is supported, the macOS build.
+/// No name an earlier build wrote may be in the Keychain. The root is the
 /// one custody holds, an earlier run's or a new one; the store, the authority and the settings
 /// judge what's in it. The log is in its `logs`; there are no helpers.
-pub(in crate::startup) struct FirstLight {
+pub(in crate::startup) struct Ordinary {
     /// The run's model requests; OAuth and catalog traffic never draw on it.
     budget: Budget,
     /// The drawing replay, which only the macOS `first-light` debug build opens.
@@ -130,7 +130,7 @@ pub(in crate::startup) struct FirstLight {
     legacy: fn(&mut dyn FnMut() -> bool) -> Result<(), CredentialStoreError>,
 }
 
-impl FirstLight {
+impl Ordinary {
     /// Opens the profile custody lent, once its root passed the checks, with this start's replay.
     fn open_lent(
         &self,
@@ -144,17 +144,17 @@ impl FirstLight {
         super::open_state_held(profile, replay, self.budget.clone(), acquired)
     }
 
-    /// A first-light start in `mode` as production runs it: no request cap. The macOS shell
-    /// starts this brain with an empty environment, so the live-budget variable never reaches it.
+    /// A start in `mode` as production runs it, on the live-budget variable as Detached reads it.
+    /// The macOS shell starts this brain with an empty environment, so in practice there's no cap.
     pub(in crate::startup) fn production(mode: StartMode) -> Self {
         Self {
             mode,
-            ..Self::new(Budget::default())
+            ..Self::new(Budget::from_env())
         }
     }
 
     /// A normal start whose model requests draw on `budget`; production reaches it only through
-    /// [`FirstLight::production`].
+    /// [`Ordinary::production`].
     fn new(budget: Budget) -> Self {
         Self {
             budget,
@@ -214,7 +214,7 @@ fn untouched(folder: &Path) -> bool {
         })
 }
 
-impl Prerequisites for FirstLight {
+impl Prerequisites for Ordinary {
     fn preflight(&mut self, live: &mut dyn FnMut() -> bool) -> Result<(), ParentBoundError> {
         (self.legacy)(live).map_err(|error| match error {
             CredentialStoreError::Legacy => ParentBoundError::Busy,
@@ -310,7 +310,7 @@ impl Prerequisites for FirstLight {
     }
 }
 
-/// What a first-light start serves in `mode`: the configured engines, or the drawing replay on
+/// What a parent-bound start serves in `mode`: the configured engines, or the drawing replay on
 /// its own receipt, which only the macOS `first-light` debug build compiles in.
 pub(crate) fn replay(mode: StartMode) -> Result<Option<Selected>, BrainError> {
     match mode {
@@ -370,7 +370,7 @@ pub(crate) trait AdmissionPair {
     ) -> impl Future<Output = Ended>;
 }
 
-/// Starts a parent-bound brain on `pair` with first light's prerequisites, which refuse at
+/// Starts a parent-bound brain on `pair` with the ordinary prerequisites, which refuse at
 /// `ready` on every build that doesn't support the mode.
 pub(crate) async fn run_production(
     pair: platform::InheritedPair,
@@ -382,7 +382,7 @@ pub(crate) async fn run_production(
         pair,
         shell,
         by,
-        &mut FirstLight::production(mode),
+        &mut Ordinary::production(mode),
         || SessionCustody::bootstrap(mode),
         platform::InstanceItem::admit,
     ))

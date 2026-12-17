@@ -11,8 +11,17 @@ skipped: your screen changed**. Turning off **Kumo can see what you see** in Set
 clears them once Kumochi confirms the change.
 
 Conversation history marks stored steps with **I made a drawing here**, and a step whose drawing
-is on screen right now with **Drawing shown on screen**. History keeps surrounding text but
-doesn't show the picture or change any drawing still on screen.
+is on screen right now with **Drawing shown on screen**. History keeps surrounding text and
+never changes a drawing still on screen.
+
+In NativeShell, a row of stored steps also offers **Show drawing** for each drawing it made,
+numbered when there are several. Pressing it reads **Getting the drawing…** with a **Cancel**,
+then shows the finished picture where drawings appear, until **Hide drawing**, Esc, leaving
+that conversation, or Kumochi starting to draw again. It shows only while nothing else is being
+drawn, it isn't part of what Kumo sees or says, and Clear, deleting the task or Delete
+everything takes it down as soon as you confirm. A drawing that can't be shown again, such as
+one on your screen's own windows or one from an older Kumochi, reads **Couldn't show that
+drawing.**
 
 When Kumochi draws a 2D diagram, each step appears on screen once it is prepared, and its parts
 draw or fade in one after another unless the drawing times them itself. A newly saved step's

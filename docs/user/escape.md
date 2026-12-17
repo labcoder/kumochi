@@ -6,6 +6,11 @@ press also stops it. A press that cancels held input belongs to that hold and do
 an unrelated ordinary drawing. Annotation expiry after 60 seconds does not apply to contained
 drawings.
 
+In NativeShell, while a drawing from history is coming or shown again (**Show drawing**), Esc
+takes it down and does nothing else: it doesn't stop an answer, clear a drawing or close the
+panel. One that couldn't be shown takes no press, and the window's Stop or Clear for Esc stays
+away while such a drawing would take the press; use its row's **Cancel** or **Hide drawing**.
+
 Otherwise, Esc does one thing at a time, in this order:
 
 1. If held speech is preparing, recording, transcribing or waiting for its reply to start, it

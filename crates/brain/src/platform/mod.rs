@@ -401,7 +401,7 @@ pub(crate) use windows::{
 pub(crate) use macos::held_store::bound as store_held;
 
 /// Puts back SQLite's own `open` under a held store, so a test can open around its hook.
-#[cfg(all(test, target_os = "macos", feature = "first-light"))]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) use macos::held_store::unhook_open as unhook_store_open;
 
 /// Whether this process's store is held in custody's folder; only macOS holds one.
@@ -509,6 +509,8 @@ fn no_launch_mode_has_an_adapter_elsewhere() {
 pub(crate) use runtime_admission::{require_mode, serve_speech, serve_voice};
 pub(crate) use session_lock::UnlockOnDrop;
 pub use session_lock::{SessionLock, SessionLockError};
+#[cfg(test)]
+pub(crate) use tls_control::in_connect_scope;
 pub(crate) use tls_control::{
     ConnectCut, connect_owned_scope, connect_scope, connect_timeout_at, connect_with_cut,
 };

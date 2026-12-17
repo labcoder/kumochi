@@ -1,7 +1,7 @@
 //! Data protection keychain generic passwords, accessed only by exact target name.
 //!
 //! The native store, reached only through `platform::credential::admitted_store`; only a
-//! `first-light` Dev brain opens it, after checking every name earlier builds wrote is absent.
+//! Dev brain opens it, after checking every name earlier builds wrote is absent.
 //! The paste stage is a store of its own, [`StageStore`]: the instance group through storage's
 //! selector, read and delete only.
 
@@ -58,15 +58,13 @@ impl MacCredentialStore {
     /// (validated provisioning) is proved only by a signed run, never by this check.
     pub(crate) fn admitted() -> Result<Self, CredentialStoreError> {
         let store = Self::grouped()?;
-        #[cfg(feature = "first-light")]
         legacy_absent(&LEGACY, &mut || true, |target| store.status(target))?;
         Ok(store)
     }
 
-    /// First light's legacy check on the admitted group, before any state opens: the check
+    /// The legacy check on the admitted group, before any state opens: the check
     /// `admitted` would make, asking `live` before each name, latched for the vault that opens
     /// later.
-    #[cfg(feature = "first-light")]
     pub(crate) fn preflight(live: &mut dyn FnMut() -> bool) -> Result<(), CredentialStoreError> {
         let store = Self::grouped()?;
         legacy_absent(&LEGACY, live, |target| store.status(target))
@@ -92,7 +90,6 @@ impl MacCredentialStore {
 
     /// The exact item's status alone: no data or attributes are asked for, and no result is
     /// taken, so nothing is copied out.
-    #[cfg(feature = "first-light")]
     fn status(&self, target: &str) -> Result<i32, CredentialStoreError> {
         let query = self.status_query(target)?;
         // SAFETY: the query is a live CFString-keyed dictionary; a null result asks for nothing.
@@ -129,7 +126,6 @@ impl MacCredentialStore {
     }
 
     /// One exact item's key and a match limit of one, with nothing to return.
-    #[cfg(feature = "first-light")]
     fn status_query(&self, target: &str) -> Result<Query, CredentialStoreError> {
         validate(target)?;
         let keys = Keys::get();
@@ -221,7 +217,6 @@ impl MacCredentialStore {
         native: impl FnOnce(&Query) -> i32,
     ) -> Result<(), CredentialStoreError> {
         validate(target)?;
-        #[cfg(feature = "first-light")]
         if let Some(answer) = legacy_delete(&LEGACY, target) {
             return answer;
         }
@@ -233,15 +228,13 @@ impl MacCredentialStore {
     }
 }
 
-/// First light's answer to the legacy check, latched for the process by its first check.
-#[cfg(feature = "first-light")]
+/// The answer to the legacy check, latched for the process by its first check.
 static LEGACY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
-/// First light's replacement for the vault's legacy deletion pass: every name earlier builds
+/// The Mac's replacement for the vault's legacy deletion pass: every name earlier builds
 /// wrote, from `account_targets`, checked by `status` alone and never read or deleted, each only
 /// once `live` still says yes. Only not-found is absence; a present item, any other answer or a
 /// no from `live` refuses, and the first check's answer is final.
-#[cfg(feature = "first-light")]
 pub(crate) fn legacy_absent(
     latch: &std::sync::OnceLock<bool>,
     live: &mut dyn FnMut() -> bool,
@@ -260,9 +253,8 @@ pub(crate) fn legacy_absent(
     }
 }
 
-/// A legacy name's delete under first light: never made, and answered by the latched check, so
+/// A legacy name's delete on the Mac: never made, and answered by the latched check, so
 /// the vault's legacy pass mutates nothing. Any other name is `None`, deleted as usual.
-#[cfg(feature = "first-light")]
 fn legacy_delete(
     latch: &std::sync::OnceLock<bool>,
     target: &str,

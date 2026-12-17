@@ -81,9 +81,10 @@ fn approach(g: &DockGeometry) -> Option<[i32; 4]> {
     }
     let top = g.area.top?;
     let [left, right, bottom] = top.cutout?;
-    let [x, y, width, height] = g.shapes.pill().rect;
-    let center = top.width - top.width / 2;
-    if y != bottom || x + width / 2 != center {
+    let [_, y, width, height] = g.shapes.pill().rect;
+    // The bar under the housing is the top centre's, wherever the layout puts that.
+    let centred = Position::TopCenter.peek_shapes(g.area, g.scale)?.pill();
+    if y != bottom || g.shapes.pill() != centred {
         return None;
     }
     let band = g.shapes.owned_rects(Visibility::Rest)[0]?;

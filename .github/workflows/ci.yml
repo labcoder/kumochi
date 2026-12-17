@@ -246,9 +246,14 @@ jobs:
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
-      - name: Test (first light's link refuses here)
+      - name: Test (the owned link refuses here)
         if: matrix.lane != 'workspace' && steps.select.outputs.full == 'true'
-        run: cargo test -p kumochi-shell-core --features first-light --locked --lib first_light
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p kumochi-shell-core --locked --lib owned_link_tests 2>&1 \
+            | tee "$RUNNER_TEMP/owned-link.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/owned-link.log"
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}

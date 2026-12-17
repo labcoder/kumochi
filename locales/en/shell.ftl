@@ -86,6 +86,9 @@ peek-keyboard-escape = Choose Stop or Clear in { $tray }.
 peek-speaking-escape = Speaking · Esc to stop
 peek-store-full = No room in { $store }.
 peek-busy = Your history is open in another session or program.
+peek-failed-folder = Check your data folder's permissions.
+peek-failed-store-retired = Keep the history folder and move it aside.
+peek-failed-erase-owed = Finish erasing with a compatible build.
 peek-reply-failed = The reply failed.
 peek-chatgpt-signed-out = ChatGPT is signed out.
 peek-chatgpt-limit = Your ChatGPT plan is used up for now.
@@ -161,6 +164,9 @@ chat-plan-used-up-body = Wait for it to reset, or pick a model from another conn
 chat-pick-another-model = Pick another model
 chat-open-link = Open link
 chat-copy-link = Copy link
+chat-load-preview = Load preview
+chat-loading-preview = Loading preview…
+chat-preview-unavailable = Preview unavailable
 chat-link-refused = Only web and email links open from here.
 chat-open-failed = Couldn't open the link.
 chat-picture = Picture
@@ -262,6 +268,15 @@ thread-user = You
 thread-assistant = { $assistant }
 thread-no-visual = I made a drawing here.
 thread-drawing-shown = Drawing shown on screen
+# A stored drawing shown again from a work row: one button per drawing, numbered when it has several.
+thread-drawing-show = { $count ->
+    [0] Show drawing
+   *[other] Show drawing { $count }
+}
+thread-drawing-asking = Getting the drawing…
+thread-drawing-cancel = Cancel
+thread-drawing-hide = Hide drawing
+thread-drawing-unavailable = Couldn't show that drawing.
 thread-issue-title = Issue: { $title }
 
 # Saved issue states never authorize a send without explicit confirmation.
@@ -880,6 +895,11 @@ grant-allow = Allow
 grant-open-settings = Open Settings
 grant-check-again = Check again
 grant-ask-macos = Ask macOS instead
+# The helper beside System Settings, for a pane with a list Kumochi can be added to, and for one
+# with a switch only.
+grant-helper-list = Turn on { $app } in the list. If it isn't there, add it with +.
+grant-helper-switch = Turn on { $app } in the list.
+grant-helper-password = macOS may ask for Touch ID or your password.
 shortcut-unwired = This build of { $app } doesn’t listen for a shortcut yet.
 shortcut-global-unavailable = The custom shortcut is saved, but isn’t active outside this control.
 shortcut-old-value = The saved combination isn’t supported. The profile uses the default choice.

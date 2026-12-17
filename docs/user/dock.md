@@ -66,8 +66,17 @@ In NativeShell, right-click the icon for the tray menu; on the Mac, click the me
 either way. **Open as window** opens Chat in a
 separate window, and **Settings** opens it on Settings. On Windows the window comes to the front
 with the keyboard, unless Windows refuses it, for example while an app running as administrator
-is in front. During Welcome both do nothing. **Retry** appears for a failed
+is in front. During Welcome, and while Kumochi is still starting, both do nothing. **Retry** appears for a failed
 background connection after automatic retries end.
+
+If you quit with the window still open, minimized included, it comes back on Chat the next time
+Kumochi starts, but only on the Mac and only with **System Settings → Desktop & Dock → Close
+windows when quitting an application** turned off (it's on by default). It waits for Welcome to be
+done and the dock to be placed. A window you closed, or left with Back to the dock, doesn't come
+back. Windows never reopens it, as Windows does for any app that doesn't register for restart.
+Either way, opening the window yourself puts it where you last left it. After the Mac signs you
+back in, the window follows the same setting for now, not **Reopen windows when logging back
+in**.
 
 **Quit Kumochi** shuts down the app and its background process. If a task is Working,
 NativeShell asks first; a chat reply by itself doesn't prompt. Choose **Cancel** or press Esc

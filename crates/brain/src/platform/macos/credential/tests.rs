@@ -185,8 +185,7 @@ fn a_signed_host_meets_the_shared_contract() {
     conformance::round_trip(&store, &target, &other);
 }
 
-/// First light's legacy check, driven by a fake status so no test reaches the Keychain.
-#[cfg(feature = "first-light")]
+/// The Mac's legacy check, driven by a fake status so no test reaches the Keychain.
 mod legacy {
     use std::sync::OnceLock;
 

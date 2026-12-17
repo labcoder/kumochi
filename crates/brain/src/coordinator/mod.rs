@@ -53,6 +53,7 @@ use kumochi_protocol::message::{
     SpeechDispatch, SpeechRetirement, Step, ThreadId, ThreadOp, UserError, WorkingTask,
 };
 
+use crate::context::ConnectionTag;
 use crate::engines::{RunRequest, TurnEvent};
 use crate::recall::control::Control as ReadControl;
 use crate::store::{Failure, Interruption, RunEnd, SceneState, UnsentScreen};
@@ -1171,6 +1172,9 @@ pub struct Coordinator {
     transport_failed: bool,
     /// Whether each kind's runs can be answered, and on which sign-in.
     availability: crate::connections::facts::PerKind<Availability>,
+    /// The local server ready now: its tag and the identity it has. Kept here because a
+    /// `Ready` speaks only for a sign-in's tag, and an arriving turn records the full identity.
+    local_arrival: Option<LocalArrival>,
     /// Whether the account's sign-in keeps `ChatGPT`'s history from a turn, as it last said.
     chatgpt_fenced: bool,
     /// Which routes may carry a picture.
@@ -1271,6 +1275,7 @@ impl Coordinator {
                 }
             }),
             chatgpt_fenced: false,
+            local_arrival: None,
             pictures: availability::PictureRoutes::SHIPPED,
             job: None,
             account: None,
@@ -1859,10 +1864,7 @@ impl Coordinator {
             (*self.claude_code() == Availability::Finding).then_some(availability::Finding::Due);
         let mut arrived = self.arrived_now();
         // The store bound the thread to the tag the begin carried, so the run reads that one.
-        arrived.set(
-            kumochi_protocol::message::ConnectionKind::LocalChat,
-            repeat.local,
-        );
+        arrived.set_local(repeat.local.clone());
         let run = self.begun(Begun {
             run: repeat.run,
             thread: repeat.thread,
@@ -1888,10 +1890,7 @@ impl Coordinator {
         effects: &mut Vec<Effect>,
     ) {
         let mut arrived = self.arrived_now();
-        arrived.set(
-            kumochi_protocol::message::ConnectionKind::LocalChat,
-            repeat.local,
-        );
+        arrived.set_local(repeat.local.clone());
         let mut run = self.begun(Begun {
             run: repeat.run,
             thread: repeat.thread,
@@ -2068,10 +2067,10 @@ impl Coordinator {
         }
         let arrived = hold
             .as_ref()
-            .map(|hold| hold.arrived)
-            .or(typed.map(|(arrived, _)| arrived))
+            .map(|hold| hold.arrived.clone())
+            .or(typed.clone().map(|(arrived, _)| arrived))
             .unwrap_or_else(|| self.arrived_now());
-        let local = arrived.get(ConnectionKind::LocalChat);
+        let local = arrived.local();
         let local_screen = |tag| {
             screen.as_ref().is_some_and(|screen| {
                 screen.route
@@ -2090,9 +2089,9 @@ impl Coordinator {
                 text,
                 screen: screen.as_ref().map(|screen| screen.screen.held()),
                 local_default: self.local_default,
-                local: local.map(|tag| LocalArrival {
-                    tag: tag.0,
-                    screen: local_screen(tag),
+                local: local.map(|local| LocalArrival {
+                    screen: local_screen(ConnectionTag(local.tag)),
+                    ..local
                 }),
                 replaced,
                 generation: typed.and_then(|(_, generation)| generation),
@@ -2102,7 +2101,7 @@ impl Coordinator {
                 run,
                 repeats: (event, how),
                 local_default: self.local_default,
-                local: local.map(|tag| tag.0),
+                local,
                 replaced,
             },
         };

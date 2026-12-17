@@ -753,3 +753,64 @@ fn a_delete_never_fences_below_a_run_it_already_named() {
         "the fence keeps the run the delete already named: {last:?} against {repeat_run:?}"
     );
 }
+
+/// A repeat admitted under A keeps A's identity when B replaces it under the same tag before
+/// promotion: the promoted run's arrival is A's, so its engine refuses B. Mutation: drop
+/// `arrived.set_local(repeat.local)` and the run picks up B's identity.
+#[test]
+fn a_repeat_keeps_the_identity_it_arrived_under() {
+    use kumochi_protocol::message::{
+        ConnectionKind, Effort, EffortSet, ModelInfo, ModelName, ModelSlug,
+    };
+
+    use crate::connections::local::endpoint::LoopbackEndpoint;
+    use crate::context::ConnectionTag;
+    use crate::coordinator::{Availability, LocalArrival, Ready};
+
+    let mut core =
+        Coordinator::ready_for_tests(kumochi_protocol::message::ThreadId(1), T, R, Vec::new());
+    let server = ModelSlug::new("local-model").expect("slug");
+    let ready = || {
+        Input::Engines(
+            ConnectionKind::LocalChat,
+            Availability::Ready(Ready {
+                connection: ConnectionTag(5),
+                models: vec![ModelInfo {
+                    slug: server.clone(),
+                    display_name: ModelName::new("local model").expect("name"),
+                    supported_efforts: EffortSet::new([Effort::Low]),
+                }],
+                trusted_draw: false,
+                images: Vec::new(),
+            }),
+        )
+    };
+    let arrival = |endpoint: &str| LocalArrival {
+        tag: 5,
+        endpoint: LoopbackEndpoint::for_tests(endpoint),
+        model: server.clone(),
+        screen: false,
+    };
+    let a = arrival("127.0.0.1:1");
+    core.handle(ready()).expect("A is ready");
+    core.set_local_arrival(Some(a.clone()));
+    // A live run keeps the repeat waiting in the owner until its begin is answered.
+    let other = other_run(&mut core);
+    core.handle(Input::TurnStored { run: other })
+        .expect("the other turn is stored");
+    let working = core.working_task().expect("another thread works");
+    core.handle(repeat_turn(2, Some(working)))
+        .expect("the repeat is admitted");
+    core.handle(ready()).expect("B replaces A");
+    core.set_local_arrival(Some(arrival("127.0.0.1:2")));
+    core.handle(Input::TurnStored {
+        run: RunId(other.0 + 1),
+    })
+    .expect("promoted");
+    let live = core.current.live().expect("the repeat is live");
+    assert_eq!(
+        live.arrived.local(),
+        Some(a),
+        "the run kept the identity it arrived under, so its engine refuses B"
+    );
+}

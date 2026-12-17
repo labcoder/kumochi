@@ -19,6 +19,8 @@ kumochi-protocol.workspace = true
 kumochi-scene.workspace = true
 kumochi-storage = { path = "../storage" }
 getrandom.workspace = true
+# A real tokenizer for a page's metadata: total and linear over a bounded prefix.
+html5ever = "0.27"
 httparse = "1.10"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 intl = { version = "0.6.5", default-features = false, features = ["spellout"] }
@@ -154,8 +156,7 @@ windows-sys = { version = "0.61", features = [
 workspace = true
 
 [features]
-# Admits the parent-bound brain on macOS for first light, as the Dev edition only, with one model
-# request; without it every Mac brain still exits 69.
+# The macOS debug build's offline drawing replay (`--draw-replay`). Parent-bound needs no feature.
 first-light = []
 gate-draw-replay = []
 # hold-gate's Listening row: ChatGPT reads ready with no account, so a hold is admitted and opens

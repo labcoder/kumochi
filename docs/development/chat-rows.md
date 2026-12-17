@@ -71,6 +71,11 @@ flowchart LR
   `chat_settle`, for both histories, and projects again when a step's label changes; a drawing
   that is gone reads as the plain count. Live rows don't count steps, which the shell draws apart
   from the chat.
+- **Drawings to show again.** A stored row also names the scenes its steps drew
+  (`WorkRow::drawings`), each once, oldest first, keeping the newest four, and carried when a
+  row of steps joins its draw call's row. One on screen now isn't offered. Each carries how far
+  its ask has got (`Preview`: asking, ready or unavailable), which the row shows as
+  Show drawing, Getting the drawing…, Hide drawing or Couldn't show that drawing.
 - **Same order, live and stored.** The brain holds a call's place in the unstored reply from
   its `CallStarted` and writes its `ToolCall` event there when it ends, so text heard after a
   call's start (a draw's unspoken `say`) stays after its row. A call still open when the

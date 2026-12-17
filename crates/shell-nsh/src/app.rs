@@ -40,6 +40,7 @@ use nsh_core::element::{
     Scope, Signal, blocking, computed, dark, effect, element_ref, global, native, open_path, px,
     run_on_main_thread, signal, spawn, timer, timer_until,
 };
+use nsh_core::storage::Storage;
 
 use crate::drawing::{Drawings, text_profiles};
 use crate::launch::Launch;
@@ -47,6 +48,7 @@ use crate::platform::backstop::{Backstop, Order};
 use crate::platform::capture::{Answer, Ask, Held, Op, Reply};
 use crate::platform::chat_view::LINK_SCHEMES;
 use crate::platform::erase::{self as erase_view, Page, Press, Screen};
+use crate::platform::grant_helper::Helper as GrantHelper;
 use crate::platform::grants_view;
 use crate::platform::quit_question;
 use crate::platform::settings_view::{Document, Settings};
@@ -142,7 +144,7 @@ pub(crate) fn app_capabilities() -> Capabilities {
     let mut windows = WindowsGrant::default();
     windows.overlay = true;
     windows.kinds = vec![WindowKind::Normal, WindowKind::Panel, WindowKind::Dialog];
-    windows.max = Some(5);
+    windows.max = Some(6);
     let mut capabilities = Capabilities::default();
     capabilities.application = true;
     capabilities.clipboard = true;
@@ -197,17 +199,18 @@ pub(crate) fn shortcut_section(ask: Rc<dyn Fn(GrantPress)>) -> AnyElement {
 }
 
 /// Carries out the permissions machine's `effect`; the backend tells `natives`.
-fn grant(effect: Effect, natives: &Sender<NativeEvent>) {
+fn grant(effect: Effect, natives: &Sender<NativeEvent>, helper: &GrantHelper) {
     let natives = natives.clone();
     let tell = move |report| drop(natives.try_send(NativeEvent::Grant(report)));
     match effect {
         Effect::Read(grant, id) => Os::read(tell, grant, id),
         Effect::Ask(id, grant, how) => Os::ask(tell, id, grant, how),
+        Effect::Follow(id) => Os::follow(tell, id),
         Effect::Show(id) => Os::show(id),
         Effect::Release(id, _) => Os::retire(id),
-        // shortcut: no helper follows System Settings and no row announces yet; both come with
-        // the Privacy rows and the helper beside System Settings.
-        Effect::Follow(_) | Effect::Helper(_) | Effect::Say(..) => {}
+        Effect::Helper(shown) => helper.set(shown),
+        // The pump keeps `Say` for the rows view that shows the row.
+        Effect::Say(..) => {}
     }
 }
 
@@ -223,6 +226,9 @@ static KUMO: OnceLock<Preset> = OnceLock::new();
 
 /// Set when an admitted launch asked to time a drawing ([`Launch::draw_timing`]).
 static DRAW_TIMING: OnceLock<()> = OnceLock::new();
+
+/// The pop-out's key in `NativeShell`'s storage, beside its placement: there while it's open.
+const WINDOW_OPEN: &str = "kumochi/window-open";
 
 /// Whether this launch asks the brain's offline replay: `Draw` only for a `--draw-timing` the
 /// shell's drawing admission took. The live presenter is the platform's (`drawing::draws`).
@@ -360,6 +366,7 @@ impl Component for EmptyApp {
             },
         );
         let quit_question = quit_question::QuitQuestion::new(root, natives.clone());
+        let grant_helper = GrantHelper::new(root, natives.clone(), Os::helper_shown);
         let owner = Rc::new(Quit::new(backstop.clone(), link.clone()));
         let asker = |owner: &Rc<Quit>| {
             let owner = Rc::clone(owner);
@@ -502,7 +509,13 @@ impl Component for EmptyApp {
                 }
                 Next::Microphone(work) if Os::MICROPHONES => Os::microphones(&poster, work),
                 Next::Microphone(_) => {}
-                Next::Grant(effect) => grant(effect, &poster),
+                Next::Grant(effect) => grant(effect, &poster, &grant_helper),
+                Next::GrantAnchor(id, anchor) => grant_helper.anchor(id, anchor),
+                Next::GrantPoll(id, grant, read) => {
+                    let natives = poster.clone();
+                    let tell = move |report| drop(natives.try_send(NativeEvent::Grant(report)));
+                    Os::poll(tell, id, grant, read);
+                }
                 Next::Document(document) => open_document(root, document, &poster),
                 Next::Login(change) => {
                     let route = poster.clone();
@@ -541,6 +554,9 @@ impl Component for EmptyApp {
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
                 Next::Window(ask) => popout.ask(ask),
+                Next::ReadKeptWindow => reopen_left_window(&poster),
+                Next::KeepWindow(true) => keep_window(),
+                Next::KeepWindow(false) => Storage::remove_item(WINDOW_OPEN),
                 Next::Tray(shell::tray::Ask::Menu(ticket, at, escape)) => {
                     Os::tray_menu(ticket, at, escape, root, &poster);
                 }
@@ -840,6 +856,30 @@ fn exclude(asked: Ask, held: Option<Held>, natives: &Sender<NativeEvent>, root: 
             natives.try_send(NativeEvent::Exclusion(answer)).ok();
         },
     );
+}
+
+/// Brings back the window the last run left open where the system brings an app's windows back.
+/// The record is spent here; the window's next open writes it again.
+fn reopen_left_window(natives: &Sender<NativeEvent>) {
+    if Storage::get_item(WINDOW_OPEN).is_none() {
+        return;
+    }
+    Storage::remove_item(WINDOW_OPEN);
+    let natives = natives.clone();
+    drop(blocking(move || {
+        if <Os as crate::platform::Panels>::popout_reopens() {
+            natives.try_send(NativeEvent::ReopenWindow).ok();
+        }
+    }));
+}
+
+/// Keeps that the window is open, for the next start.
+fn keep_window() {
+    if Storage::set_item(WINDOW_OPEN, "open").is_err() {
+        drop(blocking(|| {
+            tracing::warn!("the open window wasn't kept for the next start");
+        }));
+    }
 }
 
 fn scheduled_typing(natives: &Sender<NativeEvent>) {

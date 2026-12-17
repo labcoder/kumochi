@@ -345,6 +345,12 @@ The caller gives each bind its deadline. Once bound, `Binding::ask` mints the bo
 - `Shown` (`Hidden`, `At` or `Uncertain`) changes only on the answer to the request out: a
   `Place`'s before its deadline, a `Hide`'s whenever it comes. A stale or duplicate id changes
   nothing.
+- With no request out, the shell's word of where the dock shows now counts too (`refreshed`: a
+  display change or a drag's end moved or dropped it). A dock that left its place that way had no
+  `Hide` asked: the system dropped it and nobody chose to, so it is wanted there again, once.
+  If that `Place` fails the dock stays `Uncertain`, and a second word that it's gone asks nothing.
+  During Kumo's pull the want waits for the let-go, and a newer want replaces it. A shell on its
+  way out stops the placing instead, so a quit asks nothing back.
 - At its deadline a `Place` has failed for good: the dock is `Uncertain`, a `Hide` goes out behind
   it unless something newer is wanted, and a late `Done` is dropped.
 - A `Hide` is an undo, so it has no deadline: it waits for its answer or the surface's end, and a
@@ -478,7 +484,12 @@ band and pass-through beyond it are desk checks.
 Shell core places every shape of the dock from one edge. `Position::peek_shapes` takes the saved
 place, the physical work area and the current scale, and returns all the shapes or none: an area
 too small for any of them refuses the whole place. Centres are computed in physical pixels and
-rounded once. Sizes below are logical pixels.
+rounded once. Where the scale is a whole number, each shape then starts on the whole logical
+pixel nearest to where its centre and half its size put it, so every shape is on whole logical
+pixels as long as the work area is. A shape an odd number of logical pixels long, such as a
+side's panel clipped to 599, sits half a pixel off the centre. That's the only place a Mac's
+window sits: AppKit floors a frame's half point, so a dock laid out on an odd pixel at 2x never
+read back where it was asked. At other scales nothing is moved. Sizes below are logical pixels.
 
 - **Bar.** The pill is 64 × 6, normally 5 from its edge, upright on the side edges. Along-edge positions run
   left to right or top to bottom between the 76 centre insets, which keep the bar's ends 44 from
@@ -708,6 +719,27 @@ the answer text, and hands it the steps it lets through.
 - On a disconnect the shown scenes stay until the next `Scenes` reconciles them; recovery state
   and held chunks go.
 - Scene ids, revisions and counts are the only things it reports; its errors never carry labels.
+
+### A stored drawing shown again
+
+`presenter/preview.rs` shows one stored drawing from history ([the stream](ipc.md#a-stored-scene-for-history))
+with no fifth renderer slot. `Presenter::show_preview` takes the whole log only while nothing
+live owns the host: a connection in the live phase with no scene, admission, held frame,
+retirement or worker job, and the dropper running; otherwise it answers `Busy`. A log of another
+layout version or not an overlay is `Unshowable`. The log replays on recovery's own job, off the
+UI thread, and its final still installs only if the host is still idle and the still fits the
+same 64 MiB residency and paint limits a live scene gets; it paints at rest, beside nothing.
+
+- It is never live membership: `on_screen()` leaves it out, so no history row reads as shown,
+  and nothing about it reaches the brain, the model, speech or the logs.
+- Live work comes first. The first data frame naming a live scene, Clear (Esc's or the brain's),
+  a failed paint and the connection's end each end it; its replay is cancelled and its frame and
+  view go to the dropper. A replay answered after its end installs nothing.
+- The shell keeps it to what the histories want: an ask revoked by a thread switch, a delete, a
+  main Clear, an erase or the connection's end takes it down at the next settle, and one the
+  presenter ended or refused marks the row's ask unavailable.
+- A failed paint of it tells the brain nothing, but `owner::ack_paint` samples again, so the
+  host follows it down in the same turn.
 
 An Esc press that revoked a pending hold's input belongs to that hold, and to the run the
 hold became, once the hold is torn down. It never goes on to the ordinary Esc action, so it

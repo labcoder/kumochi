@@ -4,7 +4,7 @@
 
 use std::ffi::{CString, OsStr};
 use std::io;
-use std::os::fd::{AsRawFd as _, RawFd};
+use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::ptr;
@@ -289,31 +289,6 @@ fn descriptor_limit() -> io::Result<u64> {
     Ok(limit.rlim_cur)
 }
 
-const SOCKET_INT_LEN: libc::socklen_t = 4;
-
-/// Sets one integer `SOL_SOCKET` option on a socket.
-pub(super) fn set_socket_int(fd: RawFd, name: libc::c_int, value: libc::c_int) -> io::Result<()> {
-    // SAFETY: `value` is a valid c_int of the stated length for the duration of the call.
-    let set = unsafe {
-        libc::setsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            name,
-            (&raw const value).cast(),
-            SOCKET_INT_LEN,
-        )
-    };
-    if set != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-/// Sets `SO_NOSIGPIPE` on a socket.
-pub(super) fn no_sigpipe(fd: RawFd) -> io::Result<()> {
-    set_socket_int(fd, libc::SO_NOSIGPIPE, 1)
-}
-
 /// Waits until `stream` is ready for `events` or reports an error or hang-up, for `left` at most
 /// when bounded. An interrupted wait returns early.
 pub(super) fn poll(
@@ -337,24 +312,6 @@ pub(super) fn poll(
         }
     }
     Ok(())
-}
-
-/// One integer `SOL_SOCKET` option, or None when it can't be read.
-#[cfg(test)]
-pub(super) fn socket_int(fd: RawFd, name: libc::c_int) -> Option<libc::c_int> {
-    let mut value: libc::c_int = 0;
-    let mut len = SOCKET_INT_LEN;
-    // SAFETY: `value` and `len` are valid for writes of the stated length.
-    let read = unsafe {
-        libc::getsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            name,
-            (&raw mut value).cast(),
-            &raw mut len,
-        )
-    };
-    (read == 0).then_some(value)
 }
 
 /// Classifies one `waitpid(pid, WNOHANG)` result; None means interrupted, so wait again.
@@ -384,7 +341,7 @@ fn null_terminated(strings: &[CString]) -> Vec<*mut libc::c_char> {
 }
 
 #[cfg(test)]
-#[path = "../unix/brain_group_tests.rs"]
+#[path = "brain_group_tests.rs"]
 mod group_tests;
 
 #[cfg(test)]

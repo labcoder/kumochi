@@ -83,12 +83,16 @@ pub trait Port {
     reason = "whether the paint failed, as observe takes it"
 )]
 pub fn ack_paint<P: Port>(p: &mut P, failed: bool) -> Result<(), P::Error> {
+    let previewed = p.presenter().preview().is_some();
     let effects = p.presenter().paint_failed();
     if failed {
         p.applying(&effects);
     }
     if !effects.is_empty() {
         scene_effects(p, Ok(effects));
+    } else if previewed && p.presenter().preview().is_none() {
+        // A stored drawing that failed tells the brain nothing, but the host follows it.
+        draw_changed(p);
     }
     if p.counted()
         && let Some(generation) = p.generation()
