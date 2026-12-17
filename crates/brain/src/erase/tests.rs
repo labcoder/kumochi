@@ -410,8 +410,13 @@ fn resume_held_keep(lock: &Arc<SessionLock>, part: VoicePart) {
             || Ok(()),
         ),
         Ok(0),
+        "a held model with its listing does not prevent completion"
     );
-    assert_eq!(owed_profile(lock), Ok(None));
+    assert_eq!(
+        owed_profile(lock),
+        Ok(None),
+        "the completed keep clears its proof"
+    );
 }
 
 #[test]

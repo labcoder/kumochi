@@ -593,12 +593,9 @@ fn sweep_local(files: &EraseFiles<'_>, rules: &Rules<'_>, pass: &mut Pass) {
             }
         }
         let category = category(&name);
-        let models = match files.named_entry(local, OsStr::new(&name), MODELS_DIR) {
-            Ok(models) => models,
-            Err(_) => {
-                pass.remaining.add(Category::Models);
-                continue;
-            }
+        let Ok(models) = files.named_entry(local, OsStr::new(&name), MODELS_DIR) else {
+            pass.remaining.add(Category::Models);
+            continue;
         };
         if models || category == Category::Models {
             if !models || matches!(rules.kept, Some([])) {
