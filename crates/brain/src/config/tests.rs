@@ -1757,7 +1757,12 @@ fn native_welcome_reopens_at_greeting_and_ready_without_finishing() {
             OnboardingStep::Accounts,
             "accounts",
         ),
-        (OnboardingStep::Accounts, OnboardingStep::Voice, "voice"),
+        (
+            OnboardingStep::Accounts,
+            OnboardingStep::Permissions,
+            "permissions",
+        ),
+        (OnboardingStep::Permissions, OnboardingStep::Voice, "voice"),
         (OnboardingStep::Voice, OnboardingStep::Shortcut, "shortcut"),
         (OnboardingStep::Shortcut, OnboardingStep::Ready, "ready"),
     ] {
