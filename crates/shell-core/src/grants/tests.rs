@@ -1,0 +1,786 @@
+use super::*;
+
+const OFF_ASKABLE: Seen = Seen {
+    access: Access::Off,
+    offer: Offer::Prompt,
+};
+const OFF: Seen = Seen {
+    access: Access::Off,
+    offer: Offer::Settings,
+};
+const ON: Seen = Seen {
+    access: Access::On,
+    offer: Offer::Settings,
+};
+
+fn state(grants: &Grants, grant: Grant) -> RowState {
+    grants.row(grant).expect("a row")
+}
+
+fn revision(grants: &Grants, grant: Grant) -> u64 {
+    state(grants, grant).revision
+}
+
+/// The one read a refresh of a one-row machine asks for.
+fn refresh_one(grants: &mut Grants, grant: Grant) -> ReadId {
+    match grants.refresh().as_slice() {
+        [Effect::Read(read, id)] if *read == grant => *id,
+        effects => panic!("one read of {grant:?}, got {effects:?}"),
+    }
+}
+
+/// A machine whose only row, `grant`, was read once as `seen`.
+fn read_as(grant: Grant, seen: Seen) -> Grants {
+    let mut grants = Grants::new(&[grant]);
+    let read = refresh_one(&mut grants, grant);
+    assert_eq!(grants.read(grant, read, Some(seen), Page::Current), []);
+    grants
+}
+
+/// A press on `grant`'s row as drawn now: exactly its check read, and the ticket the row shows.
+fn press(grants: &mut Grants, grant: Grant, how: How) -> (AttemptId, ReadId) {
+    let read = match grants.press(grant, revision(grants, grant), how).as_slice() {
+        [Effect::Read(read, id)] if *read == grant => *id,
+        effects => panic!("only the check read of {grant:?}, got {effects:?}"),
+    };
+    match state(grants, grant).open {
+        Some((id, Open::Checking)) => (id, read),
+        open => panic!("the row shows its check, got {open:?}"),
+    }
+}
+
+/// A press whose check lands as `seen` and sends exactly `Ask(id, grant, sent)`.
+fn launch(grants: &mut Grants, grant: Grant, how: How, seen: Seen, sent: How) -> AttemptId {
+    let (id, read) = press(grants, grant, how);
+    assert_eq!(
+        grants.read(grant, read, Some(seen), Page::Current),
+        [Effect::Ask(id, grant, sent)]
+    );
+    id
+}
+
+/// Keys with System Settings opened at the list pane by Open Settings.
+fn following() -> (Grants, AttemptId) {
+    let mut grants = read_as(Grant::Keys, OFF_ASKABLE);
+    let id = launch(
+        &mut grants,
+        Grant::Keys,
+        How::Settings,
+        OFF_ASKABLE,
+        How::Settings,
+    );
+    assert_eq!(
+        grants.asked(id, Ok(Route::Settings(Guide::List))),
+        [
+            Effect::Follow(id),
+            Effect::Helper(Some((id, Grant::Keys, Guide::List)))
+        ]
+    );
+    (grants, id)
+}
+
+/// The microphone, unanswered, with its own question up.
+fn questioned() -> (Grants, AttemptId) {
+    let mut grants = read_as(Grant::Microphone, OFF_ASKABLE);
+    let id = launch(
+        &mut grants,
+        Grant::Microphone,
+        How::Main,
+        OFF_ASKABLE,
+        How::Main,
+    );
+    assert_eq!(grants.asked(id, Ok(Route::Prompt)), []);
+    assert_eq!(
+        state(&grants, Grant::Microphone).open,
+        Some((id, Open::Question))
+    );
+    (grants, id)
+}
+
+#[test]
+fn rows_are_the_usable_grants_once_each_and_start_unread() {
+    let mut grants = Grants::new(&[Grant::Keys, Grant::Screen, Grant::Keys]);
+    assert_eq!(
+        grants.row(Grant::Keys),
+        Some(RowState {
+            seen: Seen {
+                access: Access::Unknown,
+                offer: Offer::Settings
+            },
+            failed: false,
+            prompt: false,
+            open: None,
+            revision: 0,
+        })
+    );
+    assert_eq!(grants.row(Grant::Microphone), None);
+    let reads = grants.refresh();
+    assert_eq!(reads.len(), 2, "one read per row: {reads:?}");
+}
+
+/// Mutation: let a refresh ask, or answer it without a read.
+#[test]
+fn a_refresh_only_reads_and_never_asks() {
+    let mut grants = Grants::new(&[Grant::Keys, Grant::Screen]);
+    let effects = grants.refresh();
+    let read = |grant| {
+        effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::Read(read, id) if *read == grant => Some(*id),
+                _ => None,
+            })
+            .expect("a read of each row")
+    };
+    assert_eq!(effects.len(), 2, "{effects:?}");
+    let (keys, screen) = (read(Grant::Keys), read(Grant::Screen));
+    assert_eq!(
+        grants.read(Grant::Keys, keys, Some(OFF_ASKABLE), Page::Current),
+        []
+    );
+    assert_eq!(
+        grants.read(Grant::Screen, screen, Some(OFF), Page::Current),
+        []
+    );
+    let row = state(&grants, Grant::Keys);
+    assert_eq!((row.seen, row.prompt, row.open), (OFF_ASKABLE, true, None));
+}
+
+/// Mutation: start a read for every want, or forget the want made meanwhile.
+#[test]
+fn wants_made_while_a_read_is_out_collapse_into_one_more_read() {
+    let mut grants = Grants::new(&[Grant::Keys]);
+    let first = refresh_one(&mut grants, Grant::Keys);
+    assert_eq!(grants.refresh(), []);
+    assert_eq!(grants.refresh(), []);
+    let effects = grants.read(Grant::Keys, first, Some(OFF), Page::Current);
+    let [Effect::Read(Grant::Keys, second)] = effects.as_slice() else {
+        panic!("one more read, got {effects:?}");
+    };
+    assert_ne!(*second, first);
+    assert_eq!(
+        grants.read(Grant::Keys, *second, Some(OFF), Page::Current),
+        []
+    );
+}
+
+/// Mutation: accept any read for the grant, or keep the read from before the press.
+#[test]
+fn a_press_retires_the_read_before_it_so_a_late_answer_is_dropped() {
+    let mut grants = read_as(Grant::Keys, OFF_ASKABLE);
+    let stale = refresh_one(&mut grants, Grant::Keys);
+    let (id, check) = press(&mut grants, Grant::Keys, How::Main);
+    let before = grants.row(Grant::Keys);
+    assert_eq!(grants.read(Grant::Keys, stale, Some(ON), Page::Current), []);
+    assert_eq!(
+        grants.row(Grant::Keys),
+        before,
+        "the stale on changed nothing"
+    );
+    assert_eq!(
+        grants.read(Grant::Keys, check, Some(OFF_ASKABLE), Page::Current),
+        [Effect::Ask(id, Grant::Keys, How::Main)]
+    );
+}
+
+/// Mutation: drop the revision check.
+#[test]
+fn a_press_from_an_older_drawing_of_the_row_is_dropped() {
+    let mut grants = read_as(Grant::Keys, OFF_ASKABLE);
+    let drawn = revision(&grants, Grant::Keys);
+    let read = refresh_one(&mut grants, Grant::Keys);
+    assert_eq!(grants.read(Grant::Keys, read, Some(OFF), Page::Current), []);
+    assert_eq!(grants.press(Grant::Keys, drawn, How::Main), []);
+    assert_eq!(state(&grants, Grant::Keys).open, None);
+}
+
+/// Mutation: let a press on another row, or a second main press, start or ask.
+#[test]
+fn one_attempt_takes_every_row() {
+    let mut grants = Grants::new(&[Grant::Keys, Grant::Microphone]);
+    let effects = grants.refresh();
+    for effect in effects {
+        let Effect::Read(grant, read) = effect else {
+            panic!("only reads, got {effect:?}");
+        };
+        grants.read(grant, read, Some(OFF_ASKABLE), Page::Current);
+    }
+    let id = launch(&mut grants, Grant::Keys, How::Main, OFF_ASKABLE, How::Main);
+    let blocked = |grants: &mut Grants| {
+        for (grant, how) in [
+            (Grant::Microphone, How::Main),
+            (Grant::Microphone, How::Settings),
+            (Grant::Microphone, How::Request),
+            (Grant::Keys, How::Main),
+        ] {
+            assert_eq!(
+                grants.press(grant, revision(grants, grant), how),
+                [],
+                "{grant:?} {how:?}"
+            );
+        }
+    };
+    blocked(&mut grants);
+    assert_eq!(state(&grants, Grant::Microphone).open, None);
+    assert_eq!(
+        state(&grants, Grant::Keys).open,
+        Some((id, Open::Launching))
+    );
+    grants.asked(id, Ok(Route::Settings(Guide::List)));
+    blocked(&mut grants);
+}
+
+/// Mutation: ask when the check says on.
+#[test]
+fn a_check_that_finds_it_on_ends_allowed_without_asking() {
+    let mut grants = read_as(Grant::Keys, OFF_ASKABLE);
+    let (id, read) = press(&mut grants, Grant::Keys, How::Main);
+    assert_eq!(
+        grants.read(Grant::Keys, read, Some(ON), Page::Current),
+        [
+            Effect::Release(id, End::Allowed),
+            Effect::Say(Grant::Keys, Access::On)
+        ]
+    );
+    let row = state(&grants, Grant::Keys);
+    assert_eq!((row.seen, row.open), (ON, None));
+}
+
+/// Nothing is out while the check reads. Mutation: take a report before the ask.
+#[test]
+fn a_report_before_the_ask_does_nothing() {
+    let mut grants = read_as(Grant::Keys, OFF_ASKABLE);
+    let (id, read) = press(&mut grants, Grant::Keys, How::Main);
+    let row = grants.row(Grant::Keys);
+    assert_eq!(grants.asked(id, Err(Refused::Inactive)), []);
+    assert_eq!(grants.row(Grant::Keys), row);
+    assert_eq!(
+        grants.read(Grant::Keys, read, Some(OFF_ASKABLE), Page::Current),
+        [Effect::Ask(id, Grant::Keys, How::Main)]
+    );
+}
+
+/// Mutation: ask without the pump's admission when the check lands.
+#[test]
+fn a_page_or_session_gone_by_the_check_ends_invalid_without_asking() {
+    let mut grants = read_as(Grant::Keys, OFF_ASKABLE);
+    let (id, read) = press(&mut grants, Grant::Keys, How::Main);
+    assert_eq!(
+        grants.read(Grant::Keys, read, Some(OFF_ASKABLE), Page::Stale),
+        [Effect::Release(id, End::Invalid)]
+    );
+    let row = state(&grants, Grant::Keys);
+    assert_eq!((row.prompt, row.open), (true, None));
+}
+
+/// Not now is in the row from the press on, and its ticket ends that attempt alone. Mutations:
+/// hide the ticket until the ask, or let the cancelled check ask or change the row.
+#[test]
+fn not_now_while_checking_ends_by_the_rows_ticket_and_the_check_dies_with_it() {
+    let mut grants = Grants::new(&[Grant::Keys, Grant::Microphone]);
+    for effect in grants.refresh() {
+        let Effect::Read(grant, read) = effect else {
+            panic!("only reads, got {effect:?}");
+        };
+        grants.read(grant, read, Some(OFF_ASKABLE), Page::Current);
+    }
+    let (id, check) = press(&mut grants, Grant::Keys, How::Main);
+    assert_eq!(
+        grants.end(id, End::NotNow),
+        [Effect::Release(id, End::NotNow)]
+    );
+    let (mic, _) = press(&mut grants, Grant::Microphone, How::Main);
+    assert_ne!(mic, id);
+    let keys = grants.row(Grant::Keys);
+    assert_eq!(grants.read(Grant::Keys, check, Some(ON), Page::Current), []);
+    assert_eq!(grants.row(Grant::Keys), keys);
+    assert_eq!(
+        state(&grants, Grant::Microphone).open,
+        Some((mic, Open::Checking))
+    );
+}
+
+/// Mutation: let a failed read overwrite the last one, or not ask after it.
+#[test]
+fn a_failed_read_keeps_the_last_truth_and_a_failed_check_still_asks() {
+    let mut grants = read_as(Grant::Keys, OFF_ASKABLE);
+    let (id, read) = press(&mut grants, Grant::Keys, How::Main);
+    assert_eq!(
+        grants.read(Grant::Keys, read, None, Page::Current),
+        [Effect::Ask(id, Grant::Keys, How::Main)]
+    );
+    let row = state(&grants, Grant::Keys);
+    assert_eq!((row.seen, row.failed), (OFF_ASKABLE, true));
+    assert_eq!(
+        grants.asked(id, Ok(Route::Handed)),
+        [Effect::Release(id, End::Handed)]
+    );
+    let read = refresh_one(&mut grants, Grant::Keys);
+    assert_eq!(grants.read(Grant::Keys, read, Some(OFF), Page::Current), []);
+    let row = state(&grants, Grant::Keys);
+    assert_eq!((row.seen, row.failed), (OFF, false));
+}
+
+/// The keys' alert reports nothing back. Mutations: keep the attempt open after Handed, let a
+/// refresh reset the prompt budget, or let a later main press prompt again.
+#[test]
+fn a_handed_request_ends_the_attempt_and_spends_the_prompt_for_the_launch() {
+    let mut grants = read_as(Grant::Keys, OFF_ASKABLE);
+    let id = launch(&mut grants, Grant::Keys, How::Main, OFF_ASKABLE, How::Main);
+    assert_eq!(
+        grants.asked(id, Ok(Route::Handed)),
+        [Effect::Release(id, End::Handed)]
+    );
+    let read = refresh_one(&mut grants, Grant::Keys);
+    assert_eq!(
+        grants.read(Grant::Keys, read, Some(OFF_ASKABLE), Page::Current),
+        []
+    );
+    let row = state(&grants, Grant::Keys);
+    assert_eq!((row.seen, row.prompt, row.open), (OFF_ASKABLE, false, None));
+    assert_eq!(
+        grants.press(Grant::Keys, row.revision, How::Request),
+        [],
+        "macOS isn't asked twice in a launch"
+    );
+    let id = launch(
+        &mut grants,
+        Grant::Keys,
+        How::Main,
+        OFF_ASKABLE,
+        How::Settings,
+    );
+    assert_eq!(
+        grants.asked(id, Ok(Route::Settings(Guide::List))),
+        [
+            Effect::Follow(id),
+            Effect::Helper(Some((id, Grant::Keys, Guide::List)))
+        ]
+    );
+    assert!(
+        !state(&grants, Grant::Keys).prompt,
+        "a link never gives back a used prompt"
+    );
+}
+
+/// The prompt went out, then Not now beat the launch's report. Mutations: spend the prompt only on
+/// the report, or let a dead report give it back.
+#[test]
+fn a_prompt_sent_before_not_now_stays_spent() {
+    let mut grants = read_as(Grant::Keys, OFF_ASKABLE);
+    let id = launch(&mut grants, Grant::Keys, How::Main, OFF_ASKABLE, How::Main);
+    assert_eq!(
+        grants.end(id, End::NotNow),
+        [Effect::Release(id, End::NotNow)]
+    );
+    assert_eq!(grants.asked(id, Ok(Route::Settings(Guide::List))), []);
+    let read = refresh_one(&mut grants, Grant::Keys);
+    assert_eq!(
+        grants.read(Grant::Keys, read, Some(OFF_ASKABLE), Page::Current),
+        []
+    );
+    assert!(!state(&grants, Grant::Keys).prompt);
+    launch(
+        &mut grants,
+        Grant::Keys,
+        How::Main,
+        OFF_ASKABLE,
+        How::Settings,
+    );
+}
+
+/// Mutation: spend the prompt only on the launch's report.
+#[test]
+fn an_on_read_before_the_launch_report_keeps_the_prompt_spent() {
+    let mut grants = read_as(Grant::Keys, OFF_ASKABLE);
+    let id = launch(&mut grants, Grant::Keys, How::Main, OFF_ASKABLE, How::Main);
+    let read = refresh_one(&mut grants, Grant::Keys);
+    assert_eq!(
+        grants.read(Grant::Keys, read, Some(ON), Page::Current),
+        [
+            Effect::Release(id, End::Allowed),
+            Effect::Say(Grant::Keys, Access::On)
+        ]
+    );
+    assert_eq!(grants.asked(id, Ok(Route::Handed)), []);
+    let read = refresh_one(&mut grants, Grant::Keys);
+    assert_eq!(
+        grants.read(Grant::Keys, read, Some(OFF_ASKABLE), Page::Current),
+        []
+    );
+    assert!(!state(&grants, Grant::Keys).prompt);
+}
+
+/// A main press the backend turned into the System Settings link prompted nobody. Mutation: keep
+/// the reservation after a live Settings report.
+#[test]
+fn a_settings_route_gives_the_reserved_prompt_back_for_ask_macos_instead() {
+    let mut grants = read_as(Grant::Keys, OFF_ASKABLE);
+    let id = launch(&mut grants, Grant::Keys, How::Main, OFF_ASKABLE, How::Main);
+    assert!(
+        !state(&grants, Grant::Keys).prompt,
+        "reserved as it went out"
+    );
+    assert_eq!(
+        grants.asked(id, Ok(Route::Settings(Guide::List))),
+        [
+            Effect::Follow(id),
+            Effect::Helper(Some((id, Grant::Keys, Guide::List)))
+        ]
+    );
+    assert!(state(&grants, Grant::Keys).prompt);
+    assert_eq!(
+        grants.press(Grant::Keys, revision(&grants, Grant::Keys), How::Request),
+        [Effect::Ask(id, Grant::Keys, How::Request)]
+    );
+}
+
+/// Mutations: keep waiting after a no, or open System Settings on its own.
+#[test]
+fn a_microphone_no_ends_the_attempt_off_with_nothing_opened() {
+    let (mut grants, id) = questioned();
+    assert_eq!(
+        grants.answered(id, Access::Off),
+        [Effect::Release(id, End::Answered)]
+    );
+    let row = state(&grants, Grant::Microphone);
+    assert_eq!((row.seen, row.prompt, row.open), (OFF, false, None));
+}
+
+/// Mutation: accept the dialog's answer only after the launch reports.
+#[test]
+fn an_answer_before_the_launch_reports_is_accepted_and_the_late_report_dropped() {
+    let mut grants = read_as(Grant::Microphone, OFF_ASKABLE);
+    let id = launch(
+        &mut grants,
+        Grant::Microphone,
+        How::Main,
+        OFF_ASKABLE,
+        How::Main,
+    );
+    assert_eq!(
+        grants.answered(id, Access::On),
+        [
+            Effect::Release(id, End::Allowed),
+            Effect::Say(Grant::Microphone, Access::On)
+        ]
+    );
+    let after = grants.row(Grant::Microphone);
+    assert_eq!(grants.asked(id, Ok(Route::Prompt)), []);
+    assert_eq!(grants.row(Grant::Microphone), after);
+}
+
+/// Mutation: let a read from before the dialog overwrite its answer.
+#[test]
+fn the_dialogs_answer_retires_the_read_in_flight() {
+    let (mut grants, id) = questioned();
+    let before = refresh_one(&mut grants, Grant::Microphone);
+    assert_eq!(
+        grants.answered(id, Access::On),
+        [
+            Effect::Release(id, End::Allowed),
+            Effect::Say(Grant::Microphone, Access::On)
+        ]
+    );
+    assert_eq!(
+        grants.read(Grant::Microphone, before, Some(OFF), Page::Current),
+        []
+    );
+    assert_eq!(state(&grants, Grant::Microphone).seen, ON);
+}
+
+/// A no to Ask macOS instead keeps System Settings open. Mutation: let a read from before the no
+/// overwrite it while the handoff stays.
+#[test]
+fn a_no_during_a_handoff_retires_the_read_in_flight() {
+    let mut grants = read_as(Grant::Microphone, OFF_ASKABLE);
+    let id = launch(
+        &mut grants,
+        Grant::Microphone,
+        How::Settings,
+        OFF_ASKABLE,
+        How::Settings,
+    );
+    assert_eq!(
+        grants.asked(id, Ok(Route::Settings(Guide::Switch))),
+        [
+            Effect::Follow(id),
+            Effect::Helper(Some((id, Grant::Microphone, Guide::Switch)))
+        ]
+    );
+    assert_eq!(
+        grants.press(
+            Grant::Microphone,
+            revision(&grants, Grant::Microphone),
+            How::Request
+        ),
+        [Effect::Ask(id, Grant::Microphone, How::Request)]
+    );
+    let before = refresh_one(&mut grants, Grant::Microphone);
+    assert_eq!(grants.answered(id, Access::Off), []);
+    let row = grants.row(Grant::Microphone);
+    assert_eq!(
+        grants.read(Grant::Microphone, before, Some(OFF_ASKABLE), Page::Current),
+        []
+    );
+    assert_eq!(grants.row(Grant::Microphone), row);
+    assert_eq!(
+        state(&grants, Grant::Microphone).open,
+        Some((id, Open::Settings(Guide::Switch)))
+    );
+}
+
+/// Mutation: end the handoff on a read that says off, or on a drop.
+#[test]
+fn a_handoff_ends_only_on_a_read_that_says_on() {
+    let (mut grants, id) = following();
+    let read = refresh_one(&mut grants, Grant::Keys);
+    assert_eq!(grants.read(Grant::Keys, read, Some(OFF), Page::Current), []);
+    let dropped = grants.dropped(id);
+    let [Effect::Read(Grant::Keys, read)] = dropped.as_slice() else {
+        panic!("a drop reads");
+    };
+    let read = *read;
+    assert_eq!(
+        state(&grants, Grant::Keys).open,
+        Some((id, Open::Settings(Guide::List)))
+    );
+    assert_eq!(
+        grants.read(Grant::Keys, read, Some(ON), Page::Current),
+        [
+            Effect::Helper(None),
+            Effect::Release(id, End::Allowed),
+            Effect::Say(Grant::Keys, Access::On)
+        ]
+    );
+}
+
+/// Mutation: pass the backend's guide through.
+#[test]
+fn the_microphone_is_never_guided_to_the_list() {
+    let mut grants = read_as(Grant::Microphone, OFF);
+    let id = launch(
+        &mut grants,
+        Grant::Microphone,
+        How::Main,
+        OFF,
+        How::Settings,
+    );
+    assert_eq!(
+        grants.asked(id, Ok(Route::Settings(Guide::List))),
+        [
+            Effect::Follow(id),
+            Effect::Helper(Some((id, Grant::Microphone, Guide::Switch)))
+        ]
+    );
+}
+
+/// Mutations: refuse Show or Ask macOS instead during a handoff, end the handoff on the second
+/// ask's report, or let it ask twice.
+#[test]
+fn a_handoff_takes_show_and_one_ask_macos_instead_and_stays_open() {
+    let (mut grants, id) = following();
+    assert_eq!(
+        grants.press(Grant::Keys, revision(&grants, Grant::Keys), How::Settings),
+        [Effect::Show(id)]
+    );
+    assert_eq!(
+        grants.press(Grant::Keys, revision(&grants, Grant::Keys), How::Request),
+        [Effect::Ask(id, Grant::Keys, How::Request)]
+    );
+    assert!(!state(&grants, Grant::Keys).prompt);
+    assert_eq!(grants.asked(id, Ok(Route::Handed)), []);
+    assert_eq!(
+        grants.press(Grant::Keys, revision(&grants, Grant::Keys), How::Request),
+        []
+    );
+    assert_eq!(
+        state(&grants, Grant::Keys).open,
+        Some((id, Open::Settings(Guide::List)))
+    );
+}
+
+/// Ask macOS instead from an open handoff asked nothing. Mutations: refund only before the
+/// handoff, or refund a report with no ask out.
+#[test]
+fn a_handoffs_ask_macos_instead_refused_unasked_gives_the_prompt_back() {
+    for refused in [Refused::Unopened, Refused::Unprepared, Refused::Inactive] {
+        let (mut grants, id) = following();
+        for _ in 0..2 {
+            assert_eq!(
+                grants.press(Grant::Keys, revision(&grants, Grant::Keys), How::Request),
+                [Effect::Ask(id, Grant::Keys, How::Request)]
+            );
+            assert!(!state(&grants, Grant::Keys).prompt, "{refused:?}");
+            assert_eq!(grants.asked(id, Err(refused)), [], "{refused:?}");
+            assert!(state(&grants, Grant::Keys).prompt, "{refused:?}");
+        }
+        assert_eq!(
+            grants.press(Grant::Keys, revision(&grants, Grant::Keys), How::Request),
+            [Effect::Ask(id, Grant::Keys, How::Request)]
+        );
+        assert_eq!(grants.asked(id, Ok(Route::Handed)), []);
+        assert_eq!(grants.asked(id, Err(refused)), [], "no ask is out");
+        let row = state(&grants, Grant::Keys);
+        assert_eq!(
+            (row.prompt, row.open),
+            (false, Some((id, Open::Settings(Guide::List)))),
+            "{refused:?}"
+        );
+    }
+}
+
+/// A report with no ask out in an open handoff is stray. Mutation: let it spend the prompt.
+#[test]
+fn a_stray_report_in_an_open_handoff_keeps_the_prompt() {
+    for route in [Ok(Route::Prompt), Ok(Route::Handed), Err(Refused::Spent)] {
+        let (mut grants, id) = following();
+        let row = grants.row(Grant::Keys);
+        assert_eq!(grants.asked(id, route), [], "{route:?}");
+        assert_eq!(grants.row(Grant::Keys), row, "{route:?}");
+        assert_eq!(
+            grants.press(Grant::Keys, revision(&grants, Grant::Keys), How::Request),
+            [Effect::Ask(id, Grant::Keys, How::Request)],
+            "{route:?}"
+        );
+    }
+}
+
+/// A drop's read is out and another is wanted as the person ends the handoff. Mutations: let the
+/// ended attempt's reads change the row or read again.
+#[test]
+fn an_ended_handoffs_reads_change_nothing_and_read_nothing() {
+    for why in [End::NotNow, End::Dismissed, End::Quit] {
+        let (mut grants, id) = following();
+        let dropped = grants.dropped(id);
+        let [Effect::Read(Grant::Keys, read)] = dropped.as_slice() else {
+            panic!("a drop reads");
+        };
+        let read = *read;
+        assert_eq!(grants.dropped(id), [], "a second drop waits");
+        assert_eq!(
+            grants.end(id, why),
+            [Effect::Helper(None), Effect::Release(id, why)]
+        );
+        let row = grants.row(Grant::Keys);
+        assert_eq!(
+            grants.read(Grant::Keys, read, Some(ON), Page::Stale),
+            [],
+            "{why:?}"
+        );
+        assert_eq!(grants.row(Grant::Keys), row, "{why:?}");
+        let next = refresh_one(&mut grants, Grant::Keys);
+        assert_eq!(
+            grants.read(Grant::Keys, next, Some(OFF), Page::Current),
+            [],
+            "{why:?}"
+        );
+    }
+}
+
+/// Mutations: treat a closed Settings window as success, or let the read from before the close
+/// stand in for the fresh one.
+#[test]
+fn a_gone_window_ends_the_handoff_and_reads_afresh() {
+    let (mut grants, id) = following();
+    let dropped = grants.dropped(id);
+    let [Effect::Read(Grant::Keys, before)] = dropped.as_slice() else {
+        panic!("a drop reads");
+    };
+    let before = *before;
+    let effects = grants.end(id, End::Gone);
+    let [
+        Effect::Helper(None),
+        Effect::Release(released, End::Gone),
+        Effect::Read(Grant::Keys, fresh),
+    ] = effects.as_slice()
+    else {
+        panic!("release, then a fresh read, got {effects:?}");
+    };
+    assert_eq!(*released, id);
+    assert_ne!(*fresh, before);
+    let fresh = *fresh;
+    assert_eq!(
+        grants.read(Grant::Keys, before, Some(ON), Page::Current),
+        []
+    );
+    assert_eq!(
+        grants.read(Grant::Keys, fresh, Some(OFF), Page::Current),
+        []
+    );
+    let row = state(&grants, Grant::Keys);
+    assert_eq!((row.seen, row.open), (OFF, None));
+}
+
+/// Mutation: let a dead attempt's callbacks act.
+#[test]
+fn after_not_now_the_attempts_callbacks_do_nothing() {
+    let (mut grants, id) = following();
+    assert_eq!(
+        grants.end(id, End::NotNow),
+        [Effect::Helper(None), Effect::Release(id, End::NotNow)]
+    );
+    let row = grants.row(Grant::Keys);
+    assert_eq!(grants.asked(id, Ok(Route::Settings(Guide::List))), []);
+    assert_eq!(grants.answered(id, Access::On), []);
+    assert_eq!(grants.dropped(id), []);
+    assert_eq!(grants.end(id, End::Quit), []);
+    assert_eq!(grants.row(Grant::Keys), row);
+}
+
+/// Mutation: match any open attempt to a callback.
+#[test]
+fn an_old_attempts_callbacks_leave_the_next_attempt_alone() {
+    let (mut grants, old) = following();
+    grants.end(old, End::NotNow);
+    let new = launch(&mut grants, Grant::Keys, How::Settings, OFF, How::Settings);
+    grants.asked(new, Ok(Route::Settings(Guide::List)));
+    let row = grants.row(Grant::Keys);
+    assert_eq!(grants.answered(old, Access::On), []);
+    assert_eq!(grants.dropped(old), []);
+    assert_eq!(grants.end(old, End::Gone), []);
+    assert_eq!(grants.row(Grant::Keys), row);
+    assert_eq!(
+        state(&grants, Grant::Keys).open,
+        Some((new, Open::Settings(Guide::List)))
+    );
+}
+
+/// A refusal that asked nothing gives the prompt back. Mutations: keep the attempt open on a
+/// refusal, forget that macOS won't ask again, or give back only a main press's prompt.
+#[test]
+fn a_refusal_ends_the_attempt_by_name() {
+    for how in [How::Main, How::Request] {
+        for refused in [
+            Refused::Unopened,
+            Refused::Unprepared,
+            Refused::Spent,
+            Refused::Inactive,
+        ] {
+            let mut grants = read_as(Grant::Keys, OFF_ASKABLE);
+            let id = launch(&mut grants, Grant::Keys, how, OFF_ASKABLE, how);
+            assert_eq!(
+                grants.asked(id, Err(refused)),
+                [Effect::Release(id, End::Refused(refused))]
+            );
+            assert_eq!(
+                state(&grants, Grant::Keys).prompt,
+                refused != Refused::Spent,
+                "{how:?} {refused:?}"
+            );
+        }
+    }
+}
+
+/// Mutations: raise the revision on every call, or not on a change.
+#[test]
+fn the_revision_rises_only_when_the_row_changes() {
+    let mut grants = read_as(Grant::Keys, OFF_ASKABLE);
+    let drawn = revision(&grants, Grant::Keys);
+    let read = refresh_one(&mut grants, Grant::Keys);
+    assert_eq!(revision(&grants, Grant::Keys), drawn);
+    grants.read(Grant::Keys, read, Some(OFF_ASKABLE), Page::Current);
+    assert_eq!(revision(&grants, Grant::Keys), drawn);
+    press(&mut grants, Grant::Keys, How::Main);
+    assert_eq!(revision(&grants, Grant::Keys), drawn + 1);
+}

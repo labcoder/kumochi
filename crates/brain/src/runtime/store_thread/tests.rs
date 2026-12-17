@@ -1221,6 +1221,7 @@ fn every_operation_gets_one_reply_in_order() {
                 thread: ThreadId(999),
                 before: None,
             },
+            working: None,
         },
     ] {
         assert!(store.send(op));
@@ -1563,6 +1564,7 @@ fn a_page_read_neither_stops_a_copy_nor_waits_for_it() {
             search: None,
             after: None,
         },
+        working: None,
     }));
     let reply = paused
         .acks
