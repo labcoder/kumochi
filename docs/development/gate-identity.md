@@ -203,7 +203,9 @@ renamed to `kumochi.exe` into one folder, pin that copy, and run the copied driv
 
 Gate commands that build their own images strip `CARGO_MANIFEST_*`
 and `CARGO_PKG_*` so the parent's `cargo run` environment doesn't invalidate ring's cache.
-Real input changes still rebuild: in particular, the build ID follows HEAD's reflog.
+Real input changes still rebuild: in particular, the build ID follows HEAD's reflog, and
+`KUMOCHI_CHECKOUT` from `.cargo/config.toml` reruns it when a shared target directory would
+otherwise reuse another checkout's cached stamp.
 
 ## What a run does
 
