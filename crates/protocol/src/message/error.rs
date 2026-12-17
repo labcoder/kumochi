@@ -226,8 +226,7 @@ impl ErrorKey {
 
         // Chat
         NotRepeatable,
-
-        // This computer
+        // This computer's newest: the tag order is append-only, so it sits after Chat's.
         LocalMoved,
     }
 }

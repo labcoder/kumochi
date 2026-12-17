@@ -380,6 +380,12 @@ impl Coordinator {
             Some(route) if route.kind == kind => self.refusal(route),
             Some(_) => None,
             None => {
+                // A local run's reason needs the choice only the first build knows: the
+                // arrival's local tag stays for it, so a run pinned elsewhere never hears that
+                // it was local, and a local one is refused as moved instead of unbound.
+                if kind == ConnectionKind::LocalChat {
+                    return;
+                }
                 let Some(tag) = arrived.get(kind) else {
                     return;
                 };

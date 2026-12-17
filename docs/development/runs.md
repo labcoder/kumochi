@@ -524,7 +524,10 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   so a later sign-in never answers it: `SignInNeeded` for `ChatGPT`, and `ModelUnavailable` with
   Open Settings for another kind, since a notice's Sign in starts `ChatGPT`'s. Before the
   binding, a change to a kind takes that kind out of the arrival, and the run fails once no kind
-  is left; after it, only a change to the route's own kind matters. A catalog-only change keeps
+  is left. The local kind's arrival tag stays, since only the first build's choice says whether
+  the run was local: a local choice whose server is gone or replaced fails `LocalMoved`, and a
+  run pinned elsewhere is never told it was local. After the binding, only a change to the
+  route's own kind matters. A catalog-only change keeps
   the run. Any other change, a sign-out the account accepted included, cancels the engine and
   fails the run with the reason. Another sign-in on the kind is `SignInNeeded` for `ChatGPT` and
   `ModelUnavailable` with Open Settings for another kind (`Coordinator::refusal`). A held ask for
