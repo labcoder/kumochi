@@ -422,8 +422,15 @@ impl Shell {
         if visit.is_none() {
             return end_hold(&self.chat);
         }
-        // Stop cancels what the answer asked for, as Esc does, but its own stops go first.
-        self.queue_preview_retirement();
+        // Stop retires only the previews of the pair and visit it was pressed on: a stale press
+        // must not cancel the pair that replaced it.
+        if self
+            .open_session()
+            .is_some_and(|session| session.generation() == stop.pair)
+        {
+            // Its own stops go first: a cancel is retried and a stop is not.
+            self.queue_preview_retirement();
+        }
         if let Some(permit) = stop.cover {
             let covering = (self.chat.0.borrow().compose.covering.as_ref()).map(ScreenSend::press);
             if covering == Some((stop.pair, Some(permit))) {

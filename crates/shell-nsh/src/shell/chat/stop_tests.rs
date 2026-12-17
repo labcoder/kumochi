@@ -171,8 +171,8 @@ fn a_stop_retires_the_open_visits_previews() {
         .expect("the click asks the brain for the preview");
 
     let stop = chat.stop_press();
+    let stop = chat.stop_press();
     chat.ask(stop);
-
     assert_eq!(
         chat.shell.chat.previews(key),
         [],
@@ -254,4 +254,47 @@ fn a_preview_cancel_yields_the_last_control_slot_to_stop() {
         [ControlToBrain::CancelLinkPreview { request }],
         "the cancel goes once a slot frees"
     );
+}
+
+/// A Stop from an earlier pair retires nothing of the pair opened since: the new pair's
+/// preview keeps loading and no cancel goes for it. Mutation: retire on the visit alone.
+#[test]
+fn a_stale_stops_preview_retirement_leaves_the_new_pair_alone() {
+    let mut chat = chat_open();
+    let _ = chat.send("first");
+    let stop = chat.stop_press();
+    let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    chat.shell.link.set_recorded_generation(2);
+    let _ = chat.shell.apply(LinkEvent::Connected(session(2)));
+    let _ = chat.shell.apply(settings_at(2, DockPosition::Center));
+    let _ = chat.shell.native(
+        NativeEvent::Chat(chat.visit.clone(), ChatInput::Enter),
+        Instant::now(),
+    );
+    let key = RowKey::Answer(RunId(6));
+    let url = "https://example.com/new";
+    let _ = chat.shell.native(
+        NativeEvent::Chat(
+            chat.visit.clone(),
+            ChatInput::LoadPreview {
+                key,
+                url: url.to_owned(),
+            },
+        ),
+        Instant::now(),
+    );
+    assert_eq!(
+        chat.shell.chat.previews(key),
+        vec![(url.to_owned(), PreviewShown::Loading)]
+    );
+    drop(controls_of(&chat.controls));
+
+    chat.ask(stop);
+
+    assert_eq!(
+        chat.shell.chat.previews(key),
+        vec![(url.to_owned(), PreviewShown::Loading)],
+        "the old pair's press leaves the new pair's preview"
+    );
+    assert_eq!(controls_of(&chat.controls), [], "no cancel goes for it");
 }
