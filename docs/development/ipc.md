@@ -850,7 +850,8 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   `ControlToBrain::CancelLinkPreview` (47), and the answer `ControlToShell::LinkPreview` (48).
   The shell sends one only when the user clicks "Load preview" on a link, numbered per
   connection, and the brain answers once on that connection with the page's Open Graph title
-  and description or a closed failure. It sends no answer when the shell cancels the request
+  and description and the host (with a non-default port) it was finally read from after any
+  redirects, or a closed failure. It sends no answer when the shell cancels the request
   first or the connection ends, and answers `Refused` when the erase fence refuses the work.
   A cancel aborts the fetch if it still runs; the shell has already dropped what it would show.
   The URL and the page's text are the user's content: the tap records only the op and length,

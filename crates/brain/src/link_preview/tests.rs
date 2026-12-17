@@ -235,6 +235,35 @@ async fn a_name_with_any_private_address_is_refused() {
 }
 
 #[tokio::test]
+async fn a_host_that_cannot_fit_the_answer_is_refused() {
+    use kumochi_protocol::preview::MAX_HOST_CHARS;
+
+    let fixture = Fixture::start().await;
+    let port = fixture.addr.port();
+    // A name whose host and port fill the answer's bound exactly, and one character more.
+    let room = MAX_HOST_CHARS - format!(":{port}").len() - ".test".len();
+    let exact = format!("{}.test", "a".repeat(room));
+    let over = format!("{}.test", "a".repeat(room + 1));
+    let fetcher = fixture
+        .fetcher()
+        .named(&exact, vec![fixture.addr])
+        .named(&over, vec![fixture.addr]);
+    assert_eq!(
+        fetcher.load(&format!("http://{over}:{port}/ok")).await,
+        Err(PreviewFailure::Refused),
+        "a host and port over the wire bound"
+    );
+    assert_eq!(
+        fetcher
+            .load(&format!("http://{exact}:{port}/ok"))
+            .await
+            .map(|text| text.title),
+        Ok(Some("Kumochi & friends".into())),
+        "the longest host and port that fit"
+    );
+}
+
+#[tokio::test]
 async fn an_oversize_page_is_read_up_to_the_bound() {
     let fixture = Fixture::start().await;
     let fetcher = fixture.fetcher();
@@ -454,6 +483,26 @@ fn comments_scripts_and_quoted_tags_are_not_metadata() {
     ));
     assert_eq!(text.title.as_deref(), Some("a > b"));
     assert_eq!(text.description, None);
+}
+
+#[test]
+fn raw_text_elements_hold_no_metadata() {
+    // The tokenizer reads these elements' content as text, as the tree builder puts it in a
+    // raw data state: markup written inside is not metadata, and can't suppress what follows.
+    for page in [
+        "<script>var i<n;</script>",
+        "<script>var s = \"<style>\";</script>",
+        "<style>a > b { color: red }</style>",
+        "<title><meta property=\"og:title\" content=\"Title\"></title>",
+        "<textarea><meta property=\"og:title\" content=\"Area\"></textarea>",
+        "<xmp><meta property=\"og:title\" content=\"Xmp\"></xmp>",
+        "<iframe><meta property=\"og:title\" content=\"Frame\"></iframe>",
+    ] {
+        let text = open_graph(&format!(
+            "{page}<meta property=\"og:title\" content=\"Real\">"
+        ));
+        assert_eq!(text.title.as_deref(), Some("Real"), "{page}");
+    }
 }
 
 #[test]

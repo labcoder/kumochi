@@ -161,7 +161,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_cancelled_request_is_never_answered() {
+    async fn a_finished_request_cancelled_before_it_is_read_is_not_answered() {
         let mut previews = PreviewWork::default();
         previews.spawn(1, String::new());
         // The fetch finishes before the cancel arrives, so its answer is queued: the race the
@@ -169,5 +169,35 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(20)).await;
         previews.cancel(1);
         assert!(tokio::time::timeout(WAIT, previews.next()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_running_request_is_aborted_and_another_still_answers() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let mut previews = PreviewWork::default();
+        let finished = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&finished);
+        // A fetch still in flight: it would finish, and say so, in a moment.
+        let abort = previews.tasks.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            flag.store(true, Ordering::Relaxed);
+            PreviewDone {
+                request: 1,
+                result: Err(PreviewFailure::Failed),
+            }
+        });
+        previews.running.insert(1, (abort.id(), abort));
+        previews.spawn(2, String::new());
+        previews.cancel(1);
+        // The cancelled fetch never finishes, and the other request still answers.
+        let (request, result) = previews.next().await.expect("one answer");
+        assert_eq!((request, result), (2, Err(PreviewFailure::Refused)));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !finished.load(Ordering::Relaxed),
+            "the cancelled fetch was aborted"
+        );
     }
 }

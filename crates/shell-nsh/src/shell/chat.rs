@@ -494,6 +494,7 @@ impl Chat {
     ) {
         let mut m = self.0.borrow_mut();
         let reading = m.reading();
+        let key = m.owner_key(key);
         m.previews.fixture(reading, key, url, shown);
         m.refresh();
     }
@@ -1000,13 +1001,17 @@ impl Shell {
         let [chat, tasks] = hosts.map(|host| host.map(|host| self.admits_chat(host)));
         {
             let mut model = self.chat.0.borrow_mut();
-            if chat == Some(false) {
-                model.visit = None;
+            if chat == Some(false)
+                && let Some(visit) = model.visit.take()
+            {
+                let cancels = model.previews.leave(visit.id());
+                model.retiring.extend(cancels);
             }
             if tasks == Some(false) {
                 model.leave_tasks();
             }
         }
+        self.send_preview_cancels();
         self.compose_settle(now);
         self.tasks_settle(now);
         self.issues_settle();
@@ -1046,7 +1051,7 @@ impl Shell {
 
     /// Follows `event` into the chat; a run state returns what the runs applied.
     #[expect(clippy::too_many_lines, reason = "one arm per link event")]
-    pub(super) fn chat_heard(&self, event: &LinkEvent) -> Option<Applied> {
+    pub(super) fn chat_heard(&mut self, event: &LinkEvent) -> Option<Applied> {
         self.model_heard(event);
         if matches!(event, LinkEvent::Connected(_) | LinkEvent::State(_)) {
             self.issue_heard(event);
@@ -1058,6 +1063,8 @@ impl Shell {
                 if m.threads.online() {
                     m.disconnected(None);
                 }
+                // A new connection never answers the old one's requests: their cancels are moot.
+                m.retiring.clear();
                 m.threads.connected();
                 m.browse.connected();
             }

@@ -14,6 +14,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use html5ever::tendril::StrTendril;
+use html5ever::tokenizer::states::RawKind;
 use html5ever::tokenizer::{
     BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
 };
@@ -253,6 +254,9 @@ fn checked(mut url: Url) -> Result<Url, PreviewFailure> {
         || url.host().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
+        // The host shown with the answer is bounded on the wire: a host and port that cannot
+        // fit are refused here, where every hop passes, not truncated there.
+        || authority(&url).chars().count() > kumochi_protocol::preview::MAX_HOST_CHARS
     {
         return Err(PreviewFailure::Refused);
     }
@@ -373,8 +377,6 @@ fn open_graph(html: &str) -> PreviewText {
 #[derive(Default)]
 struct Metadata {
     text: PreviewText,
-    /// How many script or style elements enclose the tokens read: their text is not metadata.
-    raw: u32,
 }
 
 impl TokenSink for Metadata {
@@ -386,15 +388,29 @@ impl TokenSink for Metadata {
         };
         let name = tag.name.as_ref();
         let start = matches!(tag.kind, TagKind::StartTag);
-        if name.eq_ignore_ascii_case("script") || name.eq_ignore_ascii_case("style") {
-            if start {
-                self.raw += 1;
+        // A raw text element's content is text, as the tree builder tells the tokenizer: markup
+        // written inside a script, a style or a textarea is not metadata.
+        if start {
+            let raw = if name.eq_ignore_ascii_case("title") || name.eq_ignore_ascii_case("textarea")
+            {
+                Some(RawKind::Rcdata)
+            } else if name.eq_ignore_ascii_case("style")
+                || name.eq_ignore_ascii_case("xmp")
+                || name.eq_ignore_ascii_case("iframe")
+                || name.eq_ignore_ascii_case("noembed")
+                || name.eq_ignore_ascii_case("noframes")
+            {
+                Some(RawKind::Rawtext)
+            } else if name.eq_ignore_ascii_case("script") {
+                Some(RawKind::ScriptData)
             } else {
-                self.raw = self.raw.saturating_sub(1);
+                None
+            };
+            if let Some(raw) = raw {
+                return TokenSinkResult::RawData(raw);
             }
-            return TokenSinkResult::Continue;
         }
-        if self.raw > 0 || !start || !name.eq_ignore_ascii_case("meta") {
+        if !start || !name.eq_ignore_ascii_case("meta") {
             return TokenSinkResult::Continue;
         }
         let mut property = None;

@@ -678,8 +678,9 @@ itself can't say it, and it has no focus ring of its own (OSC-1477).
 
 A link's context menu also offers Load preview: only that click starts a request for that link,
 and nothing is fetched before it. The brain loads it and the answer's preview area, a dynamic
-child of the row, shows the link's host with the page's title and description under the text, or
-Loading preview… while it waits and Preview unavailable when it couldn't load. The request is
+child of the row, shows the host the page was finally read from (after redirects) with its title
+and description under the text, or Loading preview… while it waits and Preview unavailable when
+it couldn't load. The request is
 numbered on the open pair; an answer from another pair is dropped with its generation. Previews
 belong to the conversation's reading and to the visit that asked: leaving the view, clearing the
 chat, deleting it or a replaced history cancels its fetches and drops its cards, so a late

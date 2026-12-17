@@ -358,6 +358,16 @@ impl Shell {
         if self.cancel_cover() {
             return true;
         }
+        // A stopped turn answers no more previews: what it asked for is cancelled with it.
+        {
+            let mut m = self.chat.0.borrow_mut();
+            let visit = m.visit.as_ref().map(|visit| visit.id());
+            if let Some(visit) = visit {
+                let cancels = m.previews.leave(visit);
+                m.retiring.extend(cancels);
+            }
+        }
+        self.send_preview_cancels();
         self.chat.0.borrow_mut().veto(Veto::Stop);
         let now = Instant::now();
         let (working, (stop, pictured)) = {

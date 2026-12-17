@@ -2,13 +2,14 @@
 //! connection that asked, and shown under the answer the link is in.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{ControlToBrain, ThreadId};
 use kumochi_protocol::preview::{PreviewFailure, PreviewText, PreviewUrl};
 use kumochi_shell_core::threads::chat::RowKey;
 
 use super::{Model, Visit};
-use crate::platform::shell::Shell;
+use crate::platform::shell::{Next, Owed, Shell};
 
 /// What a link's preview shows in its answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -213,13 +214,14 @@ impl Model {
         self.previews.of(self.reading(), self.owner_key(key))
     }
 
-    /// The row previews are filed under: a run's rows share its cards, and an event row takes
-    /// its run's.
-    fn owner_key(&self, key: RowKey) -> RowKey {
+    /// The row previews are filed under, read and written through this one mapping: a run's
+    /// rows share its cards, and an event row of the conversation's member takes its run's.
+    pub(super) fn owner_key(&self, key: RowKey) -> RowKey {
         match key {
             RowKey::Answer(run) | RowKey::AnswerAfter(run, _) => RowKey::Answer(run),
             RowKey::Event(event) => self
-                .threads
+                .member()
+                .0
                 .events
                 .iter()
                 .find(|stored| stored.id == event)
@@ -250,6 +252,7 @@ impl Shell {
         }
         let request = {
             let mut m = self.chat.0.borrow_mut();
+            let key = m.owner_key(key);
             let Some(request) = m.previews.request(visit.id(), key, url.as_str()) else {
                 return;
             };
@@ -268,12 +271,16 @@ impl Shell {
     /// Sends the preview cancels the model retired, keeping a refused one for the next pass.
     /// Every retirement goes through the model's queue, so none depends on which event moved
     /// the conversation.
-    pub(crate) fn send_preview_cancels(&self) {
+    pub(crate) fn send_preview_cancels(&mut self) {
         let cancels: Vec<u32> = {
             let mut m = self.chat.0.borrow_mut();
             std::mem::take(&mut m.retiring)
         };
+        if cancels.is_empty() {
+            return;
+        }
         let Some(session) = self.session.as_ref().filter(|session| session.open()) else {
+            // The connection that asked is gone, and its work with it: nothing to cancel.
             return;
         };
         let refused: Vec<u32> = cancels
@@ -285,7 +292,14 @@ impl Shell {
                 )
             })
             .collect();
+        if refused.is_empty() {
+            return;
+        }
         self.chat.0.borrow_mut().retiring.extend(refused);
+        // Try again once the link has had a moment to drain.
+        self.owed.push(Owed::Next(Next::Wake(
+            Instant::now() + Duration::from_millis(16),
+        )));
     }
 }
 
@@ -300,6 +314,7 @@ pub(crate) fn previewable(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::shell::chat::{Chat, Input};
     use kumochi_protocol::message::RunId;
 
     fn reading(epoch: u64) -> Reading {
@@ -413,6 +428,101 @@ mod tests {
         assert!(previews.request(1, key(), URL).is_some());
         // A request with no reading yet is not started.
         assert_eq!(Previews::default().request(1, key(), URL), None);
+    }
+
+    /// One stored page in the open thread, so a row has a run as a real answer does.
+    fn stored_answer(chat: &Chat, run: RunId) {
+        use kumochi_protocol::message::{
+            DataToBrain, DataToShell, EventId, PageEvent, PageEventKind, PageOf, ThreadKind,
+            ThreadRow,
+        };
+
+        chat.fixture_update(|threads, runs| {
+            runs.settings(ThreadId(1));
+            threads.connected();
+            threads.show_for(Some(ThreadId(1)));
+            for message in threads.requests() {
+                let DataToBrain::PageRequest { request, page } = message else {
+                    panic!("unexpected request");
+                };
+                if let PageOf::Threads { .. } = page {
+                    threads.receive(
+                        DataToShell::ThreadList {
+                            request,
+                            threads: vec![ThreadRow {
+                                id: ThreadId(1),
+                                title: String::new(),
+                                updated_ms: 0,
+                                kind: ThreadKind::Main,
+                                choice: None,
+                                task: None,
+                                last_line: String::new(),
+                            }],
+                            next: None,
+                        },
+                        1,
+                    );
+                } else {
+                    assert_eq!(
+                        page,
+                        PageOf::Events {
+                            thread: ThreadId(1),
+                            before: None
+                        }
+                    );
+                    threads.receive(
+                        DataToShell::Page {
+                            request,
+                            thread: ThreadId(1),
+                            events: vec![PageEvent {
+                                id: EventId(9),
+                                created_ms: 0,
+                                run: Some(run),
+                                kind: PageEventKind::AssistantText,
+                                text: "A stored answer.".into(),
+                                cut: false,
+                            }],
+                            next: None,
+                        },
+                        1,
+                    );
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_stored_answers_click_shows_its_card_under_the_key_its_row_reads() {
+        use kumochi_protocol::message::{EventId, Incarnation};
+        use kumochi_shell_core::link::{LinkEvent, LinkHandle, Session};
+
+        let run = RunId(7);
+        let (link, _reads) = LinkHandle::recording();
+        let mut shell = Shell::new(link);
+        let _ = shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
+        stored_answer(&shell.chat, run);
+        shell.chat.fixture_input(&Input::Enter);
+        let visit = shell.chat.0.borrow().visit.clone().expect("a visit");
+        let key = RowKey::Event(EventId(9));
+        shell.chat_input(
+            visit,
+            Input::LoadPreview {
+                key,
+                url: URL.to_owned(),
+            },
+        );
+        let text = PreviewText {
+            title: Some("Title".into()),
+            ..PreviewText::default()
+        };
+        // The click is filed under the run its stored row reads, so the row finds it. A
+        // detached pair cannot send, so the request shows as failed; the loaded path is the
+        // settle tests'.
+        assert_eq!(
+            shell.chat.previews(key),
+            vec![(URL.to_owned(), PreviewShown::Failed)]
+        );
+        let _ = text;
     }
 
     #[test]
