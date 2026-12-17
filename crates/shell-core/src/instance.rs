@@ -9,7 +9,7 @@ use std::path::Path;
 #[must_use = "dropping the guard lets another shell start"]
 pub struct InstanceLock {
     #[cfg_attr(
-        not(test),
+        all(not(test), not(target_os = "macos")),
         expect(dead_code, reason = "held only for its drop, which releases the lock")
     )]
     held: Held,
@@ -24,7 +24,7 @@ enum Held {
     },
     #[cfg(target_os = "macos")]
     Admitted {
-        _lock: kumochi_storage::AdmittedLock,
+        lock: kumochi_storage::AdmittedLock,
     },
 }
 
@@ -91,7 +91,7 @@ impl InstanceLock {
         {
             let lock = crate::platform::macos::try_acquire_instance_lock()?;
             Ok(lock.map(|(lock, storage)| Self {
-                held: Held::Admitted { _lock: lock },
+                held: Held::Admitted { lock },
                 storage: Some(storage),
             }))
         }
@@ -154,7 +154,7 @@ impl InstanceLock {
     pub fn try_acquire_existing(support: &Path) -> Result<Self, FirstTouchError> {
         let (lock, storage) = crate::platform::macos::try_acquire_existing_lock(support)?;
         Ok(Self {
-            held: Held::Admitted { _lock: lock },
+            held: Held::Admitted { lock },
             storage,
         })
     }
@@ -163,6 +163,25 @@ impl InstanceLock {
     #[must_use]
     pub fn storage(&self) -> Option<&kumochi_storage::ShellStorage> {
         self.storage.as_ref()
+    }
+
+    /// Inspects the admitted chain this lock was taken in again, as a later brain's READY needs:
+    /// the same folders, still named where they were and still private.
+    ///
+    /// # Errors
+    /// `Refused` when a folder no longer passes or can't be inspected, or for a lock that was never
+    /// admitted.
+    pub fn check(&self) -> Result<(), FirstTouchError> {
+        match &self.held {
+            Held::Admitted { lock } => lock.check().map_err(|_| FirstTouchError::Refused),
+            Held::File { .. } => Err(FirstTouchError::Refused),
+        }
+    }
+}
+
+impl AsRef<InstanceLock> for InstanceLock {
+    fn as_ref(&self) -> &InstanceLock {
+        self
     }
 }
 

@@ -17,7 +17,7 @@ use kumochi_protocol::constants::{self, ProductIdentity, StartMode};
 use kumochi_protocol::message::{ConnectionKind, Effort, GestureId, ModelChoice, ModelSlug};
 use kumochi_shell_core::escape::EscapeAsk;
 use kumochi_shell_core::input::shortcut::binding::{Action, Route};
-use kumochi_shell_core::instance::FirstTouchError;
+use kumochi_shell_core::instance::{FirstTouchError, InstanceLock};
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart, Refusal};
 use kumochi_shell_core::platform::macos::desktop::{DisplayWatch, KeyWatch};
 use kumochi_shell_core::platform::macos::{Admitted, support_dir};
@@ -50,7 +50,7 @@ mod watch;
 
 /// The lock and log first touch admitted.
 static ADMITTED: Mutex<Slot<Admitted>> = Mutex::new(Slot::Empty);
-/// First light's link, so a failed start can say why it ended.
+/// The owned link, so a failed start can say why it ended.
 static LINK: OnceLock<LinkHandle> = OnceLock::new();
 
 pub(crate) struct Mac;
@@ -136,11 +136,12 @@ impl Host for Mac {
         .map(|launch| (launch, Hold))
     }
 
-    /// First light's link, whose first touch takes the lock and starts the log.
-    // shortcut: it never relaunches and nothing restarts the shell, so an erase ends the app and
-    // the owner opens it again; choose a relaunch owner (NativeShell's restart) after first light.
+    /// The owned link, whose first touch takes the lock and starts the log, and whose later
+    /// touches check them again.
+    // shortcut: a Normal start doesn't relaunch yet and nothing restarts the shell, so an erase ends
+    // the app and the owner opens it again; NativeShell's restart takes the erase in G11.
     fn link(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)> {
-        first_light(events)
+        owned_link(events)
     }
 
     /// The replay's model at low effort, only when `link` starts the brain on the replay: first
@@ -191,7 +192,7 @@ impl Host for Mac {
         // Always `SUCCESS` on the Mac: the ending is read from the slot.
         let _ran = run_app(AppSource::Rust(root), options);
         let ending = slot().ending();
-        if let Some(line) = ending_line(ending, LINK.get().and_then(LinkHandle::refusal)) {
+        if let Some(line) = ending_for(LINK.get(), ending) {
             let _unwritten = writeln!(std::io::stderr(), "{line}");
         }
         ending
@@ -259,6 +260,11 @@ fn apply_policy(policy: NSApplicationActivationPolicy) {
             }));
         }
     });
+}
+
+/// The line a run ends with, from the link's latest reason.
+fn ending_for(link: Option<&LinkHandle>, ending: ExitCode) -> Option<String> {
+    ending_line(ending, link.and_then(LinkHandle::reason))
 }
 
 /// First light's Dev diagnostic. Profile recovery and a busy history can stop the brain after first
@@ -350,14 +356,14 @@ fn replay_model(mode: StartMode) -> Option<ModelChoice> {
     })
 }
 
-#[cfg(feature = "first-light")]
-fn first_light(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)> {
-    use kumochi_protocol::message::AudioSession;
+fn owned_link(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)> {
+    use kumochi_protocol::message::{AudioSession, Narration};
     use kumochi_shell_core::link::{self, AtReady};
 
-    let (link, start) = link::prepare_first_light(
+    let (link, start) = link::prepare_owned(
         events,
         AudioSession::QueuedRequired,
+        Narration::Plain,
         AtReady::new(first_touch),
         super::app::start_mode(),
     )?;
@@ -365,32 +371,33 @@ fn first_light(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkSt
     Ok((link, start))
 }
 
-/// Never reached: `start` refuses a build without first light.
-#[cfg(not(feature = "first-light"))]
-fn first_light(_events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)> {
-    Err(std::io::ErrorKind::Unsupported.into())
-}
-
-/// First touch at the brain's READY, on the link's worker: takes the lock in the product folder
-/// the brain made and starts the log in its storage, both kept in the slot. A refusal leaves the
-/// slot empty and releases the lock.
-#[cfg(feature = "first-light")]
+/// First touch at each brain's READY, on the link's worker. The first takes the lock in the
+/// product folder the brain made and starts the log in its storage, both kept in the slot; a later
+/// one checks the held lock's folders again.
 fn first_touch() -> Result<(), FirstTouchError> {
-    use kumochi_shell_core::instance::InstanceLock;
-
-    slot().fill(|| {
+    admit_once(&mut slot(), || {
         let support = support_dir().map_err(|_| FirstTouchError::Refused)?;
         let lock = InstanceLock::try_acquire_existing(&support)?;
         Admitted::start(lock).map_err(|_| FirstTouchError::Log)
-    })?;
-    // `main`'s line came before there was a log to write it to.
-    tracing::info!(
-        build = kumochi_protocol::BUILD_ID,
-        identity = constants::DATA_DIR,
-        edition = constants::EDITION,
-        "shell started"
-    );
-    Ok(())
+    })
+}
+
+/// Fills `slot` from `admit`, and only then writes the one "shell started" line.
+fn admit_once<T: AsRef<InstanceLock>>(
+    slot: &mut Slot<T>,
+    admit: impl FnOnce() -> Result<T, FirstTouchError>,
+) -> Result<(), FirstTouchError> {
+    slot.fill(|| {
+        let admitted = admit()?;
+        // `main`'s line came before there was a log to write it to.
+        tracing::info!(
+            build = kumochi_protocol::BUILD_ID,
+            identity = constants::DATA_DIR,
+            edition = constants::EDITION,
+            "shell started"
+        );
+        Ok(admitted)
+    })
 }
 
 fn slot() -> MutexGuard<'static, Slot<Admitted>> {
@@ -407,24 +414,27 @@ enum Slot<T> {
     },
 }
 
-impl<T> Slot<T> {
-    /// Fills an empty slot with what `touch` makes; a refusal leaves it empty. A filled or ended
-    /// slot refuses as `Busy` without touching, so nothing is admitted twice or after the quit.
-    #[cfg_attr(
-        all(not(feature = "first-light"), not(test)),
-        expect(dead_code, reason = "only first light's first touch fills it")
-    )]
+impl<T: AsRef<InstanceLock>> Slot<T> {
+    /// Fills an empty slot with what `touch` makes; a refusal leaves it empty. A held slot checks
+    /// its lock's folders again instead and stays held whatever the answer, so its lock never
+    /// passes to another shell. An ended slot refuses as `Busy` without touching, so nothing is
+    /// admitted after the quit.
     fn fill(
         &mut self,
         touch: impl FnOnce() -> Result<T, FirstTouchError>,
     ) -> Result<(), FirstTouchError> {
-        if !matches!(self, Self::Empty) {
-            return Err(FirstTouchError::Busy);
+        match self {
+            Self::Empty => {
+                *self = Self::Held(touch()?);
+                Ok(())
+            }
+            Self::Held(held) => held.as_ref().check(),
+            Self::Ended { .. } => Err(FirstTouchError::Busy),
         }
-        *self = Self::Held(touch()?);
-        Ok(())
     }
+}
 
+impl<T> Slot<T> {
     /// Empties the slot for good, dropping what it held.
     fn end(&mut self) {
         if !matches!(self, Self::Ended { .. }) {
@@ -448,7 +458,6 @@ impl<T> Slot<T> {
 mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
-    use std::sync::Arc;
 
     use nsh_core::desktop::{DesktopCommand, WindowEvent};
     use nsh_core::element::{Component, IntoElement, NoEvent, Scope, view};
@@ -549,45 +558,78 @@ mod tests {
         );
     }
 
+    /// A plain file lock in a fresh folder of its own: held, but never admitted. The folder is
+    /// the caller's to remove.
+    fn file_lock(label: &str) -> (InstanceLock, std::path::PathBuf) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("after the epoch")
+            .as_nanos();
+        let folder = std::env::temp_dir().join(format!(
+            "kumochi-slot-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        let lock = InstanceLock::try_acquire(&folder.join("shell.lock"))
+            .expect("a fresh lock file")
+            .expect("nobody else holds it");
+        (lock, folder)
+    }
+
+    /// Mutations: a held slot refuses Busy without checking; a held slot answers Ok unchecked.
     #[test]
-    fn the_slot_is_filled_once_and_a_refusal_leaves_it_empty() {
+    fn the_slot_is_filled_once_and_a_held_one_is_checked_instead() {
+        let (first, folder) = file_lock("fill");
+        let (second, other) = file_lock("fill-other");
         let touched = Cell::new(0);
-        let touch = |made: Result<u8, FirstTouchError>| {
-            touched.set(touched.get() + 1);
-            made
-        };
         let mut slot = Slot::Empty;
         assert_eq!(
-            slot.fill(|| touch(Err(FirstTouchError::Busy))),
+            slot.fill(|| {
+                touched.set(touched.get() + 1);
+                Err(FirstTouchError::Busy)
+            }),
             Err(FirstTouchError::Busy)
         );
         assert_eq!(
-            slot.fill(|| touch(Ok(1))),
+            slot.fill(|| {
+                touched.set(touched.get() + 1);
+                Ok(first)
+            }),
             Ok(()),
             "the refusal left it empty"
         );
         assert_eq!(
-            slot.fill(|| touch(Ok(2))),
-            Err(FirstTouchError::Busy),
-            "filled once"
+            slot.fill(|| {
+                touched.set(touched.get() + 1);
+                Ok(second)
+            }),
+            Err(FirstTouchError::Refused),
+            "a held lock that was never admitted fails its check"
         );
-        assert_eq!(touched.get(), 2, "a filled slot never touches");
-        assert!(matches!(slot, Slot::Held(1)));
+        assert_eq!(touched.get(), 2, "a held slot never touches");
+        assert!(matches!(slot, Slot::Held(_)));
+        drop(slot);
+        for folder in [folder, other] {
+            std::fs::remove_dir_all(folder).expect("remove the fixture folder");
+        }
     }
 
     #[test]
     fn the_quits_last_step_drops_what_it_held_and_nothing_fills_it_after() {
-        let held = Arc::new(());
+        let (held, folder) = file_lock("quit");
+        let path = folder.join("shell.lock");
         let mut slot = Slot::Empty;
-        assert_eq!(slot.fill(|| Ok(Arc::clone(&held))), Ok(()));
-        assert_eq!(Arc::strong_count(&held), 2);
+        assert_eq!(slot.fill(|| Ok(held)), Ok(()));
+        let while_held = InstanceLock::try_acquire(&path).expect("a lock attempt");
+        assert!(while_held.is_none(), "the slot holds the lock");
         assert_eq!(
             slot.ending(),
             ExitCode::from(0),
             "a run that admitted its log"
         );
         slot.end();
-        assert_eq!(Arc::strong_count(&held), 1, "dropped at the quit");
+        let after = InstanceLock::try_acquire(&path)
+            .expect("a lock attempt")
+            .expect("dropped at the quit");
         slot.end();
         assert_eq!(
             slot.ending(),
@@ -597,20 +639,108 @@ mod tests {
         let mut touched = false;
         let late = slot.fill(|| {
             touched = true;
-            Ok(Arc::clone(&held))
+            Err(FirstTouchError::Log)
         });
         assert_eq!((late, touched), (Err(FirstTouchError::Busy), false));
-        assert_eq!(Arc::strong_count(&held), 1);
+        drop(after);
+        std::fs::remove_dir_all(&folder).expect("remove the fixture folder");
 
-        let mut never: Slot<()> = Slot::Empty;
+        let mut never: Slot<InstanceLock> = Slot::Empty;
         assert_eq!(never.ending(), ExitCode::from(1), "nothing was admitted");
         never.end();
-        assert_eq!(never.fill(|| Ok(())), Err(FirstTouchError::Busy));
+        assert_eq!(
+            never.fill(|| Err(FirstTouchError::Log)),
+            Err(FirstTouchError::Busy)
+        );
         assert_eq!(
             never.ending(),
             ExitCode::from(1),
             "a quit before first touch"
         );
+    }
+
+    /// Counts the startup lines in [`STARTED`]: the events that carry the build.
+    struct Started;
+
+    static STARTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    impl tracing::Subscriber for Started {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            if event.metadata().fields().field("build").is_some() {
+                STARTED.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// Over a real admitted lock: a second READY checks it again and starts nothing; once its root
+    /// has moved a READY refuses and the slot keeps the original. Mutations: the held slot isn't
+    /// checked; it's emptied on a failed check; it refuses Busy; the startup line is written
+    /// outside the admission.
+    #[test]
+    #[ignore = "needs STORAGE_ADMISSION_FIXTURE_PARENT set to a private native folder; run: cargo test -p kumochi-shell-nsh -- --ignored --exact platform::macos::tests::native_a_later_ready_checks_the_held_lock_and_starts_nothing_again"]
+    fn native_a_later_ready_checks_the_held_lock_and_starts_nothing_again() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        let parent = std::env::var_os("STORAGE_ADMISSION_FIXTURE_PARENT")
+            .expect("an explicitly commissioned fixture parent");
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("after the epoch")
+            .as_nanos();
+        let support = std::path::Path::new(&parent)
+            .join(format!("first-touch-slot-{}-{nanos}", std::process::id()));
+        let product = support.join(constants::DATA_DIR);
+        let aside = support.join("aside");
+        for folder in [&support, &product] {
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(folder)
+                .expect("exclusive fixture folder");
+        }
+        let admits = Cell::new(0);
+        let admit = || {
+            admits.set(admits.get() + 1);
+            InstanceLock::try_acquire_existing(&support)
+        };
+        let mut slot = Slot::Empty;
+        let (first, again, moved, while_moved) = tracing::subscriber::with_default(Started, || {
+            let first = admit_once(&mut slot, admit);
+            let again = admit_once(&mut slot, admit);
+            std::fs::rename(&product, &aside).expect("move the product folder aside");
+            let moved = admit_once(&mut slot, admit);
+            let while_moved = InstanceLock::try_acquire_existing(&support).map(drop);
+            std::fs::rename(&aside, &product).expect("put the product folder back");
+            (first, again, moved, while_moved)
+        });
+        let contender = InstanceLock::try_acquire_existing(&support).map(drop);
+        slot.end();
+        let after = InstanceLock::try_acquire_existing(&support).map(drop);
+        std::fs::remove_dir(product.join("logs")).expect("remove the fixture logs folder");
+        std::fs::remove_file(product.join(format!("{}.lock", constants::SHELL_LOCK)))
+            .expect("remove the fixture lock");
+        std::fs::remove_dir(&product).expect("remove the fixture product folder");
+        std::fs::remove_dir(&support).expect("remove the fixture anchor");
+        assert_eq!((first, again), (Ok(()), Ok(())));
+        assert_eq!(moved, Err(FirstTouchError::Refused));
+        assert_eq!(while_moved, Err(FirstTouchError::Missing));
+        assert_eq!(admits.get(), 1, "admitted once");
+        assert_eq!(STARTED.load(Ordering::SeqCst), 1, "one startup line");
+        assert_eq!(
+            contender,
+            Err(FirstTouchError::Busy),
+            "the slot kept the original"
+        );
+        assert_eq!(after, Ok(()), "the quit released it");
     }
 
     /// A data folder custody refused names the brain's code, what it means, the folder and the way
@@ -667,6 +797,20 @@ mod tests {
         for refusal in [None, Some(Refusal::Connect), Some(Refusal::Lost)] {
             assert_eq!(ending_line(ending, refusal), None);
         }
+    }
+
+    /// The run's line follows the link's latest reason. Mutation: it reads anything but `reason`.
+    #[test]
+    fn the_ending_line_follows_the_links_latest_reason() {
+        let link = LinkHandle::detached();
+        let said = |link| ending_for(link, ExitCode::FAILURE).expect("one line");
+        assert!(said(None).ends_with("the app ended before the brain was ready"));
+        link.set_reason(Some(Refusal::FolderUntrusted));
+        let folder = said(Some(&link));
+        link.set_reason(Some(Refusal::EraseOwed));
+        let erase = said(Some(&link));
+        assert!(folder.contains("the brain exited 78"), "{folder}");
+        assert!(erase.contains("the brain exited 80"), "{erase}");
     }
 
     /// A root that hears quits as the app's does, counting each ask of the one quit.

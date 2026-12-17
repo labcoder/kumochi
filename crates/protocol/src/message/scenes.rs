@@ -231,6 +231,51 @@ impl TryFrom<ChunkWire> for SceneSnapshotChunk {
     }
 }
 
+/// A history preview's chunk: the scene's descriptor rides in chunk zero, so a reader checks the
+/// stream's lifetime revision, retained count and log length as recovery does.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "PreviewChunkWire")]
+pub struct ScenePreviewChunk {
+    /// Present exactly in chunk zero, naming the chunk's scene and revision.
+    pub descriptor: Option<SceneDescriptorV1>,
+    /// The scene's chunk, as recovery sends it.
+    pub chunk: SceneSnapshotChunk,
+}
+
+#[derive(Deserialize)]
+struct PreviewChunkWire {
+    descriptor: Option<SceneDescriptorV1>,
+    chunk: SceneSnapshotChunk,
+}
+
+impl ScenePreviewChunk {
+    /// Checks producer-built parts with the same rules used by the decoder.
+    /// # Errors
+    /// Returns `Chunk` for a descriptor outside chunk zero or naming another scene or revision.
+    pub fn new(
+        descriptor: Option<SceneDescriptorV1>,
+        chunk: SceneSnapshotChunk,
+    ) -> Result<Self, SceneDataError> {
+        PreviewChunkWire { descriptor, chunk }.try_into()
+    }
+}
+
+impl TryFrom<PreviewChunkWire> for ScenePreviewChunk {
+    type Error = SceneDataError;
+
+    fn try_from(value: PreviewChunkWire) -> Result<Self, Self::Error> {
+        let PreviewChunkWire { descriptor, chunk } = value;
+        if descriptor.is_some() != (chunk.ordinal == 0)
+            || descriptor.is_some_and(|descriptor| {
+                descriptor.scene != chunk.scene || descriptor.revision != chunk.revision
+            })
+        {
+            return Err(SceneDataError::Chunk);
+        }
+        Ok(Self { descriptor, chunk })
+    }
+}
+
 fn valid_revision(revision: u32) -> bool {
     usize::try_from(revision).is_ok_and(|revision| (1..=limits::MAX_STEPS).contains(&revision))
 }

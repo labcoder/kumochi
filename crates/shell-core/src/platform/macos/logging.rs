@@ -9,7 +9,13 @@ use tracing_subscriber::filter::{LevelFilter, Targets};
 /// Field order is drop order, so the logger closes and joins before the lock is released.
 pub struct Admitted {
     _logging: Logger,
-    _instance: InstanceLock,
+    instance: InstanceLock,
+}
+
+impl AsRef<InstanceLock> for Admitted {
+    fn as_ref(&self) -> &InstanceLock {
+        &self.instance
+    }
 }
 
 impl Admitted {
@@ -27,7 +33,7 @@ impl Admitted {
         match Logger::install(storage, constants::SHELL_LOG, filter) {
             Ok(logging) => Ok(Self {
                 _logging: logging,
-                _instance: instance,
+                instance,
             }),
             Err(_) => Err(instance),
         }

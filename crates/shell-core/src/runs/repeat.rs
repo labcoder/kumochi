@@ -19,6 +19,8 @@ pub enum RepeatRefusal {
     Superseded,
     /// The store wouldn't repeat it, or the page no longer offers it.
     Unrepeatable,
+    /// The thread's model isn't available on the account.
+    ModelUnavailable,
 }
 
 impl From<SendDenied> for RepeatRefusal {
