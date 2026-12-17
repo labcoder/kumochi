@@ -186,8 +186,8 @@ impl Presenter {
                 state.header(),
                 self.display,
             );
-            if let Some(stage) = self.stage_for(scene, state.header(), &view) {
-                view.set_stage(stage);
+            if let Some((stage, band)) = self.recovery_stage_for(scene, state.header(), &view) {
+                view.set_band(stage, band);
             }
             let frame = Frame::new();
             let cache = self.stage.stage(&view);

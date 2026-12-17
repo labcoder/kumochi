@@ -315,8 +315,12 @@ impl Shell {
     /// Every retirement goes through the model's queue, so none depends on which event moved
     /// the conversation.
     pub(crate) fn send_preview_cancels(&mut self) {
+        self.send_preview_cancels_at(Instant::now());
+    }
+
+    /// As [`Shell::send_preview_cancels`], with the time passed in so a test holds it still.
+    fn send_preview_cancels_at(&mut self, now: Instant) {
         let cancels: Vec<u32> = {
-            let now = Instant::now();
             let mut m = self.chat.0.borrow_mut();
             m.retiring.due(now);
             std::mem::take(&mut m.retiring.waiting)
@@ -341,12 +345,7 @@ impl Shell {
             return;
         }
         // Try again once the link has had a moment to drain, with one deadline waiting at most.
-        let at = self
-            .chat
-            .0
-            .borrow_mut()
-            .retiring
-            .retry(refused, Instant::now());
+        let at = self.chat.0.borrow_mut().retiring.retry(refused, now);
         if let Some(at) = at {
             self.owed.push(Owed::Next(Next::Wake(at)));
         }
@@ -546,6 +545,7 @@ mod tests {
         use kumochi_protocol::message::Incarnation;
         use kumochi_shell_core::link::{LinkEvent, LinkHandle, Session};
 
+        let now = Instant::now();
         let (link, _reads) = LinkHandle::recording();
         let mut shell = Shell::new(link);
         let _ = shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
@@ -558,9 +558,10 @@ mod tests {
         };
         let before = wakes(&shell);
         for request in 1..=5 {
-            // Each pass retries a cancel the full queue refuses again.
+            // Each pass retries a cancel the full queue refuses again, at the same instant, so
+            // no deadline can fire between passes however slow the runner is.
             shell.chat.0.borrow_mut().retiring.waiting.push(request);
-            shell.send_preview_cancels();
+            shell.send_preview_cancels_at(now);
         }
         assert_eq!(wakes(&shell) - before, 1, "one deadline waits at a time");
     }

@@ -126,13 +126,15 @@ impl Presenter {
         head.step
             .validate(scene.state.view(), &scene.rest)
             .map_err(|_| ConsumeError::Stale)?;
-        let before = scene.view.staged_2d_bounds();
+        let before = scene.view.card_geometry();
         let mut activation = scene
             .view
             .prepare_activation(&head.step, scene_time, segment_ms)
             .map_err(|_| ConsumeError::Stale)?;
-        if let Some(stage) = self.stage_for(id, scene.state.view().header(), activation.view()) {
-            activation.set_stage(stage);
+        if let Some((stage, band)) =
+            self.stage_for(id, scene.state.view().header(), activation.view())
+        {
+            activation.set_band(stage, band);
         }
         let entrance_ms = activation
             .view()
@@ -174,10 +176,10 @@ impl Presenter {
         let old = std::mem::replace(&mut scene.rest, step.after.clone());
         drop(Deferred::new(old, scene.retained));
         scene.retained = full_after;
-        let old = self
-            .frames
-            .borrow_mut()
-            .activate(id, &mut scene.view, activation, cache);
+        let old =
+            self.frames
+                .borrow_mut()
+                .activate(id, &mut scene.view, activation, cache, scene_time);
         drop(Deferred::new(old, scene.cache_bytes));
         let epoch = self
             .frames
@@ -216,7 +218,7 @@ impl Presenter {
                 sum.max(ready.step.after.paint_work())
             });
         scene.pending_consumption = None;
-        let after = scene.view.staged_2d_bounds();
+        let after = scene.view.card_geometry();
         self.refresh_kept_after(id, before, after);
         self.returned.fetch_add(bytes, Ordering::Relaxed);
         let step = ConsumedStep {
