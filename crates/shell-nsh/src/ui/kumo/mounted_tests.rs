@@ -861,9 +861,9 @@ fn a_settled_kumo_mounts_nothing_more_and_has_no_clock() {
 }
 
 /// An opening peek mounts Kumo and the card's words and lays them out in the turn that asks for
-/// it, and its 150 ms start on the next frame, so nothing mounts or is first laid out while it
-/// moves. Mutations: mount the first line once the words show; place Kumo once the picture has
-/// left the bar; give the surface its bounds once the picture has; start the clock at the ask.
+/// it, so nothing mounts or is first laid out while it moves. Mutations: mount the first line
+/// once the words show; place Kumo once the picture has left the bar; give the surface its bounds
+/// once the picture has.
 #[test]
 fn an_opening_peek_mounts_and_lays_out_before_it_moves() {
     let rest = DockGeometry {
@@ -875,7 +875,7 @@ fn an_opening_peek_mounts_and_lays_out_before_it_moves() {
     assert_eq!(layers(&first), [], "nor a shader view");
     let settled = Size::new(Points(340.0), Points(92.0));
     // The ask's timer starts on the first step, a frame in, so it fires on the step whose refresh
-    // is the first past 100 ms; the next frame starts the clock, and nine more are 150 ms.
+    // is the first past 100 ms; nine more frames are the opening's 150 ms.
     let asked = usize::try_from(Duration::from_millis(100).as_nanos() / FRAME.as_nanos())
         .expect("small")
         + 1;
@@ -910,7 +910,7 @@ fn an_opening_peek_mounts_and_lays_out_before_it_moves() {
     }
     assert_eq!(mounts, [asked]);
     assert_eq!(late, [], "a view first laid out while the card moves");
-    assert_eq!(opened, Some(asked + 10));
+    assert_eq!(opened, Some(asked + 9));
 }
 
 /// The chord's key-down mounts the warm-up's transparent point for a second, ahead of the peek it
@@ -1335,8 +1335,7 @@ fn reduced_motion_fades_the_full_card_for_120_ms_without_moving_it() {
         peek.step();
     }
     let mut opacity = 1.0;
-    // The fade's clock starts on its first frame, which still shows the full card.
-    for step in 0_u8..=7 {
+    for step in 1_u8..=7 {
         for item in peek.step() {
             match item {
                 MountItem::Frame { id, frame } if id == card => {
