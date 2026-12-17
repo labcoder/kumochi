@@ -132,12 +132,12 @@ impl FirstLight {
         super::open_state_held(profile, replay, self.budget.clone(), acquired)
     }
 
-    /// A first-light start in `mode` as production runs it, drawing on the live budget like
-    /// every other start: no cap unless the live-budget variable sets one.
+    /// A first-light start in `mode` as production runs it: no request cap. The macOS shell
+    /// starts this brain with an empty environment, so the live-budget variable never reaches it.
     pub(in crate::startup) fn production(mode: StartMode) -> Self {
         Self {
             mode,
-            ..Self::new(Budget::from_env())
+            ..Self::new(Budget::default())
         }
     }
 

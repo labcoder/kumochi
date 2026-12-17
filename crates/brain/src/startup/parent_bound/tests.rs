@@ -531,11 +531,15 @@ fn first_light_is_ready_only_where_parent_bound_is_supported() {
 }
 
 #[test]
-fn a_production_start_allows_a_second_model_request_in_one_run() {
+fn an_ordinary_start_allows_every_model_request_of_one_run() {
     let first_light = FirstLight::production(StartMode::Normal);
     let shared = first_light.budget.clone();
-    assert!(first_light.budget.reserve());
-    assert!(shared.reserve(), "a follow-up round draws on the same run");
+    // OSC-1795's shape: the drawing round, then the round carrying its tool result.
+    assert!(first_light.budget.reserve(), "the drawing round");
+    assert!(shared.reserve(), "the round carrying the tool result");
+    for round in 3..=10 {
+        assert!(shared.reserve(), "round {round}");
+    }
 }
 
 /// A pair that records how far it was driven: 1 once keyed, 2 once greeted, 3 once served, when
