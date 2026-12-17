@@ -13,7 +13,7 @@ use tokio::sync::mpsc as async_mpsc;
 use zeroize::Zeroizing;
 
 use super::{
-    Accounts, AdmissionPair, BrainError, InstanceStore, Instant, Job, LogStart, NotReady,
+    Accounts, AdmissionPair, BrainError, HelpersGate, InstanceStore, Instant, LogStart, NotReady,
     OAuthTuning, OpenedState, ParentBoundError, Prerequisites, ProcessInit, SessionCustody,
     SessionLock, ShellProcess, TokenTuning, VaultHeld, clear_held, run,
 };
@@ -228,7 +228,7 @@ impl Prerequisites for Scripted<'_> {
         Ok((accounts, Arc::default()))
     }
 
-    fn containment(&mut self) -> Result<Option<Arc<Job>>, BrainError> {
+    fn containment(&mut self, _: &SessionCustody) -> Result<Option<HelpersGate>, BrainError> {
         self.calls.push("containment");
         Ok(None)
     }

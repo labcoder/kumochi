@@ -1,0 +1,160 @@
+//! The helpers gate (docs/development/processes.md, "The helpers lock"): the one owner that
+//! retries the edition's helpers lock and, once it holds it, makes the helpers' job and runs each
+//! registered start. It retries on its own thread, so nothing waits on it.
+
+use std::io;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use crate::platform::HelpersJob as Job;
+
+/// How often a gate whose lock was busy tries it again [guess]. A retry on a timer checks the
+/// lock again; the lock stays the only evidence.
+pub(in crate::startup) const GATE_RETRY: Duration = Duration::from_secs(2);
+
+/// A feature's start for its supervisor, run with the helpers' job once the gate opens.
+pub(crate) type Start = Box<dyn FnOnce(Arc<Job>) + Send>;
+
+/// The helpers' job once the lock is held: `None` while another holder has it, or the job, which
+/// fails when it can't start its reaper.
+pub(crate) type Admit = Box<dyn FnMut() -> Option<io::Result<Job>> + Send>;
+
+/// Tries the helpers lock in `file` each time it's called, until it holds it and makes the job,
+/// which starts only `image`.
+pub(crate) fn admitting(file: std::fs::File, image: std::path::PathBuf) -> Admit {
+    let mut file = Some(file);
+    Box::new(
+        move || match crate::platform::admit_helpers(file.take()?, image.clone()) {
+            Ok(job) => Some(job),
+            Err(busy) => {
+                file = Some(busy);
+                None
+            }
+        },
+    )
+}
+
+/// Owns the helpers lock's retries until teardown, then the job it made.
+pub(crate) struct HelpersGate(Arc<Shared>);
+
+struct Shared {
+    state: Mutex<State>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+struct State {
+    stopped: bool,
+    job: Option<Arc<Job>>,
+    starts: Vec<Start>,
+}
+
+impl HelpersGate {
+    /// Tries `admit` at once on the gate's own thread, then every `retry` while it says busy,
+    /// until [`HelpersGate::stop`]. A job that fails to start shuts the gate for this start.
+    ///
+    /// # Errors
+    /// Fails when the gate's thread can't start.
+    pub(crate) fn open(mut admit: Admit, retry: Duration) -> io::Result<Self> {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State::default()),
+            wake: Condvar::new(),
+        });
+        let gate = Arc::clone(&shared);
+        std::thread::Builder::new()
+            .name("helpers-gate".into())
+            .spawn(move || gate.run(&mut admit, retry))?;
+        Ok(Self(shared))
+    }
+
+    /// Runs `start` with the job on the gate's thread: at once if the gate is open, when it
+    /// opens if the lock is busy, never once teardown has begun.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no leaf route opens until the speech worker's row"
+        )
+    )]
+    pub(crate) fn when_open(&self, start: Start) {
+        let mut state = lock(&self.0.state);
+        if !state.stopped {
+            state.starts.push(start);
+            self.0.wake.notify_one();
+        }
+    }
+
+    /// Teardown's start: no start runs from now on and the job, if the gate made one, refuses new
+    /// workers. The job comes back for its retirement.
+    pub(crate) fn stop(self) -> Option<Arc<Job>> {
+        let mut state = lock(&self.0.state);
+        state.stopped = true;
+        state.starts.clear();
+        let job = state.job.clone();
+        drop(state);
+        self.0.wake.notify_one();
+        if let Some(job) = &job {
+            job.refuse();
+        }
+        job
+    }
+}
+
+impl Shared {
+    fn run(&self, admit: &mut Admit, retry: Duration) {
+        let mut said = false;
+        let mut state = lock(&self.state);
+        loop {
+            if state.stopped {
+                return;
+            }
+            if state.job.is_none() {
+                drop(state);
+                let admitted = admit();
+                state = lock(&self.state);
+                match admitted {
+                    Some(Ok(job)) if !state.stopped => {
+                        tracing::info!("the helpers' job started");
+                        state.job = Some(Arc::new(job));
+                    }
+                    Some(Ok(_)) => return,
+                    Some(Err(error)) => {
+                        tracing::warn!(kind = ?error.kind(), "the helpers' job didn't start; helpers stay unavailable");
+                        return;
+                    }
+                    None if !std::mem::replace(&mut said, true) => {
+                        tracing::info!(
+                            "the edition's helpers lock is held; helpers are unavailable"
+                        );
+                    }
+                    None => {}
+                }
+            }
+            if let Some(job) = state.job.clone() {
+                let starts = std::mem::take(&mut state.starts);
+                drop(state);
+                for start in starts {
+                    start(Arc::clone(&job));
+                }
+                state = lock(&self.state);
+                if state.stopped || !state.starts.is_empty() {
+                    continue;
+                }
+                state = self
+                    .wake
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+            } else if !state.stopped {
+                state = self
+                    .wake
+                    .wait_timeout(state, retry)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}

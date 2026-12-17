@@ -59,3 +59,12 @@ pub mod svg_check;
 pub mod tasks;
 pub mod threads;
 pub mod voice;
+
+/// The brain retires its helpers within a target that ends half a second before the shell's Quit
+/// grace runs out, so a clean Quit's helpers are reaped before the shell would kill the brain.
+#[cfg(test)]
+#[test]
+fn the_brains_helper_retirement_ends_inside_the_shells_quit_grace() {
+    let margin = std::time::Duration::from_millis(500);
+    assert_eq!(kumochi_brain::HELPER_TARGET + margin, link::QUIT_TIMEOUT);
+}

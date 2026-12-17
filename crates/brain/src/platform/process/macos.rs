@@ -1,23 +1,54 @@
 //! macOS custody of leaf workers. A `Job` holds every child it starts by exact pid until a
-//! terminal `waitpid`, and its reaper thread, running from `Job::new`, kills and reaps any child
-//! still alive once the last `Job` handle drops. Dormant: only test builds can make a `Job`.
+//! terminal `waitpid`, and its reaper thread, running from its creation, kills and reaps any child
+//! still alive once the last `Job` handle drops. Outside tests a `Job` exists only while its
+//! brain holds the edition's helpers lock (`Job::admitted`), and starts only the brain's own image
+//! in a [`LeafRole`].
 
 use std::ffi::CString;
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::io;
 use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::{ChildPipes, Container};
+use super::{ChildPipes, Container, LeafRole};
 
 /// How often a wait looks at a child again.
 const POLL: Duration = Duration::from_millis(10);
 /// How long [`Job::terminate`] waits for its children to be reaped.
 const EMPTY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Where a leaf finds the helpers lock; 3 is left for its admission.
+const LOCK_FD: libc::c_int = 4;
+
+/// The edition's helpers lock, held with `flock`. Every leaf inherits it, and nothing ever unlocks
+/// it: an unlock by any holder would release it for all of them, so it goes only when its last
+/// holder closes it.
+#[derive(Debug)]
+pub(crate) struct HelpersLock(OwnedFd);
+
+impl HelpersLock {
+    /// Takes `file`'s exclusive lock without waiting, or gives the file back while another holder
+    /// has it. The held descriptor sits above the leaf's five, so no spawn action overwrites it.
+    ///
+    /// # Errors
+    /// `file` back when the lock is busy or can't be taken, with the reason.
+    pub(crate) fn try_hold(file: File) -> Result<Self, (File, io::Error)> {
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                return Err((file, io::ErrorKind::WouldBlock.into()));
+            }
+            Err(TryLockError::Error(error)) => return Err((file, error)),
+        }
+        match rustix::io::fcntl_dupfd_cloexec(&file, LOCK_FD + 1) {
+            Ok(held) => Ok(Self(held)),
+            Err(error) => Err((file, error.into())),
+        }
+    }
+}
 
 /// The brain's custody of the workers it starts. Children stay registered until reaped; the last
 /// handle's drop hands those still alive to the reaper thread started with the job.
@@ -32,6 +63,9 @@ struct Shared {
     state: Mutex<JobState>,
     /// Wakes the reaper once the last handle drops.
     dropped: Condvar,
+    /// The helpers lock and the brain's image, for a job made by [`Job::admitted`]; a test's
+    /// [`Job::new`] has none.
+    admitted: Option<(HelpersLock, PathBuf)>,
 }
 
 #[derive(Debug)]
@@ -74,12 +108,16 @@ impl Job {
         if cfg!(not(any(test, feature = "test-support"))) {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        Self::start(|reaper| {
-            std::thread::Builder::new()
-                .name("worker-reaper".into())
-                .spawn(reaper)
-                .map(drop)
-        })
+        Self::start(None, reaper_thread)
+    }
+
+    /// The one production job: it holds the edition's helpers lock, which every child inherits,
+    /// and starts only `image`, the brain's own, with one argument naming a [`LeafRole`].
+    ///
+    /// # Errors
+    /// Fails if the reaper thread can't start; no child ever runs without one.
+    pub(crate) fn admitted(lock: HelpersLock, image: PathBuf) -> io::Result<Self> {
+        Self::start(Some((lock, image)), reaper_thread)
     }
 
     /// A job that caps how many processes run at once. Nothing here can enforce one, so a worker
@@ -92,7 +130,10 @@ impl Job {
     }
 
     /// Starts the reaper before the job exists, so no child can outlive a missing one.
-    fn start(spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>) -> io::Result<Self> {
+    fn start(
+        admitted: Option<(HelpersLock, PathBuf)>,
+        spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>,
+    ) -> io::Result<Self> {
         let shared = Arc::new(Shared {
             state: Mutex::new(JobState {
                 refusing: false,
@@ -100,6 +141,7 @@ impl Job {
                 children: Vec::new(),
             }),
             dropped: Condvar::new(),
+            admitted,
         });
         let reaper = Arc::clone(&shared);
         spawn(Box::new(move || reaper.reap_after_drop()))?;
@@ -118,19 +160,23 @@ impl Job {
     /// # Errors
     /// As [`Job::terminate`].
     pub(crate) fn shut_down(&self) -> io::Result<()> {
-        {
-            let _spawning = crate::platform::spawn_lock();
-            lock(&self.shared.state).refusing = true;
-        }
+        self.refuse();
         self.terminate()
     }
 
-    /// Kills every registered child that's still running, then waits until each is reaped.
+    /// Refuses new workers from now on: a start either registered its child before this, under
+    /// [`crate::platform::spawn_lock`], or sees the refusal.
+    pub(crate) fn refuse(&self) {
+        let _spawning = crate::platform::spawn_lock();
+        lock(&self.shared.state).refusing = true;
+    }
+
+    /// Kills every registered child that's still running, then waits for their reaps until `by`.
     ///
     /// # Errors
     /// Fails when a child can't be signalled or its custody is lost, or a killed child isn't
-    /// reaped within five seconds.
-    pub fn terminate(&self) -> io::Result<()> {
+    /// reaped by `by`.
+    pub(crate) fn retire_by(&self, by: Instant) -> io::Result<()> {
         let children = lock(&self.shared.state).children.clone();
         let mut refused = None;
         let mut killed = Vec::with_capacity(children.len());
@@ -142,10 +188,26 @@ impl Job {
                 }
             }
         }
-        let settled = settle(killed, Some(Instant::now() + EMPTY_TIMEOUT), |child| {
-            child.observe()
-        });
+        let settled = settle(killed, Some(by), |child| child.observe());
         refused.map_or(settled, Err)
+    }
+
+    /// One look at every registered child: `Ok` once each has been seen reaped, a reap seen only
+    /// now included.
+    ///
+    /// # Errors
+    /// `TimedOut` while one still runs, `NotFound` when one's custody is lost.
+    pub(crate) fn all_reaped(&self) -> io::Result<()> {
+        let children = lock(&self.shared.state).children.clone();
+        settle(children, Some(Instant::now()), |child| child.observe())
+    }
+
+    /// [`Job::retire_by`] five seconds from now.
+    ///
+    /// # Errors
+    /// As [`Job::retire_by`].
+    pub fn terminate(&self) -> io::Result<()> {
+        self.retire_by(Instant::now() + EMPTY_TIMEOUT)
     }
 
     /// Starts a worker in a container, which the macOS adapter doesn't have yet.
@@ -162,18 +224,26 @@ impl Job {
     }
 
     /// Starts a worker with piped stdin and stdout, `/dev/null` on stderr, an empty environment
-    /// and `/` as its folder, in the brain's process group. Only descriptors 0 to 2 reach it.
+    /// and `/` as its folder, in the brain's process group. Only descriptors 0 to 2 reach it, and
+    /// from an admitted job the helpers lock on 4.
     ///
     /// # Errors
-    /// `Unsupported` outside test builds, before any pipe exists; `InvalidInput` for anything but
-    /// one job, a relative path or a NUL. Fails when the job was shut down, SIGCHLD wouldn't keep
-    /// the child's status, or the pipes or the process can't be made.
+    /// `Unsupported`, before any pipe exists, from an admitted job for anything but its image
+    /// with a [`LeafRole`]'s argument, and outside test builds from any other job;
+    /// `InvalidInput` for anything but one job, a relative path or a NUL. Fails when the job was
+    /// shut down, SIGCHLD wouldn't keep the child's status, or the pipes or the process can't be
+    /// made.
     pub fn spawn_piped(exe: &Path, arg: &str, jobs: &[&Self]) -> io::Result<(Helper, ChildPipes)> {
-        if cfg!(not(any(test, feature = "test-support"))) {
-            return Err(io::ErrorKind::Unsupported.into());
-        }
         let [job] = jobs else {
             return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let inherited = match &job.shared.admitted {
+            Some((held, image)) if exe == image && LeafRole::named(arg).is_some() => Some(&held.0),
+            Some(_) => return Err(io::ErrorKind::Unsupported.into()),
+            None if cfg!(not(any(test, feature = "test-support"))) => {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            None => None,
         };
         if !exe.is_absolute() {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -200,7 +270,7 @@ impl Job {
             let (read, write) = io::pipe()?;
             (OwnedFd::from(read), OwnedFd::from(write))
         };
-        let pid = spawn(&program, &argument, &child_stdin, &child_stdout)?;
+        let pid = spawn(&program, &argument, &child_stdin, &child_stdout, inherited)?;
         let child = Arc::new(Child {
             pid,
             status: Mutex::new(Custody::Running),
@@ -215,6 +285,25 @@ impl Job {
             stdout: File::from(stdout),
         };
         Ok((helper, pipes))
+    }
+}
+
+fn reaper_thread(reaper: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+    std::thread::Builder::new()
+        .name("worker-reaper".into())
+        .spawn(reaper)
+        .map(drop)
+}
+
+/// The helpers' job if `file`'s helpers lock is free, starting only `image`; `file` back while
+/// another holder has the lock, or it can't be taken.
+///
+/// # Errors
+/// Inside `Ok`, as [`Job::admitted`].
+pub(crate) fn admit_helpers(file: File, image: PathBuf) -> Result<io::Result<Job>, File> {
+    match HelpersLock::try_hold(file) {
+        Ok(lock) => Ok(Job::admitted(lock, image)),
+        Err((file, _)) => Err(file),
     }
 }
 
@@ -424,16 +513,18 @@ fn signal(pid: libc::pid_t) -> io::Result<()> {
     Ok(())
 }
 
-/// `posix_spawn`s `[program, argument]` with the two pipe ends on 0 and 1.
+/// `posix_spawn`s `[program, argument]` with the two pipe ends on 0 and 1, and `lock` on 4.
 fn spawn(
     program: &CString,
     argument: &CString,
     stdin: &OwnedFd,
     stdout: &OwnedFd,
+    lock: Option<&OwnedFd>,
 ) -> io::Result<libc::pid_t> {
     let (stdin, stdout) = (stdin.as_raw_fd(), stdout.as_raw_fd());
-    // A pipe end on 0 to 2 would be overwritten or kept close-on-exec by the moves below.
-    if stdin <= 2 || stdout <= 2 {
+    // A pipe end on 0 to 2 would be overwritten or kept close-on-exec by the moves below, and a
+    // lock on 0 to 4 by those or by its own.
+    if stdin <= 2 || stdout <= 2 || lock.is_some_and(|lock| lock.as_raw_fd() <= LOCK_FD) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut actions = FileActions::new()?;
@@ -446,6 +537,10 @@ fn spawn(
     check(unsafe {
         libc::posix_spawn_file_actions_addopen(raw, 2, c"/dev/null".as_ptr(), libc::O_WRONLY, 0)
     })?;
+    if let Some(lock) = lock {
+        // SAFETY: as above; the lock is open for this call and sits above 4.
+        check(unsafe { libc::posix_spawn_file_actions_adddup2(raw, lock.as_raw_fd(), LOCK_FD) })?;
+    }
     // SAFETY: as above.
     check(unsafe { libc::posix_spawn_file_actions_addchdir_np(raw, c"/".as_ptr()) })?;
     let mut attributes = Attributes::new()?;
@@ -539,3 +634,7 @@ mod faults {
 #[cfg(test)]
 #[path = "macos_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "helpers_tests.rs"]
+mod helpers_tests;

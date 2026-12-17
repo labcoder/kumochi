@@ -30,6 +30,43 @@ pub use unsupported::{Container, launch_detached, spawn, system_env};
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use unsupported::{Helper, Job};
 
+/// The helpers' job, which only macOS makes under the edition's helpers lock.
+#[cfg(target_os = "macos")]
+pub(crate) type HelpersJob = Job;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::admit_helpers;
+
+/// The helpers' job, which only macOS makes.
+#[cfg(not(target_os = "macos"))]
+pub(crate) enum HelpersJob {}
+
+#[cfg(not(target_os = "macos"))]
+impl HelpersJob {
+    pub(crate) fn refuse(&self) {
+        match *self {}
+    }
+
+    pub(crate) fn retire_by(&self, _: std::time::Instant) -> std::io::Result<()> {
+        match *self {}
+    }
+
+    pub(crate) fn all_reaped(&self) -> std::io::Result<()> {
+        match *self {}
+    }
+}
+
+/// No helpers lock is admitted here, so no helpers' job is made.
+///
+/// # Errors
+/// Always `Unsupported`.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn admit_helpers(
+    _: File,
+    _: std::path::PathBuf,
+) -> Result<std::io::Result<HelpersJob>, File> {
+    Ok(Err(std::io::ErrorKind::Unsupported.into()))
+}
+
 /// The containment guarantees of a configured process adapter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContainmentTier {
@@ -37,6 +74,37 @@ pub enum ContainmentTier {
     Kernel,
     /// A private process group and the brain's original-parent watch.
     Group,
+}
+
+impl ContainmentTier {
+    /// Whether this tier meets a feature that needs `need`: Kernel holds Group, Group only Group.
+    #[must_use]
+    pub const fn holds(self, need: Self) -> bool {
+        matches!((self, need), (Self::Kernel, _) | (Self::Group, Self::Group))
+    }
+}
+
+/// A worker the Group tier may start: the brain's own image with the one argument naming its role.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LeafRole {
+    /// The speech worker.
+    Speech,
+}
+
+impl LeafRole {
+    /// The one argument that starts this role.
+    #[must_use]
+    pub(crate) const fn arg(self) -> &'static str {
+        match self {
+            Self::Speech => crate::SPEECH_WORKER,
+        }
+    }
+
+    /// The role `arg` names, if any.
+    #[must_use]
+    pub(crate) fn named(arg: &str) -> Option<Self> {
+        [Self::Speech].into_iter().find(|role| role.arg() == arg)
+    }
 }
 
 /// Availability is not permission to launch or proof of custody of a process.

@@ -71,6 +71,7 @@ const SETTLED: Settled = Settled {
         claude: Stage::Confirmed,
         account: Stage::Confirmed,
     },
+    helpers: Stage::Confirmed,
     item: Stage::Confirmed,
 };
 
@@ -874,7 +875,7 @@ impl Prerequisites for Unready {
         panic!("accounts start only once ready")
     }
 
-    fn containment(&mut self) -> Result<Option<Arc<Job>>, BrainError> {
+    fn containment(&mut self, _: &SessionCustody) -> Result<Option<HelpersGate>, BrainError> {
         panic!("containment is asked only once ready")
     }
 }
@@ -950,7 +951,7 @@ impl<F: FnMut()> Prerequisites for Checking<F> {
         panic!("no accounts start once the erase gate refused")
     }
 
-    fn containment(&mut self) -> Result<Option<Arc<Job>>, BrainError> {
+    fn containment(&mut self, _: &SessionCustody) -> Result<Option<HelpersGate>, BrainError> {
         panic!("no containment once the erase gate refused")
     }
 }
@@ -1073,6 +1074,7 @@ fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
             claude: Stage::Confirmed,
             account: Stage::Confirmed,
         },
+        helpers: Stage::Confirmed,
         item: Stage::Confirmed,
     };
     let quit = |quit| Settled {
@@ -1095,6 +1097,15 @@ fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
     assert_eq!(
         exit(&quitting, unconfirmed),
         Err(ParentBoundError::Incomplete)
+    );
+    let unreaped = Settled {
+        helpers: Stage::Failed,
+        ..quit(Quit::Complete)
+    };
+    assert_eq!(
+        exit(&quitting, unreaped),
+        Err(ParentBoundError::Incomplete),
+        "a helper unreaped at the join keeps a Quit from exiting 0"
     );
     for ended in [
         Ended::Lost,
@@ -1253,7 +1264,7 @@ mod first_light {
             Ok((held_accounts_until(profile, (), bound), Arc::default()))
         }
 
-        fn containment(&mut self) -> Result<Option<Arc<Job>>, BrainError> {
+        fn containment(&mut self, _: &SessionCustody) -> Result<Option<HelpersGate>, BrainError> {
             self.inner.containment()
         }
     }
