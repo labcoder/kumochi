@@ -29,16 +29,19 @@ thread_local! {
 }
 
 #[cfg(test)]
+type PopoutSeen = fn() -> Option<(bool, bool)>;
+
+#[cfg(test)]
 thread_local! {
     /// What a test has the pop-out's window report, in `AppKit`'s place.
-    static POPOUT_SEEN: Cell<Option<Option<(bool, bool)>>> = const { Cell::new(None) };
+    static POPOUT_SEEN: Cell<Option<PopoutSeen>> = const { Cell::new(None) };
 }
 
 /// Whether the pop-out's window is visible and whether it's minimized; `None` without one.
 fn popout_seen() -> Option<(bool, bool)> {
     #[cfg(test)]
     if let Some(seen) = POPOUT_SEEN.get() {
-        return seen;
+        return seen();
     }
     let window = MainThreadMarker::new().and_then(binding::popout)?;
     Some((window.isVisible(), window.isMiniaturized()))
@@ -290,16 +293,17 @@ mod tests {
     /// Mutation: answer `false` whatever the window reports, as the Mac did before it read one.
     #[test]
     fn the_popouts_hide_is_confirmed_only_by_a_window_neither_shown_nor_minimized() {
-        for (seen, hidden) in [
-            (None, false),
-            (Some((true, false)), false),
+        let cases: [(PopoutSeen, bool); 5] = [
+            (|| None, false),
+            (|| Some((true, false)), false),
             // AppKit calls a minimized window not visible.
-            (Some((false, true)), false),
-            (Some((true, true)), false),
-            (Some((false, false)), true),
-        ] {
+            (|| Some((false, true)), false),
+            (|| Some((true, true)), false),
+            (|| Some((false, false)), true),
+        ];
+        for (seen, hidden) in cases {
             POPOUT_SEEN.set(Some(seen));
-            assert_eq!(<Mac as Panels>::popout_hidden(), hidden, "{seen:?}");
+            assert_eq!(<Mac as Panels>::popout_hidden(), hidden, "{:?}", seen());
         }
     }
 
