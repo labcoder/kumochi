@@ -9,7 +9,7 @@ use kumochi_shell_core::settings::{Settings as Prefs, VoicePreference};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    Accessible, IntoElement, ParentElement, Signal, Styled, effect, px, signal, view, when,
+    Accessible, IntoElement, ParentElement, Signal, Styled, dynamic, effect, px, signal, view, when,
 };
 
 use super::super::erase::{self, Screen, row};
@@ -138,36 +138,54 @@ pub(super) fn content(
 ) -> impl IntoElement {
     let strings = catalog();
     let press = Rc::new(press);
-    let open_folder = Rc::clone(&press);
-    let assistant = screen.with(|screen| screen.assistant.clone());
-    let show_screen = move || screen.with(|screen| screen.privacy.show_screen.clone());
+    let (clear, delete) = (Rc::new(clear), Rc::new(delete));
+    let assistant = move || screen.with(|screen| screen.assistant.clone());
+    let gap = || px(length(Size::GapGroup, 20.0));
+    // Each part that reads the screen redraws on its own, so the rows between them stay mounted.
+    let showing = Rc::clone(&press);
     let help_strings = Rc::clone(&strings);
-    let help = move || screen.with(|screen| screen.privacy.screen_help(&help_strings));
-    let said = |label, help| {
-        setting::row(strings.get(label), caption(strings.with_app(help)), |_| {
-            view()
-        })
-    };
+    let shown = dynamic(move || {
+        let (strings, press) = (Rc::clone(&help_strings), Rc::clone(&showing));
+        let help = move || screen.with(|screen| screen.privacy.screen_help(&strings));
+        let said = |label, help| {
+            setting::row(
+                help_strings.get(label),
+                caption(help_strings.with_app(help)),
+                |_| view(),
+            )
+        };
+        view()
+            .child(toggle(
+                help_strings.with_names(Text::ShowScreen, &assistant()),
+                caption(help),
+                move || screen.with(|screen| screen.privacy.show_screen.clone()),
+                move |on| press(PrivacyPress::ShowScreen(on)),
+            ))
+            .child(said(Text::PrivacyStays, Text::PrivacyStaysHelp))
+            .child(said(Text::PrivacyLeaves, Text::PrivacyLeavesHelp))
+            .child(said(Text::PrivacyTracking, Text::PrivacyTrackingHelp))
+    });
+    let data = dynamic(move || {
+        let (clear, delete, open_folder) =
+            (Rc::clone(&clear), Rc::clone(&delete), Rc::clone(&press));
+        view()
+            .gap(gap)
+            .child(your_data(
+                screen,
+                &assistant(),
+                move || clear(),
+                move || delete(),
+            ))
+            .child(your_files(screen, move || {
+                open_folder(PrivacyPress::OpenFolder);
+            }))
+    });
     view()
-        .gap(|| px(length(Size::GapGroup, 20.0)))
+        .gap(gap)
         .child(title(strings.get(Text::Privacy)))
-        .child(
-            view()
-                .child(toggle(
-                    strings.with_names(Text::ShowScreen, &assistant),
-                    caption(help),
-                    show_screen,
-                    move |on| press(PrivacyPress::ShowScreen(on)),
-                ))
-                .child(said(Text::PrivacyStays, Text::PrivacyStaysHelp))
-                .child(said(Text::PrivacyLeaves, Text::PrivacyLeavesHelp))
-                .child(said(Text::PrivacyTracking, Text::PrivacyTrackingHelp)),
-        )
+        .child(shown)
         .child(grants)
-        .child(your_data(screen, &assistant, clear, delete))
-        .child(your_files(screen, move || {
-            open_folder(PrivacyPress::OpenFolder);
-        }))
+        .child(data)
 }
 
 /// Your files: the profile's folder opens in the system's file manager.

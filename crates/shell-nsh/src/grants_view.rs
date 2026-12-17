@@ -12,8 +12,8 @@ use kumochi_shell_core::grants::{Access, Grant, How, Open, RowState};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
-    IntoElement, ParentElement, Signal, Styled, announce_for_accessibility, cleanup, computed,
-    dynamic, effect, px, untracked, view,
+    IntoElement, ParentElement, Signal, Stored, Styled, announce_for_accessibility, cleanup,
+    computed, dynamic, effect, px, untracked, view,
 };
 
 use crate::platform::erase::Screen;
@@ -200,19 +200,35 @@ pub(crate) fn visit(opening: u64, ask: Rc<dyn Fn(GrantPress)>) -> (Visit, Rc<dyn
     (visit, focused)
 }
 
-/// Every row the screen shows, read again when they show; an attempt that ends allowed while they
-/// show is announced once.
-pub(crate) fn rows(screen: Signal<Screen>, ask: Rc<dyn Fn(GrantPress)>) -> impl IntoElement {
+/// Every row the screen shows, read again when they show. Their buttons send through `ask`, and
+/// are disabled while there's none. An attempt that ends allowed while they show is announced
+/// once, by whichever view sharing `announced` sees it first from a window that's shown.
+pub(crate) fn rows(
+    screen: Signal<Screen>,
+    ask: Option<Rc<dyn Fn(GrantPress)>>,
+    announced: Stored<u64>,
+) -> impl IntoElement {
     let strings = catalog();
     let shown = computed(move || screen.with(|screen| Arc::clone(&screen.grants)));
-    let (visit, ask) = visit(opening(), ask);
+    let live = ask.is_some();
+    let (visit, ask) = visit(opening(), ask.unwrap_or_else(|| Rc::new(|_| {})));
+    let window = current_window();
     let heard = Rc::new(Cell::new(untracked(|| shown.get().allowed.0)));
     let said = Rc::clone(&strings);
     effect(move || {
         let (count, grant) = shown.get().allowed;
-        if count != heard.replace(count)
-            && let Some(words) = grant.and_then(words)
+        // A count seen while hidden is spent here too, so showing the window again replays nothing.
+        if count == heard.replace(count)
+            || !untracked(|| window.state()).is_some_and(|state| state.visible && !state.minimized)
         {
+            return;
+        }
+        let first = announced.with(|last| {
+            let first = count > *last;
+            *last = (*last).max(count);
+            first
+        });
+        if first && let Some(words) = grant.and_then(words) {
             announce_for_accessibility(said.get(words.allowed));
         }
     });
@@ -222,7 +238,14 @@ pub(crate) fn rows(screen: Signal<Screen>, ask: Rc<dyn Fn(GrantPress)>) -> impl 
             display
                 .rows
                 .iter()
-                .filter_map(|row| Some(row_view(&strings, *row, words(row.grant)?, &visit, &ask)))
+                .filter_map(|row| {
+                    Some(row_view(
+                        &strings,
+                        *row,
+                        words(row.grant)?,
+                        (&visit, &ask, live),
+                    ))
+                })
                 .collect::<Vec<_>>(),
         )
     })
@@ -232,8 +255,7 @@ fn row_view(
     strings: &Strings,
     row: GrantRow,
     words: Words,
-    visit: &Visit,
-    ask: &Rc<dyn Fn(GrantPress)>,
+    (visit, ask, live): (&Visit, &Rc<dyn Fn(GrantPress)>, bool),
 ) -> nsh_core::element::AnyElement {
     let face = face(&row);
     let name = strings.get(words.name);
@@ -256,7 +278,7 @@ fn row_view(
             action(
                 label.clone(),
                 kind,
-                move || disabled,
+                move || disabled || !live,
                 move || {
                     if let Some(press) = button.press(&row, &visit) {
                         ask(press);
