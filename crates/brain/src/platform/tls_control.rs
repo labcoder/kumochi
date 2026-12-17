@@ -86,6 +86,12 @@ pub(crate) fn connect_timeout_at<T>(
     connect_scope(by, None, timeout_at(by, work))
 }
 
+/// Whether the work runs under a connect control, for the tests of callers that need one.
+#[cfg(test)]
+pub(crate) fn in_connect_scope() -> bool {
+    CURRENT.try_with(|_| ()).is_ok()
+}
+
 pub(crate) fn connect_owned_scope<T, F: Future<Output = T>>(
     by: Option<Instant>,
     cut: &Arc<ConnectCut>,

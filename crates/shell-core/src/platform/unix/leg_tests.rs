@@ -15,8 +15,8 @@ use kumochi_session::{
     BrainAwaitsInit, Channel, ENVELOPE_LEN, MAX_PLAINTEXT, SECRET_LEN, Session, SessionError,
 };
 
-use super::super::NotStarted;
-use super::super::wipes;
+use super::super::child::NotStarted;
+use super::wipes;
 use super::*;
 use crate::instance::FirstTouchError;
 use crate::link::DrawingText;
@@ -26,7 +26,7 @@ use crate::platform::connect::LinkError;
 use crate::platform::connect::pair::{after_ready, connect_pair, not_started, over_pair};
 
 /// A synthetic group secret; no real key is ever used here.
-pub(in crate::platform::macos) const SECRET: [u8; SECRET_LEN] = [0x5A; SECRET_LEN];
+pub(in crate::platform::unix) const SECRET: [u8; SECRET_LEN] = [0x5A; SECRET_LEN];
 const BOUND: Duration = Duration::from_secs(10);
 const SHORT: Duration = Duration::from_millis(60);
 const GAP: Duration = Duration::from_millis(40);
@@ -38,7 +38,7 @@ fn by() -> Instant {
 }
 
 /// The shell's ends and the brain's, as the spawn would leave them.
-pub(in crate::platform::macos) fn ends() -> (ShellEnds, UnixStream, UnixStream) {
+pub(in crate::platform::unix) fn ends() -> (ShellEnds, UnixStream, UnixStream) {
     let (shell, child) = super::super::pair::pairs().expect("pairs");
     (
         shell,
@@ -59,14 +59,14 @@ fn handshake_message(
 }
 
 /// The brain's side of a bound pair, driven by hand.
-pub(in crate::platform::macos) struct Brain {
+pub(in crate::platform::unix) struct Brain {
     control: UnixStream,
     data: UnixStream,
     session: Session,
 }
 
 /// The honest responder over the brain's two ends.
-pub(in crate::platform::macos) fn respond(mut control: UnixStream, mut data: UnixStream) -> Brain {
+pub(in crate::platform::unix) fn respond(mut control: UnixStream, mut data: UnixStream) -> Brain {
     for end in [&control, &data] {
         end.set_read_timeout(Some(BOUND)).expect("bounded");
     }
@@ -140,7 +140,7 @@ impl Brain {
     }
 
     /// Reads control until the shell shuts it down; false if the read bound passes first.
-    pub(in crate::platform::macos) fn shut_down_seen(&mut self) -> bool {
+    pub(in crate::platform::unix) fn shut_down_seen(&mut self) -> bool {
         let mut byte = [0];
         loop {
             match self.control.read(&mut byte) {
@@ -151,7 +151,7 @@ impl Brain {
         }
     }
 
-    pub(in crate::platform::macos) fn control_message(&mut self) -> ControlToBrain {
+    pub(in crate::platform::unix) fn control_message(&mut self) -> ControlToBrain {
         frame::decode(&self.receive(Pipe::Control)[HEADER_LEN..]).expect("decodes")
     }
 
@@ -419,7 +419,7 @@ const ORIGIN: IssueSession = IssueSession {
 
 /// What the brain does after binding, up to the frame it sends once it has committed.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::platform::macos) enum Commit {
+pub(in crate::platform::unix) enum Commit {
     Settings,
     Closes,
     Pings,
@@ -452,7 +452,7 @@ fn attempt(
 
 /// The brain's side of an attempt over its two ends: the honest responder, both greetings and
 /// then `commit`.
-pub(in crate::platform::macos) fn scripted(
+pub(in crate::platform::unix) fn scripted(
     brain_control: UnixStream,
     brain_data: UnixStream,
     audio: AudioSession,
@@ -714,7 +714,7 @@ fn a_bounded_write_ends_at_its_deadline_while_the_brain_drains_slowly() {
         (data.stream.as_raw_fd(), libc::SO_SNDBUF),
         (brain.data.as_raw_fd(), libc::SO_RCVBUF),
     ] {
-        super::super::child::set_socket_int(fd, buffer, 8192).expect("buffer size");
+        super::super::pair::set_socket_int(fd, buffer, 8192).expect("buffer size");
     }
     // Less than any send's worth per wake, for a second at most.
     let drained = thread::spawn(move || {
@@ -1094,7 +1094,7 @@ fn a_refused_first_touch_counts_only_within_the_deadline_and_custody() {
     nothing_written(&mut brain_control, &mut brain_data);
 }
 
-const CORE_DUMPS_ENTRY: &str = "platform::macos::leg::tests::core_dumps_entry";
+const CORE_DUMPS_ENTRY: &str = "platform::unix::leg::tests::core_dumps_entry";
 
 /// The re-exec child's exact arguments. The entry does nothing under any others, so a plain
 /// `--ignored` run never lowers the test process's own core limit.
@@ -1108,8 +1108,7 @@ const CORE_DUMPS_RAN: i32 = 87;
 #[test]
 #[ignore = "runs in a re-exec child: it lowers its process's core limit"]
 fn core_dumps_entry() {
-    use super::super::core_dumps::core_limit;
-    use super::super::limit_core_dumps;
+    use crate::platform::unix::core_dumps::{core_limit, limit_core_dumps};
 
     if !std::env::args_os()
         .skip(1)

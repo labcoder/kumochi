@@ -2672,6 +2672,7 @@ impl Shell {
             | LinkEvent::ProfileErase { .. }
             // `chat_heard` took it.
             | LinkEvent::ModelChoice { .. }
+            | LinkEvent::LinkPreview { .. }
             // `edits_heard` took it.
             | LinkEvent::ThreadDeleted { .. } => None,
             // A debug brain's fixture-engine notice comes unasked on connect and owes no reply.

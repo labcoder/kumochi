@@ -176,7 +176,8 @@ async fn one_slot_refusal_output_is_exact_and_full_or_closed_output_loses_the_co
             ControlToBrain::GitHub(GitHubOp::Connect),
             1,
             &mut link,
-            &mut ping
+            &mut ping,
+            &mut crate::runtime::preview::PreviewWork::default(),
         ),
         Ok(None)
     ));
@@ -185,7 +186,8 @@ async fn one_slot_refusal_output_is_exact_and_full_or_closed_output_loses_the_co
             ControlToBrain::GitHub(GitHubOp::SignOut),
             1,
             &mut link,
-            &mut ping
+            &mut ping,
+            &mut crate::runtime::preview::PreviewWork::default(),
         ),
         Err(Ended::Lost)
     ));
@@ -200,7 +202,8 @@ async fn one_slot_refusal_output_is_exact_and_full_or_closed_output_loses_the_co
             ControlToBrain::GitHub(GitHubOp::CancelConnect),
             1,
             &mut link,
-            &mut ping
+            &mut ping,
+            &mut crate::runtime::preview::PreviewWork::default(),
         ),
         Err(Ended::Lost)
     ));
