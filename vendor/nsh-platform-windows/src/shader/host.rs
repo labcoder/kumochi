@@ -536,19 +536,6 @@ pub(crate) fn host_for_test(view: &NshView) -> (&'static str, Option<Rc<dyn Host
     }
 }
 
-/// Commits `view`'s hosted composition after a test changed its visual (tests only).
-#[cfg(test)]
-pub(crate) fn commit_for_test(view: &NshView) {
-    let state = view.state();
-    let Some(shader) = state.shader.as_ref() else {
-        return;
-    };
-    match &shader.host {
-        Host::Promoting(item) | Host::Hosted(item) | Host::Leaving(item) => item.portal.commit(),
-        Host::Drawn => {}
-    }
-}
-
 /// The visual `view`'s hosted fill presents its frames to (tests only).
 #[cfg(test)]
 pub(crate) fn target_visual_for_test(view: &NshView) -> Option<IDCompositionVisual2> {
