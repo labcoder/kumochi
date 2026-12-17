@@ -135,6 +135,7 @@ fn refused(thread: Option<ThreadId>) -> Vec<Effect> {
     vec![Effect::Control(ControlToShell::TurnRefused {
         turn: 1,
         thread,
+        reason: None,
     })]
 }
 
@@ -219,6 +220,7 @@ fn replacement_spends_consent_without_stopping_until_fresh_valid_input() {
         vec![Effect::Control(ControlToShell::TurnRefused {
             turn,
             thread: None,
+            reason: None,
         })]
     };
 
@@ -730,6 +732,7 @@ fn a_screen_turn_is_counted_and_answered_once_with_its_capture() {
             Effect::Control(ControlToShell::TurnRefused {
                 turn: 2,
                 thread: Some(U),
+                reason: None,
             }),
             Effect::Control(ControlToShell::CaptureFailed {
                 capture_for: CaptureFor::Turn(2),

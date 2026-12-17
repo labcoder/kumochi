@@ -4,7 +4,9 @@
 
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::{AssistantName, ConnectionKind, DataToShell, ThreadId};
+use kumochi_protocol::message::{
+    AssistantName, ConnectionKind, DataToShell, EventId, RepeatHow, RunId, ThreadId,
+};
 use serde_json::{Value, json};
 
 use super::{R, T, fresh};
@@ -1430,6 +1432,41 @@ fn a_transition_that_ends_a_binding_fails_its_gate_before_the_next_input() {
         }
         assert!(!gate.may_call(), "{case}");
     }
+}
+
+/// A repeat admitted behind a bound launch revokes that launch's authority when the store
+/// accepts it, as any other end of the run does.
+#[test]
+fn accepting_a_repeat_fails_the_gate_of_the_launch_it_replaces() {
+    let (mut core, build) = offering_from(drawing(), vec![T, OTHER]);
+    let (gate, until) = passed();
+    let draw = Offer::for_tests(Origin::Task(T), vec![ToolName::Draw]);
+    assert!(binds(
+        &mut core,
+        (build, L1, T),
+        draw,
+        (gate.clone(), until)
+    ));
+    let working = core.working_task().expect("the bound run works");
+    let repeat_run = RunId(core.current_run().expect("a live run").0 + 1);
+    core.handle(Input::Repeat {
+        turn: 2,
+        thread: OTHER,
+        event: EventId(5),
+        how: RepeatHow::AskAgain,
+        working: Some(working),
+    })
+    .expect("the repeat is admitted");
+    assert!(
+        gate.may_call(),
+        "the launch is still live while the repeat admits"
+    );
+    core.handle(Input::TurnStored { run: repeat_run })
+        .expect("the store accepted the begin");
+    assert!(
+        !gate.may_call(),
+        "the replaced launch's authority failed on acceptance"
+    );
 }
 
 /// After sixteen charged calls, a fresh key from a launch that lost its authority, its gate

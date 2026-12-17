@@ -445,6 +445,7 @@ fn failed_or_refused_typed_work_restores_the_saved_choice_then_quits_without_a_n
             vec![Frame::Control(ControlToShell::TurnRefused {
                 turn: 1,
                 thread: Some(main),
+                reason: None,
             })]
         };
         let mut facts = frames.into_iter().map(|frame| {

@@ -53,6 +53,7 @@ fn refused() -> Vec<Effect> {
     vec![Effect::Control(ControlToShell::TurnRefused {
         turn: 1,
         thread: None,
+        reason: None,
     })]
 }
 

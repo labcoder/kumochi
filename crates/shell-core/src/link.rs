@@ -274,6 +274,8 @@ pub enum LinkEvent {
         generation: u64,
         turn: u32,
         thread: Option<ThreadId>,
+        /// Why, when the brain said: a repeat the store refused.
+        reason: Option<UserError>,
     },
     /// The brain changed a listed thread, from the control pipe.
     ThreadsChanged,
@@ -3584,7 +3586,11 @@ fn watch<const SCOPED: bool>(
                     return;
                 }
             }
-            Ok(Some(ControlToShell::TurnRefused { turn, thread })) => {
+            Ok(Some(ControlToShell::TurnRefused {
+                turn,
+                thread,
+                reason,
+            })) => {
                 if queued.is_some() {
                     shared.output.queued_refused(generation, turn);
                 }
@@ -3593,6 +3599,7 @@ fn watch<const SCOPED: bool>(
                         generation,
                         turn,
                         thread,
+                        reason,
                     })
                     .is_err()
                 {
