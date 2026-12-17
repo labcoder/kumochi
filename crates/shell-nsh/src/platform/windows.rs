@@ -79,7 +79,7 @@ use kumochi_protocol::message::{AudioSession, Narration};
 use kumochi_shell_core::instance::InstanceLock;
 use kumochi_shell_core::link::{self, LinkEvent, LinkHandle, LinkStart};
 use kumochi_shell_core::logging;
-use kumochi_shell_core::platform::GateRun;
+use kumochi_shell_core::platform::{GateRun, data_dir};
 use kumochi_shell_core::presence::role::{Report, Role};
 use kumochi_shell_core::startup::{self, Refused};
 use nsh_core::desktop::QuitRequestOptions;
@@ -157,7 +157,10 @@ fn claim_shell(set: impl Fn(&str) -> bool, claim: impl FnOnce() -> bool) -> bool
 
 fn app_options(scope: Option<(std::path::PathBuf, String)>) -> AppOptions {
     let (data_dir, app_id) = match scope {
-        None => (None, constants::SHELL_APP_ID.to_owned()),
+        None => (
+            data_dir().map(|product| crate::platform::window_state_dir(&product)),
+            constants::SHELL_APP_ID.to_owned(),
+        ),
         Some((folder, id)) => (Some(folder), id),
     };
     AppOptions {
@@ -210,7 +213,10 @@ mod tests {
     #[test]
     fn scoped_gate_keeps_window_placement_and_toast_ownership_in_the_run() {
         let ordinary = app_options(None);
-        assert_eq!(ordinary.data_dir, None);
+        assert_eq!(
+            ordinary.data_dir,
+            data_dir().map(|product| crate::platform::window_state_dir(&product))
+        );
         assert_eq!(ordinary.app_id, constants::SHELL_APP_ID);
         let folder = std::path::PathBuf::from(r"C:\fixture\local\window-state");
         let id = format!(

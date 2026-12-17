@@ -60,9 +60,10 @@ exactly that parent's empty `local` and `roaming` folders, respectively. Stage n
 there. The only shell flag is the required `--quit-after-ms=<1..=120000>`. Do not set
 fixture, recording or live-check overrides, `NSH_FPS` or `NSH_RESTART_AFTER`.
 
-The shell claims its product folder and a private `local\window-state` exclusively.
-NativeShell restores and saves window placement there. Both pipe names, the session
-capability account and the Windows app ID for toast activation append `-run-<id>-<shell PID>`.
+The shell claims its product folder and a private `window-state` inside it exclusively.
+NativeShell restores and saves window placement there, and an erase takes it with the folder.
+Both pipe names, the session capability account and the Windows app ID for toast activation
+append `-run-<id>-<shell PID>`.
 The child checks the initiating shell's process and held lock before claiming the
 run-local anchor folder. The held process guards startup, publication and connection.
 The brain checks it again as it accepts `Quitting`: buffered bytes from a departed

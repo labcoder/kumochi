@@ -418,9 +418,12 @@ the [pop-out](#open-as-window), the setup and maintenance host
 ([Delete everything](#delete-everything)), and the working-task quit question, a dialog.
 The dock starts hidden, with no taskbar entry,
 under the app id `SHELL_APP_ID` (`ai.kumochi.dev.shell`, `ai.kumochi.gate.shell`; release's
-`ai.kumochi.shell` stays unused while it's refused) and the title `DISPLAY_NAME`. NativeShell's
-image cache is off. The root runs on NativeShell's engine thread and does everything below in its
-own tasks there, and hands anything that waits to the blocking pool. If the dock fails to open,
+`ai.kumochi.shell` stays unused while it's refused) and the title `DISPLAY_NAME`. NativeShell
+keeps its own storage (window placement and web storage) in `WINDOW_STATE_DIR` inside the product
+folder in the local application data root, so a throwaway profile isolates it and
+[Delete everything](#delete-everything) removes it. NativeShell's image cache is off. The root
+runs on NativeShell's engine thread and does everything below in its own tasks there, and hands
+anything that waits to the blocking pool. If the dock fails to open,
 its bind refuses rather than treating the hidden host as the dock. Mounting alone doesn't disarm
 the backstop: only an open connection does.
 

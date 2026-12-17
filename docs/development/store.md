@@ -24,6 +24,11 @@ Warnings name the failed operation without including record IDs or SQLite's text
 private data. Direct purge I/O warnings keep only the error kind and OS code. The shell receives typed
 failure replies, not database diagnostics.
 
+NativeShell's own storage is not the brain's store: `window-state/storage.json` in the product
+folder keeps the shell's window placement and web storage, and a profile erase removes it with
+the folder. It used to sit outside the profile, under the shell's app id in Application Support
+(or `%APPDATA%` on Windows), where a throwaway profile didn't isolate it (OSC-1805).
+
 On macOS the default path is `<Application Support>/<product>/history.db`, beside the
 configuration file. The shared OS lookup ignores `HOME` and refuses if it can't provide an
 absolute path. Computing it doesn't open the database or create the folder. The native
