@@ -2,7 +2,8 @@
 //! turns sent since, the selection and the page right before it sends the event, never words.
 
 use kumochi_protocol::message::{
-    DataToBrain, EventId, Incarnation, Phase, RepeatHow, RunId, RunOrigin, ThreadId, WorkingTask,
+    DataToBrain, ErrorKey, EventId, Incarnation, Phase, RepeatHow, RunId, RunOrigin, ThreadId,
+    WorkingTask,
 };
 
 use super::{Asking, RepeatDecision, RepeatRefusal, Runs};
@@ -36,6 +37,25 @@ fn repeat(turn: u32, how: RepeatHow, working: Option<WorkingTask>) -> DataToBrai
     }
 }
 
+/// A repeat the store refused for the thread's model says so, not that Kumo is busy.
+/// Mutation: map every reason but `NotRepeatable` to `Busy`.
+#[test]
+fn a_model_unavailable_refusal_is_not_busy() {
+    let mut runs = ready();
+    assert!(runs.ask_repeat(EVENT, RepeatHow::TryAgain));
+    let page = page(Some(RepeatHow::TryAgain));
+    assert_eq!(
+        runs.decide_repeat(Admission::Proceed, &page, |_| Ok(())),
+        RepeatDecision::Sent
+    );
+    let reason = ErrorKey::ModelUnavailable.into();
+    assert_eq!(runs.refused(1, Some(KUMO), Some(&reason)), None);
+    assert_eq!(
+        runs.asking(EVENT),
+        Asking::Refused(RepeatRefusal::ModelUnavailable)
+    );
+}
+
 #[test]
 fn a_press_sends_the_event_once_and_its_refusal_puts_nothing_back() {
     let mut runs = ready();
@@ -65,7 +85,7 @@ fn a_press_sends_the_event_once_and_its_refusal_puts_nothing_back() {
         RepeatDecision::Ignore
     );
     assert_eq!(
-        runs.refused(1, Some(KUMO)),
+        runs.refused(1, Some(KUMO), None),
         None,
         "no words go back in the box"
     );
@@ -228,5 +248,37 @@ fn a_wait_keeps_the_press_and_a_working_task_is_refused_never_asked_about() {
     assert_eq!(
         runs.decide_repeat(Admission::Proceed, &page, |_| panic!("dropped")),
         RepeatDecision::Ignore
+    );
+}
+
+#[test]
+fn a_store_refusal_settles_its_repeat_and_keeps_the_live_run_stoppable() {
+    use kumochi_protocol::message::{ErrorKey, UserError};
+
+    let mut runs = ready();
+    runs.apply_run_state(
+        RunId(1),
+        KUMO,
+        Phase::Thinking,
+        None,
+        Some(RunOrigin::Typed { turn: 1 }),
+    );
+    assert!(runs.ask_repeat(EVENT, RepeatHow::TryAgain));
+    let page = page(Some(RepeatHow::TryAgain));
+    assert_eq!(
+        runs.decide_repeat(Admission::Proceed, &page, |_| Ok(())),
+        RepeatDecision::Sent
+    );
+    let reason: UserError = ErrorKey::NotRepeatable.into();
+    assert_eq!(runs.refused(1, Some(KUMO), Some(&reason)), None);
+    assert_eq!(
+        runs.asking(EVENT),
+        Asking::Refused(RepeatRefusal::Unrepeatable),
+        "the store's reason reaches the row"
+    );
+    assert_eq!(
+        runs.stoppable(),
+        Some(RunId(1)),
+        "the refusal never displaces the live run"
     );
 }

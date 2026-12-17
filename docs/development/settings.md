@@ -72,8 +72,8 @@ If the pump already accepted Quit, Cancel cannot undo it.
 
 `SetWarnOnWorkingQuit` appends tag 22. `SettingsView` appends the boolean after microphone choice,
 including in `SpokenRepliesDefaulted`; these snapshots are only exchanged between matched
-builds. The tap still keeps only the settings messages' names and lengths, so existing KTAP
-recordings remain readable without a format change.
+builds. The tap still keeps only the settings messages' names and lengths, so a settings
+change adds no payload to a recording; the recording's KTAP version follows the protocol's.
 
 ## Help instructions
 

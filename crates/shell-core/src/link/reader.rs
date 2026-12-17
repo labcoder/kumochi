@@ -57,6 +57,7 @@ pub fn scene_naming(message: &DataToShell) -> Option<Naming<'_>> {
         | DataToShell::TaskPage { .. }
         | DataToShell::Page { .. }
         | DataToShell::PageFailed { .. }
+        | DataToShell::ScenePreview { .. }
         | DataToShell::SceneSnapshot { .. }
         | DataToShell::Models { .. }
         | DataToShell::Transcript(_)

@@ -502,6 +502,7 @@ impl Shell {
                 generation,
                 turn,
                 thread,
+                ref reason,
             } if self
                 .open_session()
                 .is_some_and(|s| s.generation() == generation) =>
@@ -509,7 +510,7 @@ impl Shell {
                 let mut m = self.chat.0.borrow_mut();
                 // Every turn sent here is claimed, so custody brings its words home; `Runs` only
                 // settles its ledger.
-                drop(m.runs.refused(turn, thread));
+                drop(m.runs.refused(turn, thread, reason.as_ref()));
                 m.carry_on_refused(generation, turn);
                 m.box_heard(Some(Heard::Refused {
                     pair: generation,

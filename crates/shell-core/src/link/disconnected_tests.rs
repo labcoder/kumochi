@@ -686,3 +686,18 @@ fn a_revoke_after_encoding_drops_the_held_pcm_and_the_writer_moves_on() {
         "the frame encoded before Stop never crosses"
     );
 }
+
+/// A loss just inside the window waits for Retry; one at or past it reconnects. Mutation: `<`
+/// becomes `<=`.
+#[test]
+fn only_a_loss_inside_the_repeat_window_waits_for_retry() {
+    assert_eq!(
+        [
+            Duration::new(59, 999_999_999),
+            Duration::from_secs(60),
+            Duration::new(60, 1),
+        ]
+        .map(super::repeats),
+        [true, false, false]
+    );
+}

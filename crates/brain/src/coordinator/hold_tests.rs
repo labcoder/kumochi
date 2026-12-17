@@ -2183,6 +2183,7 @@ fn a_typed_picture_checked_again_at_its_turn_is_refused() {
             effects.contains(&Effect::Control(ControlToShell::TurnRefused {
                 turn: 3,
                 thread: Some(T),
+                reason: None,
             })),
             "{n}"
         );

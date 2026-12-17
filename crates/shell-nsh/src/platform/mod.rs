@@ -585,6 +585,13 @@ pub(crate) trait Panels {
     /// Whether the pop-out's window is confirmed hidden; `false` leaves the hide unconfirmed.
     fn popout_hidden() -> bool;
 
+    /// Whether the system brings an app's windows back when it starts again, so a pop-out the
+    /// last run left open reopens. Windows doesn't for an app that registers no restart; the Mac
+    /// says so in System Settings. Any thread.
+    fn popout_reopens() -> bool {
+        false
+    }
+
     /// Restores and activates the pop-out's window while `current` holds; `true` only once it is
     /// confirmed shown and in front.
     fn popout_restore(current: impl Fn() -> bool) -> bool;

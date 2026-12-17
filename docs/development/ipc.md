@@ -506,7 +506,7 @@ transport.
 
 On macOS a parent-bound brain uses two connected Unix stream pairs instead of the pipes. Only
 the debug Dev NativeShell build with the `first-light` feature starts one, through
-`prepare_first_light` ([shell-nsh.md](shell-nsh.md), "The Mac (first light)"); every other Mac
+`prepare_owned` ([shell-nsh.md](shell-nsh.md), "The Mac (first light)"); every other Mac
 build exits before it links. The shell makes both pairs, sets `SO_NOSIGPIPE` on all four
 ends, keeps one end of each and starts the brain with `--parent-bound` and the other ends on
 its descriptors 3 (control) and 4 (data); see [processes.md](processes.md), "The shell's brain
@@ -581,14 +581,21 @@ touch the Keychain. After READY the shell turns off its core dumps (K-7, session
 is `Harden`, with no read and no byte written. First light's link then runs its first touch (`AtReady`),
 checked against the clock and custody on each side, so an answer past either doesn't count: the
 shell takes its lock in the product folder the brain made, never creating that folder, and makes
-`logs` only once the lock is held (`InstanceLock::try_acquire_existing`). When `logs` fails the
-lock stays held, with no storage, so its owner keeps it through settlement. A refusal is
+`logs` only once the lock is held (`InstanceLock::try_acquire_existing`). When `logs` fails,
+`Admitted::start` hands the lock back with the error; NativeShell's first touch drops it at once,
+before the attempt settles. A refusal is
 `FirstTouch`, with no read and no byte written, and a busy exit from the child doesn't replace it.
-That link never relaunches: its first failed attempt or loss offers Failed without waiting, ends
-the link thread and keeps the kind as `LinkHandle::refusal` (a child's busy exit is `BrainBusy`,
-a timeout at the deadline `Expired`), and a Quit after a refused first touch keeps that refusal
-beside its own receipt. `prepare_first_light` takes the audio session from its caller, and
-refuses as `Unsupported`, before any worker, outside the macOS Dev edition. After first touch
+Each failed attempt or loss replaces `LinkHandle::reason` with its kind (a child's busy exit is
+`BrainBusy`, a timeout at the deadline `Expired`), the attempts after it keep it, and a connect
+clears it. A Quit keeps only a definitive refusal (a refused first touch, 75, 78, 79 or 80,
+decided by `LinkError::definitive` before it reads as a `Refusal`, so a busy Windows pipe isn't 75)
+beside its own receipt, never its own teardown, and a loss seen before the Quit stays `Lost`.
+`prepare_owned` takes the audio session from its caller and refuses as `Unsupported`, before any
+worker and whatever the policy, outside the macOS Dev edition. Draw never relaunches; Normal
+runs `NORMAL_OWNED`, which is `Never` for now, so the link's first failed attempt or loss offers
+Failed without waiting and ends the link thread. Ordinary owned links (tests only, until the
+spend change turns them on) reconnect after a first loss and wait for Retry as the Windows link
+does, running first touch again at every READY. After first touch
 the shell reads the instance item, admitted as
 `Role::Shell`, into a `Secret`: a boxed buffer, allocated before first touch's closing checks, that wipes itself when
 dropped, so a move copies only the pointer. The clock is checked before the read and again after
@@ -604,7 +611,8 @@ Attendance asks once more as Connected goes out: the event is enqueued without w
 lock that publishes custody's outcome, and refused once there is one. The legacy start retries a
 full UI queue outside that lock and asks again each time; the queued start refuses a full queue,
 and also counts an ended custody as cancelled while it waits for the microphone to retire. Either
-way the link shows Failed and waits for Retry, with no Connected and no generation recorded.
+way the link shows Failed, and an Ordinary one waits for Retry, with no Connected and no generation
+recorded.
 A failed attempt shuts its ends down before it settles, so a child that exits on EOF is reaped,
 not killed. A child in Quit's grace is still owned and may finish connecting. A live child that
 closes only one leg holds the attempt until its deadline, then is settled. `initiate` takes the
@@ -845,7 +853,7 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   `SettingsOp::SetHelpInstructions` appends tag 23, and `SettingsView.help_instructions` follows
   the working-quit warning in both settings snapshots. An older brain ends the connection on the
   unknown tag instead of reading it as another setting, and the existing build check refuses a
-  mixed pair first. The settings exchanges still carry only name and length in KTAP v2.
+  mixed pair first. The settings exchanges still carry only name and length in KTAP v3.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
   Greeting at 4–6, then Voice at 7. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.
@@ -969,11 +977,13 @@ The pipe tap records only the operation and length. See [Reply mood](reply-mood.
 sends a stored message again as a new turn ([runs](runs.md#repeating-a-message)). It carries
 ids only: the brain reads the words from the store, and no screenshot goes. It's counted and
 answered like `TextSubmit`, with one run state or one `TurnRefused`, in the same FIFO of turns.
-`working` is `None` from the shell now: a repeat never stops a task, and one pressed while a
-task works is refused as `TaskWorking` instead of being asked about. A queued (audio-registration) pair
+`working` is the task the shell says is working. While another run is live, the brain admits the
+repeat behind it and stops that run only when the store accepts the repeat; a refused repeat
+stops nothing. The shell still sends `None` and refuses a press while a task works as
+`TaskWorking`. A queued (audio-registration) pair
 admits it as it admits `TextSubmit`: after its registration, through the same turn queue.
 `RepeatHow` is `TryAgain` (0) or `AskAgain` (1). A turn the store
-can't repeat fails its run with the appended `ErrorKey::NotRepeatable` (tag 59).
+can't repeat is answered with the appended `ErrorKey::NotRepeatable` (tag 59).
 
 History pages append `PageEventKind::Repeated { how, failure, screen }` (tag 12) for a failed
 user turn that a later turn repeated. It carries the failure and screen the turn was stored
@@ -986,7 +996,7 @@ side's data reader stops, which ends the connection (the brain's `data pipe fail
 `link/reader.rs`). Nothing reads it as a neighbouring kind. Mixed builds don't get that
 far anyway, because the handshake refuses a different build id first, and data traffic between
 builds isn't promised ([CONTRIBUTING](../../CONTRIBUTING.md)). The pipe tap names `Repeat` but
-records no fields, and it never records pages, so no recording format changes.
+records no fields, and it never records pages, so these messages add nothing to a recording.
 
 `DeliveryProof::Unproven` (tag 3) is appended for a saved failure whose cause is known but whose
 delivery nothing proves: any usage limit nothing ties to delivery, such as one refused before the
@@ -1196,6 +1206,69 @@ stateDiagram-v2
   revision ≤ 64`, a label over 256 bytes, or more steps than `committed` end the connection as
   broken input. Counts are checked before a step is kept, and errors name sizes, never labels.
 
+### A stored scene for history
+
+History can show a drawing again after it left the screen. The shell asks for one scene by the
+id a history row names, and the brain streams that scene's stored log back on its own frames,
+apart from the live scenes and their recovery.
+
+| Message | Pipe | Fields |
+|---|---|---|
+| `ScenePreviewRequest` | Data, shell to brain (tag 13) | `request`, `thread`, `scene` |
+| `ScenePreview` | Data, brain to shell (tag 30) | `request`, `thread`, `part`: `Chunk(ScenePreviewChunk)` or `Refused` |
+
+```mermaid
+sequenceDiagram
+  participant S as Shell
+  participant R as Data reader
+  participant Q as Data queue
+  participant P as Page reader
+  S->>R: ScenePreviewRequest
+  R->>Q: admit (page pool, lease); refuse any older preview
+  R->>P: read in one snapshot, after the store's earlier ops
+  P->>Q: chunks, or a refusal
+  loop one chunk queued at a time
+    Q->>S: ScenePreview Chunk, against credit
+    S->>R: Credit
+  end
+  Q->>S: last Chunk or Refused, which frees the slot
+```
+
+- **What it shows.** Only a settled overlay scene of a live thread: one a durable
+  `scene_cleared` ended, with a typed begin at the current layout and a whole log that replays
+  under recovery's final budgets, cuts included, and leaves something to show. Each
+  `ScenePreviewChunk` carries a `SceneSnapshotChunk` as recovery sends it (header in chunk 0,
+  ordinals in order, `last` on the final one), and chunk 0 also carries the scene's
+  `SceneDescriptorV1`, so the shell checks the lifetime revision, retained count and log length
+  as recovery does, then installs the replayed final still, never the steps a cut discarded. A
+  scene still live, another thread's, a legacy marker, an inline or screen scene (a screen's boxes
+  were never stored), one cut to nothing, or one whose rows don't read, name an impossible scene
+  or don't replay is `Refused`. The read never clears or writes anything.
+- **Admission.** The request takes one of the four unanswered-read slots pages use, with the
+  same 2 s [guess] lease from admission to its terminal's write; a fifth, or a request id
+  already outstanding, ends the connection as broken. One preview is outstanding at a time: a
+  newer request ends every older one.
+- **Credit.** Each chunk is its own frame under the ordinary data credit. The next is owed once
+  the one before is written, and the core queues it after live engine work, only while the queue
+  is under the data watermark, so a preview never fills the queue ahead of live drawing, and a
+  scene larger than the credit window streams as the shell credits each chunk on receipt.
+  A chunk that doesn't fit the actual frame turns the preview into `Refused`.
+- **Exactly one terminal.** Each request ends with its `last` chunk or one `Refused`, and its
+  slot frees only when that frame is written. A newer request, a main chat Clear once accepted,
+  Delete everything once fenced, or a hidden task's delete answer cancels the read, drops the
+  chunks not yet written and queues `Refused`, unless the last chunk is already being written.
+  A request ended before the core took its input gets its `Refused` when the core takes it, so
+  its slot stays held while the input still waits in the four-place admission channel. A shell
+  ignores parts of a request it superseded, so a partial preview never installs.
+- **Refused while owned.** A thread being deleted or cleared, or any thread while Delete
+  everything is fenced, is refused at the request and again when its read finishes. The end of
+  the connection drops every admission, cancelling a read still running, and a read finished for
+  an older connection is dropped.
+- **Privacy.** A preview stays on the data pipe: the tap names the op and never the payload, and
+  its carriers print counts only. It never joins the live scenes, model context or speech.
+- **Old readers.** Both tags are appended; an older build decoding one fails as for the tags
+  above, and the handshake refuses a different build first. No recording format changes.
+
 ## Deleting a thread
 
 Clearing Kumo's chat is a separate, main-only operation: `ClearMainChat` (control to brain,
@@ -1218,7 +1291,7 @@ readers can skip their fields. Neither bootstrap messages nor existing recorded 
 |---|---|---|
 | `DeleteThread` | Control, shell to brain | `thread`, `after_turns` (the `TextSubmit`s this connection queued before it), `resend` |
 | `ThreadDeleted` | Control, brain to shell | `thread`, `outcome` (`NotHidden`, `Hidden` or `Removed`), `last_run` |
-| `TurnRefused` | Control, brain to shell | `turn` and the `thread` the refused submit named |
+| `TurnRefused` | Control, brain to shell | `turn`, the `thread` the refused submit named, and the store's `reason` when it refused the turn (absent otherwise) |
 | `ScenesRemoved` | Data, brain to shell | the deleted thread's visible scenes |
 
 ```mermaid

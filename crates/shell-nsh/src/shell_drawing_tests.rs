@@ -1151,6 +1151,7 @@ fn from_the_popout_esc_stops_then_clears_a_drawing_and_never_closes_it() {
         shell.stage(event);
         shell.drawn();
     }
+    super::tests::profile(&mut shell, 1);
     shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
     let generation = shell.popout().expect("window requested").generation;
     shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
@@ -2559,6 +2560,7 @@ fn a_drawing_shell_wakes_its_stage_when_the_chat_window_is_shown() {
     let jobs = Jobs::default();
     let (mut shell, _heard, stage) = escapable(&jobs);
     let now = Instant::now();
+    super::tests::profile(&mut shell, 1);
     shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
     let generation = shell.popout().expect("window requested").generation;
     let asked = stage.warm();

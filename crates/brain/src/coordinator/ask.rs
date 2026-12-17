@@ -31,6 +31,7 @@ impl Coordinator {
             effects.push(Effect::Control(ControlToShell::TurnRefused {
                 turn,
                 thread: None,
+                reason: None,
             }));
             return;
         };

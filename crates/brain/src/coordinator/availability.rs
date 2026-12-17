@@ -204,6 +204,13 @@ impl Arrived {
             .unwrap_or(ConnectionTag(0))
     }
 
+    /// Replaces the local arrival, so a run built later reads the tag and identity its stored
+    /// turn was written with.
+    pub(super) fn set_local(&mut self, local: Option<super::store_op::LocalArrival>) {
+        self.0[ConnectionKind::LocalChat] = local.as_ref().map(|local| ConnectionTag(local.tag));
+        self.2 = local;
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         KINDS.into_iter().all(|kind| self.0[kind].is_none())
     }
