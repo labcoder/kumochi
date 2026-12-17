@@ -3207,10 +3207,10 @@ all stays here, What leaves and No tracking, then "Your data". The switch reads 
 built from the shared settings and saves `Save::ShowScreen` through `Shell::privacy_pressed`, one
 save at a time, under the settings view it was pressed on; a refusal returns it to the saved
 choice with the reason, and a press the link can't take shows the row's unavailable line and
-keeps the saved choice. A disconnect drops that line with the view. The save's revoke and
-refresh steps aren't run: no notice or marks show here, and a hold's `Begin` and release read
-the choice in flight. The visible and accessible switch description and Welcome's shortcut
-step read the same disclosure from `PrivacyDisplay`.
+keeps the saved choice. A disconnect drops that line and any refusal with the view. The save's
+revoke and refresh steps aren't run: no notice or marks show here, and a hold's `Begin` and
+release read the choice in flight. The visible and accessible switch description and Welcome's
+shortcut step read the same disclosure from `PrivacyDisplay`.
 The pump checks for an admitted drawing owner and a wired input counter, not merely a wired
 keyboard or a live screen offer. Without both, no shortcut screenshot can be taken or sent in
 this session; the saved choice may apply after a restart. With both, the copy describes what an

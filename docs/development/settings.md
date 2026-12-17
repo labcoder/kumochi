@@ -473,7 +473,7 @@ fails closed to off without rewriting the file. Its setter changes no other voic
 
 `show_screen` is whether a hold may also show the model a picture of the screen, taken when the
 hold is released. `SetShowScreen` saves it. A press the link can't take keeps the saved value and
-shows the row's unavailable line, which the next accepted press or a disconnect clears. It has
+shows the row's unavailable line, which a new press replaces and a disconnect clears. It has
 its own key so that `screen_holds`, a choice about the window under the pointer, is never read
 as consent to the whole screen. A file without `show_screen` reads as `DEFAULT_SHOW_SCREEN`, on,
 with one exception: someone who refused the window's picture isn't switched to the whole screen

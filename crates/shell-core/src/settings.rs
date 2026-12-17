@@ -928,6 +928,12 @@ impl Settings {
         self.talk_back_deferred = false;
         self.appearance_send_failed = None;
         self.pending.clear();
+        if self
+            .notice_slot
+            .is_some_and(|slot| matches!(slot, Slot::ShowScreen(_)))
+        {
+            self.clear_notice();
+        }
         self.quit_warning_answer = None;
         self.quit_warning_error = None;
         self.models.clear();

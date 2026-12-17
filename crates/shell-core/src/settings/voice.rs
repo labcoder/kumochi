@@ -241,6 +241,12 @@ impl Settings {
         if self.show_screen_pending() || self.show_screen_choice().is_none_or(|old| old == on) {
             return false;
         }
+        if self
+            .notice_slot
+            .is_some_and(|slot| slot.same_setting(Slot::ShowScreen(on)))
+        {
+            self.clear_notice();
+        }
         self.show_screen_send_error =
             (!send(SettingsOp::SetShowScreen(on))).then_some(Text::SettingsUnavailable);
         if self.show_screen_send_error.is_some() {

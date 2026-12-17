@@ -381,16 +381,33 @@ fn a_failed_privacy_save_still_retires_the_screen_offer_and_marks() {
         Some(ErrorKey::SettingsRefused)
     );
 
-    // A disconnect forgets the failure and the pending save.
+    // A newer attempt replaces the old refusal, and a disconnect forgets both and the save.
     assert_eq!(
         state.apply_save(Save::ShowScreen(false), None).result,
         Ok(false)
     );
     assert_eq!(
+        state.show_screen_error(),
+        None,
+        "the newer attempt replaced it"
+    );
+    assert_eq!(
         state.show_screen_send_error(),
         Some(Text::SettingsUnavailable)
     );
+    assert_eq!(
+        state
+            .apply_save(Save::ShowScreen(false), Some((&link, &pair)))
+            .result,
+        Ok(true)
+    );
+    state.error(ErrorKey::SettingsRefused.into());
+    assert_eq!(
+        state.show_screen_error().map(UserError::key),
+        Some(ErrorKey::SettingsRefused)
+    );
     state.disconnected();
+    assert_eq!(state.show_screen_error(), None);
     assert_eq!(state.show_screen_send_error(), None);
     assert_eq!(state.show_screen_choice(), None);
     assert!(!state.show_screen_pending());
