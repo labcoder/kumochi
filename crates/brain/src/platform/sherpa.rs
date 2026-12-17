@@ -7,6 +7,9 @@
 //! checker keeps the native destroy order: result, stream, recognizer, sherpa-onnx, ONNX Runtime.
 
 mod abi;
+#[cfg(test)]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod arm64_fixture;
 #[cfg(windows)]
 mod staging;
 mod telemetry;
@@ -133,6 +136,24 @@ impl Fns {
             },
         })
     }
+
+    fn check_release(&self) -> Result<(), NativeError> {
+        // SAFETY: c-api.h's `SherpaOnnxGetVersionStr` takes nothing and returns a static string.
+        let version = unsafe { (self.version)() };
+        // SAFETY: c-api.h's `SherpaOnnxGetGitSha1` takes nothing and returns a static string.
+        let git_sha1 = unsafe { (self.git_sha1)() };
+        if version.is_null() || git_sha1.is_null() {
+            return Err(NativeError::Abi);
+        }
+        // SAFETY: non-null, NUL-terminated and static, per c-api.h.
+        let version = unsafe { CStr::from_ptr(version) };
+        // SAFETY: non-null, NUL-terminated and static, per c-api.h.
+        let git_sha1 = unsafe { CStr::from_ptr(git_sha1) };
+        if version.to_bytes() != VERSION || git_sha1.to_bytes() != GIT_SHA1 {
+            return Err(NativeError::Abi);
+        }
+        Ok(())
+    }
 }
 
 /// sherpa-onnx and the ONNX Runtime it imports, loaded and checked.
@@ -171,24 +192,6 @@ impl Sherpa {
             #[cfg(all(test, windows))]
             fake: None,
         })
-    }
-
-    fn check_release(&self) -> Result<(), NativeError> {
-        // SAFETY: c-api.h's `SherpaOnnxGetVersionStr` takes nothing and returns a static string.
-        let version = unsafe { (self.fns.version)() };
-        // SAFETY: c-api.h's `SherpaOnnxGetGitSha1` takes nothing and returns a static string.
-        let git_sha1 = unsafe { (self.fns.git_sha1)() };
-        if version.is_null() || git_sha1.is_null() {
-            return Err(NativeError::Abi);
-        }
-        // SAFETY: non-null, NUL-terminated and static, per c-api.h.
-        let version = unsafe { CStr::from_ptr(version) };
-        // SAFETY: non-null, NUL-terminated and static, per c-api.h.
-        let git_sha1 = unsafe { CStr::from_ptr(git_sha1) };
-        if version.to_bytes() != VERSION || git_sha1.to_bytes() != GIT_SHA1 {
-            return Err(NativeError::Abi);
-        }
-        Ok(())
     }
 
     /// Creates Parakeet's recognizer from the model files in `models`.
