@@ -192,11 +192,13 @@ impl Shell {
         }
     }
 
-    /// Send and stop it, for a canned press's question at `visit`. A box's own question is
-    /// custody's (`box_press`).
-    pub(super) fn confirm_asked(&mut self, visit: &Visit) {
+    /// Send and stop it, for a canned press's question at `visit`, answered for `offer`. A box's
+    /// own question is custody's (`box_press`).
+    pub(super) fn confirm_asked(&mut self, visit: &Visit, offer: Option<Offer>) {
         let question = (self.chat.0.borrow_mut().compose.asking).take_if(|(asked, question)| {
-            asked == visit && matches!(question, Question::Canned(..))
+            asked == visit
+                && matches!(question, Question::Canned(..))
+                && Some(question.offer()) == offer
         });
         if let Some((_, Question::Canned(canned, offer, replacement))) = question {
             self.canned_press(canned, How::Confirm(offer, replacement));

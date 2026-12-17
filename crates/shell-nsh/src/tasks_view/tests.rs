@@ -846,6 +846,7 @@ impl Component for Questioned {
                 ThreadId(2),
                 Asking {
                     task: Some("Pricing notes".into()),
+                    offer: None,
                 },
             )),
             ..shown()
@@ -863,6 +864,7 @@ fn not_now(edits: u32) -> TasksInput {
         ThreadId(2),
         BoxInput::NotNow {
             source: card_source(edits),
+            offer: None,
         },
     )
 }
@@ -1819,6 +1821,7 @@ mod detail {
                     BoxInput::Confirm {
                         source: card_at(),
                         words: "card words".into(),
+                        offer: None,
                     },
                 ),
             ),

@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use kumochi_protocol::message::{Content, GestureId, RunId, ThreadId};
 use kumochi_shell_core::custody::{
-    self, Answer, Custody, EditorId, Entered, Field, Heard, Kind, Pane, Permit, Pressed,
+    self, Answer, Custody, EditorId, Entered, Field, Heard, Kind, Offer, Pane, Permit, Pressed,
     Retirement, Shown, SlotKey, Source, Ticket, Veto, Write, WriteId,
 };
 use kumochi_shell_core::link::Session;
@@ -65,13 +65,16 @@ pub(crate) enum BoxInput {
         ticket: Ticket,
         words: String,
     },
-    /// "Send and stop it".
+    /// "Send and stop it", for the question `offer` was shown with.
     Confirm {
         source: Source,
         words: String,
+        offer: Option<Offer>,
     },
+    /// Not now, for the question `offer` was shown with.
     NotNow {
         source: Source,
+        offer: Option<Offer>,
     },
     /// Restore, with the field's words now.
     Restore {
@@ -104,10 +107,15 @@ impl fmt::Debug for BoxInput {
                 .field("source", source)
                 .field("len", &words.len())
                 .finish(),
-            Self::Confirm { source, words } => f
+            Self::Confirm {
+                source,
+                words,
+                offer,
+            } => f
                 .debug_struct("Confirm")
                 .field("source", source)
                 .field("len", &words.len())
+                .field("offer", offer)
                 .finish(),
             Self::Resume {
                 source,
@@ -119,7 +127,11 @@ impl fmt::Debug for BoxInput {
                 .field("ticket", ticket)
                 .field("len", &words.len())
                 .finish(),
-            Self::NotNow { source } => f.debug_struct("NotNow").field("source", source).finish(),
+            Self::NotNow { source, offer } => f
+                .debug_struct("NotNow")
+                .field("source", source)
+                .field("offer", offer)
+                .finish(),
             Self::Restore { source, field } => f
                 .debug_struct("Restore")
                 .field("source", source)
@@ -276,7 +288,8 @@ impl Boxes {
 enum How {
     Fresh,
     Resume(Ticket),
-    Confirm,
+    /// Send and stop it, with the offer it was shown for.
+    Confirm(Option<Offer>),
 }
 
 /// Custody's hold, as the pump's hold owner moves it (`shell/hold.rs`).
@@ -692,12 +705,18 @@ impl Shell {
                 let entered = custody.enter(editor, host, field, slot, pane);
                 m.tell(BoxTold::Entered { editor, entered });
             }
-            BoxInput::NotNow { source } if route != Route::Box => {
+            BoxInput::NotNow { source, .. } if route != Route::Box => {
                 m.card_not_now(visit, source.editor);
             }
-            BoxInput::NotNow { source } => {
-                if matches!(&m.compose.asking, Some((asked, question)) if asked == visit && question.answered_by(source.editor))
-                {
+            BoxInput::NotNow { source, offer } => {
+                let stands = matches!(
+                    &m.compose.asking,
+                    Some((asked, question))
+                        if asked == visit
+                            && question.answered_by(source.editor)
+                            && Some(question.offer()) == offer
+                );
+                if stands {
                     m.close_question();
                 }
             }
@@ -717,14 +736,18 @@ impl Shell {
                 drop(m);
                 self.box_press(visit, (source, words), How::Resume(ticket), route, now);
             }
-            BoxInput::Confirm { source, words } => {
+            BoxInput::Confirm {
+                source,
+                words,
+                offer,
+            } => {
                 let boxed = route != Route::Box
                     || matches!(&m.compose.asking, Some((_, Question::Boxed(..))));
                 drop(m);
                 if boxed {
-                    self.box_press(visit, (source, words), How::Confirm, route, now);
+                    self.box_press(visit, (source, words), How::Confirm(offer), route, now);
                 } else {
-                    self.confirm_asked(visit);
+                    self.confirm_asked(visit, offer);
                 }
             }
         }
@@ -791,7 +814,7 @@ impl Shell {
         route: Route,
     ) -> Decided {
         let session = self.open_session();
-        let confirm = matches!(how, How::Confirm);
+        let confirm = matches!(how, How::Confirm(_));
         let screen = self.screen_now();
         let mut m = self.chat.0.borrow_mut();
         let m = &mut *m;
@@ -833,16 +856,17 @@ impl Shell {
         let (pressed, consent) = match how {
             How::Fresh => (custody.press(source, kind, &facts), None),
             How::Resume(ticket) => (custody.resume(source, ticket, kind, &facts), None),
-            How::Confirm if route != Route::Box => {
+            How::Confirm(_) if route != Route::Box => {
                 let Some((offer, replacement)) = m.overview.answer(visit, source.editor) else {
                     return Decided::Nothing;
                 };
                 let custody = &mut m.compose.boxes.custody;
                 (custody.confirm(source, &offer, &facts), Some(replacement))
             }
-            How::Confirm => {
+            How::Confirm(offer) => {
                 let asked = m.compose.asking.take_if(|(asked, question)| {
                     asked == visit
+                        && Some(question.offer()) == offer
                         && matches!(question, Question::Boxed(at, ..) if at.editor == source.editor)
                 });
                 let Some((_, Question::Boxed(_, offer, replacement))) = asked else {

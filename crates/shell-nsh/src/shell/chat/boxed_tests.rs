@@ -2,7 +2,7 @@
 //! press sends a claimed turn, and the words come home by custody's rules alone.
 
 use kumochi_protocol::message::{ErrorKey, UserError};
-use kumochi_shell_core::custody::{Answer, EditorId, Entered, Pane, Source, Write};
+use kumochi_shell_core::custody::{Answer, EditorId, Entered, Offer, Pane, Source, Write};
 
 use super::*;
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
@@ -13,6 +13,11 @@ impl Opened {
     pub(super) fn boxed(&mut self, input: BoxInput) -> Vec<BoxTold> {
         self.ask(Input::Box(input));
         self.box_told()
+    }
+
+    /// The offer of the question shown now, which its buttons answer.
+    pub(super) fn offer(&self) -> Option<Offer> {
+        self.shell.asking_offer_for_tests()
     }
 
     pub(super) fn box_told(&mut self) -> Vec<BoxTold> {
@@ -215,6 +220,7 @@ fn a_press_that_would_stop_a_task_asks_and_its_confirm_sends_the_replacement() {
     let told = chat.boxed(BoxInput::Confirm {
         source: typed,
         words: "stop it".into(),
+        offer: chat.offer(),
     });
     assert!(
         matches!(told.as_slice(), [BoxTold::Clear { .. }]),
@@ -411,11 +417,18 @@ fn not_now_closes_the_question_and_sends_nothing() {
         .is_empty()
     );
     assert!(chat.shell.asking());
-    assert!(chat.boxed(BoxInput::NotNow { source: typed }).is_empty());
+    assert!(
+        chat.boxed(BoxInput::NotNow {
+            source: typed,
+            offer: chat.offer()
+        })
+        .is_empty()
+    );
     assert!(!chat.shell.asking());
     let told = chat.boxed(BoxInput::Confirm {
         source: typed,
         words: "not yet".into(),
+        offer: chat.offer(),
     });
     assert!(
         told.is_empty(),
@@ -565,7 +578,13 @@ fn typing_on_closes_the_boxs_question_and_its_answers_still_find_it() {
         edits: 2,
         ..asking(&mut chat, "one")
     };
-    assert!(chat.boxed(BoxInput::NotNow { source: typed_on }).is_empty());
+    assert!(
+        chat.boxed(BoxInput::NotNow {
+            source: typed_on,
+            offer: chat.offer()
+        })
+        .is_empty()
+    );
     assert!(!chat.shell.asking(), "Not now after a keystroke closes it");
 
     let mut chat = chat_open();
@@ -576,6 +595,7 @@ fn typing_on_closes_the_boxs_question_and_its_answers_still_find_it() {
     let told = chat.boxed(BoxInput::Confirm {
         source: typed_on,
         words: "one two".into(),
+        offer: chat.offer(),
     });
     assert!(told.is_empty(), "{told:?}");
     assert!(!chat.shell.asking(), "a Confirm of other words closes it");
@@ -605,6 +625,7 @@ fn a_press_while_a_question_stands_waits_for_it() {
     let told = chat.boxed(BoxInput::Confirm {
         source: typed,
         words: "one".into(),
+        offer: chat.offer(),
     });
     assert!(
         matches!(told.as_slice(), [BoxTold::Clear { .. }]),
@@ -637,6 +658,7 @@ fn a_box_press_leaves_a_repeats_question_to_the_repeat() {
     chat.ask(Input::Box(BoxInput::Confirm {
         source: Source { edits: 1, ..field },
         words: "hello".into(),
+        offer: chat.offer(),
     }));
     drop(chat.step());
     assert_eq!(
@@ -1243,6 +1265,7 @@ fn a_press_that_asks_over_speech_cuts_nothing() {
         Input::Box(BoxInput::Confirm {
             source: Source { edits: 1, ..field },
             words: "stop it".into(),
+            offer: chat.offer(),
         }),
         t0,
     );
@@ -1283,6 +1306,7 @@ fn a_confirmed_replacement_over_queued_speech_goes_once_the_pair_takes_turns() {
     let told = chat.boxed(BoxInput::Confirm {
         source: typed,
         words: "stop it".into(),
+        offer: chat.offer(),
     });
     assert!(told.is_empty(), "nothing is refused: {told:?}");
     pair_reads(&chat, TurnBlock::Open, None);

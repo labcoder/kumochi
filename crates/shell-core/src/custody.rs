@@ -164,8 +164,9 @@ impl Permit {
     }
 }
 
-/// A question shown before a send that would stop `working`.
-#[derive(Debug, PartialEq, Eq)]
+/// A question shown before a send that would stop `working`. Its identity: a view carries it
+/// back with the answer, so a stale answer can't settle a newer question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Offer {
     id: u64,
     working: WorkingTask,

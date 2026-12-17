@@ -231,18 +231,21 @@ impl Opened {
         told
     }
 
-    /// The box's Not now.
+    /// The box's Not now, for the question shown now.
     fn not_now(&mut self) {
         let source = self.field();
-        self.ask(Input::Box(BoxInput::NotNow { source }));
+        let offer = self.offer();
+        self.ask(Input::Box(BoxInput::NotNow { source, offer }));
     }
 
-    /// The box's Send and stop it, with `words` in its field.
+    /// The box's Send and stop it, with `words` in its field, for the question shown now.
     fn confirm(&mut self, words: &str) {
         let source = self.field();
+        let offer = self.offer();
         self.ask(Input::Box(BoxInput::Confirm {
             source,
             words: words.into(),
+            offer,
         }));
     }
 
@@ -423,6 +426,72 @@ fn a_repeat_that_would_stop_a_task_asks_first_and_send_and_stop_it_sends_the_eve
             working: Some(TASK),
         }]
     );
+}
+
+/// A press answers only the question its buttons were rendered for: a stale Not now or Send and
+/// stop it, queued before a newer question replaced it on the same visit, sends nothing and
+/// leaves the newer one standing. The newer question is checked with another run of the same
+/// task and with another task.
+#[test]
+fn a_stale_answer_to_an_earlier_question_sends_nothing() {
+    for newer in [
+        WorkingTask {
+            thread: TASK.thread,
+            run: RunId(TASK.run.0 + 1),
+        },
+        WorkingTask {
+            thread: ThreadId(TASK.thread.0 + 1),
+            run: RunId(TASK.run.0 + 1),
+        },
+    ] {
+        let mut chat = chat_open();
+        let _ = chat.field();
+        chat.stored(PageEventKind::FailedUser);
+        let _ = chat
+            .shell
+            .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
+        // A: a normal send's question.
+        chat.press("draft");
+        chat.step();
+        let stale = chat.offer().expect("A asked");
+        // B: the repeat's question replaces it on the same visit.
+        let _ = chat
+            .shell
+            .apply(run_state(newer.thread.0, newer.run.0, Phase::Thinking));
+        chat.repeat();
+        chat.step();
+        let fresh = chat.offer().expect("B asked");
+        assert_ne!(stale, fresh);
+        // A's old Not now and Send and stop it answer nothing.
+        let source = chat.field();
+        chat.ask(Input::Box(BoxInput::NotNow {
+            source,
+            offer: Some(stale),
+        }));
+        chat.step();
+        assert!(chat.shell.asking(), "B stays after A's Not now");
+        chat.ask(Input::Box(BoxInput::Confirm {
+            source,
+            words: "draft".into(),
+            offer: Some(stale),
+        }));
+        chat.step();
+        assert_eq!(chat.repeats(), [], "A's Send and stop it sends nothing");
+        assert!(chat.shell.asking(), "B stays after A's Send and stop it");
+        // B's own answer goes, naming the task it stops.
+        chat.confirm("");
+        chat.step();
+        assert_eq!(
+            chat.repeats(),
+            [DataToBrain::Repeat {
+                turn: 1,
+                thread: ThreadId(1),
+                event: EventId(1),
+                how: RepeatHow::AskAgain,
+                working: Some(newer),
+            }]
+        );
+    }
 }
 
 #[test]
@@ -736,6 +805,7 @@ fn what_the_box_is_told_never_prints_its_words() {
         stops: false,
         asking: Some(Asking {
             task: Some(MARK.into()),
+            offer: None,
         }),
         chip: ChipShown::default(),
         slot: None,

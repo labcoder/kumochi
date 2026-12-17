@@ -774,8 +774,16 @@ fn question(
             move || composer.with(|c| c.asking.as_ref().and_then(|asking| asking.task.clone())),
             move || !admitted.get(),
             not_now,
-            move || editor.not_now(),
-            move || editor.confirm(),
+            // Read at the press: the row stays mounted while the question changes, so the press
+            // answers the question shown then, and a queued one keeps the offer it was made with.
+            move || {
+                editor
+                    .not_now(composer.with_untracked(|c| c.asking.as_ref().and_then(|a| a.offer)));
+            },
+            move || {
+                editor
+                    .confirm(composer.with_untracked(|c| c.asking.as_ref().and_then(|a| a.offer)));
+            },
         )
         .element_ref(&row)
         .mx(inset)
@@ -1752,6 +1760,7 @@ mod tests {
             stops: false,
             asking: Some(Asking {
                 task: Some("Pricing notes".into()),
+                offer: None,
             }),
             ..compose::Composer::default()
         });
@@ -1782,6 +1791,7 @@ mod tests {
                 online: true,
                 asking: Some(Asking {
                     task: Some("Pricing notes".into()),
+                    offer: None,
                 }),
                 ..compose::Composer::default()
             });
@@ -1903,6 +1913,7 @@ mod tests {
             (
                 Some(Asking {
                     task: Some("Pricing notes".into()),
+                    offer: None,
                 }),
                 vec!["Edited".to_owned()],
             ),

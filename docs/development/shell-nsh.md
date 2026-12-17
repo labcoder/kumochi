@@ -1722,7 +1722,9 @@ move mends it. The button's name is its label and the message's words. A press g
 `chat::Input::Repeat`, which asks `Runs` and presses it through custody as a canned press
 (`Custody::press_canned`, sent as `Claimed::Repeat`): it waits for its pair's `TextReady`, and
 one that would stop another task's run asks the box's question first,
-whose Send and stop it sends the repeat and whose Not now spends the press. While it goes the
+whose Send and stop it sends the repeat and whose Not now spends the press. Both answers carry
+the offer they were shown for, so one queued before a newer question replaced it answers
+nothing. While it goes the
 button reads Sending… and can't be pressed, so the press hands the focus to the message box, as
 Send's does; a refusal shows its reason beside it, in a polite
 live region, and the button can be pressed again; a refusal because the page no longer offers that
