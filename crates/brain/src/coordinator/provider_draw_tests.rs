@@ -2044,6 +2044,7 @@ fn offered_on(kind: kumochi_protocol::message::ConnectionKind, model: &str) -> C
                 effort: Effort::Low,
             }),
             connection: ConnectionTag(41),
+            help_instructions: None,
         }),
     );
     assert!(

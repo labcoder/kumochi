@@ -308,7 +308,7 @@ impl Shell {
         let appearance_error = self.prefs.appearance_not_saved();
         let voice = self.voice_display();
         let general = self.general_display();
-        let privacy = self.privacy_display();
+        let (privacy, grants) = (self.privacy_display(), self.grants_display());
         let old = &self.screen;
         if old.page == self.page
             && old.status == status
@@ -324,7 +324,7 @@ impl Shell {
             && old.voice.as_deref() == Some(&voice)
             && *old.general == general
             && *old.models == models
-            && *old.privacy == privacy
+            && (&*old.privacy, &*old.grants) == (&privacy, &grants)
             && old.about == self.about
         {
             return;
@@ -347,6 +347,7 @@ impl Shell {
             general: std::sync::Arc::new(general),
             models: std::sync::Arc::new(models),
             privacy: std::sync::Arc::new(privacy),
+            grants: std::sync::Arc::new(grants),
             about: self.about,
         };
         self.screen = screen.clone();

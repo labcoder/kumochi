@@ -2,8 +2,8 @@
 
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource};
 use kumochi_protocol::message::{
-    ConnectionKind, DockPosition, ErrorArg, ErrorKey, HeldScreen, ScreenClass, ScreenHolds,
-    ShortcutChord, UserError,
+    ConnectionKind, DockPosition, ErrorArg, ErrorKey, HeldScreen, HelpError, MAX_HELP_CHARS,
+    ScreenClass, ScreenHolds, ShortcutChord, UserError,
 };
 use unic_langid::LanguageIdentifier;
 
@@ -573,6 +573,12 @@ texts! {
     AssistantName => "settings-assistant-name",
     SettingsKumoName => "settings-kumo-name",
     SettingsUserNameHint => "settings-user-name-hint",
+    SettingsHelpInstructions => "settings-help-instructions",
+    SettingsHelpInstructionsHint => "settings-help-instructions-hint",
+    SettingsHelpCount => "settings-help-count",
+    SettingsHelpEmpty => "settings-help-empty",
+    SettingsHelpTooLong => "settings-help-too-long",
+    SettingsHelpControl => "settings-help-control",
     SettingsBarPosition => "settings-bar-position",
     SettingsBarPositionHelp => "settings-bar-position-help",
     SettingsBarPositionCustom => "settings-bar-position-custom",
@@ -662,6 +668,21 @@ texts! {
     ShortcutAllow => "shortcut-allow",
     ShortcutShowSettings => "shortcut-show-settings",
     ShortcutNotNow => "shortcut-not-now",
+    // Permission rows
+    GrantKeys => "grant-keys",
+    GrantKeysPurpose => "grant-keys-purpose",
+    GrantKeysPath => "grant-keys-path",
+    GrantKeysAllowed => "grant-keys-allowed",
+    GrantUnchecked => "grant-unchecked",
+    GrantOff => "grant-off",
+    GrantQuestion => "grant-question",
+    GrantFinish => "grant-finish",
+    GrantAllowed => "grant-allowed",
+    GrantReopen => "grant-reopen",
+    GrantAllow => "grant-allow",
+    GrantOpenSettings => "grant-open-settings",
+    GrantCheckAgain => "grant-check-again",
+    GrantAskMacos => "grant-ask-macos",
     // Delete everything
     EraseTooOld => "erase-too-old",
     EraseOthersLeft => "erase-others-left",
@@ -1017,6 +1038,36 @@ impl Strings {
         let mut args = FluentArgs::new();
         args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
         self.format(help.id(), Some(&args))
+    }
+
+    /// Why the help box's text was refused, its bound from the protocol.
+    pub fn help_error(&self, error: HelpError) -> String {
+        match error {
+            HelpError::Empty => self.get(Text::SettingsHelpEmpty),
+            HelpError::TooLong => {
+                let mut args = FluentArgs::new();
+                args.set(
+                    "max",
+                    u64::try_from(MAX_HELP_CHARS).expect("the help bound fits u64"),
+                );
+                self.format(Text::SettingsHelpTooLong.id(), Some(&args))
+            }
+            HelpError::Control => self.get(Text::SettingsHelpControl),
+        }
+    }
+
+    /// The help box's live count of `count` characters out of `max`.
+    pub fn help_count(&self, count: usize, max: usize) -> String {
+        let mut args = FluentArgs::new();
+        args.set(
+            "count",
+            u64::try_from(count).expect("a character count fits u64"),
+        );
+        args.set(
+            "max",
+            u64::try_from(max).expect("a character count fits u64"),
+        );
+        self.format(Text::SettingsHelpCount.id(), Some(&args))
     }
 
     pub fn onboarding_progress(&self, current: u8, total: u8) -> String {
@@ -1430,8 +1481,8 @@ mod tests {
     use super::{Strings, Text, error_id};
     use fluent_bundle::{FluentBundle, FluentResource};
     use kumochi_protocol::message::{
-        ConnectionKind, ErrorArg, ErrorKey, ModelName, ModelSlug, NoticeRevision, ScreenHolds,
-        ScreenOff, ShortcutChord, UserError,
+        ConnectionKind, ErrorArg, ErrorKey, HelpError, MAX_HELP_CHARS, ModelName, ModelSlug,
+        NoticeRevision, ScreenHolds, ScreenOff, ShortcutChord, UserError,
     };
 
     /// Every hold notice and speech input status has a peek ending, so a new one can't fall to
@@ -1746,6 +1797,31 @@ mod tests {
             format!(
                 "The app stopped using this account, but {store} refused part of the sign-out. Retry tries again now; the app also retries at each start."
             )
+        );
+    }
+
+    #[test]
+    fn help_strings_name_the_assistant_and_the_bound() {
+        let strings = Strings::english();
+        assert_eq!(
+            strings.with_names(Text::SettingsHelpInstructions, "Momo"),
+            "How Momo should help"
+        );
+        assert_eq!(
+            strings.with_names(Text::SettingsHelpInstructionsHint, "Momo"),
+            "Anything you want Momo to keep in mind, like a language or a tone. Chat requests only."
+        );
+        assert_eq!(
+            strings.help_count(3, MAX_HELP_CHARS),
+            format!("3 of {MAX_HELP_CHARS} characters")
+        );
+        assert_eq!(
+            strings.help_error(HelpError::TooLong),
+            format!("Use {MAX_HELP_CHARS} characters or fewer.")
+        );
+        assert_eq!(
+            strings.help_error(HelpError::Control),
+            "Use plain text, without control characters."
         );
     }
 

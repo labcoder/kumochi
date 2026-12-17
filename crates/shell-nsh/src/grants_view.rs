@@ -1,0 +1,310 @@
+//! Permission rows, as Settings › Privacy shows them: each usable grant's name, what it's for, what
+//! the system said last and the buttons that state allows, drawn from the pump's machine. Also the
+//! visit every section that draws a row holds, which fences its presses. How it fits:
+//! docs/development/permissions.md.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use kumochi_shell_core::grants::{Access, Grant, How, Open, RowState};
+use kumochi_shell_core::strings::{Strings, Text};
+use nsh_core::element::desktop::current_window;
+use nsh_core::element::{
+    IntoElement, ParentElement, Signal, Stored, Styled, announce_for_accessibility, cleanup,
+    computed, dynamic, effect, px, untracked, view,
+};
+
+use crate::platform::erase::Screen;
+use crate::platform::shell::{GrantPress, Visit};
+use crate::ui::button::{Kind, action};
+use crate::ui::setting;
+use crate::ui::text::caption;
+use crate::ui::theme::{Size, length};
+use crate::words::catalog;
+use nsh_base::theme;
+
+/// What the pump shows of its permission rows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GrantsDisplay {
+    pub(crate) rows: Vec<GrantRow>,
+    /// How many attempts ended allowed, and the last one's grant: a row shown then says so.
+    pub(crate) allowed: (u64, Option<Grant>),
+}
+
+/// One row, with the feature's own fact its words need.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GrantRow {
+    pub(crate) grant: Grant,
+    pub(crate) state: RowState,
+    /// The read says on, but the feature lost its hold for want of the grant: a reopen is needed.
+    pub(crate) reopen: bool,
+}
+
+/// A row's buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Button {
+    Allow,
+    OpenSettings,
+    CheckAgain,
+    ShowSettings,
+    AskMacos,
+    NotNow,
+}
+
+/// What a row draws for its state: a status line, whether the path in words follows it, whether
+/// the row waits on System Settings, and its buttons, each with whether it's disabled.
+#[derive(Debug, PartialEq, Eq)]
+struct Face {
+    line: Option<Text>,
+    path: bool,
+    waiting: bool,
+    buttons: Vec<(Button, bool)>,
+}
+
+fn face(row: &GrantRow) -> Face {
+    let state = row.state;
+    let face = |line, path, buttons: &[(Button, bool)]| Face {
+        line,
+        path,
+        waiting: false,
+        buttons: buttons.to_vec(),
+    };
+    match state.open {
+        Some((_, Open::Checking | Open::Launching)) => face(
+            None,
+            false,
+            &[(Button::Allow, true), (Button::NotNow, false)],
+        ),
+        Some((_, Open::Question)) => {
+            face(Some(Text::GrantQuestion), false, &[(Button::NotNow, false)])
+        }
+        Some((_, Open::Settings(_))) => {
+            let mut buttons = vec![(Button::ShowSettings, false)];
+            if state.prompt {
+                buttons.push((Button::AskMacos, false));
+            }
+            buttons.push((Button::NotNow, false));
+            Face {
+                line: Some(Text::GrantFinish),
+                path: true,
+                waiting: true,
+                buttons,
+            }
+        }
+        None if state.failed => face(
+            Some(Text::GrantUnchecked),
+            true,
+            &[(Button::OpenSettings, false), (Button::CheckAgain, false)],
+        ),
+        None => match state.seen.access {
+            Access::Unknown => face(None, false, &[]),
+            Access::Off if state.prompt => {
+                face(Some(Text::GrantOff), false, &[(Button::Allow, false)])
+            }
+            Access::Off => face(Some(Text::GrantOff), true, &[(Button::OpenSettings, false)]),
+            Access::On if row.reopen => face(Some(Text::GrantReopen), false, &[]),
+            Access::On => face(Some(Text::GrantAllowed), false, &[]),
+        },
+    }
+}
+
+/// A grant's own words: its name, what it's for, where System Settings keeps it, and what a screen
+/// reader hears once it's allowed.
+#[derive(Clone, Copy)]
+struct Words {
+    name: Text,
+    purpose: Text,
+    path: Text,
+    allowed: Text,
+}
+
+/// shortcut: only Input Monitoring has a row yet; the microphone's and Screen Recording's words come
+/// with their rows (OSC-1773 cuts 9 and 10).
+fn words(grant: Grant) -> Option<Words> {
+    match grant {
+        Grant::Keys => Some(Words {
+            name: Text::GrantKeys,
+            purpose: Text::GrantKeysPurpose,
+            path: Text::GrantKeysPath,
+            allowed: Text::GrantKeysAllowed,
+        }),
+        Grant::Microphone | Grant::Screen => None,
+    }
+}
+
+impl Button {
+    fn label(self) -> Text {
+        match self {
+            Self::Allow => Text::GrantAllow,
+            Self::OpenSettings => Text::GrantOpenSettings,
+            Self::CheckAgain => Text::GrantCheckAgain,
+            Self::ShowSettings => Text::ShortcutShowSettings,
+            Self::AskMacos => Text::GrantAskMacos,
+            Self::NotNow => Text::ShortcutNotNow,
+        }
+    }
+
+    fn press(self, row: &GrantRow, visit: &Visit) -> Option<GrantPress> {
+        let ask = |how| GrantPress::Ask {
+            grant: row.grant,
+            revision: row.state.revision,
+            how,
+            visit: visit.claim(),
+        };
+        Some(match self {
+            Self::Allow => ask(How::Main),
+            Self::OpenSettings | Self::ShowSettings => ask(How::Settings),
+            Self::AskMacos => ask(How::Request),
+            Self::CheckAgain => GrantPress::Check,
+            Self::NotNow => GrantPress::NotNow(row.state.open?.0),
+        })
+    }
+}
+
+static NEXT_OPENING: AtomicU64 = AtomicU64::new(0);
+
+/// A fresh opening, one per mounted section that draws a permission row, a revisit included.
+pub(crate) fn opening() -> u64 {
+    NEXT_OPENING.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// The visit of a section mounted now under `opening`, and the route of its rows' presses, which
+/// reach `ask` only from a focused window. The section's unmount or its window's lost focus
+/// revokes the visit here, whatever the host does with the `Left` that follows; its showing, and
+/// its window's focus coming back, read the rows again.
+pub(crate) fn visit(opening: u64, ask: Rc<dyn Fn(GrantPress)>) -> (Visit, Rc<dyn Fn(GrantPress)>) {
+    let visit = Visit::new(opening);
+    let window = current_window();
+    let (left, ended) = (Rc::clone(&ask), visit.clone());
+    cleanup(move || {
+        ended.revoke();
+        left(GrantPress::Left(opening));
+    });
+    let (told, ended) = (Rc::clone(&ask), visit.clone());
+    window.on_focus_change(move |now| {
+        if now {
+            told(GrantPress::Check);
+        } else {
+            ended.revoke();
+            told(GrantPress::Left(opening));
+        }
+    });
+    let focused: Rc<dyn Fn(GrantPress)> = Rc::new(move |press| {
+        if window.state().is_some_and(|state| state.focused) {
+            ask(press);
+        }
+    });
+    untracked(|| focused(GrantPress::Check));
+    (visit, focused)
+}
+
+/// Every row the screen shows, read again when they show. Their buttons send through `ask`, and
+/// are disabled while there's none. An attempt that ends allowed while they show is announced
+/// once, by whichever view sharing `announced` sees it first from a window that's shown.
+pub(crate) fn rows(
+    screen: Signal<Screen>,
+    ask: Option<Rc<dyn Fn(GrantPress)>>,
+    announced: Stored<u64>,
+) -> impl IntoElement {
+    let strings = catalog();
+    let shown = computed(move || screen.with(|screen| Arc::clone(&screen.grants)));
+    let live = ask.is_some();
+    let (visit, ask) = visit(opening(), ask.unwrap_or_else(|| Rc::new(|_| {})));
+    let window = current_window();
+    let heard = Rc::new(Cell::new(untracked(|| shown.get().allowed.0)));
+    let said = Rc::clone(&strings);
+    effect(move || {
+        let (count, grant) = shown.get().allowed;
+        // A count seen while hidden is spent here too, so showing the window again replays nothing.
+        if count == heard.replace(count)
+            || !untracked(|| window.state()).is_some_and(|state| state.visible && !state.minimized)
+        {
+            return;
+        }
+        let first = announced.with(|last| {
+            let first = count > *last;
+            *last = (*last).max(count);
+            first
+        });
+        if first && let Some(words) = grant.and_then(words) {
+            announce_for_accessibility(said.get(words.allowed));
+        }
+    });
+    dynamic(move || {
+        let display = shown.get();
+        view().children(
+            display
+                .rows
+                .iter()
+                .filter_map(|row| {
+                    Some(row_view(
+                        &strings,
+                        *row,
+                        words(row.grant)?,
+                        (&visit, &ask, live),
+                    ))
+                })
+                .collect::<Vec<_>>(),
+        )
+    })
+}
+
+fn row_view(
+    strings: &Strings,
+    row: GrantRow,
+    words: Words,
+    (visit, ask, live): (&Visit, &Rc<dyn Fn(GrantPress)>, bool),
+) -> nsh_core::element::AnyElement {
+    let face = face(&row);
+    let name = strings.get(words.name);
+    let notes = view()
+        .gap(px(2.0))
+        .child(caption(strings.with_app(words.purpose)))
+        .children(face.line.map(|line| caption(strings.with_app(line))))
+        .children(face.path.then(|| caption(strings.with_app(words.path))));
+    let buttons: Vec<_> = face
+        .buttons
+        .iter()
+        .map(|&(button, disabled)| {
+            let (ask, visit) = (Rc::clone(ask), visit.clone());
+            let label = strings.get(button.label());
+            let kind = if button == Button::NotNow {
+                Kind::Secondary
+            } else {
+                Kind::Primary
+            };
+            action(
+                label.clone(),
+                kind,
+                move || disabled || !live,
+                move || {
+                    if let Some(press) = button.press(&row, &visit) {
+                        ask(press);
+                    }
+                },
+            )
+            .accessibility_label(format!("{name}, {label}"))
+        })
+        .collect();
+    let drawn = setting::row(name, notes, move |_| {
+        view().flex_row().flex_wrap().gap(px(8.0)).children(buttons)
+    });
+    if face.waiting {
+        view()
+            .px(|| px(length(Size::GapGroupHeader, 8.0)))
+            .border_1()
+            .border_dashed()
+            .border_color(|| theme().border)
+            .rounded(px(8.0))
+            .child(drawn)
+            .into_element()
+    } else {
+        drawn.into_element()
+    }
+}
+
+#[cfg(test)]
+#[path = "grants_view_tests.rs"]
+mod tests;

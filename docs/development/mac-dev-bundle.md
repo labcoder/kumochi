@@ -186,9 +186,10 @@ flowchart LR
   requirement (the bundle identifier and the signing certificate chain) and the TCC grants and
   keychain items that match it are unchanged; the icon only adds a sealed resource.
 - **After the launch check** the shell app, with the brain nested in it, is zipped with `ditto`
-  into the output folder and submitted with `xcrun notarytool submit --keychain-profile
-  kumochi-notary --wait --output-format json`, bounded at one hour. The zip is removed whatever
-  the verdict. It must be `Accepted` from a notarytool that exited 0; otherwise the task fails
-  with the submission id and the `notarytool log` command that shows why. The log can quote
-  paths, so the task doesn't fetch it. Then `xcrun stapler staple` attaches the ticket and
-  `xcrun stapler validate` checks it, so the app opens on another Mac without a network check.
+  (bounded at five minutes) into the output folder and submitted with `xcrun notarytool submit
+  --keychain-profile kumochi-notary --wait --output-format json`, bounded at one hour. The zip
+  is removed whatever the verdict. It must be `Accepted` from a notarytool that exited 0;
+  otherwise the task fails with the `notarytool log` command that shows why, naming the
+  submission id when notarytool gave one. The log can quote paths, so the task doesn't fetch it.
+  Then `xcrun stapler staple` attaches the ticket and `xcrun stapler validate` checks it, so the
+  app opens on another Mac without a network check.

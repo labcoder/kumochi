@@ -842,7 +842,10 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   Appearance in both settings snapshots and never enters the tap payload or diagnostics.
   `SettingsOp::SetWarnOnWorkingQuit` appends tag 22. The confirmed preference follows the saved
   microphone choice in `SettingsView`, before the existing `Settings.answer` bit in that envelope.
-  The settings exchanges still carry only name and length in KTAP v2.
+  `SettingsOp::SetHelpInstructions` appends tag 23, and `SettingsView.help_instructions` follows
+  the working-quit warning in both settings snapshots. An older brain ends the connection on the
+  unknown tag instead of reading it as another setting, and the existing build check refuses a
+  mixed pair first. The settings exchanges still carry only name and length in KTAP v2.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
   Greeting at 4–6, then Voice at 7. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.
@@ -1772,8 +1775,8 @@ closed kind to diagnostics. Neither changes the first-step commit as the replace
 History does not reconstruct typed visuals. A stored step with usable bounded scene metadata
 is returned in its ordinary `Page` as `PageEventKind::NoVisual { scene }`, with its original
 event/run identity, text and cursor. Missing or unusable visual metadata stays an ungrouped
-legacy `SceneStep`; either kind gets a **Drawing step** label, not a claim that the step
-appeared on screen. The body-size guard runs before JSON inspection; no geometry
+legacy `SceneStep`; either kind gets the “I made a drawing here” label, not a claim that the
+step appeared on screen. The body-size guard runs before JSON inspection; no geometry
 or scene log is loaded. Only actual query/read failures and unknown event kinds fail the page.
 Raw 50-row/32 KiB page limits, continuation and credit accounting are unchanged.
 

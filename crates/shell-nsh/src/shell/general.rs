@@ -8,7 +8,7 @@ use kumochi_shell_core::settings::Save;
 use super::tray::{Decision, Reply};
 use super::voice_settings::{Admission, SettingsHost};
 use super::{Next, Owed, Pick, Request, Shell};
-use crate::platform::settings_view::{GeneralPress, LoginBusy, NameInput};
+use crate::platform::settings_view::{GeneralPress, HelpInput, LoginBusy, NameInput};
 use crate::platform::{LoginChange, LoginState};
 
 impl Shell {
@@ -29,6 +29,12 @@ impl Shell {
                 }
             }
             GeneralPress::Name(field, NameInput::Save) => self.save_name(field),
+            GeneralPress::Help(HelpInput::Change(text)) => {
+                if !self.prefs.help_saving() {
+                    self.prefs.change_help(&text);
+                }
+            }
+            GeneralPress::Help(HelpInput::Save) => self.save_help(),
             GeneralPress::Position(position) => return self.picked(Pick::Position(position), now),
             GeneralPress::Quit => self.ask_tray_quit(),
             GeneralPress::CancelQuit(ticket) => {

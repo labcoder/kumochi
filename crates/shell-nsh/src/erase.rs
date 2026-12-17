@@ -20,6 +20,7 @@ use nsh_core::element::{
 };
 use nsh_core::keymap::Modifiers;
 
+use super::grants_view::GrantsDisplay;
 use super::settings_view::{
     AboutDisplay, GeneralDisplay, PrivacyDisplay, Settings, VoiceDisplay, VoicePress,
 };
@@ -73,6 +74,8 @@ pub(crate) struct Screen {
     /// Settings › Models' chip and its picker.
     pub(crate) models: Arc<ChipShown>,
     pub(crate) privacy: Arc<PrivacyDisplay>,
+    /// The permission rows, for every page that shows them.
+    pub(crate) grants: Arc<GrantsDisplay>,
     pub(crate) about: AboutDisplay,
 }
 
@@ -96,6 +99,7 @@ impl Default for Screen {
             general: Arc::default(),
             models: Arc::default(),
             privacy: Arc::default(),
+            grants: Arc::default(),
             about: AboutDisplay::default(),
         }
     }

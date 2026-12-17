@@ -10,6 +10,10 @@ fn git(args: &[&str]) -> Option<String> {
 }
 
 fn main() {
+    // Cargo keys a build script's output by package and target dir, not by checkout, so a shared
+    // target dir can hand this script another worktree's cached stamp (OSC-1810). The checkout
+    // path from `.cargo/config.toml` reruns it whenever the checkout being built changes.
+    println!("cargo::rerun-if-env-changed=KUMOCHI_CHECKOUT");
     // Without a commit, builds from different sources would share an id and accept each other.
     let commit = git(&["rev-parse", "--short=12", "HEAD"])
         .expect("the build id needs git: build from a git checkout with git on PATH");

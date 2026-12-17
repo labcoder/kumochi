@@ -107,6 +107,7 @@ fn built(choice: Option<&str>, tools: Vec<ToolSchema>) -> Input {
                 connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
             }),
             connection: ConnectionTag(7),
+            help_instructions: None,
         }),
         result: Ok(Built {
             request: ModelRequest {

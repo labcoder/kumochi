@@ -23,7 +23,11 @@ richest one it can, or Solid when transparency is reduced, without changing your
 own window, from **Open as window**, is always solid. Each choice is a picture of it over a round button; use the
 arrow keys to change a focused choice. **General** has **Kumo’s name** and **Your name**, which
 save when you press Enter or leave the field. Esc puts the saved name back, and the next Esc
-closes the panel. **Language** offers
+closes the panel. **How Kumo should help** is one box for anything you want Kumo to keep in
+mind, like a language or a tone: up to 2000 characters over several lines. It saves when you
+leave the box; if the save fails your text stays so you can try again, and Esc puts the saved
+text back. It joins each chat request to your chosen model, not the titles or summaries Kumo
+writes, and applies from your next message. Clearing the box removes it. **Language** offers
 English. **Bar position** moves the bar to one of nine presets, as the tray's positions do. If
 you drag the bar to a custom point along an edge, Settings shows **Custom position** and names
 the nearest preset. The bar stays at the custom point until you pick a preset or move it again.
@@ -75,6 +79,12 @@ an eligible hold on the default shortcut can include a screenshot if screen shar
 the selected model supports it.
 Where shortcuts are supported, **Try it here** is only practice: it doesn't open chat,
 record audio or take a screenshot.
+
+On a Mac, **Privacy** also shows **Input Monitoring**, which lets Kumochi hear the talk shortcut
+while you're in another app. The row says whether macOS allows it, and offers **Allow** or
+**Open Settings**, which takes you to the switch in System Settings. Kumochi never changes it for
+you. If you turn it on while Kumochi runs, the row asks you to quit and reopen Kumochi to use it.
+While Kumochi reconnects to its background process, the row's buttons wait.
 
 The preference can be chosen before speech input is installed. It doesn't install models,
 start recording, reload an unloaded model or change spoken replies. **Installed · unloaded**
