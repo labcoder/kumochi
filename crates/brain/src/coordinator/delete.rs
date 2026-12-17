@@ -190,7 +190,7 @@ impl Coordinator {
         if !self.admits_typed(turn, thread, None)
             || text.trim().is_empty()
             || thread.is_some() != snapshot.generation.is_some()
-            || !self.answers_on(snapshot.arrived, &snapshot.defaults)
+            || !self.answers_on(&snapshot.arrived, &snapshot.defaults)
         {
             effects.push(Effect::Control(ControlToShell::TurnRefused {
                 turn,

@@ -142,7 +142,7 @@ impl Coordinator {
     /// sign-in its kind had when the read was asked. `None` with no choice or no such sign-in.
     pub(crate) fn typed_recipient(&self, snapshot: &TypedSnapshot) -> Option<PictureRecipient> {
         let choice = snapshot.defaults.choice.as_ref()?;
-        let route = self.route_for(snapshot.arrived, Some(choice)).ok()?;
+        let route = self.route_for(&snapshot.arrived, Some(choice)).ok()?;
         Some(PictureRecipient {
             route,
             model: choice.model.clone(),

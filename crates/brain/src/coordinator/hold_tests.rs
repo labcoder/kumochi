@@ -1009,6 +1009,21 @@ fn a_picture_its_route_cant_take_goes_as_model_cant_see_before_any_send() {
 }
 
 /// `kind` under `tag`, Ready with "captured", listing `images` as taking pictures.
+/// The made-up endpoint local tests record: no test connects to it.
+fn endpoint() -> crate::connections::local::endpoint::LoopbackEndpoint {
+    crate::connections::local::endpoint::LoopbackEndpoint::for_tests("127.0.0.1:1")
+}
+
+/// Records the local server's identity as the runtime does beside its Ready report.
+fn local_arrived(core: &mut Coordinator, tag: u64) {
+    core.set_local_arrival(Some(crate::coordinator::LocalArrival {
+        tag,
+        endpoint: endpoint(),
+        model: ModelSlug::new("captured").unwrap(),
+        screen: false,
+    }));
+}
+
 fn local_ready(kind: ConnectionKind, tag: u64, images: &[&str]) -> Input {
     Input::Engines(
         kind,
@@ -1046,6 +1061,7 @@ fn local_hold(
     core.set_pictures(pictures);
     core.handle(local_ready(ConnectionKind::LocalChat, 0, images))
         .unwrap();
+    local_arrived(&mut core, 0);
     let StoreOp::ReadHold(read) = core
         .prepare_hold(
             KEY,
@@ -1079,11 +1095,11 @@ fn local_build(core: &Coordinator) -> Input {
 }
 
 /// What the `BeginTurn` among `effects` tells the store of the local server.
-fn local_arrival(effects: &[Effect]) -> Option<crate::coordinator::LocalArrival> {
+fn local_arrival(effects: &[Effect]) -> crate::coordinator::LocalArrival {
     effects
         .iter()
         .find_map(|effect| match effect {
-            Effect::Store(StoreOp::BeginTurn { local, .. }) => Some(*local),
+            Effect::Store(StoreOp::BeginTurn { local, .. }) => local.clone(),
             _ => None,
         })
         .expect("a BeginTurn")
@@ -1128,10 +1144,12 @@ fn a_held_screen_goes_to_a_local_server_only_while_it_takes_pictures() {
         let taken = switch && listed;
         let kept = crate::coordinator::LocalArrival {
             tag: 0,
+            endpoint: endpoint(),
+            model: ModelSlug::new("captured").unwrap(),
             screen: taken,
         };
         let case = format!("{switch} {listed} {pictured}");
-        assert_eq!(local_arrival(&submitted), Some(kept), "{case}");
+        assert_eq!(local_arrival(&submitted), kept, "{case}");
         if pictured && !taken {
             let effects = core
                 .handle(Input::TurnRefused {
@@ -1187,6 +1205,7 @@ fn a_local_task_keeps_only_a_picture_frozen_for_its_own_server() {
         for ready in [ConnectionKind::LocalChat, ConnectionKind::AnthropicKey] {
             core.handle(local_ready(ready, 0, &["captured"])).unwrap();
         }
+        local_arrived(&mut core, 0);
         let recipient = PictureRecipient {
             route: Route {
                 kind,
@@ -1197,9 +1216,11 @@ fn a_local_task_keeps_only_a_picture_frozen_for_its_own_server() {
         let effects = core.submit_typed_picture(3, Some(T), image(), recipient);
         let kept = crate::coordinator::LocalArrival {
             tag: 0,
+            endpoint: endpoint(),
+            model: ModelSlug::new("captured").unwrap(),
             screen: taken,
         };
-        assert_eq!(local_arrival(&effects), Some(kept), "{kind:?} {tag}");
+        assert_eq!(local_arrival(&effects), kept, "{kind:?} {tag}");
     }
 }
 
@@ -2116,7 +2137,7 @@ fn a_typed_picture_starts_its_run_as_its_read_saw_it() {
             generation,
             screen,
             ..
-        }) => Some((*local, *generation, screen.is_some())),
+        }) => Some((local.clone(), *generation, screen.is_some())),
         _ => None,
     });
     assert_eq!(begun, Some((None, Some(Generation(5)), true)));

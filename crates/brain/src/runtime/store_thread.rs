@@ -30,8 +30,8 @@ use crate::coordinator::{
 use crate::dispatch::Committed;
 use crate::platform::SessionLock;
 use crate::store::{
-    Begun, Cancel, Copied, Deletion, EventKind, LocalBind, NewEvent, Side, Store, StoreError, Swap,
-    UnsentScreen, cleared_body,
+    Begun, Cancel, Copied, Deletion, EventKind, LocalBind, LocalClaim, NewEvent, Side, Store,
+    StoreError, Swap, UnsentScreen, cleared_body,
 };
 use attention::Attention;
 use page_reader::{Barrier, Checkpoints, Exit, Read};
@@ -1032,8 +1032,18 @@ fn serve_op(
             Ok(
                 match turn_route(store, thread, local_default, local, screen)? {
                     Err(reason) => Input::TurnRefused { run, reason },
-                    Ok(Some(tag)) => {
-                        match store.begin_local_turn(thread, tag, run, &text, screen)? {
+                    Ok(Some(local)) => {
+                        let (tag, endpoint, model) = (
+                            ConnectionTag(local.tag),
+                            local.endpoint.to_string(),
+                            local.model,
+                        );
+                        let claim = LocalClaim {
+                            tag,
+                            endpoint: &endpoint,
+                            model: model.as_str(),
+                        };
+                        match store.begin_local_turn(thread, claim, run, &text, screen)? {
                             LocalBind::Bound => Input::TurnStored { run },
                             LocalBind::Moved => Input::TurnRefused {
                                 run,
@@ -1061,15 +1071,28 @@ fn serve_op(
             local,
             replaced,
         } => write(store, purger, acks, run, "repeat", |store| {
-            let local = local.map(|tag| LocalArrival { tag, screen: false });
             let reason = match turn_route(store, thread, local_default, local, None)? {
                 Err(reason) => reason,
-                Ok(tag) => match store.begin_repeat(thread, run, event, how, tag, replaced)? {
-                    Begun::Stored => return Ok(Input::TurnStored { run }),
-                    Begun::Unrepeatable => ErrorKey::NotRepeatable.into(),
-                    Begun::LocalMoved => ErrorKey::LocalMoved.into(),
-                    Begun::LocalRefused => crate::coordinator::model_unavailable(),
-                },
+                Ok(local) => {
+                    let local = local.map(|local| {
+                        (
+                            ConnectionTag(local.tag),
+                            local.endpoint.to_string(),
+                            local.model,
+                        )
+                    });
+                    let claim = local.as_ref().map(|(tag, endpoint, model)| LocalClaim {
+                        tag: *tag,
+                        endpoint,
+                        model: model.as_str(),
+                    });
+                    match store.begin_repeat(thread, run, event, how, claim, replaced)? {
+                        Begun::Stored => return Ok(Input::TurnStored { run }),
+                        Begun::Unrepeatable => ErrorKey::NotRepeatable.into(),
+                        Begun::LocalMoved => ErrorKey::LocalMoved.into(),
+                        Begun::LocalRefused => crate::coordinator::model_unavailable(),
+                    }
+                }
             };
             Ok(Input::TurnRefused { run, reason })
         }),
@@ -1210,14 +1233,14 @@ fn turn_route(
     local_default: DefaultIntent,
     local: Option<LocalArrival>,
     screen: Option<HeldScreen>,
-) -> Result<Result<Option<ConnectionTag>, UserError>, StoreError> {
+) -> Result<Result<Option<LocalArrival>, UserError>, StoreError> {
     Ok(match (store.saved_route(thread)?, local_default) {
         (Some(ConnectionKind::LocalChat), _) => match local {
             None => Err(ErrorKey::LocalOff.into()),
             Some(local) if screen.is_some_and(HeldScreen::is_picture) && !local.screen => {
                 Err(ErrorKey::ScreenUnavailable.into())
             }
-            Some(local) => Ok(Some(ConnectionTag(local.tag))),
+            Some(local) => Ok(Some(local)),
         },
         (None, DefaultIntent::Local) => Err(ErrorKey::LocalOff.into()),
         (None, DefaultIntent::Unknown) => Err(ErrorKey::ConfigUnreadable.into()),

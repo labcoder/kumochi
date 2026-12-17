@@ -386,7 +386,7 @@ impl Coordinator {
             return Err(());
         }
         let screen = if let Some(screen) = screen {
-            let Ok(route) = self.route_for(snapshot.arrived, snapshot.defaults.choice.as_ref())
+            let Ok(route) = self.route_for(&snapshot.arrived, snapshot.defaults.choice.as_ref())
             else {
                 // An admitted hold answers, so its route resolves.
                 snapshot.cancel.store(true, Ordering::SeqCst);
@@ -508,11 +508,11 @@ impl Coordinator {
     /// Whether `hold` can still answer: its kind's sign-in from when it began is still ready, and
     /// that kind's catalog lists its choice. A `ChatGPT` hold also replays under that sign-in.
     fn answers(&self, hold: &HoldSnapshot) -> bool {
-        self.answers_on(hold.arrived, &hold.defaults)
+        self.answers_on(&hold.arrived, &hold.defaults)
     }
 
     /// Whether a read that took `arrived` and `defaults` still answers on its sign-in now.
-    pub(super) fn answers_on(&self, arrived: Arrived, defaults: &RunSnapshot) -> bool {
+    pub(super) fn answers_on(&self, arrived: &Arrived, defaults: &RunSnapshot) -> bool {
         let choice = defaults.choice.as_ref();
         self.route_for(arrived, choice).is_ok_and(|route| {
             (route.kind != ConnectionKind::ChatGpt || route.tag == defaults.connection)

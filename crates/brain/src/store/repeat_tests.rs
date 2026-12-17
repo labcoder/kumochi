@@ -8,6 +8,7 @@ use kumochi_protocol::message::{
 use rusqlite::Connection;
 
 use super::context::Snapshot;
+use super::threads::LocalClaim;
 use super::{
     Begun, EventKind, Failure, Interruption, NewEvent, RunEnd, Store, UnsentScreen, schema,
 };
@@ -167,11 +168,33 @@ fn a_repeat_under_another_servers_tag_is_moved() {
                 run,
                 event,
                 RepeatHow::TryAgain,
-                Some(ConnectionTag(9)),
+                Some(LocalClaim {
+                    tag: ConnectionTag(9),
+                    endpoint: "127.0.0.1:1",
+                    model: "local-model",
+                }),
                 None
             )
             .expect("store"),
         Begun::LocalMoved
+    );
+    assert_eq!(
+        store
+            .begin_repeat(
+                thread,
+                run,
+                event,
+                RepeatHow::TryAgain,
+                Some(LocalClaim {
+                    tag: ConnectionTag(7),
+                    endpoint: "127.0.0.1:2",
+                    model: "local-model",
+                }),
+                None
+            )
+            .expect("store"),
+        Begun::LocalMoved,
+        "the same tag under another endpoint"
     );
     assert_eq!(
         store

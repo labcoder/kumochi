@@ -288,11 +288,16 @@ fn unspoken_chat_debug_redacts_text_and_bytes() {
 use super::{Input, MainChatStored};
 use crate::store::{Generation, RunEnd, SceneTarget, TitleSource};
 
-/// The local server a turn arrived under.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The local server a turn arrived under, with the identity it had then: a parked turn carries
+/// this, never the live server's later.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalArrival {
     /// Its `ConnectionTag`.
     pub(crate) tag: u64,
+    /// The endpoint it answered on when the turn arrived.
+    pub(crate) endpoint: crate::connections::local::endpoint::LoopbackEndpoint,
+    /// The model it served when the turn arrived.
+    pub(crate) model: kumochi_protocol::message::ModelSlug,
     /// The turn's screen was taken for this server's model, which takes pictures, so a local
     /// task's turn may keep it.
     pub(crate) screen: bool,
@@ -378,8 +383,8 @@ pub enum StoreOp {
         repeats: (EventId, kumochi_protocol::message::RepeatHow),
         /// As [`StoreOp::BeginTurn`]'s.
         local_default: crate::config::DefaultIntent,
-        /// The local server's `ConnectionTag` when the turn arrived, as [`StoreOp::BeginTurn`]'s.
-        local: Option<u64>,
+        /// The local server when the turn arrived, as [`StoreOp::BeginTurn`]'s.
+        local: Option<LocalArrival>,
         /// As [`StoreOp::BeginTurn`]'s.
         replaced: Option<kumochi_protocol::message::WorkingTask>,
     },

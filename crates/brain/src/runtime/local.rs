@@ -18,7 +18,7 @@ use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::connections::model::budget::Budget;
 use crate::connections::model::fence::Fence;
 use crate::context::ConnectionTag;
-use crate::coordinator::{Availability, Input, Ready, model_unavailable};
+use crate::coordinator::{Availability, Input, LocalArrival, Ready, model_unavailable};
 use crate::engines::local::LocalEngine;
 use crate::engines::{self, Engine, RunRequest};
 
@@ -36,6 +36,11 @@ pub(super) struct LocalServer {
 impl LocalServer {
     fn is(&self, saved: &SavedServer) -> bool {
         self.tag == saved.tag && self.endpoint == saved.endpoint && self.model == saved.model
+    }
+
+    /// Whether this is the server `local` arrived under: its tag, endpoint and model all.
+    fn matches(&self, local: &LocalArrival) -> bool {
+        self.tag.0 == local.tag && self.endpoint == local.endpoint && self.model == local.model
     }
 
     /// Its one model, under its tag, listed as taking pictures only while it does.
@@ -86,13 +91,6 @@ pub(super) struct Local {
     pub(super) server: Option<LocalServer>,
     check: Option<LocalCheck>,
     generation: u64,
-    /// Kept through failures, conflicts and removals, so a tag never names a second server in this
-    /// process; across restarts that's the saver's to keep.
-    // shortcut: one entry per tag checked, never dropped, so a session that changes the local
-    // endpoint or model leaks one small entry per change; once the saver exists, store each tag's
-    // endpoint and model with it and refuse a mismatched bind instead of keeping this list
-    // (OSC-1134).
-    claims: Vec<(ConnectionTag, LoopbackEndpoint, ModelSlug)>,
 }
 
 impl Local {
@@ -116,17 +114,18 @@ impl Brain {
     /// A local run's engine: only on the server whose tag the run's route carries, so a run never
     /// reaches a server that replaced its own.
     pub(super) fn local_engine(&self, request: &RunRequest) -> Box<dyn Engine> {
-        self.local_engine_on(self.coordinator.local_tag(request))
+        self.local_engine_on(self.coordinator.local_tag(request).as_ref())
     }
 
-    /// The engine for a local run admitted under `tag`: a real one only while the server here is
-    /// still that tag's, so a run admitted before a replacement was heard never reaches the new one.
-    pub(super) fn local_engine_on(&self, tag: Option<ConnectionTag>) -> Box<dyn Engine> {
+    /// The engine for a local run admitted under `local`: a real one only while the server here
+    /// is still the one the run arrived under, so a server that replaced it under the same tag
+    /// never reaches the run's request.
+    pub(super) fn local_engine_on(&self, local: Option<&LocalArrival>) -> Box<dyn Engine> {
         match self
             .local
             .server
             .as_ref()
-            .filter(|server| Some(server.tag) == tag)
+            .filter(|server| local.is_some_and(|local| server.matches(local)))
         {
             Some(server) => Box::new(LocalEngine::new(
                 server.endpoint,
@@ -134,7 +133,7 @@ impl Brain {
                 Budget::default(),
                 server.fence.clone(),
             )),
-            None if tag.is_some() => Box::new(engines::Unserved(engines::EngineFailure::Access(
+            None if local.is_some() => Box::new(engines::Unserved(engines::EngineFailure::Access(
                 Some(ErrorKey::LocalMoved.into()),
             ))),
             None => Box::new(engines::Unserved::model_unavailable()),
@@ -164,21 +163,9 @@ impl Brain {
             .server
             .as_ref()
             .is_some_and(|server| server.is(&saved));
-        let claim = self
-            .local
-            .claims
-            .iter()
-            .find(|(tag, ..)| *tag == saved.tag)
-            .map(|(_, endpoint, model)| (*endpoint, model));
-        let reused = claim.is_some_and(|claim| claim != (saved.endpoint, &saved.model));
-        if saved.tag.0 == 0 || reused {
+        if saved.tag.0 == 0 {
             self.local.retire();
             return self.report_local(Availability::Unavailable(model_unavailable()), link);
-        }
-        if claim.is_none() {
-            self.local
-                .claims
-                .push((saved.tag, saved.endpoint, saved.model.clone()));
         }
         let (generation, pictures) = (self.local.generation, saved.pictures);
         let fence = Fence::default();
@@ -263,6 +250,16 @@ impl Brain {
         now: Availability,
         link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
+        let arrival = match (&now, self.local.server.as_ref()) {
+            (Availability::Ready(_), Some(server)) => Some(LocalArrival {
+                tag: server.tag.0,
+                endpoint: server.endpoint,
+                model: server.model.clone(),
+                screen: false,
+            }),
+            _ => None,
+        };
+        self.coordinator.set_local_arrival(arrival);
         let input = Input::Engines(ConnectionKind::LocalChat, now);
         self.hold_fence(&input);
         let effects = self
@@ -289,14 +286,6 @@ impl Brain {
         let Some((endpoint, model, tag)) = server else {
             return self.report_local(Availability::Unavailable(ErrorKey::LocalOff.into()), None);
         };
-        if !self
-            .local
-            .claims
-            .iter()
-            .any(|(claimed, ..)| *claimed == tag)
-        {
-            self.local.claims.push((tag, endpoint, model.clone()));
-        }
         let ready = self
             .local
             .server

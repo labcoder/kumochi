@@ -258,7 +258,7 @@ impl Coordinator {
     /// The tag of the local route the current run's admitted build answers on, while that route
     /// is still ready under it; `None` for anything else, a job included, since a local run starts
     /// none.
-    pub(crate) fn local_tag(&self, request: &RunRequest) -> Option<ConnectionTag> {
+    pub(crate) fn local_tag(&self, request: &RunRequest) -> Option<super::LocalArrival> {
         let SendKey::Build(key) = request.key else {
             return None;
         };
@@ -271,7 +271,8 @@ impl Coordinator {
             && build.admitted
             && route.kind == ConnectionKind::LocalChat
             && self.refusal(route).is_none())
-        .then_some(route.tag)
+        .then(|| run.arrived.local())
+        .flatten()
     }
 
     /// Starts a new build attempt of the current run's `round`.
@@ -292,7 +293,7 @@ impl Coordinator {
         let (thread, snapshot, arrived) = (
             current.thread,
             current.effective_snapshot(),
-            current.arrived,
+            current.arrived.clone(),
         );
         // A local route sends no key results, so a build already bound to one gathers none for
         // the page reader to drop.
@@ -421,8 +422,12 @@ impl Coordinator {
             .snapshot
             .as_ref()
             .and_then(|snapshot| snapshot.choice.clone());
-        let (bound, arrived, pinned) = (current.route, current.arrived, current.effective_effort);
-        let route = match bound.map_or_else(|| self.route_for(arrived, choice.as_ref()), Ok) {
+        let (bound, arrived, pinned) = (
+            current.route,
+            current.arrived.clone(),
+            current.effective_effort,
+        );
+        let route = match bound.map_or_else(|| self.route_for(&arrived, choice.as_ref()), Ok) {
             Ok(route) => route,
             Err(_) if self.waits_for_claude_code(key.run, choice.as_ref(), effects) => {
                 return Ok(());
