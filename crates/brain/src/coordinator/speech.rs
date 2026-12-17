@@ -135,7 +135,7 @@ impl Coordinator {
             return false;
         }
         self.output = Some(output);
-        if let Some(current) = self.current.as_mut()
+        if let Some(current) = self.current.live_mut()
             && let Some(reply) = &mut current.reply
         {
             let mut out = Vec::new();
@@ -185,7 +185,7 @@ impl Coordinator {
                 {
                     self.output = None;
                     self.withdrawn = Some(generation);
-                    if let Some(current) = self.current.as_mut()
+                    if let Some(current) = self.current.live_mut()
                         && let Some(reply) = &mut current.reply
                     {
                         let mut out = Vec::new();

@@ -233,8 +233,8 @@ mod mac_switcher {
 
 /// The replay follows each system's shell rows: a Windows Gate shell and Mac first light's Dev
 /// debug shell replay only with the flag, and a Windows release shell never. The live presenter
-/// follows a stage that hosts, so a release shell's normal app draws too, and Mac first light's
-/// dormant host draws only for the replay.
+/// follows a stage that hosts, so a release shell's normal app draws too, and a stage that
+/// doesn't host draws only for the replay.
 #[test]
 fn the_launch_s_mode_follows_each_system_s_shell_rows() {
     use constants::{ProductIdentity, Side, StartMode, draw_admission};
@@ -292,7 +292,7 @@ fn the_launch_s_mode_follows_each_system_s_shell_rows() {
     );
     assert!(
         !crate::drawing::draws(mac, false, mode_for(None, mac_first_light)),
-        "normal first light's dormant host gets none"
+        "a stage that doesn't host gets none"
     );
     assert!(
         crate::drawing::draws(mac, false, mode_for(Some(&()), mac_first_light)),

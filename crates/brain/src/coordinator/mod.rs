@@ -24,6 +24,7 @@ mod inline;
 mod job;
 mod lease;
 mod model_choice;
+mod owner;
 mod preview;
 mod provider_draw;
 mod reply_mood;
@@ -165,6 +166,24 @@ pub enum Input {
         key: PageKey,
         /// The page to read.
         page: PageOf,
+    },
+    /// Read one settled scene of `thread` for history, without changing any run.
+    ReadScenePreview {
+        /// The admitted preview.
+        key: PageKey,
+        /// The thread whose history names the scene.
+        thread: ThreadId,
+        /// The scene.
+        scene: SceneId,
+    },
+    /// A history scene read finished.
+    ScenePreviewRead {
+        /// The admitted preview.
+        key: PageKey,
+        /// The thread it was read for.
+        thread: ThreadId,
+        /// The scene's chunks in order, or a fixed refusal.
+        chunks: Result<Vec<kumochi_protocol::message::ScenePreviewChunk>, ()>,
     },
     /// Read one admitted batch without changing a run.
     ReadCards {
@@ -656,6 +675,13 @@ pub enum Effect {
         /// Its terminal reply.
         reply: DataToShell,
     },
+    /// Stream a history scene, or its refusal, under its original admission.
+    ScenePreview {
+        /// The admitted preview.
+        key: PageKey,
+        /// The scene's chunks in order, or a fixed refusal.
+        chunks: Result<Vec<kumochi_protocol::message::ScenePreviewChunk>, ()>,
+    },
     /// Deliver a bounded card result under its original admission.
     Cards {
         /// The original admission.
@@ -713,6 +739,12 @@ pub enum Effect {
     RevokeScenes {
         /// The scenes.
         scenes: Vec<SceneId>,
+    },
+    /// End every unfinished history preview of `thread`, or of every thread, with its one
+    /// refusal: a Clear or an erase was asked, and owns that history from now.
+    RetirePreviews {
+        /// The thread, or none for all.
+        thread: Option<ThreadId>,
     },
     /// Retire reads for the cleared chat before reporting its commit.
     RevokeMainReads {
@@ -894,7 +926,8 @@ struct Run {
     /// The round's current build; the engine starts once it's admitted.
     build: Option<admission::Build>,
     /// The sign-in each kind had ready when the run's turn arrived; a kind's entry goes when that
-    /// kind changes before the first build.
+    /// kind changes before the first build, except the local one, kept so that build can refuse a
+    /// moved task.
     arrived: availability::Arrived,
     /// What the run answers on, from its first admitted build on.
     route: Option<crate::context::Route>,
@@ -1031,6 +1064,8 @@ struct Ending {
     stored: bool,
     /// It called `draw` and none of its steps survived, told once `Done` is stored.
     drew_nothing: bool,
+    /// It settles a repeat's stored begin that the shell was never told about.
+    unnamed: bool,
 }
 
 impl Ending {
@@ -1086,7 +1121,8 @@ pub struct Coordinator {
     main_thread: ThreadId,
     last_thread: ThreadId,
     last_run: RunId,
-    current: Option<Run>,
+    /// The one owner of the core.
+    current: owner::Owner,
     /// Runs that ended, until the store answers for their outcome.
     ending: Vec<Run>,
     /// The visible set, oldest first, at most four.
@@ -1168,6 +1204,18 @@ impl std::fmt::Debug for Coordinator {
     }
 }
 
+/// The state a run starts with, before it owns the core.
+struct Begun {
+    run: RunId,
+    thread: ThreadId,
+    begin: Option<StoreOp>,
+    arrived: Arrived,
+    control: ReadControl,
+    hold: Option<HoldSnapshot>,
+    screen: Option<hold::RunScreen>,
+    finding: Option<availability::Finding>,
+}
+
 impl Coordinator {
     /// Starts from the store's main thread and high-water marks, so ids keep growing across
     /// restarts, and from the visible set the store recovered.
@@ -1189,7 +1237,7 @@ impl Coordinator {
             main_thread,
             last_thread,
             last_run,
-            current: None,
+            current: owner::Owner::new(),
             ending: Vec::new(),
             scenes,
             clearing: Vec::new(),
@@ -1245,16 +1293,27 @@ impl Coordinator {
         core
     }
 
+    /// How many owner changes happened, so a watcher can notice one.
+    /// Whether a repeat is waiting for the store, so no hold may start.
+    pub(crate) fn owner_admitting(&self) -> bool {
+        self.current.repeat().is_some()
+    }
+
+    /// How many owner changes happened, so a watcher can notice one.
+    pub(crate) const fn owner_generation(&self) -> u64 {
+        self.current.generation()
+    }
+
     /// The run in flight, if any.
     pub fn current_run(&self) -> Option<RunId> {
-        self.current.as_ref().map(|run| run.id)
+        self.current.live().map(|run| run.id)
     }
 
     /// The admitted task; Kumo isn't a task and an ending run no longer owns the slot.
     pub(crate) fn working_task(&self) -> Option<WorkingTask> {
         let run = self
             .current
-            .as_ref()
+            .live()
             .filter(|run| run.thread != self.main_thread)?;
         Some(WorkingTask {
             thread: run.thread,
@@ -1271,7 +1330,7 @@ impl Coordinator {
     pub(crate) fn route_kind(&self, run: RunId) -> Option<ConnectionKind> {
         self.ending
             .iter()
-            .chain(&self.current)
+            .chain(self.current.owned())
             .find(|held| held.id == run)?
             .route
             .map(|route| route.kind)
@@ -1361,6 +1420,31 @@ impl Coordinator {
                 return Ok(vec![Effect::Store(op)]);
             }
             Input::PageRead { key, reply } => return Ok(vec![Effect::Page { key, reply }]),
+            Input::ReadScenePreview { key, thread, scene } => {
+                let effect = if self.refuses_history(thread) {
+                    Effect::ScenePreview {
+                        key,
+                        chunks: Err(()),
+                    }
+                } else {
+                    Effect::Store(StoreOp::ReadScenePreview { key, thread, scene })
+                };
+                return Ok(vec![effect]);
+            }
+            Input::ScenePreviewRead {
+                key,
+                thread,
+                chunks,
+            } => {
+                let chunks = chunks.and_then(|chunks| {
+                    if self.refuses_history(thread) {
+                        Err(())
+                    } else {
+                        Ok(chunks)
+                    }
+                });
+                return Ok(vec![Effect::ScenePreview { key, chunks }]);
+            }
             Input::ReadCards { cards } => {
                 return Ok(vec![Effect::Store(StoreOp::ReadCards { cards })]);
             }
@@ -1497,11 +1581,38 @@ impl Coordinator {
                         ending.notify = Notify::Nobody;
                     }
                 }
-                if let Some(current) = self.detach() {
+                let taken: Vec<_> = self.current.take_all().collect();
+                for current in taken {
                     let lost = RunEnd::Interrupted(Interruption::ShellLost);
                     self.end(current, lost, None, Notify::Nobody, &mut effects);
                 }
                 self.output = None;
+                if let Some((_, repeat)) = self.current.take_repeat() {
+                    if repeat.begin.is_some() {
+                        // Never written: no row to answer.
+                        effects.push(Effect::Control(ControlToShell::TurnRefused {
+                            turn: repeat.turn,
+                            thread: Some(repeat.thread),
+                            reason: None,
+                        }));
+                    } else {
+                        // Its begin may be in the store, so the turn keeps an ending to
+                        // answer, counted by the quit drain.
+                        let mut run = self.begun(Begun {
+                            run: repeat.run,
+                            thread: repeat.thread,
+                            begin: None,
+                            arrived: self.arrived_now(),
+                            control: ReadControl::new(Instant::now() + self.tuning.wall_clock),
+                            hold: None,
+                            screen: None,
+                            finding: None,
+                        });
+                        run.turn_stored = repeat.stored;
+                        let lost = RunEnd::Interrupted(Interruption::ShellLost);
+                        self.end(run, lost, None, Notify::Nobody, &mut effects);
+                    }
+                }
                 self.withdrawn = None;
                 self.narration = None;
                 let runs: Vec<_> = self.ending.iter().map(|run| run.id).collect();
@@ -1541,7 +1652,7 @@ impl Coordinator {
             Input::Clear { scenes } => {
                 if let Some(carried) = self
                     .current
-                    .as_mut()
+                    .live_mut()
                     .and_then(|run| run.key_digest.as_mut())
                     && carried
                         .scenes
@@ -1558,7 +1669,7 @@ impl Coordinator {
             Input::ClearVisible => {
                 if let Some(carried) = self
                     .current
-                    .as_mut()
+                    .live_mut()
                     .and_then(|run| run.key_digest.as_mut())
                 {
                     carried.revoked = true;
@@ -1611,7 +1722,7 @@ impl Coordinator {
             Input::ShowScreenOff => {
                 if let Some(carried) = self
                     .current
-                    .as_mut()
+                    .live_mut()
                     .and_then(|run| run.key_digest.as_mut())
                 {
                     carried.revoked = true;
@@ -1619,7 +1730,7 @@ impl Coordinator {
                 for (id, recipient) in self
                     .ending
                     .iter()
-                    .chain(&self.current)
+                    .chain(self.current.owned())
                     .filter_map(|run| Some((run.id, run.picture_recipient.clone()?)))
                     .collect::<Vec<_>>()
                 {
@@ -1645,6 +1756,9 @@ impl Coordinator {
         }
         self.drawing_settle(&mut effects);
         self.begin_turns(&mut effects);
+        // A later handler may have removed the last unwritten ending without settling it
+        // (a deleted thread, a failed write), so promotion is re-checked, not only told.
+        self.promote_repeat(&mut effects);
         self.release_model_reads(&mut effects);
         self.retry_with(&mut effects);
         self.arm_retry(&mut effects);
@@ -1653,6 +1767,19 @@ impl Coordinator {
 
     /// A run's turn is stored: its first round's context is built, unless it already ended.
     fn turn_stored(&mut self, run: RunId, effects: &mut Vec<Effect>) -> Result<(), Stale> {
+        if self
+            .current
+            .repeat()
+            .is_some_and(|repeat| repeat.run == run)
+        {
+            let repeat = self.current.repeat_mut().expect("checked above");
+            if repeat.begin.is_some() || repeat.stored {
+                return Err(Stale);
+            }
+            repeat.stored = true;
+            self.admit_stored_repeat(effects);
+            return Ok(());
+        }
         let found = self.find(run)?;
         if found.begin.is_some() || found.turn_stored {
             return Err(Stale);
@@ -1667,6 +1794,129 @@ impl Coordinator {
         }
         self.build(run, 1, effects);
         Ok(())
+    }
+
+    /// The store accepted a repeat's begin: stop the run it replaces, then start the repeat
+    /// once that outcome is queued.
+    fn admit_stored_repeat(&mut self, effects: &mut Vec<Effect>) {
+        if self.current.repeat().is_some_and(|repeat| repeat.doomed) {
+            self.promote_repeat(effects);
+            return;
+        }
+        if let Some(live) = self.detach() {
+            let end = RunEnd::Interrupted(Interruption::Replaced);
+            self.end(live, end, None, Notify::Shell, effects);
+        }
+        self.promote_repeat(effects);
+    }
+
+    /// Starts a stored repeat once nothing it replaces is unwritten, or answers a doomed one.
+    fn promote_repeat(&mut self, effects: &mut Vec<Effect>) {
+        let Some(repeat) = self.current.repeat() else {
+            return;
+        };
+        if !repeat.stored {
+            return;
+        }
+        if repeat.doomed {
+            let Some((live, repeat)) = self.current.take_repeat() else {
+                return;
+            };
+            if let Some(live) = live {
+                self.current.set(owner::Current::Live(live));
+            }
+            effects.push(Effect::Control(ControlToShell::TurnRefused {
+                turn: repeat.turn,
+                thread: Some(repeat.thread),
+                reason: None,
+            }));
+            if repeat.begin.is_none() {
+                // Its begin may be in the store, and a delete that fails leaves its row:
+                // settle it durably, as its thread's hidden answer would.
+                let deleted = RunEnd::Interrupted(Interruption::Deleted);
+                self.repeat_ending(&repeat, deleted, effects);
+            }
+            return;
+        }
+        if self.current.live().is_some()
+            || self
+                .ending
+                .iter()
+                .any(|ended| ended.ending.as_ref().is_some_and(|ending| !ending.written))
+        {
+            return;
+        }
+        let Some((_, repeat)) = self.current.take_repeat() else {
+            return;
+        };
+        self.cancel_job(effects);
+        let origin = kumochi_protocol::message::RunOrigin::Typed { turn: repeat.turn };
+        let control = ReadControl::new(Instant::now() + self.tuning.wall_clock);
+        let finding =
+            (*self.claude_code() == Availability::Finding).then_some(availability::Finding::Due);
+        let mut arrived = self.arrived_now();
+        // The store bound the thread to the tag the begin carried, so the run reads that one.
+        arrived.set(
+            kumochi_protocol::message::ConnectionKind::LocalChat,
+            repeat.local,
+        );
+        let run = self.begun(Begun {
+            run: repeat.run,
+            thread: repeat.thread,
+            begin: None,
+            arrived,
+            control,
+            hold: None,
+            screen: None,
+            finding,
+        });
+        self.current.set(owner::Current::Live(run));
+        self.named(repeat.run, repeat.thread, origin, effects);
+        self.build(repeat.run, 1, effects);
+    }
+
+    /// Keeps a store-only ending for a repeat whose begin was sent, without building or naming
+    /// its run: its turn is answered and its row gets the outcome, even when nothing else will
+    /// reach it. Never runs the live drawing teardown, which a never-built run has no share of.
+    fn repeat_ending(
+        &mut self,
+        repeat: &owner::Repeat,
+        outcome: RunEnd,
+        effects: &mut Vec<Effect>,
+    ) {
+        let mut arrived = self.arrived_now();
+        arrived.set(
+            kumochi_protocol::message::ConnectionKind::LocalChat,
+            repeat.local,
+        );
+        let mut run = self.begun(Begun {
+            run: repeat.run,
+            thread: repeat.thread,
+            begin: None,
+            arrived,
+            control: ReadControl::new(Instant::now() + self.tuning.wall_clock),
+            hold: None,
+            screen: None,
+            finding: None,
+        });
+        run.turn_stored = repeat.stored;
+        run.ending = Some(Ending {
+            outcome,
+            revealed: None,
+            notify: Notify::Nobody,
+            failed: false,
+            written: false,
+            clear: None,
+            trimmed: false,
+            deferred_data: false,
+            quieting: false,
+            stored: false,
+            drew_nothing: false,
+            unnamed: true,
+        });
+        let id = run.id;
+        self.ending.push(run);
+        self.settle(id, effects);
     }
 
     /// A run's outcome is stored: it leaves the ending list, and the shell hears Done, unless its
@@ -1766,7 +2016,6 @@ impl Coordinator {
         )
     }
 
-    #[expect(clippy::too_many_lines, reason = "one run's whole starting state")]
     fn start_turn(
         &mut self,
         origin: kumochi_protocol::message::RunOrigin,
@@ -1780,6 +2029,10 @@ impl Coordinator {
             screen,
             typed,
         } = start;
+        debug_assert!(
+            self.current.repeat().is_none(),
+            "a start while a repeat is admitting loses its answer"
+        );
         self.cancel_job(effects);
         let replaced = self.detach().map(|current| {
             let replaced = WorkingTask {
@@ -1851,12 +2104,61 @@ impl Coordinator {
         };
         let finding = (hold.is_none() && *self.claude_code() == Availability::Finding)
             .then_some(availability::Finding::Due);
-        self.current = Some(Run {
+        let started = self.begun(Begun {
+            run,
+            thread,
+            begin: Some(begin),
+            arrived,
+            control,
+            hold,
+            screen,
+            finding,
+        });
+        self.current.set(owner::Current::Live(started));
+        self.begin_turns(effects);
+        self.named(run, thread, origin, effects);
+        run
+    }
+
+    /// Names a run to the shell and arms its deadline.
+    fn named(
+        &mut self,
+        run: RunId,
+        thread: ThreadId,
+        origin: kumochi_protocol::message::RunOrigin,
+        effects: &mut Vec<Effect>,
+    ) {
+        effects.push(Effect::Control(ControlToShell::RunState {
+            run,
+            thread,
+            phase: Phase::Thinking,
+            error: None,
+            origin: Some(origin),
+        }));
+        effects.push(Effect::ArmDeadline {
+            run,
+            after: self.tuning.wall_clock,
+        });
+    }
+
+    /// A run's state at its start: `begin` is its turn's write, absent once the store has it.
+    fn begun(&mut self, state: Begun) -> Run {
+        let Begun {
+            run,
+            thread,
+            begin,
+            arrived,
+            control,
+            hold,
+            screen,
+            finding,
+        } = state;
+        Run {
             control: crate::recall::control::CancelOnDrop(control),
             id: run,
             thread,
-            turn_stored: false,
-            begin: Some(begin),
+            turn_stored: begin.is_none(),
+            begin,
             answering: false,
             unstored: ReplyText::default(),
             gate: gate::ReplyGate::default(),
@@ -1905,20 +2207,7 @@ impl Coordinator {
                 .map(|(rate, generation, mode)| {
                     crate::voice::reply::Reply::new(run, rate, generation, mode)
                 }),
-        });
-        self.begin_turns(effects);
-        effects.push(Effect::Control(ControlToShell::RunState {
-            run,
-            thread,
-            phase: Phase::Thinking,
-            error: None,
-            origin: Some(origin),
-        }));
-        effects.push(Effect::ArmDeadline {
-            run,
-            after: self.tuning.wall_clock,
-        });
-        run
+        }
     }
 
     /// Queues held turns whose older runs all have their outcomes queued, so the store keeps a
@@ -1931,12 +2220,18 @@ impl Coordinator {
             .filter(|ended| ended.ending.as_ref().is_some_and(|ending| !ending.written))
             .map(|ended| ended.id)
             .min();
-        for run in self.ending.iter_mut().chain(self.current.as_mut()) {
+        for run in self.ending.iter_mut().chain(self.current.owned_mut()) {
             if oldest_unwritten.is_none_or(|oldest| run.id <= oldest)
                 && let Some(begin) = run.begin.take()
             {
                 effects.push(Effect::Store(begin));
             }
+        }
+        if let Some(repeat) = self.current.repeat_mut()
+            && oldest_unwritten.is_none_or(|oldest| repeat.run <= oldest)
+            && let Some(begin) = repeat.begin.take()
+        {
+            effects.push(Effect::Store(begin));
         }
     }
 
@@ -1949,6 +2244,22 @@ impl Coordinator {
         reason: Option<UserError>,
         effects: &mut Vec<Effect>,
     ) -> Result<(), Stale> {
+        if self
+            .current
+            .repeat()
+            .is_some_and(|repeat| repeat.run == run)
+        {
+            let (live, repeat) = self.current.take_repeat().expect("checked above");
+            if let Some(live) = live {
+                self.current.set(owner::Current::Live(live));
+            }
+            effects.push(Effect::Control(ControlToShell::TurnRefused {
+                turn: repeat.turn,
+                thread: Some(repeat.thread),
+                reason,
+            }));
+            return Ok(());
+        }
         if self.find(run)?.begin.is_some() {
             return Err(Stale);
         }
@@ -2118,6 +2429,7 @@ impl Coordinator {
             quieting,
             stored: false,
             drew_nothing,
+            unnamed: false,
         });
         let id = run.id;
         self.ending.push(run);
@@ -2167,6 +2479,7 @@ impl Coordinator {
             self.data_end(run, thread, effects);
         }
         effects.push(Effect::Store(op));
+        self.promote_repeat(effects);
     }
 
     /// Tells the shell a run ended: its terminal phase on the control pipe, and the end of its
@@ -2178,7 +2491,7 @@ impl Coordinator {
 
     fn current(&mut self, run: RunId) -> Result<&mut Run, Stale> {
         self.current
-            .as_mut()
+            .live_mut()
             .filter(|current| current.id == run)
             .ok_or(Stale)
     }
@@ -2190,10 +2503,10 @@ impl Coordinator {
 
     /// Takes the current run, its launch's binding revoked before it leaves, whatever ends it.
     fn detach(&mut self) -> Option<Run> {
-        if let Some(current) = &mut self.current {
+        if let Some(current) = self.current.live_mut() {
             current.mcp_authority = None;
         }
-        self.current.take()
+        self.current.take_live()
     }
 
     fn ending_at(&self, run: RunId) -> Result<usize, Stale> {
@@ -2207,9 +2520,13 @@ impl Coordinator {
     fn find(&mut self, run: RunId) -> Result<&mut Run, Stale> {
         if self
             .current
-            .as_ref()
-            .is_some_and(|current| current.id == run)
+            .repeat()
+            .is_some_and(|repeat| repeat.run == run)
         {
+            // A repeat's run is built at promotion, so nothing of it is here yet.
+            return Err(Stale);
+        }
+        if self.current.live().is_some_and(|current| current.id == run) {
             return self.current(run);
         }
         let at = self.ending_at(run)?;

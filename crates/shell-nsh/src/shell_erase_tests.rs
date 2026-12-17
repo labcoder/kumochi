@@ -17,7 +17,7 @@ use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::wanted::{Front, PeekEvent};
 use kumochi_shell_core::runs::{EraseStatus, Maintenance, Models, Notice};
 use kumochi_shell_core::settings::{AppearanceChange, Update};
-use nsh_core::element::{Component, IntoElement, NoEvent, Root, Scope};
+use nsh_core::element::{Component, IntoElement, NoEvent, Root, Scope, signal};
 use nsh_core::{
     AccessibilityRole, ApproxTextEngine, Core, EventKind, EventPayload, KeyEvent, MountItem,
     NodeId, Points, PressEvent, ROOT_ID, Size,
@@ -182,6 +182,7 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
                 .child(settings_view::content(
                     settings,
                     || kumochi_shell_core::presence::navigation::Section::Privacy,
+                    signal(None),
                     (px(160.0), settings_view::section_refs()),
                     |_| {},
                     |_, _| {},

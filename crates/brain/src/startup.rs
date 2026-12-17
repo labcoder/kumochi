@@ -243,7 +243,7 @@ impl Lifecycle {
                 })?;
         let stages = &mut self.stages;
         if SCOPED_GATE {
-            native_workers::kernel_contained(mode)?;
+            native_workers::contained(mode, crate::platform::ContainmentTier::Kernel)?;
             stages.jobs = Some(Arc::new(Job::new().map_err(BrainError::Helpers)?));
             checkpoint(Checkpoint::Helpers, stages)?;
             return Ok(self);

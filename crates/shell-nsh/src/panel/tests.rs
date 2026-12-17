@@ -4,7 +4,7 @@ use std::task::{Context, Poll, Waker};
 use kumochi_protocol::message::{DockEdge, DockPosition, KumoRate};
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::presence::geometry::Position;
-use kumochi_shell_core::presence::navigation::{Intent, Section, SettingsTarget};
+use kumochi_shell_core::presence::navigation::{Intent, Row, Section, SettingsTarget};
 use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::settings::{AppearanceChange, Settings as Prefs, Update};
 #[cfg(windows)]
@@ -89,6 +89,7 @@ fn header_navigation_waits_for_activation_and_drops_older_window_callbacks() {
     let retired = Header {
         navigation: nav,
         admitted: signal(false),
+        row: signal(None),
         targets: None,
     };
     panel.window_life.set(Some(2));
@@ -117,6 +118,7 @@ fn header_navigation_waits_for_activation_and_drops_older_window_callbacks() {
     let replacement = Header {
         navigation: signal(Navigation::default()),
         admitted: signal(false),
+        row: signal(None),
         targets: None,
     };
     let (_arrival, _stopped) = panel.begin(3, now);
@@ -165,6 +167,7 @@ fn reopening_the_same_window_returns_to_chat_and_requires_fresh_admission() {
     let header = Header {
         navigation: nav,
         admitted: signal(false),
+        row: signal(None),
         targets: None,
     };
     panel.header.set(Some(header));
@@ -651,6 +654,20 @@ fn bare_position_prefs<const CUSTOM_POSITION: bool>() -> Prefs {
     prefs
 }
 
+fn drive_bare_warning(screen: Signal<Screen>) {
+    let (send, replies) = async_channel::bounded(1);
+    WARNING_REPLIES.replace(Some(send));
+    drop(nsh_core::element::spawn(async move {
+        while replies.recv().await.is_ok() {
+            screen.update(|s| {
+                let warning = &mut std::sync::Arc::make_mut(&mut s.general).quit_warning;
+                warning.pending = false;
+                warning.error = Some(kumochi_protocol::message::ErrorKey::SettingsRefused.into());
+            });
+        }
+    }));
+}
+
 fn drive_bare_position(screen: Signal<Screen>, mut prefs: Prefs) {
     if let Some(updates) = POSITION_UPDATES.take() {
         spawn(async move {
@@ -720,18 +737,7 @@ impl<
             ..Screen::default()
         });
         if WARNING {
-            let (send, replies) = async_channel::bounded(1);
-            WARNING_REPLIES.replace(Some(send));
-            drop(nsh_core::element::spawn(async move {
-                while replies.recv().await.is_ok() {
-                    screen.update(|s| {
-                        let warning = &mut std::sync::Arc::make_mut(&mut s.general).quit_warning;
-                        warning.pending = false;
-                        warning.error =
-                            Some(kumochi_protocol::message::ErrorKey::SettingsRefused.into());
-                    });
-                }
-            }));
+            drive_bare_warning(screen);
         }
         drive_bare_position(screen, prefs);
         let settings = Settings {
@@ -760,6 +766,7 @@ impl<
         settings_view::content(
             settings,
             move || section.get(),
+            signal(None),
             (px(160.0), refs),
             move |target| {
                 section.set(target);
@@ -846,11 +853,18 @@ impl<const OFFLINE: bool, const DEBT: u8> Component for OfferedPrivacy<OFFLINE, 
             }),
             ..Settings::new(crate::platform::shortcut_section)
         };
+        let row = signal(None);
         settings_view::content(
             settings,
             || Section::Privacy,
+            row,
             (px(160.0), settings_view::section_refs()),
-            |_| {},
+            move |target| {
+                // A Settings link asks for its row; this fixture asks when Privacy is picked.
+                if target == Section::Privacy {
+                    row.set(Some(Row::ShowScreen));
+                }
+            },
             |generation, press| {
                 if let settings_view::PreferencePress::Privacy(press) = press {
                     PRIVACY_PRESSES.with(|all| all.borrow_mut().push((generation, press)));
@@ -2291,6 +2305,7 @@ impl Component for DeletingSettings {
         settings_view::content(
             settings,
             || Section::Privacy,
+            signal(None),
             (px(160.0), settings_view::section_refs()),
             |_| {},
             |_, _| {},
@@ -3367,6 +3382,31 @@ fn privacy_shows_paper_s_rows_and_its_switch_sends_under_its_settings_view() {
     );
 }
 
+/// A row target focuses the row's control. The reveal it also asks for is nsh's to project onto
+/// the scroll view, which moves nothing while the row shows. Mutation: leave the focus out of
+/// the landing effect.
+#[test]
+fn a_row_target_focuses_its_control() {
+    let (mut core, items) = mount::<OfferedPrivacy>();
+    let switch = labelled(&items, "Kumo can see what you see");
+    assert!(
+        !items.iter().any(|item| matches!(
+            item, MountItem::Command { id, command: Command::Focus } if *id == switch
+        )),
+        "nothing focuses the switch before the landing"
+    );
+    activate_tab(&mut core, labelled(&items, "Privacy"));
+    core.commit().expect("the first landing");
+    activate_tab(&mut core, labelled(&items, "Privacy"));
+    let items = core.commit().expect("the landing").items;
+    assert!(
+        items.iter().any(|item| matches!(
+            item, MountItem::Command { id, command: Command::Focus } if *id == switch
+        )),
+        "the switch takes the focus"
+    );
+}
+
 /// Clear asks first: its question takes the focus on Cancel, and only its own final button sends
 /// the press, under the opening the question was asked in.
 #[test]
@@ -3481,6 +3521,7 @@ impl Component for AboutPage {
         settings_view::content(
             settings,
             || Section::About,
+            signal(None),
             (px(160.0), settings_view::section_refs()),
             |_| {},
             |generation, press| {
@@ -3581,6 +3622,7 @@ impl<const WHERE: u8> Component for EraseHelp<WHERE> {
             settings_view::content(
                 settings,
                 || Section::Privacy,
+                signal(None),
                 (px(160.0), settings_view::section_refs()),
                 |_| {},
                 |_, _| {},

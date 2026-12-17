@@ -74,7 +74,7 @@ fn a_refused_send_and_stop_it_gives_its_words_back_only_unclaimed() {
             "{frame:?}"
         );
         assert_eq!(
-            runs.refused(1, Some(ThreadId(3)))
+            runs.refused(1, Some(ThreadId(3)), None)
                 .map(|t| t.as_str().to_owned()),
             (!claim).then(|| "stop it".to_owned()),
             "claimed: {claim}"

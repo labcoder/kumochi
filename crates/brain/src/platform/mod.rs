@@ -76,6 +76,14 @@ impl crate::startup::parent_bound::AdmissionPair for InheritedPair {
         async move { match keyed.0 {} }
     }
 
+    fn closed(pair: &Self) -> bool {
+        match pair.0 {}
+    }
+
+    fn closed_greeted(greeted: &Self) -> bool {
+        match greeted.0 {}
+    }
+
     fn cell(greeted: &Self) -> tokio::sync::watch::Receiver<bool> {
         match greeted.0 {}
     }
@@ -97,6 +105,10 @@ impl crate::startup::parent_bound::AdmissionPair for InheritedPair {
 
 #[cfg(target_os = "macos")]
 pub(crate) use unix::pair::InheritedPair;
+
+/// Tests drive the real inherited pair, SIGPIPE suppression included, without the Mac's entry.
+#[cfg(all(test, unix))]
+pub(crate) use unix::pair::inherited;
 
 /// Readies a parent-bound process before admission; only macOS starts one.
 #[cfg(not(target_os = "macos"))]
@@ -168,6 +180,10 @@ impl InstanceLock {
     }
 
     pub(crate) fn store_observed(&self, _: &std::path::Path) -> bool {
+        match *self {}
+    }
+
+    pub(crate) fn helpers_lock(&self) -> std::io::Result<std::fs::File> {
         match *self {}
     }
 }
@@ -454,6 +470,8 @@ pub(crate) use pipe::{BridgeConnectError, ClientRefused};
 pub(crate) use pipe::{PipeClient, bridge_peer, client_image, open_bridge, shell_connection};
 #[cfg(not(windows))]
 pub use pipe::{PipeServer, create_owner_only, session_id};
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use process::KillRefused;
 #[cfg(all(target_os = "macos", debug_assertions, feature = "test-support"))]
 pub use process::group_parent_fixture;
 pub(crate) use process::spawn_if;
@@ -461,6 +479,7 @@ pub use process::{
     ChildPipes, Container, Containment, ContainmentTier, Helper, Job, Launch, Spawned, Stdio,
     containment, launch_detached, spawn, system_env,
 };
+pub(crate) use process::{HelpersJob, admit_helpers};
 pub(crate) use protected::{
     Left, PartialFile, Untrusted, check_model_final, create_model_dir, create_model_write,
     discard_model, discard_model_partial, hold_chain, hold_model_chain, hold_model_creation,

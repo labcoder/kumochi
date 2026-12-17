@@ -25,16 +25,16 @@ fn keyed_refusals_shrink_only_the_deletion_prefixes_that_include_them() {
         }
         submit(&mut runs);
         for (turn, target) in [(1, None), (3, main)] {
-            runs.refused(turn, target);
+            runs.refused(turn, target, None);
             assert!(!runs.select_thread(Some(inner)));
             assert!(!runs.select_thread(Some(outer)));
         }
         for _ in 0..2 {
-            runs.refused(first, main);
+            runs.refused(first, main, None);
             assert_eq!(runs.select_thread(Some(inner)), first == 1);
             assert!(!runs.select_thread(Some(outer)));
         }
-        runs.refused(3 - first, main);
+        runs.refused(3 - first, main, None);
         assert!(runs.select_thread(Some(inner)));
         assert!(runs.select_thread(Some(outer)));
     }
@@ -188,7 +188,7 @@ fn a_refusal_consumes_one_cancelled_turn_and_nothing_else() {
     submit(&mut runs);
     submit(&mut runs);
     assert_eq!(runs.stop().run, None, "no run is named yet");
-    runs.refused(1, Some(ThreadId(1)));
+    runs.refused(1, Some(ThreadId(1)), None);
     assert!(!runs.working(), "the turn left is cancelled too");
     assert_eq!(
         state(
@@ -223,7 +223,7 @@ fn a_refusal_consumes_one_selection_pending() {
     let mut runs = connected();
     submit(&mut runs);
     runs.select_thread(None);
-    runs.refused(1, Some(ThreadId(1)));
+    runs.refused(1, Some(ThreadId(1)), None);
     assert_eq!(submit(&mut runs), None);
     state(
         &mut runs,
@@ -244,7 +244,7 @@ fn a_refusal_leaves_the_target_and_its_durability_alone() {
     let mut runs = connected();
     runs.select_thread(Some(ThreadId(9)));
     submit(&mut runs);
-    runs.refused(1, Some(ThreadId(9)));
+    runs.refused(1, Some(ThreadId(9)), None);
     assert!(!runs.working());
     assert_eq!(target_after_new_brain(&mut runs), Some(ThreadId(9)));
 
@@ -259,11 +259,11 @@ fn a_refusal_leaves_the_target_and_its_durability_alone() {
         Some(RunOrigin::Typed { turn: 1 }),
     );
     submit(&mut runs);
-    runs.refused(2, Some(ThreadId(7)));
+    runs.refused(2, Some(ThreadId(7)), None);
     assert_eq!(target_after_new_brain(&mut runs), Some(ThreadId(1)));
 
     let mut runs = connected();
-    runs.refused(1, Some(ThreadId(9)));
+    runs.refused(1, Some(ThreadId(9)), None);
     assert!(runs.select_thread(Some(ThreadId(9))));
     assert_eq!(submit(&mut runs), Some(ThreadId(9)));
     state(

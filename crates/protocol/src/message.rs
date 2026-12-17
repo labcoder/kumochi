@@ -60,7 +60,8 @@ pub use pages::{
 };
 pub use scenes::{
     MAX_SCENE_LOG_ENTRIES, MAX_SCENE_SNAPSHOT_BYTES, MAX_SCENE_STAGING_BYTES, SceneCut, SceneCuts,
-    SceneDataError, SceneDescriptorV1, SceneFailure, SceneHeader, SceneSnapshotChunk,
+    SceneDataError, SceneDescriptorV1, SceneFailure, SceneHeader, ScenePreviewChunk,
+    SceneSnapshotChunk,
 };
 pub use settings::{
     AppearanceSettings, AssistantName, Backdrop, DEFAULT_HOLD_TO_TALK, DEFAULT_SCREEN_HOLDS,
@@ -793,6 +794,9 @@ pub enum ControlToShell {
         turn: u32,
         /// The thread the submit named.
         thread: Option<ThreadId>,
+        /// Why, when the brain can say: an admitted repeat the store refused, or whose thread
+        /// was deleted. `None` for a submit refused before a run.
+        reason: Option<UserError>,
     },
     /// The settings: once per connection before `Scenes`, once per
     /// [`ControlToBrain::Settings`] from this connection, in order, and after a change an earlier
@@ -1225,6 +1229,16 @@ pub enum DataToBrain {
         /// A confirmed replacement of one working task, as [`DataToBrain::ReplaceTask`]'s.
         working: Option<WorkingTask>,
     },
+    /// Read one stored scene of `thread` to show it again in history, answered by
+    /// [`DataToShell::ScenePreview`] parts under this request. Appended.
+    ScenePreviewRequest {
+        /// Counted up by the shell on each connection; one preview is outstanding at a time.
+        request: u32,
+        /// The thread whose history holds the scene.
+        thread: ThreadId,
+        /// The scene, as a history row's [`SceneId`] names it.
+        scene: SceneId,
+    },
 }
 
 /// A reply's expression, separate from the app's operational status.
@@ -1465,6 +1479,27 @@ pub enum DataToShell {
         /// The page, or that its seek's list changed.
         result: TaskResult,
     },
+    /// One part of a stored scene read for history, answering a
+    /// [`DataToBrain::ScenePreviewRequest`] with that request. Parts arrive in ordinal order;
+    /// a reader installs nothing until `last`, and installs the replayed final still, never
+    /// animating the steps a cut discarded.
+    ScenePreview {
+        /// Echoed from the request; a part of a superseded request is dropped.
+        request: u32,
+        /// The thread the scene belongs to.
+        thread: ThreadId,
+        /// The part, or why nothing can be shown.
+        part: ScenePreviewPart,
+    },
+}
+
+/// One part of [`DataToShell::ScenePreview`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ScenePreviewPart {
+    /// A piece of the scene's settled log, its header and descriptor only in ordinal zero.
+    Chunk(ScenePreviewChunk),
+    /// The scene can't be shown again; no part follows.
+    Refused,
 }
 
 #[cfg(test)]
@@ -1916,6 +1951,100 @@ mod tests {
         assert_eq!(
             postcard::from_bytes::<DataToBrain>(&bytes).expect("decodes"),
             largest
+        );
+    }
+
+    /// Appended after `AskAbout` and after `TaskPage`, so the older tags keep theirs.
+    #[test]
+    fn the_scene_preview_pair_appends_to_both_data_tags() {
+        use std::sync::Arc;
+
+        use kumochi_scene::SceneEvent;
+
+        use super::{
+            SceneDataError, SceneDescriptorV1, ScenePreviewChunk, ScenePreviewPart,
+            SceneSnapshotChunk,
+        };
+
+        let encode = |message: &DataToBrain| postcard::to_allocvec(message).expect("encodes");
+        assert_eq!(
+            encode(&DataToBrain::ScenePreviewRequest {
+                request: 1,
+                thread: ThreadId(2),
+                scene: SceneId(3),
+            }),
+            [13, 1, 2, 3]
+        );
+        let chunk = |header| SceneSnapshotChunk {
+            scene: SceneId(3),
+            revision: 1,
+            ordinal: 0,
+            header,
+            events: kumochi_scene::text::Bounded::new(vec![SceneEvent::Step {
+                revision: 1,
+                step: Arc::new(
+                    serde_json::from_value(serde_json::json!({
+                        "id":"one","put":[{"shape":{"id":"object","kind":"rect","box":[0,0,1,1]}}]
+                    }))
+                    .expect("step"),
+                ),
+            }])
+            .expect("events"),
+            last: true,
+        };
+        let header = serde_json::from_value(serde_json::json!({
+            "begin": {"v":1,"scene":"one","surface":"overlay","alt":"alt"},
+            "layout_version":2
+        }))
+        .expect("header");
+        let chunk = chunk(Some(header));
+        let described = |scene, revision: u32| {
+            let entries = u16::try_from(revision).expect("a small revision");
+            SceneDescriptorV1::new(SceneId(scene), revision, 1, entries)
+        };
+        let descriptor = described(3, 1).expect("descriptor");
+        for wrong in [
+            None,
+            Some(described(4, 1).expect("another scene")),
+            Some(described(3, 2).expect("another revision")),
+        ] {
+            assert_eq!(
+                ScenePreviewChunk::new(wrong, chunk.clone()),
+                Err(SceneDataError::Chunk),
+                "{wrong:?}"
+            );
+        }
+        let later = SceneSnapshotChunk {
+            ordinal: 1,
+            header: None,
+            ..chunk.clone()
+        };
+        assert_eq!(
+            ScenePreviewChunk::new(Some(descriptor), later),
+            Err(SceneDataError::Chunk),
+            "a descriptor rides in chunk zero only"
+        );
+        let reply = DataToShell::ScenePreview {
+            request: 1,
+            thread: ThreadId(2),
+            part: ScenePreviewPart::Chunk(
+                ScenePreviewChunk::new(Some(descriptor), chunk).expect("chunk zero"),
+            ),
+        };
+        let bytes = postcard::to_allocvec(&reply).expect("encodes");
+        assert_eq!(bytes[0], 30, "appended after every earlier shell tag");
+        assert_eq!(
+            postcard::from_bytes::<DataToShell>(&bytes).expect("decodes"),
+            reply
+        );
+        assert_eq!(
+            postcard::to_allocvec(&DataToShell::ScenePreview {
+                request: 1,
+                thread: ThreadId(2),
+                part: ScenePreviewPart::Refused,
+            })
+            .expect("encodes"),
+            [30, 1, 2, 1]
         );
     }
 

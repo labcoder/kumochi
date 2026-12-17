@@ -98,6 +98,7 @@ fn refused(chat: &mut Opened, turn: u32, thread: u64) {
         generation: 1,
         turn,
         thread: Some(ThreadId(thread)),
+        reason: None,
     });
 }
 

@@ -16,6 +16,8 @@ pub(crate) enum Begun {
     Stored,
     /// The event can't be repeated that way now; nothing was written.
     Unrepeatable,
+    /// The local task is bound to another server; nothing was written.
+    LocalMoved,
     /// The local task wouldn't take the turn under that server; nothing was written.
     LocalRefused,
 }
@@ -74,10 +76,12 @@ impl Store {
         let Some(text) = repeatable(&tx, thread, event, how)? else {
             return Ok(Begun::Unrepeatable);
         };
-        if let Some(tag) = local
-            && !super::threads::bind_local(&tx, thread, tag)?
-        {
-            return Ok(Begun::LocalRefused);
+        if let Some(tag) = local {
+            match super::threads::bind_local(&tx, thread, tag)? {
+                super::threads::LocalBind::Bound => {}
+                super::threads::LocalBind::Moved => return Ok(Begun::LocalMoved),
+                super::threads::LocalBind::Refused => return Ok(Begun::LocalRefused),
+            }
         }
         insert_turn(&tx, (thread, run, replaced), &text, None, now_ms())?;
         tx.execute(

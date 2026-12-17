@@ -6,9 +6,9 @@ use kumochi_protocol::message::GestureId;
 use super::{Device, Source};
 use crate::platform::macos::microphone::fake::{FRAMES, Fake, STREAM};
 use crate::platform::macos::permission::Permission;
-use crate::platform::macos::ring::{Produced, Stamp};
 use crate::platform::microphone::stream::Stream;
 use crate::platform::microphone::{CollectionGate, Format, Generation, MicError, Sample};
+use crate::platform::unix::ring::{Produced, Stamp};
 
 fn hold() -> (CollectionGate, Generation, Arc<AtomicBool>) {
     let gate = CollectionGate::default();

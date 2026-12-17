@@ -5,6 +5,7 @@
 use std::ffi::c_void;
 
 use kumochi_protocol::constants::ProductIdentity;
+use kumochi_shell_core::strings::Text;
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, WIN32_ERROR};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ, RegDeleteKeyValueW,
@@ -12,13 +13,20 @@ use windows::Win32::System::Registry::{
 };
 use windows::core::HSTRING;
 
-use crate::platform::{Login, LoginChange, LoginState, login_state};
+use crate::platform::{Login, LoginChange, LoginState, LoginWords, login_state};
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
 impl Login for super::Windows {
     const LOGIN: bool = !kumochi_protocol::constants::SCOPED_GATE;
+
+    const WORDS: LoginWords = LoginWords {
+        label: Text::SettingsOpenAtLoginWindows,
+        refused: Text::SettingsLoginRefusedWindows,
+        held: Text::SettingsLoginStartupApps,
+        unread: Text::SettingsLoginUnreadWindows,
+    };
 
     fn login() -> Option<LoginState> {
         Entry::user().state(&command()?)

@@ -135,6 +135,7 @@ fn refused(thread: Option<ThreadId>) -> Vec<Effect> {
     vec![Effect::Control(ControlToShell::TurnRefused {
         turn: 1,
         thread,
+        reason: None,
     })]
 }
 
@@ -219,6 +220,7 @@ fn replacement_spends_consent_without_stopping_until_fresh_valid_input() {
         vec![Effect::Control(ControlToShell::TurnRefused {
             turn,
             thread: None,
+            reason: None,
         })]
     };
 
@@ -688,6 +690,86 @@ const ERASE: crate::coordinator::EraseKey = crate::coordinator::EraseKey {
     models: crate::erase::Models::Remove,
 };
 
+/// History reads a thread no delete, Clear or erase owns, and refuses a finished read one began
+/// meanwhile. Mutations: drop either refusal check.
+#[test]
+fn a_history_preview_is_refused_while_a_delete_clear_or_erase_owns_its_thread() {
+    let key = crate::coordinator::PageKey::for_tests(1, 3);
+    let scene = SceneId(5);
+    let read = |thread| Input::ReadScenePreview {
+        key: key.clone(),
+        thread,
+        scene,
+    };
+    let finished = |thread| Input::ScenePreviewRead {
+        key: key.clone(),
+        thread,
+        chunks: Ok(Vec::new()),
+    };
+    let refused = Ok(vec![Effect::ScenePreview {
+        key: key.clone(),
+        chunks: Err(()),
+    }]);
+    let mut core = Coordinator::new(MAIN, U, RunId(9), Vec::new());
+    assert_eq!(
+        core.handle(read(U)),
+        Ok(vec![Effect::Store(StoreOp::ReadScenePreview {
+            key: key.clone(),
+            thread: U,
+            scene,
+        })])
+    );
+    core.handle(delete(U, 0)).unwrap();
+    assert_eq!(core.handle(read(U)), refused);
+    assert_eq!(core.handle(finished(U)), refused);
+    assert_eq!(
+        core.handle(finished(MAIN)),
+        Ok(vec![Effect::ScenePreview {
+            key: key.clone(),
+            chunks: Ok(Vec::new()),
+        }])
+    );
+    core.handle(answer(U, Deleted::Hidden, None)).unwrap();
+    assert_eq!(
+        core.handle(finished(U)),
+        Ok(vec![Effect::ScenePreview {
+            key: key.clone(),
+            chunks: Ok(Vec::new()),
+        }]),
+        "answered, the delete owns it no longer"
+    );
+    core.clear_main(CLEAR, 0);
+    assert_eq!(core.handle(read(MAIN)), refused);
+    core.handle(Input::MainChatStored {
+        key: CLEAR,
+        outcome: MainChatStored::Busy,
+    })
+    .unwrap();
+    assert!(core.fence_erase(ERASE));
+    assert_eq!(core.handle(finished(U)), refused);
+}
+
+/// An accepted Clear owns the main history at once: its unfinished previews end before the
+/// store is asked, and a refused Clear ends none. Mutation: drop the retirement.
+#[test]
+fn an_accepted_clear_retires_main_previews_and_a_busy_one_does_not() {
+    let retire = Effect::RetirePreviews { thread: Some(MAIN) };
+    let mut core = Coordinator::new(MAIN, U, RunId(9), Vec::new());
+    let effects = core.clear_main(CLEAR, 0);
+    let retired = effects.iter().position(|effect| *effect == retire);
+    let asked = effects.iter().position(|effect| {
+        *effect
+            == Effect::Store(StoreOp::ClearMain {
+                key: CLEAR,
+                thread: MAIN,
+            })
+    });
+    assert!(retired.is_some() && retired < asked, "{effects:?}");
+    let mut busy = Coordinator::new(MAIN, U, RunId(9), Vec::new());
+    busy.handle(turn(Some(MAIN))).unwrap();
+    assert!(!busy.clear_main(CLEAR, 0).contains(&retire));
+}
+
 #[test]
 fn an_erase_waits_for_a_delete_or_a_clear_in_flight() {
     let mut core = Coordinator::new(MAIN, U, RunId(9), Vec::new());
@@ -730,6 +812,7 @@ fn a_screen_turn_is_counted_and_answered_once_with_its_capture() {
             Effect::Control(ControlToShell::TurnRefused {
                 turn: 2,
                 thread: Some(U),
+                reason: None,
             }),
             Effect::Control(ControlToShell::CaptureFailed {
                 capture_for: CaptureFor::Turn(2),

@@ -298,14 +298,24 @@ was already enqueued.
 
 `DataToBrain::Repeat` sends a stored message again ([ipc](ipc.md#repeating-a-message)). The
 coordinator counts and admits it as a typed turn (`coordinator/delete.rs`): a delete pending or
-fenced, the preview, replacement consent that doesn't match the working task, or any run
-already current answers `TurnRefused` before it gets a run. A repeat never replaces a current
-run: it carries no answer of its own to lose, and stopping another thread's run for a repeat the
-store may refuse would lose that run for nothing. Otherwise it starts a run in the message's
-thread with no words of its own. Its first store op is `StoreOp::BeginRepeat`, so the store
-decides whether the event can be repeated and copies its words ([store](store.md#repeats)). A
-refusal there fails the run with `NotRepeatable`, as a local turn the store refuses fails. A
-repeat carries no screenshot.
+fenced, the preview, replacement consent that doesn't match the working task, a repeat already
+waiting, or a live run in the message's own thread answers `TurnRefused` before it gets a run.
+Otherwise its first store op is `StoreOp::BeginRepeat`, so the store decides whether the event
+can be repeated and copies its words ([store](store.md#repeats)). While another run is live,
+that begin is written first and the run keeps running: the store's answer decides, so a refused
+repeat stops nothing. Once the store accepts it, the live run ends `Interrupted(Replaced)` and
+the repeat is built and named after it, its engine starting only once that outcome is queued.
+A refusal of that written begin answers the turn as a refusal with nothing current
+does: the row reads `NotRepeatable` for a message that can't be repeated. A repeat that
+starts with nothing current is an ordinary turn, so the store's refusal fails its run
+instead. A repeat carries no screenshot.
+
+A hold can't start while a repeat is admitting (`HoldFailure::Busy`), and a pending hold is
+cancelled when a turn takes the owner or the run it would replace moves to another; a run
+that merely ends leaves it pending, and its submit answers a pin that moved. A typed turn is
+refused while a repeat is admitting. A `Stop`
+of the live run ends it, and the admitted repeat still starts; the shell's cancel of its sent
+repeat stops it once it's named.
 
 The shell's half is `Runs::ask_repeat` and `Runs::decide_repeat` (`runs/repeat.rs`). A press asks
 once; a second press while it's asked or sent does nothing. In NativeShell, input custody decides
@@ -317,7 +327,7 @@ first: `Superseded`), that the selection hasn't moved and that the page still of
 (`Unrepeatable`). That last check narrows the case above to a page read before its message was
 repeated. The repeat goes on the submitted turns with no words, so a refusal gives nothing back
 to the box; its run's first state settles it, and a `TurnRefused` leaves its reason on the
-message's row. The store's `NotRepeatable` fails the run, which shows as any other failure does.
+message's row.
 The live `Runs::retry` of a failed run's typed text is separate and unchanged.
 
 ## Ids and staleness
@@ -366,9 +376,11 @@ sequenceDiagram
   whitespace only) starts nothing.
 - **A thread's events stay in run order.** A new turn's write waits until every older run's
   outcome is queued, so a replaced run's last text lands before the new turn and the new engine
-  starts only after its predecessor is stored. The shell still hears the old run's `Interrupted`
-  and the new run's `Thinking` at once. A held turn that is stopped or replaced in turn is
-  still stored, then its outcome, in order.
+  starts only after its predecessor is stored. A repeat admitted behind a live run is the one
+  exception: its begin is written first, so the store can refuse it before that run is stopped,
+  and its build waits until the run it replaces has its outcome queued. The shell still hears
+  the old run's `Interrupted` and the new run's `Thinking` at once. A held turn that is stopped
+  or replaced in turn is still stored, then its outcome, in order.
 - **A step is sent only after it's committed.** When the engine's round completes while a step is
   still in the store, the run ends right after that step is stored and sent.
 - **Data keeps the engine's order.** Text the engine produces after a pending step waits behind
@@ -524,7 +536,10 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   so a later sign-in never answers it: `SignInNeeded` for `ChatGPT`, and `ModelUnavailable` with
   Open Settings for another kind, since a notice's Sign in starts `ChatGPT`'s. Before the
   binding, a change to a kind takes that kind out of the arrival, and the run fails once no kind
-  is left; after it, only a change to the route's own kind matters. A catalog-only change keeps
+  is left. The local kind's arrival tag stays, since only the first build's choice says whether
+  the run was local: a local choice whose server is gone or replaced fails `LocalMoved`, and a
+  run pinned elsewhere is never told it was local. After the binding, only a change to the
+  route's own kind matters. A catalog-only change keeps
   the run. Any other change, a sign-out the account accepted included, cancels the engine and
   fails the run with the reason. Another sign-in on the kind is `SignInNeeded` for `ChatGPT` and
   `ModelUnavailable` with Open Settings for another kind (`Coordinator::refusal`). A held ask for

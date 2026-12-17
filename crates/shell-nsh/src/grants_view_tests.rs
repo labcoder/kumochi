@@ -450,6 +450,7 @@ impl Component for Privacy {
                     settings_view::content(
                         settings,
                         || Section::Privacy,
+                        signal(None),
                         (px(160.0), settings_view::section_refs()),
                         |_| {},
                         |generation, press| {

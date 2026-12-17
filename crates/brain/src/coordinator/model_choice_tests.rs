@@ -296,8 +296,8 @@ async fn a_parked_read_fails_at_its_deadline_and_frees_its_slot() {
     );
 }
 
-/// A read the reader holds past its deadline answers `Failed` once and is cancelled; it keeps
-/// its slot until the reader lets it go, and the late answer is dropped.
+/// A read the reader holds past its deadline answers `Failed` once; it keeps its slot until the
+/// reader lets it go, and the late answer is dropped.
 #[tokio::test(start_paused = true)]
 async fn a_handed_out_read_fails_at_its_deadline_and_holds_its_slot_until_retired() {
     let mut core = fresh();
@@ -312,9 +312,11 @@ async fn a_handed_out_read_fails_at_its_deadline_and_holds_its_slot_until_retire
     );
     tokio::time::advance(READ_TIME).await;
     assert_eq!(core.handle(Input::ModelReadsDue), Ok(vec![refused(1, T)]));
-    assert!(
-        reads[0].control.check().is_err(),
-        "the reader is told to stop"
+    *reads[0].control.test.time.lock().expect("clock") = Some(reads[0].control.end);
+    assert_eq!(
+        reads[0].control.check(),
+        Err(crate::recall::Error::Timeout),
+        "the read's own deadline still stops it"
     );
     assert_eq!(
         core.handle(Input::ModelReadsDue),

@@ -40,6 +40,7 @@ mod supervise;
 mod tap;
 #[cfg(test)]
 mod test_support;
+pub use startup::parent_bound::HELPER_TARGET;
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use startup::parent_bound::fixture::serve_pair_credit_fixture;
 #[cfg_attr(

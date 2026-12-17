@@ -349,6 +349,7 @@ fn delivery_line(
             RepeatRefusal::TaskWorking => Text::ChatRepeatTaskWorking,
             RepeatRefusal::Superseded => Text::ChatRepeatSuperseded,
             RepeatRefusal::Unrepeatable => Text::ChatRepeatRefused,
+            RepeatRefusal::ModelUnavailable => Text::ChatRepeatModelUnavailable,
         })),
         _ => None,
     };
@@ -408,6 +409,7 @@ fn cause(cause: HistoryFailureCause) -> (Text, Option<Text>) {
             Text::ChatCauseClaudeSignedOut,
             Some(Text::AccountSignInAgain),
         ),
+        HistoryFailureCause::LiveBudgetSpent => (Text::ChatCauseLiveBudgetSpent, None),
     }
 }
 

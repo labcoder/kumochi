@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use kumochi_protocol::message::{Backdrop, KumoRate, Look};
-use kumochi_shell_core::presence::navigation::Section;
+use kumochi_shell_core::presence::navigation::{Row, Section};
 use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::settings::{AppearanceChange, AppearanceFields};
 use kumochi_shell_core::strings::Text;
@@ -18,6 +18,7 @@ use nsh_core::element::{
     scroll, view, when,
 };
 use nsh_core::geometry::Axis;
+use nsh_core::{RevealOptions, ScrollAlignment};
 
 use super::erase::Screen;
 use super::shell::chat::pick::PickInput;
@@ -106,6 +107,26 @@ impl Settings {
 
 pub(super) type SectionRefs = [ElementRef; SECTIONS.len()];
 
+/// The controls a Settings row names, by row.
+#[derive(Clone, Copy)]
+struct RowRefs {
+    show_screen: ElementRef,
+}
+
+impl RowRefs {
+    fn new() -> Self {
+        Self {
+            show_screen: element_ref(),
+        }
+    }
+
+    fn get(self, row: Row) -> ElementRef {
+        match row {
+            Row::ShowScreen => self.show_screen,
+        }
+    }
+}
+
 const SECTIONS: [(Section, Text); 8] = [
     (Section::General, Text::General),
     (Section::Appearance, Text::Appearance),
@@ -131,10 +152,15 @@ pub(super) fn focus_section(refs: SectionRefs, section: Section) {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "one arm per Settings section")]
+#[expect(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    reason = "one arm per Settings section, and one input per part the shell wires"
+)]
 pub(super) fn content(
     settings: Settings,
     section: impl Fn() -> Section + Copy + 'static,
+    row: Signal<Option<Row>>,
     sidebar: (impl IntoReactive<nsh_core::element::Length>, SectionRefs),
     select: impl Fn(Section) + Clone + 'static,
     preference: impl Fn(u64, PreferencePress) + Clone + 'static,
@@ -145,6 +171,19 @@ pub(super) fn content(
     ),
 ) -> impl IntoElement {
     let (width, refs) = sidebar;
+    let rows = RowRefs::new();
+    effect(move || {
+        let Some(target) = row.get() else {
+            return;
+        };
+        if !visible() || section() != target.section() {
+            return;
+        }
+        let control = rows.get(target);
+        control.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest));
+        control.focus();
+        row.set(None);
+    });
     let Settings {
         screen,
         appearance,
@@ -306,6 +345,7 @@ pub(super) fn content(
                                 when(visible, move || {
                                     grants_view::rows(screen, ask.clone(), announced)
                                 }),
+                                rows.show_screen,
                             )
                             .into_element()
                         }

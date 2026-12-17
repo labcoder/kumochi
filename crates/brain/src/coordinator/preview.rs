@@ -58,7 +58,7 @@ impl Coordinator {
         let (Some((rate, generation, mode)), Some(sentence)) = (output, sentence) else {
             return vec![status(request, VoicePreviewState::Unavailable)];
         };
-        if self.current.is_some()
+        if self.current.occupied()
             || !self.ending.is_empty()
             || self.preview_busy()
             || self.erasing.is_some()

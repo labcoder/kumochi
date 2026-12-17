@@ -21,7 +21,7 @@ fn lifecycle_replacement_preserves_the_end_and_stop_cancels_before_store_ack() {
     let mut core = kumo_building();
     let first = core
         .current
-        .as_ref()
+        .live()
         .unwrap()
         .build
         .as_ref()
@@ -33,7 +33,7 @@ fn lifecycle_replacement_preserves_the_end_and_stop_cancels_before_store_ack() {
     core.build(R, 2, &mut effects);
     let second = core
         .current
-        .as_ref()
+        .live()
         .unwrap()
         .build
         .as_ref()
@@ -41,7 +41,7 @@ fn lifecycle_replacement_preserves_the_end_and_stop_cancels_before_store_ack() {
         .control
         .0
         .clone();
-    assert_eq!(first.check(), Err(Error::Ended));
+    assert_eq!(first.check(), Err(Error::Cancelled));
     assert_eq!(second.end, first.end);
     assert_eq!(second.check(), Ok(()));
     core.handle(Input::Stop {
@@ -59,7 +59,7 @@ fn lifecycle_voided_build_cancels_while_it_waits_for_a_delete() {
     let mut core = kumo_building();
     let read = core
         .current
-        .as_ref()
+        .live()
         .unwrap()
         .build
         .as_ref()
@@ -69,11 +69,11 @@ fn lifecycle_voided_build_cancels_while_it_waits_for_a_delete() {
         .clone();
     core.handle(delete(B)).unwrap();
     core.handle(kumo_built(1, &[MAIN, B])).unwrap();
-    assert_eq!(read.check(), Err(Error::Ended));
+    assert_eq!(read.check(), Err(Error::Cancelled));
     assert!(
         !core
             .current
-            .as_ref()
+            .live()
             .unwrap()
             .build
             .as_ref()
@@ -83,7 +83,7 @@ fn lifecycle_voided_build_cancels_while_it_waits_for_a_delete() {
     core.handle(hidden(B)).unwrap();
     let next = &core
         .current
-        .as_ref()
+        .live()
         .unwrap()
         .build
         .as_ref()
@@ -418,7 +418,7 @@ fn a_known_local_build_gathers_its_drawings_but_no_key_results() {
         })
         .expect("a turn is never stale");
         super::admit(&mut core, run);
-        let current = core.current.as_mut().expect("running");
+        let current = core.current.live_mut().expect("running");
         current.snapshot = Some(RunSnapshot {
             origin: Origin::Task(T),
             assistant: AssistantName::new("Kumo").expect("name"),

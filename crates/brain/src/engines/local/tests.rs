@@ -774,6 +774,7 @@ fn no_local_failure_offers_an_action() {
         (Failure::Incomplete, ErrorKey::LocalIncomplete),
         (Failure::Backpressure, ErrorKey::LocalUnfinished),
         (Failure::Deadline, ErrorKey::LocalUnfinished),
+        (Failure::Retired, ErrorKey::LocalMoved),
     ] {
         assert_eq!(
             failure.user_error(),

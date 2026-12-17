@@ -651,6 +651,7 @@ pub fn ending(text: Text) -> Option<Ending> {
         | Text::HoldLostRestored
         | Text::HoldLostPictured
         | Text::HoldLostRestoredPictured
+        | Text::VoiceInputUnsupported
         | Text::VoiceStatusUnknown
         | Text::VoiceNotInstalled
         | Text::VoiceUnloaded

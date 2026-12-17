@@ -112,7 +112,8 @@ fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
         postcard::to_allocvec(&ErrorKey::NotRepeatable).unwrap(),
         [59]
     );
-    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::NotRepeatable));
+    assert_eq!(postcard::to_allocvec(&ErrorKey::LocalMoved).unwrap(), [60]);
+    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::LocalMoved));
 }
 
 #[test]
@@ -581,6 +582,7 @@ fn run_origins_screen_choices_and_refusals_round_trip() {
         &ControlToShell::TurnRefused {
             turn: u32::MAX,
             thread: Some(ThreadId(u64::MAX)),
+            reason: Some(crate::message::ErrorKey::NotRepeatable.into()),
         },
         Pipe::Control,
     );

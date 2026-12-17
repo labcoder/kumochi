@@ -39,7 +39,10 @@ impl Coordinator {
     ) -> Dispatch {
         let ended = Dispatch::Answered(ToolOutput::Error(ToolError::Ended));
         let available = self.drawing_available();
-        let current = self.current.as_mut().expect("the resolved run is current");
+        let current = self
+            .current
+            .live_mut()
+            .expect("the resolved run is current");
         let allocating = matches!(
             draw,
             dispatch::DrawAction::Complete(_) | dispatch::DrawAction::Start
@@ -116,7 +119,7 @@ impl Coordinator {
         };
         let recipient = self
             .current
-            .as_ref()
+            .live()
             .and_then(|run| run.picture_recipient.clone());
         self.drawing.author(key.run, recipient.as_ref());
         if let Some(canvas) = self.canvas() {
@@ -131,7 +134,7 @@ impl Coordinator {
     /// What a screen scene of the current run may be drawn on, asked as the request that sent
     /// its picture was; `None` while `draw` can't mark the screen.
     pub(super) fn canvas(&self) -> Option<Result<Geometry, NoCanvas>> {
-        let current = self.current.as_ref()?;
+        let current = self.current.live()?;
         let choice = current
             .snapshot
             .as_ref()
@@ -367,7 +370,7 @@ impl Coordinator {
             }
             let key = self
                 .current
-                .as_ref()
+                .live()
                 .filter(|run| run.id == end.run)
                 .and_then(|run| run.draw_calls.iter().find(|call| call.call == end.call))
                 .map(|call| call.key.clone());
@@ -379,7 +382,7 @@ impl Coordinator {
                 }
                 let result = self
                     .current
-                    .as_mut()
+                    .live_mut()
                     .and_then(|run| run.draw_calls.iter_mut().find(|call| call.call == end.call))
                     .and_then(|call| call.ended(end));
                 if let Some((key, output)) = result {
@@ -458,7 +461,7 @@ impl Coordinator {
             .expect("the step owns the writer");
         let Some((key, call)) = self
             .current
-            .as_ref()
+            .live()
             .filter(|current| current.id == *run)
             .and_then(|current| current.draw_calls.iter().find(|call| &call.call == owner))
             .and_then(|call| {
@@ -556,11 +559,11 @@ impl Coordinator {
             true
         });
         let mut speech = Vec::new();
-        if let Some(reply) = self.current.as_mut().and_then(|run| run.reply.as_mut()) {
+        if let Some(reply) = self.current.live_mut().and_then(|run| run.reply.as_mut()) {
             reply.scenes_removed(&scenes, &mut speech);
         }
         effects.push(Effect::RetireScenes { scenes, successor });
-        if let Some(run) = &mut self.current {
+        if let Some(run) = self.current.live_mut() {
             speech::carry(run, speech, effects);
         }
         let mut at = 0;
@@ -614,7 +617,7 @@ impl Coordinator {
         self.drawing_output(output, effects);
         let done = self
             .current
-            .as_ref()
+            .live()
             .filter(|run| run.finishing && !run.outstanding() && !self.drawing.pending_for(run.id))
             .map(|run| run.id);
         if let Some(run) = done {
