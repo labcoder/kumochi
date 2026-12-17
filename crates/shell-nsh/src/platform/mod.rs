@@ -152,6 +152,7 @@ use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::role::Report;
 use kumochi_shell_core::presence::surface::{Receipt, Request};
+use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::gates::CutView;
 use nsh_core::NodeId;
 use nsh_core::desktop::{QuitRequestOptions, WindowAttributes, WindowPointerEvents, WindowState};
@@ -494,11 +495,28 @@ pub(crate) enum LoginChange {
     Off,
 }
 
-/// The system's entry that opens Kumochi at sign-in: the Run value on Windows; on the Mac, later,
-/// `SMAppService`'s main app status, whose contract is the same.
+/// What General's sign-in row says. Each system has its own name for the setting and for the
+/// place its own switch for it lives, so the backend that keeps the entry names them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LoginWords {
+    /// The row's label.
+    pub(crate) label: Text,
+    /// The system refused a change.
+    pub(crate) refused: Text,
+    /// The user's choice in the system's startup settings holds the entry off, and where that is.
+    pub(crate) held: Text,
+    /// The entry couldn't be read.
+    pub(crate) unread: Text,
+}
+
+/// The system's entry that opens Kumochi at sign-in: the Run value on Windows, and on the Mac
+/// `SMAppService`'s main app item, whose contract is the same.
 pub(crate) trait Login {
     /// Whether this backend keeps the entry; General shows its row only where it does.
     const LOGIN: bool;
+
+    /// The row's words on this system.
+    const WORDS: LoginWords;
 
     /// The entry as the system holds it now, or `None` when it can't be read. Blocks, so never
     /// on the UI thread.

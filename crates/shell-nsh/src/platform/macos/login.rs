@@ -1,19 +1,33 @@
 //! Open at login: the app bundle's login item, `SMAppService.mainApp`, through `NativeShell`'s
 //! Mac backend. System Settings' Login Items is the setting's only record, as Task Manager's
 //! Startup apps is on Windows: an item waiting there for the user's approval is theirs to turn on.
+//!
+//! A signed Dev bundle on macOS 26 showed that registering needs no approval and makes the system
+//! post its own "Login Item Added" notification, and that removing leaves the item's record
+//! there, switched off. The system keeps one item per bundle id and points it at whichever copy
+//! last asked, a read included: every copy of an edition shares the item, and the last one whose
+//! General showed is the one that opens.
 
 use std::io;
 
+use kumochi_shell_core::strings::Text;
 use nsh_core::desktop::{LoginItemBackend as _, LoginItemStatus};
 use nsh_platform_macos::LoginItem;
 
 use super::Mac;
-use crate::platform::{Login, LoginChange, LoginState};
+use crate::platform::{Login, LoginChange, LoginState, LoginWords};
 
 impl Login for Mac {
-    // shortcut: off until a signed bundle's register, approval and removal are checked on a Mac;
-    // turn it on after that check, with General's approval line naming Login Items.
-    const LOGIN: bool = false;
+    const LOGIN: bool = true;
+
+    // shortcut: the `held` line follows `SMAppService`'s contract and wasn't seen, since a Dev-signed
+    // bundle is never made to wait; read it at a desk after turning the item off in System Settings.
+    const WORDS: LoginWords = LoginWords {
+        label: Text::SettingsOpenAtLoginMacos,
+        refused: Text::SettingsLoginRefusedMacos,
+        held: Text::SettingsLoginItems,
+        unread: Text::SettingsLoginUnreadMacos,
+    };
 
     fn login() -> Option<LoginState> {
         state(LoginItem.status())
@@ -50,6 +64,23 @@ mod tests {
 
     fn failed() -> io::Result<LoginItemStatus> {
         Err(io::ErrorKind::PermissionDenied.into())
+    }
+
+    /// The row speaks of the Mac and its Login Items, never of Windows or Task Manager.
+    /// Mutation: give the Mac Windows' words.
+    #[test]
+    fn the_row_names_the_mac_s_own_settings() {
+        let strings = kumochi_shell_core::strings::Strings::english();
+        let words = <Mac as Login>::WORDS;
+        assert_eq!(
+            [words.label, words.refused, words.held, words.unread].map(|text| strings.get(text)),
+            [
+                "Open at login",
+                "macOS said no to that one.",
+                "Off in System Settings, under Login Items. Turn it on there.",
+                "Couldn't read this from macOS.",
+            ]
+        );
     }
 
     /// Mutations: read an approval wait as on or off, or an unavailable item as off.

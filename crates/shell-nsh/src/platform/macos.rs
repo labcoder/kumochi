@@ -4,7 +4,7 @@
 //! takes the dock's hover and clicks, shows the menu bar item and serves the typing panel, and
 //! hears the dock's keys through an event tap once Input Monitoring is granted. It reads the pointer,
 //! the primary display, the input counter and Reduce Transparency, and announces the peek's status;
-//! its sign-in entry stays off until a signed check, and the screen and fullscreen watches and the
+//! its sign-in entry is the bundle's login item, and the screen and fullscreen watches and the
 //! microphone list answer dormant until their own steps.
 
 use std::io::Write as _;
