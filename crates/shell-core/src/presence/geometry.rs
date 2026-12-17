@@ -219,8 +219,12 @@ fn along_exact(span: i32, scale: f64, permille: u16) -> f64 {
     end_margin + along * (f64::from(span) - 2.0 * end_margin)
 }
 
+/// A place's centre: on a whole logical pixel where the scale has them, the only place a Mac's
+/// window sits, so every shape laid out from it is one; else on the nearest physical pixel.
+#[expect(clippy::float_cmp, reason = "a whole scale is exactly whole")]
 fn along_center(span: i32, scale: f64, permille: u16) -> i32 {
-    rounded(along_exact(span, scale, permille))
+    let step = if scale.fract() == 0.0 { scale } else { 1.0 };
+    rounded((along_exact(span, scale, permille) / step).round() * step)
 }
 
 #[expect(

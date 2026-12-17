@@ -526,6 +526,31 @@ fn a_quit_from_a_placed_idle_dock_asks_the_retire_and_nothing_else() {
 }
 
 #[test]
+fn a_dock_the_system_dropped_is_asked_back_to_its_place_once() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    assert_eq!(shell.placing.shown(), Shown::At(Position::Center));
+    let back = shell
+        .native(NativeEvent::DockPlaced(None), now)
+        .expect("nobody asked it hidden: its place is asked again");
+    assert_eq!(
+        (back.request.op, back.due),
+        (Op::Place(Position::Center), Some(now + ANSWER))
+    );
+    assert!(
+        shell.native(NativeEvent::DockPlaced(None), now).is_none(),
+        "one request is out"
+    );
+    let failed = back.request.answer(Outcome::Failed(Failure::Os));
+    assert!(shell.native(NativeEvent::Receipt(failed), now).is_none());
+    assert_eq!(shell.placing.shown(), Shown::Uncertain);
+    assert!(
+        shell.native(NativeEvent::DockPlaced(None), now).is_none(),
+        "a place that failed is not asked a second time"
+    );
+}
+
+#[test]
 fn a_due_place_fails_through_the_pump_and_a_hide_goes_behind_it() {
     let now = Instant::now();
     let mut shell = Shell::new(LinkHandle::detached());
@@ -1489,7 +1514,12 @@ fn a_preview_cannot_confirm_a_saved_place_and_a_stale_release_cannot_write() {
         preview: Some(visual.position),
         ..visual
     };
-    shell.placing.refreshed(Shown::Uncertain);
+    let back = shell
+        .placing
+        .refreshed(Shown::Uncertain, &mut shell.dock, now)
+        .expect("a dropped dock is asked back");
+    let failed = back.answer(Outcome::Failed(Failure::Os));
+    assert!(shell.native(NativeEvent::Receipt(failed), now).is_none());
     let held = hold_tests::listening(&mut shell, GestureId(9), now);
     owed(&mut shell);
     controls(&heard);

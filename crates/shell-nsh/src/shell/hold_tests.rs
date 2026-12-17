@@ -385,8 +385,8 @@ fn a_microphone_refused_before_listening_shows_in_the_peek_for_its_linger() {
 /// A host that can't start speech input refuses a hold though the brain says its model is ready
 /// and hold-to-talk is on: the Esc goes back, nothing begins or listens, and Settings' sentence for
 /// it is the peek's line one in the destructive colour for the failure's linger and no longer, with
-/// no pointer on the dock. Mutations: ask the host after the setting, or end that notice
-/// `Dropped`.
+/// no pointer on the dock. Mutations: ask the host only once the model's state refuses, or end
+/// that notice `Dropped`.
 #[test]
 fn a_host_that_cannot_hear_refuses_a_hold_and_says_so_for_the_failure_s_linger() {
     let now = Instant::now();

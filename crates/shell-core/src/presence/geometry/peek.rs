@@ -429,11 +429,69 @@ fn span([x, y, width, height]: [i32; 4], row: i32) -> Option<[i32; 2]> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Action, Click, DockEdge, DockPosition, Escape, Hit, Position, Press, RoundedRect, RowSpans,
-        Shapes, Visibility,
+        Action, Click, DisplayTop, DockArea, DockEdge, DockPosition, Escape, Hit, Position, Press,
+        RoundedRect, RowSpans, Shapes, Visibility,
     };
 
     const NONE: RowSpans = [None; 4];
+
+    /// A Mac's window sits only on whole logical pixels: `AppKit` floors a frame's half point,
+    /// so a dock laid out on an odd pixel at 2x never read back where it was asked and its drag
+    /// ended (OSC-1746). The area is the display that was seen on: the system's dock on the left,
+    /// the menu under a camera housing. Mutation: round a place's centre to the physical pixel.
+    #[test]
+    fn at_a_whole_scale_every_place_puts_every_shape_on_whole_logical_pixels() {
+        for (scale, factor) in [(2, 2.0), (3, 3.0)] {
+            let area = DockArea {
+                work: [62, 33, 1666, 1084].map(|side| side * scale),
+                top: Some(DisplayTop {
+                    width: 1728 * scale,
+                    cutout: Some([771, 956, 32].map(|side| side * scale)),
+                }),
+            };
+            let named = [
+                Position::TopLeft,
+                Position::TopCenter,
+                Position::TopRight,
+                Position::MiddleLeft,
+                Position::Center,
+                Position::MiddleRight,
+                Position::BottomLeft,
+                Position::BottomCenter,
+                Position::BottomRight,
+            ];
+            let along = [
+                DockEdge::Top,
+                DockEdge::Bottom,
+                DockEdge::Left,
+                DockEdge::Right,
+            ]
+            .into_iter()
+            .flat_map(|edge| {
+                (0..=DockPosition::MAX_PERMILLE)
+                    .map(move |permille| Position::Along { edge, permille })
+            });
+            for position in named.into_iter().chain(along) {
+                let shapes = position.peek_shapes(area, factor).expect("fits");
+                let bounds = area.envelope_bounds(position);
+                for rect in [
+                    shapes.pill.rect,
+                    shapes.card.rect,
+                    shapes.kumo,
+                    shapes.panel.rect,
+                    shapes.band,
+                    shapes.corridor,
+                    shapes.envelope(bounds, factor),
+                    shapes.panel_envelope(bounds, factor),
+                ] {
+                    assert!(
+                        rect.iter().all(|side| side % scale == 0),
+                        "{position:?} at {scale}x: {rect:?}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_owned_rects_are_the_band_at_rest_and_the_corridor_and_card_open_and_hold_every_row() {

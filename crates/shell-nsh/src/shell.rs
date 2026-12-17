@@ -1221,10 +1221,14 @@ impl Shell {
                 None
             }
             NativeEvent::DockPlaced(geometry) => {
-                if geometry.is_none_or(|g| g.preview.is_none()) {
-                    self.placing
-                        .refreshed(geometry.map_or(Shown::Uncertain, |g| Shown::At(g.position)));
-                }
+                // A dock the system dropped is asked back to its place: nobody chose to hide it.
+                let back = geometry
+                    .is_none_or(|g| g.preview.is_none())
+                    .then(|| {
+                        let shown = geometry.map_or(Shown::Uncertain, |g| Shown::At(g.position));
+                        self.placing.refreshed(shown, &mut self.dock, now)
+                    })
+                    .flatten();
                 let paintable = geometry.is_none_or(|g| {
                     g.panel
                         .is_none_or(|id| self.panel().is_some_and(|panel| panel.opening.id() == id))
@@ -1241,7 +1245,7 @@ impl Shell {
                     Some(g) => self.drive(|driver| driver.docked(g)),
                     None => self.drive(|driver| driver.anchored(None)),
                 };
-                None
+                back
             }
             NativeEvent::Anchored(anchor) => {
                 self.drive(|driver| driver.anchored(Some(anchor)));

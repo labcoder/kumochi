@@ -29,19 +29,87 @@ fn just_before(at: Instant) -> Instant {
 fn a_display_refresh_cannot_replace_the_answer_to_a_newer_move() {
     let now = Instant::now();
     let (mut binding, mut dock) = bound(now);
-    dock.refreshed(Shown::At(A));
+    assert_eq!(dock.refreshed(Shown::At(A), &mut binding, now), None);
     let request = dock.want(B, &mut binding, now).expect("new move");
-    dock.refreshed(Shown::Uncertain);
+    assert_eq!(dock.refreshed(Shown::Uncertain, &mut binding, now), None);
     assert_eq!(
         (dock.shown(), dock.due()),
         (Shown::At(A), Some(now + ANSWER))
     );
     assert_eq!(dock.receipt(request.answer(DONE), &mut binding, now), None);
     assert_eq!(dock.shown(), Shown::At(B));
-    dock.refreshed(Shown::Uncertain);
+}
+
+#[test]
+fn a_dock_dropped_from_its_place_is_asked_back_there_once() {
+    let now = Instant::now();
+    let (mut binding, mut dock) = bound(now);
+    let placed = dock.want(A, &mut binding, now).expect("asked");
+    assert_eq!(dock.receipt(placed.answer(DONE), &mut binding, now), None);
+    let back = dock
+        .refreshed(Shown::Uncertain, &mut binding, now)
+        .expect("nobody asked it hidden: its place is asked again");
     assert_eq!(
-        dock.want(B, &mut binding, now).expect("can re-place").op,
-        Op::Place(B)
+        (back.op, dock.shown(), dock.due()),
+        (Op::Place(A), Shown::Uncertain, Some(now + ANSWER))
+    );
+    let failed = back.answer(Outcome::Failed(Failure::Os));
+    assert_eq!(dock.receipt(failed, &mut binding, now), None);
+    assert_eq!(
+        dock.refreshed(Shown::Uncertain, &mut binding, now),
+        None,
+        "a place that failed is not asked a second time"
+    );
+    assert_eq!(dock.shown(), Shown::Uncertain);
+}
+
+#[test]
+fn a_dock_dropped_while_held_or_wanted_elsewhere_goes_to_the_newest_want() {
+    let now = Instant::now();
+    let (mut binding, mut dock) = bound(now);
+    let placed = dock.want(A, &mut binding, now).expect("asked");
+    assert_eq!(dock.receipt(placed.answer(DONE), &mut binding, now), None);
+    dock.hold();
+    assert_eq!(
+        dock.refreshed(Shown::Uncertain, &mut binding, now),
+        None,
+        "the pull holds it"
+    );
+    let back = dock.release_hold(&mut binding, now).expect("let go");
+    assert_eq!(back.op, Op::Place(A));
+    assert_eq!(dock.receipt(back.answer(DONE), &mut binding, now), None);
+
+    dock.hold();
+    assert_eq!(dock.want(B, &mut binding, now), None);
+    assert_eq!(dock.refreshed(Shown::Uncertain, &mut binding, now), None);
+    let newer = dock.release_hold(&mut binding, now).expect("let go");
+    assert_eq!(
+        newer.op,
+        Op::Place(B),
+        "the newer want, not the place it left"
+    );
+}
+
+#[test]
+fn a_dock_never_placed_or_stopped_is_not_asked_back() {
+    let now = Instant::now();
+    let (mut binding, mut dock) = bound(now);
+    assert_eq!(dock.refreshed(Shown::Uncertain, &mut binding, now), None);
+    assert_eq!(
+        dock.shown(),
+        Shown::Uncertain,
+        "never placed: no place to go back to"
+    );
+
+    let (mut binding, mut dock) = bound(now);
+    let placed = dock.want(A, &mut binding, now).expect("asked");
+    assert_eq!(dock.receipt(placed.answer(DONE), &mut binding, now), None);
+    dock.stop();
+    assert_eq!(dock.refreshed(Shown::Uncertain, &mut binding, now), None);
+    assert_eq!(
+        dock.shown(),
+        Shown::At(A),
+        "stopped: nothing is asked or recorded"
     );
 }
 
@@ -263,7 +331,7 @@ fn a_stop_ends_the_request_out_and_nothing_is_asked_after() {
 fn a_held_dock_places_only_its_newest_want_once_let_go() {
     let now = Instant::now();
     let (mut binding, mut dock) = bound(now);
-    dock.refreshed(Shown::At(A));
+    assert_eq!(dock.refreshed(Shown::At(A), &mut binding, now), None);
     dock.hold();
     assert_eq!(dock.want(B, &mut binding, now), None, "the pull holds it");
     dock.hold();

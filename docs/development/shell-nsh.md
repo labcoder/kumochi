@@ -178,10 +178,15 @@ window:
   pump sends one only after this Place's deadline, so the newer ask wins.
 - **Read back.** Like Windows' readback, Place answers `Done` only once the window reads back at
   its frame and visible; otherwise it hides the window and answers `Os`. A bar preview's move
-  reads back the same way. If the preview fails, the dock cancels the drag and releases its Esc
+  reads back the same way. AppKit holds a window only on whole points and floors a half point
+  (read on macOS 26.5 at 2x; frames over the menu, past the display's edges and larger than it
+  were kept), so shell core lays every place out on whole logical pixels
+  ([presence.md](presence.md#dock-shapes)). If the preview fails, the dock cancels the drag and releases its Esc
   hold, then frames the window once at the saved position. A hidden dock is shown again only
   if its frame matches first. The dock checks frame and visibility after showing it before
-  restoring input. If the saved frame also fails, the dock hides. Hide answers `Os`
+  restoring input. If the saved frame also fails, the dock hides and tells `DockPlaced(None)`;
+  nobody asked that hide, so the pump asks the place again once
+  ([presence.md](presence.md#roles-and-surface-bindings)). Hide answers `Os`
   if the window still reads back visible. Unlike Windows, the Mac doesn't retry a refused
   frame or read the window level. A pointer panel moved off its requested frame orders out
   instead of taking clicks elsewhere.
@@ -1341,7 +1346,8 @@ key registrations stay live. NativeShell receives the resulting rectangle instea
 showing Windows' suggested DPI rectangle. A display change nested inside a move is reconciled
 before that turn returns. A hidden or retired dock isn't reopened.
 If Windows refuses the refresh, the line closes but keeps its tray, keys and wanted position
-for the next placement or display change. Only a proxy that cannot be hidden or emptied is retired.
+for the next placement or display change, and the pump, told `DockPlaced(None)`, asks the place
+again once. Only a proxy that cannot be hidden or emptied is retired.
 
 The window is shown by core's `SetWindowPos`, not by the framework's own first show, so the
 framework draws after it receives the confirmed geometry. The proxy can own the settled shapes

@@ -227,6 +227,8 @@ fn next_move() -> Option<DockGeometry> {
 /// Moves the placed dock in its window to where the bar's preview shows it, or back to its
 /// place, once no Place is running. Moving the window lays the root out, as a Place does, so a
 /// Hide or newer Place inside it supersedes the move, and a preview changed inside it moves again.
+/// A preview that doesn't read back ends the drag and frames the saved place. If that doesn't
+/// read back either the dock hides, and the pump, told it left, asks its place again.
 pub(super) fn moved() {
     let mut restore = None;
     while !busy()
@@ -312,10 +314,22 @@ thread_local! {
     static FRAMED: Cell<Option<[i32; 4]>> = const { Cell::new(None) };
 }
 
-/// Without `AppKit`: the window goes where it's framed.
+/// Without `AppKit`: the window goes where it's framed if that is on whole points, as `AppKit`
+/// floors a frame's half point (read on macOS 26.5 at 2x, OSC-1746), and elsewhere if not.
 #[cfg(test)]
+#[expect(clippy::float_cmp, reason = "a whole point is exactly whole")]
 fn reframe(g: DockGeometry) -> bool {
-    FRAMED.set(Some(g.envelope));
+    let whole = frame(g.envelope, g.scale, 0.0).is_some_and(|frame| {
+        [
+            frame.origin.x,
+            frame.origin.y,
+            frame.size.width,
+            frame.size.height,
+        ]
+        .iter()
+        .all(|side| side.fract() == 0.0)
+    });
+    FRAMED.set(whole.then_some(g.envelope));
     if let Some(inside) = INSIDE.take() {
         inside();
     }
@@ -822,8 +836,48 @@ mod tests {
         assert_eq!(heard_placements(&heard), [Some(opened(placed, 2))]);
     }
 
+    /// On a 2x display the bar's preview read back for a step or two, then landed on an odd
+    /// pixel, a half point `AppKit` floors, and the drag ended (OSC-1746). The area is the display
+    /// that was seen on; the pointer crosses every pixel of its top and of its left side.
+    /// Mutation: round a place's centre to the physical pixel.
     #[test]
-    fn a_preview_move_that_does_not_read_back_hides_the_dock() {
+    fn a_preview_reads_back_at_every_pixel_the_pointer_crosses_at_2x() {
+        let (notices, _heard) = async_channel::unbounded();
+        binding::watch(notices);
+        let area = DockArea {
+            work: [124, 66, 3332, 2168],
+            top: Some(DisplayTop {
+                width: 3456,
+                cutout: Some([1542, 1912, 64]),
+            }),
+        };
+        let placed = DockGeometry::new(Position::TopCenter, area, 2.0, None).expect("a geometry");
+        PLACED.set(Some(placed));
+        present(OPEN);
+        pointer::drag([1728, 70], [1728, 166]);
+        let across = (0..3456).map(|x| [x, 166]);
+        let down = (66..2234).map(|y| [130, y]);
+        for at in across.chain(down) {
+            pointer::drag_to(at);
+            let preview = pointer::preview().expect("the drag goes on");
+            let shown = PLACED.get().expect("the dock is placed");
+            assert_eq!(
+                (shown.preview, FRAMED.get()),
+                (Some(preview), Some(shown.envelope)),
+                "at {at:?}"
+            );
+        }
+        assert_eq!(
+            pointer::native::ESCAPES.get(),
+            1,
+            "the drag still holds plain Esc"
+        );
+    }
+
+    /// The dock doesn't stay hidden: the pump asks its place again for the `None` told here
+    /// (`a_dock_the_system_dropped_is_asked_back_to_its_place_once`). Mutation: tell nothing.
+    #[test]
+    fn a_dock_that_reads_back_at_neither_frame_ends_the_drag_and_tells_the_pump_it_left() {
         let (placed, heard) = a_placed_dock();
         present(OPEN);
         STRAYS.set(2);
