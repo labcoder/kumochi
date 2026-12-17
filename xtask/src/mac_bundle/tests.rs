@@ -716,8 +716,8 @@ fn audit_refusal(profile: &Profile, signed: &Value, display: &str) -> String {
 #[test]
 fn staged_bundle_ids_and_signed_helper_match_the_shell_edition() {
     for (mode, other) in [(Mode::Dev, Mode::Beta), (Mode::Beta, Mode::Dev)] {
-        let ids = mode.ids();
-        let other = other.ids();
+        let (_, ids) = mode.edition();
+        let (_, other) = other.edition();
         let profile_for = |id| {
             let mut profile = wildcard();
             profile.entitlements[APP_ID] = json!(format!("{TEAM}.{id}"));

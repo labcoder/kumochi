@@ -87,17 +87,10 @@ enum Mode {
 }
 
 impl Mode {
-    fn ids(self) -> AppleIds {
+    fn edition(self) -> (ProductIdentity, AppleIds) {
         match self {
-            Self::Dev => AppleIds::DEV,
-            Self::Beta => AppleIds::RELEASE,
-        }
-    }
-
-    fn product(self) -> ProductIdentity {
-        match self {
-            Self::Dev => ProductIdentity::DEV,
-            Self::Beta => ProductIdentity::RELEASE,
+            Self::Dev => (ProductIdentity::DEV, AppleIds::DEV),
+            Self::Beta => (ProductIdentity::RELEASE, AppleIds::RELEASE),
         }
     }
 
@@ -205,7 +198,7 @@ struct Role<'a> {
 
 pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let args = parse(args)?;
-    let ids = args.mode.ids();
+    let (product, ids) = args.mode.edition();
     let read = |file: &Path, name| {
         let bytes = std::fs::read(file).with_context(|| format!("reading the {name} profile"))?;
         decode(bytes).with_context(|| format!("decoding the {name} profile"))
@@ -253,9 +246,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let features = args.features();
     let version = build_version()?;
     let built = build(args.shell, features, args.mode)?;
-    let shell_app = args
-        .out
-        .join(format!("{}.app", args.mode.product().display_name));
+    let shell_app = args.out.join(format!("{}.app", product.display_name));
     let brain_app = shell_app.join(format!("Contents/Helpers/{BRAIN_EXE}.app"));
     for (role, app) in [(&shell, &shell_app), (&brain, &brain_app)] {
         stage(role, app, &built, version).with_context(|| format!("staging the {}", role.name))?;
@@ -593,7 +584,7 @@ fn check(
             );
         }
     }
-    let ids = mode.ids();
+    let (_, ids) = mode.edition();
     ensure!(
         [ids.shell, ids.brain].contains(&id) && group == ids.instance_group,
         "the App ID and keychain group must belong to the signing mode's edition"
