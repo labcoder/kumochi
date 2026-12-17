@@ -3027,3 +3027,89 @@ fn a_call_answered_only_in_a_later_run_is_a_bad_cut() {
         Err(BuildError::InvalidCut)
     ));
 }
+
+/// A drawing round, then the follow-up that edits it: the draw call replays with exactly one
+/// result, the stored one or, when the store lost it, a short acknowledgement naming only the
+/// step ids its own arguments listed.
+#[test]
+fn a_drawing_round_replays_its_draw_call_with_one_result() {
+    const NARRATION: &str = "Here is the curve.";
+    let arguments = include_str!("../../fixtures/responses/draw_y_squared_1.json");
+    let native = json!({
+        "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "draw",
+        "arguments": arguments,
+    });
+    let native_item =
+        Opaque::new(serde_json::to_vec(&native).expect("JSON")).expect("a bounded item");
+    for stored in [Some("drawn: [plot]"), None] {
+        let mut world = world(&format!("ctx-draw-follow-up-{}", stored.is_some()));
+        let main = world.main;
+        let (_, high) = world.store.high_water().expect("ids");
+        let at = (main, RunId(high.0 + 1));
+        world
+            .store
+            .begin_turn(main, None, at.1, "draw y = x squared")
+            .expect("turn");
+        let text = [
+            NewEvent {
+                kind: EventKind::AssistantText,
+                text: Some("I'll sketch it."),
+                body: None,
+            },
+            NewEvent {
+                kind: EventKind::AssistantText,
+                text: Some(NARRATION),
+                body: Some(r#"{"draw_call":"call_1"}"#),
+            },
+        ];
+        let results: Vec<_> = match stored {
+            Some(output) => vec![(
+                call("call_1"),
+                crate::dispatch::ToolOutput::Text(output.into()),
+            )],
+            None => Vec::new(),
+        };
+        world
+            .store
+            .append_round_events(
+                at,
+                Route::chatgpt(7),
+                &text,
+                std::slice::from_ref(&native_item),
+                &results,
+                None,
+            )
+            .expect("the round");
+        world
+            .store
+            .end_run(at.0, at.1, &[], RunEnd::Done)
+            .expect("ended");
+        let (_, next) = world.run(Some(main), "now edit it", None);
+        let built = world
+            .build(
+                &snapshot(Origin::Kumo, None),
+                (main, next),
+                Supplied::default(),
+                BOUND,
+            )
+            .expect("the follow-up builds");
+        let output = stored.unwrap_or(
+            "drawn: [plot]; the call's result was not kept; for edits, draw only what is \
+             missing with new step and object ids",
+        );
+        let expected = vec![
+            message(Role::User, "draw y = x squared"),
+            InputItem::Native(native_item.clone()),
+            message(Role::Assistant, NARRATION),
+            InputItem::FunctionOutput {
+                call: call("call_1"),
+                output: output.to_owned(),
+            },
+            message(
+                Role::User,
+                &format!("now edit it\n\nLocal time: {TIME}\nDrawings on screen: []"),
+            ),
+        ];
+        assert_eq!(built.request.input, expected, "stored: {stored:?}");
+    }
+}

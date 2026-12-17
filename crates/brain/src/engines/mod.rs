@@ -482,6 +482,78 @@ pub enum Finish {
     Interrupted,
 }
 
+impl Finish {
+    /// The content-free facts of this ending for the `run failed` line: its kind, the engine
+    /// failure's kind and the HTTP status a provider or local server gave. Never the body.
+    pub(crate) fn logged(&self) -> FinishLog {
+        use crate::connections::anthropic::error::Failure as Anthropic;
+        use crate::connections::local::Failure as Local;
+        use crate::connections::model::error::Failure as Responses;
+
+        let failed = |failure: &'static str, status| FinishLog {
+            kind: "failed",
+            failure: Some(failure),
+            status,
+        };
+        match self {
+            Self::Completed => FinishLog::of("completed"),
+            Self::Truncated => FinishLog::of("truncated"),
+            Self::ReceiptOrdered => FinishLog::of("receipt_ordered"),
+            Self::Interrupted => FinishLog::of("interrupted"),
+            Self::Failed(failure) => match failure {
+                EngineFailure::Provider => failed("provider", None),
+                EngineFailure::Stream(Responses::Provider(error)) => {
+                    failed("provider", Some(error.status))
+                }
+                EngineFailure::Stream(_) => failed("stream", None),
+                EngineFailure::Anthropic(Anthropic::Provider(error)) => {
+                    failed("provider", Some(error.status()))
+                }
+                EngineFailure::Anthropic(_) => failed("anthropic", None),
+                EngineFailure::Local(Local::Refused { status }) => failed("local", Some(*status)),
+                EngineFailure::Local(_) => failed("local", None),
+                EngineFailure::Access(_) => failed("access", None),
+                EngineFailure::TurnCap => failed("turn_cap", None),
+                EngineFailure::ClaudeStream(_) => failed("claude_stream", None),
+                EngineFailure::Claude(_) => failed("claude", None),
+                EngineFailure::ClaudeSignedOut { .. } => failed("claude_signed_out", None),
+            },
+        }
+    }
+}
+
+/// A round's ending as the `run failed` line names it: its kind, the engine failure's kind and
+/// an HTTP status, with no provider text. It prints as `failed/provider status=400`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FinishLog {
+    kind: &'static str,
+    failure: Option<&'static str>,
+    status: Option<u16>,
+}
+
+impl FinishLog {
+    fn of(kind: &'static str) -> Self {
+        Self {
+            kind,
+            failure: None,
+            status: None,
+        }
+    }
+}
+
+impl fmt::Display for FinishLog {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.kind)?;
+        if let Some(failure) = self.failure {
+            write!(f, "/{failure}")?;
+        }
+        if let Some(status) = self.status {
+            write!(f, " status={status}")?;
+        }
+        Ok(())
+    }
+}
+
 /// Why a round failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EngineFailure {

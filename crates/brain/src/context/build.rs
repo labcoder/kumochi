@@ -289,6 +289,21 @@ pub(super) fn render(
     } else {
         (None, BTreeMap::new())
     };
+    // The draw calls whose stored round kept a result, by call id. One whose result the store
+    // lost replays with a short acknowledgement instead, so no draw call travels alone.
+    let answered: BTreeSet<&str> = if native {
+        items
+            .iter()
+            .filter_map(|item| match &item.body {
+                Body::Result { call, .. }
+                | Body::Quoted { call, .. }
+                | Body::Recall { call, .. } => Some(call.as_str()),
+                _ => None,
+            })
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     let mut input: Vec<InputItem> = Vec::with_capacity(items.len());
     let mut assistant = ReplayText {
         native,
@@ -355,6 +370,15 @@ pub(super) fn render(
                         });
                     }
                     withheld.extend(omit.then_some(call));
+                }
+                if !omit
+                    && let Some(call) = draw_called(item)
+                    && !answered.contains(call.as_str())
+                {
+                    input.push(InputItem::FunctionOutput {
+                        call,
+                        output: drawn_ack(item),
+                    });
                 }
             }
             Body::Result { call, output } | Body::Quoted { call, output }
@@ -606,6 +630,47 @@ fn called(item: &Opaque) -> Option<String> {
         .as_str()
         .filter(|_| item["type"] == "function_call")?;
     Some(call.to_owned())
+}
+
+/// The id of a stored native `draw` call, if it is one.
+fn draw_called(item: &Opaque) -> Option<CallId> {
+    let item: Value = serde_json::from_slice(item.bytes()).ok()?;
+    if item["type"] != "function_call" || item["name"] != crate::engines::DRAW {
+        return None;
+    }
+    CallId::new(item["call_id"].as_str()?).ok()
+}
+
+/// The most step ids one acknowledgement lists.
+const ACK_STEPS: usize = 64;
+
+/// What a draw call whose result the store lost replays instead: the step ids its own
+/// arguments named, never their text, and the rule an edit needs. Short, and content-free.
+fn drawn_ack(item: &Opaque) -> String {
+    let arguments = serde_json::from_slice::<Value>(item.bytes())
+        .ok()
+        .and_then(|item| item["arguments"].as_str().map(str::to_owned));
+    let records = arguments
+        .as_deref()
+        .and_then(|arguments| serde_json::from_str::<Value>(arguments).ok());
+    let ids: Vec<&str> = records
+        .as_ref()
+        .and_then(|records| records["records"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|record| record["step"]["id"].as_str())
+        .take(ACK_STEPS)
+        .collect();
+    if ids.is_empty() {
+        return "the draw call ended, and its result was not kept; for edits, draw only what is \
+                missing with new step and object ids"
+            .to_owned();
+    }
+    format!(
+        "drawn: [{}]; the call's result was not kept; for edits, draw only what is missing with \
+         new step and object ids",
+        ids.join(", ")
+    )
 }
 
 /// Re-reads one reference as quoted data, only where `origin` may reach. A task that's gone or
