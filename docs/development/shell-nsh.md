@@ -365,9 +365,10 @@ The admission owns the replay only. Whether a build draws is its stage's: `drawi
 that `Host::REPORT` wires the Drawing role and that render's stage hosts (`kumochi_render::HOSTS`),
 or else that the launch asks the replay, whose fresh profile holds no stored drawing. So a Windows
 build of any identity, flag or not, starts the live presenter, and a release build's normal app
-draws what its model sends without ever replaying. The Mac's stage hosts nothing while render's
-`HOSTING` is false, so normal first light keeps the refuser, which credits a retained drawing and
-leaves it alone, and only first light's replay starts the presenter
+draws what its model sends without ever replaying. The Mac's stage hosts since render's `HOSTING`
+is on, so first light starts the presenter with the replay or without; were it off, normal first
+light would keep the refuser, which credits a retained drawing and leaves it alone, and only its
+replay would start the presenter
 (`app_tests::the_launch_s_mode_follows_each_system_s_shell_rows`).
 
 ```mermaid

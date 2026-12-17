@@ -28,8 +28,8 @@ mod macos;
 /// Whether this system's stage opens a host for a drawing: Windows' does.
 #[cfg(windows)]
 pub const HOSTS: bool = true;
-/// Whether this system's stage opens a host for a drawing: the Mac's only once first light's
-/// checklist turns `HOSTING` on.
+/// Whether this system's stage opens a host for a drawing: the Mac's does while its `HOSTING`
+/// is on.
 #[cfg(target_os = "macos")]
 pub const HOSTS: bool = self::macos::HOSTING;
 /// Whether this system's stage opens a host for a drawing: no other system has one.
