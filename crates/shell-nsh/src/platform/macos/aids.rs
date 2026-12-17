@@ -4,6 +4,7 @@
 //! Privacy's Microphone pane for a denial.
 
 use std::num::NonZeroU64;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use async_channel::Sender;
@@ -14,7 +15,7 @@ use super::Mac;
 use super::dock::{self, PeekOpening};
 use kumochi_shell_core::platform::macos::microphone::input_devices;
 use kumochi_shell_core::platform::macos::permission::{self, Permission};
-use kumochi_shell_core::platform::macos::privacy;
+use kumochi_shell_core::platform::macos::{bundle_contents, privacy};
 use kumochi_shell_core::strings::Text;
 
 use crate::platform::Aids;
@@ -29,9 +30,11 @@ impl Aids for Mac {
 
     const MICROPHONE_SETTINGS: Text = Text::VoiceMicrophoneOpenSystemSettings;
 
-    // shortcut: no package places the documents beside the executable here, so About offers
-    // neither; look for them once the Mac's packaging decides where they live.
-    const DOCUMENTS: bool = false;
+    const DOCUMENTS: bool = true;
+
+    fn documents_dir(exe: &Path) -> Option<PathBuf> {
+        bundle_contents(exe).map(|contents| contents.join("Resources"))
+    }
 
     /// Each announcement asks the UI thread which peek opening the dock shows, then is said on
     /// the engine thread, where `NativeShell` takes it, if it still matches and is still due.
@@ -134,6 +137,23 @@ fn speaks(said: &Announcement, link: Option<&LinkHandle>, shown: Option<NonZeroU
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn about_documents_resolve_only_from_the_shell_bundle() {
+        assert!(std::hint::black_box(<Mac as Aids>::DOCUMENTS));
+        assert_eq!(
+            Mac::documents_dir(Path::new("/fixture/Kumochi Dev.app/Contents/MacOS/kumochi")),
+            Some(PathBuf::from("/fixture/Kumochi Dev.app/Contents/Resources"))
+        );
+        for outside in [
+            "/fixture/target/debug/kumochi-nsh",
+            "/fixture/Kumochi Dev.app/Contents/Resources/kumochi",
+            "/fixture/Kumochi Dev/Contents/MacOS/kumochi",
+            "Kumochi Dev.app/Contents/MacOS/kumochi",
+        ] {
+            assert_eq!(Mac::documents_dir(Path::new(outside)), None, "{outside}");
+        }
+    }
 
     /// Mutations: read the unanswered prompt as a refusal, or as a failed check.
     #[test]

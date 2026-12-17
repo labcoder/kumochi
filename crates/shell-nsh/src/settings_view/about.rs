@@ -10,13 +10,14 @@ use nsh_core::element::{
 };
 
 use super::super::erase::Screen;
+use crate::platform::{Aids as _, Os};
 use crate::ui::button::{Kind, action};
 use crate::ui::text::{caption, heading, muted};
 use crate::ui::theme::{Size, length};
 use crate::words::catalog;
 
-/// One of Kumochi's own documents, which the system opens from beside the executable. It is
-/// the only way to name what About opens: no path is ever passed in.
+/// One of Kumochi's own packaged documents. It is the only way to name what About opens: no path
+/// is ever passed in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Document {
     License,
@@ -26,19 +27,19 @@ pub(crate) enum Document {
 impl Document {
     pub(crate) const ALL: [Self; 2] = [Self::License, Self::Notices];
 
-    /// The name the package gives it beside the executables.
+    /// The name the package gives it.
     fn shipped(self) -> &'static str {
         DOCUMENTS[self.index()].1
     }
 
-    /// Where the package placed it: the executable's folder and the shipped name, nothing else.
-    pub(crate) fn beside_exe(self) -> Option<PathBuf> {
-        Some(std::env::current_exe().ok()?.parent()?.join(self.shipped()))
+    /// The shipped name joined to this package's documents directory.
+    pub(crate) fn path(self) -> Option<PathBuf> {
+        Some(Os::documents_dir(&std::env::current_exe().ok()?)?.join(self.shipped()))
     }
 
     /// Whether it's there to open. Reads the file system, so never on the UI thread.
     pub(crate) fn found(self) -> bool {
-        self.beside_exe().is_some_and(|path| path.is_file())
+        self.path().is_some_and(|path| path.is_file())
     }
 
     const fn index(self) -> usize {
@@ -146,8 +147,8 @@ mod tests {
 
     use super::Document;
 
-    /// Each document is a bare file name, so joined to the executable's folder it names a file in
-    /// that folder and nowhere else.
+    /// Each document is a bare file name, so joined to the package's documents directory it names
+    /// a file in that directory and nowhere else.
     #[test]
     fn each_document_names_one_file_beside_the_executable() {
         for document in Document::ALL {
