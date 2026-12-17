@@ -231,7 +231,7 @@ impl Store {
     pub(crate) fn begin_local_turn(
         &mut self,
         thread: ThreadId,
-        tag: ConnectionTag,
+        local: LocalClaim<'_>,
         run: RunId,
         text: &str,
         screen: Option<kumochi_protocol::message::HeldScreen>,
@@ -243,7 +243,7 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let bind = bind_local(&tx, thread, tag)?;
+        let bind = bind_local(&tx, thread, local)?;
         if bind != LocalBind::Bound {
             return Ok(bind);
         }
@@ -265,13 +265,24 @@ pub(crate) enum LocalBind {
     Refused,
 }
 
-/// Binds `thread` to the local server `tag` names, as [`Store::begin_local_turn`] says, before
+/// A local server as a turn arrived under it: its tag, and the endpoint and model that server
+/// had then, frozen so a later bind never reads a newer server's identity.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LocalClaim<'a> {
+    pub(crate) tag: ConnectionTag,
+    pub(crate) endpoint: &'a str,
+    pub(crate) model: &'a str,
+}
+
+/// Binds `thread` to the local server `local` names, as [`Store::begin_local_turn`] says, before
 /// its turn is written in the same transaction; what it came to, with nothing written unless
-/// [`LocalBind::Bound`].
+/// [`LocalBind::Bound`]. The tag's recorded identity must be the arrival's own: a different one
+/// moves the task, and a tag any thread already references with no recorded identity is unknown
+/// (a pre-V20 binding), so it refuses rather than adopt a new endpoint.
 pub(super) fn bind_local(
     tx: &rusqlite::Connection,
     thread: i64,
-    tag: ConnectionTag,
+    local: LocalClaim<'_>,
 ) -> Result<LocalBind, StoreError> {
     let row: Option<LocalRow> = tx
         .query_row(
@@ -305,13 +316,33 @@ pub(super) fn bind_local(
     }) else {
         return Ok(LocalBind::Refused);
     };
-    let wanted = local_tag(tag);
-    match (row.bound, wanted) {
-        (_, None) => Ok(LocalBind::Refused),
-        (Some(bound), Some(wanted)) if bound != wanted => Ok(LocalBind::Moved),
-        (Some(_), Some(_)) => Ok(LocalBind::Bound),
-        (None, Some(_)) if row.used => Ok(LocalBind::Refused),
-        (None, Some(wanted)) => {
+    let Some(wanted) = local_tag(local.tag) else {
+        return Ok(LocalBind::Refused);
+    };
+    let recorded: Option<(String, String)> = tx
+        .query_row(
+            "SELECT endpoint, model FROM local_tags WHERE tag = ?1",
+            [&wanted],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let same = recorded
+        .as_ref()
+        .is_some_and(|(endpoint, model)| endpoint == local.endpoint && model == local.model);
+    match row.bound {
+        Some(bound) if bound != wanted => Ok(LocalBind::Moved),
+        Some(_) if same => Ok(LocalBind::Bound),
+        Some(_) => Ok(LocalBind::Moved),
+        None if row.used => Ok(LocalBind::Refused),
+        None if recorded.is_some() && !same => Ok(LocalBind::Moved),
+        None if recorded.is_none() && referenced(tx, &wanted)? => Ok(LocalBind::Moved),
+        None => {
+            if recorded.is_none() {
+                tx.execute(
+                    "INSERT INTO local_tags (tag, endpoint, model) VALUES (?1, ?2, ?3)",
+                    params![wanted, local.endpoint, local.model],
+                )?;
+            }
             tx.execute(
                 "UPDATE threads SET local_tag = ?2 WHERE id = ?1",
                 params![thread, wanted],
@@ -319,6 +350,15 @@ pub(super) fn bind_local(
             Ok(LocalBind::Bound)
         }
     }
+}
+
+/// Whether any thread, whatever its state, still names `tag`.
+pub(super) fn referenced(tx: &rusqlite::Connection, tag: &[u8]) -> Result<bool, StoreError> {
+    Ok(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM threads WHERE local_tag = ?1)",
+        [tag],
+        |row| row.get(0),
+    )?)
 }
 
 /// What a local turn's write reads of its thread first.

@@ -16,8 +16,8 @@ inherited environment is a fallback.
 
 The brain's launch mode is a lifetime contract. Windows supports **Detached**, in which the brain
 outlives its shell. **ParentBound** means the shell starts the brain with an inherited pair and
-owns its lifetime; only a macOS build with the brain's `first-light` Cargo feature supports it,
-and only as the Dev edition. Every other macOS build, and Linux, supports neither mode. The executable and the library's brain, parent-bound, bridge, screen and
+owns its lifetime; macOS supports it, and only as the Dev edition until the Release identifiers
+are provisioned. Linux supports neither mode. The executable and the library's brain, parent-bound, bridge, screen and
 speech entries check the same platform support table before starting anything. The executable
 exits 69 for an unsupported mode without initializing logs, creating a runtime or touching app
 data. The detached launcher doesn't observe that status.
@@ -60,7 +60,7 @@ executable maps it to a code:
 | A clean, confirmed quit | 0 |
 | `Unsupported`: the mode, an identity other than Dev, or missing prerequisites | 69 |
 | `Incomplete`: a settlement stage short of confirmed | 70 |
-| `Busy`: another session holds the instance, another connection holds the history at startup, or first light's legacy stop | 75, `BRAIN_EXIT_BUSY`, shared with the shell |
+| `Busy`: another session holds the instance, another connection holds the history at startup, or the Mac's legacy stop | 75, `BRAIN_EXIT_BUSY`, shared with the shell |
 | `Untrusted`: custody didn't admit this edition's data folder, a folder above it or its lock (not this user's, not private, a link) | 78, `BRAIN_EXIT_FOLDER_UNTRUSTED`, shared with the shell |
 | `Retired`: the store is missing or empty and an old copy may remain after a purge | 79, `BRAIN_EXIT_STORE_RETIRED` |
 | `EraseOwed`: the erase markers, read through custody's held folder, confirm a pending erase. Read at the gate before the log, it writes no brain line; the open's recheck reads them again after the log | 80, `BRAIN_EXIT_ERASE_OWED` |
@@ -74,11 +74,11 @@ the user guide's quitting-and-recovery page. NativeShell offers the tray's Retry
 Credential Manager." once its dock is placed. A link that stops before settings placed the dock (the usual case, since
 77 only comes at start) first places the dock where it goes by default, and quits only if that placement is refused or
 late. While the link is failed, store-full or busy, the dock arms only Retry and Quit: the shortcut, a hold, the peek,
-the tray icon and the tray's Open and window items start nothing and show the failure's line again. Without the feature every ParentBound start exits 69 at the
-support check. A `first-light` Dev build with no pair exits 76 and touches nothing; with a pair it
+the tray icon and the tray's Open and window items start nothing and show the failure's line again. Off macOS every ParentBound start exits 69 at the
+support check, and so does a Gate or Release Mac build. A Dev build with no pair exits 76 and touches nothing; with a pair it
 goes through the parent, custody (a normal start can reopen a private root; the drawing replay must create one), the item's
 entitlement, the handshake, the commit claim, the legacy preflight (75 when a name may be there)
-and first light's prerequisites (architecture.md, "Parent-bound startup").
+and the parent-bound prerequisites (architecture.md, "Parent-bound startup").
 
 Argument matching uses OS strings without logging them. Non-Unicode input no longer panics: a
 non-Unicode first argument falls through like an unknown flag; a non-Unicode bridge launch is
@@ -99,7 +99,7 @@ back to uncontained workers.
 |---|---|
 | 0 | NativeShell's message loop ended with 0, which its one quit causes (a close press, a quit request, the deadline, or a link that failed, ended or never started) and so does its last window closing; or another shell holds this session's lock |
 | 1 | The lock's admission, the log, the flags or the lock failed; NativeShell's message loop ended with a nonzero result (its quit message's `wParam`), its main window couldn't be created (after its message box is dismissed), its UI thread couldn't start, or its UI thread started and ended without reporting a result (a panic in a build that unwinds; a release build aborts instead); or the deadline backstop couldn't start |
-| 69 | A release-identity build, before anything else, or any system other than Windows, before the lock or the log |
+| 69 | A release-identity build, before anything else; on the Mac any build but the Dev edition, and any system other than Windows and the Mac, before the lock or the log |
 | 124 | The backstop ended it: 15 s past `--quit-after-ms`; with no flag, 30 s after start, or after the pump applied `Reconnecting`, with no open connection applied since; or 15 s after a quit was asked, or the flag's limit if that's sooner |
 
 ## Containment tiers
@@ -112,13 +112,12 @@ decides admission by OS. Windows Detached is runtime-enabled at **Kernel**:
 helpers join a Job from creation, and closing the last Job handle ends its contents. Existing
 Windows jobs, nesting, and bridge peer checks are unchanged.
 
-macOS ParentBound is **Group**, only for the fixed shell-to-brain launch: runtime-enabled in a
-`first-light` build, staged otherwise. The shell uses
+macOS ParentBound is **Group**, only for the fixed shell-to-brain launch, and runtime-enabled. The shell uses
 `posix_spawn` with `POSIX_SPAWN_SETSID` and closed-by-default descriptors. That puts the child
 in a private session and process group from creation; the shell holds the exact child, and the
 brain watches its original parent. A headless fixture combines both owners: it observes a latched
 parent loss, checks that the brain cannot claim admission, and witnesses its cooperative exit.
-No macOS helper launch is enabled by this tier: first light starts no helper.
+No macOS helper launch is enabled by this tier: a parent-bound brain starts no helper.
 
 On normal exit the shell reaps the exact child without signalling the group. When forced
 retirement is needed, it may signal the group once while it still owns the unreaped leader; a
@@ -208,7 +207,7 @@ unavailable, not that a leaf is alive.
   target, and Failed otherwise, which makes the exit Incomplete.
 
 The Darwin parent watch supplies the exit evidence of a parent-bound session: a macOS
-`first-light` Dev start arms it on the shell before admission (above). It registers just the original parent, verifies the kernel's receipt and checks lineage again
+Dev start arms it on the shell before admission (above). It registers just the original parent, verifies the kernel's receipt and checks lineage again
 before arming. Only that registration's `NOTE_EXIT` proves exit. If lineage changes without
 that note, the watcher polls once more and reports unconfirmed loss if no exit note arrives.
 It blocks in the kernel between one-second lineage checks, and a stop pipe lets an abandoned
@@ -327,7 +326,7 @@ stops without spawning or reusing an identity. Closing the ordinary command lane
 the final worker. The retirement receiver remains alive until its final exit is published;
 closing that lane is unavailability, never an exit receipt.
 
-## The shell's brain child (ParentBound, dormant)
+## The shell's brain child (ParentBound)
 
 Under ParentBound the shell starts the brain as its own child and owns its lifetime. The
 custody rules live in shared code (`shell-core/platform/child.rs`), so every platform tests them
@@ -336,7 +335,7 @@ against a scripted child; macOS supplies the system calls (`platform/unix/child.
 SIGCHLD's disposition. On macOS the link's attempts go through `platform::connect` to
 `connect_pair` (`platform/connect/pair.rs`), which returns the child's owner with the connection;
 Windows and Linux keep the detached route's `connect_brain` and get no owner. On macOS only the
-debug Dev NativeShell build with the `first-light` feature links, so only it starts a child.
+Dev NativeShell build links, so only it starts a child.
 
 - **What the child inherits.** `start_brain` makes the two socket pairs (`platform/unix/pair.rs`)
   and spawns the brain with `--parent-bound` as its only argument, an empty environment and
@@ -391,7 +390,7 @@ debug Dev NativeShell build with the `first-light` feature links, so only it sta
   Unsettled every later attempt, Retry included, is refused before any spawn.
 - **Busy.** A brain whose instance another session of this user holds exits with
   `BRAIN_EXIT_BUSY` (75) before READY, and so does one whose history another connection holds when
-  its store opens, which on macOS's first light is after READY. An attempt whose
+  its store opens, which on macOS is after READY. An attempt whose
   child exits that way is `Busy`, on either launch route. The shell never signals another
   session's brain. The ordinary link shows `LinkState::Busy`, which says the history is open
   elsewhere, then waits for the user's Retry, one spawn per attempt. A Windows pipe that another
@@ -399,7 +398,7 @@ debug Dev NativeShell build with the `first-light` feature links, so only it sta
   Failed.
 - **Folder refused.** A brain whose custody didn't admit the data folder exits with
   `BRAIN_EXIT_FOLDER_UNTRUSTED` (78) before READY, and the attempt is `FolderUntrusted`, its own
-  `Refusal`. First light's NativeShell, ending with nothing admitted, writes one stderr line
+  `Refusal`. The Mac's NativeShell, ending with nothing admitted, writes one stderr line
   naming the code, its meaning and the folder's name; it's a developer's diagnostic, so it isn't in
   `locales/en/`.
 - **Profile recovery.** After READY but before `ShellTuning`, a missing or empty store beside a possible
@@ -465,7 +464,7 @@ stateDiagram-v2
 |---|---|
 | The shell dies | The brain relaunches it after 0.2 s, then 1 s, then 5 s, then stops: a fourth crash within a minute isn't relaunched. A shell that dies before connecting counts. A debug brain that has either live key budget (`KUMOCHI_LIVE_KEY_CATALOG_BUDGET`, `KUMOCHI_LIVE_KEY_MESSAGES_BUDGET`) relaunches it with both at 0, so a brain that shell starts gets no key requests |
 | The shell's connection ends without `Quitting` | The brain watches the shell's process, checking every 0.1 s, and keeps accepting its reconnect. A relaunch still in its backoff is skipped when a shell connected meanwhile. A shell that exits with code 0, such as a Quit from Retry, isn't relaunched. One that exits with `SHELL_EXIT_RESTART` is relaunched at once, with no crash count, backoff or drawing clear (ipc.md, "Delete everything"). Any other exit, or a process that can't be checked, is handled as dying |
-| The brain dies | Its helpers end with it. The shell restarts it once; a second loss within a minute shows Retry. On the Mac the shell owns the brain as a child: it reaps it before any replacement and runs first touch again at the new brain's READY. A Normal start there doesn't relaunch yet, and Draw never does |
+| The brain dies | Its helpers end with it. The shell restarts it once; a second loss within a minute shows Retry. On the Mac the shell owns the brain as a child: it reaps it before any replacement and runs first touch again at the new brain's READY. Normal relaunches the same way; Draw never does |
 | No shell for 30 s, and none being relaunched or still running | The brain exits with its helpers, so a shell that gave up on a slow brain or quit before it was up leaves nothing behind. The next shell starts a new brain |
 | A Claude Code launch's process ends or the brain crashes | The launch's run job is terminated and confirmed empty, or the kill-on-close brain job ends it. The next lane call sweeps its folder under the account lock ([claude-code.md](claude-code.md), "Launches") |
 | A shell is started by hand | It finds the running brain through the pipes and the capability |

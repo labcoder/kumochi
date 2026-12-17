@@ -34,33 +34,26 @@ pub(super) mod parent;
 pub(super) mod settings;
 
 /// Parent-bound is the one launch with an adapter here: a private process group and the
-/// original-parent watch. It's runtime-enabled only in a `first-light` build, until a held store
-/// and an admitted log land, and staged otherwise.
+/// original-parent watch, on every build.
 pub(super) const fn launch_containment(mode: super::Mode) -> super::Containment {
     match mode {
-        super::Mode::ParentBound if cfg!(feature = "first-light") => {
+        super::Mode::ParentBound => {
             super::Containment::RuntimeEnabled(super::ContainmentTier::Group)
         }
-        super::Mode::ParentBound => super::Containment::Staged(super::ContainmentTier::Group),
         super::Mode::Detached => super::Containment::Unsupported,
     }
 }
 
 #[cfg(test)]
 #[test]
-fn only_parent_bound_has_a_group_tier_and_first_light_enables_it() {
+fn only_parent_bound_has_a_group_tier_and_every_build_enables_it() {
     use super::{Containment, ContainmentTier, Mode, containment, supports};
 
-    let first_light = cfg!(feature = "first-light");
     assert!(!supports(Mode::Detached));
-    assert_eq!(supports(Mode::ParentBound), first_light);
+    assert!(supports(Mode::ParentBound));
     assert_eq!(containment(Mode::Detached), Containment::Unsupported);
     assert_eq!(
         containment(Mode::ParentBound),
-        if first_light {
-            Containment::RuntimeEnabled(ContainmentTier::Group)
-        } else {
-            Containment::Staged(ContainmentTier::Group)
-        }
+        Containment::RuntimeEnabled(ContainmentTier::Group)
     );
 }

@@ -401,7 +401,7 @@ pub(crate) use windows::{
 pub(crate) use macos::held_store::bound as store_held;
 
 /// Puts back SQLite's own `open` under a held store, so a test can open around its hook.
-#[cfg(all(test, target_os = "macos", feature = "first-light"))]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) use macos::held_store::unhook_open as unhook_store_open;
 
 /// Whether this process's store is held in custody's folder; only macOS holds one.

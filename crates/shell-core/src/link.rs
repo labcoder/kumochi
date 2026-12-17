@@ -1808,7 +1808,7 @@ impl LinkHandle {
     }
 
     /// Whether [`LinkHandle::retry`] can start another attempt after `Failed`: false for a link
-    /// with no worker, and for first light's, which ends on its first failure.
+    /// with no worker, and for the drawing replay's, which ends on its first failure.
     #[must_use]
     pub fn retries(&self) -> bool {
         self.retry_sender().is_some()
@@ -2237,7 +2237,7 @@ impl LinkHandle {
         }
     }
 
-    /// [`LinkHandle::detached`] on a link that ends on its first failure, as first light's.
+    /// [`LinkHandle::detached`] on a link that ends on its first failure, as the drawing replay's.
     pub fn detached_without_retry() -> Self {
         let mut link = Self::detached();
         if let Some(worker) = &mut link.worker {
@@ -2377,7 +2377,7 @@ struct Link {
     shared: Arc<Shared>,
     relaunch: Relaunch,
     at_ready: Option<AtReady>,
-    /// What a child brain is started to serve; only first light asks for the drawing replay.
+    /// What a child brain is started to serve; only a `first-light` debug build asks for the drawing replay.
     mode: StartMode,
 }
 
@@ -2428,8 +2428,7 @@ pub fn prepare(
 }
 
 /// The policy an owned Normal start runs under. Production passes only this.
-// shortcut: relaunch stays off until PR 7 turns it on with the spend change it brings (D19).
-pub(crate) const NORMAL_OWNED: Relaunch = Relaunch::Never;
+pub(crate) const NORMAL_OWNED: Relaunch = Relaunch::Ordinary;
 
 /// Prepares a link that owns its brain as a child in the caller's `audio` session: `at_ready`
 /// runs at each child's READY, before the instance item is read. Its child brain serves `mode`:

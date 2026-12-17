@@ -153,7 +153,7 @@ kumochi-storage = { path = "../storage", features = ["test-support"] }
 [features]
 # The fixtures the shell's tests share with the core's.
 test-support = []
-# First light's link: first touch at READY and no relaunch. Debug builds only.
+# The Mac key row's Paste needs it with `key-paste-acceptance`. Debug builds only.
 first-light = []
 # The Mac key row's Paste, for the owner's acceptance run with `first-light`. Debug builds only.
 key-paste-acceptance = []

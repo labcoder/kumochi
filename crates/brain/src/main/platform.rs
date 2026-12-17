@@ -104,10 +104,9 @@ mod tests {
             .env(CLAIM_CHILD, "1")
             .output()
             .expect("run the fixture child");
-        // Only the macOS first-light Dev build admits parent-bound; Gate, Release and every other
-        // build refuse before the claim.
+        // Only the macOS Dev build admits parent-bound; Gate, Release and every other build refuse
+        // before the claim.
         let refused = if std::env::consts::OS == "macos"
-            && cfg!(feature = "first-light")
             && kumochi_protocol::constants::ProductIdentity::ACTIVE
                 == kumochi_protocol::constants::ProductIdentity::DEV
         {

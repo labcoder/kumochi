@@ -6,7 +6,7 @@ use super::StoreError;
 
 /// Each entry moves the schema up one version; append, never edit.
 pub(super) const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20,
 ];
 const ORDINARY_VERSION: usize = MIGRATIONS.len();
 /// The newest version a build from before the profile's writer lock knows.
@@ -313,6 +313,17 @@ ALTER TABLE runs ADD COLUMN repeats INTEGER CHECK (repeats > 0);
 ALTER TABLE runs ADD COLUMN repeat TEXT
     CHECK ((repeat IS NULL) = (repeats IS NULL) AND repeat IN ('try_again', 'ask_again'));
 CREATE UNIQUE INDEX runs_repeats ON runs (repeats) WHERE repeats IS NOT NULL;
+";
+
+/// The server each local tag names, so a tag never names a second endpoint or model. Written
+/// with the first turn bound to the tag; older files have none, and an older build refuses this
+/// one rather than ignore the rows.
+const V20: &str = "
+CREATE TABLE local_tags (
+    tag BLOB PRIMARY KEY CHECK (length(tag) = 8 AND tag != zeroblob(8)),
+    endpoint TEXT NOT NULL,
+    model TEXT NOT NULL
+) STRICT;
 ";
 
 /// Brings the schema up to date.

@@ -1135,7 +1135,7 @@ async fn a_pending_catalog_update_offers_no_models_once_the_fence_is_closed() {
 /// does; a refusing one finishes without asking, so it never connects.
 async fn asks_to_send(
     brain: &Brain,
-    tag: Option<crate::context::ConnectionTag>,
+    local: Option<crate::coordinator::LocalArrival>,
     model: &kumochi_protocol::message::ModelSlug,
 ) -> bool {
     use crate::context::{InputItem, ModelRequest, Origin, Role};
@@ -1169,7 +1169,7 @@ async fn asks_to_send(
     };
     let (events, _seen) = tokio::sync::mpsc::channel(1);
     let (inputs, mut asks) = tokio::sync::mpsc::unbounded_channel();
-    let round = brain.local_engine_on(tag).start(
+    let round = brain.local_engine_on(local.as_ref()).start(
         request,
         events,
         SendGate::new(key, Asks::default(), inputs),
@@ -1203,9 +1203,18 @@ async fn a_replaced_local_server_is_retired_before_its_replacement_is_heard() {
     let old = brain.local.server.as_ref().expect("a server").fence.clone();
     assert!(old.open());
     assert_owned_refusal(&mut brain, ConnectionKind::LocalChat, model_unavailable()).await;
-    assert!(asks_to_send(&brain, Some(ConnectionTag(5)), &model).await);
-    for tag in [Some(ConnectionTag(9)), None] {
-        assert!(!asks_to_send(&brain, tag, &model).await, "{tag:?}");
+    let arrival = |tag: u64| crate::coordinator::LocalArrival {
+        tag,
+        endpoint,
+        model: model.clone(),
+        screen: false,
+    };
+    assert!(asks_to_send(&brain, Some(arrival(5)), &model).await);
+    for local in [Some(arrival(9)), None] {
+        assert!(
+            !asks_to_send(&brain, local.clone(), &model).await,
+            "{local:?}"
+        );
     }
     brain
         .set_local_server(Some((endpoint, model, ConnectionTag(9))))

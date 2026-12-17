@@ -191,7 +191,7 @@ recovers, settings that don't parse fall back to read-only defaults, and credent
 the authority's custody tag. A copy with different custody keeps its history but can't use the
 original credentials. Moving the same authority back under the same anchor isn't a copy.
 
-The isolated first-light recovery test exits its fixture child after committing an active run
+The isolated parent-bound recovery test exits its fixture child after committing an active run
 and a pending generation, without dropping either SQLite connection. The next normal open must
 keep the committed event, fail the run with `crash`, and retire the pending generation. This
 tests process loss, not power loss; the credential store and instance item are fakes.
@@ -292,9 +292,11 @@ platforms have no pair to make one, and the tests drive the same root with a fak
 | Lost, Fatal, Broken or Unavailable, even after a clean close | `Refused` |
 | A refusal before serving | that refusal: `Unsupported`, `Busy`, `Untrusted`, `Retired`, `EraseOwed` or `Refused` |
 
-The production prerequisites, `FirstLight`, are ready only where the support table admits
-parent-bound: the macOS `first-light` Dev build. Everywhere else they refuse at `ready`, and the
-support table refuses before that anyway. On first light:
+The production prerequisites, `Ordinary`, are ready only where the support table admits
+parent-bound: macOS. Everywhere else they refuse at `ready`, and the support table refuses before
+that anyway. The edition is a separate, earlier check: the entry admits only the Dev identity
+(`admits_parent_bound`), so a Gate or Release brain exits 69 before it takes its descriptors.
+On the Mac:
 
 - `preflight` checks the names earlier builds wrote are absent from the Keychain, only after
   authentication, so an unverified caller learns nothing of the brain's credential group
@@ -330,7 +332,7 @@ support table refuses before that anyway. On first light:
   started, so an erase confirmed only here (a marker made since `clear`) ends 80 with the start
   line written. On a normal start the store, authority and settings open
   what an earlier run left. Authority admission precedes `Store::recover`. Recovery can mark a purge
-  pending; first light has no native free-space or store-swap support to finish one.
+  pending; the Mac has no native free-space or store-swap support to finish one.
   Before SQLite's first call it holds the store in custody's folder (below); a store that can't be
   held, or whose first open didn't go through the hold, refuses as 76. A possible pending erase (`EraseOwed`) or a missing or zero-byte store whose old copy may remain
   (`Retired`) stops the start before SQLite, so neither leaves a store to confirm at settlement.
@@ -347,11 +349,12 @@ support table refuses before that anyway. On first light:
   the crate pins the alias to that rule.
 - `accounts` takes the admitted authority once, without reopening it. The vault sees the
   preflight's latched answer. A valid legacy authority admits history only, not a vault.
-- `containment` is none: no Job and no helpers, so voice, Claude Code, the screen worker and
-  speech stay unavailable. Worker assembly needs Kernel containment, so it can't run here.
-- The engine sends within the budget the prerequisites are given. Production passes no cap
-  (`FirstLight::production`): the macOS shell starts this brain with an empty environment, so
-  `KUMOCHI_LIVE_BUDGET` never reaches it, and a bounded Mac live session is bounded by its brief.
+- `containment` opens the helpers gate ([processes.md](processes.md), "The helpers lock"). No
+  leaf starts: worker assembly needs Kernel containment, so voice, Claude Code, the screen worker
+  and speech stay unavailable.
+- The engine sends within the budget the prerequisites are given. Production passes
+  `Budget::from_env()`, as Detached does (`Ordinary::production`), but the macOS shell starts this
+  brain with an empty environment, so `KUMOCHI_LIVE_BUDGET` never reaches it and there's no cap, and a bounded Mac live session is bounded by its brief.
   OAuth and catalog traffic don't draw on it. Tests inject their own budget and read its shared
   count. The fixtures that assert no request was sent hold one that counts every request. The
   draw replay's single run comes from its own receipt, not from this budget.
@@ -454,9 +457,10 @@ custody and the entry stay compiled only on the Mac: the shared `unsupported` st
 other Unix targets until a non-Mac adapter exists.
 
 `kumochi-shell-core` groups its platform code the same way: `platform/unix/` builds on every
-Unix target and holds the POSIX pieces (the capture ring, the core-dump limit and the socket pair so far), with Darwin-only modules such
-as process custody gated inside it, while `platform/macos/` keeps what only Darwin has (the
-event tap, CoreAudio capture, privacy links and VoiceOver).
+Unix target and holds the POSIX pieces (the capture ring, the core-dump limit and the socket
+pair so far), with Darwin-only modules gated inside it - process custody, the link and the
+instance adapter stay Mac-only until their Darwin calls split - while `platform/macos/` keeps
+what only Darwin has (the event tap, CoreAudio capture, privacy links and VoiceOver).
 
 The brain reaches every shared protected operation through one facade, `platform/protected.rs`,
 with one signature per operation on every target; Windows-only operations such as `hold_file` stay

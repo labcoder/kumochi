@@ -166,42 +166,52 @@ impl PictureRoutes {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RefusedKey(pub(crate) ConnectionTag, pub(crate) Option<SendKey>);
 
-/// The sign-in each connection kind had ready when a turn arrived, and whether the account
-/// fenced `ChatGPT`'s history. A run is bound to one of them at its first build, by its model
-/// choice's kind.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Arrived(PerKind<Option<ConnectionTag>>, bool);
+/// The sign-in each connection kind had ready when a turn arrived, whether the account fenced
+/// `ChatGPT`'s history, and the local server's identity then. A run is bound to one of them at
+/// its first build, by its model choice's kind.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Arrived(
+    PerKind<Option<ConnectionTag>>,
+    bool,
+    Option<super::store_op::LocalArrival>,
+);
 
 impl Arrived {
     /// Whether `ChatGPT` was fenced, so a build that answers on it reads no history at all.
-    pub(crate) fn chatgpt_blocked(self) -> bool {
+    pub(crate) fn chatgpt_blocked(&self) -> bool {
         self.1
     }
 
     /// Nothing ready, with `ChatGPT` fenced.
     #[cfg(test)]
     pub(crate) fn blocked() -> Self {
-        Self(PerKind::default(), true)
+        Self(PerKind::default(), true, None)
     }
 
-    pub(super) fn get(self, kind: ConnectionKind) -> Option<ConnectionTag> {
+    pub(super) fn get(&self, kind: ConnectionKind) -> Option<ConnectionTag> {
         self.0[kind]
+    }
+
+    /// The local server this turn arrived under, its identity frozen then.
+    pub(super) fn local(&self) -> Option<super::store_op::LocalArrival> {
+        self.2.clone()
     }
 
     /// The tag `choice`'s kind had at arrival, which the run's stored rounds carry; `ChatGPT`'s
     /// for no choice, and `ConnectionTag(0)` when that kind had none (`RunSnapshot::connection`).
-    pub(crate) fn replay(self, choice: Option<&ModelChoice>) -> ConnectionTag {
+    pub(crate) fn replay(&self, choice: Option<&ModelChoice>) -> ConnectionTag {
         self.get(choice.map_or(ConnectionKind::ChatGpt, |choice| choice.connection))
             .unwrap_or(ConnectionTag(0))
     }
 
-    /// Replaces `kind`'s arrival, so a run built later reads the tag its stored turn was
-    /// written with.
-    pub(super) fn set(&mut self, kind: ConnectionKind, tag: Option<ConnectionTag>) {
-        self.0[kind] = tag;
+    /// Replaces the local arrival, so a run built later reads the tag and identity its stored
+    /// turn was written with.
+    pub(super) fn set_local(&mut self, local: Option<super::store_op::LocalArrival>) {
+        self.0[ConnectionKind::LocalChat] = local.as_ref().map(|local| ConnectionTag(local.tag));
+        self.2 = local;
     }
 
-    pub(super) fn is_empty(self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         KINDS.into_iter().all(|kind| self.0[kind].is_none())
     }
 
@@ -339,7 +349,14 @@ impl Coordinator {
             }
         }
         arrived.1 = self.chatgpt_fenced;
+        arrived.2.clone_from(&self.local_arrival);
         arrived
+    }
+
+    /// The local server ready now, or `None` once it's gone: what an arriving turn records,
+    /// with the identity it has at that moment.
+    pub(crate) fn set_local_arrival(&mut self, local: Option<super::store_op::LocalArrival>) {
+        self.local_arrival = local;
     }
 
     /// Whether the account's sign-in keeps `ChatGPT`'s history from a turn that arrives now: one
@@ -378,7 +395,7 @@ impl Coordinator {
         let Some((run, route, arrived)) = self
             .current
             .live()
-            .map(|current| (current.id, current.route, current.arrived))
+            .map(|current| (current.id, current.route, current.arrived.clone()))
         else {
             return;
         };
@@ -400,6 +417,9 @@ impl Coordinator {
                 };
                 let current = self.current.live_mut().expect("the run is current");
                 current.arrived.0[kind] = None;
+                if kind == ConnectionKind::LocalChat {
+                    current.arrived.2 = None;
+                }
                 current.arrived.is_empty().then_some(reason)
             }
         };
@@ -637,7 +657,7 @@ impl Coordinator {
     /// notice's Sign in starts `ChatGPT`'s.
     pub(super) fn route_for(
         &self,
-        arrived: Arrived,
+        arrived: &Arrived,
         choice: Option<&ModelChoice>,
     ) -> Result<Route, UserError> {
         let kind = choice.map_or(ConnectionKind::ChatGpt, |choice| choice.connection);

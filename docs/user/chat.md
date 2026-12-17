@@ -1,7 +1,7 @@
 # Typing to Kumochi
 
-Double-tap the [shortcut](shortcut.md) to open the typing panel. In the macOS first-light
-build, choose **Open Kumochi** from the menu bar item instead. Enter sends your message to
+Double-tap the [shortcut](shortcut.md) to open the typing panel. On a Mac,
+choose **Open Kumochi** from the menu bar item instead. Enter sends your message to
 Kumo, or to the task you explicitly [switched to](tasks.md). Browsing Tasks doesn't change
 where your next message goes. Esc stops work, clears the drawing, then closes the panel;
 closing and reopening keeps your draft.
