@@ -1147,6 +1147,7 @@ fn a_tray_pick_gives_the_foreground_back_unless_it_opens_a_window() {
     };
     let settings = Some(Pick::Window(Tab::Settings));
     let (mut ready, _) = connected(now);
+    assert!(ready.apply(settings_at(1, DockPosition::Center)).is_none());
     assert_eq!(
         pick(&mut ready, settings),
         (false, true),

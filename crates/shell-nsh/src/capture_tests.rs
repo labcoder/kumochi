@@ -770,6 +770,8 @@ fn a_failed_snapshot_or_a_shown_panel_s_missing_window_grants_nothing() {
 fn capture_fails_closed_while_the_popout_exists_or_its_binding_is_missing() {
     let now = Instant::now();
     let (mut shell, heard) = connected(now);
+    tests::profile(&mut shell, 1);
+    drop(sent(&heard));
     shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
     let generation = shell.popout().expect("window requested").generation;
     assert_eq!(
@@ -813,6 +815,8 @@ fn capture_fails_closed_while_the_popout_exists_or_its_binding_is_missing() {
 fn a_lapsed_capture_must_end_before_it_can_show_a_new_window() {
     let now = Instant::now();
     let (mut shell, heard) = connected(now);
+    tests::profile(&mut shell, 1);
+    drop(sent(&heard));
     granted(&mut shell, 0, now);
     shell.capture.publish(LeaseGeneration(1), 1, HOLD);
     shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
@@ -1086,10 +1090,17 @@ fn a_saved_opt_out_does_not_cancel_a_quit_question_already_waiting_for_capture()
 fn reconnect_waits_for_the_old_captures_deadline_without_restoring_early() {
     let now = Instant::now();
     let (mut shell, heard) = connected(now);
+    tests::profile(&mut shell, 1);
+    drop(sent(&heard));
     granted(&mut shell, 0, now);
     shell.capture.publish(LeaseGeneration(1), 1, HOLD);
     shell.apply(LinkEvent::State(LinkState::Reconnecting));
     shell.apply(LinkEvent::Connected(Session::detached(2, Incarnation(1))));
+    assert!(
+        shell
+            .apply(tests::settings_at(2, DockPosition::Center))
+            .is_none()
+    );
     shell.apply(done(2, HOLD));
     assert_eq!(shell.capture.stand(), Stand::Granted);
     assert_eq!(asks(&mut shell), []);

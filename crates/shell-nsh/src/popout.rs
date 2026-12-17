@@ -182,6 +182,7 @@ impl Popout {
             let declared = declaration()
                 .on_close_press(move |_| {
                     if let Some(life) = close.life.get_untracked() {
+                        close.send(WindowEvent::Close(life.generation));
                         close.hide(life.generation);
                     }
                 })
