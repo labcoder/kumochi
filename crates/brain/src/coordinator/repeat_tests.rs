@@ -350,6 +350,42 @@ fn a_stopped_live_run_still_lets_the_admitted_repeat_start() {
     assert_eq!(core.current_run(), Some(repeat_run));
 }
 
+/// The note belongs to the stopped run's ending, so it is queued with that outcome even when the
+/// repeat never promotes.
+/// Mutation: queue the note in `promote_repeat` instead of `settle`.
+#[test]
+fn a_stop_while_the_repeat_waits_is_noted_with_its_ending() {
+    let mut core =
+        Coordinator::ready_for_tests(kumochi_protocol::message::ThreadId(1), T, R, Vec::new());
+    let other = other_run(&mut core);
+    core.handle(Input::TurnStored { run: other })
+        .expect("the other turn is stored");
+    let working = core.working_task().expect("another thread works");
+    core.handle(repeat_turn(2, Some(working)))
+        .expect("the repeat is admitted");
+    let effects = core
+        .handle(Input::Stop {
+            run: other,
+            revealed: Vec::new(),
+        })
+        .expect("the live run is stopped");
+    let ending = effects
+        .iter()
+        .position(|effect| matches!(effect, Effect::Store(StoreOp::EndRun { run, .. }) if *run == other))
+        .expect("its outcome is written");
+    let note = effects
+        .iter()
+        .position(|effect| {
+            matches!(
+                effect,
+                Effect::Store(StoreOp::NoteTaskStopped { thread, task, run })
+                    if *thread == T && *task == working.thread && *run == other
+            )
+        })
+        .expect("the note goes with the ending, before any promotion");
+    assert!(ending < note, "{effects:?}");
+}
+
 const ERASE: crate::coordinator::EraseKey = crate::coordinator::EraseKey {
     epoch: 1,
     request: 3,
