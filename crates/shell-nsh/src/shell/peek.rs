@@ -230,6 +230,8 @@ pub(crate) enum Reopen {
     Owed,
     /// Opened, or a newer window action took its place.
     Done,
+    /// The system never brings an app's windows back, so nothing is kept or read.
+    Never,
 }
 
 #[derive(Debug)]
@@ -238,8 +240,10 @@ struct Mask {
     requested: Presentation,
 }
 
-impl Default for Peek {
-    fn default() -> Self {
+impl Peek {
+    /// A peek that learns of the last run's window from `reopen`: `Unread` where the system can
+    /// bring windows back, `Never` where it can't.
+    pub(super) fn new(reopen: Reopen) -> Self {
         Self {
             surfaces: Surfaces::unplaced(),
             mask: None,
@@ -247,14 +251,12 @@ impl Default for Peek {
             window_hiding: None,
             window_binding_expected: false,
             shortcut: None,
-            reopen: Reopen::Unread,
+            reopen,
             kept: false,
             closing: None,
         }
     }
-}
 
-impl Peek {
     fn owns_input(&self, event: Event) -> bool {
         let pixels = self.mask.as_ref().and_then(|mask| mask.confirmed);
         match event {
@@ -286,7 +288,7 @@ impl Peek {
     /// the user pressed is closed already. A quit takes the surfaces without a step, so its close
     /// leaves the window kept for the next start.
     fn keep(&mut self) -> Option<Next> {
-        if matches!(self.reopen, Reopen::Unread | Reopen::Passed) {
+        if matches!(self.reopen, Reopen::Unread | Reopen::Passed | Reopen::Never) {
             return None;
         }
         let open = self
@@ -733,7 +735,7 @@ mod tests {
     #[test]
     fn nothing_of_the_window_is_kept_before_the_record_is_read() {
         let now = Instant::now();
-        let mut peek = Peek::default();
+        let mut peek = Peek::new(Reopen::Unread);
         assert!(
             peek.step(now, Event::OpenWindow(Tab::Chat), false)
                 .1
@@ -799,7 +801,7 @@ mod tests {
     fn opening_a_window_does_not_hide_the_panel_until_native_arrival() {
         let now = Instant::now();
         let mut shell = Shell::new(super::super::LinkHandle::detached());
-        let mut peek = Peek::default();
+        let mut peek = Peek::new(Reopen::Unread);
         peek.surfaces.step(now, Event::Dock(DockState::Placed));
         let [Some(Effect::AskPanel { opening, .. }), ..] = peek.surfaces.step(now, Event::TrayOpen)
         else {
