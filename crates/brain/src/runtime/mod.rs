@@ -2429,11 +2429,6 @@ async fn read_data<const WATCH_FATAL: bool>(
             )) if !Registration::admits(registration) => {
                 return Ended::Broken("turn before queued audio registration");
             }
-            Ok(Some(DataToBrain::AskAbout { .. } | DataToBrain::Repeat { .. }))
-                if registration.is_some() =>
-            {
-                return Ended::Broken("non-Plain queued turn");
-            }
             Ok(Some(DataToBrain::TextSubmit {
                 turn,
                 screen: ScreenChoice::Include { .. },

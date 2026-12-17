@@ -20,8 +20,10 @@ fn connected() -> Runs {
 }
 
 fn claimed(runs: &mut Runs, text: &str) -> u32 {
-    runs.submit_claimed(text, AudioSession::QueuedRequired, Claimed::Plain, |_| true)
-        .expect("sent")
+    runs.submit_claimed(text, AudioSession::QueuedRequired, Claimed::Plain, |_| {
+        Ok(())
+    })
+    .expect("sent")
 }
 
 fn failed(runs: &mut Runs, turn: u32, error: UserError) -> Option<Content> {
@@ -49,7 +51,7 @@ fn a_refused_send_and_stop_it_gives_its_words_back_only_unclaimed() {
         let mut frame = None;
         let send = |sent| {
             frame = Some(sent);
-            true
+            Ok(())
         };
         let audio = AudioSession::QueuedRequired;
         if claim {
@@ -115,7 +117,7 @@ fn a_refused_claimed_send_keeps_the_older_recovery_and_its_turn() {
     runs.apply_run_state(RunId(1), MAIN, Phase::Thinking, None, typed);
     assert_eq!(
         runs.submit_claimed("new", AudioSession::QueuedRequired, Claimed::Plain, |_| {
-            false
+            Err(crate::link::SendDenied::Offline)
         }),
         Err(Refused::Offline)
     );

@@ -85,7 +85,10 @@ pub async fn forward(pcm: Receiver<MicPcm>, route: Forward) -> u32 {
             && link.choice_revision() == choice
         {
             heard.0.hear(&packet.samples);
-            if link.send_data(&session, DataToBrain::MicPcm(packet)) {
+            if link
+                .send_data(&session, DataToBrain::MicPcm(packet))
+                .is_ok()
+            {
                 count += 1;
                 continue;
             }

@@ -12,7 +12,7 @@ use super::{
     Active, Delivery, LOCAL_QUIET, NarratedReservation, OutputOwner, Queued, RECEIPT_QUEUED, Speech,
 };
 use crate::link::{
-    Attendance, HANDSHAKE_TIMEOUT, Shared, narrated::Narrated, queued::MetadataFrame,
+    Attendance, HANDSHAKE_TIMEOUT, SendDenied, Shared, narrated::Narrated, queued::MetadataFrame,
 };
 use crate::speaker::conductor::Assignment;
 
@@ -95,7 +95,10 @@ fn voice_preview_works_with_talk_back_off_but_excludes_turns_until_it_is_retired
     assert_eq!(owner.try_preview_ready(7), Ok(true));
     assert!(!owner.queued_preview(8, 1, Play, || true));
     assert!(owner.queued_preview(7, 1, Play, || true));
-    assert!(!owner.queued_turn(7, Some(1), || true));
+    assert_eq!(
+        owner.queued_turn(7, Some(1), || Ok(())),
+        Err(SendDenied::Busy)
+    );
     assert!(!owner.queued_preview(7, 2, Play, || true));
     assert!(!owner.queued_preview(7, 2, Stop, || true));
     assert!(owner.queued_preview(7, 1, Stop, || true));
@@ -127,7 +130,7 @@ fn voice_preview_works_with_talk_back_off_but_excludes_turns_until_it_is_retired
             .fetch_or(RECEIPT_QUEUED, Ordering::Release);
     }
     assert!(
-        !owner.queued_turn(7, Some(1), || true),
+        owner.queued_turn(7, Some(1), || Ok(())) == Err(SendDenied::Busy),
         "quiet control alone cannot replace the preview before its data tail"
     );
     assert!(owner.end_queued_run(7, RunId(1)));
@@ -335,7 +338,7 @@ fn the_install_notice_neither_switches_modes_nor_answers_an_explicit_change() {
         .acquire(GestureId(1))
         .expect("no spoken reply to stop");
     assert!(
-        owner.queued_turn(7, Some(1), || true),
+        owner.queued_turn(7, Some(1), || Ok(())) == Ok(()),
         "the registered silent mode is unchanged"
     );
     owner.queued_refused(7, 1);
@@ -343,11 +346,11 @@ fn the_install_notice_neither_switches_modes_nor_answers_an_explicit_change() {
     assert_eq!(owner.switch_talk_back(7, false, || true), Ok(()));
     assert_eq!(owner.register_queued(7, &on, false, &out), Ok(()));
     assert!(
-        !owner.queued_turn(7, Some(2), || true),
+        owner.queued_turn(7, Some(2), || Ok(())) == Err(SendDenied::Busy),
         "still waiting for the Off answer"
     );
     assert_eq!(owner.register_queued(7, &off, true, &out), Ok(()));
-    assert!(owner.queued_turn(7, Some(2), || true));
+    assert_eq!(owner.queued_turn(7, Some(2), || Ok(())), Ok(()));
     assert!(
         !owner.defer_spoken_replies(7, &on),
         "later Off can't be undone by replay"
@@ -374,7 +377,7 @@ fn an_explicit_on_racing_the_default_reconnects_only_if_written() {
             owner.refuse_talk_back(7);
         }
         assert!(
-            !owner.queued_turn(7, Some(1), || true),
+            owner.queued_turn(7, Some(1), || Ok(())) == Err(SendDenied::Busy),
             "the setting still owes its own answer"
         );
         if written {
@@ -384,7 +387,7 @@ fn an_explicit_on_racing_the_default_reconnects_only_if_written() {
             );
         } else {
             assert_eq!(owner.register_queued(7, &on, true, &out), Ok(()));
-            assert!(owner.queued_turn(7, Some(1), || true));
+            assert_eq!(owner.queued_turn(7, Some(1), || Ok(())), Ok(()));
         }
         assert!(frames.is_empty());
     }
@@ -427,12 +430,12 @@ fn a_typed_turn_cannot_reserve_a_speaking_pair_while_a_gesture_holds_the_inhibit
         .acquire(GestureId(1))
         .expect("a quiet speaking pair lends the inhibit");
     assert!(
-        !owner.queued_turn(1, Some(1), || true),
+        owner.queued_turn(1, Some(1), || Ok(())) == Err(SendDenied::Busy),
         "refused under the inhibit"
     );
     assert_eq!(owner.retire(token, Retirement::NoMic), Ok(()));
     assert!(
-        owner.queued_turn(1, Some(1), || true),
+        owner.queued_turn(1, Some(1), || Ok(())) == Ok(()),
         "free once it retired"
     );
 }
@@ -712,7 +715,7 @@ fn a_typed_successor_keeps_the_stopped_runs_run_end_bound() {
     drop(state);
     let late = Instant::now() + HANDSHAKE_TIMEOUT;
     assert!(
-        owner.queued_turn(1, Some(1), || true),
+        owner.queued_turn(1, Some(1), || Ok(())) == Ok(()),
         "quiet admits a typed turn"
     );
     let typed = RunOrigin::Typed { turn: 1 };
@@ -766,4 +769,30 @@ fn only_an_acknowledged_conducted_registration_to_speak_is_narrating() {
         assert!(!owner.try_queued_narrating(7), "a busy owner never waits");
         drop(held);
     }
+}
+
+#[test]
+fn a_turn_lost_between_admission_and_enqueue_is_reported_as_gone() {
+    let owner = silent_owner();
+    assert_eq!(
+        owner.queued_turn(7, Some(1), || Err(SendDenied::Offline)),
+        Err(SendDenied::Offline),
+        "the owner admitted the turn; the send's own denial is the answer"
+    );
+    assert_eq!(
+        owner.queued_turn(7, Some(1), || Ok(())),
+        Ok(()),
+        "the lost send reserved nothing"
+    );
+}
+
+#[test]
+fn a_turn_after_the_owner_was_ended_is_reported_as_gone() {
+    let owner = silent_owner();
+    owner.end(7);
+    assert_eq!(
+        owner.queued_turn(7, Some(1), || Ok(())),
+        Err(SendDenied::Offline),
+        "the owner is gone even before the session is marked closed"
+    );
 }
