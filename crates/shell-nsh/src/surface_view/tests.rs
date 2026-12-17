@@ -578,17 +578,21 @@ fn a_stop_with_no_visit_revokes_nothing_and_posts_nothing() {
     ));
 }
 
-/// The panel's header with a status, laid out at the panel's width.
-struct Worded;
+/// The header with a status, in the pop-out when `WINDOW`, else in the panel.
+struct Worded<const WINDOW: bool>;
 
-const WIDTH: f32 = 520.0;
 const STATUS: &str = "Waiting for your answer";
 
-impl nsh_core::element::Component for Worded {
+impl<const WINDOW: bool> nsh_core::element::Component for Worded<WINDOW> {
     type Props = ();
     type Event = nsh_core::element::NoEvent;
 
     fn view((): (), _: nsh_core::element::Scope<Self::Event>) -> impl IntoElement {
+        let host = if WINDOW {
+            HostKind::Window
+        } else {
+            HostKind::Panel
+        };
         let header = Header {
             navigation: signal(Navigation::default()),
             admitted: signal(true),
@@ -601,66 +605,93 @@ impl nsh_core::element::Component for Worded {
             || Some(STATUS.into()),
             (|| false, || 0),
             |_, _| {},
-            host_controls(HostKind::Panel, header, ViewState::new(), |_| {}, None),
+            host_controls(host, header, ViewState::new(), |_| {}, None),
         )
     }
 }
 
-/// Where `node` sits in the root: its frame moved by every parent's origin.
+fn parent(items: &[nsh_core::MountItem], node: nsh_core::NodeId) -> Option<nsh_core::NodeId> {
+    items.iter().find_map(|item| match item {
+        nsh_core::MountItem::Insert { parent, child, .. } if *child == node => Some(*parent),
+        _ => None,
+    })
+}
+
+/// Where `node` sits in the root, left and right: its frame moved by every parent's origin. Only
+/// the root, which has no parent, may be without a frame.
 fn placed(items: &[nsh_core::MountItem], node: nsh_core::NodeId) -> (f32, f32) {
-    use nsh_core::MountItem;
     let frame = |id| {
         items.iter().rev().find_map(|item| match item {
-            MountItem::Frame { id: laid, frame } if *laid == id => Some(*frame),
+            nsh_core::MountItem::Frame { id: laid, frame } if *laid == id => Some(*frame),
             _ => None,
         })
     };
-    let own = frame(node).expect("the node was laid out");
+    let own = frame(node).unwrap_or_else(|| panic!("{node:?} was laid out"));
     let (mut left, mut id) = (own.origin.x.0, node);
-    while let Some(parent) = items.iter().find_map(|item| match item {
-        MountItem::Insert { parent, child, .. } if *child == id => Some(*parent),
-        _ => None,
-    }) {
-        left += frame(parent).map_or(0.0, |outer| outer.origin.x.0);
-        id = parent;
+    while let Some(outer) = parent(items, id) {
+        match frame(outer) {
+            Some(laid) => left += laid.origin.x.0,
+            None => assert!(
+                parent(items, outer).is_none(),
+                "{outer:?}, a parent of {node:?}, was laid out"
+            ),
+        }
+        id = outer;
     }
     (left, left + own.size.width.0)
 }
 
-/// OSC-1775: a long status gives way, cut to one line, and never pushes Open as window past
-/// the panel's edge. Mutations: let the status keep its width or wrap, or let the host's
-/// controls shrink below the button.
+/// OSC-1775: a long status gives way, cut to one line but still showing, and never pushes the
+/// host's button past the panel's edge, in the panel and in the pop-out at the panel's width.
+/// Mutations: let the status keep its width, wrap or vanish, or let the host's controls shrink
+/// below the button.
 #[test]
-fn a_long_status_is_cut_to_one_line_and_open_as_window_stays_inside() {
+fn a_long_status_is_cut_to_one_line_and_the_host_button_stays_inside() {
     use nsh_core::{Core, MountItem, Points, Size as Extent};
-    let mut core = Core::new(
-        crate::platform::TextEngine::default(),
-        Extent::new(Points(WIDTH), Points(60.0)),
-    );
-    core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
-    core.mount_root(&nsh_core::element::Root::new::<Worded>(|| ()));
-    let items = core.commit().expect("the header").items;
-    let text_of = |words: &str| {
-        items
-            .iter()
-            .find_map(|item| match item {
-                MountItem::Text { id, text, .. } if text.text == words => {
-                    Some((*id, text.max_lines, text.ellipsize))
-                }
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("no text reads {words:?}"))
-    };
-    let (status, lines, cut) = text_of(STATUS);
-    let (_, status_right) = placed(&items, status);
-    let (button_left, button_right) = placed(&items, text_of("Open as window").0);
-    assert!(
-        button_right <= WIDTH,
-        "the button ends at {button_right} of {WIDTH}"
-    );
-    assert!(
-        status_right <= button_left,
-        "the status ends at {status_right}, the button starts at {button_left}"
-    );
-    assert_eq!((lines, cut), (1, nsh_core::EllipsizeMode::Tail));
+    let tokens = crate::ui::theme::tokens().expect("the product theme");
+    let width = tokens
+        .number(crate::ui::theme::Size::PanelWidth.token())
+        .expect("the panel's width");
+    for (window, label) in [(false, "Open as window"), (true, "Back to the dock")] {
+        let mut core = Core::new(
+            crate::platform::TextEngine::default(),
+            Extent::new(Points(width), Points(60.0)),
+        );
+        core.set_tokens(tokens.clone());
+        core.mount_root(&if window {
+            nsh_core::element::Root::new::<Worded<true>>(|| ())
+        } else {
+            nsh_core::element::Root::new::<Worded<false>>(|| ())
+        });
+        let items = core.commit().expect("the header").items;
+        let text_of = |words: &str| {
+            items
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::Text { id, text, .. } if text.text == words => {
+                        Some((*id, text.max_lines, text.ellipsize))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no text reads {words:?}"))
+        };
+        let (status, lines, cut) = text_of(STATUS);
+        let (status_left, status_right) = placed(&items, status);
+        let button = parent(&items, text_of(label).0).expect("the label's button");
+        let (button_left, button_right) = placed(&items, button);
+        assert!(
+            button_right <= width,
+            "{label}: the button ends at {button_right} of {width}"
+        );
+        assert!(
+            status_right <= button_left,
+            "{label}: the status ends at {status_right}, the button starts at {button_left}"
+        );
+        assert!(
+            status_right - status_left >= 20.0,
+            "{label}: the status keeps {} points",
+            status_right - status_left
+        );
+        assert_eq!((lines, cut), (1, nsh_core::EllipsizeMode::Tail), "{label}");
+    }
 }

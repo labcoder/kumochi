@@ -207,16 +207,6 @@ fn reopen(attempts: &Attempts, id: AttemptId, open: impl FnOnce() -> bool) {
     }
 }
 
-/// The legacy press from the shortcut section, on the UI thread: macOS's alert, or the list.
-pub(super) fn press_keys() -> Result<Route, Refused> {
-    keys_route(
-        How::Main,
-        keys::listen_access(),
-        keys::request_listen,
-        privacy::open_input_monitoring,
-    )
-}
-
 /// macOS's alert while it can still show it, for the main button or Ask macOS instead; else
 /// Input Monitoring's list, where only the person can add or turn on Kumochi.
 fn keys_route(
