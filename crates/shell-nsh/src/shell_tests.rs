@@ -707,9 +707,20 @@ pub(super) fn place_with(mut shell: Shell, report: Report, now: Instant) -> (She
     (shell, bind.request.surface)
 }
 
+/// The profile opens on `shell`'s connection `generation`: its ordinary settings arrive, and what
+/// they owed is dropped. A window opens only once it has.
+pub(super) fn profile(shell: &mut Shell, generation: u64) {
+    assert!(
+        shell
+            .apply(settings_at(generation, DockPosition::Center))
+            .is_none()
+    );
+    shell.owed.clear();
+}
+
 /// What the events so far owed the root beyond their answers, in order. Kumo's facts go beside
-/// these and have their own tests, which read them with [`told`]; the Tasks overview and the
-/// sign-in entry have their own tests too.
+/// these and have their own tests, which read them with [`told`]; the Tasks overview, the
+/// sign-in entry and the kept window have their own tests too.
 pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
     shell
         .owed
@@ -727,6 +738,8 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
                         | Next::Appearance(_)
                         | Next::Tasks(_)
                         | Next::Login(_)
+                        | Next::KeepWindow(_)
+                        | Next::ReadKeptWindow
                 )
             )
         })
@@ -775,6 +788,8 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Microphone(_)) => "microphone settings".to_owned(),
             Owed::Next(Next::Document(document)) => format!("open {document:?}"),
             Owed::Next(Next::Login(change)) => format!("login {change:?}"),
+            Owed::Next(Next::KeepWindow(open)) => format!("keep window {open}"),
+            Owed::Next(Next::ReadKeptWindow) => "read the kept window".to_owned(),
             Owed::Next(Next::ProfileFolder) => "open the profile folder".to_owned(),
             Owed::Next(Next::Listen(_)) => "listen".to_owned(),
             Owed::Next(Next::Join(_)) => "join".to_owned(),
@@ -1858,6 +1873,7 @@ fn the_trays_settings_destination_opens_the_window_on_its_row() {
     let (mut shell, _) = placed(LinkHandle::detached(), now);
     shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).0)), now);
     assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+    profile(&mut shell, 1);
     let target = SettingsTarget::Row(Row::ShowScreen);
     assert!(pick(&mut shell, Pick::Settings(target), now).is_none());
     let window = shell
@@ -1897,6 +1913,8 @@ fn only_the_explicit_request_opens_the_panel() {
 fn a_minimized_popout_restores_on_chat_and_a_refused_back_keeps_it() {
     let now = Instant::now();
     let (mut shell, _) = placed(LinkHandle::detached(), now);
+    assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+    profile(&mut shell, 1);
     shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).0)), now);
     open(&mut shell);
     shell.typed(TypingEvent::Shown(1), now);
@@ -1974,6 +1992,341 @@ fn a_minimized_popout_restores_on_chat_and_a_refused_back_keeps_it() {
     );
     shell.window_event(WindowEvent::Report(generation, WindowReport::Closed), now);
     assert!(!shell.window_hiding());
+}
+
+/// What the events so far asked to keep of the window for the next start, in order.
+fn kept(shell: &mut Shell) -> Vec<bool> {
+    shell
+        .owed
+        .drain(..)
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::KeepWindow(open)) => Some(open),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The window asks to be shown on `tab` and reports it shown; its generation.
+fn shown_window(shell: &mut Shell, tab: Tab, now: Instant) -> Generation {
+    shell.native(NativeEvent::Picked(Pick::Window(tab)), now);
+    let generation = shell.popout().expect("asked").generation;
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
+    generation
+}
+
+/// The window is kept once it arrives and until the user closes it or goes back to the dock,
+/// minimized or not; a quit closes it without a word, so the next start finds it open. Mutations:
+/// keep an asked window that never arrived; forget a minimized one; keep a closed one; forget it
+/// as the quit closes it.
+#[test]
+fn the_window_is_kept_while_it_is_open_and_a_quit_leaves_it_kept() {
+    let now = Instant::now();
+    let mut shell = asked_to_reopen(now);
+    shell.native(NativeEvent::Picked(Pick::Window(Tab::Chat)), now);
+    assert_eq!(kept(&mut shell), [false; 0], "asked, not arrived");
+    let generation = shell.popout().expect("asked").generation;
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
+    shell.window_event(
+        WindowEvent::Report(generation, WindowReport::Minimized),
+        now,
+    );
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Closed), now);
+    assert_eq!(kept(&mut shell), [true, false]);
+
+    let generation = shown_window(&mut shell, Tab::Settings, now);
+    let (told, _settled) = async_channel::bounded(1);
+    shell.native(NativeEvent::Quitting(told), now);
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Closed), now);
+    assert_eq!(kept(&mut shell), [true], "the quit's close keeps it");
+}
+
+/// Going back to the dock closes the window, so it isn't kept.
+#[test]
+fn back_to_the_dock_forgets_the_window() {
+    let now = Instant::now();
+    let mut shell = asked_to_reopen(now);
+    shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).0)), now);
+    let generation = shown_window(&mut shell, Tab::Chat, now);
+    shell.window_event(WindowEvent::Back(generation, Tab::Chat), now);
+    let opening = shell.panel().expect("Back asked for a panel").opening.id();
+    shell.typed(TypingEvent::Shown(opening), now);
+    shell.typed(TypingEvent::Activated(opening), now);
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Closed), now);
+    assert_eq!(kept(&mut shell), [true, false]);
+}
+
+/// What the events so far owed the root: the place asked, if any, and the tabs the window was
+/// asked to show on, in order.
+fn place_and_shows(shell: &mut Shell) -> (Option<Post>, Vec<Tab>) {
+    let (mut place, mut shows) = (None, Vec::new());
+    for owed in shell.owed.drain(..) {
+        match owed {
+            Owed::Next(Next::Post(post)) => place = Some(post),
+            Owed::Next(Next::Window(WindowAsk::Show { landing, .. })) => shows.push(landing.tab()),
+            _ => {}
+        }
+    }
+    (place, shows)
+}
+
+/// How often the events so far asked the root to read the window the last run left open.
+fn reads(shell: &mut Shell) -> usize {
+    shell
+        .owed
+        .drain(..)
+        .filter(|owed| matches!(owed, Owed::Next(Next::ReadKeptWindow)))
+        .count()
+}
+
+/// The record is read once this start's profile is open: its link is up, so it owns the
+/// instance, and an ordinary settings view came. A launch refused before that leaves it for the
+/// next. Mutations: read it at mount, or on a link with no profile yet; read it on every
+/// connection.
+#[test]
+fn the_window_left_open_is_read_once_the_profile_is_open() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    assert_eq!(reads(&mut shell), 0, "no link yet");
+    assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+    shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).0)), now);
+    assert_eq!(reads(&mut shell), 0, "no profile yet");
+    assert!(shell.apply(settings_at(1, DockPosition::Center)).is_none());
+    assert_eq!(reads(&mut shell), 1);
+    assert!(
+        shell
+            .apply(LinkEvent::State(LinkState::Reconnecting))
+            .is_some()
+    );
+    assert!(shell.apply(LinkEvent::Connected(session(2))).is_some());
+    assert!(shell.apply(settings_at(2, DockPosition::Center)).is_none());
+    assert_eq!(reads(&mut shell), 0, "a reconnection");
+}
+
+/// A window the last run left open comes back on Chat once, whichever of the record's answer,
+/// the settings and the dock's placement comes last, the placement's geometry before its receipt
+/// as the Mac sends them or after; an answer nobody asked for opens nothing. Mutations: open it
+/// before the dock is placed or before settings arrive; take an unasked answer; open it twice;
+/// open it on another tab; miss it when the receipt, the geometry, the settings or the answer
+/// comes last.
+#[test]
+fn a_left_open_window_reopens_on_chat_once_whatever_comes_last() {
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        Answer,
+        Settings,
+        Placed { geometry_first: bool },
+    }
+    let now = Instant::now();
+    for geometry_first in [true, false] {
+        let dock = Step::Placed { geometry_first };
+        for order in [
+            [Step::Settings, Step::Answer, dock],
+            [Step::Settings, dock, Step::Answer],
+            [dock, Step::Settings, Step::Answer],
+        ] {
+            let mut shell = Shell::new(LinkHandle::detached());
+            let bind = shell.start(WIRED, now).expect("wired");
+            assert!(shell.native(answered(&bind), now).is_none(), "bound");
+            assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+            shell.native(NativeEvent::ReopenWindow, now);
+            let mut place = None;
+            for (at, step) in order.into_iter().enumerate() {
+                match step {
+                    Step::Answer => {
+                        shell.native(NativeEvent::ReopenWindow, now);
+                    }
+                    Step::Settings => {
+                        assert!(shell.apply(settings_at(1, DockPosition::Center)).is_none());
+                    }
+                    Step::Placed { geometry_first } => {
+                        let post = place
+                            .take()
+                            .or_else(|| shell.settings(Position::Center, now))
+                            .expect("the place");
+                        let geometry = NativeEvent::DockPlaced(Some(peek_at(1.0).0));
+                        if geometry_first {
+                            shell.native(geometry, now);
+                            assert!(shell.native(answered(&post), now).is_none(), "placed");
+                        } else {
+                            assert!(shell.native(answered(&post), now).is_none(), "placed");
+                            shell.native(geometry, now);
+                        }
+                    }
+                }
+                let (asked, shows) = place_and_shows(&mut shell);
+                place = place.or(asked);
+                let want: &[Tab] = if at == 2 { &[Tab::Chat] } else { &[] };
+                assert_eq!(shows, want, "{order:?} at {step:?}");
+            }
+
+            let generation = shell.popout().expect("reopened").generation;
+            shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
+            shell.window_event(WindowEvent::Report(generation, WindowReport::Closed), now);
+            shell.native(NativeEvent::ReopenWindow, now);
+            shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).0)), now);
+            assert!(shell.apply(settings_at(1, DockPosition::Center)).is_none());
+            assert_eq!(
+                place_and_shows(&mut shell).1,
+                Vec::<Tab>::new(),
+                "{order:?}: once"
+            );
+        }
+    }
+}
+
+/// A placed shell whose profile is open and whose record the root was asked to read.
+fn asked_to_reopen(now: Instant) -> Shell {
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+    assert!(shell.apply(settings_at(1, DockPosition::Center)).is_none());
+    assert_eq!(reads(&mut shell), 1);
+    shell
+}
+
+/// The answer comes late: a window the user opened since, or a quit begun since, wins over it.
+/// Mutations: let the answer open over a newer window action; open it once a quit has begun.
+#[test]
+fn a_newer_window_action_or_a_quit_ends_a_pending_reopen() {
+    let now = Instant::now();
+    let mut opened = asked_to_reopen(now);
+    let generation = shown_window(&mut opened, Tab::Settings, now);
+    opened.window_event(WindowEvent::Report(generation, WindowReport::Closed), now);
+    place_and_shows(&mut opened);
+    opened.native(NativeEvent::ReopenWindow, now);
+    assert_eq!(
+        place_and_shows(&mut opened).1,
+        Vec::<Tab>::new(),
+        "opened since"
+    );
+
+    let mut quitting = asked_to_reopen(now);
+    assert!(quitting.link.begin_quit());
+    quitting.native(NativeEvent::ReopenWindow, now);
+    assert_eq!(quitting.popout(), None, "quitting");
+}
+
+/// The close is the user's as they press it: a quit right behind it, before the hide is proved,
+/// leaves the window closed for the next start. Mutation: keep the window until its hide is
+/// proved.
+#[test]
+fn a_close_then_a_quick_quit_leaves_the_window_closed() {
+    let now = Instant::now();
+    let mut shell = asked_to_reopen(now);
+    let generation = shown_window(&mut shell, Tab::Chat, now);
+    shell.window_event(WindowEvent::Close(generation), now);
+    shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).0)), now);
+    let (told, _settled) = async_channel::bounded(1);
+    shell.native(NativeEvent::Quitting(told), now);
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Closed), now);
+    assert_eq!(kept(&mut shell), [true, false]);
+}
+
+/// What the events so far asked of the record, in order.
+fn storage(shell: &mut Shell) -> Vec<String> {
+    shell
+        .owed
+        .drain(..)
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::ReadKeptWindow) => Some("read".to_owned()),
+            Owed::Next(Next::KeepWindow(open)) => Some(format!("keep {open}")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Before this start's profile is open the tray's Open as window and Settings open nothing: the
+/// window would load the storage and write a record the start would then read as the last
+/// run's. Mutation: let the tray open the window before the profile.
+#[test]
+fn the_tray_opens_no_window_before_the_profile() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+    for tab in [Tab::Chat, Tab::Settings] {
+        shell.native(NativeEvent::Picked(Pick::Window(tab)), now);
+        assert_eq!(shell.popout(), None, "{tab:?}");
+    }
+    assert_eq!(storage(&mut shell), [""; 0]);
+    assert!(shell.apply(settings_at(1, DockPosition::Center)).is_none());
+    shell.native(NativeEvent::Picked(Pick::Window(Tab::Settings)), now);
+    assert!(shell.popout().is_some(), "the profile is open");
+}
+
+/// Before this start's profile is open no route opens the window, the dock panel's handoff
+/// included: the window would load the profile's placement from `NativeShell`'s storage. The panel
+/// the user chose still ends the reopen, and the record is read once the profile opens. Mutations:
+/// let a window open before the profile; let one open on a Settings row.
+#[test]
+fn the_panel_hands_no_window_over_before_the_profile() {
+    use kumochi_shell_core::presence::navigation::{Row, SettingsTarget};
+
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.native(NativeEvent::Picked(Pick::Open), now);
+    assert_eq!(owed(&mut shell), ["Open { opening: 1, position: Center }"]);
+    active(&mut shell, 1);
+    shell.window_event(WindowEvent::Open(1, Tab::Settings), now);
+    assert_eq!(shell.popout(), None);
+    assert_eq!(place_and_shows(&mut shell).1, Vec::<Tab>::new());
+    assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+    shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
+    let row = SettingsTarget::Row(Row::ShowScreen);
+    shell.surface(SurfaceEvent::OpenSettings(row), now);
+    assert_eq!(shell.popout(), None, "the link alone");
+    assert_eq!(place_and_shows(&mut shell).1, Vec::<Tab>::new());
+    assert!(shell.apply(settings_at(1, DockPosition::Center)).is_none());
+    assert_eq!(storage(&mut shell), ["read"]);
+    shell.native(NativeEvent::ReopenWindow, now);
+    assert_eq!(place_and_shows(&mut shell).1, Vec::<Tab>::new());
+}
+
+/// Choosing the dock's panel while the answer is out ends the reopen: a late yes doesn't put the
+/// window over it. Mutation: let a late answer reopen over a panel the user opened.
+#[test]
+fn opening_the_panel_ends_a_pending_reopen() {
+    let now = Instant::now();
+    let mut shell = asked_to_reopen(now);
+    shell.native(NativeEvent::Picked(Pick::Open), now);
+    assert_eq!(owed(&mut shell), ["Open { opening: 1, position: Center }"]);
+    active(&mut shell, 1);
+    shell.native(NativeEvent::ReopenWindow, now);
+    assert_eq!(shell.popout(), None);
+}
+
+/// Welcome isn't done: the window waits under it, and opens on Chat once settings say it is.
+#[test]
+fn a_left_open_window_waits_for_welcome() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+    let LinkEvent::Settings {
+        generation,
+        mut view,
+        answer,
+    } = settings_at(1, DockPosition::Center)
+    else {
+        unreachable!("settings")
+    };
+    view.onboarded = false;
+    assert!(
+        shell
+            .apply(LinkEvent::Settings {
+                generation,
+                view,
+                answer
+            })
+            .is_none()
+    );
+    shell.native(NativeEvent::ReopenWindow, now);
+    assert_eq!(shell.popout(), None);
+    owed(&mut shell);
+    assert!(shell.apply(settings_at(1, DockPosition::Center)).is_none());
+    assert_eq!(
+        place_and_shows(&mut shell).1,
+        [Tab::Chat],
+        "Welcome is done"
+    );
 }
 
 #[test]
@@ -2950,6 +3303,292 @@ fn a_cold_stopped_link_places_the_dock_where_it_goes_by_default_and_offers_retry
             ["retry", "reconnecting", "withdraw"],
             "{stopped:?}"
         );
+    }
+}
+
+/// A failed link's peek names its latest refusal's recovery, read once as Failed arrives; another
+/// failure with another reason says its own line, and a loss keeps the plain failure. Mutations:
+/// the peek says the plain failure whatever the reason; one word for every link failure.
+#[test]
+fn a_failed_links_peek_says_its_latest_refusals_recovery() {
+    let now = Instant::now();
+    let link = LinkHandle::detached();
+    let (mut shell, _) = placed(link.clone(), now);
+    let strings = kumochi_shell_core::strings::Strings::english();
+    for (reason, word) in [
+        (Some(LinkRefusal::FolderUntrusted), Text::PeekFailedFolder),
+        (Some(LinkRefusal::EraseOwed), Text::PeekFailedEraseOwed),
+        (
+            Some(LinkRefusal::StoreRetired),
+            Text::PeekFailedStoreRetired,
+        ),
+        (Some(LinkRefusal::Lost), Text::Failed),
+    ] {
+        link.set_reason(reason);
+        assert!(shell.apply(failed()).is_none(), "{reason:?}");
+        link.set_reason(None);
+        shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).1)), now);
+        assert_eq!(
+            shell.copy.status_word(),
+            word,
+            "{reason:?}: read as Failed arrived"
+        );
+        let expected = strings.get(word);
+        assert_eq!(
+            said(&mut shell),
+            (vec![expected.clone()], Some(expected)),
+            "{reason:?}: said in the same opening"
+        );
+    }
+}
+
+/// A link that can't retry, as the Mac's ships, doesn't quit on a failure that names a recovery:
+/// a cold dock goes to its default place, a placed one stays, and the peek shows and says the
+/// recovery, with nothing offered. Mutation: every failure of a link that can't retry quits.
+#[test]
+fn a_link_that_cannot_retry_shows_a_named_recovery_and_offers_nothing() {
+    let now = Instant::now();
+    let link = LinkHandle::detached_without_retry();
+    let mut shell = Shell::new(link.clone());
+    let bind = shell.start(WIRED, now).expect("wired");
+    assert!(shell.native(answered(&bind), now).is_none(), "bound");
+    link.set_reason(Some(LinkRefusal::FolderUntrusted));
+    assert!(shell.apply(failed()).is_none(), "no quit");
+    let place = std::mem::take(&mut shell.owed)
+        .into_iter()
+        .find_map(|owed| match owed {
+            Owed::Next(Next::Post(post)) => Some(post),
+            _ => None,
+        })
+        .expect("a placement");
+    assert_eq!(place.request.op, Op::Place(DockPosition::default().into()));
+    assert!(shell.native(answered(&place), now).is_none());
+    assert_eq!(
+        owed(&mut shell),
+        ["waiting"],
+        "nothing is offered, and the backstop waits for the user"
+    );
+    shell.native(NativeEvent::DockPlaced(Some(resting())), now);
+    shell.native(NativeEvent::Tick, now);
+    assert_eq!(
+        owed(&mut shell),
+        ["placed", "peek Some(Open)", "wake"],
+        "the recovery's peek opens once the dock shows"
+    );
+    assert_eq!(shell.copy.status_word(), Text::PeekFailedFolder);
+    shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).1)), now);
+    let recovery = kumochi_shell_core::strings::Strings::english().get(Text::PeekFailedFolder);
+    assert_eq!(
+        said(&mut shell).0,
+        std::slice::from_ref(&recovery),
+        "said as it opens"
+    );
+    assert_eq!(shell.offer, Offer::None, "no Retry");
+
+    let link = LinkHandle::detached_without_retry();
+    let (mut shell, _) = placed(link.clone(), now);
+    link.set_reason(Some(LinkRefusal::FolderUntrusted));
+    assert!(shell.apply(failed()).is_none(), "placed: no quit");
+    let waiting = |owed: &Owed| matches!(owed, Owed::Act(Act::Waiting));
+    assert_eq!(
+        shell.owed.iter().filter(|owed| waiting(owed)).count(),
+        1,
+        "placed: the backstop waits for the user"
+    );
+    shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).1)), now);
+    assert_eq!(
+        said(&mut shell),
+        (vec![recovery.clone()], Some(recovery)),
+        "placed: shown and said"
+    );
+    assert_eq!(shell.offer, Offer::None, "placed: no Retry");
+}
+
+type Recorded<T> = std::cell::RefCell<Vec<T>>;
+
+/// The real pump on a link that can't retry, its reason a named recovery, with `acts` and `posts`
+/// recording what it asks. Its link failed; returns the link's and the native route's senders.
+fn placed_recovery<'a>(
+    acts: &'a Recorded<&'static str>,
+    posts: &'a Recorded<Post>,
+) -> (
+    impl Future<Output = ()> + 'a,
+    async_channel::Sender<LinkEvent>,
+    async_channel::Sender<NativeEvent>,
+) {
+    let link = LinkHandle::detached_without_retry();
+    link.set_reason(Some(LinkRefusal::FolderUntrusted));
+    let (links, link_events) = async_channel::unbounded();
+    let (natives, native_events) = async_channel::unbounded();
+    links.try_send(failed()).expect("unbounded");
+    let running = serve(
+        Some(link),
+        chat::Chat::default(),
+        CutView::default(),
+        link_events,
+        native_events,
+        None::<NoDrawing>,
+        WIRED,
+        |act| acts.borrow_mut().push(name(Some(&act))),
+        |next| {
+            if let Next::Post(post) = next {
+                posts.borrow_mut().push(post);
+            }
+        },
+    );
+    (running, links, natives)
+}
+
+fn polled(running: Pin<&mut impl Future<Output = ()>>) -> Poll<()> {
+    running.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+/// Answers the first post asking `op`, and returns its surface.
+fn answer(
+    posts: &Recorded<Post>,
+    natives: &async_channel::Sender<NativeEvent>,
+    op: Op,
+) -> SurfaceId {
+    let at = posts
+        .borrow()
+        .iter()
+        .position(|post| post.request.op == op)
+        .expect("asked");
+    let post = posts.borrow_mut().remove(at);
+    natives.try_send(answered(&post)).expect("unbounded");
+    post.request.surface
+}
+
+/// Binds `running`'s dock, then answers the recovery's default placement.
+fn to_placed(
+    mut running: Pin<&mut impl Future<Output = ()>>,
+    acts: &Recorded<&'static str>,
+    posts: &Recorded<Post>,
+    natives: &async_channel::Sender<NativeEvent>,
+) -> SurfaceId {
+    assert_eq!(polled(running.as_mut()), Poll::Pending);
+    let bind = posts.borrow_mut().remove(0);
+    natives.try_send(answered(&bind)).expect("unbounded");
+    assert_eq!(
+        polled(running.as_mut()),
+        Poll::Pending,
+        "the failure doesn't end the shell"
+    );
+    assert!(acts.borrow().is_empty(), "no quit: {:?}", acts.borrow());
+    let dock = answer(posts, natives, Op::Place(DockPosition::default().into()));
+    assert_eq!(polled(running.as_mut()), Poll::Pending);
+    assert_eq!(
+        *acts.borrow(),
+        ["waiting"],
+        "the backstop waits for the user"
+    );
+    dock
+}
+
+/// The Mac's link ends its channel right after a Failed that names a recovery. The pump keeps
+/// serving the dock, which is placed, shows the recovery and tells the backstop to wait, until the
+/// user's quit and its retire end the pump. Mutations: the channel's end quits whatever the shell
+/// holds; the placed recovery leaves the backstop armed; the retire doesn't end the recovery.
+#[test]
+fn a_named_recovery_outlives_the_links_end_until_the_user_quits() {
+    let (acts, posts) = (Recorded::default(), Recorded::default());
+    let (running, links, natives) = placed_recovery(&acts, &posts);
+    drop(links);
+    let mut running = pin!(running);
+    to_placed(running.as_mut(), &acts, &posts, &natives);
+    natives
+        .try_send(NativeEvent::Picked(Pick::Quit))
+        .expect("unbounded");
+    assert_eq!(
+        polled(running.as_mut()),
+        Poll::Pending,
+        "the quit's retire is still to come"
+    );
+    assert_eq!(*acts.borrow(), ["waiting", "quit"]);
+    let (told, _settled) = async_channel::bounded(1);
+    natives
+        .try_send(NativeEvent::Quitting(told))
+        .expect("unbounded");
+    assert_eq!(
+        polled(running.as_mut()),
+        Poll::Ready(()),
+        "the retire ends the pump"
+    );
+}
+
+/// A held recovery whose dock is destroyed or hidden has nothing left to show it: the shell quits
+/// and the pump ends at once, with no deadline left to end it otherwise. So does a dock destroyed
+/// during the user's quit, whose retire then has no dock to settle, and the native route's end.
+/// Mutations: the dock's loss leaves the recovery held; a hidden dock does; the native route's end
+/// does.
+#[test]
+fn a_named_recovery_that_loses_its_dock_quits_and_ends_the_pump() {
+    for (lost, quit_first) in [
+        ("destroyed", false),
+        ("hidden", false),
+        ("destroyed", true),
+        ("the native route's end", false),
+    ] {
+        let (acts, posts) = (Recorded::default(), Recorded::default());
+        let (running, links, natives) = placed_recovery(&acts, &posts);
+        drop(links);
+        let mut running = pin!(running);
+        let dock = to_placed(running.as_mut(), &acts, &posts, &natives);
+        if quit_first {
+            natives
+                .try_send(NativeEvent::Picked(Pick::Quit))
+                .expect("unbounded");
+            assert_eq!(polled(running.as_mut()), Poll::Pending, "the user quit");
+        }
+        match lost {
+            "destroyed" => natives
+                .try_send(NativeEvent::Destroyed(dock))
+                .expect("unbounded"),
+            "hidden" => natives
+                .try_send(NativeEvent::DockPlaced(None))
+                .expect("unbounded"),
+            _ => drop(natives),
+        }
+        assert_eq!(
+            polled(running.as_mut()),
+            Poll::Ready(()),
+            "{lost}, quit first {quit_first}"
+        );
+        assert_eq!(
+            *acts.borrow(),
+            ["waiting", "quit"],
+            "{lost}, quit first {quit_first}"
+        );
+    }
+}
+
+/// A held recovery's terminal can come before the link's channel ends: the dock lost, or the native
+/// route ended. The recovery is held from the failure on, so that terminal ends the pump at once,
+/// with the quit asked, and no later link end can hold it again. Mutation: only the link's end
+/// makes the recovery held.
+#[test]
+fn a_terminal_before_the_links_end_still_ends_the_pump() {
+    for lost in ["destroyed", "hidden", "the native route's end"] {
+        let (acts, posts) = (Recorded::default(), Recorded::default());
+        let (running, links, natives) = placed_recovery(&acts, &posts);
+        let mut running = pin!(running);
+        let dock = to_placed(running.as_mut(), &acts, &posts, &natives);
+        match lost {
+            "destroyed" => natives
+                .try_send(NativeEvent::Destroyed(dock))
+                .expect("unbounded"),
+            "hidden" => natives
+                .try_send(NativeEvent::DockPlaced(None))
+                .expect("unbounded"),
+            _ => drop(natives),
+        }
+        assert_eq!(
+            polled(running.as_mut()),
+            Poll::Ready(()),
+            "{lost}: no wait for the link's end"
+        );
+        assert_eq!(*acts.borrow(), ["waiting", "quit"], "{lost}");
+        drop(links);
     }
 }
 

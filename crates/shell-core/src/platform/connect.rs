@@ -146,14 +146,23 @@ impl LinkError {
         }
     }
 
+    /// Whether this is the brain's own verdict, which a Quit doesn't make moot: a refused first
+    /// touch or a brain that exited with a refusal of its own. A busy pipe is only this attempt's.
+    pub(crate) fn definitive(&self) -> bool {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::FirstTouch(_) => true,
+            Self::Busy | Self::FolderUntrusted | Self::StoreRetired | Self::EraseOwed => true,
+            _ => false,
+        }
+    }
+
     /// The refusal a link that doesn't relaunch ends on, by kind.
     pub(crate) fn refusal(&self) -> Refusal {
         match self {
             #[cfg(target_os = "macos")]
             Self::FirstTouch(error) => Refusal::FirstTouch(*error),
             Self::Busy => Refusal::BrainBusy,
-            #[cfg(not(target_os = "macos"))]
-            Self::PipeBusy => Refusal::BrainBusy,
             Self::FolderUntrusted => Refusal::FolderUntrusted,
             Self::StoreRetired => Refusal::StoreRetired,
             Self::EraseOwed => Refusal::EraseOwed,

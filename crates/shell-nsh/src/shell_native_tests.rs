@@ -81,6 +81,8 @@ fn next_name(next: &Next) -> &'static str {
         Next::Grant(_) => "grant",
         Next::Typing(_) => "typing",
         Next::Window(_) => "window",
+        Next::KeepWindow(_) => "keep window",
+        Next::ReadKeptWindow => "read the kept window",
         Next::Tray(_) => "tray",
         Next::TrayGiveBack => "tray give back",
         Next::Exclusion(..) => "exclusion",

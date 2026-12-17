@@ -85,16 +85,31 @@ in a debug Dev build with this crate's `first-light` feature, which turns on she
 other build exits 69. With no log yet, a bad flag exits 1 unlogged. The backstop arms right after,
 at process start, since there's no lock to arm behind.
 
-`Mac::link` is shell-core's `prepare_first_light` with the ordinary queued speaker, on the
+`Mac::link` is shell-core's `prepare_owned` with the ordinary queued speaker, on the
 drawing replay when `--draw-timing` was given ([the flag](#the-draw-timing-flag)). Its first
 touch runs on the link's worker at the brain's READY: it takes the lock in the product folder the
 brain holds (`InstanceLock::try_acquire_existing`, which never creates it), starts the shell's log
 in the lock's storage, keeps both (`Admitted`) in the backend's slot and logs `shell started`
 (`main`'s line came before there was a log). A refused first touch leaves the slot empty and
-releases the lock at once, a log refusal's included, and the link ends `Failed`. The slot fills once:
-after that, or after the quit, nothing fills it again. The link never relaunches, so it offers no
-Retry: its `Failed` quits, and so does an erase, which ends it `Lost`; the owner opens the app
-again (a `shortcut:` until a relaunch owner is chosen).
+releases the lock at once, a log refusal's included, and the link ends `Failed`. The slot fills once.
+A later brain's READY checks the held lock's folders again (`InstanceLock::check`) instead: a root
+that still passes answers Ok with no second log or `shell started`, and a moved or replaced one
+refuses while the slot keeps the original lock. After the quit nothing fills it. For now a Normal
+start doesn't relaunch, so it offers no Retry: its `Failed` quits, unless it names a recovery of
+its own, and so does an erase, which ends it `Lost`; the owner opens the app again (a `shortcut:`
+until NativeShell's restart takes the erase). When the link reports `Failed`, the shell reads
+`LinkHandle::reason` once and the peek names a refusal that has its own recovery (78, 79, 80) with
+a short line from `locales/en/`; anything else keeps the plain failure line, and Busy and a full
+store keep their own states. A link without Retry that fails with such a recovery doesn't quit:
+the dock shows it where it is, or places itself where a cold dock goes by default, and its peek
+shows and says the line with nothing offered, until the owner quits. The link's channel ends right
+after its Failed. The shell holds the recovery (`Recovery::Held`) from the moment it shows the
+recovery or places the dock for it, so a terminal seen before the link's end still counts. Once
+the link's channel ends, the pump stops reading it but keeps serving the native route. Once the dock is placed, the shell tells the backstop
+it waits for the user, as a shown Retry does, so the 30-second start limit doesn't end it. The
+recovery ends, and the pump with it, at the quit's retire, when the native route ends, or when the
+dock is destroyed or hidden. A lost dock also quits, because nothing would show the recovery and no
+deadline would be left. A dock that can't be placed quits too.
 
 `Mac::run` starts `run_app` on the main thread as an accessory app (no Dock icon or app menu),
 with NativeShell's image cache off and the dock's, the typing panel's and the pop-out's markers as its native components.
@@ -472,6 +487,7 @@ registers its own components under them in `Host::run`.
 | | `route(to)` | engine |
 | `Watch` | `screen_prepare`, `screen_run`, `screen_shutdown`, `fullscreen_start`, `fullscreen_stop() -> Option<Summary>`, `backdrop_start(route) -> Result<(), Unwatched>`, `backdrop_stop` | UI |
 | `Panels` | the pop-out's, the typing panel's and the quit question's asks ([Open as window](#open-as-window), [The typing panel](#the-typing-panel)) | UI |
+| | `popout_reopens() -> bool`, whether the system brings a quit app's windows back | any; the root asks it on the blocking pool |
 | `Scheme` | `system_dark() -> bool`, the system's own scheme, whatever look the app shows | any; the pump reads it on the engine thread |
 | `Aids` | `DOCUMENTS`: whether the package places Kumochi's own documents beside the executable | any |
 | | `announce_start(link, root) -> Sender<(Announcement, Instant)>` | engine |
@@ -921,7 +937,8 @@ the framework. What it does with each event:
   come back: the shell quits, and that's final; nothing after it is taken. `Failed` quits the same
   way, unless the link can retry (`LinkHandle::retries`; the Mac's first light link can't) and
   the dock is placed with a live tray that confirms it shows Retry: then the shell waits for a
-  Retry or Quit pick ([the tray](#the-tray)).
+  Retry or Quit pick ([the tray](#the-tray)). A link that can't retry and names a recovery (78, 79
+  or 80) doesn't quit either: its dock shows the recovery until the user quits, as described above.
 - **`Data` and `SceneData`**: every delivered frame goes to `Refuser::data` once, with
   `link::scene_naming`'s naming, or `Naming::Other` when it names none. Its credit is granted on
   that frame's own connection, so the brain's writer refills its 512 KiB window, and a scene a call
@@ -1670,7 +1687,36 @@ minimum. Under 720 points (`shell-core::tasks::wide`) it uses the panel's margin
 sidebar and the panel's Tasks; the wide layout uses 28-point Chat margins, a 190-point sidebar and
 Tasks in columns (see Tasks in a wide window). NativeShell remembers the placement
 under `popout`, keeps a reachable title strip in place and otherwise centers it on the primary
-work area. The normal frame retains native minimize, maximize and close; the empty header
+work area.
+
+**After a relaunch.** A window left open comes back where the system brings an app's windows
+back, and there's no Kumochi setting for it. The pump keeps whether the window is open
+(`Next::KeepWindow`, from `Surfaces::window` after each step: shown or minimized counts, asked
+doesn't), and the root writes it to NativeShell's storage beside the placement, under
+`kumochi/window-open`. The press of the window's close clears it (`WindowEvent::Close`), before
+the hide is proved, so a quit right behind it can't keep it; so does Back to the dock. A quit
+takes the surfaces without a step, so its close leaves it set. While an erase is asked or owed
+nothing is kept or read: NativeShell's storage loads its whole map on first use and writes it all
+back, so it would put back what the erase swept.
+
+At the next start one owner, `Shell::reopen_window`, checked after every native event and every
+settings view, decides. Once this start's profile is open (`Shell::profile_open`: its link is up,
+which on the Mac means it took the instance lock at the brain's READY, an ordinary settings view
+came, and no erase is under way) and no quit is, it asks the root once (`Next::ReadKeptWindow`).
+No window opens before then, whoever asks (the tray, the panel's handoff, the reopen):
+`surface_from_shortcut` refuses `Event::OpenWindow` until the profile is open, since an opening
+window loads the profile's placement from NativeShell's storage, so a launch refused the instance
+never touches it. The record's own owner, `Peek::keep`, also keeps nothing before the read, so this
+run's state never reads as the last run's. The root spends the record
+and, on the blocking pool, asks `Panels::popout_reopens`. Windows answers no, its default for an
+app that registers no restart. The Mac reads System Settings' "Close windows when quitting an
+application" (`NSQuitAlwaysKeepsWindows`, the toggle's inverse): the toggle on, the default, says
+no; off says yes. A relaunch by "Reopen windows when logging back in" follows the same setting for
+now (a `shortcut:` in `platform/macos.rs`). A yes comes back as `NativeEvent::ReopenWindow`, and
+the window opens on Chat, once, as a tray pick of Open as window would, when the dock's placement
+is confirmed (its receipt; the Mac sends the geometry first) and Welcome is done. A window action
+or a panel the user opens before then, or a quit, ends it; one taken before the read still spends
+the record. The normal frame retains native minimize, maximize and close; the empty header
 space drags it too. The window is opaque whatever the Backdrop setting, which is the dock's.
 Its header draws its own Kumo (`kumo::view::header_face`, through `surface_view::Mount::kumo`):
 the peek's facts, shaded at a header's pace (`Focus::Ambient`: Balanced's calm pace of every second
