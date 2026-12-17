@@ -1363,7 +1363,8 @@ While Kumo speaks and plain Esc is wanted, neither refused nor failed (`escape_h
 state line reads "Speaking · Esc to stop" (`peek-speaking-escape`); a refused or failed plain Esc
 leaves "Speaking" and the peek's own Stop control.
 Before the first `Connected` the root holds
-`Told::UNLINKED`, which shows Offline. The view mounts with the open peek and goes with it, so a
+`Told::UNLINKED`, which shows Offline. The view mounts in the turn that asks for the peek, on the
+bar and before the card moves, and goes with the peek, so a
 closed peek keeps no pose animator or shader view, and the window's shader device opens at the
 shortcut's key-down or the first peek and closes once nothing has used it for one to two minutes
 ([kumo.md](kumo.md)). A Gate preset starts its clock once on the first confirmed placement of its
@@ -1379,6 +1380,16 @@ NativeShell's `EaseOut`; shrinking uses `EaseIn`. Kumo follows the card, and his
 the edge on the way out and back. The text fades in at full size. Reduced motion keeps the
 geometry still and fades the card linearly over 120 ms. Neither mode uploads a new hit mask on
 an animation frame.
+
+An opening mounts and first lays out what it shows in the turn that asks for it, with the card
+still on the bar: Kumo's view (`kumo::place` stands him on the bar's centre at no travel), the
+card's first line, and the surface itself (`Reveal::bounds` gives an asked peek or panel the
+bar's bounds before its picture moves). The path's frames then only move and fade. Mounted inside
+the motion, Kumo on its first frame and the words about 60 ms in, they cost it frames: on a
+120 Hz MacBook Pro display an opening's largest frame gap was 16 ms with 1.7 late frames, and is
+8.4 ms with 0.2 to 0.4. The mount, about 15 ms, now comes before the first frame. That frame is
+drawn about 30 ms after the pointer instead of 11 and shows the card where the second frame used
+to, and the opening settles when it did.
 
 ### What a screen reader hears
 
