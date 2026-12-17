@@ -644,6 +644,13 @@ on:
 | `result` | `Usage { whole, first_request }`, then `Completed`, `Failed(TurnCap)` for `error_max_turns` (the cap working, not broken), or `Failed(Provider)`; anything after it is ignored |
 | EOF before a result | `Truncated` |
 
+Content blocks are a series, one at a time: Anthropic's streaming docs give each block its own
+`content_block_start`, deltas and `content_block_stop`, and Claude Code's documented Message flow
+lists a block's stop before the next block's start. The mapper keeps one text block for that
+reason, so a stop closes the block that is open, never another. A stream cut off mid-message can
+miss a stop (Claude Code documents this for an open tool call), which loses nothing: the stream's
+end still closes the question.
+
 Claude Code retries a cut request itself (`system:api_retry`, up to 10 times in 2.1.306) and
 streams only the attempt that finished, so a retry doesn't count as a second native request. No
 line's content is ever logged, and every type here prints only kinds, lengths and counts in `Debug`.
