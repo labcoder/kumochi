@@ -22,6 +22,34 @@ pub(crate) enum PreviewShown {
 /// The conversation a preview belongs to: the history epoch and the thread read in it.
 pub(super) type Reading = (u64, ThreadId);
 
+/// The preview cancels waiting for the link, and the one wake that will retry them: a full
+/// control queue must not multiply its wakes.
+#[derive(Default)]
+pub(super) struct Retirement {
+    pub(super) waiting: Vec<u32>,
+    retry_at: Option<Instant>,
+}
+
+impl Retirement {
+    /// Queues the refused cancels and names the deadline to retry them at, when none waits.
+    fn retry(&mut self, refused: Vec<u32>, now: Instant) -> Option<Instant> {
+        self.waiting.extend(refused);
+        if self.retry_at.is_some() {
+            return None;
+        }
+        let at = now + Duration::from_millis(16);
+        self.retry_at = Some(at);
+        Some(at)
+    }
+
+    /// Forgets a deadline that has fired, so the pass it woke can set the next one.
+    fn due(&mut self, now: Instant) {
+        if self.retry_at.is_some_and(|at| at <= now) {
+            self.retry_at = None;
+        }
+    }
+}
+
 /// The previews of the open conversation. They belong to its reading, so a replaced history
 /// starts empty, and to the visit that asked, so leaving retires its fetches.
 #[derive(Default)]
@@ -233,6 +261,19 @@ impl Model {
 }
 
 impl Shell {
+    /// Retires the previews of the visit that asked, its fetches included.
+    pub(crate) fn retire_previews(&mut self) {
+        {
+            let mut m = self.chat.0.borrow_mut();
+            let visit = m.visit.as_ref().map(Visit::id);
+            if let Some(visit) = visit {
+                let cancels = m.previews.leave(visit);
+                m.retiring.waiting.extend(cancels);
+            }
+        }
+        self.send_preview_cancels();
+    }
+
     /// Asks the brain for a preview of `url`, clicked in `key`'s answer.
     pub(super) fn load_preview(&mut self, visit: &Visit, key: RowKey, url: String) {
         if self.chat.0.borrow().visit.as_ref() != Some(visit) {
@@ -273,8 +314,10 @@ impl Shell {
     /// the conversation.
     pub(crate) fn send_preview_cancels(&mut self) {
         let cancels: Vec<u32> = {
+            let now = Instant::now();
             let mut m = self.chat.0.borrow_mut();
-            std::mem::take(&mut m.retiring)
+            m.retiring.due(now);
+            std::mem::take(&mut m.retiring.waiting)
         };
         if cancels.is_empty() {
             return;
@@ -295,11 +338,16 @@ impl Shell {
         if refused.is_empty() {
             return;
         }
-        self.chat.0.borrow_mut().retiring.extend(refused);
-        // Try again once the link has had a moment to drain.
-        self.owed.push(Owed::Next(Next::Wake(
-            Instant::now() + Duration::from_millis(16),
-        )));
+        // Try again once the link has had a moment to drain, with one deadline waiting at most.
+        let at = self
+            .chat
+            .0
+            .borrow_mut()
+            .retiring
+            .retry(refused, Instant::now());
+        if let Some(at) = at {
+            self.owed.push(Owed::Next(Next::Wake(at)));
+        }
     }
 }
 
@@ -492,6 +540,30 @@ mod tests {
     }
 
     #[test]
+    fn a_full_control_queue_keeps_one_retry_deadline() {
+        use kumochi_protocol::message::Incarnation;
+        use kumochi_shell_core::link::{LinkEvent, LinkHandle, Session};
+
+        let (link, _reads) = LinkHandle::recording();
+        let mut shell = Shell::new(link);
+        let _ = shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
+        let wakes = |shell: &Shell| {
+            shell
+                .owed
+                .iter()
+                .filter(|owed| matches!(owed, Owed::Next(Next::Wake(_))))
+                .count()
+        };
+        let before = wakes(&shell);
+        for request in 1..=5 {
+            // Each pass retries a cancel the full queue refuses again.
+            shell.chat.0.borrow_mut().retiring.waiting.push(request);
+            shell.send_preview_cancels();
+        }
+        assert_eq!(wakes(&shell) - before, 1, "one deadline waits at a time");
+    }
+
+    #[test]
     fn a_stored_answers_click_shows_its_card_under_the_key_its_row_reads() {
         use kumochi_protocol::message::{EventId, Incarnation};
         use kumochi_shell_core::link::{LinkEvent, LinkHandle, Session};
@@ -511,10 +583,6 @@ mod tests {
                 url: URL.to_owned(),
             },
         );
-        let text = PreviewText {
-            title: Some("Title".into()),
-            ..PreviewText::default()
-        };
         // The click is filed under the run its stored row reads, so the row finds it. A
         // detached pair cannot send, so the request shows as failed; the loaded path is the
         // settle tests'.
@@ -522,7 +590,6 @@ mod tests {
             shell.chat.previews(key),
             vec![(URL.to_owned(), PreviewShown::Failed)]
         );
-        let _ = text;
     }
 
     #[test]

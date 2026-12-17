@@ -147,6 +147,7 @@ pub(super) fn document(body: Memo<(SharedString, bool)>) -> Memo<Document> {
 )]
 pub(super) fn rich<S>(
     document: Memo<Document>,
+    source: Memo<(SharedString, bool)>,
     strings: &Rc<Strings>,
     conversation: super::Conversation,
     key: RowKey,
@@ -273,7 +274,7 @@ where
                 .text_color(|| theme().foreground),
         )
         .child(dynamic(move || {
-            previews(conversation, key, &preview_strings)
+            previews(conversation, source, key, &preview_strings)
         }))
         .child(notes.caption(Rc::clone(strings)))
 }
@@ -281,14 +282,25 @@ where
 /// The previews of the links asked about in this answer, under its text.
 fn previews(
     conversation: super::Conversation,
+    source: Memo<(SharedString, bool)>,
     key: RowKey,
     strings: &Rc<Strings>,
 ) -> impl IntoElement + use<> {
     let mut rows = view().flex_col().gap(px(4.0));
-    for (_, shown) in conversation.previews(key) {
+    let text = source.with(|(text, _)| text.to_string());
+    for (_, shown) in in_text(&text, conversation.previews(key)) {
         rows = rows.child(preview(shown, strings));
     }
     rows
+}
+
+/// The cards this row shows: every part of a run shares its cards, so a part keeps only the
+/// links asked about in its own text.
+fn in_text(text: &str, previews: Vec<(String, PreviewShown)>) -> Vec<(String, PreviewShown)> {
+    previews
+        .into_iter()
+        .filter(|(url, _)| text.contains(url))
+        .collect()
 }
 
 /// One preview: the link's host with its title and description, or what became of the request.
@@ -413,6 +425,24 @@ fn shown_address(address: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_part_shows_only_the_links_in_its_own_text() {
+        let cards = |urls: &[&str]| -> Vec<(String, PreviewShown)> {
+            urls.iter()
+                .map(|url| ((*url).to_owned(), PreviewShown::Loading))
+                .collect()
+        };
+        let all = cards(&["https://a.example/1", "https://b.example/2"]);
+        assert_eq!(
+            super::in_text("Read [a](https://a.example/1).", all.clone()),
+            cards(&["https://a.example/1"])
+        );
+        assert_eq!(
+            super::in_text("Nothing linked here.", all.clone()),
+            Vec::new()
+        );
+    }
+
     use crate::words::catalog;
     use nsh_core::element::{Component, NoEvent, Root, Scope};
     use nsh_core::platform::InputModality;
@@ -428,6 +458,7 @@ mod tests {
     fn mounted(document: Memo<Document>, strings: &Rc<Strings>) -> impl IntoElement + use<> {
         rich(
             document,
+            computed(|| (SharedString::default(), false)),
             strings,
             super::super::Conversation::new(Chat::default()),
             RowKey::Answer(kumochi_protocol::message::RunId(0)),

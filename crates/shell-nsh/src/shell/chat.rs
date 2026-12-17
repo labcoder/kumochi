@@ -232,7 +232,7 @@ struct Model {
     /// The link previews asked for, and what each shows.
     previews: preview::Previews,
     /// Preview requests to cancel: their cards were retired.
-    retiring: Vec<u32>,
+    retiring: preview::Retirement,
 }
 
 /// Kumo's note that the user's turn stopped a task, as it reads now. It holds the task's title,
@@ -306,7 +306,7 @@ impl Model {
         // Every change retires previews of a reading it replaced, whichever event moved it.
         let reading = self.reading();
         let cancels = self.previews.sync(reading);
-        self.retiring.extend(cancels);
+        self.retiring.waiting.extend(cancels);
     }
 
     fn answer(&self) -> Option<LiveAnswer> {
@@ -456,7 +456,7 @@ impl Chat {
             issues: issues::Issues::default(),
             lent: None,
             previews: preview::Previews::default(),
-            retiring: Vec::new(),
+            retiring: preview::Retirement::default(),
         })))
     }
 
@@ -767,7 +767,7 @@ impl Chat {
             .invalidate_main_history(main, MainHistoryInvalidation::CommittedClear);
         m.refresh();
         let cancels = m.previews.clear();
-        m.retiring.extend(cancels);
+        m.retiring.waiting.extend(cancels);
     }
 
     /// Something the overview reads may have changed.
@@ -958,7 +958,7 @@ impl Shell {
         if matches!(input, Input::Leave) {
             // Leaving the view retires its previews, fetches included.
             let cancels = self.chat.0.borrow_mut().previews.leave(visit.id());
-            self.chat.0.borrow_mut().retiring.extend(cancels);
+            self.chat.0.borrow_mut().retiring.waiting.extend(cancels);
             self.send_preview_cancels();
         }
         if let Input::Repeat(event, how) = input {
@@ -1023,7 +1023,7 @@ impl Shell {
                 && let Some(visit) = model.visit.take()
             {
                 let cancels = model.previews.leave(visit.id());
-                model.retiring.extend(cancels);
+                model.retiring.waiting.extend(cancels);
             }
             if tasks == Some(false) {
                 model.leave_tasks();
@@ -1082,7 +1082,7 @@ impl Shell {
                     m.disconnected(None);
                 }
                 // A new connection never answers the old one's requests: their cancels are moot.
-                m.retiring.clear();
+                m.retiring = preview::Retirement::default();
                 m.threads.connected();
                 m.browse.connected();
             }

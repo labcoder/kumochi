@@ -177,10 +177,12 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let mut previews = PreviewWork::default();
+        let running = Arc::new(AtomicBool::new(false));
         let finished = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&finished);
+        let (started, flag) = (Arc::clone(&running), Arc::clone(&finished));
         // A fetch still in flight: it would finish, and say so, in a moment.
         let abort = previews.tasks.spawn(async move {
+            started.store(true, Ordering::Relaxed);
             tokio::time::sleep(Duration::from_millis(50)).await;
             flag.store(true, Ordering::Relaxed);
             PreviewDone {
@@ -190,6 +192,9 @@ mod tests {
         });
         previews.running.insert(1, (abort.id(), abort));
         previews.spawn(2, String::new());
+        while !running.load(Ordering::Relaxed) {
+            tokio::task::yield_now().await;
+        }
         previews.cancel(1);
         // The cancelled fetch never finishes, and the other request still answers.
         let (request, result) = previews.next().await.expect("one answer");

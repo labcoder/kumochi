@@ -359,15 +359,7 @@ impl Shell {
             return true;
         }
         // A stopped turn answers no more previews: what it asked for is cancelled with it.
-        {
-            let mut m = self.chat.0.borrow_mut();
-            let visit = m.visit.as_ref().map(super::Visit::id);
-            if let Some(visit) = visit {
-                let cancels = m.previews.leave(visit);
-                m.retiring.extend(cancels);
-            }
-        }
-        self.send_preview_cancels();
+        self.retire_previews();
         self.chat.0.borrow_mut().veto(Veto::Stop);
         let now = Instant::now();
         let (working, (stop, pictured)) = {
@@ -423,6 +415,8 @@ impl Shell {
         if visit.is_none() {
             return end_hold(&self.chat);
         }
+        // Stop cancels what the answer asked for, as Esc does.
+        self.retire_previews();
         if let Some(permit) = stop.cover {
             let covering = (self.chat.0.borrow().compose.covering.as_ref()).map(ScreenSend::press);
             if covering == Some((stop.pair, Some(permit))) {
