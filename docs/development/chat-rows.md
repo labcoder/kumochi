@@ -97,7 +97,8 @@ Delivery, cause and the held screen come from the stored event. `Mine::screen` i
 carried into the turn, as the page reads it: a picture read as `Attached` or `Screen` is the
 receipt that a request carrying it may have been written, which the page shows only once sent;
 `Unsent` says no request carried it; a picture that wasn't included or was withdrawn is its own
-value; and a typed turn has none. The module also decides the repeat a message offers from its
+value; and a text-only turn has none (a typed turn with a captured picture reads as any held one
+does). The module also decides the repeat a message offers from its
 page alone, and only for the thread's newest message read at the newest end, as the store repeats
 only that one: a NotSent failure is tried again whatever its hold held (a repeat carries no
 screenshot, and one whose hold reads `Unsent` says so in its label), a broken-off answer, an
