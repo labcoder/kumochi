@@ -269,6 +269,7 @@ texts! {
     ThreadDrawingShown => "thread-drawing-shown",
     ThreadDrawingShow => "thread-drawing-show",
     ThreadDrawingAsking => "thread-drawing-asking",
+    ThreadDrawingCancel => "thread-drawing-cancel",
     ThreadDrawingHide => "thread-drawing-hide",
     ThreadDrawingUnavailable => "thread-drawing-unavailable",
     ThreadsOffline => "threads-offline",

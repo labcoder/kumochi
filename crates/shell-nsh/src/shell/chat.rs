@@ -38,6 +38,8 @@ pub(crate) mod issues;
 mod model;
 #[path = "chat/pick.rs"]
 pub(crate) mod pick;
+#[path = "chat/preview.rs"]
+mod preview;
 #[path = "chat/screen_send.rs"]
 mod screen_send;
 #[path = "chat/tasks.rs"]
@@ -219,6 +221,8 @@ struct Model {
     /// names the turn's run or refuses it, so the turn keeps its thread and a hold meanwhile goes
     /// to the task; [`Shell::tasks_settle`] then returns input to the tab's intent.
     lent: Option<ThreadId>,
+    /// The conversation visit whose history asked for a stored drawing, which alone may show it.
+    drawing: Option<Visit>,
 }
 
 /// Kumo's note that the user's turn stopped a task, as it reads now. It holds the task's title,
@@ -414,6 +418,7 @@ impl Chat {
             threads,
             browse,
             tasks: None,
+            drawing: None,
             runs: Runs::for_chat_history(),
             phase: None,
             day_at,
@@ -899,83 +904,6 @@ impl Shell {
         }
     }
 
-    /// A work row's Show drawing: asks the brain again for a stored drawing of the history the
-    /// row is in, while a drawing owner can show it.
-    fn show_drawing(&mut self, visit: &Visit, scene: SceneId) {
-        if !self.admits_chat(visit.host()) || !matches!(self.scenes, Scenes::Drawn(_)) {
-            return;
-        }
-        let Some(session) = self.session.as_ref().filter(|s| s.open()) else {
-            return;
-        };
-        let mut guard = self.chat.0.borrow_mut();
-        let m = &mut *guard;
-        let threads = if m.visit.as_ref() == Some(visit) {
-            &mut m.threads
-        } else if m.tasks.as_ref() == Some(visit) {
-            &mut m.browse
-        } else {
-            return;
-        };
-        let Some(ask) = threads.ask_drawing(scene) else {
-            return;
-        };
-        if self.link.send_data(session, ask).is_err() {
-            threads.dismiss_drawing();
-        }
-        m.version = m.version.wrapping_add(1);
-        m.project = true;
-        m.changed = true;
-    }
-
-    /// Hide drawing, or Esc while one is shown: the drawing asked for goes from both histories.
-    pub(super) fn hide_drawing(&mut self) {
-        {
-            let mut m = self.chat.0.borrow_mut();
-            m.threads.dismiss_drawing();
-            m.version = m.version.wrapping_add(1);
-            m.project = true;
-            m.changed = true;
-        }
-        self.follow_preview();
-    }
-
-    /// Hands a stored drawing's whole log to the drawing owner once, takes down a shown one the
-    /// histories no longer want, and marks the ask unavailable when it can't be or stops being
-    /// shown: refused, a failed replay, or live work taking the host.
-    fn follow_preview(&mut self) {
-        let (stored, wanted) = {
-            let mut m = self.chat.0.borrow_mut();
-            (m.threads.take_drawing(), m.threads.wanted_drawing())
-        };
-        let Some(wanted) = wanted else {
-            self.drive(|driver| {
-                if driver.preview().is_some() {
-                    driver.end_preview();
-                }
-            });
-            return;
-        };
-        let shown = self.drive(|driver| {
-            if let Some(stored) = stored
-                && driver.show_preview(stored).is_err()
-            {
-                return false;
-            }
-            if driver.preview().is_some_and(|shown| shown != wanted) {
-                driver.end_preview();
-            }
-            driver.preview() == Some(wanted)
-        });
-        if shown != Some(true) {
-            let mut m = self.chat.0.borrow_mut();
-            m.threads.drawing_failed(wanted);
-            m.version = m.version.wrapping_add(1);
-            m.project = true;
-            m.changed = true;
-        }
-    }
-
     fn admits_chat(&self, host: Host) -> bool {
         !self.quit
             && !self.inert()
@@ -999,7 +927,7 @@ impl Shell {
         } else if let Input::ShowDrawing(scene) = input {
             self.show_drawing(&visit, scene);
         } else if let Input::HideDrawing = input {
-            self.hide_drawing();
+            self.hide_drawing(Some(&visit));
         } else if let Input::PickModel = input {
             if self.chat.card() == Some(Card::PlanUsedUp { pick: true }) {
                 let pick = compose::Input::Pick(pick::PickInput::Open);
@@ -1041,7 +969,6 @@ impl Shell {
 
     pub(super) fn chat_settle(&mut self, now: Instant) {
         self.model_settle(now);
-        self.follow_preview();
         self.follow_drawn();
         self.pace(now);
         // A host lost this turn moves the target first, so custody follows where input is now.
@@ -1058,6 +985,10 @@ impl Shell {
             if tasks == Some(false) {
                 model.leave_tasks();
             }
+        }
+        // Taken down after the host checks, the host follows at once rather than at the next event.
+        if self.follow_preview() {
+            self.owed.push(Owed::Next(Next::Wake(now)));
         }
         self.compose_settle(now);
         self.tasks_settle(now);

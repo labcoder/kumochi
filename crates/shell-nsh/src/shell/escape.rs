@@ -89,6 +89,11 @@ impl Shell {
                 self.stop_sample();
                 return false;
             }
+            // A stored drawing asked for or shown takes the press, and nothing else does.
+            EscapeTaker::Panel(_) if self.preview_up() => {
+                self.hide_drawing(None);
+                return false;
+            }
             EscapeTaker::Panel(_) => self.typed_gave_way(now),
         }
         match decision {
@@ -404,6 +409,7 @@ impl Shell {
             return speaking;
         };
         speaking
+            || self.preview_up()
             || drawings.presenter().drawn()
             || (self.chat.runs().drawing() && self.panel().is_some())
     }
@@ -461,7 +467,7 @@ impl Shell {
         };
         // A stored drawing shown again is never live, so Esc takes it down without a clear.
         if drawings.presenter().preview().is_some() {
-            self.hide_drawing();
+            self.hide_drawing(None);
             return;
         }
         let cleared = escape::clear(&mut self.chat.runs_mut(), drawings.presenter());

@@ -272,6 +272,7 @@ thread-drawing-show = { $count ->
    *[other] Show drawing { $count }
 }
 thread-drawing-asking = Getting the drawing…
+thread-drawing-cancel = Cancel
 thread-drawing-hide = Hide drawing
 thread-drawing-unavailable = Couldn't show that drawing.
 thread-issue-title = Issue: { $title }

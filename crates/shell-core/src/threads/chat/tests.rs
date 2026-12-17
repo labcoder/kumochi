@@ -1429,9 +1429,10 @@ fn a_row_offers_each_stored_drawing_once_but_not_one_on_screen() {
         drawings(&chat),
         [offered(8, None), offered(7, None), None, None]
     );
-    let Some(DataToBrain::ScenePreviewRequest { .. }) = threads.ask_drawing(SceneId(8)) else {
-        panic!("the row's drawing is asked for");
-    };
+    assert!(
+        threads.ask_drawing(SceneId(8)),
+        "the row's drawing is asked for"
+    );
     let mut drawn = [None; MAX_VISIBLE_SCENES];
     drawn[0] = Some(SceneId(7));
     assert!(threads.follow_drawn(drawn));

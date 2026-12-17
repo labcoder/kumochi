@@ -89,7 +89,8 @@ pub(super) fn row(list: List, key: RowKey, work: WorkRow) -> View {
         .child(drawings(list, work))
 }
 
-/// A Show drawing per stored drawing the work made; the one asked for reads how far it got.
+/// A Show drawing per stored drawing the work made; the one asked for reads how far it got, with
+/// its Cancel or Hide.
 fn drawings(list: List, work: WorkRow) -> View {
     let strings = list.conversation.strings.get();
     let shown: Vec<RowDrawing> = work.drawings.into_iter().flatten().collect();
@@ -99,29 +100,31 @@ fn drawings(list: List, work: WorkRow) -> View {
         view().flex_row().flex_wrap().items_center().gap(px(6.0)),
         |row, (drawing, n)| {
             let show = strings.counted(Text::ThreadDrawingShow, if numbered { n } else { 0 });
-            let (label, input) = match drawing.preview {
-                Some(Preview::Asking) => (strings.get(Text::ThreadDrawingAsking), None),
-                Some(Preview::Ready) => (
-                    strings.get(Text::ThreadDrawingHide),
-                    Some(Input::HideDrawing),
+            let (note, label, input) = match drawing.preview {
+                Some(Preview::Asking) => (
+                    Some(Text::ThreadDrawingAsking),
+                    strings.get(Text::ThreadDrawingCancel),
+                    Input::HideDrawing,
                 ),
-                Some(Preview::Unavailable) | None => {
-                    (show, Some(Input::ShowDrawing(drawing.scene)))
-                }
+                Some(Preview::Ready) => (
+                    None,
+                    strings.get(Text::ThreadDrawingHide),
+                    Input::HideDrawing,
+                ),
+                Some(Preview::Unavailable) => (
+                    Some(Text::ThreadDrawingUnavailable),
+                    show,
+                    Input::ShowDrawing(drawing.scene),
+                ),
+                None => (None, show, Input::ShowDrawing(drawing.scene)),
             };
-            let row = if drawing.preview == Some(Preview::Unavailable) {
-                row.child(caption(strings.get(Text::ThreadDrawingUnavailable)))
-            } else {
-                row
+            let row = match note {
+                Some(note) => row.child(caption(strings.get(note))),
+                None => row,
             };
             row.child(
-                compact(label, Kind::Link, move || {
-                    input.is_none() || !list.active.get()
-                })
-                .on_press(move || {
-                    if let Some(input) = input
-                        && list.accepts(visit)
-                    {
+                compact(label, Kind::Link, move || !list.active.get()).on_press(move || {
+                    if list.accepts(visit) {
                         list.send(input);
                     }
                 }),

@@ -812,7 +812,7 @@ fn artwork_after_dock_placement(placement_notice: Option<NativeEvent>) {
     assert_eq!(rig.heard(), [shown(b)]);
 }
 
-fn answered_paint(
+pub(super) fn answered_paint(
     stage: &fixture::Stage,
     tick: Option<Tick>,
     expected: (HostId, usize),
@@ -829,7 +829,7 @@ fn answered_paint(
 
 /// A placed drawing shell connected on generation 1 over a link that records controls, its
 /// preparations queued in `jobs` and its stage kept for the test's life.
-pub(super) fn escapable(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
+fn escapable(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
     escapable_with(jobs, WIRED)
 }
 

@@ -1183,14 +1183,20 @@ flowchart LR
 ### A stored drawing from history
 
 A work row offers Show drawing for each stored drawing it names (`chat_view/work.rs`), numbered
-when there are several. The press sends `chat::Input::ShowDrawing`, and `Shell::show_drawing`
-asks the history the row is in, the chat's or the open task's, and sends the request while a
-drawing owner is in place. `ScenePreview` parts go to whichever history owns the request.
-`follow_preview`, early in `chat_settle`, hands the whole log to `Driver::show_preview`, whose
-replay job runs like recovery's, takes the shown drawing down once the histories no longer want
-it, and marks the ask unavailable when the presenter refused it or stopped showing it. Hide
-drawing and Esc revoke the ask; Esc takes a shown stored drawing down before any clear, and tells
-the brain nothing. The rules are in [presence.md](presence.md#a-stored-drawing-shown-again).
+when there are several, then Cancel while it comes and Hide once it shows. `shell/chat/preview.rs`
+gives it one owner: the conversation visit that pressed, its member's history (Kumo's chat or the
+task it shows) and that history's open thread. The press asks that history, whose pump sends
+the request with its pages, and the visit is kept as `Model::drawing`. `follow_preview` checks
+the owner before anything else, at the start of each host settle (`Shell::drawn`) and again in
+`chat_settle` after the hosts are checked: it revokes the ask once the visit is gone or no longer
+admitted, the conversation moved to another history or thread, that thread's Clear or delete is
+under way, or an erase is requested. Then it hands the whole log to `Driver::show_preview`,
+takes down a drawing no longer wanted, and marks the ask unavailable when the presenter refused
+it or stopped showing it; a change made in `chat_settle` asks the pump to wake at once, so the
+host follows in the next turn rather than at an unrelated event. Hide counts only from the visit
+that asked. While a drawing is asked for or shown, Esc after a hold, consent, question or voice
+sample takes it down and nothing else, and plain Esc is held for it. The rules are in
+[presence.md](presence.md#a-stored-drawing-shown-again).
 
 ## The hidden window's binding
 

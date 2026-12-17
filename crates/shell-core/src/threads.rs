@@ -129,6 +129,8 @@ struct ReadSlot {
     request: u32,
     view: View,
     discard_page: bool,
+    /// A stored drawing's request, which only its own parts end.
+    preview: bool,
 }
 
 #[derive(Debug, Default)]
@@ -156,14 +158,20 @@ impl Reads {
             request,
             view,
             discard_page: false,
+            preview: false,
         });
         Some(request)
     }
 
+    /// A page, list or card read's slot; a stored drawing's is never one.
     fn slot(&self, request: u32, view: View) -> Option<usize> {
-        self.pending
-            .iter()
-            .position(|slot| slot.request == request && slot.view == view)
+        self.slot_of(request, view, false)
+    }
+
+    fn slot_of(&self, request: u32, view: View, preview: bool) -> Option<usize> {
+        self.pending.iter().position(|slot| {
+            slot.request == request && slot.view == view && slot.preview == preview
+        })
     }
 }
 
@@ -560,7 +568,10 @@ impl Threads {
     }
 
     pub fn owns_request(&self, request: u32) -> bool {
-        self.reads.borrow().slot(request, self.view).is_some()
+        let reads = self.reads.borrow();
+        [false, true]
+            .into_iter()
+            .any(|preview| reads.slot_of(request, self.view, preview).is_some())
     }
 
     pub(crate) fn selected_index(&self) -> Option<usize> {
@@ -1100,7 +1111,8 @@ impl Threads {
         }
     }
 
-    /// A pump's reads: Browse's list, then the open thread's page, then its displayed issue cards.
+    /// A pump's reads: Browse's list, then the open thread's page, its displayed issue cards, then
+    /// the stored drawing it asked for.
     pub(crate) fn pump_requests(&mut self) -> Vec<DataToBrain> {
         let lists = (self.view == View::Browse || self.names_stopped_tasks())
             && self.connected
@@ -1111,6 +1123,7 @@ impl Threads {
             .chain(self.main_history_request())
             .collect();
         requests.extend(self.card_requests());
+        requests.extend(self.preview_request());
         requests
     }
 
@@ -1245,11 +1258,13 @@ impl Threads {
         bytes
     }
 
-    /// Asks again for a stored drawing the open history names, sharing the read slots pages use.
-    /// None while it can't be asked: not connected, its thread being deleted or cleared, not a
-    /// drawing of the open history, already asked, or every slot taken.
-    pub fn ask_drawing(&mut self, scene: SceneId) -> Option<DataToBrain> {
-        let thread = self.open?;
+    /// Asks again for a stored drawing the open history names; the pump sends the request in a
+    /// read slot pages share. False while it can't be asked: not connected, its thread being
+    /// deleted or cleared, not a drawing of the open history, or already asked.
+    pub fn ask_drawing(&mut self, scene: SceneId) -> bool {
+        let Some(thread) = self.open else {
+            return false;
+        };
         let named = self
             .events
             .iter()
@@ -1259,19 +1274,39 @@ impl Threads {
             || self.deleting.contains(&thread)
             || self.cleared_main == Some(thread)
         {
-            return None;
+            return false;
         }
         let key = DrawingKey { thread, scene };
         let mut reads = self.reads.borrow_mut();
         if reads.previews.asks(key) {
+            return false;
+        }
+        reads.previews.ask(key, self.view);
+        true
+    }
+
+    /// The asked drawing's thread, while this history asked it and still has that thread open.
+    pub fn asked_drawing(&self) -> Option<ThreadId> {
+        let thread = self.reads.borrow().previews.asked_in(self.view)?;
+        (self.open == Some(thread)).then_some(thread)
+    }
+
+    /// The asked drawing's request, in a read slot of its own, once one is free.
+    fn preview_request(&mut self) -> Option<DataToBrain> {
+        if !self.connected {
             return None;
         }
+        let mut reads = self.reads.borrow_mut();
+        let key = reads.previews.unsent(self.view)?;
         let request = reads.admit(self.view)?;
-        reads.previews.ask(request, key, self.view);
+        if let Some(slot) = reads.pending.last_mut() {
+            slot.preview = true;
+        }
+        reads.previews.sent(request);
         Some(DataToBrain::ScenePreviewRequest {
             request,
-            thread,
-            scene,
+            thread: key.thread,
+            scene: key.scene,
         })
     }
 
@@ -1321,7 +1356,7 @@ impl Threads {
         } = &message
         {
             let mut reads = self.reads.borrow_mut();
-            if let Some(at) = reads.slot(*request, self.view)
+            if let Some(at) = reads.slot_of(*request, self.view, true)
                 && reads.previews.part(*request, *thread, part, bytes)
             {
                 reads.pending.remove(at);

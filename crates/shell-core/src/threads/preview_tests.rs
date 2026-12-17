@@ -36,14 +36,24 @@ fn named_pair() -> (Threads, Threads) {
     (browse, chat)
 }
 
+/// The preview requests the history's pump sends now.
+fn previews(threads: &mut Threads) -> Vec<(u32, ThreadId, SceneId)> {
+    let requests = threads.pump_requests().into_iter();
+    let previews = requests.filter_map(|request| match request {
+        DataToBrain::ScenePreviewRequest {
+            request,
+            thread,
+            scene,
+        } => Some((request, thread, scene)),
+        _ => None,
+    });
+    previews.collect()
+}
+
 fn ask(threads: &mut Threads) -> u32 {
-    let Some(DataToBrain::ScenePreviewRequest {
-        request,
-        thread: THREAD,
-        scene: SCENE,
-    }) = threads.ask_drawing(SCENE)
-    else {
-        panic!("the named drawing is asked for");
+    assert!(threads.ask_drawing(SCENE), "the named drawing is asked for");
+    let [(request, THREAD, SCENE)] = previews(threads)[..] else {
+        panic!("the pump sends the ask");
     };
     request
 }
@@ -108,15 +118,16 @@ fn refused(request: u32) -> DataToShell {
 /// slot after a refusal.
 #[test]
 fn a_drawing_the_history_names_is_asked_for_once_while_its_ask_stands() {
-    let (_, mut offline) = Threads::bounded_pair();
-    offline.show_for(Some(THREAD));
-    assert_eq!(offline.ask_drawing(SCENE), None, "not connected");
+    let mut offline = named();
+    offline.disconnected();
+    assert!(!offline.ask_drawing(SCENE), "not connected");
     let mut threads = named();
-    assert_eq!(threads.ask_drawing(SceneId(8)), None, "not named");
+    assert!(!threads.ask_drawing(SceneId(8)), "not named");
     assert_eq!(threads.drawing_preview(SCENE), None);
     let request = ask(&mut threads);
     assert_eq!(threads.drawing_preview(SCENE), Some(Preview::Asking));
-    assert_eq!(threads.ask_drawing(SCENE), None, "a second press");
+    assert!(!threads.ask_drawing(SCENE), "a second press");
+    assert_eq!(previews(&mut threads), [], "sent once");
     assert!(pending(&threads).contains(&request));
     threads.apply(refused(request));
     assert_eq!(threads.drawing_preview(SCENE), Some(Preview::Unavailable));
@@ -196,4 +207,32 @@ fn every_end_of_the_asks_right_revokes_it() {
     );
     threads.apply(refused(request));
     assert!(!pending(&threads).contains(&request));
+}
+
+/// An ask holds no read slot until its pump sends it, and only its own parts end the slot it
+/// then holds: a page reply for its id, or its part for a page's id, frees nothing. Mutations:
+/// admit at the press; let any reply end any slot.
+#[test]
+fn a_preview_slot_is_claimed_when_sent_and_ended_only_by_its_own_parts() {
+    let mut threads = named();
+    let page = threads
+        .pump_requests()
+        .into_iter()
+        .find_map(|request| match request {
+            DataToBrain::PageRequest { request, .. } => Some(request),
+            _ => None,
+        })
+        .expect("the open history's page");
+    assert!(threads.ask_drawing(SCENE));
+    assert_eq!(pending(&threads), [page], "an unsent ask holds no slot");
+    let [(request, ..)] = previews(&mut threads)[..] else {
+        panic!("the pump sends the ask");
+    };
+    assert_eq!(pending(&threads), [page, request]);
+    threads.receive(refused(page), 20);
+    threads.receive(DataToShell::PageFailed { request }, 20);
+    assert_eq!(pending(&threads), [page, request], "another kind's reply");
+    assert_eq!(threads.drawing_preview(SCENE), Some(Preview::Asking));
+    threads.receive(refused(request), 20);
+    assert_eq!(pending(&threads), [page]);
 }

@@ -140,6 +140,11 @@ impl Driver<'_> {
         self.drawings.presenter.preview()
     }
 
+    /// Whether the stored drawing's still is installed.
+    pub(crate) fn preview_shown(&self) -> bool {
+        self.drawings.presenter.preview_shown()
+    }
+
     /// Takes the stored drawing down.
     pub(crate) fn end_preview(&mut self) {
         self.drawings.presenter.end_preview();

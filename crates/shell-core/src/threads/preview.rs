@@ -55,7 +55,8 @@ enum State {
 
 #[derive(Debug)]
 struct Ask {
-    request: u32,
+    /// None until the history's pump sends it.
+    request: Option<u32>,
     key: DrawingKey,
     view: View,
     state: State,
@@ -68,13 +69,36 @@ pub(super) struct Previews {
 }
 
 impl Previews {
-    pub(super) fn ask(&mut self, request: u32, key: DrawingKey, view: View) {
+    /// Asks for `key` from `view`'s history; its pump sends the request.
+    pub(super) fn ask(&mut self, key: DrawingKey, view: View) {
         self.ask = Some(Ask {
-            request,
+            request: None,
             key,
             view,
             state: State::Asking(Stored::new(key.scene)),
         });
+    }
+
+    /// The ask `view`'s pump owes the brain.
+    pub(super) fn unsent(&self, view: View) -> Option<DrawingKey> {
+        self.ask
+            .as_ref()
+            .filter(|ask| ask.view == view && ask.request.is_none())
+            .map(|ask| ask.key)
+    }
+
+    pub(super) fn sent(&mut self, request: u32) {
+        if let Some(ask) = self.ask.as_mut() {
+            ask.request = Some(request);
+        }
+    }
+
+    /// The thread `view`'s ask is for.
+    pub(super) fn asked_in(&self, view: View) -> Option<ThreadId> {
+        self.ask
+            .as_ref()
+            .filter(|ask| ask.view == view)
+            .map(|ask| ask.key.thread)
     }
 
     /// Whether `key` is asked for now: a second press doesn't ask again.
@@ -97,7 +121,7 @@ impl Previews {
             ScenePreviewPart::Chunk(chunk) => chunk.chunk.last,
             ScenePreviewPart::Refused => true,
         };
-        let Some(ask) = self.ask.as_mut().filter(|ask| ask.request == request) else {
+        let Some(ask) = self.ask.as_mut().filter(|ask| ask.request == Some(request)) else {
             return terminal;
         };
         let State::Asking(stored) = &mut ask.state else {
@@ -123,7 +147,7 @@ impl Previews {
         };
         Some(StoredDrawing {
             key: ask.key,
-            request: ask.request,
+            request: ask.request?,
             source: source.take()?,
         })
     }
@@ -133,7 +157,7 @@ impl Previews {
         self.ask
             .as_ref()
             .filter(|ask| matches!(ask.state, State::Ready(_)))
-            .map(|ask| ask.request)
+            .and_then(|ask| ask.request)
     }
 
     pub(super) fn shown(&self, key: DrawingKey) -> Option<Preview> {
@@ -147,7 +171,7 @@ impl Previews {
 
     /// The drawing owner couldn't show `request`.
     pub(super) fn failed(&mut self, request: u32) {
-        if let Some(ask) = self.ask.as_mut().filter(|ask| ask.request == request) {
+        if let Some(ask) = self.ask.as_mut().filter(|ask| ask.request == Some(request)) {
             ask.state = State::Unavailable;
         }
     }
