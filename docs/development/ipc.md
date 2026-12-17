@@ -859,9 +859,9 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   Greeting at 4–6, then Voice at 7. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.
   `DockPosition` keeps tags 0–8 for the named positions and appends tag 9 for `Along`, carrying
-  an edge and an integer from 0 through 1000. A value past 1000 is refused as the frame is
-  decoded, so the brain never reads it as a setting. This affects neither the control bootstrap
-  nor any tap payload.
+  an edge and an integer from 0 through 1000. A value past 1000 fails the frame's decode, which
+  closes the control link without a settings reply. This affects neither the control bootstrap nor
+  any tap payload.
 - **Voice preview** appends `ControlToBrain::VoicePreview` (43) and its state
   `ControlToShell::VoicePreview` (45). Play and Stop share a request number on the current
   connection. The shell sends no text; the brain only accepts Play for Ready spoken replies and

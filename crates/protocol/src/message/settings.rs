@@ -1103,8 +1103,9 @@ mod tests {
             postcard::from_bytes::<SettingsOp>(&[5, 9, 3, 232]),
             Err(postcard::Error::DeserializeUnexpectedEnd)
         );
-        assert!(
-            postcard::from_bytes::<SettingsOp>(&[5, 9, 0, 233, 7]).is_err(),
+        assert_eq!(
+            postcard::from_bytes::<SettingsOp>(&[5, 9, 0, 233, 7]),
+            Err(postcard::Error::SerdeDeCustom),
             "1001 is past the end"
         );
     }
