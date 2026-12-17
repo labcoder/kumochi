@@ -301,7 +301,7 @@ pub(crate) enum NativeEvent {
     ScreenWoke,
     /// Time passed: something due may now be, from any of the pump's clocks.
     Tick,
-    /// A scheduled pump wake for this instant: only capture's own matching deadline re-arms it.
+    /// A scheduled pump wake for this instant: an early wake may re-arm its matching deadline.
     Woke(Instant),
     /// The richest backdrop the system can draw now: Blurred on Windows 11 with transparency
     /// effects on.
@@ -1282,6 +1282,7 @@ impl Shell {
                 None
             }
             NativeEvent::DockPlaced(geometry) => {
+                self.recovery_placed(geometry, now);
                 // On the way out nothing is asked: the quit retires the dock.
                 if self.quitting_or_restarting() {
                     self.placing.stop();
@@ -1306,7 +1307,6 @@ impl Shell {
                     let event = peek.placed(geometry);
                     self.surface(event, now);
                 }
-                self.recovery_placed(geometry, now);
                 match geometry {
                     Some(g) => self.drive(|driver| driver.docked(g)),
                     None => self.drive(|driver| driver.anchored(None)),
@@ -1947,11 +1947,11 @@ impl Shell {
     }
 
     /// A held recovery's dock shows at `geometry`, or hid, at `now`. One the system hid is still
-    /// bound, so it has until the bound to show again, by the place asked back or the next display
-    /// change, and the pump wakes then; a second word that it's hidden moves nothing. Shown, the
-    /// wait is over.
+    /// bound, so it can still show before the deadline, by the place asked back or the next
+    /// display change. A second hide doesn't extend the wait. Once due, even a placement quits.
     fn recovery_placed(&mut self, geometry: Option<DockGeometry>, now: Instant) {
         match (self.recovery, geometry) {
+            (Recovery::Held(Some(until)), _) if now >= until => self.lose_recovery(),
             (Recovery::Held(None), None) => {
                 let until = now + PLACED_BACK_BY;
                 self.recovery = Recovery::Held(Some(until));

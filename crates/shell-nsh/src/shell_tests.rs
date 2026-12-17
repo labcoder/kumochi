@@ -3802,6 +3802,34 @@ fn a_held_recovery_waits_a_bounded_time_for_its_hidden_dock() {
     );
 }
 
+#[test]
+fn re_placing_a_hidden_dock_at_or_after_the_bound_cannot_save_the_recovery() {
+    for late in [Duration::ZERO, Duration::from_nanos(1)] {
+        let start = Instant::now();
+        let link = LinkHandle::detached_without_retry();
+        let (mut shell, _) = placed(link.clone(), start);
+        link.set_reason(Some(LinkRefusal::FolderUntrusted));
+        assert!(shell.apply(failed()).is_none());
+        assert_eq!(acts_and_wakes(&mut shell).0, ["waiting"]);
+
+        let back = shell
+            .native(NativeEvent::DockPlaced(None), start)
+            .expect("asked back");
+        let refused = back.request.answer(Outcome::Failed(Failure::Os));
+        shell.native(NativeEvent::Receipt(refused), start);
+        assert!(acts_and_wakes(&mut shell).0.is_empty(), "still waiting");
+
+        let until = start + PLACED_BACK_BY;
+        let now = until + late;
+        shell.native(NativeEvent::DockPlaced(Some(resting())), now);
+        assert_eq!(acts_and_wakes(&mut shell).0, ["quit"], "late by {late:?}");
+        assert_eq!(shell.recovery, Recovery::Ended);
+        shell.native(NativeEvent::Woke(until), now);
+        assert!(acts_and_wakes(&mut shell).0.is_empty(), "no second quit");
+        assert_eq!(shell.recovery, Recovery::Ended);
+    }
+}
+
 /// The real pump keeps serving a held recovery whose dock is hidden: the hide asks no quit, and
 /// the link's channel ending during the wait doesn't end the pump. A dock shown again leaves the
 /// recovery up until the user quits. During the wait the dock's destruction, the user's quit and

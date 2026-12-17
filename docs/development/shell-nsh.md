@@ -118,11 +118,11 @@ recovery records the instant the dock must show again by (`Recovery::Held(Some(u
 `PLACED_BACK_BY` = 10 s later, a budget and not measured), asks one `Next::Wake` for it, and
 asks the place back once as for any dropped dock
 ([presence.md](presence.md#roles-and-surface-bindings)). `DockPlaced(Some(_))`, from that place
-or from the platform's own next display change, ends the wait with the recovery still held:
-nothing is offered and no attempt starts. The first tick at or past the bound with the dock still
-hidden quits as a destroyed dock does; the recovery's own wake told early is asked for again, and
-a second word that the dock is hidden doesn't move the bound. The backstop isn't told: it stays
-waiting for the user, and it arms its grace when the quit is asked.
+or from the platform's next display change, keeps the recovery held only if the pump processes
+it before the deadline. Nothing is offered and no attempt starts. While waiting, the first tick
+or placement notice processed at or after the deadline quits, even if re-placement arrives
+before the timer wake. An early matching wake is asked for again, and a second hide doesn't move
+the deadline. The backstop stays waiting for the user and arms its grace when the quit is asked.
 
 `Mac::run` starts `run_app` on the main thread as an accessory app (no Dock icon or app menu),
 with NativeShell's image cache off and the dock's, the typing panel's and the pop-out's markers as its native components.
