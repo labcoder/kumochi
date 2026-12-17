@@ -641,3 +641,47 @@ async fn a_planted_picture_reaches_only_the_server_its_run_was_admitted_under() 
     );
     brain.close().await;
 }
+
+/// A server that replaces another under the same tag, at another endpoint or with another
+/// model, never gets a run admitted under the old identity: the round ends moved and neither
+/// listener accepts a connection. Mutation: match the tag alone in `LocalServer::matches`.
+#[tokio::test]
+async fn a_replaced_server_under_the_same_tag_gets_no_request() {
+    use crate::engines::{EngineFailure, Finish, TurnEvent};
+
+    let scratch = Scratch::new("local-engine-same-tag");
+    let mut brain = test_support::brain(&scratch, "");
+    let model = ModelSlug::new("local-model").expect("slug");
+    let (a_listener, a) = bound().await;
+    let (b_listener, b) = bound().await;
+    let other = ModelSlug::new("other-model").expect("slug");
+    brain
+        .set_local_server(Some((a, model.clone(), ConnectionTag(5))))
+        .expect("set");
+    let arrived = arrival(ConnectionTag(5), a, &model);
+    for (endpoint, served) in [(b, model.clone()), (a, other.clone())] {
+        brain
+            .set_local_server(Some((endpoint, served.clone(), ConnectionTag(5))))
+            .expect("replaced");
+        let picture = crate::context::Jpeg::sealed(
+            zeroize::Zeroizing::new(vec![0xFF, 0xD8, 0xFF, 0xD9]),
+            [8, 8],
+            None,
+        );
+        let events = pictured_round(&*brain.local_engine_on(Some(&arrived)), &model, picture).await;
+        assert_eq!(
+            events.last(),
+            Some(&TurnEvent::Finished(Finish::Failed(EngineFailure::Access(
+                Some(ErrorKey::LocalMoved.into())
+            )))),
+            "{endpoint:?} {served:?}"
+        );
+    }
+    for listener in [a_listener, b_listener] {
+        assert!(
+            timeout(QUIET, listener.accept()).await.is_err(),
+            "a request reached the replacement"
+        );
+    }
+    brain.close().await;
+}

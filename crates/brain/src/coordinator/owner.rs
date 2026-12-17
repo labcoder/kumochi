@@ -6,8 +6,6 @@
 
 use kumochi_protocol::message::{RunId, ThreadId};
 
-use crate::context::ConnectionTag;
-
 use super::{Run, StoreOp};
 
 /// The one owner of the core, and how often it changed.

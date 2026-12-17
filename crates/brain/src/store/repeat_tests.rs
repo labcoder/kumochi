@@ -137,7 +137,8 @@ fn a_failed_turn_is_repeated_once_as_its_delivery_allows_with_its_words() {
     }
 }
 
-/// A local task bound to one server never repeats under another's tag, and nothing is written.
+/// A local task bound to one server never repeats under another's tag, or under another
+/// endpoint of the same tag, and nothing is written.
 #[test]
 fn a_repeat_under_another_servers_tag_is_moved() {
     use crate::context::ConnectionTag;
@@ -160,6 +161,14 @@ fn a_repeat_under_another_servers_tag_is_moved() {
             ],
         )
         .expect("bound");
+    store
+        .conn
+        .execute(
+            "INSERT INTO local_tags (tag, endpoint, model)
+             VALUES (?1, '127.0.0.1:1', 'local-model')",
+            rusqlite::params![7_u64.to_be_bytes().to_vec()],
+        )
+        .expect("the tag's identity");
     let (_, run) = next(&store);
     assert_eq!(
         store

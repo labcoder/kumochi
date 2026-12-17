@@ -366,6 +366,34 @@ fn a_legacy_bound_tag_without_an_identity_never_adopts_a_server() {
             .expect("refused"),
         LocalBind::Moved
     );
+    // A fresh task arriving under the same tag with another identity is refused too: the
+    // legacy binding makes the tag unknown, not free.
+    fresh(store.conn_for_tests(), 3, "local_chat");
+    assert_eq!(
+        store
+            .begin_local_turn(
+                ThreadId(3),
+                claim_on(ConnectionTag(7), "127.0.0.1:2"),
+                RunId(2),
+                "other",
+                None
+            )
+            .expect("refused"),
+        LocalBind::Moved
+    );
+    assert_eq!(
+        store
+            .begin_local_turn(
+                ThreadId(2),
+                claim(ConnectionTag(7)),
+                RunId(3),
+                "again",
+                None
+            )
+            .expect("refused"),
+        LocalBind::Moved,
+        "the legacy task stays moved"
+    );
     let conn = store.conn_for_tests();
     assert_eq!(count(conn, "SELECT count(*) FROM local_tags"), 0);
     assert_eq!(count(conn, "SELECT count(*) FROM runs"), 0);
