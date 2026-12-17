@@ -515,7 +515,7 @@ mod tests {
     use std::num::NonZeroU64;
 
     use async_channel::Receiver;
-    use kumochi_protocol::message::{DockEdge, DockPosition};
+    use kumochi_protocol::message::{DockEdge, DockPosition, Permille};
     use kumochi_shell_core::presence::geometry::peek::{DisplayTop, Visibility};
     use kumochi_shell_core::presence::wanted::PeekEvent;
 
@@ -600,7 +600,10 @@ mod tests {
     const SIDE: [i32; 2] = [5, 700];
     const LEFT_HALF: Position = Position::Along {
         edge: DockEdge::Left,
-        permille: 503,
+        permille: match Permille::new(503) {
+            Some(permille) => permille,
+            None => panic!("a test permille is within the span"),
+        },
     };
 
     /// `placed` showing at its bar's preview on the left side, halfway down.
