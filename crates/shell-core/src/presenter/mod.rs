@@ -40,7 +40,7 @@ mod recovery;
 mod refuse;
 mod scene;
 mod screen;
-mod snapshot;
+pub(crate) mod snapshot;
 mod swap;
 pub mod text_profile;
 mod timing;
