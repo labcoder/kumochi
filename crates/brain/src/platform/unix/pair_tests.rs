@@ -53,7 +53,7 @@ pub(super) fn fd(stream: StdStream) -> OwnedFd {
     OwnedFd::from(stream)
 }
 
-fn id(dev: i64, ino: u64) -> Identity {
+fn id(dev: i128, ino: u64) -> Identity {
     Identity { dev, ino }
 }
 

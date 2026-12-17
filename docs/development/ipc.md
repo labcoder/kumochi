@@ -509,8 +509,9 @@ them authenticates.
 
 The brain's side lives in `platform/unix/pair.rs`, reached only by first light. `adopt` takes the two
 inherited descriptors and needs no runtime. It refuses unless each is a connected `AF_UNIX`
-stream with `SO_NOSIGPIPE` set and a stable identity: two `fstat` samples that agree and have a
-nonzero inode, because Darwin numbers a socket's inode lazily from zero. The two identities must
+stream with a stable identity: two `fstat` samples that agree and have a nonzero inode, because
+Darwin numbers a socket's inode lazily from zero. On macOS it also refuses an end without
+`SO_NOSIGPIPE`. The two identities must
 differ, so one socket can't pose as both legs. Darwin doesn't answer `SO_ACCEPTCONN` for a Unix
 socket, so a listener is refused because it has no peer, and a TCP stream because its peer isn't
 `AF_UNIX`. `adopt` then sets close-on-exec and non-blocking. Inside the runtime, `keyed` hands

@@ -64,7 +64,7 @@ pub(crate) enum PairError {
 /// A socket's identity from `fstat`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Identity {
-    dev: i64,
+    dev: i128,
     ino: u64,
 }
 
@@ -79,12 +79,8 @@ fn stable(first: Identity, second: Identity) -> Result<Identity, PairError> {
 
 fn identity(fd: BorrowedFd<'_>) -> Result<Identity, PairError> {
     let stat = rustix::fs::fstat(fd).map_err(|_| PairError::NotAStream)?;
-    #[cfg(target_os = "macos")]
-    let dev = i64::from(stat.st_dev);
-    #[cfg(not(target_os = "macos"))]
-    let dev = i64::try_from(stat.st_dev).map_err(|_| PairError::Unstable)?;
     Ok(Identity {
-        dev,
+        dev: i128::from(stat.st_dev),
         ino: stat.st_ino,
     })
 }
@@ -118,7 +114,9 @@ fn checked(fd: OwnedFd) -> Result<(StdStream, Identity), PairError> {
     // std refuses a peer whose family isn't AF_UNIX. Darwin doesn't answer SO_ACCEPTCONN for a
     // Unix socket, so a listener is caught here too: it has no peer.
     stream.peer_addr().map_err(|_| PairError::NotAStream)?;
-    // Darwin suppresses SIGPIPE per socket; Linux does it per send, so there is nothing to read.
+    // Darwin suppresses SIGPIPE per socket. Linux has no per-socket option: its process ignores
+    // SIGPIPE at startup.
+    // shortcut: no Linux SIGPIPE check, until a Linux entry exists
     #[cfg(target_os = "macos")]
     if socket_option(stream.as_fd(), libc::SO_NOSIGPIPE)? == 0 {
         return Err(PairError::SigPipe);
