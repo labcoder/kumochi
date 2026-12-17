@@ -36,7 +36,7 @@ pub mod screen_watch;
 pub mod speaker_cpal;
 
 #[cfg(unix)]
-mod unix;
+pub(crate) mod unix;
 #[cfg(not(windows))]
 mod unsupported;
 
