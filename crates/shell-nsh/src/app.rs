@@ -8,7 +8,7 @@ use std::future::Future;
 use std::pin::pin;
 use std::process::ExitCode;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -37,8 +37,8 @@ use nsh_core::element::desktop::{
 };
 use nsh_core::element::{
     AnyElement, Component, Element, ElementRef, IntoElement, Memo, NoEvent, Owner, Props, Root,
-    Scope, Signal, blocking, cleanup, computed, dark, effect, element_ref, global, native,
-    open_path, px, run_on_main_thread, signal, spawn, timer, timer_until,
+    Scope, Signal, blocking, computed, dark, effect, element_ref, global, native, open_path, px,
+    run_on_main_thread, signal, spawn, timer, timer_until,
 };
 use nsh_core::storage::Storage;
 
@@ -48,11 +48,12 @@ use crate::platform::backstop::{Backstop, Order};
 use crate::platform::capture::{Answer, Ask, Held, Op, Reply};
 use crate::platform::chat_view::LINK_SCHEMES;
 use crate::platform::erase::{self as erase_view, Page, Press, Screen};
+use crate::platform::grants_view;
 use crate::platform::quit_question;
 use crate::platform::settings_view::{Document, Settings};
 use crate::platform::shell::{
     self, ANSWER, Act, Begun, DockGeometry, GrantPress, NativeEvent, Next, Pick, Post, Quit,
-    Verdict, Visit, before,
+    Verdict, before,
 };
 use crate::platform::shortcut::{self, Section as ShortcutSection};
 use crate::platform::{
@@ -66,8 +67,6 @@ use crate::ui::kumo::Preset;
 use crate::ui::kumo::view::{HeaderKumo, displayed_facts};
 use crate::ui::theme;
 use crate::words::catalog;
-
-static NEXT_OPENING: AtomicU64 = AtomicU64::new(0);
 
 /// The app window's frame: a normal, resizable window with a taskbar entry, whose close press the
 /// pump decides.
@@ -156,27 +155,13 @@ pub(crate) fn app_capabilities() -> Capabilities {
     capabilities
 }
 
-/// Each mounted section owns an opening, including a revisit in the same window. Its permission
-/// row's presses go to `ask` from a focused window under the opening's visit, which its unmount
-/// or a lost focus revokes here, whether or not its host passes the `Left` that follows on.
+/// Each mounted section owns an opening, including a revisit in the same window, and its
+/// permission row's presses go to `ask` under the opening's visit (`grants_view::visit`).
 pub(crate) fn shortcut_section(ask: Rc<dyn Fn(GrantPress)>) -> AnyElement {
-    let opening = NEXT_OPENING.fetch_add(1, Ordering::Relaxed) + 1;
-    let visit = Visit::new(opening);
+    let opening = grants_view::opening();
+    let (visit, ask) = grants_view::visit(opening, ask);
     let model = global::<ShortcutSection>();
     let window = nsh_core::element::desktop::current_window();
-    let focused = window.clone();
-    let (left, ended) = (Rc::clone(&ask), visit.clone());
-    cleanup(move || {
-        ended.revoke();
-        left(GrantPress::Left(opening));
-    });
-    let (left, ended) = (Rc::clone(&ask), visit.clone());
-    window.on_focus_change(move |now| {
-        if !now {
-            ended.revoke();
-            left(GrantPress::Left(opening));
-        }
-    });
     let area = element_ref();
     let current = Rc::new(RefCell::new(None::<Arc<AtomicBool>>));
     shortcut::section(
@@ -207,11 +192,7 @@ pub(crate) fn shortcut_section(ask: Rc<dyn Fn(GrantPress)>) -> AnyElement {
                 Os::press(opening, node, serial, action, live);
             }));
         },
-        move |press| {
-            if focused.state().is_some_and(|state| state.focused) {
-                ask(press);
-            }
-        },
+        move |press| ask(press),
     )
     .into_element()
 }

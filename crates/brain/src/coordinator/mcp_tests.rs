@@ -167,7 +167,7 @@ fn binds(
 fn bound(core: &mut Coordinator, build: BuildKey, launch: LaunchId) -> bool {
     let probes = core
         .current
-        .as_ref()
+        .live()
         .and_then(|run| run.build.as_ref())
         .is_some_and(|current| current.offered().contains(&ToolName::Probe));
     let tools = if probes {
@@ -305,7 +305,7 @@ fn a_build_authorizes_one_launch_and_its_next_build_withdraws_it() {
     assert_eq!(probe(&mut core, (build, L1, 1)), Dispatch::Committing);
 
     core.build(R, 1, &mut Vec::new());
-    assert_eq!(core.current.as_ref().expect("run").mcp, None);
+    assert_eq!(core.current.live().expect("run").mcp, None);
     assert_eq!(
         probe(&mut core, (build, L1, 2)),
         ended(),
@@ -314,7 +314,7 @@ fn a_build_authorizes_one_launch_and_its_next_build_withdraws_it() {
     assert_eq!(core.take_mcp_answer(build, L1, &key(1)), Err(super::Stale));
     let next = core
         .current
-        .as_ref()
+        .live()
         .expect("run")
         .build
         .as_ref()
@@ -369,7 +369,7 @@ fn current_authority_decides_before_the_ledger_replays_a_call() {
         (probed, Vec::new()),
         "a retry replays without a second write"
     );
-    let run = core.current.as_ref().expect("run");
+    let run = core.current.live().expect("run");
     run.build.as_ref().expect("build").control.0.cancel();
     assert_eq!(
         mcp(&mut core, (build, L1, 1), ToolName::Probe, PROBE),
@@ -440,7 +440,7 @@ fn the_seventeenth_fresh_call_ends_the_run_on_its_budget() {
     let (dispatch, effects) = mcp(&mut core, (build, L1, 17), ToolName::Probe, PROBE);
     assert_eq!(dispatch, ended());
     assert_eq!(effects, super::ends_failed(Failure::Budget));
-    assert!(core.current.is_none());
+    assert!(core.current.live().is_none());
 }
 
 #[test]
@@ -1052,7 +1052,7 @@ fn a_rebuild_retires_its_old_launchs_draw_once_the_step_it_issued_settles() {
 
     let next = core
         .current
-        .as_ref()
+        .live()
         .expect("run")
         .build
         .as_ref()
@@ -1074,12 +1074,12 @@ fn stale_work_at_the_limit_never_ends_the_run_on_its_budget() {
     for n in 1..=16 {
         assert_eq!(probe(&mut core, (build, L1, n)), Dispatch::Committing);
     }
-    core.current.as_mut().expect("run").finishing = true;
+    core.current.live_mut().expect("run").finishing = true;
     assert_eq!(
         mcp(&mut core, (build, L1, 17), ToolName::Probe, PROBE),
         (ended(), Vec::new())
     );
-    assert!(core.current.is_some(), "the run goes on to finish");
+    assert!(core.current.live().is_some(), "the run goes on to finish");
 }
 
 /// Starts `launch`'s two-step draw for `build` and settles the scene's lookup, so the first
@@ -1135,7 +1135,7 @@ fn settle_held(
 /// The run's current build: its key and whether it's admitted.
 fn current_build(core: &Coordinator) -> Option<(BuildKey, bool)> {
     core.current
-        .as_ref()
+        .live()
         .and_then(|run| run.build.as_ref())
         .map(|build| (build.key(), build.admitted()))
 }
@@ -1451,7 +1451,7 @@ fn at_the_limit_a_fresh_key_after_a_lost_authority_is_refused_uncharged() {
                 "{case}: call {n}"
             );
         }
-        let run = core.current.as_ref().expect("run");
+        let run = core.current.live().expect("run");
         match case {
             "withdrawn" => gate.fail(),
             "expired" => std::thread::sleep(left),
@@ -1462,7 +1462,7 @@ fn at_the_limit_a_fresh_key_after_a_lost_authority_is_refused_uncharged() {
             (ended(), Vec::new()),
             "{case}"
         );
-        let run = core.current.as_ref().expect("no budget end");
+        let run = core.current.live().expect("no budget end");
         assert!(!run.ledger.has(&caller(L1, 17).key()), "{case}");
     }
 }
@@ -1474,7 +1474,7 @@ fn a_binding_releases_by_the_earliest_of_its_deadlines() {
     let (mut core, build) = offering(probing());
     let end = core
         .current
-        .as_ref()
+        .live()
         .and_then(|run| run.build.as_ref())
         .expect("build")
         .control
@@ -1491,7 +1491,7 @@ fn a_binding_releases_by_the_earliest_of_its_deadlines() {
             reply: tokio::sync::oneshot::channel().0,
         };
         assert_eq!(core.mcp_bound(&bind, T, AuditGate::new()), Some(earliest));
-        core.current.as_mut().expect("run").mcp = None;
+        core.current.live_mut().expect("run").mcp = None;
     }
 }
 

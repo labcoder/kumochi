@@ -131,6 +131,23 @@ fn a_startup_apps_choice_is_the_user_s() {
     assert_eq!(entry.state(COMMAND), Some(LoginState::On));
 }
 
+/// The row speaks of Windows and Task Manager's Startup apps, never of a Mac's settings.
+/// Mutation: give Windows the Mac's words.
+#[test]
+fn the_row_names_windows_own_settings() {
+    let strings = kumochi_shell_core::strings::Strings::english();
+    let words = <crate::platform::Os as Login>::WORDS;
+    assert_eq!(
+        [words.label, words.refused, words.held, words.unread].map(|text| strings.get(text)),
+        [
+            "Open when Windows starts",
+            "Windows said no to that one.",
+            "Turned off in Task Manager's Startup apps. Turn it back on there.",
+            "Couldn't read this from Windows.",
+        ]
+    );
+}
+
 /// The value names this executable by its whole path in quotes, so a path with spaces opens it.
 /// Mutation: write the path unquoted.
 #[test]

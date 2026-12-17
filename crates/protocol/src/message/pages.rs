@@ -284,6 +284,8 @@ pub enum HistoryFailureCause {
     AnthropicCredit,
     /// Claude Code confirmed it was signed out.
     ClaudeCodeSignedOut,
+    /// The session's model request budget ran out.
+    LiveBudgetSpent,
 }
 
 /// What is known about a saved failure's delivery.
@@ -534,6 +536,16 @@ mod tests {
                     screen: None,
                 },
                 &[9, 4, 2, 0],
+            ),
+            (
+                PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::LiveBudgetSpent,
+                        delivery: DeliveryProof::Unproven,
+                    },
+                    screen: None,
+                },
+                &[9, 5, 3, 0],
             ),
         ];
         let events = kinds

@@ -251,7 +251,7 @@ fn a_provisional_draw_is_not_done_before_its_ack() {
     let mut store = store(&scratch);
     let mut core = offered(vec![T]);
     clean_round(&mut core, &mut store);
-    let current = core.current.as_ref().expect("the run waits for its ack");
+    let current = core.current.live().expect("the run waits for its ack");
     assert_eq!(current.id, R);
     assert!(!current.finishing);
     assert_eq!(acked(&mut core, R, 1), done());
@@ -655,7 +655,7 @@ fn the_fallback_build_is_not_ended_by_settlement() {
     let mut effects = core.handle(built(key, vec![T])).expect("admitted");
     effects.extend(on(&mut core, R, TurnEvent::TextDelta("Recap.".into())));
     assert_eq!(after(&effects), (0, Vec::new()));
-    assert_eq!(core.current.as_ref().map(|run| run.id), Some(R));
+    assert_eq!(core.current.live().map(|run| run.id), Some(R));
 }
 
 #[test]

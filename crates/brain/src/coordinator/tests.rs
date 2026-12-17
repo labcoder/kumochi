@@ -122,7 +122,7 @@ fn state(run: RunId, thread: ThreadId, phase: Phase) -> Effect {
 
 fn engine_key(core: &Coordinator, run: RunId) -> BuildKey {
     core.current
-        .iter()
+        .owned()
         .chain(core.ending.iter())
         .find(|held| held.id == run)
         .and_then(|held| held.build.as_ref())
@@ -158,7 +158,7 @@ fn delta(label: &str) -> TurnEvent {
 fn draw_step(core: &mut Coordinator, run: RunId, label: &str) -> Result<Vec<Effect>, Stale> {
     let open = core
         .current
-        .as_ref()
+        .live()
         .is_some_and(|current| current.id == run && current.draw.is_some());
     let mut effects = Vec::new();
     if !open {

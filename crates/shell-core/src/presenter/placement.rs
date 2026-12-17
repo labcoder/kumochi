@@ -35,44 +35,50 @@ fn keeps_others(begin: &Begin) -> bool {
     begin.surface == Surface::Overlay && begin.others == Others::Keep
 }
 
-fn kept_stage(stage: Rect, occupied: Rect, view: &SceneView) -> Rect {
+fn kept_stage(stage: Rect, occupied: &[Rect], view: &SceneView) -> Rect {
     let Some(current) = view.staged_2d_bounds() else {
         return stage;
     };
     let extent = view.layout().fit_extent();
     let fit = |band| place(extent, band, view.layout().presentation_scale());
     let preferred = fit(stage);
+    let clear = |bounds: Rect| !occupied.iter().any(|taken| bounds.intersects(*taken));
     if let Some(current_stage) = view.stage()
-        && !current.intersects(occupied)
+        && clear(current)
         && fit(current_stage).0[0] >= preferred.0[0]
     {
         return current_stage;
     }
-    if !preferred.bounds(extent).intersects(occupied) {
+    if clear(preferred.bounds(extent)) {
         return stage;
     }
-    free_bands(stage, occupied)
+    let around = occupied
+        .iter()
+        .copied()
+        .reduce(Rect::union)
+        .unwrap_or(stage);
+    free_bands(stage, around)
         .into_iter()
         .find(|band| fit(*band).0[0] >= preferred.0[0])
         .unwrap_or(stage)
 }
 
 impl Presenter {
-    fn kept_obstacle(&self, id: SceneId) -> Option<Rect> {
-        let mut older = self
-            .scenes
+    fn kept_obstacles(&self, id: SceneId) -> Vec<Rect> {
+        self.scenes
             .range(..id)
-            .filter_map(|(_, scene)| scene.view.staged_2d_bounds());
-        let first = older.next()?;
-        older.next().is_none().then_some(first)
+            .filter_map(|(_, scene)| scene.view.staged_2d_bounds())
+            .collect()
     }
 
     pub(super) fn stage_for(&self, id: SceneId, begin: &Begin, view: &SceneView) -> Option<Rect> {
         let stage = self.drawing_stage.filter(|_| keeps_others(begin))?;
-        Some(
-            self.kept_obstacle(id)
-                .map_or(stage, |occupied| kept_stage(stage, occupied, view)),
-        )
+        let occupied = self.kept_obstacles(id);
+        Some(if occupied.is_empty() {
+            stage
+        } else {
+            kept_stage(stage, &occupied, view)
+        })
     }
 
     pub(super) fn refresh_kept_after(
@@ -84,23 +90,28 @@ impl Presenter {
         if after.is_none() || before == after {
             return;
         }
-        let Some((&peer, scene)) = self
+        let peers: Vec<SceneId> = self
             .scenes
             .range((Excluded(id), Unbounded))
-            .find(|(_, scene)| scene.view.staged_2d_bounds().is_some())
-        else {
-            return;
-        };
-        let Some(stage) = self.stage_for(peer, scene.state.view().header(), &scene.view) else {
-            return;
-        };
-        let view = &mut self
-            .scenes
-            .get_mut(&peer)
-            .expect("the peer was just read")
-            .view;
-        if view.set_stage(stage) {
-            self.frames.borrow_mut().reposition(peer, view);
+            .filter(|(_, scene)| scene.view.staged_2d_bounds().is_some())
+            .map(|(&peer, _)| peer)
+            .collect();
+        for peer in peers {
+            let stage = {
+                let scene = &self.scenes[&peer];
+                self.stage_for(peer, scene.state.view().header(), &scene.view)
+            };
+            let Some(stage) = stage else {
+                continue;
+            };
+            let view = &mut self
+                .scenes
+                .get_mut(&peer)
+                .expect("the peer was just read")
+                .view;
+            if view.set_stage(stage) {
+                self.frames.borrow_mut().reposition(peer, view);
+            }
         }
     }
 
@@ -129,21 +140,14 @@ impl Presenter {
         let mut frames = self.frames.borrow_mut();
         // A frozen picture keeps its pose on the old stage: it goes rather than show displaced.
         frames.discard_retirement();
-        let mut first = None;
-        let mut placed = 0;
+        let mut taken: Vec<Rect> = Vec::new();
         for (id, scene) in &mut self.scenes {
             scene.view.set_stage(stage);
-            if placed == 1
-                && keeps_others(scene.state.view().header())
-                && let Some(occupied) = first
-            {
-                scene
-                    .view
-                    .set_stage(kept_stage(stage, occupied, &scene.view));
+            if keeps_others(scene.state.view().header()) && !taken.is_empty() {
+                scene.view.set_stage(kept_stage(stage, &taken, &scene.view));
             }
             if let Some(bounds) = scene.view.staged_2d_bounds() {
-                first.get_or_insert(bounds);
-                placed += 1;
+                taken.push(bounds);
             }
             frames.reposition(*id, &scene.view);
         }

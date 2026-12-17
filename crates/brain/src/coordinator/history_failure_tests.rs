@@ -103,6 +103,50 @@ fn a_provider_error_after_answer_text_keeps_the_partial_answer() {
 }
 
 #[test]
+fn a_spent_live_budget_keeps_its_cause() {
+    let mut core = started();
+    grant(&mut core);
+    let effects = finish(&mut core, EngineFailure::Stream(Responses::Spent));
+    assert!(effects.contains(&end_run(
+        None,
+        None,
+        saved(
+            HistoryFailureCause::LiveBudgetSpent,
+            DeliveryProof::Unproven
+        )
+    )));
+
+    let mut core = started();
+    let effects = finish(&mut core, EngineFailure::Stream(Responses::Spent));
+    assert!(effects.contains(&end_run(
+        None,
+        None,
+        saved(HistoryFailureCause::LiveBudgetSpent, DeliveryProof::NotSent)
+    )));
+}
+
+#[test]
+fn a_spent_budget_keeps_its_cause_on_every_route() {
+    use crate::connections::{anthropic, local};
+    use crate::coordinator::history_failure;
+
+    for failure in [
+        EngineFailure::Stream(Responses::Spent),
+        EngineFailure::Anthropic(anthropic::error::Failure::Spent),
+        EngineFailure::Local(local::Failure::Spent),
+    ] {
+        assert_eq!(
+            history_failure::cause(&failure),
+            Some((
+                HistoryFailureCause::LiveBudgetSpent,
+                Some(DeliveryProof::NotSent)
+            )),
+            "{failure:?}"
+        );
+    }
+}
+
+#[test]
 fn ambiguous_delivery_after_a_grant_never_becomes_not_sent() {
     let session_ended = EngineFailure::Access(Some(ErrorKey::SessionEnded.into()));
     for refusal in [

@@ -872,7 +872,8 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   A failed submit leaves that error intact. Local submission refusals are separate, shown only
   in the typing panel in preference to the retained brain error. Reconnecting or accepting a
   `SettingsView` clears the local refusal; a successful submit clears both. A new key goes at
-  the end of `ErrorKey`, and also in its feature's group in the catalog list,
+  the end of `ErrorKey` (the newest is `LocalMoved`, tag 60 after `NotRepeatable`'s 59), and
+  also in its feature's group in the catalog list,
   `error_id` in `shell-core`'s `strings.rs` (or `Text::id` for shell-only text), and
   `locales/en/shell.ftl`.
   Non-wire text entries go in their feature's section, never at the file's tail:
@@ -1773,8 +1774,8 @@ closed kind to diagnostics. Neither changes the first-step commit as the replace
 History does not reconstruct typed visuals. A stored step with usable bounded scene metadata
 is returned in its ordinary `Page` as `PageEventKind::NoVisual { scene }`, with its original
 event/run identity, text and cursor. Missing or unusable visual metadata stays an ungrouped
-legacy `SceneStep`; either kind gets a **Drawing step** label, not a claim that the step
-appeared on screen. The body-size guard runs before JSON inspection; no geometry
+legacy `SceneStep`; either kind gets the “I made a drawing here” label, not a claim that the
+step appeared on screen. The body-size guard runs before JSON inspection; no geometry
 or scene log is loaded. Only actual query/read failures and unknown event kinds fail the page.
 Raw 50-row/32 KiB page limits, continuation and credit accounting are unchanged.
 

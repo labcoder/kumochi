@@ -105,7 +105,7 @@ impl Failure {
     pub fn user_error(self) -> UserError {
         match self {
             Self::Dormant => ErrorKey::LocalOff,
-            Self::Retired => ErrorKey::ModelUnavailable,
+            Self::Retired => ErrorKey::LocalMoved,
             Self::Request => ErrorKey::RequestRefused,
             Self::Spent => ErrorKey::LiveBudgetSpent,
             Self::AuthRequired | Self::Refused { .. } | Self::Provider => ErrorKey::LocalRefused,
