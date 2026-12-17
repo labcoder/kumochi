@@ -81,6 +81,11 @@ impl Drop for TestLog {
 }
 impl Store for TestStore {
     type Log = TestLog;
+
+    fn check_storage(&self) -> Result<(), Error> {
+        Ok(())
+    }
+
     fn open(&mut self, day: Date) -> Result<TestLog, Error> {
         self.0.opens.lock().unwrap().push(day);
         let paused = self.0.open_pause.lock().unwrap().take();
@@ -205,6 +210,30 @@ fn reopening_a_removed_log_keeps_earlier_queued_records_on_the_old_file() {
     assert_eq!(*fixture.opens.lock().unwrap(), [day, day]);
     assert_eq!(*fixture.writes.lock().unwrap(), [1, 2]);
     assert_eq!(*fixture.bytes.lock().unwrap(), b"beforeafter");
+}
+
+#[test]
+fn a_failed_ready_retires_the_sink_and_a_later_ready_reopens_it() {
+    let fixture = Arc::new(Fixture::default());
+    let owner = start(&fixture, today());
+    let writer = owner.writer();
+    writer.submit(b"before");
+    fixture.removed.store(true, Ordering::SeqCst);
+    let failure = Error::Open(io::ErrorKind::PermissionDenied);
+    *fixture.open_error.lock().unwrap() = Some(failure);
+    assert_eq!(owner.reopen_removed(WAIT), Err(failure));
+    let files_after_refusal = fixture.files.load(Ordering::SeqCst);
+    writer.submit(b"refused record");
+    writer.panic_at(None);
+
+    assert_eq!(owner.reopen_removed(WAIT), Ok(()));
+    writer.submit(b"after recovery");
+    assert_eq!(owner.reopen_removed(WAIT), Ok(()));
+
+    assert_eq!(*fixture.bytes.lock().unwrap(), b"beforeafter recovery");
+    assert_eq!(*fixture.writes.lock().unwrap(), [1, 2]);
+    assert_eq!(files_after_refusal, 0, "refusal retires the old descriptor");
+    assert_eq!(writer.statistics().get(Count::PanicOmitted), 1);
 }
 
 #[test]

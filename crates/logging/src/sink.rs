@@ -15,6 +15,9 @@ pub enum Error {
     /// The file or its folder failed admission: owner, mode, type or identity.
     #[error("log object admission refused")]
     SecurityRefused,
+    /// A READY check could not revalidate the held directory chain.
+    #[error("held log storage no longer passes admission")]
+    StorageRefused,
 }
 
 #[derive(Debug, Default)]
@@ -30,6 +33,7 @@ pub(crate) trait Log: Send + Sync {
 
 pub(crate) trait Store: Send + 'static {
     type Log: Log + 'static;
+    fn check_storage(&self) -> Result<(), Error>;
     fn open(&mut self, day: Date) -> Result<Self::Log, Error>;
     fn retain(&mut self, current: &Self::Log) -> Result<Retention, Error>;
     fn reopen_removed(&mut self, current: &Self::Log) -> Result<Option<Self::Log>, Error>;

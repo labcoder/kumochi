@@ -4,7 +4,7 @@ use crate::instance::FirstTouchError;
 use crate::instance::InstanceLock;
 use crate::link::ReadyAccess;
 use crate::platform::connect::HANDSHAKE_TIMEOUT;
-use kumochi_logging::platform::Logger;
+use kumochi_logging::{Error, platform::Logger};
 use kumochi_protocol::constants;
 use tracing_subscriber::filter::{LevelFilter, Targets};
 
@@ -49,12 +49,16 @@ impl Admitted {
     /// # Errors
     /// An untrusted chain or a logging fault other than the same kind of plain `logs` leaf.
     pub fn retry_ready(&mut self) -> Result<ReadyAccess, FirstTouchError> {
-        self.instance.check()?;
         if let Some(logging) = &self.logging {
-            logging
-                .reopen_removed(HANDSHAKE_TIMEOUT)
-                .map_err(|_| FirstTouchError::Log)?;
+            logging.reopen_removed(HANDSHAKE_TIMEOUT).map_err(|error| {
+                if error == Error::StorageRefused {
+                    FirstTouchError::Refused
+                } else {
+                    FirstTouchError::Log
+                }
+            })?;
         } else {
+            self.instance.check()?;
             self.instance.retry_log_storage();
             match logger(&self.instance) {
                 Ok(logging) => self.logging = Some(logging),
@@ -119,8 +123,26 @@ mod tests {
         let moved_ready = admitted.retry_ready();
         tracing::info!("after the move");
         let after_move = wait_for_line(&log, "after the move");
+
+        let logs = product.join(constants::LOGS_DIR);
+        let moved_logs = product.join("moved-logs");
+        fs::rename(&logs, &moved_logs).expect("move the admitted logs folder");
+        let refused_ready = admitted.retry_ready();
+        tracing::info!("after the refused READY");
+        let retired = product.join("retired.log");
+        fs::rename(
+            moved_logs.join(log.file_name().expect("named log")),
+            &retired,
+        )
+        .expect("leave no daily log in the recovered folder");
+        fs::rename(&moved_logs, &logs).expect("restore the admitted folder");
+        let restored_ready = admitted.retry_ready();
+        tracing::info!("after storage recovered");
+        let restored = wait_for_line(&log, "after storage recovered");
+
         drop(admitted);
         let moved_log = fs::read_to_string(moved).expect("read the moved log");
+        let retired_log = fs::read_to_string(retired).expect("read the retired log");
         fs::remove_dir_all(&support).expect("remove the owned fixture");
 
         assert_eq!(ready, Ok(ReadyAccess::Ordinary));
@@ -134,6 +156,14 @@ mod tests {
         assert_eq!(
             moved_log, recovered,
             "the moved log receives no more records"
+        );
+        assert_eq!(refused_ready, Err(FirstTouchError::Refused));
+        assert_eq!(restored_ready, Ok(ReadyAccess::Ordinary));
+        assert!(restored.is_some(), "recovery admits a newly named log");
+        assert_eq!(
+            retired_log,
+            after_move.expect("the last admitted record"),
+            "a READY refusal leaves no later record in the retired log"
         );
     }
 

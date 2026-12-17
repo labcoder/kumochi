@@ -44,8 +44,9 @@ impl Logger {
         Ok(Self { owner })
     }
 
-    /// At a new READY, check the writer's file and replace an unlinked one. Earlier queued
-    /// records stay on the previous descriptor, and nothing reinstalls the subscriber.
+    /// At a new READY, revalidate the writer's storage and its named file. Earlier queued
+    /// records stay on the previous descriptor; failed validation leaves no live file until
+    /// a successful READY. Nothing reinstalls the subscriber.
     ///
     /// # Errors
     /// Refuses a stopped or unavailable writer, a timeout, or a refused log file. Call off the UI.
@@ -76,6 +77,10 @@ impl AdmittedStore {
 
 impl Store for AdmittedStore {
     type Log = AdmittedLog;
+
+    fn check_storage(&self) -> Result<(), Error> {
+        self.storage.check().map_err(|_| Error::StorageRefused)
+    }
 
     fn open(&mut self, day: Date) -> Result<AdmittedLog, Error> {
         self.storage

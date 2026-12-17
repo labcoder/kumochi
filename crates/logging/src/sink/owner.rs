@@ -122,6 +122,7 @@ enum Work {
 #[derive(Debug, PartialEq, Eq)]
 enum State {
     Open,
+    AwaitingReady,
     SecurityRefused,
     Closing,
     Closed,
@@ -157,12 +158,16 @@ impl<L> WriterCell<L> {
             self.counts.add(ordinary, 1);
             return;
         }
+        self.quiesce(State::SecurityRefused);
+    }
+    fn quiesce(&self, next: State) {
         self.refused.store(true, Ordering::Release);
         if let Some(mut current) = self.current()
             && current.state == State::Open
             && !self.stop.load(Ordering::Acquire)
         {
-            current.state = State::SecurityRefused;
+            current.state = next;
+            current.log = None;
         }
     }
     fn retention(&self, result: Result<Retention, Error>) {
@@ -666,31 +671,42 @@ fn rollover<B: Store>(store: &mut B, cell: &WriterCell<B::Log>, high_water: &mut
     }
 }
 
-fn reopen_removed<B: Store>(store: &mut B, cell: &WriterCell<B::Log>) -> Result<(), Error> {
+fn reopen_removed<B: Store>(
+    store: &mut B,
+    cell: &WriterCell<B::Log>,
+    day: Date,
+) -> Result<(), Error> {
     let active = {
         let current = cell.current().ok_or(Error::Open(io::ErrorKind::Other))?;
-        if cell.refused.load(Ordering::Acquire) {
-            return Err(Error::SecurityRefused);
-        }
-        if current.state != State::Open || cell.stop.load(Ordering::Acquire) {
+        if cell.stop.load(Ordering::Acquire) {
             return Err(Error::Open(io::ErrorKind::BrokenPipe));
         }
-        Arc::clone(
-            current
-                .log
-                .as_ref()
-                .ok_or(Error::Open(io::ErrorKind::BrokenPipe))?,
-        )
+        match current.state {
+            State::Open | State::AwaitingReady => current.log.clone(),
+            State::SecurityRefused => return Err(Error::SecurityRefused),
+            State::Closing | State::Closed => return Err(Error::Open(io::ErrorKind::BrokenPipe)),
+        }
     };
     let replacement = store
-        .reopen_removed(&active)
-        .inspect_err(|&error| cell.failure(error, Count::Open))?;
+        .check_storage()
+        .and_then(|()| match active.as_deref() {
+            Some(log) => store.reopen_removed(log),
+            None => store.open(day).map(Some),
+        })
+        .inspect_err(|_| {
+            cell.quiesce(State::AwaitingReady);
+            cell.counts.add(Count::Open, 1);
+        })?;
     if let Some(replacement) = replacement {
         let mut current = cell.current().ok_or(Error::Open(io::ErrorKind::Other))?;
-        if current.state != State::Open || cell.stop.load(Ordering::Acquire) {
+        if !matches!(current.state, State::Open | State::AwaitingReady)
+            || cell.stop.load(Ordering::Acquire)
+        {
             return Err(Error::Open(io::ErrorKind::BrokenPipe));
         }
         current.log = Some(Arc::new(replacement));
+        current.state = State::Open;
+        cell.refused.store(false, Ordering::Release);
     }
     Ok(())
 }
@@ -710,7 +726,7 @@ fn work<B: Store>(
         let mut record = match work {
             Work::Write(record) => record,
             Work::Reopen(answer) => {
-                let _answered = answer.send(reopen_removed(&mut store, cell));
+                let _answered = answer.send(reopen_removed(&mut store, cell, day));
                 continue;
             }
         };
@@ -736,7 +752,7 @@ fn work<B: Store>(
                     Count::Write
                 }
             }
-            State::SecurityRefused => Count::Refused,
+            State::AwaitingReady | State::SecurityRefused => Count::Refused,
             _ => Count::Discarded,
         };
         record.finish(outcome);

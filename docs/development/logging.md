@@ -33,12 +33,14 @@ flowchart LR
   folder is terminal: nothing more is written. A start that can't open the first file, spawn the
   writer or install the subscriber fails and leaves no file owner behind.
 - **Erase handoff.** The Mac shell that shows maintenance stays alive when it starts the next
-  brain. Once the new brain sends READY, the link worker asks the logger to check its open file.
-  The writer finishes earlier queued records on the old descriptor and reopens the same name in
-  the held `logs` folder if it no longer names that descriptor's file. An unlinked or moved
-  file gets no records queued after this check succeeds. This does not reinstall the subscriber,
-  copy erased records or check the filesystem on every write. A queue, deadline or file refusal
-  fails first touch before the shell reads the instance item.
+  brain. Once the new brain sends READY, the link worker asks the logger to check its held storage
+  and open file. The writer finishes earlier queued records on the old descriptor and reopens the
+  same name in the held `logs` folder if it no longer names that descriptor's file. An unlinked or moved
+  file gets no records queued after this check succeeds. A failed storage check or reopen closes
+  the old file and mutes normal and panic records until a valid READY opens a named file. If the
+  original directories are gone for good, the shell must restart. Queue pressure and timeouts don't
+  by themselves close the sink. This does not reinstall the subscriber, copy erased records or
+  check the filesystem on every write. A refusal fails first touch before the instance item is read.
 - **Close.** Dropping the `Logger` stops intake, joins the writer and flushes, so it blocks: drop it
   before any window exists or in off-UI cleanup, never on a UI thread. The shell's `Admitted`
   drops it before the instance lock. The brain's root drops it after custody, under

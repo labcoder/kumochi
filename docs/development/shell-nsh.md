@@ -94,9 +94,9 @@ releases the lock at once, and the link ends `Failed`. The one exception is a ch
 at `logs`: the slot keeps the lock and allows only authenticated maintenance, not ordinary
 settings. Its next READY checks the same lock and can start the deferred logger after maintenance
 removed the file. An existing logger checks its named log on the writer and reopens it if the old
-file has been unlinked or moved (see [logging](logging.md));
-a moved or replaced root refuses while the slot keeps the original lock. After quit nothing
-fills it. An uncapped Normal
+file has been unlinked or moved (see [logging](logging.md)).
+A moved or replaced root refuses while the slot keeps the original lock and retires the log.
+After quit nothing fills it. An uncapped Normal
 start relaunches a lost brain once and then offers Retry, as on Windows. A drawing replay or capped
 start doesn't relaunch or offer Retry: its `Failed` quits, unless it names a recovery of its own.
 When an uncapped Normal erase is recorded, the shell asks NativeShell to restart only after
