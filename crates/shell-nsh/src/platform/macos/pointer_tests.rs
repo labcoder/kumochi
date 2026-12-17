@@ -384,6 +384,34 @@ fn the_cutouts_sides_reveal_the_peek_on_a_display_an_odd_number_of_points_wide()
 }
 
 #[test]
+fn the_rectangle_fallback_refuses_a_partial_mask_but_allows_intentionally_absent_panels() {
+    let area = DockArea {
+        work: [0, 76, 2880, 1724],
+        top: Some(DisplayTop {
+            width: 2880,
+            cutout: Some([1300, 1580, 64]),
+        }),
+    };
+    let g = DockGeometry::new(Position::TopCenter, area, 2.0, Some(Visibility::Open)).unwrap();
+    let wanted = Regions::requested(Some(&g));
+    assert!(wanted.accepts_rectangles(&wanted));
+    let mut partial = wanted;
+    assert!(partial.clicks[2].take().is_some(), "the open card");
+    assert!(!wanted.accepts_rectangles(&partial));
+    let mut partial = wanted;
+    assert_eq!(partial.approach.take(), Some([1268, 0, 344, 76]));
+    assert!(!wanted.accepts_rectangles(&partial));
+    let absent = Regions::requested(None);
+    assert!(absent.accepts_rectangles(&absent));
+}
+
+#[test]
+#[should_panic(expected = "Mac display scale must be a positive integer")]
+fn the_input_frame_cannot_round_to_whole_points_with_a_fractional_scale() {
+    whole_points([0, 0, 64, 6], 1.5);
+}
+
+#[test]
 fn a_hidden_or_misframed_panel_cannot_synthesize_hover_beside_a_live_card() {
     let g = DockGeometry::new(Position::TopCenter, WITH_MENU, 1.0, Some(Visibility::Open)).unwrap();
     let [mark, corridor, card] = owned(&g);

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use kumochi_protocol::BUILD_ID;
-use kumochi_protocol::constants::StartMode;
+use kumochi_protocol::constants::ParentBoundStart;
 use kumochi_protocol::frame::FrameError;
 use kumochi_protocol::message::{AudioSession, ControlToShell, Hello, IssueSession};
 
@@ -30,7 +30,7 @@ impl LinkError {
     }
 }
 
-/// Starts a parent-bound brain serving `mode` as the shell's child and connects over its pair,
+/// Starts a parent-bound brain as the shell's child and connects over its pair,
 /// all by `deadline`: READY, then `at_ready` when there is one, then the instance item from the
 /// Keychain, then the initiator. Returns the connection and the child's owner, which retires the
 /// child when dropped.
@@ -51,11 +51,11 @@ pub(crate) fn connect_pair(
     deadline: Instant,
     text_metrics: impl FnOnce(Instant) -> DrawingText,
     at_ready: Option<&AtReady>,
-    mode: StartMode,
+    start: ParentBoundStart,
 ) -> Result<(Connection, crate::platform::child::ChildOwner), Failed> {
     check_attempt(Some(deadline)).map_err(not_spawned)?;
     connect_pair_with(
-        |by| crate::platform::unix::child::start_brain(brain, word, mode, by),
+        |by| crate::platform::unix::child::start_brain(brain, word, start, by),
         crate::platform::unix::core_dumps::limit_core_dumps,
         || at_ready.map_or(Ok(ReadyAccess::Ordinary), AtReady::run),
         crate::platform::unix::instance::read_instance,

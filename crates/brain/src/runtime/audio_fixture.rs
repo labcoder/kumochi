@@ -746,6 +746,7 @@ pub(crate) async fn brain(dir: &Path, script: &str, tone_chunks: usize) -> Brain
         engine,
         config,
         accounts,
+        crate::connections::model::budget::Budget::messages_from_env(),
         crate::runtime::IssueEpochs::default(),
     )
     .expect("start the fixture Brain");

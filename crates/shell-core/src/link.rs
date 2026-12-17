@@ -16,7 +16,7 @@ use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender, WeakSender};
-use kumochi_protocol::constants::{SCOPED_GATE, StartMode};
+use kumochi_protocol::constants::{ParentBoundStart, SCOPED_GATE, StartMode};
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
     AccountView, AudioSession, ClearChatOutcome, ConnectionsView, ControlToBrain, ControlToShell,
@@ -1830,7 +1830,7 @@ impl LinkHandle {
     }
 
     /// Whether [`LinkHandle::retry`] can start another attempt after `Failed`: false for a link
-    /// with no worker, and for the drawing replay's, which ends on its first failure.
+    /// with no worker, a drawing replay or an owned launch with a live request cap.
     #[must_use]
     pub fn retries(&self) -> bool {
         self.retry_sender().is_some()
@@ -2399,8 +2399,7 @@ struct Link {
     shared: Arc<Shared>,
     relaunch: Relaunch,
     at_ready: Option<AtReady>,
-    /// What a child brain is started to serve; only a `first-light` debug build asks for the drawing replay.
-    mode: StartMode,
+    start: ParentBoundStart,
 }
 
 /// A link that hasn't started connecting, so the UI can arm the keyboard first. Dropping it
@@ -2436,7 +2435,7 @@ pub fn prepare(
     let route = Route {
         relaunch: Relaunch::Ordinary,
         at_ready: None,
-        mode: StartMode::Normal,
+        start: StartMode::Normal.into(),
     };
     let link = linked(
         &events,
@@ -2453,8 +2452,8 @@ pub fn prepare(
 pub(crate) const NORMAL_OWNED: Relaunch = Relaunch::Ordinary;
 
 /// Prepares a link that owns its brain as a child in the caller's `audio` session: `at_ready`
-/// runs at each child's READY, before the instance item is read. Its child brain serves `mode`:
-/// the configured engines, or the offline drawing replay, which never restarts.
+/// runs at each child's READY, before the instance item is read. Replay and capped starts never
+/// restart, so a fresh brain cannot reset a session's cap.
 ///
 /// # Errors
 /// `Unsupported`, before any worker, unless this host may own a brain child as this edition;
@@ -2464,11 +2463,11 @@ pub fn prepare_owned(
     audio: AudioSession,
     narration: Narration,
     at_ready: AtReady,
-    mode: StartMode,
+    launch: ParentBoundStart,
 ) -> std::io::Result<(LinkHandle, LinkStart)> {
     let route = owned(
         at_ready,
-        mode,
+        launch,
         kumochi_protocol::constants::ProductIdentity::ACTIVE,
         NORMAL_OWNED,
     )?;
@@ -2488,28 +2487,31 @@ pub fn prepare_owned(
 pub(crate) struct Route {
     relaunch: Relaunch,
     at_ready: Option<AtReady>,
-    mode: StartMode,
+    start: ParentBoundStart,
 }
 
 /// An owned link's route. The host's admission comes first, whatever the policy, so no policy
-/// lets a host that can't own a brain child reach one. Draw never relaunches; Normal runs `normal`.
+/// lets a host that can't own a brain child reach one. Only an uncapped Normal runs `normal`.
 pub(crate) fn owned(
     at_ready: AtReady,
-    mode: StartMode,
+    start: ParentBoundStart,
     identity: kumochi_protocol::constants::ProductIdentity,
     normal: Relaunch,
 ) -> std::io::Result<Route> {
     if !platform::admits_owned(identity) {
         return Err(std::io::ErrorKind::Unsupported.into());
     }
-    let relaunch = match mode {
-        StartMode::Draw => Relaunch::Never,
-        StartMode::Normal => normal,
+    let relaunch = match start {
+        ParentBoundStart {
+            mode: StartMode::Normal,
+            live_budget: None,
+        } => normal,
+        _ => Relaunch::Never,
     };
     Ok(Route {
         relaunch,
         at_ready: Some(at_ready),
-        mode,
+        start,
     })
 }
 
@@ -2550,7 +2552,7 @@ fn linked(
             route.relaunch
         },
         at_ready: route.at_ready,
-        mode: route.mode,
+        start: route.start,
     })
 }
 
@@ -2621,7 +2623,7 @@ pub(crate) fn start_scripted_with(
         shared: Arc::new(Shared::default()),
         relaunch,
         at_ready: None,
-        mode: StartMode::Normal,
+        start: StartMode::Normal.into(),
     };
     let (handle, start) = start(link, events);
     let word = Arc::clone(&start.link.shared.spawn);
@@ -2758,7 +2760,7 @@ impl Link {
                 },
                 |_| drawing.clone(),
                 self.at_ready.as_ref(),
-                self.mode,
+                self.start,
             )
         });
     }

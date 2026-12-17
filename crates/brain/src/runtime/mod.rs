@@ -404,13 +404,14 @@ impl Brain {
         engine: Selected,
         config: Config,
         mut account: Accounts,
+        messages_budget: crate::connections::model::budget::Budget,
         issue_epochs: IssueEpochs,
     ) -> Result<Self, (std::io::Error, Box<Accounts>)> {
         account.github.restore_default(config.github_default());
         account.github.tuning = config.github_tuning();
         let connections = &mut account.connections;
         if !kumochi_protocol::constants::SCOPED_GATE {
-            connections.configure_transport(config.model_tuning());
+            connections.configure_transport(config.model_tuning(), messages_budget);
         }
         #[cfg(debug_assertions)]
         let mut fixture_engine = false;

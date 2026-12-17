@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use async_channel::Sender;
-use kumochi_protocol::constants::{self, ProductIdentity, StartMode};
+use kumochi_protocol::constants::{self, ParentBoundStart, ProductIdentity, StartMode};
 use kumochi_protocol::message::{ConnectionKind, Effort, GestureId, ModelChoice, ModelSlug};
 use kumochi_shell_core::escape::EscapeAsk;
 use kumochi_shell_core::input::shortcut::binding::{Action, Route};
@@ -144,8 +144,11 @@ impl Host for Mac {
     /// touches check them again.
     // shortcut: nothing restarts the shell, so an erase ends the app and the owner opens it again;
     // NativeShell's restart takes the erase in G11.
-    fn link(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)> {
-        owned_link(events)
+    fn link(
+        events: Sender<LinkEvent>,
+        live_budget: Option<u32>,
+    ) -> std::io::Result<(LinkHandle, LinkStart)> {
+        owned_link(events, live_budget)
     }
 
     /// The replay's model at low effort, only when `link` starts the brain on the replay: first
@@ -361,7 +364,10 @@ fn replay_model(mode: StartMode) -> Option<ModelChoice> {
     })
 }
 
-fn owned_link(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)> {
+fn owned_link(
+    events: Sender<LinkEvent>,
+    live_budget: Option<u32>,
+) -> std::io::Result<(LinkHandle, LinkStart)> {
     use kumochi_protocol::message::{AudioSession, Narration};
     use kumochi_shell_core::link::{self, AtReady};
 
@@ -370,7 +376,10 @@ fn owned_link(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkSta
         AudioSession::QueuedRequired,
         Narration::Plain,
         AtReady::with_access(first_touch),
-        super::app::start_mode(),
+        ParentBoundStart {
+            mode: super::app::start_mode(),
+            live_budget,
+        },
     )?;
     let _first = LINK.set(link.clone());
     Ok((link, start))

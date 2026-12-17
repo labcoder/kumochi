@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tokio::time::Instant;
 
 use kumochi_protocol::Secret;
-use kumochi_protocol::constants::{LIVE_KEY_CATALOG_BUDGET_ENV, LIVE_KEY_MESSAGES_BUDGET_ENV};
+use kumochi_protocol::constants::LIVE_KEY_CATALOG_BUDGET_ENV;
 
 use super::error::Failure;
 use super::fence::{Fence, Fenced};
@@ -30,14 +30,14 @@ pub(crate) type Refused =
 pub(crate) struct Transport {
     connector: RouteConnector,
     catalog: Arc<Budget>,
-    messages: Arc<Budget>,
+    messages: Budget,
     refused: Option<Refused>,
     /// `[tuning.model]` for each Messages post.
     model: ModelTuning,
 }
 
 impl Transport {
-    pub(crate) fn native(model: ModelTuning) -> Option<Self> {
+    pub(crate) fn native(model: ModelTuning, messages: Budget) -> Option<Self> {
         if !SERVE_ANTHROPIC_KEY {
             return None;
         }
@@ -45,7 +45,7 @@ impl Transport {
         Some(Self {
             connector: RouteConnector::Native(connector),
             catalog: Arc::new(Budget::from_var(LIVE_KEY_CATALOG_BUDGET_ENV)),
-            messages: Arc::new(Budget::from_var(LIVE_KEY_MESSAGES_BUDGET_ENV)),
+            messages,
             refused: None,
             model,
         })
@@ -56,7 +56,7 @@ impl Transport {
         Self {
             connector: RouteConnector::Offline(peer),
             catalog: Arc::new(Budget::limited(Some(catalog))),
-            messages: Arc::new(Budget::limited(Some(messages))),
+            messages: Budget::limited(Some(messages)),
             refused: None,
             model: ModelTuning::default(),
         }

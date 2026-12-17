@@ -14,8 +14,13 @@ default-off `first-light` features, which add the offline drawing replay; that f
 turns on the NativeShell shell's `key-paste-acceptance`.
 
 ```text
-cargo xtask mac-bundle [--beta | --first-light [--key-paste]] [--shell nsh] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
+cargo xtask mac-bundle [--beta | --first-light [--key-paste]] [--shell nsh] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
 ```
+
+For an approved live check, `--live-budget=<count>` is accepted with `--shell nsh` and without
+`--beta`. It prints the explicit shell launch argument after staging; it doesn't embed the cap
+in the bundle or launch the shell. Pass the printed argument for the approved launch as shown
+in [Engines](engines.md).
 
 ## First-light Anthropic API key check
 

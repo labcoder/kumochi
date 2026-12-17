@@ -964,7 +964,7 @@ fn bare_link() -> Link {
         shared: Arc::new(Shared::default()),
         relaunch: super::Relaunch::Ordinary,
         at_ready: None,
-        mode: kumochi_protocol::constants::StartMode::Normal,
+        start: kumochi_protocol::constants::StartMode::Normal.into(),
     }
 }
 

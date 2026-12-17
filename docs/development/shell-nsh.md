@@ -95,9 +95,9 @@ at `logs`: the slot keeps the lock and allows only authenticated maintenance, no
 settings. Its next READY checks the same lock and can start the deferred logger after maintenance
 removed the file. Otherwise a later READY just checks the held folders again (`InstanceLock::check`);
 a moved or replaced root refuses while the slot keeps the original lock. After quit nothing
-fills it. A Normal start
-relaunches a lost brain once and then offers Retry, as on Windows. The drawing replay doesn't
-relaunch, so it offers no Retry: its `Failed` quits, unless it names a recovery of its own. An
+fills it. An uncapped Normal
+start relaunches a lost brain once and then offers Retry, as on Windows. A drawing replay or capped
+start doesn't relaunch or offer Retry: its `Failed` quits, unless it names a recovery of its own. An
 erase ends the link `Lost` and the owner opens the app again (a `shortcut:` until NativeShell's
 restart takes the erase). When the link reports `Failed`, the shell reads
 `LinkHandle::reason` once and the peek names a refusal that has its own recovery (78, 79, 80) with
@@ -258,8 +258,10 @@ notifications are rectangular, not evidence of ownership: the pointer checks the
 against the same shapes, including when a region changes under a stationary pointer.
 
 Per-pixel mouse routing is undocumented. If a macOS update breaks it, set `ALPHA_PANEL` to
-`false` in the Mac pointer adapter and rebuild. That selects the previous rectangular panels,
-which also take clicks in the card's four clear corners. There is no runtime probe.
+`false` in the Mac pointer adapter and rebuild. The rectangular fallback also takes clicks in
+the card's four clear corners. If any requested rectangle is refused, including the hover-only
+camera approach, the entire dock withdraws rather than confirming a partial mask. There is no
+runtime probe.
 
 When a camera cutout pushes the centred bar down, a click-through area tracks only
 entry and exit from the display top to the bottom of the mark. The centred bar is the one the
@@ -387,8 +389,14 @@ daily log file.
 
 **The flag.** `--quit-after-ms=<n>`, from 1 to 120000 milliseconds (shell-core's
 `quit_after_ms`), at most once, is optional: the brain relaunches a lost shell with no flags, and
-the link is now a way to quit. A repeated or out-of-range value, or any other argument, is refused
+the link is now a way to quit. A repeated or out-of-range value, or an unrecognized argument, is refused
 with fixed text and exit 1; no argument value reaches the log or an error.
+
+**The live request cap.** An owned Dev debug launch can take one `--live-budget=<count>` (an
+positive unsigned 32-bit count). NativeShell passes only that count to the parent-bound
+brain as an argument, never as environment. The brain logs it at startup. A capped link never
+relaunches or offers Retry; an uncapped start keeps the ordinary link policy. See
+[Engines](engines.md) for the approved launch form.
 
 **The typing opener.** A Gate build (`GATE_IDENTITY`, the `kumochi-protocol/gate-identity`
 feature) also takes `--open-typing-after-ms=<n>`, the same range, at most once: that long after the
