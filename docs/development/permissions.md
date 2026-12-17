@@ -3,8 +3,8 @@
 Some features need the system's permission first: Input Monitoring for the talk shortcut on the
 Mac, and later the microphone and Screen Recording. One machine in shell-core,
 `grants.rs`, owns every ask. It is plain state with no I/O, no text and no timers. The pump will
-own the one instance and carry out its effects, and a platform backend will do the reads and asks.
-Neither the pump nor the backend is wired yet.
+own the one instance and carry out its effects, and a platform backend, `platform::Grants`, does
+the reads and asks. The pump isn't wired yet.
 
 ## Three facts per permission
 
@@ -81,6 +81,32 @@ The machine has no timers and no deadlines on the person. Not now is drawn in th
 `RowState::open` is set, helper or not, and ends the attempt by the ticket drawn with it. A press
 raises the revision, so the pump compares a check's admission against the revision drawn after the
 press.
+
+## The backend
+
+`platform::Grants` in shell-nsh is the system's side. `GATED` names the grants a backend can read
+and ask for; with none, as on Windows, whose microphone stays in the Voice section, the pump has
+no rows and never calls it. Each call returns at once and tells a `GrantReport` once:
+
+- `read` reads one grant without prompting and tells `Read`, with none when it failed;
+- `ask` carries out one press the pump admitted, reading the system afresh first, and tells
+  `Asked` with the route or why nothing was asked;
+- `show` opens the attempt's fixed link again, and `release` marks the attempt dead.
+
+The Mac gates Input Monitoring. Its reads and asks run on one worker thread, so a hung system call
+holds that thread and never multiplies them, and a queued ask or link for a released attempt is
+dropped before it reaches the system. A read is `CGPreflightListenEventAccess` for the access and
+`IOHIDCheckAccess` for whether macOS can still show its alert. A press asks:
+
+| Pressed | macOS can still ask | It does | It reports |
+| --- | --- | --- | --- |
+| Allow, or Ask macOS instead | Yes | `CGRequestListenEventAccess` | `Handed` |
+| Allow, or Open or Show System Settings | No, or any for Settings | Input Monitoring's link | `Settings(List)`, or `Refused(Unopened)` when it didn't open |
+| Ask macOS instead | No | Nothing | `Refused(Spent)` |
+
+The links are constants in shell-core's `platform/macos/privacy.rs`; Chat's link allowlist isn't
+widened. The window follower and the microphone's and Screen Recording's arms come with their
+consumers.
 
 ## The helper's place
 
