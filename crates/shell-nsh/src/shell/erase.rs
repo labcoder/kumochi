@@ -247,6 +247,9 @@ impl Shell {
         let _refused = chat
             .runs_mut()
             .confirm_erase(models, connections.key_paste(), send);
+        if self.inert() {
+            self.grant_end_open(kumochi_shell_core::grants::End::Invalid);
+        }
         self.issue_opening();
     }
 

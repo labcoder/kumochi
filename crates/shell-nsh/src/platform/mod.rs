@@ -51,6 +51,8 @@ pub(crate) mod dock_view;
 mod dormant;
 #[path = "../erase.rs"]
 pub(crate) mod erase;
+#[path = "../grant_helper.rs"]
+pub(crate) mod grant_helper;
 #[path = "../grants_view.rs"]
 pub(crate) mod grants_view;
 #[path = "../hold_source.rs"]
@@ -145,6 +147,7 @@ use std::sync::{Arc, Weak};
 use async_channel::Sender;
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use kumochi_protocol::message::{GestureId, ModelChoice};
+use kumochi_shell_core::grants::place::Area;
 use kumochi_shell_core::grants::{
     AttemptId, Grant, How, ReadId, Refused, Route as GrantRoute, Seen,
 };
@@ -436,7 +439,7 @@ pub(crate) trait Aids {
 }
 
 /// What a permissions backend tells the pump, once per call.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     all(not(target_os = "macos"), not(test)),
     expect(
@@ -449,6 +452,14 @@ pub(crate) enum GrantReport {
     Read(Grant, ReadId, Option<Seen>),
     /// Where a press led, or why nothing was asked.
     Asked(AttemptId, Result<GrantRoute, Refused>),
+    /// Where System Settings' window is now, or that the helper has nowhere to show.
+    Anchor(AttemptId, Option<Area>),
+    /// System Settings' window is gone, told once.
+    Gone(AttemptId),
+    /// The helper shows, and the grant is due a read.
+    Due(AttemptId),
+    /// A periodic read that didn't run: the helper it was for no longer showed.
+    Unread(Grant, ReadId),
 }
 
 /// The system's permissions, read and asked for by a backend that has any. Each call returns at
@@ -471,6 +482,28 @@ pub(crate) trait Grants {
         _how: How,
     ) {
     }
+
+    /// Follows the System Settings window the attempt opened, telling `Anchor`, `Gone` and `Due`
+    /// within the follow's bounds. Called on the UI thread.
+    fn follow(_tell: impl Fn(GrantReport) + Clone + Send + 'static, _id: AttemptId) {}
+
+    /// The read `Due` asked for, as `read` does, but only while attempt `id`'s helper still shows
+    /// as it starts; else it tells `Unread`.
+    fn poll(
+        tell: impl Fn(GrantReport) + Clone + Send + 'static,
+        _id: AttemptId,
+        grant: Grant,
+        read: ReadId,
+    ) {
+        Self::read(tell, grant, read);
+    }
+
+    /// Whether attempt `id`'s helper shows where it was last told. Called on the UI thread.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "what the helper says is one yes or no"
+    )]
+    fn helper_shown(_id: AttemptId, _shows: bool) {}
 
     /// Opens the attempt's fixed link again.
     fn show(_id: AttemptId) {}

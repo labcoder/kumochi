@@ -228,6 +228,8 @@ pub(crate) enum NativeEvent {
     KeyWritten(KeyWriteResult),
     /// The permissions backend's report.
     Grant(crate::platform::GrantReport),
+    /// Not now, pressed on the helper beside System Settings for that attempt.
+    GrantNotNow(kumochi_shell_core::grants::AttemptId),
     MicrophoneObserved(u64, voice_settings::Observation),
     MicrophonePrivacy(u64, voice_settings::PrivacyLaunch),
     /// Which of About's documents are there to open.
@@ -331,6 +333,7 @@ impl fmt::Debug for NativeEvent {
             Self::KeyClipboard(..) => "KeyClipboard",
             Self::KeyWritten(_) => "KeyWritten",
             Self::Grant(_) => "Grant",
+            Self::GrantNotNow(_) => "GrantNotNow",
             Self::MicrophoneObserved(..) => "MicrophoneObserved",
             Self::MicrophonePrivacy(..) => "MicrophonePrivacy",
             Self::Documents(_) => "Documents",
@@ -742,6 +745,17 @@ pub(crate) enum Next {
     Microphone(voice_settings::Work),
     /// Carry out the permissions machine's effect.
     Grant(kumochi_shell_core::grants::Effect),
+    /// Where System Settings' window is for the open attempt's helper, or nowhere to show.
+    GrantAnchor(
+        kumochi_shell_core::grants::AttemptId,
+        Option<kumochi_shell_core::grants::place::Area>,
+    ),
+    /// The open attempt's periodic read, run only while its helper still shows.
+    GrantPoll(
+        kumochi_shell_core::grants::AttemptId,
+        kumochi_shell_core::grants::Grant,
+        kumochi_shell_core::grants::ReadId,
+    ),
     Shortcut(ShortcutSection),
     /// Hold plain Esc for a shown drawing, or give it back.
     Escape(EscapeAsk),
@@ -1227,6 +1241,10 @@ impl Shell {
                 self.grant_told(report);
                 None
             }
+            NativeEvent::GrantNotNow(id) => {
+                self.grant_helper_dismissed(id);
+                None
+            }
             NativeEvent::VoiceOver(running) => {
                 self.voice_over = running;
                 None
@@ -1271,6 +1289,12 @@ impl Shell {
                 None
             }
             NativeEvent::QuitBegun(proved) => {
+                let released = self.grants_quit();
+                self.owed.extend(
+                    released
+                        .into_iter()
+                        .map(|effect| Owed::Next(Next::Grant(effect))),
+                );
                 self.voice.quit();
                 self.quit_pull(now);
                 self.drive(|driver| driver.quit(proved));
@@ -2390,6 +2414,17 @@ impl Shell {
                 }
             }
             _ => {}
+        }
+        let replaced = match &event {
+            LinkEvent::Connected(session) => self
+                .session
+                .as_ref()
+                .is_some_and(|old| old.generation() != session.generation()),
+            LinkEvent::State(_) => self.session.is_some(),
+            _ => false,
+        };
+        if replaced {
+            self.grant_end_open(kumochi_shell_core::grants::End::Invalid);
         }
         let act = match event {
             LinkEvent::Connected(session) => {
