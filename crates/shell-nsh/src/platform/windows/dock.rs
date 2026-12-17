@@ -316,27 +316,23 @@ pub(super) fn admit_panel(ticket: u64, position: Position) -> Option<DockGeometr
     panel_geometry(ticket).filter(|g| g.position == position)
 }
 
-#[expect(
-    clippy::option_option,
-    reason = "the native frame distinguishes ask again from no dock"
-)]
 pub(super) fn admit_placed_panel(
     ticket: u64,
     position: Position,
     permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
-) -> Option<Option<DockGeometry>> {
+) -> Result<Option<DockGeometry>, kumochi_shell_core::presence::stage::admission::SiteChanged> {
     if let Some(permit) = permit {
         let held = DOCK.take();
         let g = held.as_ref().and_then(|ui| ui.confirmed);
         DOCK.set(held);
         let Some(g) = g else {
-            return Some(None);
+            return Ok(None);
         };
         if !permit.allows(ticket, g.panel_site(), std::time::Instant::now()) {
-            return None;
+            return Err(kumochi_shell_core::presence::stage::admission::SiteChanged);
         }
     }
-    Some(admit_panel(ticket, position))
+    Ok(admit_panel(ticket, position))
 }
 
 pub(super) fn panel_geometry(ticket: u64) -> Option<DockGeometry> {

@@ -165,11 +165,11 @@ impl crate::platform::Panels for super::Mac {
         opening: u64,
         position: Position,
         permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
-    ) -> Option<Option<Placement>> {
+    ) -> Option<crate::platform::PanelFrame> {
         if !SERVING.with(|slot| serving::serve(slot, opening, dock::busy, ())) {
             return None;
         }
-        Some(dock::admit_placed_panel(opening, position, permit)?.map(Placement::from))
+        Some(dock::admit_placed_panel(opening, position, permit).map(|g| g.map(Placement::from)))
     }
 
     fn ensure_shape(opening: u64, due: Instant) -> Option<Shaped> {
@@ -376,7 +376,7 @@ mod tests {
         );
         assert!(matches!(
             <Mac as Panels>::frame(1, Position::TopCenter, None),
-            Some(None)
+            Some(Ok(None))
         ));
     }
 

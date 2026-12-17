@@ -229,6 +229,8 @@ pub(crate) struct Drawings {
     cut: bool,
     /// The dock's last settled placement, which drawings keep clear of.
     dock: Option<DockGeometry>,
+    pose: u64,
+    presented_pose: Option<u64>,
     reserved_panel: Option<u64>,
     /// The stage drawings were last given, kept through a panel closing while they show.
     placed: Option<Placed>,
@@ -308,6 +310,8 @@ impl Drawings {
             quitting: false,
             cut: false,
             dock: None,
+            pose: 0,
+            presented_pose: None,
             reserved_panel: None,
             placed: None,
             host_scale: None,
@@ -457,11 +461,12 @@ impl Drawings {
         self.dock.map(DockGeometry::panel_site)
     }
 
-    pub(crate) fn reserved_panel(&self) -> Option<u64> {
-        self.reserved_panel
+    fn change_pose(&mut self) {
+        self.pose += 1;
+        self.dirty = true;
     }
 
-    pub(crate) fn overlaps_panel(&self, panel: kumochi_scene::geom::Rect) -> bool {
+    fn overlaps_panel(&self, panel: kumochi_scene::geom::Rect) -> bool {
         let mut cards = [None; kumochi_protocol::message::MAX_VISIBLE_SCENES];
         self.presenter.cards(&mut cards);
         cards
@@ -470,12 +475,19 @@ impl Drawings {
             .any(|card| card.0.intersects(panel))
     }
 
-    pub(crate) fn panel_clear(&self, panel: kumochi_scene::geom::Rect) -> bool {
-        self.host.counted()
+    pub(crate) fn clear_panel_site(
+        &self,
+    ) -> Option<kumochi_shell_core::presence::stage::admission::Site> {
+        let site = self.panel_site()?;
+        let empty = !self.host.counted()
+            && self.painter.unproved().is_none()
+            && !self.presenter.holds_scenes();
+        let presented = self.host.counted()
+            && self.presented_pose == Some(self.pose)
             && self.scales_agree()
             && !self.cut
-            && !self.refuse
-            && !self.overlaps_panel(panel)
+            && !self.refuse;
+        (empty || (presented && !self.overlaps_panel(site.bounds()))).then_some(site)
     }
 
     /// The stage drawings were last given.
@@ -608,7 +620,7 @@ fn footprint(g: &DockGeometry) -> Layout {
 impl Driver<'_> {
     /// One of the stage thread's events: the painter settles it, a failed or counted paint is
     /// acknowledged, a tick draws a frame, and a barrier's report asks after an overdue host.
-    pub(crate) fn stage(&mut self, event: Event) -> Option<u64> {
+    pub(crate) fn stage(&mut self, event: Event) {
         let now = Instant::now();
         let frames = self.drawings.presenter.frames();
         let taken = self.drawings.painter.take(event, &frames.borrow(), now);
@@ -645,7 +657,9 @@ impl Driver<'_> {
             Some(Report::Warmed | Report::Stopped { .. }) => self.drawings.warmed = true,
             _ => {}
         }
-        taken.presented_pose
+        if let Some(pose) = taken.presented_pose {
+            self.drawings.presented_pose = Some(pose);
+        }
     }
 
     /// The pump's timer for [`Driver::settle`]'s deadline fired: the watchdog fires if its
@@ -677,7 +691,7 @@ impl Driver<'_> {
         }
         drawings.mismatch = (!agree).then_some(now + SCALE_WAIT);
         drawings.cut |= !agree;
-        drawings.dirty = true;
+        drawings.change_pose();
     }
 
     /// What the pump owes the drawing after each event, in order: the owed cut, so it fences
@@ -703,7 +717,10 @@ impl Driver<'_> {
             if !owed || failures > PICTURES {
                 break;
             }
-            let pass = self.drawings.painter.paint(&frames.borrow(), now);
+            let pass = self
+                .drawings
+                .painter
+                .paint_pose(&frames.borrow(), now, self.drawings.pose);
             drop(frames);
             if !pass.failed {
                 break;
@@ -748,6 +765,15 @@ impl Driver<'_> {
     /// leaves the drawing unshowable owes a refusal.
     fn receipt(&mut self, report: Report, now: Instant) {
         let drawings = &mut *self.drawings;
+        if matches!(
+            report,
+            Report::Opened { .. }
+                | Report::Ended { .. }
+                | Report::Stopped { .. }
+                | Report::Visibility { .. }
+        ) {
+            drawings.presented_pose = None;
+        }
         let terms = drawings.terms(now);
         let frames = drawings.presenter.frames();
         let host = &mut drawings.host;
@@ -847,6 +873,9 @@ impl Driver<'_> {
     pub(crate) fn docked(&mut self, g: DockGeometry) {
         if g.preview.is_some() {
             return;
+        }
+        if self.drawings.panel_site() != Some(g.panel_site()) {
+            self.drawings.change_pose();
         }
         self.drawings.dock = Some(g);
         if self.drawings.reserved_panel == g.panel && g.panel.is_some() {

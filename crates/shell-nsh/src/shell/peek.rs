@@ -634,6 +634,14 @@ impl Shell {
 
     pub(super) fn typed(&mut self, event: TypingEvent, now: Instant) -> Option<Request> {
         let (id, report) = match event {
+            TypingEvent::PlacementChanged(id) => {
+                self.retry_panel_placement(id);
+                return None;
+            }
+            TypingEvent::Unstarted(id) => {
+                self.typed(TypingEvent::Refused(id), now);
+                return self.typed(TypingEvent::Hidden(id), now);
+            }
             TypingEvent::Hidden(id) => {
                 if let Some(peek) = &mut self.peek
                     && peek.hiding == Some(id)
@@ -669,6 +677,9 @@ impl Shell {
         let activated = matches!(report, PanelReport::Activated);
         if let Some(panel) = self.panel().filter(|p| p.opening.id() == id) {
             self.surface(Event::Panel(panel.opening, report), now);
+            if report == PanelReport::Shown {
+                self.forget_panel_placement(id);
+            }
             if activated
                 && self
                     .panel()

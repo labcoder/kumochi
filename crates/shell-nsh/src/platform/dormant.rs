@@ -21,7 +21,7 @@ use nsh_core::desktop::{WindowAttributes, WindowPointerEvents};
 use nsh_core::element::Owner;
 
 use super::capture::{Held, Op, Reply};
-use super::panel::{Location, Placement, Shaped};
+use super::panel::{Location, Shaped};
 use super::shell::tray::{self, Ticket};
 use super::shell::voice_settings::{Observation, PrivacyLaunch, Work};
 use super::shell::{
@@ -259,8 +259,8 @@ impl<T: DormantPanels> Panels for T {
         _opening: u64,
         _position: Position,
         _permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
-    ) -> Option<Option<Placement>> {
-        Some(None)
+    ) -> Option<crate::platform::PanelFrame> {
+        Some(Ok(None))
     }
 
     fn ensure_shape(_opening: u64, _due: Instant) -> Option<Shaped> {
@@ -334,7 +334,7 @@ mod tests {
             (
                 Idle::dock_geometry(4),
                 Idle::dock_busy(),
-                Idle::frame(4, Position::BottomCenter, None).map(|frame| frame.is_none()),
+                Idle::frame(4, Position::BottomCenter, None).map(|frame| matches!(frame, Ok(None))),
                 Idle::show(4),
                 Idle::lays_out_in_panel(nsh_core::ROOT_ID),
                 Idle::confirm_field(4),

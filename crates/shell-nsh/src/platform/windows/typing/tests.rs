@@ -36,7 +36,7 @@ fn counted(tries: &Cell<u32>) -> impl Fn(HWND) -> Result<Option<Foreground>, Win
 /// Serves `opening`; the tests have no dock to measure.
 fn serve(opening: u64) {
     let frame = frame(opening, Position::Center, None);
-    assert!(matches!(frame, Some(Err(WindowError::NotWin32))), "no dock");
+    assert!(matches!(frame, Some(Ok(None))), "no dock");
 }
 
 fn hidden<const RESTORE: bool>(opening: u64) -> Option<bool> {

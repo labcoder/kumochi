@@ -50,6 +50,7 @@ struct Flight {
     seq: u64,
     at: Instant,
     placed: u64,
+    pose: u64,
     whole: bool,
     tickets: [Option<(PaintTicket, GeometryId)>; PICTURES],
     parts: [Option<Mark>; PICTURES],
@@ -270,6 +271,11 @@ impl Painter {
     /// waiting swap. The successor's geometry goes first, else an unfinished one's continuation.
     /// With no buffer free it owes a frame, and cuts if a picture left with no swap to carry it.
     pub fn paint(&mut self, frames: &Frames, now: Instant) -> Pass {
+        self.paint_pose(frames, now, frames.placements())
+    }
+
+    /// Records a frame with the caller's pose stamp, echoed only on complete presentation.
+    pub fn paint_pose(&mut self, frames: &Frames, now: Instant, pose: u64) -> Pass {
         let Some(host) = self.host.filter(|_| {
             self.shown
                 && self.visibility == Visibility::Visible
@@ -324,9 +330,7 @@ impl Painter {
             }
             Ok::<_, Failure>(Drawn::Later)
         });
-        if parts[0].is_none()
-            && let Some(unused) = batch.take()
-        {
+        if let Some(unused) = batch.take_if(|_| parts[0].is_none()) {
             self.home(None, Some(unused));
         }
         match self.renderer.submit(host, buf, batch) {
@@ -344,6 +348,7 @@ impl Painter {
                         seq: self.seq,
                         at: now,
                         placed: frames.placements(),
+                        pose,
                         whole: !failed && swap.is_none(),
                         tickets,
                         parts,
@@ -563,7 +568,7 @@ impl Painter {
                 whole &= counted;
             }
         }
-        taken.presented_pose = whole.then_some(flight.placed);
+        taken.presented_pose = whole.then_some(flight.pose);
     }
 
     /// Copies the next part of a picture's geometry into the batch if the host lacks it. Nothing

@@ -30,16 +30,18 @@ impl Site {
 pub struct Wait {
     opening: u64,
     due: Instant,
-    before: u64,
+    offered: Option<Site>,
+    rejected: Option<Site>,
 }
 
 impl Wait {
     #[must_use]
-    pub fn new(opening: u64, now: Instant, before: u64) -> Self {
+    pub fn new(opening: u64, now: Instant) -> Self {
         Self {
             opening,
             due: now + WAIT,
-            before,
+            offered: None,
+            rejected: None,
         }
     }
 
@@ -53,22 +55,29 @@ impl Wait {
         self.opening
     }
 
-    /// A permit follows either an actually presented, current, clear pose or the deadline.
     #[must_use]
-    pub fn allow(
-        &self,
-        now: Instant,
-        site: Site,
-        current: u64,
-        presented_clear: Option<u64>,
-    ) -> Option<Permit> {
-        (now >= self.due || (current > self.before && presented_clear == Some(current))).then_some(
-            Permit {
-                opening: self.opening,
-                due: self.due,
-                site,
-            },
-        )
+    pub fn held(&self) -> bool {
+        self.offered.is_none()
+    }
+
+    /// A permit follows either current proof of a clear site or the deadline.
+    #[must_use]
+    pub fn offer(&mut self, now: Instant, site: Site, clear: Option<Site>) -> Option<Permit> {
+        if !self.held() || (now < self.due && (clear != Some(site) || self.rejected == Some(site)))
+        {
+            return None;
+        }
+        self.offered = Some(site);
+        Some(Permit {
+            opening: self.opening,
+            due: self.due,
+            site,
+        })
+    }
+
+    /// The dock saw another site. It has no glass to close; wait for new proof or the same due.
+    pub fn rejected(&mut self) {
+        self.rejected = self.offered.take();
     }
 }
 
@@ -79,6 +88,10 @@ pub struct Permit {
     due: Instant,
     site: Site,
 }
+
+/// The dock found another site instead of consuming the permit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SiteChanged;
 
 impl Permit {
     #[must_use]
@@ -94,7 +107,7 @@ mod tests {
     #[test]
     fn placement_proof_cannot_travel_to_another_opening_or_site() {
         let at = Instant::now();
-        let wait = Wait::new(15, at, 7);
+        let mut wait = Wait::new(15, at);
         let site = Site {
             position: Position::Center,
             work: [0, 0, 1280, 800],
@@ -105,15 +118,23 @@ mod tests {
             panel: [480, 100, 480, 600],
             ..site
         };
-        assert_eq!(wait.allow(at, site, 7, Some(7)), None);
-        assert_eq!(wait.allow(at, site, 9, Some(8)), None);
-        assert_eq!(wait.allow(at, site, 9, None), None);
+        assert_eq!(wait.offer(at, site, Some(moved)), None);
+        assert_eq!(wait.offer(at, site, None), None);
         let proof = wait
-            .allow(at, site, 9, Some(9))
+            .offer(at, site, Some(site))
             .expect("the wanted pose is clear");
         assert!(proof.allows(15, site, at));
         assert!(!proof.allows(15, moved, at + Duration::from_millis(99)));
         assert!(proof.allows(15, moved, at + Duration::from_millis(100)));
         assert!(!proof.allows(16, site, at + Duration::from_millis(100)));
+        wait.rejected();
+        assert_eq!(
+            wait.offer(at + Duration::from_millis(99), site, Some(site)),
+            None
+        );
+        assert_eq!(
+            wait.offer(at + Duration::from_millis(100), site, None),
+            Some(proof)
+        );
     }
 }

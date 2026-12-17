@@ -597,6 +597,9 @@ pub(crate) const QUIT_MARKER: &str = "shell/quit-marker";
 /// A marker's one prop: `true` once its parent is the window it marks.
 pub(crate) const ADOPTED: &str = "adopted";
 
+pub(crate) type PanelFrame =
+    Result<Option<Placement>, kumochi_shell_core::presence::stage::admission::SiteChanged>;
+
 /// The shared windows' asks of the system, on the UI thread.
 pub(crate) trait Panels {
     fn bind_key(
@@ -640,17 +643,13 @@ pub(crate) trait Panels {
     fn dock_busy() -> bool;
 
     /// Serves `opening` from now, and gives the panel's frame against the dock placed at
-    /// `position`; `Some(None)` when there is no dock to measure. `None` to ask again: inside a
-    /// dock turn, or while the previous opening still holds or is taking the foreground.
-    #[expect(
-        clippy::option_option,
-        reason = "`None` asks again after a dock turn; `Some(None)` refuses the opening"
-    )]
+    /// `position`; `Ok(None)` when there is no dock to measure, or `SiteChanged` when the proof no
+    /// longer fits. `None` waits out a native turn or the previous opening.
     fn frame(
         opening: u64,
         position: Position,
         permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
-    ) -> Option<Option<Placement>>;
+    ) -> Option<PanelFrame>;
 
     /// Installs the input shape of the placement the dock confirms for `opening`, once the panel
     /// is shown and moved to it; `Gone` once the opening, its placement or `due` is gone. `None`

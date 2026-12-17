@@ -282,7 +282,7 @@ impl Panel {
                     _ => (None, None),
                 };
                 if shortcut.as_ref().is_some_and(|lease| !lease.current()) {
-                    self.tell(TypingEvent::Refused(opening));
+                    self.tell(TypingEvent::Unstarted(opening));
                     return;
                 }
                 let (arrival, stopped) = self.begin_with_lease(opening, Instant::now(), shortcut);
@@ -300,11 +300,20 @@ impl Panel {
                     if arrival.live(Instant::now()) {
                         Os::frame(opening, position, permit)
                     } else {
-                        Some(None)
+                        Some(Ok(None))
                     }
                 };
                 app::ask(task, Some(due), self.root, move |frame| {
-                    panel.open(opening, frame.flatten().flatten());
+                    match frame.flatten() {
+                        Some(Err(_)) => {
+                            if panel.opening.get() == Some(opening) {
+                                panel.opening.set(None);
+                                panel.stop_arrival();
+                                panel.tell(TypingEvent::PlacementChanged(opening));
+                            }
+                        }
+                        frame => panel.open(opening, frame.and_then(Result::ok).flatten()),
+                    }
                 });
             }
             TypingAsk::Hide { opening, .. } => {

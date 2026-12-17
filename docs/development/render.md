@@ -900,9 +900,9 @@ leases are lost to their own.
   each failure, then `presented` for each presentation. A `Failed(Budget)` from a submission made
   before the presenter's latest re-placement (`Frames::placements`) is dropped and owes a frame;
   a `Build` failure and a presentation from before one still apply. `Taken::presented_pose`
-  is stricter: it names the current placement only when there is at least one listed picture,
-  recording did not fail, no swap could keep old ink, and every listed picture was positively
-  presented and counted by the live epoch checks.
+  is stricter: it echoes the submitter's pose stamp only for the current placement, with at least
+  one listed picture, no recording failure, no swap that could keep old ink, and every listed
+  picture positively presented and counted by the live epoch checks.
 - **The cut.** `cut(frames, now)` moves the fence to the next submission at once and sends a
   barrier that keeps `Frames::on_screen` and the waiting swap. With no buffer free, `paint` cuts
   by itself when a picture it last listed is no longer on screen and the swap doesn't name it.

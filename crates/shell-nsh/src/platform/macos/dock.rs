@@ -198,24 +198,20 @@ pub(super) fn admit_panel(ticket: u64, position: Position) -> Option<DockGeometr
     panel_geometry(ticket).filter(|g| g.position == position)
 }
 
-#[expect(
-    clippy::option_option,
-    reason = "the native frame distinguishes ask again from no dock"
-)]
 pub(super) fn admit_placed_panel(
     ticket: u64,
     position: Position,
     permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
-) -> Option<Option<DockGeometry>> {
+) -> Result<Option<DockGeometry>, kumochi_shell_core::presence::stage::admission::SiteChanged> {
     if let Some(permit) = permit {
         let Some(g) = PLACED.get() else {
-            return Some(None);
+            return Ok(None);
         };
         if !permit.allows(ticket, g.panel_site(), std::time::Instant::now()) {
-            return None;
+            return Err(kumochi_shell_core::presence::stage::admission::SiteChanged);
         }
     }
-    Some(admit_panel(ticket, position))
+    Ok(admit_panel(ticket, position))
 }
 
 /// The geometry the placed dock confirms for the typing panel's opening `ticket`.
@@ -760,14 +756,18 @@ mod tests {
         });
         assert_eq!(heard_placements(&heard), [Some(opened(placed, 1))]);
         let now = Instant::now() + Duration::from_secs(30);
-        let wait = Wait::new(5, now, 0);
+        let mut wait = Wait::new(5, now);
         let mut old = placed.panel_site();
         old.work[2] += 128;
-        let stale = wait.allow(now, old, 1, Some(1)).expect("old proof");
-        assert_eq!(admit_placed_panel(5, placed.position, Some(stale)), None);
+        let stale = wait.offer(now, old, Some(old)).expect("old proof");
+        assert_eq!(
+            admit_placed_panel(5, placed.position, Some(stale)),
+            Err(kumochi_shell_core::presence::stage::admission::SiteChanged)
+        );
         assert_eq!(heard_placements(&heard), []);
+        wait.rejected();
         let current = wait
-            .allow(now, placed.panel_site(), 2, Some(2))
+            .offer(now, placed.panel_site(), Some(placed.panel_site()))
             .expect("current proof");
         let admitted = DockGeometry {
             panel: Some(5),
@@ -776,7 +776,7 @@ mod tests {
         };
         assert_eq!(
             admit_placed_panel(5, placed.position, Some(current)),
-            Some(Some(admitted))
+            Ok(Some(admitted))
         );
         assert_eq!(heard_placements(&heard), [Some(admitted)]);
     }

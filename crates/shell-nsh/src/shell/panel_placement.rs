@@ -1,8 +1,8 @@
 //! The pump holds Chat before the dock admits its glass, while the drawing takes the new stage.
 
-use kumochi_shell_core::presence::stage::admission::Wait;
+use kumochi_shell_core::presence::stage::admission::{Permit, Site, Wait};
 
-use super::{Instant, Next, Owed, Scenes, Shell, TypingAsk};
+use super::{Instant, Next, Owed, Scenes, Shell, TypingAsk, TypingEvent};
 
 #[derive(Debug)]
 pub(super) struct PendingPanel {
@@ -10,10 +10,30 @@ pub(super) struct PendingPanel {
     wait: Wait,
 }
 
+impl PendingPanel {
+    fn offer(
+        &mut self,
+        now: Instant,
+        site: Site,
+        clear: Option<Site>,
+    ) -> Option<(TypingAsk, Permit)> {
+        let permit = self.wait.offer(now, site, clear)?;
+        let mut ask = self.ask.clone();
+        match &mut ask {
+            TypingAsk::Open { position, .. }
+            | TypingAsk::Back { position, .. }
+            | TypingAsk::OpenShortcut { position, .. } => *position = site.position,
+            TypingAsk::Hide { .. } => unreachable!("only an opening asks for placement"),
+        }
+        Some((ask, permit))
+    }
+}
+
 impl Shell {
     pub(super) fn waiting_panel(&self) -> Option<u64> {
         self.panel_placement
             .as_ref()
+            .filter(|panel| panel.wait.held())
             .map(|panel| panel.wait.opening())
     }
 
@@ -29,25 +49,28 @@ impl Shell {
             TypingAsk::Hide { .. } => unreachable!("only an opening asks for placement"),
         };
         self.cancel_panel_placement();
-        let delayed = match &self.scenes {
-            Scenes::Drawn(drawings) => drawings.panel_site().is_some_and(|site| {
-                site.position == position && drawings.overlaps_panel(site.bounds())
-            }),
-            Scenes::Refused(_) => false,
+        let placed = match &self.scenes {
+            Scenes::Drawn(drawings) => drawings
+                .panel_site()
+                .filter(|site| site.position == position)
+                .map(|site| (site, drawings.clear_panel_site())),
+            Scenes::Refused(_) => None,
         };
-        if !delayed {
+        let Some((site, clear)) = placed else {
             self.owed.insert(at, Owed::Next(Next::Typing(ask)));
             return;
-        }
-        let Scenes::Drawn(drawings) = &self.scenes else {
-            unreachable!("an overlapping drawing owns the stage");
         };
-        let before = drawings.presenter().frames().borrow().placements();
-        self.panel_placement = Some(PendingPanel {
+        let mut pending = PendingPanel {
             ask,
-            wait: Wait::new(opening, now, before),
-        });
-        self.drive(|driver| driver.reserve_panel(Some(opening)));
+            wait: Wait::new(opening, now),
+        };
+        if let Some((ask, permit)) = pending.offer(now, site, clear) {
+            self.owed
+                .insert(at, Owed::Next(Next::TypingPlaced(ask, permit)));
+        } else {
+            self.drive(|driver| driver.reserve_panel(Some(opening)));
+        }
+        self.panel_placement = Some(pending);
     }
 
     pub(super) fn cancel_panel_placement(&mut self) {
@@ -55,15 +78,24 @@ impl Shell {
         self.drive(|driver| driver.reserve_panel(None));
     }
 
-    pub(super) fn follow_panel_placement(
-        &mut self,
-        now: Instant,
-        presented: Option<u64>,
-    ) -> Option<Instant> {
-        let Scenes::Drawn(drawings) = &self.scenes else {
-            return None;
-        };
-        let opening = drawings.reserved_panel()?;
+    pub(super) fn forget_panel_placement(&mut self, opening: u64) {
+        self.panel_placement
+            .take_if(|panel| panel.wait.opening() == opening);
+    }
+
+    pub(super) fn retry_panel_placement(&mut self, opening: u64) {
+        if let Some(panel) = self
+            .panel_placement
+            .as_mut()
+            .filter(|panel| panel.wait.opening() == opening && !panel.wait.held())
+        {
+            panel.wait.rejected();
+            self.drive(|driver| driver.reserve_panel(Some(opening)));
+        }
+    }
+
+    pub(super) fn follow_panel_placement(&mut self, now: Instant) -> Option<Instant> {
+        let opening = self.panel_placement.as_ref()?.wait.opening();
         if self.quitting_or_restarting()
             || self
                 .panel()
@@ -72,16 +104,22 @@ impl Shell {
             self.cancel_panel_placement();
             return None;
         }
-        let pending = self.panel_placement.as_ref()?;
+        let pending = self.panel_placement.as_mut()?;
+        if !pending.wait.held() {
+            return None;
+        }
+        if matches!(&pending.ask, TypingAsk::OpenShortcut { shortcut, .. } if !shortcut.current()) {
+            self.typed(TypingEvent::Refused(opening), now);
+            return None;
+        }
+        let Scenes::Drawn(drawings) = &self.scenes else {
+            return None;
+        };
         let site = drawings.panel_site()?;
-        let current = drawings.presenter().frames().borrow().placements();
-        let presented_clear = presented.filter(|_| drawings.panel_clear(site.bounds()));
-        let Some(permit) = pending.wait.allow(now, site, current, presented_clear) else {
+        let Some((ask, permit)) = pending.offer(now, site, drawings.clear_panel_site()) else {
             return Some(pending.wait.due());
         };
-        let pending = self.panel_placement.take().expect("the opening waited");
-        self.owed
-            .push(Owed::Next(Next::TypingPlaced(pending.ask, permit)));
+        self.owed.push(Owed::Next(Next::TypingPlaced(ask, permit)));
         None
     }
 }

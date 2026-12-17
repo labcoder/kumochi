@@ -1448,12 +1448,120 @@ fn a_drawing_outside_the_glass_does_not_delay_chat() {
     assert!(!drawing_card(&mut shell).intersects(dock.panel_site().bounds()));
     shell.native(NativeEvent::OpenTyping, Instant::now());
     assert_eq!(panel_opens(&shell), 1);
-    assert!(
-        shell
-            .owed
-            .iter()
-            .any(|owed| matches!(owed, Owed::Next(Next::Typing(TypingAsk::Open { .. }))))
+    assert!(shell.owed.iter().any(|owed| matches!(
+        owed,
+        Owed::Next(Next::TypingPlaced(TypingAsk::Open { .. }, _))
+    )));
+}
+
+#[test]
+fn a_modelled_clear_pose_does_not_open_chat_over_the_last_presented_drawing() {
+    let old = overlapping_dock();
+    let (mut shell, stage) = drawing_at_dock(old);
+    let tall = DockGeometry::new(old.position, [0, 0, 1280, 1600], 1.0, None).unwrap();
+    let panel = tall.panel_site().bounds();
+    assert!(drawing_card(&mut shell).intersects(panel));
+    let now = Instant::now() + Duration::from_secs(30);
+    shell.native(NativeEvent::DockPlaced(Some(tall)), now);
+    shell.drawn();
+    assert!(!drawing_card(&mut shell).intersects(panel));
+    shell.native(NativeEvent::OpenTyping, now);
+    assert_eq!(
+        panel_opens(&shell),
+        0,
+        "the last presented pose still overlaps"
     );
+    shell.stage(stage.answer(Outcome::Dropped, None).unwrap());
+    assert_eq!(
+        panel_opens(&shell),
+        0,
+        "dropping a pose does not clear the old ink"
+    );
+    shell.drawn();
+    shell.stage(stage.answer(Outcome::Presented, None).unwrap());
+    assert_eq!(panel_opens(&shell), 1);
+}
+
+#[test]
+fn a_receipt_for_the_same_logical_stage_cannot_prove_the_new_work_area() {
+    let old = overlapping_dock();
+    let (mut shell, stage) = drawing_at_dock(old);
+    let now = Instant::now() + Duration::from_secs(30);
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.drawn();
+    let before = drawn_stage(&shell);
+    let late = stage.answer(Outcome::Presented, None).unwrap();
+    let new = DockGeometry::new(old.position, [0, 0, 1279, 800], 1.0, None).unwrap();
+    shell.native(
+        NativeEvent::DockPlaced(Some(new)),
+        now + Duration::from_millis(1),
+    );
+    assert_eq!(
+        drawn_stage(&shell),
+        before,
+        "a work-area-only change can keep the stage"
+    );
+    shell.stage(late);
+    assert_eq!(
+        panel_opens(&shell),
+        0,
+        "the old receipt is not proof for the new work area"
+    );
+    shell.drawn();
+    shell.stage(stage.answer(Outcome::Presented, None).unwrap());
+    assert_eq!(panel_opens(&shell), 1);
+}
+
+#[test]
+fn a_revoked_shortcut_does_not_send_a_held_open_or_owe_hidden() {
+    use kumochi_shell_core::presence::wanted::Event;
+
+    let (mut shell, stage) = drawing_at_dock(overlapping_dock());
+    let now = Instant::now() + Duration::from_secs(30);
+    shell.surface_from_shortcut(
+        Event::DoubleTap,
+        now,
+        Some(super::ShortcutLease {
+            serial: 0,
+            epoch: 0,
+        }),
+    );
+    assert!(shell.panel().is_some());
+    shell.drawn();
+    if let Some(frame) = stage.answer(Outcome::Presented, None) {
+        shell.stage(frame);
+    }
+    shell.due(now + Duration::from_millis(100));
+    assert!(
+        shell.panel().is_none(),
+        "an unowned opening must be canceled"
+    );
+    assert!(
+        !shell.panel_hiding(),
+        "an unowned opening cannot acknowledge Hidden"
+    );
+}
+
+#[test]
+fn a_rejected_panel_offer_does_not_post_again_until_a_new_site_or_the_deadline() {
+    let dock = overlapping_dock();
+    let (mut shell, stage) = drawing_at_dock(dock);
+    let now = Instant::now() + Duration::from_secs(30);
+    shell.native(NativeEvent::OpenTyping, now);
+    let opening = shell.panel().unwrap().opening.id();
+    shell.drawn();
+    shell.stage(stage.answer(Outcome::Presented, None).unwrap());
+    assert_eq!(panel_opens(&shell), 1);
+    shell.owed.clear();
+    shell.native(
+        NativeEvent::Typing(TypingEvent::PlacementChanged(opening)),
+        now + Duration::from_millis(20),
+    );
+    shell.drawn();
+    shell.due(now + Duration::from_millis(99));
+    assert_eq!(panel_opens(&shell), 0, "the old proof cannot be re-posted");
+    shell.due(now + Duration::from_millis(100));
+    assert_eq!(panel_opens(&shell), 1, "the original deadline still opens");
 }
 
 #[test]

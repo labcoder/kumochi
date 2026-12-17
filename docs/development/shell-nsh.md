@@ -1639,16 +1639,16 @@ padding above and below the line keeps the editor centred in its minimum 44-poin
 The icon toggles; the menu command only opens. Dismissing an activated tray request does not
 restore focus to the taskbar.
 
-If the proposed glass crosses a visible live drawing card, the pump reserves the glass rectangle
-in the drawing stage before it asks the dock to admit the panel. The stage uses the confirmed work
-area and scale, just as it does after admission. Shell-core's `stage::admission` waits for a
-complete, positively presented frame of the new pose, with the live cards clear of the glass.
-Submission and dropped, partial or stale answers do not release it. Both native docks check the
-permit's opening and geometry before granting glass or input. The opening proceeds normally at
-100 ms even without proof; a geometry change or rendering interruption does not restart the
-deadline. Hide, loss of the dock and quit cancel the held opening. Disjoint cards and openings with
-no live drawing card take the usual immediate path. The receipt proves a successful surface
-present, not when the window system first composed the panel and drawing together on-screen.
+If the current drawing pose is not proved clear of the proposed glass, the pump reserves the glass
+rectangle before it asks the dock to admit the panel. A drawing sample and the site it was submitted
+for share a pose stamp: even a work-area change that keeps the same logical stage invalidates it.
+Shell-core's `stage::admission` waits for a complete positive presentation of the current clear
+pose. Submission and dropped, partial or stale answers do not release it. Both native docks check
+the permit's opening and geometry before granting glass or input. If a dock moved, it rejects the
+offer once; the pump waits for fresh proof or the original deadline. At 100 ms the opening
+proceeds even without proof. Hide, loss of the dock, quit, or a revoked shortcut cancel the held
+opening. A known empty or disjoint pose needs no paint wait. The receipt proves a successful
+surface present, not when the window system first composed the panel and drawing together on-screen.
 
 A 60-point header sits over the glass: Kumo's place (the overlay draws him there), the Chat,
 Tasks and Settings tabs as one nsh-base `Tabs` switch, and Kumo's state word, which says nothing

@@ -497,6 +497,10 @@ pub(crate) enum TypingEvent {
     Activated(u64),
     /// It couldn't be identified, shown or activated, so it closed.
     Refused(u64),
+    /// The checked shortcut lost its lease before the panel owned anything to hide.
+    Unstarted(u64),
+    /// The native dock rejected the site's permit without admitting glass.
+    PlacementChanged(u64),
     /// It lost the foreground.
     Deactivated(u64, Front),
     /// Escape in the panel, not consumed by a focused control.
@@ -1110,8 +1114,8 @@ impl Shell {
     /// One of the drawing stage's events; its warm, or its stop, may be what the replay's question
     /// waits for.
     pub(crate) fn stage(&mut self, event: StageEvent) {
-        let presented = self.drive(|driver| driver.stage(event)).flatten();
-        self.follow_panel_placement(Instant::now(), presented);
+        self.drive(|driver| driver.stage(event));
+        self.follow_panel_placement(Instant::now());
         self.ask_fixture();
     }
 
@@ -1128,7 +1132,7 @@ impl Shell {
     /// The drawing's deadline came.
     pub(crate) fn due(&mut self, now: Instant) {
         self.drive(|driver| driver.due(now));
-        self.follow_panel_placement(now, None);
+        self.follow_panel_placement(now);
     }
 
     /// What the drawing is owed after an event; the deadline to wake it at.
@@ -1142,7 +1146,7 @@ impl Shell {
         let at = self.drive(|driver| driver.settle());
         at.flatten()
             .into_iter()
-            .chain(self.follow_panel_placement(Instant::now(), None))
+            .chain(self.follow_panel_placement(Instant::now()))
             .min()
     }
 
