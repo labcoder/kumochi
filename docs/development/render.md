@@ -1037,7 +1037,7 @@ its host by a generation number. The panel is `platform/macos/panel.rs`'s and th
 `Window` is `platform/macos/window.rs`'s. `HOSTING` is on since first light's replay drew through
 the panel (step 8 of the checklist below); were it false, `Window::open` would answer `Window`
 with nothing made and nothing posted. `kumochi_render::HOSTS` exports that gate (true on
-Windows), and the shell starts a live presenter only where it is true, so a first-light build
+Windows), and the shell starts a live presenter only where it is true, so a Mac build
 presents a retained drawing as well as the replay's.
 
 - **Ops.** The stage thread's end, `Remote`, asks each op with a deadline: `open(opener, until,

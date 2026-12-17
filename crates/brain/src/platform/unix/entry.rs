@@ -162,13 +162,12 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        // Only the first-light Dev build admits parent-bound; Gate and Release are unsupported.
-        let refused =
-            if cfg!(feature = "first-light") && ProductIdentity::ACTIVE == ProductIdentity::DEV {
-                76
-            } else {
-                69
-            };
+        // Only the Dev build admits parent-bound; Gate and Release are unsupported.
+        let refused = if ProductIdentity::ACTIVE == ProductIdentity::DEV {
+            76
+        } else {
+            69
+        };
         assert_eq!(status.code(), Some(refused));
     }
 }

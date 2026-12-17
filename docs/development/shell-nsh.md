@@ -23,8 +23,8 @@ with the release identity exits with code 69 (unsupported) before it does anythi
 never touch an installed Kumochi's folders, pipe, lock or credentials. Builds with the Dev or
 Gate identity pass this check, including a release-profile build with
 `kumochi-protocol/gate-identity`; on Windows a build with no flags runs, since the flag is
-optional. On the Mac only a debug Dev build with the `first-light` feature passes
-([The Mac](#the-mac-first-light)); everywhere else off Windows every build exits 69.
+optional. On the Mac only a Dev build passes
+([The Mac](#the-mac)); everywhere else off Windows every build exits 69.
 
 The refusal also blocks the Windows package: it compares the active identity with the Dev and
 Gate ones, so a release image carries their names, and `cargo xtask package-windows --shell nsh`
@@ -73,16 +73,15 @@ On Windows, `main` goes in this order:
 
 `Os` is the system's backend, picked by the one OS `cfg` in `platform/mod.rs`; `main` reaches
 it only through `Host::start`, and the root through the traits [below](#platform-contract). On
-the Mac, `Os` is `Mac` ([The Mac](#the-mac-first-light)). On any other system it's
+the Mac, `Os` is `Mac` ([The Mac](#the-mac)). On any other system it's
 `Unsupported`, whose `start` exits 69 (unsupported) at step 3, before anything is admitted,
 opened or logged: there's no NativeShell backend here for other systems yet.
 
-### The Mac (first light)
+### The Mac
 
 The Mac's shell is its brain's parent, and the brain is a helper inside the shell's bundle, so
 nothing is taken before the brain is ready. `Mac::start` reads the flags and nothing else, and only
-in a debug Dev build with this crate's `first-light` feature, which turns on shell-core's; any
-other build exits 69. With no log yet, a bad flag exits 1 unlogged. The backstop arms right after,
+in a Dev build; any other build exits 69. With no log yet, a bad flag exits 1 unlogged. The backstop arms right after,
 at process start, since there's no lock to arm behind.
 
 `Mac::link` is shell-core's `prepare_owned` with the ordinary queued speaker, on the
@@ -94,10 +93,11 @@ in the lock's storage, keeps both (`Admitted`) in the backend's slot and logs `s
 releases the lock at once, a log refusal's included, and the link ends `Failed`. The slot fills once.
 A later brain's READY checks the held lock's folders again (`InstanceLock::check`) instead: a root
 that still passes answers Ok with no second log or `shell started`, and a moved or replaced one
-refuses while the slot keeps the original lock. After the quit nothing fills it. For now a Normal
-start doesn't relaunch, so it offers no Retry: its `Failed` quits, unless it names a recovery of
-its own, and so does an erase, which ends it `Lost`; the owner opens the app again (a `shortcut:`
-until NativeShell's restart takes the erase). When the link reports `Failed`, the shell reads
+refuses while the slot keeps the original lock. After the quit nothing fills it. A Normal start
+relaunches a lost brain once and then offers Retry, as on Windows. The drawing replay doesn't
+relaunch, so it offers no Retry: its `Failed` quits, unless it names a recovery of its own. An
+erase ends the link `Lost` and the owner opens the app again (a `shortcut:` until NativeShell's
+restart takes the erase). When the link reports `Failed`, the shell reads
 `LinkHandle::reason` once and the peek names a refusal that has its own recovery (78, 79, 80) with
 a short line from `locales/en/`; anything else keeps the plain failure line, and Busy and a full
 store keep their own states. A link without Retry that fails with such a recovery doesn't quit:
@@ -165,7 +165,7 @@ with a build that can complete it (80). After a quit Apple event's quit, logout'
 `main` holds its lock, and empties it if the quit didn't.
 
 **The dock's window.** The Mac's `REPORT` wires `Surfaces`, `Escape`, `Drawing` and `Keys`,
-which only first light's Dev build reaches, and leaves the screen watch unwired. Keys whose event
+which only the Dev build reaches, and leaves the screen watch unwired. Keys whose event
 tap is refused tell the pump `KeysLost` with whether a grant would help (`KeysLoss`). Without
 Input Monitoring, the peek says Kumochi needs it, and Welcome and Settings' shared editor is
 disabled. The editor says to turn Kumochi on there, and offers **Allow Input Monitoring…**, which
@@ -392,8 +392,8 @@ that `Host::REPORT` wires the Drawing role and that render's stage hosts (`kumoc
 or else that the launch asks the replay, whose fresh profile holds no stored drawing. So a Windows
 build of any identity, flag or not, starts the live presenter, and a release build's normal app
 draws what its model sends without ever replaying. The Mac's stage hosts since render's `HOSTING`
-is on, so first light starts the presenter with the replay or without; were it off, normal first
-light would keep the refuser, which credits a retained drawing and leaves it alone, and only its
+is on, so the Mac starts the presenter with the replay or without; were it off, a normal Mac
+start would keep the refuser, which credits a retained drawing and leaves it alone, and only its
 replay would start the presenter
 (`app_tests::the_launch_s_mode_follows_each_system_s_shell_rows`).
 
@@ -892,7 +892,7 @@ rights the measuring session lacked), DWM's CPU, and the allocations above.
 
 The typing panel, pop-out and Welcome share Voice rows. The host declares support for speech
 input and spoken replies separately; `Aids` declares microphone support. Windows supplies all
-three. Mac first light supplies microphone support only: the speech rows say so instead of
+three. The Mac supplies microphone support only: the speech rows say so instead of
 showing download sizes. Saved choices remain visible but read-only. The pump checks
 support again before acting, including automatic microphone refresh. Only Welcome can start
 a microphone check, and only with an available device observation. Preview needs spoken
@@ -958,7 +958,7 @@ the framework. What it does with each event:
   next `Connected`. `Reconnecting` waits for the link, which reconnects on its own after a first
   loss, and with no flag re-arms the backstop's attempt limit. `OutputUnavailable` means it won't
   come back: the shell quits, and that's final; nothing after it is taken. `Failed` quits the same
-  way, unless the link can retry (`LinkHandle::retries`; the Mac's first light link can't) and
+  way, unless the link can retry (`LinkHandle::retries`; the Mac's drawing replay link can't) and
   the dock is placed with a live tray that confirms it shows Retry: then the shell waits for a
   Retry or Quit pick ([the tray](#the-tray)). A link that can't retry and names a recovery (78, 79
   or 80) doesn't quit either: its dock shows the recovery until the user quits, as described above.
@@ -1648,7 +1648,7 @@ tests. It owns which opening is served and its one claim (ready, claiming, tried
 Each half keeps its own UI-thread slot and does its OS work in the machine's closures:
 - The Windows half (`platform/windows/typing.rs`) supplies the activation and read-back, the
   foreground to give back, the region, the foreground's owner and the tray menu's continuity.
-- The Mac half (`platform/macos/typing.rs`, [The Mac](#the-mac-first-light)) supplies making the
+- The Mac half (`platform/macos/typing.rs`, [The Mac](#the-mac)) supplies making the
   panel key and reading it back.
 
 Where no backend runs, the frame answers that no dock is placed, so every opening ends
@@ -3329,7 +3329,7 @@ The root sets `QuitMode::Explicit`: closing an individual window, including the 
 doesn't end the app. It asks for the backend's `Host::quit_requests`: none beyond the app's own
 on Windows, the system's on the Mac. Once `quit()` runs on Windows, NativeShell stops the engine
 and `run_app` ends the process: 0 when the Windows message loop ends with 0, or 1 when it ends
-with a nonzero code. The Mac ends as [The Mac](#the-mac-first-light) says.
+with a nonzero code. The Mac ends as [The Mac](#the-mac) says.
 The OS closes the lock's file handle; nothing in `main` is dropped on that path. If the framework's
 host window can't be created, the error dialog precedes exit 1 unless the backstop ends the
 process first. The shell's own code uses no Tokio API; NativeShell runs its own runtime inside.

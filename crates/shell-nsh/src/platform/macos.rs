@@ -1,4 +1,4 @@
-//! The Mac's backend, for first light's Dev build only. The shell is its brain's parent, so the
+//! The Mac's backend, for the Dev build only. The shell is its brain's parent, so the
 //! lock and log come after the brain's READY, in the link's first touch, and this backend holds
 //! them in its slot until the one quit's last step. It binds, places and presents the dock's window,
 //! takes the dock's hover and clicks, shows the menu bar item and serves the typing panel, and
@@ -127,7 +127,7 @@ impl Host for Mac {
     /// Off until the Mac brain's erase of the Keychain and Kumochi's folders exists; flip it with that.
     const DELETE_EVERYTHING: bool = false;
 
-    /// The dock's window, plain Esc, drawings and the dock's keys, which only first light's Dev build
+    /// The dock's window, plain Esc, drawings and the dock's keys, which only the Dev build
     /// reaches: `start` refuses any other. Keys whose tap is refused, as without Input Monitoring,
     /// tell the pump `KeysLost`. The pump fails the screen watch.
     const REPORT: Report =
@@ -137,18 +137,13 @@ impl Host for Mac {
     type Held = Hold;
 
     fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, Hold), ExitCode> {
-        admit(
-            cfg!(feature = "first-light"),
-            ProductIdentity::ACTIVE,
-            launch,
-        )
-        .map(|launch| (launch, Hold))
+        admit(ProductIdentity::ACTIVE, launch).map(|launch| (launch, Hold))
     }
 
     /// The owned link, whose first touch takes the lock and starts the log, and whose later
     /// touches check them again.
-    // shortcut: a Normal start doesn't relaunch yet and nothing restarts the shell, so an erase ends
-    // the app and the owner opens it again; NativeShell's restart takes the erase in G11.
+    // shortcut: nothing restarts the shell, so an erase ends the app and the owner opens it again;
+    // NativeShell's restart takes the erase in G11.
     fn link(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)> {
         owned_link(events)
     }
@@ -276,7 +271,7 @@ fn ending_for(link: Option<&LinkHandle>, ending: ExitCode) -> Option<String> {
     ending_line(ending, link.and_then(LinkHandle::reason))
 }
 
-/// First light's Dev diagnostic. Profile recovery and a busy history can stop the brain after first
+/// The Mac's Dev diagnostic. Profile recovery and a busy history can stop the brain after first
 /// touch admitted the shell's log and lock, so those refusals need a line even when the shell exits 0.
 fn ending_line(ending: ExitCode, refusal: Option<Refusal>) -> Option<String> {
     let why = match refusal {
@@ -337,19 +332,14 @@ impl Drop for Hold {
     }
 }
 
-/// Reads the flags, only in first light's Dev build: only its link runs first touch, and only the
-/// Dev names keep it away from another edition's data. Anything else is the brain's 69 for
-/// unsupported; with no log before first touch, a bad flag ends 1 unlogged.
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "the build's feature, passed in so a test can name both"
-)]
+/// Reads the flags, only in the Dev build: only the Dev names have Mac identifiers, which keep it
+/// away from another edition's data. Anything else is the brain's 69 for unsupported; with no log
+/// before first touch, a bad flag ends 1 unlogged.
 fn admit(
-    first_light: bool,
     identity: ProductIdentity,
     launch: Result<Launch, LaunchError>,
 ) -> Result<Launch, ExitCode> {
-    if !first_light || identity != ProductIdentity::DEV {
+    if identity != ProductIdentity::DEV {
         return Err(ExitCode::from(crate::UNSUPPORTED));
     }
     launch.map_err(|_| ExitCode::FAILURE)
@@ -547,24 +537,22 @@ mod tests {
     }
 
     #[test]
-    fn only_first_lights_dev_build_starts_and_a_bad_flag_ends_it_unlogged() {
+    fn only_the_dev_build_starts_and_a_bad_flag_ends_it_unlogged() {
         let good = || Launch::parse(std::iter::empty());
         let table = [
-            (true, ProductIdentity::DEV),
-            (false, ProductIdentity::DEV),
-            (true, ProductIdentity::GATE),
-            (true, ProductIdentity::RELEASE),
-            (false, ProductIdentity::GATE),
+            ProductIdentity::DEV,
+            ProductIdentity::GATE,
+            ProductIdentity::RELEASE,
         ]
-        .map(|(first_light, identity)| admit(first_light, identity, good()).err());
+        .map(|identity| admit(identity, good()).err());
         let refused = Some(ExitCode::from(69));
-        assert_eq!(table, [None, refused, refused, refused, refused]);
+        assert_eq!(table, [None, refused, refused]);
         assert_eq!(
-            admit(true, ProductIdentity::DEV, Err(LaunchError::Unknown)).err(),
+            admit(ProductIdentity::DEV, Err(LaunchError::Unknown)).err(),
             Some(ExitCode::from(1))
         );
         assert_eq!(
-            admit(false, ProductIdentity::DEV, Err(LaunchError::Unknown)).err(),
+            admit(ProductIdentity::GATE, Err(LaunchError::Unknown)).err(),
             refused,
             "admission comes before the flags"
         );

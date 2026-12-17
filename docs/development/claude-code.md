@@ -213,7 +213,7 @@ runs on macOS its launch must give the child, and only the child, umask 077, and
 Kumochi's own `mcp.json` exclusively at 0600. Before it's turned on, the base must also be shown
 to be outside file-provider storage, and Kumochi must take no POSIX record locks on any inode in
 the folder, whatever name it uses, since closing a checked file's fd would release them. The
-macOS first-light brain has no Claude Code host. Claude Code stays off on the Mac until a check on a
+macOS brain has no Claude Code host. Claude Code stays off on the Mac until a check on a
 real account shows its sign-in stays in Kumochi's folder.
 
 A scratch directory does not stand in for native ownership and handle checks, and there is no

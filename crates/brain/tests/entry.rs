@@ -96,11 +96,9 @@ fn direct_logging_refuses_before_creating_an_appender() {
 fn native_executable_modes_refuse_without_touching_app_data() {
     use kumochi_protocol::constants::ProductIdentity;
 
-    // Only the macOS first-light Dev build is admitted, and it gets as far as its missing
-    // descriptors 3 and 4, and no further; Gate, Release and every other build are unsupported.
-    let bare = if std::env::consts::OS == "macos"
-        && cfg!(feature = "first-light")
-        && ProductIdentity::ACTIVE == ProductIdentity::DEV
+    // Only the macOS Dev build is admitted, and it gets as far as its missing descriptors 3 and
+    // 4, and no further; Gate, Release and every other build are unsupported.
+    let bare = if std::env::consts::OS == "macos" && ProductIdentity::ACTIVE == ProductIdentity::DEV
     {
         76
     } else {

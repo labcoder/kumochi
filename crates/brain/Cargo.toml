@@ -156,8 +156,7 @@ windows-sys = { version = "0.61", features = [
 workspace = true
 
 [features]
-# Admits the parent-bound brain on macOS for first light, as the Dev edition only, with one model
-# request; without it every Mac brain still exits 69.
+# The macOS debug build's offline drawing replay (`--draw-replay`). Parent-bound needs no feature.
 first-light = []
 gate-draw-replay = []
 # hold-gate's Listening row: ChatGPT reads ready with no account, so a hold is admitted and opens

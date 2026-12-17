@@ -12,8 +12,8 @@ spoken replies are installed) and when to free memory. Press **Check microphone*
 light follow your voice; nothing is recorded or sent, and leaving the page, **Stop** or playing
 the sample ends it. Leaving the page stops the sample. Voice
 models are installed or removed in [Settings](settings.md), not here. **Shortcut** explains
-screen sharing and lets you set or try the shortcut where it’s supported. In the macOS
-first-light build, shortcut controls are disabled. On **Ready**, choose **Finish**.
+screen sharing and lets you set or try the shortcut where it’s supported. On a Mac,
+shortcut controls are disabled. On **Ready**, choose **Finish**.
 
 Use **Back** to revisit a step. **Finish later**, Esc or closing the window saves a valid edit
 and hides Welcome without finishing onboarding. The next launch resumes at the first

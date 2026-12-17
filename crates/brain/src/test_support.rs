@@ -303,7 +303,7 @@ pub(crate) fn files(dir: &Path) -> std::collections::BTreeMap<std::ffi::OsString
 /// Runs the test `name` again alone in a child process, for a test whose process-wide state (the
 /// drawing receipt's observation, a long hold of the spawn lock, the process's logger, or a held
 /// store) must not reach the tests beside it; true in the parent, once the child passed. An ignored
-/// test's child runs too.
+/// test's child runs too. The child never gets the runner's live budget, as a Mac brain never does.
 #[cfg(any(windows, target_os = "macos", all(draw_replay, debug_assertions)))]
 pub(crate) fn ran_in_child(name: &str) -> bool {
     in_child(name, "1")
@@ -312,7 +312,7 @@ pub(crate) fn ran_in_child(name: &str) -> bool {
 /// [`ran_in_child`] for one `case` of the test `name`, where each case holds its own process-wide
 /// state: true where the caller skips the case, in the parent once that case's child passed and in
 /// the other cases' children.
-#[cfg(all(target_os = "macos", feature = "first-light"))]
+#[cfg(target_os = "macos")]
 pub(crate) fn ran_case_in_child(name: &str, case: usize) -> bool {
     in_child(name, &format!("case {case}"))
 }
@@ -333,6 +333,7 @@ fn in_child(name: &str, case: &str) -> bool {
     let child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "--include-ignored", name])
         .env(CHILD, case)
+        .env_remove(kumochi_protocol::constants::LIVE_BUDGET_ENV)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

@@ -78,8 +78,8 @@ kumochi-render = { path = "../render", features = ["test-support"] }
 nsh-platform-windows = { workspace = true, features = ["test-support"] }
 
 [features]
-# First light's Mac shell: its link takes the lock and log at the brain's READY. Debug builds only;
-# without it the Mac shell exits 69.
+# The Mac debug build's drawing replay and draw timing flag, and the key row's Paste with
+# `key-paste-acceptance`. Debug builds only.
 first-light = ["kumochi-shell-core/first-light"]
 # The Mac key row's Paste, for the owner's acceptance run with `first-light`. Debug builds only.
 key-paste-acceptance = ["kumochi-shell-core/key-paste-acceptance"]
