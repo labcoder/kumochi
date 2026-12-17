@@ -407,6 +407,68 @@ async fn a_loss_during_a_slow_log_start_opens_nothing_and_closes_the_logger() {
     );
 }
 
+/// The pair's legs close as the log starts: the stage fence refuses before the start, so no jobs
+/// open. Mutation: check the legs only at admission.
+#[tokio::test]
+async fn a_pair_closed_during_the_log_start_refuses_before_the_start() {
+    let scratch = Scratch::new("root-leg-closed");
+    let shell = live();
+    let (mut pre, _holding) = Scripted::new(&scratch, Start::Held);
+    let pair = FakePair::default();
+    let closed = Arc::clone(&pair.closed);
+    pre.log_start = Some(Box::new(move || {
+        closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        let started: Box<dyn Send> = Box::new(());
+        Ok(started)
+    }));
+    let ran = Box::pin(run(
+        pair.clone(),
+        &shell,
+        later(),
+        &mut pre,
+        || Ok(SessionCustody::fixture(Arc::new(()))),
+        || Ok(Slot::default()),
+    ))
+    .await;
+    assert_eq!(ran, Err(ParentBoundError::Refused));
+    assert_eq!(pre.calls, ["clear", "log"], "the start never ran");
+    assert_eq!(pair.reached(), 2, "admitted, never served");
+}
+
+/// A raw leg close while the parent still lives refuses before custody or the store opens.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_closed_pair_refuses_before_custody() {
+    use std::os::unix::net::UnixStream;
+    let scratch = Scratch::new("root-pair-closed");
+    let shell = live();
+    let (mut pre, _holding) = Scripted::new(&scratch, Start::Held);
+    let (control, shell_control) = UnixStream::pair().expect("socketpair");
+    let (data, _shell_data) = UnixStream::pair().expect("socketpair");
+    let pair = crate::platform::adopt(control.into(), data.into()).expect("adopted");
+    drop(shell_control);
+    let opened = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let witnessed = Arc::clone(&opened);
+    let ran = Box::pin(run(
+        pair,
+        &shell,
+        later(),
+        &mut pre,
+        move || {
+            witnessed.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(SessionCustody::fixture(Arc::new(())))
+        },
+        || Ok(Slot::default()),
+    ))
+    .await;
+    assert_eq!(ran, Err(ParentBoundError::Refused));
+    assert!(
+        !opened.load(std::sync::atomic::Ordering::SeqCst),
+        "custody never ran"
+    );
+    assert!(pre.calls.is_empty(), "no stage ran");
+}
+
 /// A start whose await is dropped before its logger is ready still closes that logger, on the
 /// blocking thread. Mutation: run the start on the dispatcher.
 #[tokio::test]
@@ -547,6 +609,8 @@ struct FakePair {
     reached: Arc<std::sync::atomic::AtomicU8>,
     ends: Ended,
     cell: Arc<watch::Sender<bool>>,
+    /// Whether the pair's legs are closed, as the stage test sets it.
+    closed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Default for FakePair {
@@ -561,6 +625,7 @@ impl FakePair {
             reached: Arc::default(),
             ends,
             cell: Arc::new(watch::channel(false).0),
+            closed: Arc::default(),
         }
     }
 
@@ -596,6 +661,15 @@ impl AdmissionPair for FakePair {
         reserve();
         keyed.reach(2);
         std::future::ready(Some(keyed))
+    }
+
+    /// This fake's inherited pair is always open; only the greeted one can close.
+    fn closed(_: &Self) -> bool {
+        false
+    }
+
+    fn closed_greeted(greeted: &Self) -> bool {
+        greeted.closed.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn cell(greeted: &Self) -> watch::Receiver<bool> {
@@ -1056,7 +1130,15 @@ async fn the_stage_driver_fences_on_entry_before_asking_whether_its_ready() {
         let (_session, cell) = watch::channel(false);
         let mut root = Root::<NoItem>::new();
         assert_eq!(
-            Box::pin(root.stage(&mut Unready { ask: false }, &shell, by, &cell, &committed)).await,
+            Box::pin(root.stage(
+                &mut Unready { ask: false },
+                &shell,
+                by,
+                &cell,
+                || false,
+                &committed
+            ))
+            .await,
             Err(ParentBoundError::Refused),
             "lost: {lost}"
         );

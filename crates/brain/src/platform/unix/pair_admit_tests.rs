@@ -648,3 +648,30 @@ fn only_an_installed_or_a_development_edition_has_a_session_channel() {
         Err(PairError::Edition)
     ));
 }
+
+/// Each leg's raw close, a half-close and a pending byte are seen without a read. Mutation:
+/// report a leg open unless a read fails.
+#[tokio::test]
+async fn a_legs_close_is_seen_without_reading_it() {
+    let (pair, [control, _data]) = inherited();
+    assert!(!pair.closed(), "both legs open");
+    drop(control);
+    assert!(pair.closed(), "the control leg's close");
+
+    let (pair, [_control, data]) = inherited();
+    drop(data);
+    assert!(pair.closed(), "the data leg's close");
+
+    let (pair, [control, _data]) = inherited();
+    control
+        .into_std()
+        .expect("the std stream")
+        .shutdown(std::net::Shutdown::Write)
+        .expect("half-close");
+    assert!(pair.closed(), "a half-close");
+
+    let (pair, [control, _data]) = inherited();
+    control.writable().await.expect("writable");
+    control.try_write(&[0x52]).expect("a byte");
+    assert!(!pair.closed(), "a pending byte leaves it open");
+}
