@@ -162,6 +162,10 @@ impl Reads {
         grant: Grant,
         job: impl FnOnce() + Send + 'static,
     ) -> impl FnOnce() + Send + 'static {
+        #[expect(
+            clippy::as_conversions,
+            reason = "a fieldless enum's variant index is its slot in `Reads`"
+        )]
         let index = grant as usize;
         let ticket = self.0[index].fetch_add(1, Ordering::Relaxed) + 1;
         move || {
@@ -407,7 +411,7 @@ mod tests {
     fn only_the_newest_queued_read_per_grant_runs() {
         use std::sync::atomic::AtomicUsize;
         let reads: &'static Reads = Box::leak(Box::new(Reads::new()));
-        let ran = Box::leak(Box::new(AtomicUsize::new(0)));
+        let ran: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(0)));
         let count = move || {
             ran.fetch_add(1, Ordering::Relaxed);
         };
