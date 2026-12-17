@@ -167,7 +167,7 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
             let screen = SCREEN.take().expect("the pump's screen");
-            let settings = Settings::new(|| view().into_element());
+            let settings = Settings::new(|_| view().into_element());
             let window = screen.window;
             settings.screen.set(screen);
             view()
@@ -2399,7 +2399,7 @@ fn mounted_welcome(step: Welcome) -> (Core<ApproxTextEngine>, Vec<MountItem>, u6
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
             let screen = SCREEN.take().expect("the pump's screen");
             let window = screen.window;
-            let settings = Settings::new(|| view().into_element());
+            let settings = Settings::new(|_| view().into_element());
             settings.screen.set(screen);
             crate::platform::erase::content(
                 window,

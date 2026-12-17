@@ -67,7 +67,7 @@ impl Grants for Mac {
         }
     }
 
-    fn release(id: AttemptId) {
+    fn retire(id: AttemptId) {
         let mut live = live();
         if live.is_some_and(|(open, _)| open == id) {
             *live = None;
@@ -119,7 +119,7 @@ fn seen(listen: ListenAccess) -> Seen {
 }
 
 /// Carries out one press on `grant`, reading it afresh first.
-pub(super) fn carry_out(grant: Grant, how: How) -> Result<Route, Refused> {
+fn carry_out(grant: Grant, how: How) -> Result<Route, Refused> {
     if grant != Grant::Keys {
         return Err(Refused::Unopened);
     }

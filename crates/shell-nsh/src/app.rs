@@ -17,6 +17,7 @@ use kumochi_protocol::constants;
 use kumochi_render::limits::RETIRE_DEADLINE;
 use kumochi_render::system_family;
 use kumochi_scene::theme::Theme;
+use kumochi_shell_core::grants::Effect;
 use kumochi_shell_core::input::shortcut::binding::Action;
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::clipboard::KeyClipboardRead;
@@ -49,12 +50,13 @@ use crate::platform::erase::{self as erase_view, Page, Press, Screen};
 use crate::platform::quit_question;
 use crate::platform::settings_view::{Document, Settings};
 use crate::platform::shell::{
-    self, ANSWER, Act, Begun, DockGeometry, NativeEvent, Next, Pick, Post, Quit, Verdict, before,
+    self, ANSWER, Act, Begun, DockGeometry, GrantPress, NativeEvent, Next, Pick, Post, Quit,
+    Verdict, before,
 };
 use crate::platform::shortcut::{self, Section as ShortcutSection};
 use crate::platform::{
-    Aids as _, DOCK_MARKER, Dock, Host as _, Keys, Log as _, Login as _, Os, Scheme as _, Surfaces,
-    Watch as _,
+    Aids as _, DOCK_MARKER, Dock, Grants as _, Host as _, Keys, Log as _, Login as _, Os,
+    Scheme as _, Surfaces, Watch as _,
 };
 use crate::platform::{
     check_source, clipboard, dock_view, hold_source, panel, popout, surface_view,
@@ -153,10 +155,11 @@ pub(crate) fn app_capabilities() -> Capabilities {
 }
 
 /// Each mounted section owns an opening, including a revisit in the same window.
-pub(crate) fn shortcut_section() -> AnyElement {
+pub(crate) fn shortcut_section(ask: Rc<dyn Fn(GrantPress)>) -> AnyElement {
     let opening = NEXT_OPENING.fetch_add(1, Ordering::Relaxed) + 1;
     let model = global::<ShortcutSection>();
     let window = nsh_core::element::desktop::current_window();
+    let focused = window.clone();
     let area = element_ref();
     let current = Rc::new(RefCell::new(None::<Arc<AtomicBool>>));
     shortcut::section(
@@ -187,9 +190,28 @@ pub(crate) fn shortcut_section() -> AnyElement {
                 Os::press(opening, node, serial, action, live);
             }));
         },
-        || drop(run_on_main_thread(<Os as Keys>::ask)),
+        move |press| {
+            if focused.state().is_some_and(|state| state.focused) {
+                ask(press);
+            }
+        },
     )
     .into_element()
+}
+
+/// Carries out the permissions machine's `effect`; the backend tells `natives`.
+fn grant(effect: Effect, natives: &Sender<NativeEvent>) {
+    let natives = natives.clone();
+    let tell = move |report| drop(natives.try_send(NativeEvent::Grant(report)));
+    match effect {
+        Effect::Read(grant, id) => Os::read(tell, grant, id),
+        Effect::Ask(id, grant, how) => Os::ask(tell, id, grant, how),
+        Effect::Show(id) => Os::show(id),
+        Effect::Release(id, _) => Os::retire(id),
+        // shortcut: no helper follows System Settings and no row announces yet; both come with
+        // the Privacy rows and the helper beside System Settings.
+        Effect::Follow(_) | Effect::Helper(_) | Effect::Say(..) => {}
+    }
 }
 
 /// The backstop's handle for the root, since props take only values the engine can decode.
@@ -482,6 +504,7 @@ impl Component for EmptyApp {
                     }));
                 }
                 Next::Microphone(work) => Os::microphones(&poster, work),
+                Next::Grant(effect) => grant(effect, &poster),
                 Next::Document(document) => open_document(root, document, &poster),
                 Next::Login(change) => {
                     let route = poster.clone();

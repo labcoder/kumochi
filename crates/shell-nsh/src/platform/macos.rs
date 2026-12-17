@@ -16,7 +16,6 @@ use async_channel::Sender;
 use kumochi_protocol::constants::{self, ProductIdentity, StartMode};
 use kumochi_protocol::message::{ConnectionKind, Effort, GestureId, ModelChoice, ModelSlug};
 use kumochi_shell_core::escape::EscapeAsk;
-use kumochi_shell_core::grants::{Grant, How};
 use kumochi_shell_core::input::shortcut::binding::{Action, Route};
 use kumochi_shell_core::instance::FirstTouchError;
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart, Refusal};
@@ -40,10 +39,6 @@ use crate::launch::{Launch, LaunchError};
 mod aids;
 mod binding;
 mod dock;
-#[expect(
-    dead_code,
-    reason = "nothing reads or asks through it until the pump routes Allow Input Monitoring"
-)]
 mod grants;
 mod keys;
 mod login;
@@ -94,13 +89,6 @@ impl Keys for Mac {
         live: Option<Arc<AtomicBool>>,
     ) {
         shortcut::press(opening, node, serial, action, live);
-    }
-
-    /// The system's Input Monitoring alert, or its list once the alert was answered.
-    fn ask() {
-        if grants::carry_out(Grant::Keys, How::Main).is_err() {
-            tracing::warn!("Input Monitoring's settings didn't open");
-        }
     }
 }
 

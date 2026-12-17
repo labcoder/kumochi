@@ -144,6 +144,9 @@ mod erase;
 mod escape;
 #[path = "shell/general.rs"]
 mod general;
+#[path = "shell/grants.rs"]
+mod grants;
+pub(crate) use grants::GrantPress;
 #[path = "shell/hold.rs"]
 mod hold;
 pub(crate) use hold::{Join, Listen, MicEvent};
@@ -217,6 +220,8 @@ pub(crate) enum NativeEvent {
     KeyClipboard(Attempt, KeyClipboardResult),
     /// A paste's staged write returned from the blocking pool.
     KeyWritten(KeyWriteResult),
+    /// The permissions backend's report.
+    Grant(crate::platform::GrantReport),
     MicrophoneObserved(u64, voice_settings::Observation),
     MicrophonePrivacy(u64, voice_settings::PrivacyLaunch),
     /// Which of About's documents are there to open.
@@ -316,6 +321,7 @@ impl fmt::Debug for NativeEvent {
             Self::Connections(_, _) => "Connections",
             Self::KeyClipboard(..) => "KeyClipboard",
             Self::KeyWritten(_) => "KeyWritten",
+            Self::Grant(_) => "Grant",
             Self::MicrophoneObserved(..) => "MicrophoneObserved",
             Self::MicrophonePrivacy(..) => "MicrophonePrivacy",
             Self::Documents(_) => "Documents",
@@ -497,6 +503,8 @@ pub(crate) enum SettingsPress {
         generation: u64,
         press: crate::platform::settings_view::PrivacyPress,
     },
+    /// A press on the Shortcut section's permission row.
+    Grant { generation: u64, press: GrantPress },
     /// Settings › Models' chip and picker.
     Pick {
         generation: u64,
@@ -715,6 +723,8 @@ pub(crate) enum Next {
     /// Write the paste's staged chunks off the UI thread.
     WriteKey(connections::WriteKey),
     Microphone(voice_settings::Work),
+    /// Carry out the permissions machine's effect.
+    Grant(kumochi_shell_core::grants::Effect),
     Shortcut(ShortcutSection),
     /// Hold plain Esc for a shown drawing, or give it back.
     Escape(EscapeAsk),
@@ -828,6 +838,10 @@ pub(crate) struct Shell {
     devices: voice_settings::Devices,
     sample: voice_settings::Sample,
     check: check::CheckOwner,
+    /// The permission rows and their one attempt.
+    grants: kumochi_shell_core::grants::Grants,
+    /// The open attempt and the page that pressed for it.
+    grant_page: Option<(kumochi_shell_core::grants::AttemptId, grants::GrantPage)>,
     /// The link's state as its events last told it.
     linked: LinkState,
     /// Kumo's facts as the root last heard them.
@@ -925,6 +939,8 @@ impl Shell {
             devices: voice_settings::Devices::for_host(),
             sample: voice_settings::Sample::default(),
             check: check::CheckOwner::default(),
+            grants: Self::usable_grants(<crate::platform::Os as crate::platform::Host>::REPORT),
+            grant_page: None,
             linked: Told::UNLINKED.facts.link,
             kumo: Told::UNLINKED,
             heard: None,
@@ -1065,6 +1081,7 @@ impl Shell {
     pub(crate) fn start(&mut self, report: Report, now: Instant) -> Option<Post> {
         if !keys_wired_for(report) {
             self.keys.state = KeysState::Unwired;
+            self.grants = Self::usable_grants(report);
             self.shortcut = ShortcutSection::project(&self.prefs.shortcut, self.keys.state)
                 .voicing(self.voice_over);
         }
@@ -1176,6 +1193,10 @@ impl Shell {
             }
             NativeEvent::Shortcut(event) => {
                 self.shortcut_heard(event);
+                None
+            }
+            NativeEvent::Grant(report) => {
+                self.grant_told(report);
                 None
             }
             NativeEvent::VoiceOver(running) => {
@@ -1732,7 +1753,8 @@ impl Shell {
                 .check_shortcut(serial, Listener::Unavailable, |_, _| false);
         }
         let section = ShortcutSection::project(&self.prefs.shortcut, self.keys.state)
-            .voicing(self.voice_over);
+            .voicing(self.voice_over)
+            .granting(self.grants.row(kumochi_shell_core::grants::Grant::Keys));
         if section != self.shortcut {
             if section.route != self.shortcut.route {
                 ShortcutLease::retire(self.shortcut.route.serial);
@@ -2542,6 +2564,7 @@ impl Shell {
         self.voice.quit();
         self.hold_quit();
         self.check_end();
+        self.grants_quit();
         self.offer = Offer::None;
         self.attention.disconnected();
         self.prefs.shortcut.disconnected();

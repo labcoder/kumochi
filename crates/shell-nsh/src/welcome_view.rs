@@ -16,6 +16,7 @@ use nsh_core::geometry::{Bounds, Points};
 
 use super::erase::{Press, Screen};
 use super::settings_view::Settings;
+use crate::platform::shell::GrantPress;
 use crate::platform::shell::connections::Host;
 use crate::ui::button::{Kind, action, compact};
 use crate::ui::control::focus_ring;
@@ -38,6 +39,8 @@ pub(crate) enum WelcomeInput {
     Name(String),
     SaveName,
     Finish,
+    /// A press on the Shortcut page's permission row.
+    Grant(GrantPress),
 }
 
 impl fmt::Debug for WelcomeInput {
@@ -48,6 +51,7 @@ impl fmt::Debug for WelcomeInput {
             Self::Name(_) => "Name",
             Self::SaveName => "SaveName",
             Self::Finish => "Finish",
+            Self::Grant(_) => "Grant",
         })
     }
 }
@@ -111,7 +115,10 @@ pub(super) fn welcome(
                     .into_element(),
                 Welcome::Shortcut => view()
                     .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-                    .child((settings.shortcut)())
+                    .child((settings.shortcut)({
+                        let send = send.clone();
+                        Rc::new(move |press| send(WelcomeInput::Grant(press)))
+                    }))
                     .child(screen_disclosure(screen, &strings))
                     .into_element(),
                 Welcome::Voice => {

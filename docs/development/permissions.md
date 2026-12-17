@@ -2,9 +2,9 @@
 
 Some features need the system's permission first: Input Monitoring for the talk shortcut on the
 Mac, and later the microphone and Screen Recording. One machine in shell-core,
-`grants.rs`, owns every ask. It is plain state with no I/O, no text and no timers. The pump will
-own the one instance and carry out its effects, and a platform backend, `platform::Grants`, does
-the reads and asks. The pump isn't wired yet.
+`grants.rs`, owns every ask. It is plain state with no I/O, no text and no timers. The pump owns
+the one instance and carries out its effects, and a platform backend, `platform::Grants`, does
+the reads and asks.
 
 ## Three facts per permission
 
@@ -91,7 +91,7 @@ no rows and never calls it. Each call returns at once and tells a `GrantReport` 
 - `read` reads one grant without prompting and tells `Read`, with none when it failed;
 - `ask` carries out one press the pump admitted, reading the system afresh first, and tells
   `Asked` with the route or why nothing was asked;
-- `show` opens the attempt's fixed link again, and `release` marks the attempt dead.
+- `show` opens the attempt's fixed link again, and `retire` marks the attempt dead.
 
 The Mac gates Input Monitoring. Its reads and asks run on one worker thread, so a hung system call
 holds that thread and never multiplies them, and a queued ask or link for a released attempt is
@@ -107,6 +107,24 @@ dropped before it reaches the system. A read is `CGPreflightListenEventAccess` f
 The links are constants in shell-core's `platform/macos/privacy.rs`; Chat's link allowlist isn't
 widened. The window follower and the microphone's and Screen Recording's arms come with their
 consumers.
+
+## The pump
+
+`shell/grants.rs` keeps the machine for the rows `Os::GATED` names whose feature is wired: Input
+Monitoring's only while the build has keys. It owes each `Read`, `Ask`, `Show` and `Release` to the
+root, which hands it to the backend, and the backend's `GrantReport` comes back as a native
+event. A press comes from the shortcut section as `GrantPress`, only from a focused window, with
+the page that drew it: Settings' host and settings view, as Voice's presses carry them, or
+Welcome's window and view. The pump takes it only while that page is still shown and active,
+under the same settings view and session, with the shell neither quitting nor erasing. An attempt
+keeps its page, and its check read is admitted against it again just before anything is asked:
+a page closed or a session replaced in between ends the attempt `Invalid`. The quit ends the open
+attempt. The section draws Input
+Monitoring's row for keys lost as `NotGranted`: **Allow Input Monitoring…** while no attempt is
+open, disabled while one checks or launches, then **Show System Settings** and **Not now** once
+System Settings was opened. The keys' own line says where the switch is and that Kumochi needs a
+reopen. `Follow`, `Helper` and `Say` are carried out by nothing yet: they come with the Privacy
+rows and the helper.
 
 ## The helper's place
 
