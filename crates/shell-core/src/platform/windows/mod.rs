@@ -32,6 +32,62 @@ fn os_code(error: &windows::core::Error) -> impl std::fmt::Display {
 }
 
 #[cfg(test)]
+mod quit_tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use kumochi_protocol::message::AudioSession;
+
+    use crate::link::{LinkEvent, LinkState, Refusal, Relaunch, start_scripted_with};
+    use crate::platform::{Failed, LinkError};
+
+    const BOUND: Duration = Duration::from_secs(10);
+
+    /// A busy pipe is only that attempt's, never a brain that exited 75: a link that doesn't
+    /// relaunch ends on it as a plain connect failure. Mutation: a busy pipe reads as a busy brain.
+    #[test]
+    fn a_busy_pipe_is_a_plain_connect_failure() {
+        let (events, states) = async_channel::unbounded();
+        let link = start_scripted_with(events, AudioSession::Legacy, Relaunch::Never, |_, _, _| {
+            Err(Failed::from(LinkError::PipeBusy))
+        });
+        while !matches!(
+            states.recv_blocking().expect("the link reports Failed"),
+            LinkEvent::State(LinkState::Failed)
+        ) {}
+        assert_eq!(link.reason(), Some(Refusal::Connect));
+    }
+
+    /// A Quit during a failed attempt keeps only the brain's own refusal: a busy pipe is that
+    /// attempt's, not a brain that exited 75. Mutation: keep whatever reads as a busy brain.
+    #[test]
+    fn a_quit_keeps_a_busy_brain_but_not_a_busy_pipe() {
+        for relaunch in [Relaunch::Never, Relaunch::Ordinary] {
+            for (error, kept) in [
+                (LinkError::Busy, Some(Refusal::BrainBusy)),
+                (LinkError::PipeBusy, None),
+            ] {
+                let (entered, failing) = mpsc::channel();
+                let (release, released) = mpsc::channel::<()>();
+                let (events, _states) = async_channel::unbounded();
+                let mut error = Some(error);
+                let link =
+                    start_scripted_with(events, AudioSession::Legacy, relaunch, move |_, _, _| {
+                        entered.send(()).expect("the test waits");
+                        let _released = released.recv_timeout(BOUND);
+                        Err(Failed::from(error.take().expect("one attempt")))
+                    });
+                failing.recv_timeout(BOUND).expect("the attempt started");
+                assert!(link.begin_quit());
+                drop(release);
+                link.finish_quit();
+                assert_eq!(link.reason(), kept, "{relaunch:?}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod owned_link_tests {
     use kumochi_protocol::constants::{ProductIdentity, StartMode};
 

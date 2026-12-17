@@ -1822,12 +1822,24 @@ impl Shell {
         true
     }
 
-    /// The dock placed for Retry offers it; one that can't be placed ends the shell.
+    /// A failed link's recovery, on a link that can't retry: shown where the dock is, or where a
+    /// cold dock goes by default, with nothing offered. A dock that can't show it ends the shell.
+    fn show_recovery(&mut self) -> Option<Act> {
+        if matches!(self.placing.shown(), Shown::At(_)) || self.place_for_retry() {
+            None
+        } else {
+            self.ask_quit()
+        }
+    }
+
+    /// The dock placed for Retry offers it, if the link can retry; one that can't be placed ends
+    /// the shell.
     fn offer_where_placed(&mut self) {
         if self.offer != Offer::Placing {
             return;
         }
         match self.placing.shown() {
+            Shown::At(_) if !self.link.retries() => self.offer = Offer::None,
             Shown::At(_) => self.ask_offer(),
             Shown::Uncertain => self.lose_offer(),
             Shown::Hidden if self.dock.settled() => self.lose_offer(),
@@ -2344,7 +2356,11 @@ impl Shell {
                 self.forget_scenes();
                 self.prefs.disconnected();
                 match state {
-                    // Nothing can retry first light's link, so its failure ends the shell.
+                    // A link that can't retry ends the shell on its failure, unless that names a
+                    // recovery of its own: the dock shows it with nothing offered, and the user quits.
+                    LinkState::Failed if !self.link.retries() && copy::has_recovery(self.failed) => {
+                        self.show_recovery()
+                    }
                     LinkState::Failed | LinkState::StoreFull | LinkState::Busy if !self.link.retries() => {
                         self.ask_quit()
                     }

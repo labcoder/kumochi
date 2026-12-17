@@ -178,7 +178,7 @@ mod tests {
     /// A later READY's check refuses a root that moved after first touch, and passes it back in
     /// place. Mutation: the check answers Ok without inspecting.
     #[test]
-    #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+    #[ignore = "needs STORAGE_ADMISSION_FIXTURE_PARENT set to a private native folder; run: cargo test -p kumochi-shell-core --lib -- --ignored --exact platform::macos::instance::tests::native_a_held_lock_refuses_its_root_once_moved"]
     fn native_a_held_lock_refuses_its_root_once_moved() {
         let support = support("moved");
         let product = support.join(constants::DATA_DIR);

@@ -687,7 +687,7 @@ mod tests {
     /// checked; it's emptied on a failed check; it refuses Busy; the startup line is written
     /// outside the admission.
     #[test]
-    #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
+    #[ignore = "needs STORAGE_ADMISSION_FIXTURE_PARENT set to a private native folder; run: cargo test -p kumochi-shell-nsh -- --ignored --exact platform::macos::tests::native_a_later_ready_checks_the_held_lock_and_starts_nothing_again"]
     fn native_a_later_ready_checks_the_held_lock_and_starts_nothing_again() {
         use std::os::unix::fs::DirBuilderExt as _;
 

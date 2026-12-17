@@ -2964,6 +2964,58 @@ fn a_failed_links_peek_says_its_latest_refusals_recovery() {
     }
 }
 
+/// A link that can't retry, as the Mac's ships, doesn't quit on a failure that names a recovery:
+/// a cold dock goes to its default place, a placed one stays, and the peek shows and says the
+/// recovery, with nothing offered. Mutation: every failure of a link that can't retry quits.
+#[test]
+fn a_link_that_cannot_retry_shows_a_named_recovery_and_offers_nothing() {
+    let now = Instant::now();
+    let link = LinkHandle::detached_without_retry();
+    let mut shell = Shell::new(link.clone());
+    let bind = shell.start(WIRED, now).expect("wired");
+    assert!(shell.native(answered(&bind), now).is_none(), "bound");
+    link.set_reason(Some(LinkRefusal::FolderUntrusted));
+    assert!(shell.apply(failed()).is_none(), "no quit");
+    let place = std::mem::take(&mut shell.owed)
+        .into_iter()
+        .find_map(|owed| match owed {
+            Owed::Next(Next::Post(post)) => Some(post),
+            _ => None,
+        })
+        .expect("a placement");
+    assert_eq!(place.request.op, Op::Place(DockPosition::default().into()));
+    assert!(shell.native(answered(&place), now).is_none());
+    assert!(owed(&mut shell).is_empty(), "nothing is offered");
+    shell.native(NativeEvent::DockPlaced(Some(resting())), now);
+    shell.native(NativeEvent::Tick, now);
+    assert_eq!(
+        owed(&mut shell),
+        ["placed", "peek Some(Open)", "wake"],
+        "the recovery's peek opens once the dock shows"
+    );
+    assert_eq!(shell.copy.status_word(), Text::PeekFailedFolder);
+    shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).1)), now);
+    let recovery = kumochi_shell_core::strings::Strings::english().get(Text::PeekFailedFolder);
+    assert_eq!(
+        said(&mut shell).0,
+        std::slice::from_ref(&recovery),
+        "said as it opens"
+    );
+    assert_eq!(shell.offer, Offer::None, "no Retry");
+
+    let link = LinkHandle::detached_without_retry();
+    let (mut shell, _) = placed(link.clone(), now);
+    link.set_reason(Some(LinkRefusal::FolderUntrusted));
+    assert!(shell.apply(failed()).is_none(), "placed: no quit");
+    shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).1)), now);
+    assert_eq!(
+        said(&mut shell),
+        (vec![recovery.clone()], Some(recovery)),
+        "placed: shown and said"
+    );
+    assert_eq!(shell.offer, Offer::None, "placed: no Retry");
+}
+
 /// A dock that can't be placed for Retry ends the shell, refused or late. Mutation: wait on.
 #[test]
 fn a_cold_stopped_link_quits_when_its_dock_cannot_be_placed() {

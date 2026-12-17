@@ -427,6 +427,11 @@ pub(super) fn link_failure(word: Text) -> bool {
     )
 }
 
+/// Whether a failed link's `reason` has a recovery of its own to show.
+pub(super) fn has_recovery(reason: Option<Refusal>) -> bool {
+    failed_text(reason) != Text::Failed
+}
+
 /// What the peek says of a failed link, by its latest attempt's reason: a refusal with a recovery
 /// of its own names it, and anything else is the plain failure.
 fn failed_text(reason: Option<Refusal>) -> Text {

@@ -95,11 +95,14 @@ releases the lock at once, a log refusal's included, and the link ends `Failed`.
 A later brain's READY checks the held lock's folders again (`InstanceLock::check`) instead: a root
 that still passes answers Ok with no second log or `shell started`, and a moved or replaced one
 refuses while the slot keeps the original lock. After the quit nothing fills it. For now a Normal
-start doesn't relaunch, so it offers no Retry: its `Failed` quits, and so does an erase, which
-ends it `Lost`; the owner opens the app again (a `shortcut:` until NativeShell's restart takes the
-erase). When the link reports `Failed`, the shell reads `LinkHandle::reason` once and the peek
-names a refusal that has its own recovery (78, 79, 80) with a short line from `locales/en/`;
-anything else keeps the plain failure line, and Busy and a full store keep their own states.
+start doesn't relaunch, so it offers no Retry: its `Failed` quits, unless it names a recovery of
+its own, and so does an erase, which ends it `Lost`; the owner opens the app again (a `shortcut:`
+until NativeShell's restart takes the erase). When the link reports `Failed`, the shell reads
+`LinkHandle::reason` once and the peek names a refusal that has its own recovery (78, 79, 80) with
+a short line from `locales/en/`; anything else keeps the plain failure line, and Busy and a full
+store keep their own states. A link without Retry that fails with such a recovery doesn't quit:
+the dock shows it where it is, or places itself where a cold dock goes by default, and its peek
+shows and says the line with nothing offered, until the owner quits.
 
 `Mac::run` starts `run_app` on the main thread as an accessory app (no Dock icon or app menu),
 with NativeShell's image cache off and the dock's, the typing panel's and the pop-out's markers as its native components.

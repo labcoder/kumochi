@@ -581,12 +581,14 @@ touch the Keychain. After READY the shell turns off its core dumps (K-7, session
 is `Harden`, with no read and no byte written. First light's link then runs its first touch (`AtReady`),
 checked against the clock and custody on each side, so an answer past either doesn't count: the
 shell takes its lock in the product folder the brain made, never creating that folder, and makes
-`logs` only once the lock is held (`InstanceLock::try_acquire_existing`). When `logs` fails the
-lock stays held, with no storage, so its owner keeps it through settlement. A refusal is
+`logs` only once the lock is held (`InstanceLock::try_acquire_existing`). When `logs` fails,
+`Admitted::start` hands the lock back with the error; NativeShell's first touch drops it at once,
+before the attempt settles. A refusal is
 `FirstTouch`, with no read and no byte written, and a busy exit from the child doesn't replace it.
 Each failed attempt or loss replaces `LinkHandle::reason` with its kind (a child's busy exit is
 `BrainBusy`, a timeout at the deadline `Expired`), the attempts after it keep it, and a connect
-clears it. A Quit keeps only a definitive refusal (a refused first touch, 75, 78, 79 or 80)
+clears it. A Quit keeps only a definitive refusal (a refused first touch, 75, 78, 79 or 80,
+decided by `LinkError::definitive` before it reads as a `Refusal`, so a busy Windows pipe isn't 75)
 beside its own receipt, never its own teardown, and a loss seen before the Quit stays `Lost`.
 `prepare_owned` takes the audio session from its caller and refuses as `Unsupported`, before any
 worker and whatever the policy, outside the macOS Dev edition. Draw never relaunches; Normal
@@ -609,7 +611,8 @@ Attendance asks once more as Connected goes out: the event is enqueued without w
 lock that publishes custody's outcome, and refused once there is one. The legacy start retries a
 full UI queue outside that lock and asks again each time; the queued start refuses a full queue,
 and also counts an ended custody as cancelled while it waits for the microphone to retire. Either
-way the link shows Failed and waits for Retry, with no Connected and no generation recorded.
+way the link shows Failed, and an Ordinary one waits for Retry, with no Connected and no generation
+recorded.
 A failed attempt shuts its ends down before it settles, so a child that exits on EOF is reaped,
 not killed. A child in Quit's grace is still owned and may finish connecting. A live child that
 closes only one leg holds the attempt until its deadline, then is settled. `initiate` takes the

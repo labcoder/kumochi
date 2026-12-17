@@ -2760,14 +2760,9 @@ impl Link {
                 }
                 // Only a definitive refusal outlives the Quit; its teardown names nothing.
                 Err(failed) if self.quitting() => {
-                    if let refusal @ (Refusal::FirstTouch(_)
-                    | Refusal::BrainBusy
-                    | Refusal::FolderUntrusted
-                    | Refusal::StoreRetired
-                    | Refusal::EraseOwed) = failed.error.refusal()
-                    {
+                    if failed.error.definitive() {
                         failed.error.log_unreachable();
-                        self.shared.set_reason(Some(refusal));
+                        self.shared.set_reason(Some(failed.error.refusal()));
                     }
                     if let Some(child) = failed.child {
                         let _first = self.shared.quit_end.set(QuitEnd {
