@@ -2681,7 +2681,7 @@ fn a_settings_section_switched_away_before_its_check_read_asks_nothing() {
 }
 
 /// An erase owed or begun holds the profile, so the window the last run left open stays unread
-/// and the window's close keeps nothing: NativeShell's storage would load the map the erase
+/// and the window's close keeps nothing: the shell's storage would load the map the erase
 /// sweeps and write it back, and an answer already asked for opens nothing. Mutations: read the
 /// record on a maintenance connection; keep the window while an erase holds the profile; reopen
 /// it while an erase holds the profile.

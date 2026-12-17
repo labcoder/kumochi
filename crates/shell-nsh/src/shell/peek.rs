@@ -271,6 +271,29 @@ impl Peek {
         (open != std::mem::replace(&mut self.kept, open)).then_some(Next::KeepWindow(open))
     }
 
+    /// Steps the surfaces with `event`, and says what to keep of the window, unless an erase holds
+    /// the profile. A window action, a reopen's own included, ends a reopen still pending.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "whether an erase holds the profile"
+    )]
+    fn step(
+        &mut self,
+        now: Instant,
+        event: Event,
+        inert: bool,
+    ) -> ([Option<Effect>; 3], Option<Next>) {
+        if matches!(
+            event,
+            Event::OpenWindow(_) | Event::BackToDock(_) | Event::Window(..)
+        ) && matches!(self.reopen, Reopen::Asked | Reopen::Owed)
+        {
+            self.reopen = Reopen::Done;
+        }
+        let effects = self.surfaces.step(now, event);
+        (effects, if inert { None } else { self.keep() })
+    }
+
     pub(super) fn placed(&mut self, geometry: Option<DockGeometry>) -> Event {
         let Some(g) = geometry else {
             self.mask = None;
@@ -431,13 +454,6 @@ impl Shell {
         }
         let inert = self.inert();
         let Some(peek) = &mut self.peek else { return };
-        if matches!(
-            event,
-            Event::OpenWindow(_) | Event::BackToDock(_) | Event::Window(..)
-        ) && matches!(peek.reopen, Reopen::Asked | Reopen::Owed)
-        {
-            peek.reopen = Reopen::Done;
-        }
         let position = self.placing.shown();
         if !peek.owns_input(event) {
             return;
@@ -447,10 +463,8 @@ impl Shell {
             return;
         }
         let before = peek.surfaces.panel().map(|p| p.opening.id());
-        let [native, waited, wake] = peek.surfaces.step(now, event);
-        if !inert {
-            self.owed.extend(peek.keep().map(Owed::Next));
-        }
+        let ([native, waited, wake], kept) = peek.step(now, event, inert);
+        self.owed.extend(kept.map(Owed::Next));
         let after = peek.surfaces.panel().map(|p| p.opening.id());
         if before != after {
             peek.shortcut = after.zip(lease);
