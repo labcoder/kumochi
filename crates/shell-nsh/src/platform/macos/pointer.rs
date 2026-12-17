@@ -89,7 +89,7 @@ impl Regions {
         Self {
             clicks: owned(g),
             approach: approach.filter(|_| g.preview.is_none() && g.panel.is_none()),
-            bounds: Some(bounds),
+            bounds: Some(whole_points(bounds, g.scale)),
         }
     }
 
@@ -103,6 +103,20 @@ impl Regions {
     fn hovers(&self, at: [i32; 2], target: Option<Press>) -> bool {
         target.is_some() || self.approach.is_some_and(|rect| contains(rect, at))
     }
+}
+
+/// `AppKit` floors half-point window frames. Round only the outer window, never its input rows.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "the Mac display scale is a positive integer converted from u16"
+)]
+fn whole_points([x, y, width, height]: [i32; 4], scale: f32) -> [i32; 4] {
+    let step = scale as i32;
+    let down = |n: i32| n - n.rem_euclid(step);
+    let up = |n: i32| n + (-n).rem_euclid(step);
+    let (left, top) = (down(x), down(y));
+    [left, top, up(x + width) - left, up(y + height) - top]
 }
 
 fn approach(g: &DockGeometry) -> Option<[i32; 4]> {
@@ -427,12 +441,23 @@ fn physical(at: NSPoint, scale: f32, primary: f64) -> Option<[i32; 2]> {
         .then(|| point.map(|v| v as i32))
 }
 
-/// Puts the pointer's panels over what the confirmed dock `g` owns, or orders them out for
-/// none; what to tell the pump about the pointer over them now, once it knows the dock.
-#[must_use]
-pub(super) fn set(g: Option<DockGeometry>) -> Option<NativeEvent> {
-    let (regions, at) = native::show(g);
-    POINTER.with_borrow_mut(|pointer| pointer.set(g, regions, at, crate::platform::app::holds_peek))
+/// Only accepted input can start a peek opening. A picture requesting no input is valid.
+pub(super) fn place(
+    g: DockGeometry,
+    before: Option<DockGeometry>,
+) -> Option<(DockGeometry, Option<NativeEvent>)> {
+    let (regions, at) = native::show(Some(g))?;
+    let g = g.confirmed_after(before);
+    let hover = POINTER.with_borrow_mut(|pointer| {
+        pointer.set(Some(g), regions, at, crate::platform::app::holds_peek)
+    });
+    Some((g, hover))
+}
+
+pub(super) fn hide() -> Option<NativeEvent> {
+    let (regions, at) = native::show(None).unwrap_or_default();
+    POINTER
+        .with_borrow_mut(|pointer| pointer.set(None, regions, at, crate::platform::app::holds_peek))
 }
 
 /// Does what `heard` asks: a release the pump can't hear is never replayed, so its preview ends.
@@ -767,30 +792,26 @@ mod native {
         panel
     }
 
-    /// Frames a panel over each rectangle `g` owns. Returns only rectangles confirmed visible
-    /// at their frames, and the current pointer location in physical pixels.
-    pub(super) fn show(g: Option<DockGeometry>) -> (Regions, Option<[i32; 2]>) {
-        let Some(mtm) = MainThreadMarker::new() else {
-            return (Regions::default(), None);
-        };
+    /// The confirmed regions and current pointer location, or none if the panel was refused.
+    pub(super) fn show(g: Option<DockGeometry>) -> Option<(Regions, Option<[i32; 2]>)> {
+        let mtm = MainThreadMarker::new()?;
         let primary = dock::primary(mtm);
         if let Some(height) = primary {
             PRIMARY.set(height);
         }
         let mut rects = Regions::requested(g.as_ref());
         let mut panels = PANELS.with_borrow(Clone::clone);
-        if ALPHA_PANEL {
-            if !alpha::show(mtm, &mut panels[0], g, rects, primary) {
-                rects = Regions::default();
-            }
+        let accepted = if ALPHA_PANEL {
+            alpha::show(mtm, &mut panels[0], g, rects, primary) || rects.bounds.is_none()
         } else {
             rectangles(mtm, &mut panels, g, &mut rects, primary);
-        }
+            true
+        };
         PANELS.with_borrow_mut(|slots| *slots = panels);
         let at = g
             .zip(primary)
             .and_then(|(g, primary)| physical(NSEvent::mouseLocation(), g.scale, primary));
-        (rects, at)
+        accepted.then_some((rects, at))
     }
 
     fn rectangles(
@@ -922,6 +943,8 @@ pub(super) mod native {
 
     thread_local! {
         pub(in crate::platform::macos) static AT: Cell<Option<[i32; 2]>> = const { Cell::new(None) };
+        pub(in crate::platform::macos) static INPUT: Cell<Option<[i32; 4]>> = const { Cell::new(None) };
+        pub(in crate::platform::macos) static REFUSE_INPUT: Cell<bool> = const { Cell::new(false) };
         /// The plain Esc registrations held now.
         pub(in crate::platform::macos) static ESCAPES: Cell<u32> = const { Cell::new(0) };
         /// The plain Esc registrations asked for.
@@ -954,8 +977,10 @@ pub(super) mod native {
         Ok(Escape)
     }
 
-    pub(super) fn show(g: Option<DockGeometry>) -> (Regions, Option<[i32; 2]>) {
-        (Regions::requested(g.as_ref()), AT.get())
+    pub(super) fn show(g: Option<DockGeometry>) -> Option<(Regions, Option<[i32; 2]>)> {
+        let regions = Regions::requested(g.as_ref());
+        INPUT.set(regions.bounds.filter(|_| !REFUSE_INPUT.get()));
+        (INPUT.get() == regions.bounds).then_some((regions, AT.get()))
     }
 
     pub(super) fn pointer_at(_: f32) -> Option<[i32; 2]> {

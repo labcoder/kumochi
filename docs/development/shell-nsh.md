@@ -240,9 +240,12 @@ beyond the work area. The wider band or corridor stops at the menu bar and any s
 Kumo's illustration adds no hit pixels. A short press released in the gap
 below the mark reports the leave skipped during the press, starting the usual hover grace.
 The input panel keeps the full open extent even at rest: on a resize, AppKit can report a new
-frame before the next click uses it. A presentation displays and flushes the changed pixels
-before reporting the geometry. Hide clears the pixels before ordering the panel out.
-A hidden or misframed panel owns nothing. Its view takes the first click without activating the app and tracks the
+frame before the next click uses it. Only the window rounds out to whole points, not the hit
+rows or camera approach. A presentation displays the changed pixels and requests a Core Animation
+flush before reporting the geometry; this isn't a WindowServer acknowledgement. If the requested
+panel isn't visible at its exact frame and scale, the dock withdraws instead of confirming input.
+Hide and Retire clear and order out input before removing the visual window, then report the change.
+The input view takes the first click without activating the app and tracks the
 pointer while another app is active. Each move, press, drag and release goes through the shared
 `PeekPointer` over shell-core's `hit_with_action`, as on Windows: entering and leaving the owned
 shapes tell `HoverEntered` and `HoverLeft`, a click on the card or corridor `PeekClicked`, and one

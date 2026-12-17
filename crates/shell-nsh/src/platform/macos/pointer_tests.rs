@@ -80,11 +80,11 @@ impl Pointer {
     }
 
     fn to(&mut self, g: Option<DockGeometry>, at: Option<[i32; 2]>) -> Option<Told> {
-        told(self.set(g, native::show(g).0, at, AWAY))
+        told(self.set(g, native::show(g).unwrap().0, at, AWAY))
     }
 
     fn held_to(&mut self, g: Option<DockGeometry>, at: Option<[i32; 2]>) -> Option<Told> {
-        told(self.set(g, native::show(g).0, at, HELD))
+        told(self.set(g, native::show(g).unwrap().0, at, HELD))
     }
 }
 /// On the band, in the corridor, on the card, and right of the band at rest.
@@ -284,6 +284,23 @@ fn the_menu_keeps_all_but_the_mark_and_the_open_corridor_resumes_below_it() {
 }
 
 #[test]
+fn a_half_point_camera_edge_expands_the_window_not_the_hover_or_click_rows() {
+    let area = DockArea {
+        work: [0, 76, 3456, 2158],
+        top: Some(DisplayTop {
+            width: 3456,
+            cutout: Some([1401, 2055, 64]),
+        }),
+    };
+    let g = DockGeometry::new(Position::TopCenter, area, 2.0, Some(Visibility::Open)).unwrap();
+    let regions = Regions::requested(Some(&g));
+    assert_eq!(regions.approach, Some([1369, 0, 718, 76]));
+    assert_eq!(regions.bounds, Some([1368, 0, 720, 376]));
+    assert_eq!(regions.spans(&g, 0).next(), None);
+    assert_eq!(regions.spans(&g, 64).collect::<Vec<_>>(), [[1664, 1792]]);
+}
+
+#[test]
 fn approaching_either_side_of_the_cutout_reveals_the_peek_without_taking_menu_clicks() {
     for menu in [0, 76] {
         let area = DockArea {
@@ -325,7 +342,7 @@ fn approaching_either_side_of_the_cutout_reveals_the_peek_without_taking_menu_cl
         assert_eq!(pointer.target([1580, 0]), None);
         assert_eq!(pointer.at(Contact::Moved([1580, 76]), AWAY), LEFT);
         assert_eq!(pointer.at(Contact::Moved(shoulder), AWAY), ENTERED);
-        let mut regions = native::show(Some(g)).0;
+        let mut regions = native::show(Some(g)).unwrap().0;
         regions.approach = None;
         assert_eq!(
             told(pointer.set(Some(g), regions, Some(shoulder), AWAY)),
