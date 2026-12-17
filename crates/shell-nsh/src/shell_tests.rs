@@ -808,7 +808,7 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Note(_)) => "note".to_owned(),
             Owed::Next(Next::Post(post)) => format!("{:?}", post.request.op),
             Owed::Next(Next::Bound(_) | Next::Destroyed) => "log".to_owned(),
-            Owed::Next(Next::Typing(ask)) => format!("{ask:?}"),
+            Owed::Next(Next::Typing(ask) | Next::TypingPlaced(ask, _)) => format!("{ask:?}"),
             Owed::Next(Next::Window(ask)) => format!("{ask:?}"),
             Owed::Next(Next::Tray(ask)) => format!("{ask:?}"),
             Owed::Next(Next::TrayGiveBack) => "tray give back".to_owned(),

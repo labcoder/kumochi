@@ -256,6 +256,14 @@ impl Panel {
     /// Carries out `ask`. A hide forgets the opening at once, so an open or show still on its way
     /// for it does nothing, and the window hides only if no later open took it meanwhile.
     pub(super) fn ask(self: &Rc<Self>, ask: TypingAsk) {
+        self.ask_placed(ask, None);
+    }
+
+    pub(super) fn ask_placed(
+        self: &Rc<Self>,
+        ask: TypingAsk,
+        permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
+    ) {
         let panel = Rc::clone(self);
         match ask {
             TypingAsk::Open { opening, position }
@@ -274,7 +282,7 @@ impl Panel {
                     _ => (None, None),
                 };
                 if shortcut.as_ref().is_some_and(|lease| !lease.current()) {
-                    self.tell(TypingEvent::Refused(opening));
+                    self.tell(TypingEvent::Unstarted(opening));
                     return;
                 }
                 let (arrival, stopped) = self.begin_with_lease(opening, Instant::now(), shortcut);
@@ -290,13 +298,22 @@ impl Panel {
                 });
                 let task = move || {
                     if arrival.live(Instant::now()) {
-                        Os::frame(opening, position)
+                        Os::frame(opening, position, permit)
                     } else {
-                        Some(None)
+                        Some(Ok(None))
                     }
                 };
                 app::ask(task, Some(due), self.root, move |frame| {
-                    panel.open(opening, frame.flatten().flatten());
+                    match frame.flatten() {
+                        Some(Err(_)) => {
+                            if panel.opening.get() == Some(opening) {
+                                panel.opening.set(None);
+                                panel.stop_arrival();
+                                panel.tell(TypingEvent::PlacementChanged(opening));
+                            }
+                        }
+                        frame => panel.open(opening, frame.and_then(Result::ok).flatten()),
+                    }
                 });
             }
             TypingAsk::Hide { opening, .. } => {

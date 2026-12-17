@@ -47,6 +47,7 @@ pub mod pull_picture {
 pub mod pulling;
 pub mod role;
 pub mod stage {
+    pub mod admission;
     pub mod machine;
 }
 pub mod surface;
