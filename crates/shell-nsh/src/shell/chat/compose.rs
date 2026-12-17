@@ -158,12 +158,16 @@ impl Composer {
 pub(crate) struct Asking {
     /// The working task's title, when a page names its exact run.
     pub(crate) task: Option<String>,
+    /// The offer this question was rendered for: an answer carries it back, and only the
+    /// question that asked it takes it.
+    pub(crate) offer: Option<Offer>,
 }
 
 impl fmt::Debug for Asking {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Asking")
             .field("task_len", &self.task.as_ref().map(String::len))
+            .field("offer", &self.offer)
             .finish()
     }
 }
@@ -196,6 +200,13 @@ impl Question {
     fn working(&self) -> WorkingTask {
         match self {
             Self::Boxed(_, offer, _) | Self::Canned(_, offer, _) => offer.working(),
+        }
+    }
+
+    /// The offer this question answers: a press carries it back so a stale one can't settle it.
+    pub(super) fn offer(&self) -> Offer {
+        match self {
+            Self::Boxed(_, offer, _) | Self::Canned(_, offer, _) => *offer,
         }
     }
 
@@ -609,6 +620,7 @@ impl Shell {
             stops,
             asking: m.compose.asking.as_ref().map(|(_, question)| Asking {
                 task: m.working_name(question.working()).map(str::to_owned),
+                offer: Some(question.offer()),
             }),
             chip: pick::chat_chip(
                 &self.prefs,
@@ -645,6 +657,15 @@ impl Shell {
     /// The composer the view was last told.
     pub(crate) fn composer_for_tests(&self) -> Option<Composer> {
         self.chat.0.borrow().compose.shown.clone()
+    }
+
+    /// The offer of the question the pump holds now, which its buttons answer.
+    pub(crate) fn asking_offer_for_tests(&self) -> Option<Offer> {
+        let m = self.chat.0.borrow();
+        m.compose
+            .asking
+            .as_ref()
+            .map(|(_, question)| question.offer())
     }
 
     /// A Stop pressed now on the open pair, whether or not the box shows one.

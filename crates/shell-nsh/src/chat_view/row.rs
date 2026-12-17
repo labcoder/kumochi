@@ -349,7 +349,6 @@ fn delivery_line(
         Asking::Refused(why) => Some(strings.get(match why {
             RepeatRefusal::Offline => Text::TurnOffline,
             RepeatRefusal::Busy => Text::ChatRepeatBusy,
-            RepeatRefusal::TaskWorking => Text::ChatRepeatTaskWorking,
             RepeatRefusal::Superseded => Text::ChatRepeatSuperseded,
             RepeatRefusal::Unrepeatable => Text::ChatRepeatRefused,
             RepeatRefusal::ModelUnavailable => Text::ChatRepeatModelUnavailable,

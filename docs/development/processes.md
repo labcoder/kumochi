@@ -357,9 +357,15 @@ Dev NativeShell build links, so only it starts a child.
   `start_brain` returns.
 
 - **One owner.** A `ChildOwner` thread exists before the spawn, spawns on itself and is the only
-  code in the shell that waits on, signals or reaps the brain. The UI never blocks on it. It polls
-  every 20 ms; that's a poll period, not a scheduling bound, so each deadline is acted on at the
-  first poll at or after it. The kill is `killpg` on the private session the spawn created, after
+  code in the shell that waits on, signals or reaps the brain. The UI never blocks on it. Between
+  deadlines it sleeps until something happens: `retire`, Quit, or the child's exit. Right after the
+  spawn the platform adapter hands it an exit watch, a blocking wait that never reaps (`EVFILT_PROC`
+  with `NOTE_EXIT` on macOS, `WaitForSingleObject` on a cloned process handle on Windows), run on a
+  thread of its own that wakes the owner when it returns; the owner then polls, and its poll stays
+  the only reap. An adapter with no watch, or a watch that has returned, leaves the owner polling
+  every 20 ms, in retirement too, a poll period, not a scheduling bound: Darwin can report the
+  exit to the watch a moment before a wait can reap it, and a spent watch never wakes it again. Retirement's grace and kill waits wake at
+  their deadlines, and each deadline is acted on at the first poll at or after it. The kill is `killpg` on the private session the spawn created, after
   an exact-pid `waitid(P_PID, WEXITED | WNOHANG | WNOWAIT)` peek that reaps nothing
   (`platform/unix/brain_group.rs`), not a plain SIGKILL to the pid.
 - **What a wait means.** Only an exit or a signal is a reap. Any other status, such as a traced
@@ -369,8 +375,10 @@ Dev NativeShell build links, so only it starts a child.
 - **Quit against spawn.** One atomic word holds SPAWN and QUIT, and the process has only one:
   every link it prepares claims against the same word. The owner claims it right before the spawn,
   only while both bits are clear, and `LinkHandle::begin_quit` sets QUIT on it. Quit first means
-  no child from any link. Claim first means the owner holds whatever the spawn made, sees QUIT on
-  its next poll and retires it. SPAWN is cleared only when the spawn made no child or the child
+  no child from any link. Claim first means the owner holds whatever the spawn made, is woken by
+  QUIT and retires it. Setting QUIT wakes each owner and arms its watchdog through two short
+  locks, the listener list's and custody's, whose holders never block or wait while holding them,
+  so `begin_quit` stays safe on the UI thread. SPAWN is cleared only when the spawn made no child or the child
   was reaped, so each replacement needs a fresh claim. QUIT is never cleared.
 - **Retirement.** On Quit, on `retire` (link loss, or startup cancelled before readiness) or when
   the link drops the owner, the owner waits for the child to exit, then sends one SIGKILL and
@@ -434,8 +442,8 @@ Dev NativeShell build links, so only it starts a child.
   generation follows it (ipc.md). A watchdog beside the owner bounds only a confirmed
   child: it starts once the owner has sent `Spawned`, and ends quietly on a refused spawn, so a
   refusal stays `NotSpawned` and a spawn still pending is never called `Unsettled`. It's armed
-  from the caller's side, by `retire`, by the owner handle being dropped or by Quit seen on the
-  word, never by the owner. At retirement's bound, counted from when it was armed and the child
+  from the caller's side, by `retire`, by the owner handle being dropped or by Quit on the word,
+  never by the owner, and sleeps until one of those or the end of custody wakes it. At retirement's bound, counted from when it was armed and the child
   confirmed, it ends custody as `Unsettled` even while the owner is stuck in a poll or a kill. Owner, watchdog and `settle` end custody through one lock, so
   the first ending wins and a later one returns it. Only a winning reap frees the claim, so
   after `Unsettled` it stays taken for good. Neither the hook nor the watchdog signals or reaps; that

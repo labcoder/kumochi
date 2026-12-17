@@ -569,7 +569,8 @@ impl super::Model {
         let task = self
             .working_name(asked.replacement.working())
             .map(str::to_owned);
-        Some((thread, Asking { task }))
+        // The card's answer is matched by its editor, not the offer, so its buttons carry none.
+        Some((thread, Asking { task, offer: None }))
     }
 
     /// The reply's question still shows on its visit, its draft is unspent, and Runs would send it.

@@ -1815,7 +1815,9 @@ move mends it. The button's name is its label and the message's words. A press g
 `chat::Input::Repeat`, which asks `Runs` and presses it through custody as a canned press
 (`Custody::press_canned`, sent as `Claimed::Repeat`): it waits for its pair's `TextReady`, and
 one that would stop another task's run asks the box's question first,
-whose Send and stop it sends the repeat and whose Not now spends the press. While it goes the
+whose Send and stop it sends the repeat and whose Not now spends the press. Both answers carry
+the offer they were shown for, and the question's row is keyed by it, so a replaced question is
+remade and one queued before it answers nothing. While it goes the
 button reads Sending… and can't be pressed, so the press hands the focus to the message box, as
 Send's does; a refusal shows its reason beside it, in a polite
 live region, and the button can be pressed again; a refusal because the page no longer offers that
@@ -3833,11 +3835,28 @@ panel, and now orders it front only when its window is visible, which AppKit say
 hidden nor a minimized one. The panel then shows when its window does, with nothing for the
 backend to hear. The Windows backend already opened popups only for windows that are visible
 and not minimized.
-`tests/hidden_window_popups.rs` holds the four cases: a menu mounted in a window never shown,
-one mounted in a minimized window, and a window that hides or minimizes with its menu open. It
-needs a real window, so it runs on the process's main thread without libtest's harness and puts
-a small window on the screen for a few seconds:
-`cargo test -p nsh-platform-macos --test hidden_window_popups`. The macOS workflow runs it.
+
+A view of such a panel that takes the focus while its window has no keyboard (off the screen, in
+the Dock or behind another window) becomes the panel's first responder, but the panel doesn't
+take the key window then (`make_first_responder`), so another window keeps the keyboard. When
+the window became key again, AppKit gave the keyboard to the window, not to its panel, and the
+field looked focused but took no typing until it was clicked (OSC-1820). While panels are open,
+`popup.rs` now watches for windows becoming key, or coming back from the Dock as the key
+window, and hands the keyboard to the panel that holds that window's focus once the panel is on
+the screen (`hand_keyboard_over`). A window that had never been shown already worked: as it
+first shows, AppKit makes its root view the first responder, and the panel ended up key (seen in
+the test, not traced further).
+
+`tests/hidden_window_popups.rs` holds the cases: a menu mounted in a window never shown, one
+mounted in a minimized window, a window that hides or minimizes with its menu open, a menu
+mounted while the whole app is hidden (Hide, then Unhide brings it back with its window), and a
+field focused in a menu mounted in a hidden or minimized window while another window is key. That
+other window keeps the keyboard until the field's window shows and becomes key, and then a key
+the app hands out reaches the field with no click. It needs a real window, so it runs on the
+process's main thread without libtest's harness and puts small windows on the screen for a few
+seconds: `cargo test -p nsh-platform-macos --test hidden_window_popups`, which the macOS workflow
+runs. The typing cases need the app in front, which a hosted runner refuses, so they run only
+when named, on a Mac nobody is using: add `-- typing_hidden typing_minimized`.
 
 The macOS patch implements `sensitive::Editors` for a single line. `Surface::new` installs the
 main-thread handler; a ticket finds a mounted editor by node and process-wide epoch, not by

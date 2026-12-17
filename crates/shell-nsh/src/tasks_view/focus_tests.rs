@@ -229,6 +229,7 @@ impl Component for Withdrawn {
                 ThreadId(2),
                 Asking {
                     task: Some("Pricing notes".into()),
+                    offer: None,
                 },
             )),
             ..shown()
