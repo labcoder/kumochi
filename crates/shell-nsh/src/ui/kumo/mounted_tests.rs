@@ -860,11 +860,12 @@ fn a_settled_kumo_mounts_nothing_more_and_has_no_clock() {
     assert_eq!(peek.core.next_task_timer(), None);
 }
 
-/// An opening peek mounts Kumo and the card's words in the turn that asks for it, and its 150 ms
-/// start on the next frame, so nothing mounts while it moves. Mutations: mount the first line once
-/// the words show; place Kumo once the picture has left the bar; start the clock at the ask.
+/// An opening peek mounts Kumo and the card's words and lays them out in the turn that asks for
+/// it, and its 150 ms start on the next frame, so nothing mounts or is first laid out while it
+/// moves. Mutations: mount the first line once the words show; place Kumo once the picture has
+/// left the bar; give the surface its bounds once the picture has; start the clock at the ask.
 #[test]
-fn an_opening_peek_mounts_before_it_moves_and_nothing_while_it_does() {
+fn an_opening_peek_mounts_and_lays_out_before_it_moves() {
     let rest = DockGeometry {
         visibility: Some(Visibility::Rest),
         ..open()
@@ -873,7 +874,14 @@ fn an_opening_peek_mounts_before_it_moves_and_nothing_while_it_does() {
     assert_eq!(texts(&first), [""; 0], "a resting dock keeps no words");
     assert_eq!(layers(&first), [], "nor a shader view");
     let settled = Size::new(Points(340.0), Points(92.0));
+    // The ask's timer starts on the first step, a frame in, so it fires on the step whose refresh
+    // is the first past 100 ms; the next frame starts the clock, and nine more are 150 ms.
+    let asked = usize::try_from(Duration::from_millis(100).as_nanos() / FRAME.as_nanos())
+        .expect("small")
+        + 1;
     let mut mounts = Vec::new();
+    let mut laid_out = std::collections::HashSet::new();
+    let mut late = Vec::new();
     let mut opened = None;
     for step in 0..30 {
         let items = peek.step();
@@ -885,6 +893,14 @@ fn an_opening_peek_mounts_before_it_moves_and_nothing_while_it_does() {
             assert_eq!(layers(&items).len(), 1, "Kumo's shader view");
             mounts.push(step);
         }
+        for item in &items {
+            if let MountItem::Frame { id, .. } = item
+                && laid_out.insert(*id)
+                && step > asked
+            {
+                late.push((step, *id));
+            }
+        }
         let open = items
             .iter()
             .any(|item| matches!(item, MountItem::Frame { frame, .. } if frame.size == settled));
@@ -892,12 +908,8 @@ fn an_opening_peek_mounts_before_it_moves_and_nothing_while_it_does() {
             opened = Some(step);
         }
     }
-    // The ask's timer starts on the first step, a frame in, so it fires on the step whose refresh
-    // is the first past 100 ms; the next frame starts the clock, and nine more are 150 ms.
-    let asked = usize::try_from(Duration::from_millis(100).as_nanos() / FRAME.as_nanos())
-        .expect("small")
-        + 1;
     assert_eq!(mounts, [asked]);
+    assert_eq!(late, [], "a view first laid out while the card moves");
     assert_eq!(opened, Some(asked + 10));
 }
 

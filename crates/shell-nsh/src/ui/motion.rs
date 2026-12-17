@@ -268,10 +268,14 @@ impl Reveal {
         let bounds = computed(move || {
             let g = geometry.get().filter(|g| g.preview.is_none())?;
             let p = picture.get();
-            if p.visible <= 0.0 || target.get() == Target::Hidden {
+            let target = target.get();
+            // An asked surface stands on the bar before it moves, so its first layout and
+            // drawing are not a moving frame's.
+            let asked = matches!(target, Target::Peek | Target::Panel);
+            if target == Target::Hidden || (p.visible <= 0.0 && !asked) {
                 return None;
             }
-            Some(surface_bounds(g, layout(p, target.get(), motion.get())))
+            Some(surface_bounds(g, layout(p, target, motion.get())))
         });
         Self {
             geometry,
