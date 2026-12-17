@@ -22,6 +22,7 @@ mod platform;
     )
 )]
 mod ui;
+mod words;
 
 use std::process::ExitCode;
 use std::time::Instant;

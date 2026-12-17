@@ -16,12 +16,14 @@ use nsh_core::geometry::{Bounds, Points};
 
 use super::erase::{Press, Screen};
 use super::settings_view::Settings;
+use crate::platform::shell::GrantPress;
 use crate::platform::shell::connections::Host;
 use crate::ui::button::{Kind, action, compact};
 use crate::ui::control::focus_ring;
 use crate::ui::dropdown::dropdown;
 use crate::ui::text::{body, heading, muted};
 use crate::ui::theme::{Size, length, text_input};
+use crate::words::catalog;
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Detail {
@@ -38,6 +40,8 @@ pub(crate) enum WelcomeInput {
     Name(String),
     SaveName,
     Finish,
+    /// A press on the Shortcut page's permission row.
+    Grant(GrantPress),
 }
 
 impl fmt::Debug for WelcomeInput {
@@ -48,6 +52,7 @@ impl fmt::Debug for WelcomeInput {
             Self::Name(_) => "Name",
             Self::SaveName => "SaveName",
             Self::Finish => "Finish",
+            Self::Grant(_) => "Grant",
         })
     }
 }
@@ -61,7 +66,8 @@ pub(super) fn welcome(
     list_open: Rc<Cell<bool>>,
 ) -> impl IntoElement {
     let screen = settings.screen;
-    let strings = Rc::new(Strings::english());
+    let strings = catalog();
+    let grant_onboard = onboard.clone();
     let send = move |input| {
         if let Some(generation) = screen.with_untracked(|s| {
             (s.page == super::erase::Page::Welcome(step))
@@ -111,7 +117,19 @@ pub(super) fn welcome(
                     .into_element(),
                 Welcome::Shortcut => view()
                     .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-                    .child((settings.shortcut)())
+                    .child({
+                        let onboard = grant_onboard;
+                        let generation = computed(move || screen.with(|s| s.welcome.generation));
+                        dynamic(move || {
+                            let drawn = generation.get();
+                            let onboard = onboard.clone();
+                            (settings.shortcut)(Rc::new(move |press| {
+                                if let Some(generation) = drawn {
+                                    onboard(window, generation, step, WelcomeInput::Grant(press));
+                                }
+                            }))
+                        })
+                    })
                     .child(screen_disclosure(screen, &strings))
                     .into_element(),
                 Welcome::Voice => {
@@ -125,7 +143,7 @@ pub(super) fn welcome(
                         || {
                             view()
                                 .accessibility_live_region(|| LiveRegion::Polite)
-                                .child(muted(Strings::english().get(Text::OnboardingSaveRefused)))
+                                .child(muted(catalog().get(Text::OnboardingSaveRefused)))
                         },
                     ))
                     .into_element(),

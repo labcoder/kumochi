@@ -11,7 +11,7 @@ use kumochi_shell_core::onboarding::{Leave, NameAdvance, Welcome};
 use kumochi_shell_core::runs::{EraseStatus, EraseUpdate, Models};
 use kumochi_shell_core::settings::{AppearanceChange, Field, Save, VoiceHost};
 
-use super::{Act, Next, Offer, Owed, Scenes, Shell, copy};
+use super::{Act, Next, Offer, Owed, Scenes, Shell};
 use crate::platform::erase::{Page, Press, Screen};
 use crate::platform::settings_view::{GeneralDisplay, PrivacyDisplay, VoiceDisplay, VoicePress};
 use crate::platform::welcome_view::Detail;
@@ -143,6 +143,9 @@ impl Shell {
             }
             if self.page == Page::Welcome(Welcome::Connect) {
                 self.connections_welcome(Leave::HandOverSignIns);
+            }
+            if self.page == Page::Welcome(Welcome::Shortcut) {
+                self.grant_welcome_left();
             }
         }
         if page != Page::Hidden
@@ -351,7 +354,7 @@ impl Shell {
     }
 
     fn general_display(&self) -> GeneralDisplay {
-        copy::WORDS.with(|words| GeneralDisplay {
+        crate::words::with_catalog(|words| GeneralDisplay {
             login: self.login,
             ..GeneralDisplay::new(&self.prefs, words, self.tray.quit_action())
         })

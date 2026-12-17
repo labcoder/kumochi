@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use kumochi_protocol::constants::{DISPLAY_NAME, DOCUMENTS, HELP_URL, SOURCE_URL};
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::strings::Text;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     Accessible, IntoElement, ParentElement, Signal, Styled, open_url, px, signal, spawn, view, when,
@@ -13,6 +13,7 @@ use super::super::erase::Screen;
 use crate::ui::button::{Kind, action};
 use crate::ui::text::{caption, heading, muted};
 use crate::ui::theme::{Size, length};
+use crate::words::catalog;
 
 /// One of Kumochi's own documents, which the system opens from beside the executable. It is
 /// the only way to name what About opens: no path is ever passed in.
@@ -72,13 +73,13 @@ pub(super) fn content(
     screen: Signal<Screen>,
     open: impl Fn(Document) + Clone + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
-    let label = |text| Strings::english().get(text);
+    let strings = catalog();
+    let label = |text| catalog().get(text);
     let about = screen.with(|screen| screen.about);
     let link_failed = signal(false);
     let web = move |label: Text, url: &'static str| {
         action(
-            Strings::english().get(label),
+            catalog().get(label),
             Kind::Link,
             || false,
             move || {

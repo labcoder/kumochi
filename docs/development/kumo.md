@@ -412,10 +412,10 @@ flowchart LR
   program keeps it whole and clamps only what it covers. The five colours are the theme's
   `kumo-top`, `kumo-mid`, `kumo-floor`, `kumo-eye` and `kumo-shadow`, with Day's own mid,
   floor and shadow. The inner light's colour is the presenter's for the state, the same in both
-  looks.
-- **One uniform.** Every word goes to the program in one uniform, `w`, an array of 18: the
-  pose's eight in `Words::packed`'s order, the placement's five in `Place::packed`'s and the
-  palette's five. Each bound uniform is a binding the core resolves again when it changes. Since
+  looks. After them comes the ground, the theme's background, which a dimmed state fades toward.
+- **One uniform.** Every word goes to the program in one uniform, `w`, an array of 19: the
+  pose's eight in `Words::packed`'s order, the placement's five in `Place::packed`'s, the
+  palette's five and the ground. Each bound uniform is a binding the core resolves again when it changes. Since
   0.9 (nsh #4372) a changed uniform replaces its own entry and copies none of the others, but
   each binding still costs requests, so one binding is cheaper than eleven: before 0.9 a warmed
   Working step in the headless test went from 202 to 65 requests for memory with it, and at 0.9
@@ -462,10 +462,17 @@ flowchart LR
   (`on_error`, for the rest of that mount), Kumo is plain views: the silhouette in
   one tone, the pose's eyes and the word, still, with the same one deadline. Availability is read
   after the mount too, since Windows learns it has no GPU when its first shader mounts.
-- **Dimmed states.** Offline and Quiet dim the body and eyes, not their coverage. The shader's
-  body stays opaque inside the antialiased edge. Both paths mix cool grey into the body using
-  the pose's grey word, then scale body and eye RGB by brightness instead of fading the group.
+- **Dimmed states.** Offline and Quiet fade the body and eyes toward the ground, not their
+  coverage, so the card's edge never shows through them. The shader's body stays opaque inside
+  the antialiased edge. Both paths mix cool grey into the body using the pose's grey word, then
+  mix body and eye RGB toward the theme's background by 1 − opacity (the shader's `GROUND` word)
+  instead of fading the group. On Day that reads lighter, as a fade does, rather than darker.
   The shader takes its grey coefficients from the same values as the plain view.
+  shortcut: the theme's background is a proxy for the ground. Most of Kumo (about 37 of its 43
+  body points at the peek) sits above the card, over the desktop, which can be any colour, and
+  over Blurred glass only the tint matches the background, not the tint over blurred content.
+  #997's opaque contract decides it: a fade that showed the real ground would show the card's
+  edge through Kumo too.
 - **Warm-up on the chord.** A closed peek holds no shader view, so a shell at rest opens no
   shader device. The shortcut's key-down (`HoldKey::Warm`, told to the root as
   `Next::ChordDown`, never by an erasing shell or on the welcome, which refuse the chord's hold
@@ -562,7 +569,7 @@ display, the preset's grammar, Kumo and its trail inside the window at every sav
 1.0, 1.25 and 1.5 scale and 32, 48 and 64 points, the square's width and middle without a preset,
 and the smallest windows that hold the body, 66 points across and 46 down, where one point
 less shows the word alone. On Windows one more compiles the program and checks that it reads no
-clock and declares the one array of 18 words the view sends. Its first shader pixels and its
+clock and declares the one array of 19 words the view sends. Its first shader pixels and its
 presents are native rows.
 
 ## Reply expression facts

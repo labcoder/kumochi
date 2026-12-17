@@ -326,6 +326,7 @@ fn shown_address(address: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::words::catalog;
     use nsh_core::element::{Component, NoEvent, Root, Scope};
     use nsh_core::platform::InputModality;
     use nsh_core::tailwind::state;
@@ -346,10 +347,7 @@ mod tests {
             type Event = NoEvent;
 
             fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-                rich(
-                    computed(|| read("```\nx\n```")),
-                    &Rc::new(Strings::english()),
-                )
+                rich(computed(|| read("```\nx\n```")), &catalog())
             }
         }
 
@@ -409,7 +407,7 @@ mod tests {
                         false,
                     )
                 });
-                rich(document(body), &Rc::new(Strings::english()))
+                rich(document(body), &catalog())
             }
         }
 
@@ -473,7 +471,7 @@ mod tests {
         assert_eq!(shown_address(&exact), exact);
         assert_eq!(shown_address(&"é".repeat(81)), format!("{exact}…"));
         assert_eq!(shown_address(""), "");
-        let strings = Strings::english();
+        let strings = catalog();
         assert_eq!(strings.picture(""), "Picture");
         assert_eq!(strings.picture(" "), "Picture");
         assert_eq!(strings.picture("a cat"), "Picture: a cat");

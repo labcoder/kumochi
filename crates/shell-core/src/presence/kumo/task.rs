@@ -121,12 +121,18 @@ impl Attention {
             } => self.deleted(*thread, *last_run),
             LinkEvent::MainChatCleared {
                 thread,
-                outcome: ClearChatOutcome::Complete | ClearChatOutcome::CleanupPending { .. },
+                outcome:
+                    ClearChatOutcome::CleanupPending {
+                        last_run: Some(cutoff),
+                    },
                 ..
             } if let Some(last) = &mut self.last_run
                 && last.thread == *thread
+                && last.run <= *cutoff
                 && matches!(last.completion, Completion::ChatFailed(..)) =>
             {
+                // A terminal disk reply says nothing about which run it was for, so only the
+                // logical commit, with its cutoff, may retire a failed chat.
                 last.completion = Completion::Spent;
             }
             _ => {}

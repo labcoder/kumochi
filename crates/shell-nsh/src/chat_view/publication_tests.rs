@@ -8,10 +8,11 @@ use nsh_core::element::{Runtime, computed, create_root};
 
 use super::{Conversation, DEFAULT_ASSISTANT_NAME, RowKey};
 use crate::platform::shell::Shell;
+use crate::words::catalog;
 
 #[test]
 fn day_labels_use_the_events_offset_and_local_calendar_midnight() {
-    use super::{Day, Strings, date_label_on, day_at, local_day};
+    use super::{Day, date_label_on, day_at, local_day};
     use time::{Month, UtcDateTime, UtcOffset};
 
     let date_at = |utc: UtcDateTime| {
@@ -31,7 +32,7 @@ fn day_labels_use_the_events_offset_and_local_calendar_midnight() {
     assert_eq!(day_at(-1, |_| None), Day(-1));
     assert_eq!(local_day(i64::MIN), Day(-106_751_991_168));
 
-    let strings = Strings::english();
+    let strings = catalog();
     assert_eq!(date_label_on(Day(0), Day(0), &strings), "Today");
     assert_eq!(date_label_on(Day(-1), Day(0), &strings), "Yesterday");
     assert_eq!(date_label_on(Day(60), Day(0), &strings), "Mar 2, 1970");
@@ -60,6 +61,7 @@ fn settings(generation: u64, alias: &str) -> LinkEvent {
             shortcut: ShortcutView::Default,
             appearance: kumochi_protocol::message::AppearanceSettings::default(),
             warn_on_working_quit: true,
+            help_instructions: None,
         },
         answer: false,
     }

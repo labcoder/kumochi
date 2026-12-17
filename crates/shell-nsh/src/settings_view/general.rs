@@ -2,7 +2,8 @@
 
 use std::fmt;
 
-use kumochi_protocol::message::DockPosition;
+use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
+use kumochi_protocol::message::{DockPosition, MAX_HELP_CHARS};
 use kumochi_shell_core::settings::{DockPositionPicker, Field, Settings as Prefs};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
@@ -26,12 +27,16 @@ use crate::ui::setting::{row, title};
 use crate::ui::switch::switch;
 use crate::ui::text::caption;
 use crate::ui::theme::{LiveAppearance, text_input};
+use crate::words::catalog;
 
 /// What General shows, read from the shared settings each time the screen is made.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct GeneralDisplay {
     pub(crate) assistant: NameDisplay,
     pub(crate) user: NameDisplay,
+    /// The saved assistant name, for the help box's label, which is never hard-coded.
+    pub(crate) assistant_saved: String,
+    pub(crate) help: NameDisplay,
     pub(crate) position: Option<usize>,
     pub(crate) nearest_position: Option<Text>,
     pub(crate) position_notice: Option<Text>,
@@ -103,9 +108,19 @@ impl GeneralDisplay {
             Some(DockPositionPicker::Custom { nearest }) => (None, Some(nearest)),
             None => (None, None),
         };
+        let (help_saving, help_error) = prefs.help_status(words);
         Self {
             assistant: name(Field::Assistant),
             user: name(Field::User),
+            assistant_saved: prefs.view().map_or_else(
+                || DEFAULT_ASSISTANT_NAME.to_owned(),
+                |view| view.assistant_name.as_str().to_owned(),
+            ),
+            help: NameDisplay {
+                value: prefs.help_value().to_owned(),
+                saving: help_saving.is_some(),
+                status: help_saving.or(help_error),
+            },
             position,
             nearest_position,
             position_notice: prefs.dock_notice(),
@@ -134,6 +149,7 @@ impl fmt::Debug for GeneralDisplay {
         f.debug_struct("GeneralDisplay")
             .field("assistant_len", &self.assistant.value.len())
             .field("user_len", &self.user.value.len())
+            .field("help_len", &self.help.value.len())
             .field("position", &self.position)
             .field("nearest_position", &self.nearest_position)
             .field("position_notice", &self.position_notice)
@@ -144,6 +160,7 @@ impl fmt::Debug for GeneralDisplay {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum GeneralPress {
     Name(Field, NameInput),
+    Help(HelpInput),
     Position(DockPosition),
     Quit,
     CancelQuit(Ticket),
@@ -151,6 +168,24 @@ pub(crate) enum GeneralPress {
     OpenAtLogin(bool),
     /// General shows: read the system's sign-in entry again, since Startup apps can change it.
     ReadLogin,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum HelpInput {
+    /// The box's whole new text.
+    Change(String),
+    /// Enter or leaving the box.
+    Save,
+}
+
+/// Kinds and lengths only: the instructions are the user's.
+impl fmt::Debug for HelpInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Change(text) => write!(f, "Change(len {})", text.len()),
+            Self::Save => f.write_str("Save"),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -169,6 +204,7 @@ impl fmt::Debug for GeneralPress {
                 write!(f, "Name({field:?}, Change(len {}))", text.len())
             }
             Self::Name(field, NameInput::Save) => write!(f, "Name({field:?}, Save)"),
+            Self::Help(input) => write!(f, "Help({input:?})"),
             Self::Position(position) => write!(f, "Position({position:?})"),
             Self::Quit => f.write_str("Quit"),
             Self::CancelQuit(_) => f.write_str("CancelQuit"),
@@ -187,7 +223,7 @@ pub(super) fn content(
     preference: impl Fn(u64, PreferencePress) + Clone + 'static,
     focus_general: impl Fn() + Clone + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let save = {
         let preference = preference.clone();
         move |change| {
@@ -208,6 +244,7 @@ pub(super) fn content(
         .child(title(strings.get(Text::General)))
         .child(name(screen, Field::Assistant, press.clone()))
         .child(name(screen, Field::User, press.clone()))
+        .child(help(screen, press.clone()))
         .child(language())
         .child(position(screen, press.clone()))
         .child(super::frame_rate(screen, appearance, save))
@@ -250,7 +287,7 @@ fn name(
     field: Field,
     press: impl Fn(GeneralPress) + Clone + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let label = strings.get(match field {
         Field::Assistant => Text::SettingsKumoName,
         Field::User => Text::UserName,
@@ -290,9 +327,59 @@ fn name(
     })
 }
 
+/// The one free-text help box, saved like a name but several lines long and bounded.
+fn help(
+    screen: Signal<Screen>,
+    press: impl Fn(GeneralPress) + Clone + 'static,
+) -> impl IntoElement {
+    let label = move || {
+        let assistant = screen.with(|s| s.general.assistant_saved.clone());
+        catalog().with_names(Text::SettingsHelpInstructions, &assistant)
+    };
+    let hint = move || {
+        let assistant = screen.with(|s| s.general.assistant_saved.clone());
+        catalog().with_names(Text::SettingsHelpInstructionsHint, &assistant)
+    };
+    let shown = computed(move || screen.with(|s| s.general.help.clone()));
+    let offline = move || screen.with(|s| s.appearance_generation.is_none());
+    let notes = view()
+        .child(caption(hint))
+        .child(caption(move || {
+            let text = &shown.get().value;
+            catalog().help_count(text.chars().count(), MAX_HELP_CHARS)
+        }))
+        .child(
+            view()
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .child(super::line(move || shown.get().status)),
+        );
+    let change = press.clone();
+    let submit = press;
+    row(label, notes, move |notes| {
+        text_input()
+            .label(label)
+            .multiline(true)
+            .max_length(u32::try_from(MAX_HELP_CHARS).expect("the bound fits u32"))
+            .readonly(move || offline() || shown.get().saving)
+            .value(move || shown.get().value)
+            .on_change(move |text: &str| {
+                change(GeneralPress::Help(HelpInput::Change(text.to_owned())));
+            })
+            .on_blur(move || submit(GeneralPress::Help(HelpInput::Save)))
+            .accessibility_described_by(move || Some(notes))
+            .w(px(280.0))
+            .h(px(88.0))
+            .p(px(8.0))
+            .rounded_md()
+            .border_1()
+            .border_color(|| theme().input)
+            .focus_visible(focus_ring)
+    })
+}
+
 /// English is the only language yet, so the list holds it alone and choosing saves nothing.
 fn language() -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let label = strings.get(Text::OnboardingLanguage);
     row(label.clone(), view(), move |_| {
         dropdown(
@@ -307,7 +394,7 @@ fn language() -> impl IntoElement {
 }
 
 fn position(screen: Signal<Screen>, press: impl Fn(GeneralPress) + 'static) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let label = strings.get(Text::SettingsBarPosition);
     let custom = strings.get(Text::SettingsBarPositionCustom);
     let options: Vec<_> = Prefs::dock_position_options().collect();
@@ -325,11 +412,7 @@ fn position(screen: Signal<Screen>, press: impl Fn(GeneralPress) + 'static) -> i
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)
                 .child(super::line(move || {
-                    screen.with(|s| {
-                        s.general
-                            .position_notice
-                            .map(|text| Strings::english().get(text))
-                    })
+                    screen.with(|s| s.general.position_notice.map(|text| catalog().get(text)))
                 })),
         );
     row(label.clone(), notes, move |notes| {
@@ -355,7 +438,7 @@ fn open_at_login(
     screen: Signal<Screen>,
     press: impl Fn(GeneralPress) + 'static,
 ) -> impl IntoElement {
-    let label = Strings::english().get(Text::SettingsOpenAtLogin);
+    let label = catalog().get(Text::SettingsOpenAtLogin);
     let shown = computed(move || screen.with(|s| s.general.login.preference()));
     let unavailable = move || {
         let shown = shown.get();
@@ -387,7 +470,7 @@ fn quit_warning(
     screen: Signal<Screen>,
     press: impl Fn(GeneralPress) + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let label = strings.get(Text::SettingsWorkingQuitWarning);
     let shown = computed(move || screen.with(|s| s.general.quit_warning.clone()));
     let unavailable =
@@ -494,10 +577,17 @@ mod tests {
         let display = GeneralDisplay {
             assistant: name(),
             user: name(),
+            assistant_saved: MARK.to_owned(),
+            help: name(),
             ..GeneralDisplay::default()
         };
         let press = GeneralPress::Name(Field::User, NameInput::Change(MARK.to_owned()));
-        for text in [format!("{display:?}"), format!("{press:?}")] {
+        let help = GeneralPress::Help(HelpInput::Change(MARK.to_owned()));
+        for text in [
+            format!("{display:?}"),
+            format!("{press:?}"),
+            format!("{help:?}"),
+        ] {
             assert!(!text.contains(MARK), "{text}");
             assert!(
                 !text

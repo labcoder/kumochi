@@ -75,6 +75,30 @@ including in `SpokenRepliesDefaulted`; these snapshots are only exchanged betwee
 builds. The tap still keeps only the settings messages' names and lengths, so existing KTAP
 recordings remain readable without a format change.
 
+## Help instructions
+
+`config.toml` stores one optional top-level `help_instructions` string: the person's own words
+on how the assistant should help them, from Settings → General's **How Kumo should help** box.
+The label names the assistant from the current settings view (the default name in the constants
+file when none is read yet), so a rename shows there too, and the wording comes from the locale.
+
+`HelpInstructions` (protocol) bounds it at `MAX_HELP_CHARS`, 2000 characters [guess]: a page is
+long enough for a language, a tone and a few rules, and short enough to ride every round of a
+request without crowding the conversation's bound. Several lines are allowed: CRLF and CR become
+line breaks, and every other control character besides line breaks and tabs is refused. The native field refuses more at the bound and the row
+shows a live count, so the limit is visible before a save. An empty box saves as no
+instructions: the key is removed, and requests carry nothing. `SetHelpInstructions` appends
+tag 23, and its optional text follows `warn_on_working_quit` in `SettingsView`. An older brain
+ends the connection on the unknown tag rather than misreading it, and the matched-build
+handshake already refuses a mixed pair.
+
+The brain reads it with the names when a run starts, and `context::build` appends it to the
+instructions of every conversation request, as the person's own block, framed under the app's
+rules and closed before any rule the app appends after it. Every engine carries it because each
+one sends the same built `ModelRequest`. Title and summary jobs build their own prompts, so they
+don't carry it. It never reaches a log: its `Debug` prints a length, and `config.toml` values are
+never logged.
+
 ## Stored shortcut
 
 `config.toml` can store one optional `[shortcut]` table with a `modifiers` bit mask and an
@@ -438,6 +462,7 @@ than growing the window with the text. The existing Settings content region owns
 | `[voice] stt_unload` | `kept`, `15m` or `1h` | `kept` |
 | `[voice] hold_to_talk` | boolean | `true` |
 | `[voice] show_screen` | boolean | `true`, or `false` when `screen_holds` was refused |
+| `help_instructions` | free text, 1–2000 characters, several lines | absent (none) |
 
 **An along-edge dock position** is stored as `[dock_position.along]` with an `edge` string
 (`top`, `bottom`, `left` or `right`) and an integer `permille` from 0 through 1000.
@@ -472,14 +497,15 @@ Missing `hold_to_talk` uses the named on-by-default choice; a present value of t
 fails closed to off without rewriting the file. Its setter changes no other voice preference.
 
 `show_screen` is whether a hold may also show the model a picture of the screen, taken when the
-hold is released. `SetShowScreen` saves it. It has its own key so that `screen_holds`, a choice
-about the window under the pointer, is never read as consent to the whole screen. A file
-without `show_screen` reads as `DEFAULT_SHOW_SCREEN`, on, with one exception: someone who
-refused the window's picture isn't switched to the whole screen unasked, so a `screen_holds`
-that is stored off, or isn't a boolean and so reads as off, makes a missing `show_screen` off
-too. A value of the wrong type reads as off, and so does a file that can't be read. The Privacy
-tab's checkbox sends the op (`presence/settings/privacy.rs`); `screen_holds` keeps its key, and
-no interface sets it any more. `ScreenHolds` speaks for `show_screen`
+hold is released. `SetShowScreen` saves it. A press the link can't take keeps the saved value and
+shows the row's unavailable line, which a new press replaces and a disconnect clears. It has
+its own key so that `screen_holds`, a choice about the window under the pointer, is never read
+as consent to the whole screen. A file without `show_screen` reads as `DEFAULT_SHOW_SCREEN`, on,
+with one exception: someone who refused the window's picture isn't switched to the whole screen
+unasked, so a `screen_holds` that is stored off, or isn't a boolean and so reads as off, makes a
+missing `show_screen` off too. A value of the wrong type reads as off, and so does a file that
+can't be read. The Privacy tab's checkbox sends the op (`presence/settings/privacy.rs`);
+`screen_holds` keeps its key, and no interface sets it any more. `ScreenHolds` speaks for `show_screen`
 ([ipc](ipc.md#screen-holds)). The brain checks it when a screen hold is recognized, released and run, and turning it
 off withdraws every run's screen picture ([engines](engines.md)). `screen_holds` withdraws
 nothing.
@@ -624,8 +650,13 @@ handles it with `ms-settings:privacy-microphone`, the Mac with System Settings' 
 (`privacy::open_microphone` in shell-core), each after reading access afresh. Both hosts fill the
 row through shell-nsh's `platform/microphones.rs`, which maps a non-prompting access read and the
 device list onto one `Observation`: only a denial blocks, only an allowed read verifies access,
-and a list that fails is unknown, never absent. The Mac's row stays off (`Aids::MICROPHONES`)
-until its capture can run a check. Choosing a microphone is a local host action. Play requests the single Juniper sample from the host only when Talking back is
+and a list that fails is unknown, never absent. A permission never asked for (the Mac's
+undetermined) lists the devices and says Kumochi hasn't asked for microphone access yet; only
+a failed check says access couldn't be checked. On the Mac, a permission macOS can't read (before
+macOS 14, or an undocumented value) is unsupported, not blocked. The dispatcher runs this work only
+where `Aids::MICROPHONES` is on, and each backend names its Blocked button (`MICROPHONE_SETTINGS`).
+Welcome's Check microphone needs a listed microphone and a system whose capture runs
+(`MicOwner::CAPTURES`), so the Mac lists microphones but offers no check until its capture lands. Choosing a microphone is a local host action. Play requests the single Juniper sample from the host only when Talking back is
 ready and playback is available, independently of Speak answers aloud. These typed host
 actions do not prompt, enumerate devices, open Settings or play audio in `shell-core`.
 The NativeShell mount owns those adapters, including keeping device work and playback off

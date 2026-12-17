@@ -4,7 +4,7 @@ use kumochi_protocol::message::{PartState, SttUnload, UserError};
 use kumochi_shell_core::settings::{
     STT_UNLOAD_OPTIONS, VoiceAction, VoiceIntent, VoiceModel, VoicePreference, VoiceSection,
 };
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::strings::Text;
 use nsh_base::{progress, theme};
 use nsh_core::element::{
     Accessible as _, ElementRef, ElementTarget, IntoElement, ParentElement, Signal, Styled,
@@ -17,11 +17,13 @@ use super::super::shell::voice_settings::{
     MicrophoneView, Observation, SampleView, welcome_offers,
 };
 use super::{Mode, line};
+use crate::platform::{Aids as _, Os};
 use crate::ui::button::{Kind, action, action_button, compact};
 use crate::ui::dropdown::dropdown;
 use crate::ui::setting::{action_strip, row, title};
 use crate::ui::switch::switch;
 use crate::ui::text::caption;
+use crate::words::catalog;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VoicePress {
@@ -213,12 +215,13 @@ impl VoiceDisplay {
                         id: MicrophoneId::new("usb").expect("a valid id"),
                         name: "USB".to_owned(),
                     }]),
-                    access_unverified: false,
+                    access: kumochi_shell_core::settings::MicrophoneAccess::Allowed,
                 },
                 revision: 1,
                 selected: None,
                 busy: false,
                 failed: false,
+                captures: true,
             },
             speak_answers: on(),
             speak_restart_needed: false,
@@ -239,7 +242,7 @@ pub(super) fn content(
     press: impl Fn(VoicePress) + Clone + 'static,
     mode: Mode,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let listen = press.clone();
     let speak = press.clone();
     let hearing = press.clone();
@@ -421,7 +424,7 @@ fn microphone_check(
                 check.notice.map(local).or_else(|| {
                     check.heard.then(|| {
                         screen.with(|s| {
-                            Strings::english().with_names(Text::OnboardingVoiceHeard, &s.assistant)
+                            catalog().with_names(Text::OnboardingVoiceHeard, &s.assistant)
                         })
                     })
                 })
@@ -485,7 +488,7 @@ fn microphone(
             Some((revision, Observation::Blocked)) => {
                 let press = press.clone();
                 action(
-                    local(Text::VoiceMicrophoneOpenWindowsSettings),
+                    local(Os::MICROPHONE_SETTINGS),
                     Kind::Secondary,
                     disabled,
                     move || press(VoicePress::MicrophonePrivacy(revision)),
@@ -516,14 +519,14 @@ fn microphone_item(place: usize) -> Option<usize> {
 }
 
 fn local(text: Text) -> String {
-    Strings::english().get(text)
+    catalog().get(text)
 }
 
 pub(super) fn feedback<T>(value: &Preference<T>) -> Option<String> {
     if value.pending {
         Some(local(Text::SettingsSaving))
     } else if let Some(error) = &value.error {
-        Some(Strings::english().error(error))
+        Some(catalog().error(error))
     } else {
         value.send_error.map(local)
     }
@@ -577,7 +580,7 @@ fn model(
     let summary = computed(move || {
         read_model().map(|m| {
             if m.supported {
-                Strings::english().voice_model_line(does, m.status, m.bytes)
+                catalog().voice_model_line(does, m.status, m.bytes)
             } else {
                 local(m.status)
             }
@@ -611,7 +614,7 @@ fn model(
                 m.request_error
                     .as_ref()
                     .or(m.failure.as_ref())
-                    .map(|error| Strings::english().error(error))
+                    .map(|error| catalog().error(error))
                     .or_else(|| m.notice.map(local))
             })
         }));
@@ -749,12 +752,13 @@ mod tests {
                             id: id("usb"),
                             name: "USB".to_owned(),
                         }]),
-                        access_unverified: false,
+                        access: kumochi_shell_core::settings::MicrophoneAccess::Allowed,
                     },
                     revision: 1,
                     selected: Some(id("gone")),
                     busy: false,
                     failed: false,
+                    captures: true,
                 },
                 speak_answers: Preference::default(),
                 speak_restart_needed: false,
@@ -1054,10 +1058,15 @@ mod tests {
             for words in [
                 "Speech input isn’t available in this build.",
                 "Spoken replies aren’t available in this build.",
-                "Microphone access isn’t available in this build.",
             ] {
                 text_id(&items, words);
             }
+            // The Mac's microphone row is on: before its first read, it hasn't been checked.
+            text_id(&items, "Microphone access could not be checked.");
+            assert!(!items.iter().any(|item| matches!(
+                item,
+                MountItem::Text { text, .. } if &*text.text == "Microphone access isn’t available in this build."
+            )));
             for key in [Text::VoiceUse, Text::SpeakAnswersAloud] {
                 let (_, switch) = control(&items, &local(key));
                 assert_eq!(switch.state.checked, Some(Checked::True));

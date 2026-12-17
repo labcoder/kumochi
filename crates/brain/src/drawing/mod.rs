@@ -636,6 +636,7 @@ impl Drawing {
                 cut,
             } => {
                 if self.committed_by(run, scene, index, &mut out) {
+                    tracing::warn!(?reason, "the shell couldn't prepare a step");
                     self.refusal_heard(run, scene, &cut);
                     self.replacement_failed(scene, &mut out);
                     self.refused(scene, index, &scenes::failure(reason, &cut));

@@ -2,7 +2,7 @@
 
 use kumochi_protocol::message::{RepoName, VERIFICATION_URI};
 use kumochi_shell_core::connections::{Action, ActionKind, Line, Provider, RepoChoices, Row};
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::strings::Text;
 use nsh_base::{dialog, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
@@ -19,6 +19,7 @@ use crate::ui::dropdown::dropdown;
 use crate::ui::setting::{action_strip, title};
 use crate::ui::text::{body, heading, muted};
 use crate::ui::theme::length;
+use crate::words::catalog;
 
 #[path = "connections_view/inline.rs"]
 mod inline;
@@ -78,7 +79,7 @@ impl Mount {
         send: impl Fn(Input) + Clone + 'static,
         mode: Mode,
     ) -> impl IntoElement {
-        let strings = Strings::english();
+        let strings = catalog();
         let manage = mode == Mode::Settings;
         let key_mount = nsh_core::element::stored(None);
         let exposed = computed(move || active() && self.consent.get().is_none());
@@ -217,7 +218,7 @@ impl Mount {
 }
 
 fn provider_row(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let provider = row.provider;
     view()
         .gap(|| px(length(Size::GapCard, 6.0)))
@@ -243,7 +244,7 @@ fn provider_row(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) ->
 }
 
 fn actions(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let provider = row.provider;
     action_strip().children(row.actions.into_iter().map(|item| {
         let label = strings.get(item.label());
@@ -271,7 +272,7 @@ fn github_details(
     settings: Settings,
     choose: impl Fn(RepoChoices, RepoName) + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let (choices, challenge) = settings
         .connections
         .with(|p| (p.repo_choices.clone(), p.challenge.clone()));
@@ -306,11 +307,11 @@ fn github_details(
                         .accessibility_live_region(|| LiveRegion::Polite)
                         .child(when(
                             move || settings.copy_failed.get() == Some(challenge.expires),
-                            || muted(Strings::english().get(Text::ConnectionCopyFailed)),
+                            || muted(catalog().get(Text::ConnectionCopyFailed)),
                         ))
                         .child(when(
                             move || link_failed.get(),
-                            || muted(Strings::english().get(Text::AboutOpenFailed)),
+                            || muted(catalog().get(Text::AboutOpenFailed)),
                         )),
                 )
         }))
@@ -349,7 +350,7 @@ fn confirm(
     cancel: impl Fn() + Clone + 'static,
     disconnect: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let title = strings.get(Text::ConnectionDisconnectTitle);
     let cancel_name = strings.get(Text::AccountDialogCancel);
     let disconnect_name = strings.get(Text::ConnectionDisconnect);

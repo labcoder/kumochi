@@ -11,9 +11,9 @@ use std::sync::atomic::AtomicU8;
 use kumochi_protocol::constants::{
     AUTHORITY_FILE, CONFIG_FILE, DATA_DIR, SESSION_LOCK, STORE_FILE,
 };
-use kumochi_protocol::message::{
-    ControlToBrain, ControlToShell, DataToBrain, Phase, RunId, ScreenChoice,
-};
+use kumochi_protocol::message::{ControlToBrain, ControlToShell};
+#[cfg(target_os = "macos")]
+use kumochi_protocol::message::{DataToBrain, Phase, RunId, ScreenChoice};
 
 use super::admit_tests::{Item, inherited, parent};
 use super::tests::{SHORT, bounded, by};
@@ -200,6 +200,8 @@ async fn custody_holds_its_lock_through_the_item_delete_after_the_stages_drop() 
 /// `logs`, holds the fixed start line, and holds a marker planted in the prompt, the Support
 /// folder's path and the model's streamed text nowhere, as text or as bytes. Runs alone in a
 /// child, since it installs the process's logger.
+// The isolated child it needs is the Mac's.
+#[cfg(target_os = "macos")]
 #[tokio::test]
 #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
 async fn the_brain_log_names_no_prompt_path_or_token() {
@@ -208,7 +210,7 @@ async fn the_brain_log_names_no_prompt_path_or_token() {
     use crate::test_support::{SENTINEL, assert_no_preview, ran_in_child};
 
     if ran_in_child(
-        "platform::macos::pair::custody_tests::the_brain_log_names_no_prompt_path_or_token",
+        "platform::unix::pair::custody_tests::the_brain_log_names_no_prompt_path_or_token",
     ) {
         return;
     }

@@ -49,6 +49,7 @@ fn snapshot() -> RunSnapshot {
         user: None,
         choice: None,
         connection: ConnectionTag(0),
+        help_instructions: None,
     }
 }
 

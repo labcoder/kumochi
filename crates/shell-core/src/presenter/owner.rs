@@ -188,6 +188,13 @@ pub fn scene_effects_at<P: Port>(
                             | ControlToBrain::StepFailed { .. }
                             | ControlToBrain::SceneFailed { .. }
                     );
+                match &message {
+                    ControlToBrain::StepFailed { reason, .. } => {
+                        tracing::warn!(?reason, "a step couldn't be prepared");
+                    }
+                    ControlToBrain::SceneFailed { .. } => tracing::warn!("a scene failed"),
+                    _ => {}
+                }
                 let sent = p.send_stop(message);
                 if !sent {
                     // A refused control already ended the session (`send_stop`), off this thread.

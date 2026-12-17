@@ -5,12 +5,13 @@ use kumochi_protocol::message::{EventId, RepeatHow, RunId, ThreadId};
 use kumochi_shell_core::custody::{Offer, Pressed, SlotKey, Ticket};
 use kumochi_shell_core::presence::typing;
 use kumochi_shell_core::runs::{CarryOn, Claimed, Refused, RepeatRefusal, Target, TaskReplacement};
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::strings::Text;
 
 use super::super::Shell;
 use super::Visit;
 use super::boxed::{kept, refusal};
 use super::compose::Question;
+use crate::words::catalog;
 
 /// The control a canned press came from: where its refusal shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +29,13 @@ pub(super) enum Act {
     CarryOn(ThreadId, CarryOn),
     /// The repeat `Runs` holds asked.
     Repeat,
+}
+
+impl Act {
+    /// Whether this is a message's repeat, which never stops a task.
+    fn repeats(&self) -> bool {
+        matches!(self, Self::Repeat)
+    }
 }
 
 /// A canned press the pump holds while it waits for its pair or while its question shows.
@@ -232,6 +240,7 @@ impl Shell {
         let facts = m.runs.facts(admission, &[]);
         let custody = &mut m.compose.boxes.custody;
         let (pressed, consent) = match how {
+            How::Fresh if canned.act.repeats() => (custody.press_repeat(slot, &facts), None),
             How::Fresh => (custody.press_canned(slot, &facts), None),
             How::Resume(ticket) => (custody.resume_canned(ticket, &facts), None),
             How::Confirm(offer, replacement) => {
@@ -239,7 +248,7 @@ impl Shell {
             }
         };
         let words = match canned.act {
-            Act::CarryOn(..) => Strings::english().get(Text::TaskCarryOnWords),
+            Act::CarryOn(..) => catalog().get(Text::TaskCarryOnWords),
             Act::Repeat => String::new(),
         };
         match pressed {
@@ -249,8 +258,7 @@ impl Shell {
                     Act::Repeat => {
                         m.project();
                         let offered = (m.runs.repeat_asked()).and_then(|e| m.member().1.offered(e));
-                        let confirmed = permit.replaces();
-                        Some(Claimed::Repeat { offered, confirmed })
+                        Some(Claimed::Repeat { offered })
                     }
                     Act::CarryOn(thread, action) => {
                         (m.carry_on_row(thread).cloned()).map(|task| Claimed::CarryOn {

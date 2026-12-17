@@ -24,6 +24,9 @@ pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     move_file(from, to, MOVEFILE_REPLACE_EXISTING)
 }
 
+/// Whether this host can replace the store's file, which a purge's swap needs.
+pub const STORE_SWAP: bool = true;
+
 /// Moves a flushed sibling into an empty destination without replacement or a copy fallback. A
 /// scanner or indexer that opens the new file blocks the move while it reads, so that is waited
 /// out for about a second.
@@ -61,6 +64,14 @@ pub(crate) fn create_new_file(path: &Path) -> io::Result<()> {
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
         .map(drop)
+}
+
+/// Gives the file at `from` the second name `to`, never over a name already there.
+///
+/// # Errors
+/// Fails as `std::fs::hard_link` does, with `AlreadyExists` when `to` is there.
+pub(crate) fn link_file(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::hard_link(from, to)
 }
 
 /// Removes the file at `path`, or the link there.

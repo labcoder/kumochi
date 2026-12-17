@@ -36,7 +36,7 @@ pub(crate) mod voice;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::future::poll_fn;
+use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::time::Duration;
@@ -60,8 +60,8 @@ use crate::connections::account::Input as AccountInput;
 use crate::context::{ConnectionTag, Origin, RunSnapshot};
 use crate::coordinator::{Availability, Ready};
 use crate::coordinator::{
-    BuildContext, BuildKey, Coordinator, Effect, Input, JobKey, JobKind, LeaseId, SendKey, StoreOp,
-    Synthesized,
+    BuildContext, BuildKey, Coordinator, Effect, Input, JobKey, JobKind, LeaseId, MainChatStored,
+    SendKey, StoreOp, Synthesized,
 };
 use crate::engines::responses::AccessAsk;
 use crate::engines::{self, Answer, Asks, Cancel, Engine, SendGate, SendLease};
@@ -678,89 +678,97 @@ impl Brain {
     /// stage starts a budget of its own. Only a committed clear with every delete done is a
     /// complete quit; otherwise the scenes, or a thread whose delete didn't commit, come back at
     /// the next start, as after a crash. Reports what each later stage was seen to do.
-    pub(crate) async fn quit(mut self, deadline: Instant) -> Shutdown {
-        self.settings_owed = Some(settings::Owed::default());
-        self.local.cancel_check();
-        if !self.signing_out() {
-            self.claude.stop();
-        }
-        self.offline(Input::ShellLost);
-        self.voice_quit();
-        self.pump_settings_offline();
-        let filing_in_time = self.finish_filing(deadline).await;
-        #[cfg(test)]
-        self.observer.send(Seen::QuitDraining).ok();
-        let mut undeleted = self.coordinator.refused_delete();
-        let cleared = tokio::time::timeout_at(deadline, async {
-            while self.coordinator.ending_runs() > 0
-                || self.coordinator.clears_in_flight()
-                || self.coordinator.deletes_pending()
-                || self.coordinator.drawing_in_flight()
-            {
-                let Some(input) = self.inputs.recv().await else {
-                    return false;
-                };
-                // Latched before the answer settles its delete, so an emptied list can't pass
-                // for success.
-                undeleted |= matches!(
-                    input,
-                    Input::Deleted {
-                        outcome: Deleted::NotHidden,
-                        ..
-                    } | Input::MainChatStored {
-                        outcome: ClearChatOutcome::Busy | ClearChatOutcome::Failed,
-                        ..
-                    }
-                );
-                self.offline(input);
+    ///
+    /// Boxed once here: the future owns the whole brain, and every inline await of it trips
+    /// clippy's large-future lint and copies that state into each caller's frame.
+    pub(crate) fn quit(
+        mut self,
+        deadline: Instant,
+    ) -> Pin<Box<dyn Future<Output = Shutdown> + Send>> {
+        Box::pin(async move {
+            self.settings_owed = Some(settings::Owed::default());
+            self.local.cancel_check();
+            if !self.signing_out() {
+                self.claude.stop();
             }
-            self.offline(Input::ClearVisible);
-            while self.coordinator.clears_in_flight() || self.coordinator.drawing_in_flight() {
-                let Some(input) = self.inputs.recv().await else {
-                    return false;
-                };
-                let failed = matches!(input, Input::ScenesCleared { ok: false, .. });
-                self.offline(input);
-                if failed {
-                    return false;
+            self.offline(Input::ShellLost);
+            self.voice_quit();
+            self.pump_settings_offline();
+            let filing_in_time = self.finish_filing(deadline).await;
+            #[cfg(test)]
+            self.observer.send(Seen::QuitDraining).ok();
+            let mut undeleted = self.coordinator.refused_delete();
+            let cleared = tokio::time::timeout_at(deadline, async {
+                while self.coordinator.ending_runs() > 0
+                    || self.coordinator.clears_in_flight()
+                    || self.coordinator.deletes_pending()
+                    || self.coordinator.drawing_in_flight()
+                {
+                    let Some(input) = self.inputs.recv().await else {
+                        return false;
+                    };
+                    // Latched before the answer settles its delete, so an emptied list can't pass
+                    // for success.
+                    undeleted |= matches!(
+                        input,
+                        Input::Deleted {
+                            outcome: Deleted::NotHidden,
+                            ..
+                        } | Input::MainChatStored {
+                            outcome: MainChatStored::Busy | MainChatStored::Failed,
+                            ..
+                        }
+                    );
+                    self.offline(input);
                 }
+                self.offline(Input::ClearVisible);
+                while self.coordinator.clears_in_flight() || self.coordinator.drawing_in_flight() {
+                    let Some(input) = self.inputs.recv().await else {
+                        return false;
+                    };
+                    let failed = matches!(input, Input::ScenesCleared { ok: false, .. });
+                    self.offline(input);
+                    if failed {
+                        return false;
+                    }
+                }
+                self.coordinator.settled()
+                    && !self.coordinator.deletes_pending()
+                    && self.coordinator.drawing_available()
+            })
+            .await
+            .unwrap_or(false);
+            let store = self.close_store(deadline).await;
+            let settings = self.drain_settings_by(deadline).await;
+            // The sign-outs' cap is their own; what's left closes in its usual time after them.
+            let deadline = if self.signing_out() {
+                self.finish_sign_outs().await;
+                deadline.max(Instant::now() + close_wait())
+            } else {
+                deadline
+            };
+            let claude = self.close_claude(deadline).await;
+            let account = self
+                .account
+                .close(deadline, Instant::now() + REFRESH_WAIT)
+                .await;
+            let quit = if cleared && !undeleted && filing_in_time {
+                Quit::Complete
+            } else {
+                tracing::warn!(
+                    undeleted,
+                    "the quit was incomplete; what it didn't clear or delete comes back at the next start"
+                );
+                Quit::Incomplete
+            };
+            Shutdown {
+                quit: Some(quit),
+                store,
+                settings,
+                claude,
+                account,
             }
-            self.coordinator.settled()
-                && !self.coordinator.deletes_pending()
-                && self.coordinator.drawing_available()
         })
-        .await
-        .unwrap_or(false);
-        let store = self.close_store(deadline).await;
-        let settings = self.drain_settings_by(deadline).await;
-        // The sign-outs' cap is their own; what's left closes in its usual time after them.
-        let deadline = if self.signing_out() {
-            self.finish_sign_outs().await;
-            deadline.max(Instant::now() + close_wait())
-        } else {
-            deadline
-        };
-        let claude = self.close_claude(deadline).await;
-        let account = self
-            .account
-            .close(deadline, Instant::now() + REFRESH_WAIT)
-            .await;
-        let quit = if cleared && !undeleted && filing_in_time {
-            Quit::Complete
-        } else {
-            tracing::warn!(
-                undeleted,
-                "the quit was incomplete; what it didn't clear or delete comes back at the next start"
-            );
-            Quit::Incomplete
-        };
-        Shutdown {
-            quit: Some(quit),
-            store,
-            settings,
-            claude,
-            account,
-        }
     }
 
     /// Lets runs that ended reach the store, then lets its queued writes finish. Each wait is
@@ -963,6 +971,15 @@ impl Brain {
                     })]
                 });
             }
+            Input::MainChatUnsupported { key, thread } => {
+                return (key.epoch == self.epoch).then(|| {
+                    vec![Effect::Control(ControlToShell::MainChatCleared {
+                        request: key.request,
+                        thread,
+                        outcome: ClearChatOutcome::CleanupUnsupported,
+                    })]
+                });
+            }
             Input::IssueWritten { serial, reply } => {
                 return Some(self.issue_written(serial, reply));
             }
@@ -994,7 +1011,7 @@ impl Brain {
         if matches!(
             input,
             Input::MainChatStored {
-                outcome: ClearChatOutcome::CleanupPending { .. },
+                outcome: MainChatStored::Committed { .. },
                 ..
             }
         ) {
@@ -1936,6 +1953,7 @@ impl Brain {
             origin,
             assistant: view.assistant_name.clone(),
             user: view.user_name.clone(),
+            help_instructions: view.help_instructions.clone(),
             choice,
             // shortcut: a job records no connection yet; 13b tags it with the one it used.
             connection: ConnectionTag(0),
@@ -2419,11 +2437,6 @@ async fn read_data<const WATCH_FATAL: bool>(
                 | DataToBrain::AskAbout { .. },
             )) if !Registration::admits(registration) => {
                 return Ended::Broken("turn before queued audio registration");
-            }
-            Ok(Some(DataToBrain::AskAbout { .. } | DataToBrain::Repeat { .. }))
-                if registration.is_some() =>
-            {
-                return Ended::Broken("non-Plain queued turn");
             }
             Ok(Some(DataToBrain::TextSubmit {
                 turn,

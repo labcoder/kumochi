@@ -11,10 +11,7 @@ use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::strings::{Strings, Text};
 
 use super::{KeysLoss, KeysRole, KeysState, LinkState, Offer, Session, Settings};
-
-thread_local! {
-    pub(super) static WORDS: Strings = Strings::english();
-}
+use crate::words::with_catalog;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct PeekCopy {
@@ -81,7 +78,7 @@ impl PeekCopy {
     }
 
     pub(crate) fn preset(mood: Mood) -> Self {
-        WORDS.with(|words| {
+        with_catalog(|words| {
             let task = words.get(Text::PeekExampleTask);
             let model = words.get(Text::PeekExampleModel);
             let glance = if mood == Mood::Offline {
@@ -363,7 +360,7 @@ impl<'a> Key<'a> {
 
     /// The status alone, without the task it may name: what a screen reader hears unasked.
     pub(super) fn status(&self) -> String {
-        WORDS.with(|words| self.status_in(words))
+        with_catalog(|words| self.status_in(words))
     }
 
     fn status_in(&self, words: &Strings) -> String {
@@ -378,7 +375,7 @@ impl<'a> Key<'a> {
     }
 
     fn render(&self) -> PeekCopy {
-        WORDS.with(|words| {
+        with_catalog(|words| {
             let mut first = self.status_in(words);
             let state_end = if self.detail.is_empty() {
                 None
@@ -427,6 +424,7 @@ fn hint_line(voice: Option<Text>, chord: ShortcutChord) -> Text {
 
 #[cfg(test)]
 mod tests {
+    use crate::words::catalog;
     use std::time::{Instant, UNIX_EPOCH};
 
     use kumochi_protocol::message::{
@@ -754,7 +752,7 @@ mod tests {
         let mut shell = shell();
         shell.linked = LinkState::StoreFull;
         shell.offer = Offer::Asked(9);
-        let full = Strings::english().get(Text::PeekStoreFull);
+        let full = catalog().get(Text::PeekStoreFull);
         let now = Instant::now();
         shell.native(NativeEvent::Offered { id: 8, shown: true }, now);
         assert_lines(&mut shell, &full, "", None, true);
@@ -820,7 +818,7 @@ mod tests {
 
     #[test]
     fn a_longer_shortcut_drops_the_hint_s_second_half_and_names_each_side() {
-        let words = Strings::english();
+        let words = catalog();
         let three = ShortcutChord::new(2 | 64, Some(9)).unwrap();
         assert_eq!(
             [

@@ -48,6 +48,7 @@ fn main_chat_clear_appends_wire_tags_without_adding_recorded_payloads() {
             &[2, 1, 9],
         ),
         (ClearChatOutcome::Complete, &[3]),
+        (ClearChatOutcome::CleanupUnsupported, &[4]),
     ] {
         let reply = ControlToShell::MainChatCleared {
             request: 7,
@@ -171,6 +172,7 @@ fn view() -> ControlToShell {
             appearance: crate::message::AppearanceSettings::default(),
             microphone: None,
             warn_on_working_quit: true,
+            help_instructions: None,
         },
         answer: true,
     }

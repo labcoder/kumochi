@@ -97,7 +97,7 @@ Retry: its `Failed` quits, and so does an erase, which ends it `Lost`; the owner
 again (a `shortcut:` until a relaunch owner is chosen).
 
 `Mac::run` starts `run_app` on the main thread as an accessory app (no Dock icon or app menu),
-with NativeShell's image cache off and the dock's and the typing panel's markers as its native components.
+with NativeShell's image cache off and the dock's, the typing panel's and the pop-out's markers as its native components.
 The shared root supplies the app window (including Welcome) and the Chat/Settings pop-out to the
 Mac switcher. NativeShell's `taskbar` attribute alone doesn't put the app in the macOS Dock:
 the switcher asks AppKit for regular activation policy while either window is open, and accessory
@@ -256,10 +256,13 @@ A press that beats the notice still takes the panel's route. A placed dock tells
 pump `Anchored` with its window number, which the drawing host sits behind. An unregister that
 answers `eventHotKeyInvalidErr` (-9879) counts as given back; any other failure is logged. Every end of the
 drag gives Esc back, including a release the panels never hear (the screen locked mid-drag, for
-one): while the bar is held, the panel checks `AppKit`'s pressed mouse buttons every 0.1 s, and a
-second check in a row that finds the left one up for the same drag, with no release waiting in the
-event queue (peeked, not taken), ends it. A release still on its way, or waiting while the main
-thread is busy, arrives and drops as usual. When the system refuses Esc (another app holds it), the drag goes on without
+one): while the bar is held, the panel checks `AppKit`'s pressed mouse buttons every 0.1 s, and the
+shared rule in `shell/pointer.rs` ends the drag on the second check in a row that finds the left
+one up with no release waiting, or on the tenth that finds one still waiting in the event queue
+(peeked, not taken), so a real release has about a second to be dispatched. A check is not a
+deadline: the watch is a default-mode timer, so a modal or tracking loop that doesn't run it holds
+the drag until it returns. Once lost, the press is dropped rather than replayed. When the system
+refuses Esc (another app holds it), the drag goes on without
 it, unlike on Windows, whose drag is a capture that needs the hot key. Registering, the refusal
 while another process holds Esc, and registering again after a release are measured in a
 command-line process on macOS 26.5; the same in the app, and a press reaching it, wait for first
@@ -297,7 +300,7 @@ shows that it does.
 - **Hide** stops serving the opening. The keyboard goes back to the app in front as the panel orders
   out after its fade; until then keys reach the blurred panel.
 
-The pop-out and the quit question still answer dormant.
+The pop-out's shortcut restore and the quit question still answer dormant.
 
 **The menu bar item.** `macos/tray.rs` shows the tray through NativeShell's `set_tray`. It's set by
 `Dock::tooltip`, which the root's status effect calls on the engine thread, so the item exists
@@ -417,9 +420,12 @@ the [pop-out](#open-as-window), the setup and maintenance host
 ([Delete everything](#delete-everything)), and the working-task quit question, a dialog.
 The dock starts hidden, with no taskbar entry,
 under the app id `SHELL_APP_ID` (`ai.kumochi.dev.shell`, `ai.kumochi.gate.shell`; release's
-`ai.kumochi.shell` stays unused while it's refused) and the title `DISPLAY_NAME`. NativeShell's
-image cache is off. The root runs on NativeShell's engine thread and does everything below in its
-own tasks there, and hands anything that waits to the blocking pool. If the dock fails to open,
+`ai.kumochi.shell` stays unused while it's refused) and the title `DISPLAY_NAME`. NativeShell
+keeps its own storage (window placement and web storage) in `WINDOW_STATE_DIR` inside the product
+folder in the local application data root, so a throwaway profile isolates it and
+[Delete everything](#delete-everything) removes it. NativeShell's image cache is off. The root
+runs on NativeShell's engine thread and does everything below in its own tasks there, and hands
+anything that waits to the blocking pool. If the dock fails to open,
 its bind refuses rather than treating the hidden host as the dock. Mounting alone doesn't disarm
 the backstop: only an open connection does.
 
@@ -430,6 +436,10 @@ thread) and the shortcut section's host. `clipboard.rs`, `surface_view.rs`, the 
 compile on every system, though only Windows runs them yet, and their headless tests run on
 Windows and macOS with `platform::TextEngine`. The root reads what a Gate launch asked for (the
 typing opener, a Kumo preset) from the `Launch` that `main` hands `app::run`.
+
+**English text.** `words::catalog` parses the English catalog once per thread and hands out a
+shared `Rc<Strings>`; every view, row and helper formats through it instead of building a catalog
+at its call site. It is immutable once built, so sharing it takes no lock and no mutable global.
 
 Off Windows the compiler finds dead only what Windows' backend alone reports or reads: key and
 shortcut events, tray picks, the panel's foreground and shape, the screen watch's lease,
@@ -478,8 +488,7 @@ appearance leaves alone, and `Unsupported` says dark, the palette's default.
 `dormant.rs` answers `Watch`, `Login` and `Aids` for a backend marked `DormantWatch`, `DormantLogin` and
 `DormantAids`, which only `Unsupported` carries now, though its `start` refuses before the root runs.
 The Mac answers each in its own file under `platform/macos/`; its screen and fullscreen watches
-still answer as the dormant ones do, and its microphone list has its own read, off until
-`MICROPHONES`. `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
+still answer as the dormant ones do, and its microphone list has its own read (`macos/aids.rs`). `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
 `DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
 menu bar item and serves the typing panel. `Keys` answers for a backend marked `DormantKeys`:
 `Unsupported`, whose `escape` would be its own plain Esc lease if it had one. A dormant `REPORT` wires none of those roles, so the pump fails the
@@ -574,14 +583,15 @@ row and Report a problem wait for updates and problem reports. General (`setting
 reads from the shared settings: both names as fields, which edit, save and cancel through
 shell-core's `Field` drafts as Welcome's do, with no Esc of their own: while a name is unsaved the
 shell hands Esc's order `Panel::SettingsEdit`, so one Esc cancels the edit and the next follows the
-order (stop, clear, then dismiss); Language, English alone; Bar position, which takes the
-tray's position path and so moves the dock; and Quit, the tray's quit with its working-task
-question. The shared Settings picker projection separates exact named positions from custom
+order (stop, clear, then dismiss); the help box, which saves on leaving it, holds its own draft
+in shell-core's `Settings` (not a `Field`) with the same Esc cancel, refuses text over
+`MAX_HELP_CHARS` at the field, and shows a live count and the save's status; Language, English
+alone; Bar position, which takes the tray's position path and so moves the dock; and Quit, the
+tray's quit with its working-task question. The shared Settings picker projection separates exact named positions from custom
 points. A custom point shows **Custom position** and describes its nearest preset without
 selecting it; only an explicit pick requests a save. The projection follows pending and refused
-saves through the existing Settings state. A `GeneralPress` carries a name's text, so Settings
-presses aren't `Copy`, and its Debug
-prints only lengths. Show in the taskbar isn't drawn: NativeShell has no taskbar entry to show.
+saves through the existing Settings state. A `GeneralPress` carries a name's or the help box's
+text, so Settings presses aren't `Copy`, and its Debug prints only lengths. Show in the taskbar isn't drawn: NativeShell has no taskbar entry to show.
 **Open when Windows starts** is a switch over the system's own sign-in entry, its only record:
 nothing is saved beside it, so a choice the user made in Task Manager is what the row reads.
 
@@ -615,8 +625,10 @@ status and its size (`Strings::voice_model_line`, from the catalog's `installed_
 model's name is that line's accessible description and its buttons' hint, so screen readers
 still hear which model a button acts on. A ready model says Installed, and Install and Remove
 say only the verb (`button_label`), so the line fits beside them. With both models installed
-or neither, the Voice page fits the panel without scrolling; a setup in progress may still
-scroll.
+or neither, the Voice page fits the panel without scrolling, checked where the native text
+engine measures it (DirectWrite on Windows, CoreText on the Mac); elsewhere the test checks
+only that every setting mounts inside the page's one scroll view, since the approximation
+overstates text. A setup in progress may still scroll.
 
 General also shows **Ask before quitting during a task** just above Quit. It is shared by
 the panel and pop-out and reads the confirmed [working quit warning](settings.md#working-quit-warning).
@@ -634,7 +646,7 @@ and that same ticket before taking the dialog's Cancel path. Quit is disabled wh
 capture retirement or dismissal. This neither raises the question nor opens a menu. It needs
 a reachable Settings host; a status-item click alone cannot cancel.
 
-The pump borrows its existing thread-local English catalog to format both name fields' notes.
+The pump formats both name fields' notes through the shared English catalog (`words::catalog`).
 Each screen still owns its projected names and notes, and unchanged screens are not posted.
 
 Buttons draw Buttons v2 ([buttons.md](buttons.md)). Every other pressable control takes its
@@ -711,8 +723,8 @@ is Blurred on Windows.
 - **Glass** (macOS 26 and later): the `glass-thin` tint over NativeShell's `glass_effect`
   (Regular), an `NSGlassEffectView` under the view's box and corners. It asks for no
   `macos_backdrop`, which NativeShell would draw instead. The glass picks a light or a dark base
-  whatever the look, so the tint is as thick as muted text needs over either: Day's 84% is a
-  little lighter than its `glass`, Dusk's 80% matches it.
+  whatever the look, so the tint is as thick as muted text needs over either: both looks are
+  80%, a little lighter than Day's `glass`.
 - **Blurred:** the `glass` tint over NativeShell's per-view Windows backdrop
   (`windows_backdrop`), a host backdrop brush placed under the view's box and corners, or on
   the Mac its behind-window, always active `NSVisualEffectView` (`macos_backdrop`).
@@ -837,7 +849,10 @@ three. Mac first light supplies none: the rows say so instead of showing downloa
 claiming no microphone was found. Saved choices remain visible but read-only. The pump checks
 support again before acting, including automatic microphone refresh. Only Welcome can start
 a microphone check, and only with an available device observation. Preview needs spoken
-replies, not speech input or a microphone.
+replies, not speech input or a microphone. When the first Spoken Replies install finishes, its
+defaulted snapshot makes the same single Talk-back offer the GPUI shell's presence makes,
+through the shared `Settings::send_deferred_talk_back`: an idle pair saves On, and a pair that
+refuses it is left alone, without an error and without a retry.
 
 With both models supported, each switch
 and the idle dropdown carry Paper's one-line description, and Settings ends the page with the note
@@ -1264,10 +1279,19 @@ loss of capture is never a release. A press on the card cannot move the dock.
 On Windows a nonactivating proxy can miss an up outside its window. Before taking capture,
 it checks whether the physical primary button is down, respecting swapped buttons. If it reads
 up or cannot be read, the press stays an ordinary click: it cannot start a drag or save.
-Once a drag is admitted, a timer on the proxy checks the button independently of drawing
-and lets a queued button-up dispatch first. An up or unreadable state from the timer cancels;
-it cannot save, since Windows also returns zero when the foreground thread is inaccessible.
-Only the proxy's matching button-up is evidence for a drop. The watch ends with the press.
+Once a drag is admitted, a timer on the proxy (16 ms) and the Mac's watch (a tenth of a second)
+check the button independently of drawing. Both feed one rule in `shell/pointer.rs`: the check
+after the button first reads up gives a late release time to arrive, and the next one in a row
+with nothing queued ends the press. A release still queued is real and only waits to be
+dispatched, which the Mac's default-mode watch can run ahead of, so it is given ten checks (about
+a second on the Mac, 160 ms on Windows) before it counts as lost. These are two consecutive
+observations, not a wall-clock deadline: a run loop that doesn't run the check holds the drag
+until it does. So a release still queued after ten checks counts as lost: a stalled run loop
+cancels the drag instead of dropping it. A check that finds the button down starts the count
+again. An unreadable state on
+Windows cancels at once; it cannot save, since Windows also returns zero when the foreground
+thread is inaccessible. Only the proxy's matching button-up is evidence for a drop. The watch
+ends with the press.
 If the watchdog cannot disarm, the proxy still owns capture after a refused release, or Escape
 unregistration is uncertain, the bound proxy retires without saving. Capture transferred to
 another window is an ordinary cancellation. A confirmed preview clears the proxy's hover latch
@@ -1360,7 +1384,8 @@ While Kumo speaks and plain Esc is wanted, neither refused nor failed (`escape_h
 state line reads "Speaking · Esc to stop" (`peek-speaking-escape`); a refused or failed plain Esc
 leaves "Speaking" and the peek's own Stop control.
 Before the first `Connected` the root holds
-`Told::UNLINKED`, which shows Offline. The view mounts with the open peek and goes with it, so a
+`Told::UNLINKED`, which shows Offline. The view mounts in the turn that asks for the peek, on the
+bar and before the card moves, and goes with the peek, so a
 closed peek keeps no pose animator or shader view, and the window's shader device opens at the
 shortcut's key-down or the first peek and closes once nothing has used it for one to two minutes
 ([kumo.md](kumo.md)). A Gate preset starts its clock once on the first confirmed placement of its
@@ -1376,6 +1401,23 @@ NativeShell's `EaseOut`; shrinking uses `EaseIn`. Kumo follows the card, and his
 the edge on the way out and back. The text fades in at full size. Reduced motion keeps the
 geometry still and fades the card linearly over 120 ms. Neither mode uploads a new hit mask on
 an animation frame.
+
+An opening mounts and first lays out what it shows in the turn that asks for it, before the card
+moves: Kumo's view (`kumo::place` stands him on the bar's centre at no travel), the card's first
+line, and the surface itself (`Reveal::bounds` gives an asked peek or panel its starting bounds
+before its picture moves: the bar's, or the whole card's under reduced motion). The path's frames
+then move and fade a card whose words stay as they are; a row or a line that changes while it
+opens still mounts then. Mounted inside the motion, Kumo on its first frame and the words about
+60 ms in, they cost it frames: on a 120 Hz MacBook Pro display an opening's largest frame gap was
+16 ms with 1.7 late frames, and is 8.4 ms with 0.2 to 0.4. The mount, about 15 ms, now comes
+before the first frame. That frame is drawn about 30 ms after the pointer instead of 11 and shows
+the card where the second frame used to, and the opening settles when it did.
+
+Mounting isn't showing. The first line mounts only for a peek, never for a panel asked for from
+the bar, and an ask withdrawn before its first frame takes the mount back. The line is drawn, and
+exposed to a screen reader, only once the words show and the card's clip has passed its centre,
+so a card growing up from a bottom bar never shows the line's lower half alone. The words' group
+is exposed to a screen reader only while the words show.
 
 ### What a screen reader hears
 
@@ -1514,7 +1556,9 @@ restore focus to the taskbar.
 
 A 60-point header sits over the glass: Kumo's place (the overlay draws him there), the Chat,
 Tasks and Settings tabs as one nsh-base `Tabs` switch, and Kumo's state word, which says nothing
-while he is ready. `presence::navigation::Navigation` holds the tab and Settings section;
+while he is ready. Short of room, the state word gives way: it shrinks and is cut to one line
+with an ellipsis, while the host's button, Open as window or Back to the dock, keeps its width.
+`presence::navigation::Navigation` holds the tab and Settings section;
 every opening starts on Chat with the cursor in the field. The tabs take no input, and Ctrl+,
 does nothing, until the opening is activated. Input admission ends when the opening starts to
 close. Arrowing onto a tab selects it and keeps focus on the tabs; a click, or Enter or Space
@@ -1586,9 +1630,17 @@ An OS restore keeps its current tab and shows its contents even without foregrou
 
 The pop-out (`popout.rs`) is shared code. It reaches the system only through `platform::Panels`.
 `popout_hidden` confirms a hide, and `popout_restore` confirms a shortcut restore that is shown and
-in front. On Windows both read the window that `WINDOW_MARKER` binds. Where no backend runs, both
-answer `false`. A hide that's never confirmed takes the close path, and a restore that's never
-confirmed grants no tab.
+in front. On Windows both read the window that `WINDOW_MARKER` binds. On the Mac `popout_hidden`
+reads the window its `WINDOW_MARKER` sits in (`platform::macos::binding::popout`, never the
+host's, the dock's or the typing panel's): hidden is neither visible nor minimized, since AppKit
+calls a minimized window not visible. The Mac's `popout_restore` still answers `false`. Where no
+backend runs, both answer `false`. A hide that's never confirmed takes the close path, and a
+restore that's never confirmed grants no tab.
+
+A confirmed hide keeps the window and its mounted content, and the next Open as window shows that
+window again instead of opening a new one, so only the first open of a run mounts the content.
+The kept window is ordered out. It has no part in the Mac's switcher, Dock or Reopen, which read
+`Popout::switchable`: a pop-out that isn't `Shown` or `Minimized` isn't offered.
 
 The normal opaque window starts with a 920 × 720-point content area and a 520 × 480-point
 minimum. Under 720 points (`shell-core::tasks::wide`) it uses the panel's margins, 136-point Settings
@@ -1642,18 +1694,19 @@ recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, wit
 one mends it here: Sign in again (ChatGPT, Claude Code) or Open Connections (an Anthropic key
 refused or out of credit). Both open Settings › Connections through the header's navigation.
 A plan used up says so, and its moves are on the card below; no recorded cause adds nothing. The cause never offers a resend. A message whose screenshot left
-the machine (`Mine::screenshot_left`) has a small monitor mark after its Copy, in a 24-point
-square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
+the machine (`Mine::screen`, a picture the page reads as `Attached` or `Screen`) has a small
+monitor mark after its Copy, in a 24-point square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
 this message. Kumochi keeps no copy.", is its accessible name and its tooltip, which shows while the
 pointer rests on it or, on Windows, the keyboard focuses it (macOS tooltips follow only the
 pointer); like Copy it's a Tab stop only under the message cursor. A turn whose picture wasn't
-included, was withdrawn or wasn't sent yet when history was read has none, and the next read adds
-it.
+included, was withdrawn, never went (`Unsent`) or wasn't sent yet when history was read has none;
+a later read adds it only if a send may have written the picture.
 
 The thread's newest message, when its page says it failed in a way that allows it, offers a
 repeat on its delivery line: Try again for one that was never sent, whatever its hold held (a
-repeat carries no screenshot), and Ask again for one that may have been read (a broken-off
-answer, an unproven delivery, or no recorded delivery). Not delivered offers none: its cause's
+repeat carries no screenshot, and one whose hold reads `Unsent` is labelled Try again without the
+screenshot), and Ask again for one that may have been read (a broken-off answer, an unproven
+delivery, or no recorded delivery). Not delivered offers none: its cause's
 move mends it. The button's name is its label and the message's words. A press goes to the pump as
 `chat::Input::Repeat`, which asks `Runs` and presses it through custody as a canned press
 (`Custody::press_canned`, sent as `Claimed::Repeat`): it waits for its pair's `TextReady`, and
@@ -2156,9 +2209,10 @@ and the tab's accessible name says "Tasks, n need you". A typed search is read o
 for 150 ms (a pump wake); until then the list and its rows stay as they were, and only then does
 `Threads::search` clear them for the new read.
 
-A card's time is read against `Cards::shown_ms`, the projection's clock. A later clock alone
-doesn't post the overview, but entering the tab forgets what was told, so each visit posts it again
-and its times are read then.
+A card's time is read against `Cards::shown_ms`, the projection's clock. The candidate page carries
+the time last told, so an unchanged page compares equal without a copy; only a change, or a visit
+that forgot what was told, stamps the current time. A later clock alone doesn't post the overview,
+but entering the tab forgets what was told, so each visit posts it again and its times are read then.
 
 Known limit: a fresh design would keep `Attention` beside `Runs` in the Chat model, so the view could
 read the overview as it reads chat rows; it stays on the Shell, which the bar, the peek and the
@@ -2374,8 +2428,11 @@ stateDiagram-v2
   `Attention::acknowledge_open` as it opens, as the tab returns to it, and when
   `TaskAttention.completed` names it. The check repeats with each overview change while the task
   shows, so a completion missed while the tab was hidden is acknowledged once Browse lists it on
-  return. `Pump.acknowledged` keeps each task's latest run, and run ids only grow, so each completed
-  run is acknowledged once and a stale row sends nothing.
+  return. `Pump.acknowledged` keeps the last queued acknowledgment with its pane and the session
+  generation it went on: the same visit and pane showing the same or an older run again sends
+  nothing, while a new visit, a reopened task or a reconnected pair may send it again. A queued
+  write can be lost before the store applies it, and the store matches thread and run exactly
+  and idempotently, so a retry changes nothing when the first one landed.
 - **Away.** A task deleted while the tab is away won't open on return.
 - **Empty.** With no task to list and no search, the tab shows "No tasks yet", its line and New
   task, centred, with Search hidden; a search that finds nothing keeps Search and its no-match line.
@@ -2530,10 +2587,12 @@ shortcut: Esc doesn't close the rename editor yet (Cancel does); the shared Esc 
 
 ### Connections
 
-Both hosts read four rows (ChatGPT plan, Claude plan, Claude API key and GitHub) from the
-portable `Connections` section. The shell pump supplies ordered account updates and opens a visit
-while a host shows Connections. A saved but unlisted GitHub account gets one repository
-listing request on that visit; loading a different Settings section doesn't list repositories.
+The Settings hosts and Welcome read four rows (ChatGPT plan, Claude plan, Claude API key and
+GitHub) from the portable `Connections` section; Welcome draws only the first three. The shell
+pump supplies ordered account updates and opens a visit while a host shows Connections. A saved
+but unlisted GitHub account gets one repository listing request while a Settings host shows the
+GitHub row: Welcome starts none, and the last Settings host leaving drops an unsent intent even
+while Welcome stays visible. Loading a different Settings section doesn't list repositories.
 Claude Code's Check is **Look again** (`FindClaudeCode`), offered wherever its owner allows it
 except on `CleanupPending`, where `FindClaudeCode` belongs to the Disconnect control.
 
@@ -2799,8 +2858,9 @@ receipt. The drawing slot is the pump's (below), and every other slot answers th
   the quit. A lost route is final: an ask the UI thread drops unanswered revokes any lease, granted
   or not. An ask the UI thread never gets to isn't lost; the bound fails a snapshot or exclude, and
   a restore waits.
-- The pump wakes once for each instant, the bound and then the deadline, and again for one whose
-  tick came early.
+- Every scheduled pump wake arrives as `Woke`, identified only by its instant, and a tick from
+  another clock carries none: capture re-arms only the deadline its own wake matches, and asks
+  it again only when that delivery came before its instant.
 - `CaptureDone` or `CaptureFailed` for the lease's own connection and input releases it.
   `ExclusionLapsed` goes to the brain once, only for a lease a `ScreenRelease` named that stopped
   protecting capture before its capture ended.
@@ -3209,15 +3269,20 @@ stateDiagram-v2
 all stays here, What leaves and No tracking, then "Your data". The switch reads a `PrivacyDisplay`
 built from the shared settings and saves `Save::ShowScreen` through `Shell::privacy_pressed`, one
 save at a time, under the settings view it was pressed on; a refusal returns it to the saved
-choice with the reason. The save's revoke and refresh steps aren't run: no notice or marks show
-here, and a hold's `Begin` and release read the choice in flight. The visible and accessible
-switch description and Welcome's shortcut step read the same disclosure from `PrivacyDisplay`.
+choice with the reason, and a press the link can't take shows the row's unavailable line and
+keeps the saved choice. A disconnect drops that line and any refusal with the view. The save's
+revoke and refresh steps aren't run: no notice or marks show here, and a hold's `Begin` and
+release read the choice in flight. The visible and accessible switch description and Welcome's
+shortcut step read the same disclosure from `PrivacyDisplay`.
 The pump checks for an admitted drawing owner and a wired input counter, not merely a wired
 keyboard or a live screen offer. Without both, no shortcut screenshot can be taken or sent in
 this session; the saved choice may apply after a restart. With both, the copy describes what an
 eligible default hold may send and notes that the local Claude Code process may keep a copy.
 This does not grant capture: the hold still needs its setting, recipient, cover and watch checks.
-"Your data" holds Clear Kumo's chat, then Delete everything. Privacy ends with Your files: its
+"Your data" holds Clear Kumo's chat, then Delete everything. Under them it says when the brain
+still owes physical cleanup, so old copies of deleted history are known to stay on disk until it
+can run; the readout is the live `HistoryCleanupPending` bit kept by shell-core's `Runs`
+(`history_cleanup_pending`), not a Clear receipt. Privacy ends with Your files: its
 Open folder sends `PrivacyPress::OpenFolder`, which the pump admits like the switch and turns
 into `Next::ProfileFolder`. The root asks shell-core's `platform::profile_folder` on the blocking
 pool for this edition's product folder in the per-user data root (`%LOCALAPPDATA%` on Windows,
@@ -3617,6 +3682,23 @@ shown, so End or Latest is never followed by an older reader move carrying the c
 use, so Cargo runs its unit tests from the workspace. The tray tests run only on a Mac:
 `cargo test -p nsh-platform-macos --lib tray::tests`. The patch also exports the backend's
 `LoginItem`, which the core reaches only asynchronously and without its approval wait.
+
+The macOS patch also turns AppKit's own window animation off for each of the app's windows the
+backend makes: the main one, and every normal window, dialog and panel (`window::own_ordering`,
+OSC-1794). An overlay's own panel (`popup.rs`) keeps AppKit's default, which wasn't measured.
+Kumochi draws the coming and going of the peek, the typing panel and the popout itself. Under
+AppKit's default behaviour its animation ran as well, and while it ran the window server held the
+main thread's layer commits back. That wait isn't the ordered window's alone: the frames it held
+came after the panel or the popout had been ordered out, so they were the dock's. The rule
+therefore covers every window, and Settings, the welcome window and the quit question, which
+have no reveal of Kumochi's, now open and close with no motion on the Mac.
+
+On a 120 Hz MacBook Pro display, over four launches of an optimized build before the change, the
+largest gap between frames was 65 to 67 ms while the typing panel closed, 100 to 102 ms while a
+window went back to the dock and 99 to 159 ms while a panel opened as a window. Over two launches
+with the animation off they are 17 to 19 ms, 19 to 20 ms and 58 to 59 ms. What is left in the last
+is the window's content's first frame, not the order (OSC-1800). No unit test holds this: AppKit
+makes a window only on the main thread, where no test runs.
 
 The macOS patch implements `sensitive::Editors` for a single line. `Surface::new` installs the
 main-thread handler; a ticket finds a mounted editor by node and process-wide epoch, not by

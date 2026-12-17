@@ -1,12 +1,13 @@
 //! Shared Settings sections. Hosts choose the destination, authenticate saves and handle Delete.
 
+use std::rc::Rc;
 use std::time::Instant;
 
 use kumochi_protocol::message::{Backdrop, KumoRate, Look};
 use kumochi_shell_core::presence::navigation::Section;
 use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::settings::{AppearanceChange, AppearanceFields};
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::{radio_group, tabs};
 use nsh_core::LiveRegion;
@@ -21,6 +22,7 @@ use nsh_core::geometry::Axis;
 use super::erase::Screen;
 use super::shell::chat::pick::PickInput;
 use super::shell::connections::{Input, Projection};
+use crate::platform::shell::GrantPress;
 use crate::ui::dropdown::dropdown;
 use crate::ui::radio::card;
 use crate::ui::setting::{self, title};
@@ -43,11 +45,14 @@ mod privacy;
 #[path = "settings_view/voice.rs"]
 mod voice;
 
+use crate::words::catalog;
 pub(crate) use about::{AboutDisplay, Document};
 use connections_view::Mode;
 #[cfg(test)]
 pub(crate) use general::NameDisplay;
-pub(crate) use general::{GeneralDisplay, GeneralPress, LoginBusy, LoginDisplay, NameInput};
+pub(crate) use general::{
+    GeneralDisplay, GeneralPress, HelpInput, LoginBusy, LoginDisplay, NameInput,
+};
 pub(crate) use privacy::{PrivacyDisplay, PrivacyPress};
 #[cfg(test)]
 pub(crate) use voice::Preference;
@@ -59,6 +64,8 @@ pub(super) enum PreferencePress {
     Voice(VoicePress),
     General(GeneralPress),
     Privacy(PrivacyPress),
+    /// A press on a permission row.
+    Grant(GrantPress),
     Pick(PickInput),
     Open(Document),
 }
@@ -67,7 +74,8 @@ pub(super) enum PreferencePress {
 pub(crate) struct Settings {
     pub(crate) screen: Signal<Screen>,
     pub(crate) appearance: LiveAppearance,
-    pub(crate) shortcut: fn() -> AnyElement,
+    /// The shortcut section, told where its permission row's presses go.
+    pub(crate) shortcut: fn(Rc<dyn Fn(GrantPress)>) -> AnyElement,
     pub(crate) connections: Signal<Projection>,
     pub(crate) copy_failed: Signal<Option<Instant>>,
     /// What the gate's owner hears: the pending hold's level, or Welcome's microphone check's.
@@ -75,7 +83,7 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
-    pub(crate) fn new(shortcut: fn() -> AnyElement) -> Self {
+    pub(crate) fn new(shortcut: fn(Rc<dyn Fn(GrantPress)>) -> AnyElement) -> Self {
         use nsh_core::element::signal;
         Self {
             screen: signal(Screen::default()),
@@ -247,7 +255,16 @@ pub(super) fn content(
                             preference.clone(),
                         )
                         .into_element(),
-                        Section::Shortcut => when(visible, shortcut).into_element(),
+                        Section::Shortcut => {
+                            let generation = displayed_generation.get();
+                            let preference = preference.clone();
+                            let ask: Rc<dyn Fn(GrantPress)> = Rc::new(move |press| {
+                                if let Some(generation) = generation {
+                                    preference(generation, PreferencePress::Grant(press));
+                                }
+                            });
+                            when(visible, move || shortcut(Rc::clone(&ask))).into_element()
+                        }
                         Section::About => about_section(screen, preference.clone()),
                         Section::Privacy => {
                             let generation = displayed_generation.get();
@@ -277,7 +294,7 @@ fn section_tabs(
     section: impl Fn() -> Section + Copy + 'static,
     select: impl Fn(Section) + Clone + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     SECTIONS.into_iter().zip(refs).fold(
         tabs()
             .orientation(Some(Axis::Vertical))
@@ -339,7 +356,7 @@ fn appearance_section(
     appearance: LiveAppearance,
     save: impl Fn(AppearanceChange) + Clone + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let look = save.clone();
     let backdrop = save;
     view()
@@ -377,9 +394,7 @@ fn appearance_section(
                         |saving| saving.backdrop,
                         move |choice| backdrop(AppearanceChange::Backdrop(choice)),
                     ))
-                    .child(caption(
-                        Strings::english().get(Text::AppearanceBackdropNote),
-                    ))
+                    .child(caption(catalog().get(Text::AppearanceBackdropNote)))
             })
         }))
         .child(not_saved(screen, |refused| {
@@ -406,7 +421,7 @@ fn not_saved(screen: Signal<Screen>, mine: fn(AppearanceFields) -> bool) -> impl
         move || {
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)
-                .child(body(Strings::english().get(Text::AppearanceNotSaved)))
+                .child(body(catalog().get(Text::AppearanceNotSaved)))
         },
     )
 }
@@ -430,7 +445,7 @@ fn frame_rate(
         (KumoRate::Balanced, Text::AppearanceKumoBalanced),
         (KumoRate::Uncapped, Text::AppearanceKumoUncapped),
     ];
-    let strings = Strings::english();
+    let strings = catalog();
     let label = strings.get(Text::AppearanceKumoRate);
     let saving = move || screen.with(|screen| screen.appearance_saving.kumo_rate);
     let notes = view()
@@ -438,7 +453,7 @@ fn frame_rate(
         .child(when(saving, move || {
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)
-                .child(caption(Strings::english().get(Text::SettingsSaving)))
+                .child(caption(catalog().get(Text::SettingsSaving)))
         }))
         .child(not_saved(screen, |refused| refused.kumo_rate));
     setting::row(label.clone(), notes, move |notes| {
@@ -470,7 +485,7 @@ fn appearance_choices<T: Copy + Eq + 'static>(
     pending: fn(AppearanceFields) -> bool,
     save: impl Fn(T) + Clone + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let label = strings.get(label);
     let saving = move || screen.with(|screen| pending(screen.appearance_saving));
     let disabled = move || screen.with(|screen| screen.appearance_generation.is_none()) || saving();
@@ -485,7 +500,7 @@ fn appearance_choices<T: Copy + Eq + 'static>(
                 .child(when(saving, move || {
                     view()
                         .accessibility_live_region(|| LiveRegion::Polite)
-                        .child(muted(Strings::english().get(Text::SettingsSaving)))
+                        .child(muted(catalog().get(Text::SettingsSaving)))
                 })),
         )
         .children(help.map(|help| caption(strings.get(help))))

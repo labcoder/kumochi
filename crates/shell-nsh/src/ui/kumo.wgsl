@@ -5,11 +5,11 @@
 // drawn once. Points are the view box's, y down; body units put the floor at 0 with y up.
 
 struct Uniforms {
-  w: array<vec4f, 18>, // every word, one write a step, in the order below
+  w: array<vec4f, 19>, // every word, one write a step, in the order below
 }
 
 // The pose's words in `w`, as `Words::packed` orders them.
-const POSE: i32 = 0;   // stretch x, y; lift; brightness
+const POSE: i32 = 0;   // stretch x, y; lift; opacity, how far the body stands out of the ground
 const EYE_L: i32 = 1;  // centre x, y; half width, half height
 const LID_L: i32 = 2;  // lid, smile, droop
 const EYE_R: i32 = 3;
@@ -27,6 +27,9 @@ const MID: i32 = 14;
 const LOW: i32 = 15;
 const INK: i32 = 16;
 const SHADOW: i32 = 17;
+// What a dimmed body fades toward, opaque so the card's edge never shows through: the theme's
+// background, a proxy for the real ground (view.rs's `plain_fill` says where it differs).
+const GROUND: i32 = 18;
 
 const KEY: vec3f = vec3f(-0.4511, 0.7018, 0.5514);
 
@@ -154,7 +157,7 @@ fn shade(uv: vec2f) -> vec4f {
       let mh = 0.012 + 0.035 * fx.y;
       let m = sd_box(p - vec2f(face.x * 0.5, 0.2 + (face.y - 0.4) * 0.5), vec2f(0.04, mh), min(0.04, mh));
       ink = max(ink, clamp(0.5 - m / aa, 0.0, 1.0) * min(fx.y * 6.0, 1.0));
-      acc = over(acc, mix(body, uniforms.w[INK].rgb, ink) * on, cover);
+      acc = over(acc, mix(uniforms.w[GROUND].rgb, mix(body, uniforms.w[INK].rgb, ink), on), cover);
     }
   }
   // NativeShell takes straight colour and premultiplies it itself.

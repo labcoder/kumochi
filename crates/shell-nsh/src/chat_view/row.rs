@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use kumochi_protocol::message::{
-    DeliveryProof, DraftId, EventId, HistoryFailureCause, RepeatHow, RunId, ShortcutChord, ThreadId,
+    DeliveryProof, DraftId, EventId, HeldScreen, HistoryFailureCause, RepeatHow, RunId,
+    ShortcutChord, ThreadId,
 };
 use kumochi_shell_core::input::shortcut;
 use kumochi_shell_core::runs::Shown;
@@ -344,7 +345,8 @@ fn delivery_line(
     let reason = match mine.asking {
         Asking::Refused(why) => Some(strings.get(match why {
             RepeatRefusal::Offline => Text::TurnOffline,
-            RepeatRefusal::Busy => Text::TurnBusy,
+            RepeatRefusal::Busy => Text::ChatRepeatBusy,
+            RepeatRefusal::TaskWorking => Text::ChatRepeatTaskWorking,
             RepeatRefusal::Superseded => Text::ChatRepeatSuperseded,
             RepeatRefusal::Unrepeatable => Text::ChatRepeatRefused,
         })),
@@ -361,6 +363,9 @@ fn delivery_line(
     let sending = mine.asking == Asking::Sending;
     let label = strings.get(match mine.repeat {
         _ if sending => Text::ChatSending,
+        Some(RepeatHow::TryAgain) if mine.screen == Some(HeldScreen::Unsent) => {
+            Text::ChatTryAgainWithoutScreenshot
+        }
         Some(RepeatHow::AskAgain) => Text::ChatAskAgain,
         _ => Text::ChatTryAgain,
     });
@@ -653,14 +658,11 @@ fn actions(
     current: Memo<bool>,
     row: Row,
 ) -> View {
-    let Row::Mine(Mine {
-        screenshot_left, ..
-    }) = row
-    else {
+    let Row::Mine(Mine { screen, .. }) = row else {
         return copy(strings, body, Some(assistant), current);
     };
     let copy = copy(strings, body, None, current);
-    if !screenshot_left {
+    if !screen.is_some_and(HeldScreen::is_picture) {
         return copy;
     }
     view()
@@ -884,11 +886,11 @@ fn rule() -> View {
 mod tests {
     use super::*;
     use crate::platform::shortcut::names::TALK;
-    use kumochi_shell_core::strings::Strings;
+    use crate::words::catalog;
 
     #[test]
     fn the_greeting_offers_the_talk_shortcut_only_when_keys_are_wired() {
-        let strings = Strings::english();
+        let strings = catalog();
         let chord = ShortcutChord::new(2 | 64, Some(9)).unwrap();
         assert_eq!(greeting_hint(&strings, None), "Type a message below.");
         let keys = if cfg!(target_os = "macos") {
@@ -902,8 +904,8 @@ mod tests {
         );
     }
 
-    /// A greeting already shown stops naming the talk keys once they're lost. Mutations: read the
-    /// build's report; read the keys' state once.
+    /// A greeting already shown stops naming the talk keys once they're lost, on a host that
+    /// had them. Mutations: read the build's report; read the keys' state once.
     #[test]
     fn a_shown_greeting_drops_the_talk_keys_once_the_keys_are_lost() {
         use nsh_core::element::{Component, NoEvent, Root, Scope};
@@ -916,8 +918,9 @@ mod tests {
             type Event = NoEvent;
 
             fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+                crate::platform::shortcut::arm_keys();
                 crate::platform::shortcut::lose_keys_later();
-                greeting_caption(&Strings::english())
+                greeting_caption(&catalog())
             }
         }
 
@@ -945,7 +948,7 @@ mod tests {
 
     #[test]
     fn failed_message_captions_claim_only_the_recorded_delivery() {
-        let strings = Strings::english();
+        let strings = catalog();
         for (receipt, expected) in [
             (Delivery::Sent, None),
             (

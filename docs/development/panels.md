@@ -81,8 +81,11 @@ Done, Earlier and Sleeping.
   DeleteFailed one until the next delete.
 - Sleeping shows only when the session's `Sleeping::Shown` is on, or during a search.
 - The tab's number comes from the brain's `TaskCounts`. Each group's count (`Overview::tally`) and
-  "Show sleeping" come from the shown page's `TaskTotals`, which count the whole list, with the
-  working task moved out of the group it was read in while its card is on the page.
+  "Show sleeping" come from the shown page's `TaskTotals`, which count the whole list. The admitted
+  working task (`TaskTotals::working`) moves out of its saved group into Working while
+  `Attention::working` names its run live, even when its card is on another page. A card on this
+  page whose group differs from its read state still moves: aged into Sleeping, blocked into
+  Earlier, or admitted after the read.
 - `List` says whether the list is offline, loading its first page, failed before one landed, or
   ready, so the empty line never shows before a page lands.
 - A card's said line prints only its length under `Debug`.

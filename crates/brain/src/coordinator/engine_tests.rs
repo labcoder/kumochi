@@ -265,6 +265,39 @@ fn arguments_for_a_call_never_started_fail_the_run() {
     );
 }
 
+#[test]
+fn a_failed_run_logs_its_kind_and_the_line_that_ended_it_and_no_content() {
+    const SENTINEL: &str = "zqxprivatefailure";
+    let logs = crate::test_support::Captured::default();
+    let _logging = logs.install();
+    let mut core = started();
+    core.handle(engine(
+        super::engine_key(&core, R),
+        TurnEvent::TextDelta(SENTINEL.to_owned()),
+    ))
+    .expect("current");
+    let body = format!(
+        r#"{{"error":{{"code":"invalid_request_error","param":"reasoning","message":"{SENTINEL}"}}}}"#
+    );
+    let refused = crate::connections::model::error::ProviderError::answered(400, body.as_bytes());
+    let finish = TurnEvent::Finished(Finish::Failed(EngineFailure::Stream(Stream::Provider(
+        refused,
+    ))));
+    core.handle(engine(super::engine_key(&core, R), finish))
+        .expect("current");
+    let text = logs.text();
+    let (row, column) = super::site(include_str!("run.rs"), "fail(run, failure, effects)?;");
+    assert_eq!(
+        super::failure_lines(&text),
+        [format!(
+            "WARN kumochi_brain::coordinator: run failed run=10 failure=Engine \
+             finish=failed/provider status=400 code=InvalidRequest param=Reasoning \
+             at=coordinator/run.rs:{row}:{column}"
+        )]
+    );
+    crate::test_support::assert_no_preview(&text, SENTINEL);
+}
+
 /// OSC-722: a round's usage is one debug line of its run, its round and its counts, changes
 /// nothing else, and carries none of the round's text.
 #[test]

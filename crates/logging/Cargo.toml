@@ -7,14 +7,19 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[dependencies]
+[target.'cfg(target_os = "macos")'.dependencies]
+kumochi-storage = { path = "../storage" }
 thiserror.workspace = true
 time = "0.3.55"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
-[target.'cfg(target_os = "macos")'.dependencies]
-kumochi-storage = { path = "../storage" }
+# The sink also compiles for tests on every host.
+[dev-dependencies]
+thiserror.workspace = true
+time = "0.3.55"
+tracing.workspace = true
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

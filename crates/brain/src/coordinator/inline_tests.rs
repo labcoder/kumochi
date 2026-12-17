@@ -411,6 +411,7 @@ fn inline_read(
                 user: None,
                 choice: Some(choice),
                 connection: ConnectionTag(0),
+                help_instructions: None,
             }),
             result: Err(Unbuilt::TooLarge { room: Some(ROOM) }),
         }))
@@ -541,6 +542,7 @@ fn compacting_on(kind: kumochi_protocol::message::ConnectionKind) -> Coordinator
             effort: Effort::Low,
         }),
         connection: ConnectionTag(7),
+        help_instructions: None,
     };
     let mut core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
     core.handle(Input::Engines(

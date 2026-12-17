@@ -1,4 +1,5 @@
-//! The two Settings hosts share one portable model. Each host's visit retires its own presses.
+//! The two Settings hosts and Welcome share one portable model. Each host's visit retires
+//! its own presses, and only Settings hosts keep GitHub's automatic listing.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -195,6 +196,20 @@ impl std::fmt::Debug for Mounted {
     }
 }
 
+/// The GitHub entry intent belongs to the Settings hosts that show its row: the last one
+/// leaving ends it, even while Welcome still shows the section.
+fn sync_github_intent(model: &mut Connections, visits: &[Option<(Host, Visit)>; 3]) {
+    if visits.iter().all(Option::is_none) {
+        model.close();
+    } else if visits
+        .iter()
+        .flatten()
+        .all(|(host, _)| host.surface() != Surface::Settings)
+    {
+        model.github_hidden();
+    }
+}
+
 impl Shell {
     fn admits_connections(&self, host: Host) -> bool {
         !kumochi_protocol::constants::SCOPED_GATE
@@ -283,14 +298,12 @@ impl Shell {
                 if let Some((_, old)) = visit.replace((host, token)) {
                     old.retire();
                 }
-                model.open(send);
+                model.open(host.surface(), send);
             }
             Input::Leave(token) if current(&token) => {
                 token.retire();
                 *visit = None;
-                if self.connections.visits.iter().all(Option::is_none) {
-                    model.close();
-                }
+                sync_github_intent(model, &self.connections.visits);
             }
             Input::BindKey(token, generation, mount, reply) if token.live() && current(&token) => {
                 if self.connections.last.inline.is_some()
@@ -367,6 +380,7 @@ impl Shell {
     }
 
     pub(super) fn connections_settle(&mut self, now: Instant) {
+        let mut left = false;
         for index in 0..self.connections.visits.len() {
             if let Some((host, visit)) = &self.connections.visits[index]
                 && !self.admits_connections(*host)
@@ -374,10 +388,11 @@ impl Shell {
                 visit.retire();
                 self.connections.visits[index] = None;
                 self.connections.dirty = true;
-                if self.connections.visits.iter().all(Option::is_none) {
-                    self.connections.model.close();
-                }
+                left = true;
             }
+        }
+        if left {
+            sync_github_intent(&mut self.connections.model, &self.connections.visits);
         }
         let mounted = &mut self.connections;
         mounted.set_session(

@@ -19,6 +19,7 @@ use crate::ui::question::question;
 use crate::ui::setting::{self, title};
 use crate::ui::text::{body, caption, muted};
 use crate::ui::theme::{Size, length};
+use crate::words::catalog;
 
 /// What Privacy shows, read from the shared settings and the shell each time the screen is made.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -29,6 +30,8 @@ pub(crate) struct PrivacyDisplay {
     pub(crate) clearing: bool,
     /// What the last Clear came to, until the next Settings visit.
     pub(crate) clear_said: Option<Text>,
+    /// The brain's purge debt for deleted history: `Some(true)` while old copies stay.
+    pub(crate) cleanup_pending: Option<bool>,
     /// The profile's folder didn't open, until the next press or Settings visit.
     pub(crate) folder_failed: bool,
 }
@@ -40,13 +43,14 @@ impl PrivacyDisplay {
                 choice: prefs.show_screen_choice(),
                 pending: prefs.show_screen_pending(),
                 error: prefs.show_screen_error(),
-                send_error: None,
+                send_error: prefs.show_screen_send_error(),
             }
             .into(),
             screen_hold_wired: false,
             folder_failed: false,
             clearing: runs.unconfirmed_main_chat_clear().is_some(),
             clear_said,
+            cleanup_pending: runs.history_cleanup_pending(),
         }
     }
 
@@ -95,7 +99,7 @@ pub(super) fn consent(
         }
     };
     let question = move || {
-        let strings = Strings::english();
+        let strings = catalog();
         let assistant = screen.with_untracked(|s| s.assistant.clone());
         let preference = preference.clone();
         question(
@@ -130,7 +134,7 @@ pub(super) fn content(
     press: impl Fn(PrivacyPress) + 'static,
     (clear, delete): (impl Fn() + 'static, impl Fn() + 'static),
 ) -> impl IntoElement {
-    let strings = Rc::new(Strings::english());
+    let strings = catalog();
     let press = Rc::new(press);
     let open_folder = Rc::clone(&press);
     let assistant = screen.with(|screen| screen.assistant.clone());
@@ -165,7 +169,7 @@ pub(super) fn content(
 
 /// Your files: the profile's folder opens in the system's file manager.
 fn your_files(screen: Signal<Screen>, open: impl Fn() + 'static) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = catalog();
     let failed = screen.with(|screen| screen.privacy.folder_failed);
     let title = strings.get(Text::PrivacyFiles);
     let under = if failed {
@@ -187,13 +191,14 @@ fn your_data(
     clear: impl Fn() + 'static,
     delete: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
-    let (status, link, clearing, clear_said, generation) = screen.with(|screen| {
+    let strings = catalog();
+    let (status, link, clearing, clear_said, cleanup_pending, generation) = screen.with(|screen| {
         (
             screen.status,
             screen.link,
             screen.privacy.clearing,
             screen.privacy.clear_said,
+            screen.privacy.cleanup_pending,
             screen.appearance_generation,
         )
     });
@@ -233,6 +238,9 @@ fn your_data(
         (false, Some(Text::ClearChatDone)) => {
             muted(strings.with_names(Text::ClearChatDone, assistant)).into_element()
         }
+        (false, Some(Text::ClearChatRemnantsStay)) => {
+            muted(strings.with_names(Text::ClearChatRemnantsStay, assistant)).into_element()
+        }
         (false, Some(problem)) => erase::status_line(erase::Line::Problem(problem)),
         (false, None) => muted(strings.with_names(Text::ClearChatHelp, assistant)).into_element(),
     };
@@ -248,6 +256,7 @@ fn your_data(
         strings.get(Text::ClearChatOpen)
     ))
     .into_element();
+    let cleanup_line = strings.get(Text::HistoryCleanupPending);
     view()
         .gap(|| px(length(Size::GapCard, 6.0)))
         .child(muted(strings.get(Text::EraseGroup)))
@@ -255,6 +264,10 @@ fn your_data(
             clear_title,
             clear_under,
             Some(clear_button),
+        ))
+        .child(when(
+            move || cleanup_pending == Some(true),
+            move || muted(cleanup_line.clone()),
         ))
         .child(erase_row)
 }

@@ -47,8 +47,8 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    ClearChatOutcome, ConnectionKind, Content, ControlToShell, Cursor, DataToShell, Deleted,
-    Effort, Narration, OutputGeneration, PageOf, Phase, RunId, SceneId, SegmentId, SpeechDecision,
+    ConnectionKind, Content, ControlToShell, Cursor, DataToShell, Deleted, Effort, HeldScreen,
+    Narration, OutputGeneration, PageOf, Phase, RunId, SceneId, SegmentId, SpeechDecision,
     SpeechDispatch, SpeechRetirement, Step, ThreadId, ThreadOp, UserError, WorkingTask,
 };
 
@@ -89,6 +89,21 @@ pub const MAX_TEXT: usize = 1024 * 1024;
 pub const MAX_DELTA: usize = 64 * 1024;
 /// How many characters of a new thread's first turn become its title [guess].
 const TITLE_CHARS: usize = 80;
+
+/// What the ordered store writer's Clear came to: the wire outcome without the two terminal
+/// disk answers, which only the later purge sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MainChatStored {
+    /// Work still owns the chat; nothing was erased.
+    Busy,
+    /// The transaction did not commit.
+    Failed,
+    /// The rows are gone. Disk cleanup is still owed.
+    Committed {
+        /// Newest removed run, so late frames from its generation can be discarded.
+        last_run: Option<RunId>,
+    },
+}
 
 /// Something that happened, for the coordinator to act on.
 #[derive(Clone, Debug, PartialEq)]
@@ -486,10 +501,17 @@ pub enum Input {
         /// The originating connection and request.
         key: ClearMainKey,
         /// Busy, failed, or committed with cleanup pending.
-        outcome: ClearChatOutcome,
+        outcome: MainChatStored,
     },
     /// The clean copy is installed and no disk copies remain.
     MainChatPurged {
+        /// The originating connection and request.
+        key: ClearMainKey,
+        /// The cleared chat.
+        thread: ThreadId,
+    },
+    /// This host can't purge, so the clear's disk cleanup stays owed.
+    MainChatUnsupported {
         /// The originating connection and request.
         key: ClearMainKey,
         /// The cleared chat.
@@ -897,6 +919,8 @@ struct Run {
     provider_calls: Vec<crate::dispatch::LedgerKey>,
     /// Why the run failed, for the shell.
     error: Option<UserError>,
+    /// The engine ending that failed it, as the `run failed` line names it.
+    finish: Option<crate::engines::FinishLog>,
     /// The run's tool calls, one entry per key.
     ledger: crate::dispatch::Ledger,
     activity: activity::Activity,
@@ -1293,7 +1317,8 @@ impl Coordinator {
             | Input::ClearMainChat { .. }
             | Input::EraseProfile { .. }
             | Input::EraseChecked { .. }
-            | Input::MainChatPurged { .. } => return Err(Stale),
+            | Input::MainChatPurged { .. }
+            | Input::MainChatUnsupported { .. } => return Err(Stale),
             Input::TaskAttentionRead {
                 session,
                 task,
@@ -1865,6 +1890,7 @@ impl Coordinator {
             draw_failed: false,
             provider_calls: Vec::new(),
             error: None,
+            finish: None,
             ledger: crate::dispatch::Ledger::default(),
             activity: activity::Activity::default(),
             mcp: None,
@@ -1945,6 +1971,9 @@ impl Coordinator {
         }
         let (id, thread) = (ended.id, ended.thread);
         let ending = ended.ending.as_mut().expect("an ending run has an Ending");
+        if !ending.failed && !matches!(ending.outcome, RunEnd::Failed(_)) {
+            log_failure(id, Failure::Store, None);
+        }
         // A failed outcome was already told; any other ending now turns out failed. A quieting
         // one tells it once it's released.
         let tell_end = ending.notify == Notify::Shell
@@ -1998,6 +2027,8 @@ impl Coordinator {
     /// Ends a run: the engine is cancelled first, so it produces nothing more, and data it
     /// still held is dropped. Every ending but `Done` tells the shell at once; `Done` waits
     /// until the store has it. The outcome is written once the run's earlier writes are answered.
+    /// A failure logs its kind and the line that ended the run, content-free.
+    #[track_caller]
     fn end(
         &mut self,
         mut run: Run,
@@ -2006,6 +2037,9 @@ impl Coordinator {
         notify: Notify,
         effects: &mut Vec<Effect>,
     ) {
+        if let RunEnd::Failed(failure) = outcome {
+            log_failure(run.id, failure, run.finish);
+        }
         run.progress.mood = reply_mood::Opening::default();
         run.retain_drawing_reply(&self.drawing);
         if let RunEnd::Failed(failure) = outcome
@@ -2024,8 +2058,8 @@ impl Coordinator {
         // mustn't say it was sent.
         if run.carried().is_some() {
             match &mut run.begin {
-                Some(StoreOp::BeginTurn { screen, .. }) => *screen = None,
-                _ => run.progress.unsent_screen = Some(UnsentScreen::Clear),
+                Some(StoreOp::BeginTurn { screen, .. }) => *screen = Some(HeldScreen::Unsent),
+                _ => run.progress.unsent_screen = Some(UnsentScreen::Unsent),
             }
         }
         if outcome != RunEnd::Done {
@@ -2210,4 +2244,40 @@ fn title(text: &str) -> String {
         .chars()
         .take(TITLE_CHARS)
         .collect()
+}
+
+/// Logs `run`'s first turn to failure: its kind and the line that chose it, content-free.
+#[track_caller]
+fn log_failure(run: RunId, failure: Failure, finish: Option<crate::engines::FinishLog>) {
+    let at = std::panic::Location::caller();
+    let file = source_path(at.file());
+    let at = format_args!("{file}:{}:{}", at.line(), at.column());
+    if let Some(finish) = finish {
+        tracing::warn!(
+            run = run.0,
+            ?failure,
+            finish = %finish,
+            at = %at,
+            "run failed"
+        );
+    } else {
+        tracing::warn!(run = run.0, ?failure, at = %at, "run failed");
+    }
+}
+
+/// `file` from the crate's `src` folder on, `/`-separated, so no build's folders or user name
+/// reach a log; a path with no `src` keeps only its file name.
+fn source_path(file: &str) -> String {
+    const SEPARATORS: [char; 2] = ['/', '\\'];
+    let src = |at: usize| {
+        file[..at]
+            .strip_suffix("src")
+            .is_some_and(|before| before.is_empty() || before.ends_with(SEPARATORS))
+    };
+    let start = file
+        .rmatch_indices(SEPARATORS)
+        .find(|&(at, _)| src(at))
+        .or_else(|| file.rmatch_indices(SEPARATORS).next())
+        .map_or(0, |(at, _)| at + 1);
+    file[start..].replace('\\', "/")
 }

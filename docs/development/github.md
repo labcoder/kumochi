@@ -387,8 +387,11 @@ installations or repositories. Entering visible Settings → Accounts requests a
 missing list once the current session has a verified GitHub account. It leaves
 an already complete list and any filing that uses it alone. Leaving the tab,
 dismissing Settings, or replacing the shell session drops the entry's intent;
-a sent refresh can finish. An entry opened before the first handshake belongs
-to that first session only, even if it ends before the first GitHub snapshot.
+a sent refresh can finish. The entry belongs to the hosts that show the GitHub
+row: Welcome hides it and starts none, and the last Settings host leaving drops
+the intent even while Welcome stays visible. An entry opened before the first
+handshake belongs to that first session only, even if it ends before the first
+GitHub snapshot.
 An entry still waiting for a listing can survive a renewal in the same session,
 but renewing after a listing was acknowledged does not start another. Connect,
 Check again and Refresh still allow listing through the explicit GitHub controls.

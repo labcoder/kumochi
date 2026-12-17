@@ -7,7 +7,6 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::navigation::{Intent, Section, SettingsTarget};
 use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::settings::{AppearanceChange, Settings as Prefs, Update};
-use kumochi_shell_core::strings::Strings;
 #[cfg(windows)]
 use nsh_core::element::JsEvent;
 use nsh_core::element::{Component, Environment, NoEvent, Root, Runtime, Scope};
@@ -26,6 +25,7 @@ use crate::platform::settings_view::{
     PrivacyDisplay, PrivacyPress,
 };
 use crate::platform::shell::tray::QuitAction;
+use crate::words::catalog;
 
 #[test]
 fn a_queued_shortcut_open_loses_authority_before_it_can_take_focus() {
@@ -658,7 +658,7 @@ fn drive_bare_position(screen: Signal<Screen>, mut prefs: Prefs) {
                         assistant: std::mem::take(&mut general.assistant),
                         user: std::mem::take(&mut general.user),
                         quit_warning: std::mem::take(&mut general.quit_warning),
-                        ..GeneralDisplay::new(&prefs, &Strings::english(), QuitAction::Quit)
+                        ..GeneralDisplay::new(&prefs, &catalog(), QuitAction::Quit)
                     };
                 });
             }
@@ -707,7 +707,7 @@ impl<
                     offered: LOGIN,
                     ..LoginDisplay::default()
                 },
-                ..GeneralDisplay::new(&prefs, &Strings::english(), QuitAction::Quit)
+                ..GeneralDisplay::new(&prefs, &catalog(), QuitAction::Quit)
             }),
             ..Screen::default()
         });
@@ -788,10 +788,11 @@ thread_local! {
 }
 
 /// The shared Settings content on Privacy, in a build that may send a confirmation, recording
-/// what the final button hands on; `OFFLINE` has no connection and no settings view.
-struct OfferedPrivacy<const OFFLINE: bool = false>;
+/// what the final button hands on; `OFFLINE` has no connection and no settings view, and `DEBT`
+/// is the brain's cleanup readout: 0 none, 1 old copies still on disk, 2 the purge is done.
+struct OfferedPrivacy<const OFFLINE: bool = false, const DEBT: u8 = 0>;
 
-impl<const OFFLINE: bool> Component for OfferedPrivacy<OFFLINE> {
+impl<const OFFLINE: bool, const DEBT: u8> Component for OfferedPrivacy<OFFLINE, DEBT> {
     type Props = ();
     type Event = NoEvent;
 
@@ -815,6 +816,11 @@ impl<const OFFLINE: bool> Component for OfferedPrivacy<OFFLINE> {
                     show_screen: Preference {
                         choice: Some(true),
                         ..Preference::default()
+                    },
+                    cleanup_pending: match DEBT {
+                        0 => None,
+                        1 => Some(true),
+                        _ => Some(false),
                     },
                     ..PrivacyDisplay::default()
                 }),
@@ -1379,9 +1385,9 @@ fn mounted_dusk_shortcut() -> Vec<MountItem> {
 
 #[test]
 fn shortcut_editor_status_uses_the_dusk_foreground() {
-    use kumochi_shell_core::strings::{Strings, Text};
+    use kumochi_shell_core::strings::Text;
 
-    let strings = Strings::english();
+    let strings = catalog();
     let status = if crate::platform::shortcut::keys_wired() {
         strings.get(Text::ShortcutUnverified)
     } else {
@@ -2423,7 +2429,7 @@ fn an_appearance_card_takes_no_tint_while_its_choice_cant_be_made() {
 
 #[test]
 fn the_theme_says_match_system_follows_your_system() {
-    use kumochi_shell_core::strings::{Strings, Text};
+    use kumochi_shell_core::strings::Text;
     let (_core, items) = mount::<BareSettings>();
     let parent = |of: NodeId| {
         items.iter().find_map(|item| match item {
@@ -2435,7 +2441,7 @@ fn the_theme_says_match_system_follows_your_system() {
         &items,
         "Match system follows your system’s light or dark setting",
     );
-    let theme = items_text(&items, &Strings::english().get(Text::AppearanceLook));
+    let theme = items_text(&items, &catalog().get(Text::AppearanceLook));
     assert_eq!(
         parent(help),
         parent(theme).and_then(parent),
@@ -2490,53 +2496,94 @@ impl<const INSTALLED: bool> Component for VoicePanel<INSTALLED> {
     }
 }
 
+/// The Voice page's one scroll view, found from a label inside it, and its viewport and content
+/// heights.
+fn voice_page(items: &[MountItem]) -> (NodeId, Points, Points) {
+    use kumochi_shell_core::strings::Text;
+    let label = items_text(items, &catalog().get(Text::VoiceHearingYou));
+    let scrolls: Vec<NodeId> = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Create {
+                id,
+                kind: nsh_core::ViewKind::Scroll,
+            } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let parent = |of: NodeId| {
+        items.iter().find_map(|item| match item {
+            MountItem::Insert { parent, child, .. } if *child == of => Some(*parent),
+            _ => None,
+        })
+    };
+    let page = std::iter::successors(Some(label), |&id| parent(id))
+        .find(|id| scrolls.contains(id))
+        .expect("the Voice page scrolls inside the panel");
+    let viewport = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::Frame { id, frame } if *id == page => Some(frame.size.height),
+            _ => None,
+        })
+        .expect("the page's scroll view has a frame");
+    let content = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ScrollContent { id, size } if *id == page => Some(size.height),
+            _ => None,
+        })
+        .expect("the page's content has a size");
+    (page, viewport, content)
+}
+
+/// Every voice setting mounts inside the page's one scroll view, whichever models are installed:
+/// layout the text engine doesn't decide.
+#[test]
+fn the_voice_page_holds_every_setting_in_one_scroll() {
+    use kumochi_shell_core::strings::Text;
+    let strings = catalog();
+    for (models, items) in [
+        ("both models installed", mount::<VoicePanel<true>>().1),
+        ("neither model installed", mount::<VoicePanel<false>>().1),
+    ] {
+        let (page, viewport, content) = voice_page(&items);
+        assert!(viewport > Points(0.0), "a {viewport:?} view with {models}");
+        assert!(content > Points(0.0), "content with {models}");
+        for row in [
+            Text::VoiceUse,
+            Text::VoiceHearingYou,
+            Text::VoiceMicrophone,
+            Text::SpeakAnswersAloud,
+            Text::VoiceTalkingBack,
+        ] {
+            let label = items_text(&items, &strings.get(row));
+            assert!(
+                path_from_root(&items, label).contains(&page),
+                "{row:?} sits in the page with {models}"
+            );
+        }
+    }
+}
+
+/// The real panel height holds the Voice page with both models installed and with neither, as
+/// the native text engines measure it. Elsewhere the approximation overstates text, so only the
+/// page's content is checked there.
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn the_voice_page_fits_the_panel_without_scrolling() {
-    use kumochi_shell_core::strings::{Strings, Text};
-    fn fits(models: &str, items: &[MountItem]) {
-        let label = items_text(items, &Strings::english().get(Text::VoiceHearingYou));
-        let scrolls: Vec<NodeId> = items
-            .iter()
-            .filter_map(|item| match item {
-                MountItem::Create {
-                    id,
-                    kind: nsh_core::ViewKind::Scroll,
-                } => Some(*id),
-                _ => None,
-            })
-            .collect();
-        let parent = |of: NodeId| {
-            items.iter().find_map(|item| match item {
-                MountItem::Insert { parent, child, .. } if *child == of => Some(*parent),
-                _ => None,
-            })
-        };
-        let page = std::iter::successors(Some(label), |&id| parent(id))
-            .find(|id| scrolls.contains(id))
-            .expect("the Voice page scrolls inside the panel");
-        let viewport = items
-            .iter()
-            .rev()
-            .find_map(|item| match item {
-                MountItem::Frame { id, frame } if *id == page => Some(frame.size.height),
-                _ => None,
-            })
-            .expect("the page's scroll view has a frame");
-        let content = items
-            .iter()
-            .rev()
-            .find_map(|item| match item {
-                MountItem::ScrollContent { id, size } if *id == page => Some(size.height),
-                _ => None,
-            })
-            .expect("the page's content has a size");
+    for (models, items) in [
+        ("both models installed", mount::<VoicePanel<true>>().1),
+        ("neither model installed", mount::<VoicePanel<false>>().1),
+    ] {
+        let (_, viewport, content) = voice_page(&items);
         assert!(
             content <= viewport,
             "with {models}, the Voice page is {content:?} tall in a {viewport:?} view"
         );
     }
-    fits("both models installed", &mount::<VoicePanel<true>>().1);
-    fits("neither model installed", &mount::<VoicePanel<false>>().1);
 }
 
 /// A node's distance from the top of the window, from the frames along its path.
@@ -2552,12 +2599,12 @@ fn top(items: &[MountItem], id: NodeId) -> f32 {
         .sum()
 }
 
-/// General's two name fields, Kumo's first.
+/// General's two name fields, Kumo's first, apart from the multiline help box.
 fn name_fields(items: &[MountItem]) -> [NodeId; 2] {
     let mut inputs: Vec<_> = items
         .iter()
         .filter_map(|item| match item {
-            MountItem::Input { id, .. } => Some(*id),
+            MountItem::Input { id, config } if !config.multiline => Some(*id),
             _ => None,
         })
         .collect();
@@ -2569,9 +2616,9 @@ fn name_fields(items: &[MountItem]) -> [NodeId; 2] {
 /// rate and Quit.
 #[test]
 fn general_shows_paper_s_rows_with_both_names_as_fields() {
-    use kumochi_shell_core::strings::{Strings, Text};
+    use kumochi_shell_core::strings::Text;
     let (core, items) = mount::<BareSettings<false, true>>();
-    let quit = Strings::english().with_app(Text::QuitApp);
+    let quit = catalog().with_app(Text::QuitApp);
     let rows = [
         "Kumo’s name",
         "Your name",
@@ -2619,6 +2666,16 @@ fn general_shows_paper_s_rows_with_both_names_as_fields() {
         (Some(true), Some(false)),
         "a name takes no typing while its save is in flight"
     );
+    let (help, config) = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::Input { id, config } if config.multiline => Some((*id, &**config)),
+            _ => None,
+        })
+        .expect("the help box is the one multiline field");
+    assert_eq!(config.max_length, Some(2000), "bounded at the field");
+    assert_eq!(value(help), None, "empty until the person writes");
     let notes = items
         .iter()
         .rev()
@@ -2882,7 +2939,7 @@ fn a_mounted_bar_position_updates_and_restores_its_nearest_hint() {
 fn a_refused_preset_save_restores_the_custom_projection() {
     use crate::platform::shell::tests::settings_at;
     use kumochi_protocol::message::{ErrorKey, SettingsOp};
-    use kumochi_shell_core::strings::{Strings, Text};
+    use kumochi_shell_core::strings::Text;
 
     let custom = DockPosition::Along {
         edge: DockEdge::Top,
@@ -2898,13 +2955,13 @@ fn a_refused_preset_save_restores_the_custom_projection() {
         true
     }));
     assert_eq!(
-        GeneralDisplay::new(&prefs, &Strings::english(), QuitAction::Quit).position,
+        GeneralDisplay::new(&prefs, &catalog(), QuitAction::Quit).position,
         Some(0)
     );
     prefs.error(ErrorKey::SettingsRefused.into());
     prefs.set_view(view, Update::Answer);
 
-    let restored = GeneralDisplay::new(&prefs, &Strings::english(), QuitAction::Quit);
+    let restored = GeneralDisplay::new(&prefs, &catalog(), QuitAction::Quit);
     assert_eq!(prefs.dock_position_choice(), Some(custom));
     assert_eq!(restored.position_notice, Some(Text::DockError));
     assert_eq!(restored.position, None);
@@ -2915,7 +2972,7 @@ fn a_refused_preset_save_restores_the_custom_projection() {
 #[test]
 fn general_sends_its_presses_under_their_settings_view() {
     use kumochi_shell_core::settings::Field;
-    use kumochi_shell_core::strings::{Strings, Text};
+    use kumochi_shell_core::strings::Text;
     GENERAL_PRESSES.with(|all| all.borrow_mut().clear());
     let (mut core, items) = mount::<BareSettings<false, true>>();
     let [kumo, _] = name_fields(&items);
@@ -2928,7 +2985,7 @@ fn general_sends_its_presses_under_their_settings_view() {
             count: 1,
         }
     ));
-    let quit = Strings::english().with_app(Text::QuitApp);
+    let quit = catalog().with_app(Text::QuitApp);
     let quit_button = path_from_root(&items, items_text(&items, &quit))
         .into_iter()
         .rev()
@@ -3179,7 +3236,7 @@ fn an_unadmitted_quit_warning_shows_the_saved_value_without_dispatching() {
 
 #[test]
 fn privacy_describes_what_the_screen_switch_can_do_on_this_host() {
-    use kumochi_shell_core::strings::{Strings, Text};
+    use kumochi_shell_core::strings::Text;
 
     let (_core, items) = mount::<OfferedPrivacy>();
     let switch = labelled(&items, "Kumo can see what you see");
@@ -3200,7 +3257,7 @@ fn privacy_describes_what_the_screen_switch_can_do_on_this_host() {
             _ => None,
         })
         .collect();
-    let strings = Strings::english();
+    let strings = catalog();
     let expected = "The shortcut can’t take or send screenshots in this session. The setting saves your choice, which may apply after a restart.";
     assert_eq!(described, [expected]);
     items_text(&items, &strings.with_app(Text::PrivacyLeavesHelp));
@@ -3314,6 +3371,24 @@ fn an_offline_clear_waits_and_says_to_connect() {
         &items,
         "Connect to the background process to clear the chat.",
     );
+}
+
+/// The cleanup debt is drawn under Your data while the brain reports old copies on disk, and
+/// nothing is said before it reports or once the purge is done.
+#[test]
+fn the_cleanup_debt_is_drawn_on_privacy() {
+    let debt = catalog().get(kumochi_shell_core::strings::Text::HistoryCleanupPending);
+    let drawn = |items: &[MountItem]| {
+        items
+            .iter()
+            .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == debt))
+    };
+    let (_core, items) = mount::<OfferedPrivacy<false, 1>>();
+    items_text(&items, &debt);
+    let (_core, items) = mount::<OfferedPrivacy<false, 2>>();
+    assert!(!drawn(&items), "no debt line once the purge is done");
+    let (_core, items) = mount::<OfferedPrivacy>();
+    assert!(!drawn(&items), "no debt line before any report");
 }
 
 thread_local! {

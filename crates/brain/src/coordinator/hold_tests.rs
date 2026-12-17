@@ -23,6 +23,7 @@ fn defaults() -> RunSnapshot {
         user: None,
         choice: Some(choice("captured", Effort::High)),
         connection: ConnectionTag(99),
+        help_instructions: None,
     }
 }
 
@@ -1387,11 +1388,11 @@ fn forgotten(effects: &[Effect]) -> Vec<RunId> {
             Effect::Store(
                 StoreOp::RepairScreen {
                     run,
-                    correction: crate::store::UnsentScreen::Clear,
+                    correction: crate::store::UnsentScreen::Unsent,
                 }
                 | StoreOp::EndRun {
                     run,
-                    screen: Some(crate::store::UnsentScreen::Clear),
+                    screen: Some(crate::store::UnsentScreen::Unsent),
                     ..
                 },
             ) => Some(*run),
@@ -1563,6 +1564,8 @@ fn a_turn_still_queued_behind_an_older_run_is_stored_withdrawn() {
 
 #[test]
 fn a_turn_still_queued_when_its_run_ends_is_stored_with_no_picture() {
+    use kumochi_protocol::message::HeldScreen;
+
     const NEXT: RunId = RunId(R.0 + 1);
     let mut core = ready_for("captured");
     core.submit_hold(prepared(&core, Some(T)), "first".into(), None)
@@ -1583,7 +1586,7 @@ fn a_turn_still_queued_when_its_run_ends_is_stored_with_no_picture() {
             title: None,
             run: NEXT,
             text: "second".into(),
-            screen: None,
+            screen: Some(HeldScreen::Unsent),
             local_default: crate::config::DefaultIntent::Other,
             local: None,
             replaced: Some(kumochi_protocol::message::WorkingTask { thread: T, run: R }),

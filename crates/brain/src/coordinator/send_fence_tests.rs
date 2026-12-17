@@ -963,6 +963,7 @@ async fn a_digest_only_send_writes_only_while_its_digest_grant_stays_open() {
             user: None,
             choice: Some(choice(CHATGPT, "m")),
             connection: crate::context::ConnectionTag(7),
+            help_instructions: None,
         });
         built
             .result

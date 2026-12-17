@@ -10,8 +10,8 @@ use tokio::time::Instant;
 use kumochi_protocol::constants::{CONFIG_FILE, DEFAULT_ASSISTANT_NAME};
 use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::{
-    AssistantName, ControlToBrain, ControlToShell, ErrorKey, Phase, RunId, SettingsOp,
-    SettingsView, ShortcutChord, ShortcutView, ThreadId, UserName,
+    AssistantName, ControlToBrain, ControlToShell, ErrorKey, HelpInstructions, Phase, RunId,
+    SettingsOp, SettingsView, ShortcutChord, ShortcutView, ThreadId, UserName,
 };
 use kumochi_protocol::tap;
 use kumochi_protocol::voice::VoicePart;
@@ -975,6 +975,48 @@ async fn a_rename_reaches_the_next_run_and_never_a_running_ones_rebuild() {
         next.snapshot.expect("seeded").assistant.as_str(),
         "Cirrus",
         "the next run takes the rename"
+    );
+}
+
+#[tokio::test]
+async fn help_instructions_reach_the_next_run_and_never_a_running_ones_rebuild() {
+    let scratch = Scratch::new("help-snapshot");
+    let mut brain = test_support::brain(&scratch, "");
+    let mut first = build(1, 1, None);
+    brain.seed(&mut first);
+    let started = first.snapshot.expect("the first build is seeded");
+    assert_eq!(started.help_instructions, None);
+    let help = HelpInstructions::new("Answer in Spanish.").expect("valid");
+    let saved = brain
+        .config
+        .stage(SettingsOp::SetHelpInstructions(Some(help.clone())))
+        .expect("staged");
+    brain.config.commit(saved);
+    let mut rebuild = build(1, 2, Some(started.clone()));
+    brain.seed(&mut rebuild);
+    assert_eq!(
+        rebuild.snapshot,
+        Some(started),
+        "the running run keeps its help"
+    );
+    let mut next = build(2, 3, None);
+    brain.seed(&mut next);
+    assert_eq!(
+        next.snapshot.expect("seeded").help_instructions,
+        Some(help),
+        "the next run takes the saved help"
+    );
+    let cleared = brain
+        .config
+        .stage(SettingsOp::SetHelpInstructions(None))
+        .expect("staged");
+    brain.config.commit(cleared);
+    let mut after = build(3, 4, None);
+    brain.seed(&mut after);
+    assert_eq!(
+        after.snapshot.expect("seeded").help_instructions,
+        None,
+        "clearing reaches the next run"
     );
 }
 

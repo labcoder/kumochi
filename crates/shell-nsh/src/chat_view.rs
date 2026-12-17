@@ -33,6 +33,7 @@ use crate::ui::button::{FLOATING_HEIGHT, Kind, compact, floating};
 use crate::ui::control::focus_ring;
 use crate::ui::question::question;
 use crate::ui::text::{body, muted};
+use crate::words::catalog;
 
 #[path = "chat_view/answer.rs"]
 mod answer;
@@ -175,7 +176,7 @@ impl Conversation {
             opened: stored(HashMap::new()),
             scheduled: stored(false),
             visits: stored(0),
-            strings: stored(Rc::new(Strings::english())),
+            strings: stored(catalog()),
             today,
         }
     }

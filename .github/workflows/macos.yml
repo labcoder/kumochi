@@ -57,11 +57,10 @@ jobs:
         run: cargo test --locked --offline --no-fail-fast -p kumochi-storage -p kumochi-session
       - name: Renderer tests
         run: cargo test --locked --offline --no-fail-fast -p kumochi-render
-      - name: macOS platform tests (no TCP)
+      - name: macOS platform tests
         run: >-
           cargo test --locked --offline --no-fail-fast
           -p kumochi-brain -p kumochi-shell-core --lib platform::macos::
-          -- --skip platform::macos::pair::tests::adoption_refuses_anything_but_two_connected_unix_streams
       - name: First-light drawing replay tests
         run: >-
           cargo test --locked --offline --no-fail-fast -p kumochi-brain --features first-light
@@ -74,11 +73,14 @@ jobs:
       # this disposable runner's temp folder is one, so they run here and don't rot (OSC-1771).
       - name: Parent-bound native fixture tests
         run: |
+          set -o pipefail
           export STORAGE_ADMISSION_FIXTURE_PARENT="$RUNNER_TEMP/fixture-parent"
           mkdir -m 700 "$STORAGE_ADMISSION_FIXTURE_PARENT"
           unset SSL_CERT_FILE SSL_CERT_DIR
           cargo test --locked --offline --no-fail-fast -p kumochi-brain --lib \
-            -- --ignored --test-threads=1 platform::macos::pair::custody_tests::
+            -- --ignored --test-threads=1 platform::unix::pair::custody_tests:: 2>&1 \
+            | tee "$RUNNER_TEMP/custody.log"
+          ! grep -q 'running 0 tests' "$RUNNER_TEMP/custody.log"
           cargo test --locked --offline --no-fail-fast -p kumochi-brain --features first-light --lib \
             -- --ignored --test-threads=1 startup::parent_bound::tests::first_light::
           cargo test --locked --offline --no-fail-fast -p kumochi-storage --lib \
@@ -88,7 +90,7 @@ jobs:
       - name: macOS worker custody tests
         run: >-
           cargo test --locked --offline --no-fail-fast
-          -p kumochi-brain --lib platform::process::
+          -p kumochi-brain --lib platform::unix::process::
       - name: Mac model facade, model download and GPU voice load tests
         run: >-
           cargo test --locked --offline --no-fail-fast

@@ -229,6 +229,12 @@ request.
 
 `StepShown`, `StepReady` and `StepFailed` validate lifetime indices and the run that committed
 the step.
+Both sides log why a drawing stopped, content-free: the shell's presenter logs each `StepFailed`
+with its `SceneFailure` reason and each `SceneFailed` as it sends them (and NativeShell a scene it
+refuses because it draws nothing), and the brain logs the reason it takes for a committed step,
+a live scene's `SceneFailed`, and its own preparation's error code when a step fails to lay out
+there. When one of these ends an open call, the brain also logs `draw call stopped` with the code
+the model hears. The shell's line is written before the send, so it doesn't prove delivery.
 Bad observations or held-scene cuts break the connection; removed scenes are stale. Pending
 thread deletion holds late drawing frames until the outcome: a refusal releases them in
 order, while a hide or removal discards them and retires the canonical scenes. A run's owed
@@ -292,20 +298,20 @@ was already enqueued.
 
 `DataToBrain::Repeat` sends a stored message again ([ipc](ipc.md#repeating-a-message)). The
 coordinator counts and admits it as a typed turn (`coordinator/delete.rs`): a delete pending or
-fenced, the preview, or replacement consent that doesn't match the working task answers
-`TurnRefused` before it gets a run, and so does a run already current in the thread, since
-replacing it could lose a repeat that's answering. Otherwise it starts a run in the message's thread with no
-words of its own. Its first store op is `StoreOp::BeginRepeat`, so the store decides whether
-the event can be repeated and copies its words ([store](store.md#repeats)). A refusal there
-fails the run with `NotRepeatable`, as a local turn the store refuses fails. A repeat carries no
-screenshot. Like a typed turn, a repeat replaces another thread's current run when it starts, so
-a repeat the store then refuses has still ended that run.
+fenced, the preview, replacement consent that doesn't match the working task, or any run
+already current answers `TurnRefused` before it gets a run. A repeat never replaces a current
+run: it carries no answer of its own to lose, and stopping another thread's run for a repeat the
+store may refuse would lose that run for nothing. Otherwise it starts a run in the message's
+thread with no words of its own. Its first store op is `StoreOp::BeginRepeat`, so the store
+decides whether the event can be repeated and copies its words ([store](store.md#repeats)). A
+refusal there fails the run with `NotRepeatable`, as a local turn the store refuses fails. A
+repeat carries no screenshot.
 
 The shell's half is `Runs::ask_repeat` and `Runs::decide_repeat` (`runs/repeat.rs`). A press asks
 once; a second press while it's asked or sent does nothing. In NativeShell, input custody decides
-the press first (a canned press: it waits for its pair or asks about a working task), and its
-`Send` goes as `Claimed::Repeat`, which decides with the working task custody confirmed. The
-decision uses the ask up unless it waits for its pair or asks about a working task, and right before it sends it re-checks that
+the press first: a repeat is a canned press that waits for its pair and never asks about a
+working task, since it can't stop one. Its `Send` goes as `Claimed::Repeat`, and the decision
+refuses with `TaskWorking` while a task works, and uses the ask up otherwise. Right before it sends it re-checks that
 the pair it was pressed on is up, that no turn was sent since (a message typed meanwhile goes
 first: `Superseded`), that the selection hasn't moved and that the page still offers it that way
 (`Unrepeatable`). That last check narrows the case above to a page read before its message was
@@ -418,6 +424,19 @@ never lost:
 | A store write failed | `failed(store)` | at once |
 
 `revealed` keeps only indices of steps already sent to the shell, each once, in order.
+
+A run's first turn to failure logs one warning, `run failed`, with the run id, the failure's kind
+and the source line that chose it (`#[track_caller]` through `Coordinator::fail` and `end`), so a
+generic `failed(engine)`, which the store keeps as `engine` alone, still names its site. When the
+engine's ending failed it, the line also names that ending's kind and sub-kind, any HTTP status
+the provider or local server gave, and a provider's code and parameter as this build's fixed
+names, as `finish=failed/provider status=400 code=InvalidRequest param=Reasoning` or
+`finish=failed/stream/truncated`; the provider's body never appears. That
+includes an ending whose last write fails after `done`, a Stop or a replacement, logged once as
+`Store` however often the write is retried. The line names the file from the crate's `src` folder
+on, `/`-separated, so no build path reaches the log, and carries no text, tool arguments or
+model ids. Runs that a crash left active and the next start marks `failed(crash)` are the one
+exception: startup logs only how many there were (`crashed_runs`), not a line per run.
 
 ### Draining a spoken run
 

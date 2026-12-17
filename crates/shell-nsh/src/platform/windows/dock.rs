@@ -659,6 +659,12 @@ pub(super) fn retire(window: Option<HWND>) {
 
 impl crate::platform::Dock for super::Windows {
     type CleanupFailure = CleanupFailure;
+    type TrayAnchor = [i32; 2];
+
+    #[cfg(test)]
+    fn test_tray_anchor(point: [i32; 2]) -> [i32; 2] {
+        point
+    }
 
     fn present(want: Presentation) {
         present(want);
@@ -1450,6 +1456,13 @@ pub(super) mod tests {
         );
     }
 
+    /// Ticks a queued release through the rest of its longer wait, to the tick that loses it.
+    fn queued_ticks<T>(tick: impl Fn() -> T) {
+        for _ in 1..crate::platform::shell::pointer::QUEUED_CHECKS {
+            tick();
+        }
+    }
+
     fn watchdog_from_hidden_proxy(ui: &DockUi, told: &async_channel::Receiver<NativeEvent>) {
         use pointer::native::{REAL_MOUSE, SAMPLE, TIMER};
         use windows::Win32::Foundation::{LPARAM, WPARAM};
@@ -1537,9 +1550,12 @@ pub(super) mod tests {
                     dispatch_up();
                     REAL_MOUSE.set(true);
                 } else {
-                    tick();
+                    queued_ticks(tick);
                     dispatch_up();
                 }
+            } else {
+                // The shared rule gives a release that never came one more tick.
+                tick();
             }
             assert_eq!(TIMER.get(), None, "no compositor frame needed to disarm");
             assert_eq!(ui.pointer.preview(), None);

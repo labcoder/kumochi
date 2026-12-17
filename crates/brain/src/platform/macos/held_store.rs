@@ -54,7 +54,7 @@ const DEVICES: [&CStr; 2] = [c"/dev/urandom", c"/dev/null"];
 /// Why a binding refused; the start refuses as a custody fault.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BindError {
-    /// This process already bound its store to another folder.
+    /// This process already bound its store.
     Bound,
     /// Custody couldn't lend its product folder.
     Lend,
@@ -92,12 +92,14 @@ static BINDING: OnceLock<Binding> = OnceLock::new();
 
 /// Binds this process's store files to `product`, the folder at `path`, before its first SQLite
 /// call, for the life of the process: SQLite's default VFS becomes `unix-posix` and its path calls
-/// resolve through the held folder. `names` are the leaf names a store path may end in. A later
-/// binding of the same folder only renews its first-open observation.
+/// resolve through the held folder. `names` are the leaf names a store path may end in. A process
+/// binds once; only tests, which start twice on one folder, bind it again, and that renews only its
+/// first-open observation.
 ///
 /// # Errors
-/// A binding of another folder, a path that isn't absolute, an unreviewed SQLite, or an install that didn't
-/// take; on the last, the prior calls and the prior default VFS are back and nothing is bound.
+/// A second binding (of another folder, in tests), a path that isn't absolute, an unreviewed
+/// SQLite, or an install that didn't take; on the last, the prior calls and the prior default VFS
+/// are back and nothing is bound.
 pub(in crate::platform) fn bind(
     product: OwnedFd,
     path: &Path,
@@ -124,7 +126,11 @@ pub(in crate::platform) fn bind_with(
     fault: impl Fn(Step) -> bool,
 ) -> Result<(), BindError> {
     if let Some(binding) = BINDING.get() {
-        return rebind(binding, &product, path, names);
+        return if cfg!(test) {
+            rebind(binding, &product, path, names)
+        } else {
+            Err(BindError::Bound)
+        };
     }
     let c = |name: &OsStr| CString::new(name.as_bytes()).map_err(|_| BindError::Path);
     if !path.is_absolute() {
@@ -140,8 +146,8 @@ pub(in crate::platform) fn bind_with(
     BINDING.set(binding).map_err(|_| BindError::Bound)
 }
 
-/// A later binding of the folder this process holds, at the same path with the same names: its
-/// next open is observed afresh. Any other folder refuses.
+/// A test's later binding of the folder this process holds, at the same path with the same names:
+/// its next open is observed afresh. Any other folder refuses. It doesn't check the hooks again.
 fn rebind(
     binding: &Binding,
     product: &OwnedFd,
@@ -280,6 +286,32 @@ pub(in crate::platform) fn publish_file(from: &Path, to: &Path) -> io::Result<()
     )?)
 }
 
+/// Gives the file `from` names in the held folder the second name `to` there, never over a name
+/// already there; a link at `from` is linked, not followed.
+pub(in crate::platform) fn link_file(from: &Path, to: &Path) -> io::Result<()> {
+    let (folder, from) = resolve_path(from)?;
+    let (_, to) = resolve_path(to)?;
+    Ok(rustix::fs::linkat(
+        folder,
+        &from,
+        folder,
+        &to,
+        AtFlags::empty(),
+    )?)
+}
+
+/// Moves the flushed `from` over `to` within the held folder and syncs the folder, as
+/// `platform::replace_file` does by pathname; macOS replaces a store file only in tests.
+#[cfg(test)]
+pub(in crate::platform) fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    let (folder, from) = resolve_path(from)?;
+    let (_, to) = resolve_path(to)?;
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    File::from(rustix::fs::openat(folder, &from, flags, Mode::empty())?).sync_all()?;
+    rustix::fs::renameat(folder, &from, folder, &to)?;
+    File::from(rustix::io::fcntl_dupfd_cloexec(folder, 3)?).sync_all()
+}
+
 /// Flushes the file `path` names in the held folder, which no connection has open.
 pub(in crate::platform) fn flush_file(path: &Path) -> io::Result<()> {
     let (folder, leaf) = resolve_path(path)?;
@@ -290,7 +322,7 @@ pub(in crate::platform) fn flush_file(path: &Path) -> io::Result<()> {
 /// Makes a published name durable by syncing the held folder itself.
 pub(in crate::platform) fn confirm_file(path: &Path) -> io::Result<()> {
     let (folder, _) = resolve_path(path)?;
-    File::from(rustix::io::fcntl_dupfd_cloexec(folder, 0)?).sync_all()
+    File::from(rustix::io::fcntl_dupfd_cloexec(folder, 3)?).sync_all()
 }
 
 /// A C path SQLite passed, or `None` for a null pointer.
@@ -429,7 +461,7 @@ unsafe extern "C" fn open_directory_hook(path: *const c_char, out: *mut c_int) -
     let Some(Ok((folder, _))) = (unsafe { c_path(path) }).map(resolve) else {
         return ffi::SQLITE_CANTOPEN;
     };
-    match rustix::io::fcntl_dupfd_cloexec(folder, 0) {
+    match rustix::io::fcntl_dupfd_cloexec(folder, 3) {
         Ok(folder) => {
             // SAFETY: SQLite passes a writable descriptor slot.
             unsafe { out.write(folder.into_raw_fd()) };

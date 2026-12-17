@@ -23,7 +23,11 @@ richest one it can, or Solid when transparency is reduced, without changing your
 own window, from **Open as window**, is always solid. Each choice is a picture of it over a round button; use the
 arrow keys to change a focused choice. **General** has **Kumo’s name** and **Your name**, which
 save when you press Enter or leave the field. Esc puts the saved name back, and the next Esc
-closes the panel. **Language** offers
+closes the panel. **How Kumo should help** is one box for anything you want Kumo to keep in
+mind, like a language or a tone: up to 2000 characters over several lines. It saves when you
+leave the box; if the save fails your text stays so you can try again, and Esc puts the saved
+text back. It joins each chat request to your chosen model, not the titles or summaries Kumo
+writes, and applies from your next message. Clearing the box removes it. **Language** offers
 English. **Bar position** moves the bar to one of nine presets, as the tray's positions do. If
 you drag the bar to a custom point along an edge, Settings shows **Custom position** and names
 the nearest preset. The bar stays at the custom point until you pick a preset or move it again.
@@ -67,7 +71,9 @@ Claude Code's own process, which may keep a copy for a while
 you had turned off the earlier setting that shared one window.
 [Voice](voice.md#showing-your-screen) says what is in the screenshot and what is left out.
 In NativeShell it's a switch, and the page goes on to say what stays on this computer, what
-leaves it and that Kumochi does no tracking. If shortcut screenshots are unavailable in this
+leaves it and that Kumochi does no tracking. When the background process still has deleted
+history waiting to be cleaned up, **Your data** says so: the old copies stay on this computer
+until cleanup can run. If shortcut screenshots are unavailable in this
 session, the switch still saves your choice, which may apply after a restart. When available,
 an eligible hold on the default shortcut can include a screenshot if screen sharing is on and
 the selected model supports it.

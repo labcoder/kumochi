@@ -7,10 +7,13 @@ brain opens it. The code is `crates/brain/src/store/`.
 
 Outside SQLite, these go through functions the brain's `platform` module exports on every host:
 the store's presence checks, its empty-store check, and its removals (leftovers, and an
-unfinished adoption's copy). Adoption's publish, flush and confirm already did. Each host keeps
+unfinished adoption's copy), and the purge's link, flush, removal and WAL check. Adoption's
+publish, flush and confirm already did. Each host keeps
 its own bodies, so a host can hold these to the profile's folder without touching the store.
 Presence never follows a link at the name: a link whose target is missing counts as there, so it
-is opened, not created. Only the empty-store check follows a link, except in a held store. The
+is opened, not created, and adoption opens the old name without letting SQLite create it, so a
+link there whose target is missing fails the adoption and makes nothing. Only the empty-store
+check follows a link, except in a held store. The
 store's folder is created by pathname unless the store is held. On a parent-bound Mac these
 functions, and SQLite's own file calls, act only on the store's names in custody's folder ("The
 held store" in [architecture](architecture.md)).
@@ -20,6 +23,11 @@ The typed SQLite error stays available for handling, but isn't exposed through t
 Warnings name the failed operation without including record IDs or SQLite's text, which can quote
 private data. Direct purge I/O warnings keep only the error kind and OS code. The shell receives typed
 failure replies, not database diagnostics.
+
+NativeShell's own storage is not the brain's store: `window-state/storage.json` in the product
+folder keeps the shell's window placement and web storage, and a profile erase removes it with
+the folder. It used to sit outside the profile, under the shell's app id in Application Support
+(or `%APPDATA%` on Windows), where a throwaway profile didn't isolate it (OSC-1805).
 
 On macOS the default path is `<Application Support>/<product>/history.db`, beside the
 configuration file. The shared OS lookup ignores `HOME` and refuses if it can't provide an
@@ -82,7 +90,7 @@ These primitives do not certify the real anchor or native races, make kernel ope
 | `synchronous=FULL` | Every commit is durable, so "saved" means the transaction committed |
 | `foreign_keys=ON` | Rows can't point at a missing thread or run |
 | `secure_delete=ON` | Deleted rows are overwritten with zeros, not left in freeblocks or free pages. Stale cell copies in the gaps a page rebuild leaves are out of its reach, so the purge replaces the file (see below) |
-| `temp_store=MEMORY` | Statement journals, which hold the pages a delete removes, never spill to `%TEMP%` |
+| `temp_store=MEMORY` | Statement journals, which hold the pages a delete removes, never spill to `%TEMP%`. Every connection to the store's files sets it, the authority's, the helper's and the purge's included, since a held store refuses temp files |
 | `wal_autocheckpoint=0` | A commit never copies the WAL into the file itself; the checkpoint helper does that off the store thread (see [Page reads and checkpoints](#page-reads-and-checkpoints)) |
 
 ## Tables
@@ -90,7 +98,7 @@ These primitives do not certify the real anchor or native races, make kernel ope
 | Table | Holds |
 |---|---|
 | `threads` | Title, timestamps, `state` (`live` or `deleting`), `deletion_generation`, `kind` (`main` or `thread`), `title_source` (`words`, `model` or `user`), and the nullable `model` and `effort`. `AUTOINCREMENT`, so a deleted thread's id never comes back for a new thread that late work could be mistaken for |
-| `runs` | One per user turn: thread, `state` (`active`, `done`, `interrupted`, `failed`), reason, timestamps. `AUTOINCREMENT`, so a run id is never issued twice, even after the thread holding the highest one is deleted. Since version 6, a spoken run's heard point ([voice](voice.md#a-spoken-run)): `heard_segment`, `heard_sample` and `heard_text`, all NULL (unknown) or all set. Since version 8, `screen` records only a screen hold's outcome, never picture bytes or the recipient. A held picture starts as `pending_attached` (window) or `pending_screen` (screen). Neither shows a mark, even in an ended run. Before the first send carrying that picture gets a transport grant, the store commits the corresponding `granted_*` class and the coordinator rechecks admission. A write attempt settles it as `attached` or `screen`; those marks never change. A send proved unsent restores pending if the same picture may still go, or clears it or records the applicable omission (`withdrawn` or `model_cant_see`). Other omissions (`not_ready`, `nothing_there`, `cant_share`, `unreadable`, `too_large`, `changed`) are written with the turn. If an authorization is still unsettled, terminal history shows a conservative mark and recovery converts it to the sent class. Recovery clears all pending classes instead. This can over-report if Kumochi exits after the authorization commits but before the first write or its unsent settlement commits. Unknown or NULL values show no mark; older builds also don't recognize the new authorization classes. Since version 10, `protected`: set in the transaction of each scene step the run writes, 1 once a step came from a run whose request carried a picture or a protected digest, 0 while every step was public. NULL for a run that wrote no step and every older run; NULL and 1 keep its scenes from every model after a restart |
+| `runs` | One per user turn: thread, `state` (`active`, `done`, `interrupted`, `failed`), reason, timestamps. `AUTOINCREMENT`, so a run id is never issued twice, even after the thread holding the highest one is deleted. Since version 6, a spoken run's heard point ([voice](voice.md#a-spoken-run)): `heard_segment`, `heard_sample` and `heard_text`, all NULL (unknown) or all set. Since version 8, `screen` records only a screen hold's outcome, never picture bytes or the recipient. A held picture starts as `pending_attached` (window) or `pending_screen` (screen). Neither shows a mark, even in an ended run. Before the first send carrying that picture gets a transport grant, the store commits the corresponding `granted_*` class and the coordinator rechecks admission. A write attempt settles it as `attached` or `screen`; those marks never change. A send proved unsent restores pending if the same picture may still go, or records `unsent` when no request carried it, or the applicable omission (`withdrawn` or `model_cant_see`). Other omissions (`not_ready`, `nothing_there`, `cant_share`, `unreadable`, `too_large`, `changed`) are written with the turn. If an authorization is still unsettled, terminal history shows a conservative mark and recovery converts it to the sent class. Recovery clears all pending classes instead. This can over-report if Kumochi exits after the authorization commits but before the first write or its unsent settlement commits. Unknown or NULL values show no mark; older builds also don't recognize the new authorization classes. `unsent` shows no mark and no picture line, and an older build reads it as no screen at all, with the ordinary retry. Since version 10, `protected`: set in the transaction of each scene step the run writes, 1 once a step came from a run whose request carried a picture or a protected digest, 0 while every step was public. NULL for a run that wrote no step and every older run; NULL and 1 keep its scenes from every model after a restart |
 | `runs`, since version 19 | `repeats`, the failed user event a run's turn repeats, and `repeat`, how (`try_again` or `ask_again`): both set or both NULL, NULL for every other run and every older one. A unique partial index lets an event be repeated by one run at most ([Repeats](#repeats)). |
 | `events` | Thread, run, kind (`user`, `assistant_text`, `scene_step`, `revealed`, `scene_begin`, `scene_cleared`, `scene_cut`, `task_deleted`, `model_changed`, and a model round's `output_item` and `tool_result`, whose JSON `body` holds the native item with its connection, or the call id and its result, with no searchable text), searchable `text`, JSON `body`. A trigger refuses updates. An event's run must be an active run of the same thread, so a late completion after a run ends is refused; scene clears, v1 cuts and the `revealed` of a late Stop are written without one. A `task_deleted` note goes in Kumo's thread with no run and no text: it keeps no title, so a deleted task's name still leaves the files with it. A `model_changed` line has no run and no text; its `body` holds the choice's stored model, effort and connection, or nothing when a task went back to the default. A task's goes in with its choice, in the same transaction. Kumo's default lives in the settings file, so its line goes into Kumo's thread after that file commits: a failed insert leaves the setting standing with no line, since the line is a note and the settings are the authority. Only the user's own change writes one; the brain's repair of a withdrawn default doesn't. A `task_stopped` note goes in Kumo's thread with no run and no text, in the same transaction as the user's turn whose run stopped a working task; its `body` holds only the task's thread and stopped run ids (`{"thread":…,"run":…}`, at most 64 bytes, read strictly or the page fails). The coordinator names the run it ended for the turn (`replaced` on `BeginTurn` and `BeginRepeat`), and the store writes the note only when that exact run is stored ended `replaced` in a task and the turn is in Kumo's thread. Nothing is inferred from run ids, which a restart can issue again when a replacing turn never committed. A brain with the page-kind filter skips the kind; an older one fails the page |
 | `events_fts` | FTS5 over `events.text`, kept by triggers, with FTS5's `secure-delete` on so a deleted row's entries leave the index at once. A deleted term can still survive whole as an `events_fts_idx` separator key until the purge rebuilds the index (see below) |
@@ -665,6 +673,13 @@ The purge is cleanup that can be retried:
   next try waits 1 minute [guess], doubling up to 30 minutes [guess], so short turns spaced just
   far enough apart can't make it copy the store again and again. A finished purge resets the
   wait. Once nothing is owed the thread sleeps until an op arrives.
+- **A host without a purge stops.** When the platform's store interface says this host can't
+  swap the store, as it does on the macOS release build until the Mac store swap, the attempt
+  settles without a retry and logs one warning for the brain's lifetime. It doesn't matter
+  whether a run is active or what a free-space check would say. The purge stays owed, so a later
+  build still cleans it, and a main-chat clear waiting on it is answered `CleanupUnsupported`:
+  the rows are gone, but the file's old copies stay on disk, and the shell says so instead of
+  claiming the data was wiped.
 - **A failed reopen recovers.** If the store can't be reopened after the move, it's unavailable:
   every op fails rather than write anywhere else. Before each op, and on each retry, the thread
   opens the file again, never creating it, checks its version, and reads `purge_pending` only

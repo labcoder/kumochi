@@ -13,12 +13,13 @@ use kumochi_shell_core::presence::geometry::peek::{RoundedRect, Visibility};
 use kumochi_shell_core::presence::kumo::{
     Facts, FrameState, Mood, Motion, Presenter, Run, Voice, Wake,
 };
-use kumochi_shell_core::strings::Strings;
+use kumochi_shell_core::presence::role::Report;
 use kumochi_shell_core::voice::level::VoiceLevel;
 
 use super::{Input, Place, Preset, SPREAD, Stage, Words, place, words};
 use crate::platform::shell::{DockGeometry, Told};
 use crate::ui::theme::{Backdrop, Look, Size};
+use crate::words::catalog;
 
 const STATES: [(&str, Mood); 10] = [
     ("ready", Mood::Ready),
@@ -57,8 +58,14 @@ fn open(position: Position, scale: f32) -> DockGeometry {
     DockGeometry::new(position, AREA, scale, Some(Visibility::Open)).expect("the desktop fits it")
 }
 
-/// The open card's accessibility hint, then the one it changes to once the keys are lost.
-fn open_hints() -> [Option<String>; 2] {
+thread_local! {
+    /// The host report the next mounted card states.
+    static REPORT: std::cell::Cell<Option<Report>> = const { std::cell::Cell::new(None) };
+}
+
+/// The open card's accessibility hint, then the one after a key loss, on a host whose report is
+/// `report`.
+fn open_hints(report: Report) -> [Option<String>; 2] {
     use nsh_core::element::{Component, IntoElement, NoEvent, Root, Scope, computed, signal};
     use nsh_core::{ApproxTextEngine, Core, MountItem, Points};
 
@@ -72,6 +79,9 @@ fn open_hints() -> [Option<String>; 2] {
         type Event = NoEvent;
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            if let Some(report) = REPORT.take() {
+                crate::platform::shortcut::report_keys(report);
+            }
             crate::platform::shortcut::lose_keys_later();
             let geometry = open(Position::TopCenter, 1.0);
             let reveal = Reveal::new(signal(Some(geometry)), None);
@@ -89,6 +99,7 @@ fn open_hints() -> [Option<String>; 2] {
         nsh_core::Size::new(Points(440.0), Points(200.0)),
     );
     core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+    REPORT.set(Some(report));
     core.mount_root(&Root::new::<Card>(|| ()));
     let hint = |core: &mut Core<ApproxTextEngine>| {
         let items = core.commit()?.items;
@@ -109,28 +120,26 @@ fn open_hints() -> [Option<String>; 2] {
 
 #[test]
 fn the_peek_only_advertises_opening_by_shortcut_on_a_host_with_keys() {
-    use kumochi_shell_core::presence::role::{Capability, Role};
+    use kumochi_shell_core::presence::role::Role;
     use kumochi_shell_core::strings::Text;
 
-    use crate::platform::{Host as _, Os};
-
-    let strings = Strings::english();
-    let expected = match Os::REPORT.get(Role::Keys) {
-        Capability::Available => strings.with_app(Text::PeekKeyboardOpen),
-        Capability::Unavailable(_) => strings.with_app(Text::PeekMenuOpen),
-    };
-    assert_eq!(open_hints()[0], Some(expected));
+    let strings = catalog();
+    let keyboard = Some(strings.with_app(Text::PeekKeyboardOpen));
+    let menu = Some(strings.with_app(Text::PeekMenuOpen));
+    assert_eq!(open_hints(Report::wired(&[Role::Keys]))[0], keyboard);
+    assert_eq!(open_hints(Report::wired(&[]))[0], menu);
 }
 
 /// A shown card's hint turns from the shortcut to the menu once the keys are lost. Mutation:
 /// read the build's report instead of the keys' state.
 #[test]
 fn the_peek_points_at_the_menu_once_the_keys_are_lost() {
+    use kumochi_shell_core::presence::role::Role;
     use kumochi_shell_core::strings::Text;
 
-    let strings = Strings::english();
+    let strings = catalog();
     assert_eq!(
-        open_hints(),
+        open_hints(Report::wired(&[Role::Keys])),
         [Text::PeekKeyboardOpen, Text::PeekMenuOpen].map(|hint| Some(strings.with_app(hint)))
     );
 }
@@ -225,7 +234,7 @@ fn each_channel_of_a_pose_reaches_its_word_in_the_drawing_s_units() {
 #[test]
 fn each_state_shows_its_word_and_sets_no_channel_the_shader_lacks() {
     let now = Instant::now();
-    let strings = Strings::english();
+    let strings = catalog();
     for ((name, state), word) in STATES.into_iter().zip([
         "Ready",
         "Listening",
@@ -646,11 +655,20 @@ fn the_perch_and_header_share_one_moving_cloud_and_the_header_keeps_the_small_tr
     }
 }
 
+/// An opening mounts Kumo before it moves: at no travel he stands on the bar's centre with no
+/// trail. Whether a resting dock mounts him is `on_peek`'s, which the mounted tests cover.
+/// Mutation: place nothing until the picture has left the bar.
 #[test]
-fn a_closed_peek_and_a_width_of_nothing_place_no_kumo() {
-    for visibility in [None, Some(Visibility::Rest)] {
+fn before_it_moves_kumo_is_on_the_bar_and_a_width_of_nothing_places_no_kumo() {
+    for visibility in [None, Some(Visibility::Rest), Some(Visibility::Open)] {
         let geometry = DockGeometry::new(Position::TopCenter, AREA, 1.0, visibility).expect("fits");
-        assert_eq!(place(geometry, None, 0.0, 0.0), None);
+        let at = place(geometry, None, 0.0, 0.0).expect("mounted before it moves");
+        let [left, top, across, down, _] = geometry.local_shape(geometry.shapes.pill());
+        let floor = [at.frame[0] + at.k[0], at.frame[1] + at.k[1]];
+        assert!((floor[0] - (left + across / 2.0)).abs() < 1e-3, "{floor:?}");
+        assert!((floor[1] - (top + down / 2.0)).abs() < 1e-3, "{floor:?}");
+        assert!(at.drawn());
+        assert_eq!(at.puffs.map(|[.., alpha]| alpha), [0.0; 3]);
     }
     for width in [0.0, -1.0, f32::NAN, f32::INFINITY] {
         assert_eq!(

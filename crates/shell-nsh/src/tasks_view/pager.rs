@@ -16,6 +16,7 @@ use crate::platform::shell::chat::tasks::{Cards, Opened, Pager};
 use crate::ui::button::{Kind, action_button};
 use crate::ui::focus::{self, keep_focus};
 use crate::ui::text::muted;
+use crate::words::catalog;
 
 /// `placed` says whether the turns show here while the tab shows its open target.
 pub(super) fn pager(
@@ -31,7 +32,7 @@ pub(super) fn pager(
                 .cloned()
         })
     };
-    let strings = Strings::english();
+    let strings = catalog();
     let (failed, narrow) = (
         strings.get(Text::TasksPageFailed),
         strings.get(Text::TasksNarrow),

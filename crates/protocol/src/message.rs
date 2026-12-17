@@ -64,9 +64,9 @@ pub use scenes::{
 };
 pub use settings::{
     AppearanceSettings, AssistantName, Backdrop, DEFAULT_HOLD_TO_TALK, DEFAULT_SCREEN_HOLDS,
-    DEFAULT_SHOW_SCREEN, DEFAULT_WARN_ON_WORKING_QUIT, DockEdge, DockPosition, KumoRate, Look,
-    MAX_NAME_CHARS, MaxFrameRate, MicrophoneId, NameError, NotACap, OnboardingStep, SettingsOp,
-    SettingsView, SttUnload, UserName,
+    DEFAULT_SHOW_SCREEN, DEFAULT_WARN_ON_WORKING_QUIT, DockEdge, DockPosition, HelpError,
+    HelpInstructions, KumoRate, Look, MAX_HELP_CHARS, MAX_NAME_CHARS, MaxFrameRate, MicrophoneId,
+    NameError, NotACap, OnboardingStep, SettingsOp, SettingsView, SttUnload, UserName,
 };
 pub use shortcut::{InvalidShortcutChord, ShortcutChord, ShortcutView};
 pub use threads::{
@@ -719,6 +719,9 @@ pub enum ClearChatOutcome {
     },
     /// The clean copy is installed and leftover files have been removed.
     Complete,
+    /// The chat's rows are gone, but this build can't remove its remaining copies from the
+    /// disk. They stay until a build that can purge removes them.
+    CleanupUnsupported,
 }
 
 /// What a thread's delete came to.
@@ -1056,6 +1059,9 @@ pub enum HeldScreen {
     Withdrawn,
     /// The screen's picture, taken when the hold was released, was attached to the turn. Appended.
     Screen,
+    /// A picture was held for the turn, but no request carrying it was ever written, so it
+    /// never left. History only, like [`HeldScreen::Withdrawn`]. Appended.
+    Unsent,
 }
 
 impl HeldScreen {
@@ -1065,7 +1071,7 @@ impl HeldScreen {
     pub const fn is_picture(self) -> bool {
         match self {
             Self::Attached | Self::Screen => true,
-            Self::NotIncluded(_) | Self::Withdrawn => false,
+            Self::NotIncluded(_) | Self::Withdrawn | Self::Unsent => false,
         }
     }
 }
