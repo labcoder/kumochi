@@ -1117,6 +1117,8 @@ impl Shell {
 
     /// What the drawing is owed after an event; the deadline to wake it at.
     pub(crate) fn drawn(&mut self) -> Option<Instant> {
+        // Before the host settles, so a still its owner may no longer show never reaches it.
+        self.follow_preview();
         #[expect(
             clippy::redundant_closure_for_method_calls,
             reason = "the method's path fixes the driver's lifetime before the borrow names it"
