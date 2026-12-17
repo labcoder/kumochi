@@ -219,6 +219,42 @@ fn retry_flushes_an_already_swept_profile_if_the_last_unlink_lost_its_marker() {
 }
 
 #[test]
+#[cfg(any(windows, target_os = "macos"))]
+fn remove_finalization_retries_only_with_a_checked_parent_chain() {
+    let scratch = Scratch::trusted("erase-retry-parent");
+    let parent = scratch.dir();
+    let local = parent.join("local");
+    private_dirs(&local).expect("profile folder");
+    let lock = SessionLock::try_acquire(&local.join(SESSION_LOCK)).expect("held profile lock");
+    let proof = local.join(REMOVE_PROVED);
+    let held = platform::hold_chain(&local).expect("the original chain is admitted");
+    platform::mark_len(&proof, 8).expect("durable erase proof");
+    drop(held);
+    let mut finalization = Finalization(Some((Models::Remove, 7)));
+
+    #[cfg(windows)]
+    platform::set_dacl(parent, |user| {
+        format!("D:P(A;OICI;FA;;;{user})(A;;FA;;;WD)")
+    });
+    #[cfg(target_os = "macos")]
+    let moved = {
+        let moved = parent.join("moved");
+        fs::rename(&local, &moved).expect("the local name no longer gives the held folder");
+        moved
+    };
+    let refused = finalization.resume(&lock, Models::Keep);
+    #[cfg(windows)]
+    platform::set_dacl(parent, |user| format!("D:P(A;OICI;FA;;;{user})"));
+    #[cfg(target_os = "macos")]
+    fs::rename(&moved, &local).expect("restore the original name");
+
+    assert_eq!(refused, Some(Err(only(&[Category::Other]))));
+    assert_eq!(fs::metadata(&proof).expect("proof retained").len(), 8);
+    assert_eq!(finalization.resume(&lock, Models::Keep), Some(Ok(7)));
+    assert!(!proof.exists());
+}
+
+#[test]
 fn a_remove_retry_after_the_last_unlink_sweeps_the_previously_kept_models() {
     let fixture = one_folder("erase-final-choice");
     let files = EraseFiles(&fixture.lock);
