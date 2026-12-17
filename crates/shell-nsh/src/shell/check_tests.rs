@@ -53,7 +53,7 @@ fn welcome_voice(now: Instant) -> Shell {
         ticket,
         Observation::Available {
             devices: std::sync::Arc::new([]),
-            access_unverified: false,
+            access: kumochi_shell_core::settings::MicrophoneAccess::Allowed,
         },
     );
     shell
