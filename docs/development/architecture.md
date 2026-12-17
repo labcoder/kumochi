@@ -241,7 +241,9 @@ refuses, and only tests, which start twice on one folder, may bind the same fold
 of the store's own operations opens and closes a file a connection has open, since on macOS that
 drops every lock the process holds on it; a test keeps another process locked out after them.
 Each bound test runs in its own process.
-Windows is unchanged.
+On Windows the purge's routing changes two things: its clean copy is flushed with `flush_file`,
+which waits out a scanner's hold for up to about a second, and its WAL check reads the entry
+itself, so a link at the WAL name, even a dangling one, blocks the swap.
 
 ```mermaid
 flowchart TD
