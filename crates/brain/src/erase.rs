@@ -192,7 +192,7 @@ fn decide(
 ///
 /// # Errors
 /// The marker's refusal: then the erase isn't owed, or may be, and the caller fails closed.
-#[cfg(test)]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 pub(crate) fn mark(local: &Path, models: Models) -> Result<(), Untrusted> {
     let _held = platform::hold_chain(local)?;
     platform::mark(&local.join(models.pending()))
