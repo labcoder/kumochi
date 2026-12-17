@@ -5,10 +5,13 @@
 //! brings them back with it, but a panel ordered front beside a window that
 //! is hidden or in the Dock shows there alone: the overlay of such a window
 //! shows when the window does, as on Windows. A real `AppView` in a window
-//! made as a host app makes one. AppKit windows live on the main thread, so
-//! this test runs without libtest's harness, on the process's own, and it
-//! puts a window on the screen. Its arguments pick the cases to run
-//! (`hidden`, `minimized`, `hides`, `minimizes`); none runs all.
+//! made as a host app makes one. Each case waits for the menu's panel to be
+//! attached before it says anything of the screen, and nothing in it needs
+//! AppKit's event dispatcher: the run loop alone runs. AppKit windows live
+//! on the main thread, so this test runs without libtest's harness, on the
+//! process's own, and it puts a window on the screen. Its arguments pick
+//! the cases to run (`hidden`, `minimized`, `hides`, `minimizes`); none
+//! runs all.
 
 #[cfg(target_os = "macos")]
 fn main() {
@@ -38,17 +41,15 @@ mod macos {
     /// A page with a menu open at a point of it: an anchored overlay.
     #[component]
     fn Page() -> impl IntoElement {
-        view().test_id("page").size_full().child(
-            overlay()
-                .anchor_point(|| point(px(40.0), px(40.0)))
-                .child(view().w(px(120.0)).h(px(60.0)).bg(rgb(0x3366cc))),
+        view().size_full().child(
+            overlay().anchor_point(|| point(px(40.0), px(40.0))).child(
+                view()
+                    .test_id("menu")
+                    .w(px(120.0))
+                    .h(px(60.0))
+                    .bg(rgb(0x3366cc)),
+            ),
         )
-    }
-
-    /// Runs the main run loop for `seconds`.
-    fn spin(seconds: f64) {
-        let soon = NSDate::dateWithTimeIntervalSinceNow(seconds);
-        NSRunLoop::currentRunLoop().runUntilDate(&soon);
     }
 
     /// Runs the main run loop until `done` holds, for at most 5 s.
@@ -56,7 +57,8 @@ mod macos {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !done() {
             assert!(Instant::now() < deadline, "{what} never happened");
-            spin(0.02);
+            let soon = NSDate::dateWithTimeIntervalSinceNow(0.02);
+            NSRunLoop::currentRunLoop().runUntilDate(&soon);
         }
     }
 
@@ -67,14 +69,31 @@ mod macos {
             || view.subviews().iter().any(|v| has(&v, id))
     }
 
-    /// How many panels show: the process's windows on the screen, `window`
-    /// aside.
-    fn panels(mtm: MainThreadMarker, window: &NSWindow) -> usize {
-        NSApplication::sharedApplication(mtm)
-            .windows()
+    /// The menu's panel, on the screen or not: the child window of `window`
+    /// that holds the menu.
+    fn menu_panel(window: &NSWindow) -> Option<Retained<NSWindow>> {
+        let children = window.childWindows()?;
+        children
             .iter()
-            .filter(|w| w.isVisible() && !std::ptr::eq::<NSWindow>(&**w, window))
-            .count()
+            .find(|w| w.contentView().is_some_and(|v| has(&v, "menu")))
+    }
+
+    /// Whether `panel` is the menu's panel, and `window`'s only child.
+    fn attached(window: &NSWindow, panel: &NSWindow) -> bool {
+        window.childWindows().is_some_and(|c| c.len() == 1)
+            && menu_panel(window).is_some_and(|p| std::ptr::eq::<NSWindow>(&*p, panel))
+    }
+
+    /// Runs the page until its menu has a panel, and returns it. A batch
+    /// after the first mount's makes the panel, however late it comes:
+    /// nothing is said of the screen before the panel exists.
+    fn attached_menu(window: &NSWindow) -> Retained<NSWindow> {
+        until("the menu's panel to attach", || {
+            menu_panel(window).is_some()
+        });
+        let panel = menu_panel(window).expect("the menu's panel");
+        assert!(attached(window, &panel), "the menu has more than one panel");
+        panel
     }
 
     /// A window not yet on the screen, and the `AppView` in it, its app not
@@ -91,6 +110,8 @@ mod macos {
                 false,
             )
         };
+        // SAFETY: the fixture holds its own retain, which `close` must not
+        // release.
         unsafe { window.setReleasedWhenClosed(false) };
         let app = AppView::new(
             mtm,
@@ -103,29 +124,20 @@ mod macos {
         (window, app)
     }
 
-    /// Loads the page and runs it past its first mount: the core hears its
-    /// overlays' area after the first batch, and places the menu in it with
-    /// the next.
-    fn load(app: &AppView) {
-        app.load(Root::of::<Page>().into());
-        let view = app.view();
-        until("the first mount", || has(&view, "page"));
-        spin(0.5);
-    }
-
     /// The menu mounts in a window that was never shown.
     fn hidden(mtm: MainThreadMarker) {
         let (window, app) = window(mtm);
-        load(&app);
-        assert_eq!(
-            panels(mtm, &window),
-            0,
-            "a hidden window's menu shows in a panel"
+        app.load(Root::of::<Page>().into());
+        let panel = attached_menu(&window);
+        assert!(
+            !window.isVisible() && !panel.isVisible(),
+            "a hidden window's menu is on the screen"
         );
         window.orderFrontRegardless();
-        until("the shown window's menu to show in its panel", || {
-            panels(mtm, &window) == 1
+        until("the menu to show with its window", || {
+            window.isVisible() && panel.isVisible()
         });
+        assert!(attached(&window, &panel), "the menu changed panels");
         app.stop();
         window.close();
         println!("hidden_window_popups: hidden: ok");
@@ -137,16 +149,17 @@ mod macos {
         window.orderFrontRegardless();
         window.miniaturize(None);
         until("the window to minimize", || window.isMiniaturized());
-        load(&app);
-        assert_eq!(
-            panels(mtm, &window),
-            0,
-            "a minimized window's menu shows in a panel"
+        app.load(Root::of::<Page>().into());
+        let panel = attached_menu(&window);
+        assert!(
+            window.isMiniaturized() && !panel.isVisible(),
+            "a minimized window's menu is on the screen"
         );
         window.deminiaturize(None);
-        until("the restored window's menu to show in its panel", || {
-            panels(mtm, &window) == 1
+        until("the menu to show with its window", || {
+            !window.isMiniaturized() && window.isVisible() && panel.isVisible()
         });
+        assert!(attached(&window, &panel), "the menu changed panels");
         app.stop();
         window.close();
         println!("hidden_window_popups: minimized: ok");
@@ -156,20 +169,22 @@ mod macos {
     fn hides(mtm: MainThreadMarker) {
         let (window, app) = window(mtm);
         window.orderFrontRegardless();
-        load(&app);
-        until("the menu to show in its panel", || {
-            panels(mtm, &window) == 1
-        });
+        app.load(Root::of::<Page>().into());
+        let panel = attached_menu(&window);
+        until("the menu to show", || panel.isVisible());
         window.orderOut(None);
-        until("the hidden window's panel to go", || {
-            panels(mtm, &window) == 0
+        until("the menu to leave the screen with its window", || {
+            !window.isVisible() && !panel.isVisible()
         });
-        spin(0.5);
-        assert_eq!(panels(mtm, &window), 0, "a hidden window's panel is back");
+        assert!(
+            attached(&window, &panel),
+            "the hidden window let its panel go"
+        );
         window.orderFrontRegardless();
-        until("the panel to come back with its window", || {
-            panels(mtm, &window) == 1
+        until("the menu to come back with its window", || {
+            window.isVisible() && panel.isVisible()
         });
+        assert!(attached(&window, &panel), "the menu changed panels");
         app.stop();
         window.close();
         println!("hidden_window_popups: hides: ok");
@@ -179,24 +194,22 @@ mod macos {
     fn minimizes(mtm: MainThreadMarker) {
         let (window, app) = window(mtm);
         window.orderFrontRegardless();
-        load(&app);
-        until("the menu to show in its panel", || {
-            panels(mtm, &window) == 1
-        });
+        app.load(Root::of::<Page>().into());
+        let panel = attached_menu(&window);
+        until("the menu to show", || panel.isVisible());
         window.miniaturize(None);
-        until("the minimized window's panel to go", || {
-            window.isMiniaturized() && panels(mtm, &window) == 0
+        until("the menu to leave the screen with its window", || {
+            window.isMiniaturized() && !panel.isVisible()
         });
-        spin(0.5);
-        assert_eq!(
-            panels(mtm, &window),
-            0,
-            "a minimized window's panel is back"
+        assert!(
+            attached(&window, &panel),
+            "the minimized window let its panel go"
         );
         window.deminiaturize(None);
-        until("the panel to come back with its window", || {
-            panels(mtm, &window) == 1
+        until("the menu to come back with its window", || {
+            !window.isMiniaturized() && window.isVisible() && panel.isVisible()
         });
+        assert!(attached(&window, &panel), "the menu changed panels");
         app.stop();
         window.close();
         println!("hidden_window_popups: minimizes: ok");
