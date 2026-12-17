@@ -1,4 +1,5 @@
-// Modified for Kumochi: a window off the screen shows no overlay panel (docs/development/shell-nsh.md).
+// Modified for Kumochi: a window off the screen shows no overlay panel, and its panel holding the
+// focus takes the keyboard when the window does (docs/development/shell-nsh.md).
 //! Anchored overlays shown past the edges of their window
 //! ([`nsh_core::ViewProps::beyond_root`]): each
 //! in a borderless panel of its own, a child window of the window it
@@ -41,15 +42,18 @@ use objc2::{
     AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class,
     msg_send,
     rc::Retained,
-    runtime::{AnyObject, Sel},
+    runtime::{AnyObject, ProtocolObject, Sel},
     sel,
 };
 use objc2_app_kit::{
     NSBackingStoreType, NSColor, NSEvent, NSEventMask, NSPanel, NSResponder, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowOrderingMode,
+    NSTrackingAreaOptions, NSView, NSWindow, NSWindowCollectionBehavior,
+    NSWindowDidBecomeKeyNotification, NSWindowDidDeminiaturizeNotification, NSWindowOrderingMode,
     NSWindowStyleMask,
 };
-use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
+use objc2_foundation::{
+    NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
+};
 
 use crate::{surface::Surface, view::NshView};
 
@@ -63,6 +67,10 @@ thread_local! {
     /// The event monitors following the pointer (click-through of the
     /// shadows) and the presses (beyond the root views) while popups show.
     static MONITORS: RefCell<Vec<Retained<AnyObject>>> = const { RefCell::new(Vec::new()) };
+    /// The observers of windows becoming key or coming back from the Dock
+    /// while popups show ([`hand_keyboard_over`]).
+    static KEY_OBSERVERS: RefCell<Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>> =
+        const { RefCell::new(Vec::new()) };
     /// See [`refocusing`].
     static REFOCUSING: Cell<bool> = const { Cell::new(false) };
 }
@@ -550,14 +558,43 @@ pub(crate) fn event_point(root: &NshView, event: &NSEvent) -> Option<NSPoint> {
 }
 
 /// While panels are open: the pointer is followed for their shadows to let
-/// it through, and presses beyond the root views are watched.
+/// it through, presses beyond the root views are watched, and so are
+/// windows becoming key.
 fn follow_while_open() {
     if OPEN.with_borrow(Vec::is_empty) {
         for monitor in MONITORS.with_borrow_mut(std::mem::take) {
             // SAFETY: a monitor `NSEvent` returned.
             unsafe { NSEvent::removeMonitor(&monitor) };
         }
+        for observer in KEY_OBSERVERS.with_borrow_mut(std::mem::take) {
+            // SAFETY: an observer the center returned, removed once.
+            unsafe { NSNotificationCenter::defaultCenter().removeObserver(observer.as_ref()) };
+        }
         return;
+    }
+    if KEY_OBSERVERS.with_borrow(Vec::is_empty) {
+        let block = RcBlock::new(|note: NonNull<NSNotification>| {
+            // SAFETY: AppKit's notification, alive while the block runs.
+            let note = unsafe { note.as_ref() };
+            if let Some(window) = note.object().and_then(|o| o.downcast::<NSWindow>().ok()) {
+                hand_keyboard_over(&window);
+            }
+        });
+        // SAFETY: immutable AppKit constants.
+        let names = unsafe {
+            [
+                NSWindowDidBecomeKeyNotification,
+                NSWindowDidDeminiaturizeNotification,
+            ]
+        };
+        let center = NSNotificationCenter::defaultCenter();
+        let observers = names.map(|name| {
+            // SAFETY: AppKit posts these on the main thread, where the block
+            // runs at once (no queue); the observer is removed when no panel
+            // is open.
+            unsafe { center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block) }
+        });
+        KEY_OBSERVERS.set(observers.into());
     }
     if MONITORS.with_borrow(|m| !m.is_empty()) {
         return;
@@ -601,6 +638,27 @@ fn follow_while_open() {
         &global,
     ));
     MONITORS.set(monitors);
+}
+
+/// `window` became key, or came back from the Dock as the key window, while
+/// the panel of one of its overlays holds its focus, which moved there while
+/// the window had no keyboard (off the screen, in the Dock or behind another
+/// window): the panel takes the keyboard, as [`make_first_responder`] gives
+/// it when the window has it. A panel not on the screen yet (its window
+/// still coming back from the Dock) can't take it; it does once both are
+/// back.
+fn hand_keyboard_over(window: &NSWindow) {
+    if !window.isKeyWindow() {
+        return;
+    }
+    let panel = OPEN.with_borrow(|o| {
+        o.iter()
+            .find(|p| p.focused.get() && &*p.owner == window && p.panel.isVisible())
+            .map(|p| p.panel.clone())
+    });
+    if let Some(panel) = panel {
+        panel.makeKeyWindow();
+    }
 }
 
 fn is_press(e: &NSEvent) -> bool {

@@ -1,4 +1,5 @@
-// Added for Kumochi: a window off the screen shows no overlay panel (docs/development/shell-nsh.md).
+// Added for Kumochi: a window off the screen shows no overlay panel, and its panel holding the
+// focus takes the keyboard when the window does (docs/development/shell-nsh.md).
 //! Which windows show their overlays beyond them. An anchored overlay goes
 //! in a panel of its own, a child window of the window it belongs to
 //! (`popup.rs`). AppKit takes a window's child windows off the screen and
@@ -9,9 +10,13 @@
 //! attached before it says anything of the screen, and nothing in it needs
 //! AppKit's event dispatcher: the run loop alone runs. AppKit windows live
 //! on the main thread, so this test runs without libtest's harness, on the
-//! process's own, and it puts a window on the screen. Its arguments pick
-//! the cases to run (`hidden`, `minimized`, `hides`, `minimizes`); none
-//! runs all.
+//! process's own, and it puts a window on the screen. A field focused in
+//! the menu of a window off the screen takes typing once the window shows
+//! and becomes key, with no click, while another window keeps the keyboard
+//! until then; those cases activate the app, and their keys go through the
+//! app's own `sendEvent:`. Its arguments pick the cases to run (`hidden`,
+//! `minimized`, `hides`, `minimizes`, `typing_hidden`,
+//! `typing_minimized`, `app_hidden`); none runs all.
 
 #[cfg(target_os = "macos")]
 fn main() {
@@ -25,18 +30,48 @@ fn main() {}
 mod macos {
     use std::{
         rc::Rc,
+        sync::Mutex,
         time::{Duration, Instant},
     };
 
+    use nsh_base::input;
     use nsh_core::{element::Root, prelude::*};
     use nsh_platform_macos::{
         AppOptions, AppView,
-        objc2::{MainThreadMarker, MainThreadOnly, rc::Retained},
+        objc2::{MainThreadMarker, MainThreadOnly, Message, rc::Retained},
         objc2_app_kit::{
-            NSAccessibility, NSApplication, NSBackingStoreType, NSView, NSWindow, NSWindowStyleMask,
+            NSAccessibility, NSApplication, NSApplicationActivationPolicy, NSBackingStoreType,
+            NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSView,
+            NSWindow, NSWindowStyleMask,
         },
-        objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize},
+        objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint, NSProcessInfo, NSRect, NSRunLoop, NSSize, NSString},
     };
+
+    /// What the menu's field holds, as its changes report it (on the
+    /// core's thread).
+    static TYPED: Mutex<String> = Mutex::new(String::new());
+
+    fn typed() -> String {
+        TYPED.lock().expect("the field's text").clone()
+    }
+
+    /// A page with a menu open at a point of it, holding a field focused as
+    /// it appears.
+    #[component]
+    fn FieldPage() -> impl IntoElement {
+        view().size_full().child(
+            overlay().anchor_point(|| point(px(40.0), px(40.0))).child(
+                view().test_id("menu").w(px(200.0)).h(px(60.0)).child(
+                    input()
+                        .test_id("field")
+                        .w(px(180.0))
+                        .h(px(32.0))
+                        .auto_focus(true)
+                        .on_change(|text: &str| *TYPED.lock().expect("the field's text") = text.to_owned()),
+                ),
+            ),
+        )
+    }
 
     /// A page with a menu open at a point of it: an anchored overlay.
     #[component]
@@ -59,6 +94,26 @@ mod macos {
             assert!(Instant::now() < deadline, "{what} never happened");
             let soon = NSDate::dateWithTimeIntervalSinceNow(0.02);
             NSRunLoop::currentRunLoop().runUntilDate(&soon);
+        }
+    }
+
+    /// Runs the app's events until `done` holds, for at most 5 s: the
+    /// activation and key-window changes come as events.
+    fn dispatching(app: &NSApplication, what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < deadline, "{what} never happened");
+            // SAFETY: AppKit's immutable default run-loop mode.
+            let mode = unsafe { NSDefaultRunLoopMode };
+            if let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(
+                NSEventMask::Any,
+                Some(&NSDate::dateWithTimeIntervalSinceNow(0.02)),
+                mode,
+                true,
+            ) {
+                app.sendEvent(&event);
+            }
+            app.updateWindows();
         }
     }
 
@@ -215,6 +270,118 @@ mod macos {
         println!("hidden_window_popups: minimizes: ok");
     }
 
+    /// The view with accessibility identifier `id` under `view`.
+    fn find(view: &NSView, id: &str) -> Option<Retained<NSView>> {
+        if view.accessibilityIdentifier().is_some_and(|i| i.to_string() == id) {
+            return Some(view.retain());
+        }
+        view.subviews().iter().find_map(|v| find(&v, id))
+    }
+
+    /// Whether `window`'s first responder is the menu's field or in it.
+    fn field_focused(window: &NSWindow) -> bool {
+        let field = window.contentView().and_then(|v| find(&v, "field"));
+        field.is_some_and(|field| {
+            window.firstResponder().is_some_and(|r| {
+                r.downcast_ref::<NSView>()
+                    .is_some_and(|v| v.isDescendantOf(&field))
+            })
+        })
+    }
+
+    /// Presses `key` as the app hands keys out: to its key window.
+    fn press(app: &NSApplication, key: &str) {
+        let window = app.keyWindow().expect("a key window");
+        let chars = NSString::from_str(key);
+        for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
+            let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                kind,
+                NSPoint::new(0.0, 0.0),
+                NSEventModifierFlags::empty(),
+                NSProcessInfo::processInfo().systemUptime(),
+                window.windowNumber(),
+                None,
+                &chars,
+                &chars,
+                false,
+                40,
+            )
+            .expect("a key event");
+            app.sendEvent(&event);
+        }
+    }
+
+    /// Another window of the app, key: it keeps the keyboard until the
+    /// window off the screen shows.
+    fn other_key(mtm: MainThreadMarker, app: &NSApplication) -> Retained<NSWindow> {
+        let (other, _) = window(mtm);
+        other.setFrameOrigin(NSPoint::new(440.0, 0.0));
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        app.finishLaunching();
+        other.makeKeyAndOrderFront(None);
+        app.activate();
+        dispatching(app, "the other window to be key", || other.isKeyWindow());
+        other
+    }
+
+    /// The field focused in a menu that mounted off the screen: the other
+    /// window keeps the keyboard and the panel isn't on the screen; then
+    /// `show` brings the window back and makes it key, and typing reaches the
+    /// field with no click.
+    fn typing(
+        mtm: MainThreadMarker,
+        case: &str,
+        hide: impl FnOnce(&NSWindow),
+        show: impl FnOnce(&NSWindow),
+    ) {
+        let app = NSApplication::sharedApplication(mtm);
+        let other = other_key(mtm, &app);
+        let (window, view) = window(mtm);
+        hide(&window);
+        TYPED.lock().expect("the field's text").clear();
+        view.load(Root::of::<FieldPage>().into());
+        let panel = attached_menu(&window);
+        dispatching(&app, "the field to take the focus", || field_focused(&panel));
+        assert!(!panel.isVisible(), "{case}: the menu is on the screen");
+        assert!(other.isKeyWindow(), "{case}: the other window lost the keyboard");
+        show(&window);
+        dispatching(&app, "the menu to show with its window", || {
+            !window.isMiniaturized() && window.isVisible() && panel.isVisible()
+        });
+        dispatching(&app, "the window to take the keyboard", || !other.isKeyWindow());
+        press(&app, "k");
+        dispatching(&app, "the field to take the typing", || {
+            typed() == "k"
+        });
+        view.stop();
+        window.close();
+        other.close();
+        println!("hidden_window_popups: {case}: ok");
+    }
+
+    /// The app hides (Hide Kumochi), the menu mounts, and the app unhides:
+    /// the menu stays off the screen while hidden and comes back with its
+    /// window.
+    fn app_hidden(mtm: MainThreadMarker) {
+        let app = NSApplication::sharedApplication(mtm);
+        let (window, view) = window(mtm);
+        window.orderFrontRegardless();
+        dispatching(&app, "the window to show", || window.isVisible());
+        app.hide(None);
+        dispatching(&app, "the app to hide", || app.isHidden() && !window.isVisible());
+        view.load(Root::of::<Page>().into());
+        let panel = attached_menu(&window);
+        assert!(!panel.isVisible(), "a hidden app's menu is on the screen");
+        app.unhide(None);
+        dispatching(&app, "the menu to come back with its window", || {
+            !app.isHidden() && window.isVisible() && panel.isVisible()
+        });
+        assert!(attached(&window, &panel), "the menu changed panels");
+        view.stop();
+        window.close();
+        println!("hidden_window_popups: app_hidden: ok");
+    }
+
     pub(super) fn run() {
         let mtm = MainThreadMarker::new().expect("the main thread");
         let _app = NSApplication::sharedApplication(mtm);
@@ -231,6 +398,27 @@ mod macos {
         }
         if runs("minimizes") {
             minimizes(mtm);
+        }
+        if runs("typing_hidden") {
+            typing(mtm, "typing_hidden", |_| {}, |w| w.makeKeyAndOrderFront(None));
+        }
+        if runs("typing_minimized") {
+            typing(
+                mtm,
+                "typing_minimized",
+                |w| {
+                    w.orderFrontRegardless();
+                    w.miniaturize(None);
+                    until("the window to minimize", || w.isMiniaturized());
+                },
+                |w| {
+                    w.deminiaturize(None);
+                    w.makeKeyWindow();
+                },
+            );
+        }
+        if runs("app_hidden") {
+            app_hidden(mtm);
         }
     }
 }
