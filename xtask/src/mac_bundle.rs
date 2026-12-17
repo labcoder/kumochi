@@ -173,9 +173,6 @@ struct Role<'a> {
 
 pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let args = parse(args)?;
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .context("xtask lives inside the workspace")?;
     let ids = AppleIds::DEV;
     let read = |file: &Path, name| {
         let bytes = std::fs::read(file).with_context(|| format!("reading the {name} profile"))?;
@@ -223,14 +220,13 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     std::fs::create_dir(&args.out).context("creating the output folder, which must not exist")?;
     let features = args.features();
     let version = build_version()?;
-    let built = build(root, args.shell, features)?;
+    let built = build(args.shell, features)?;
     let shell_app = args
         .out
         .join(format!("{}.app", ProductIdentity::DEV.data_dir));
     let brain_app = shell_app.join(format!("Contents/Helpers/{BRAIN_EXE}.app"));
     for (role, app) in [(&shell, &shell_app), (&brain, &brain_app)] {
-        stage(root, role, app, &built, version)
-            .with_context(|| format!("staging the {}", role.name))?;
+        stage(role, app, &built, version).with_context(|| format!("staging the {}", role.name))?;
     }
     // The build can be long, so a profile that expired meanwhile is refused before signing.
     checked(&utc_now()?)?;
@@ -814,11 +810,10 @@ fn build_args(shell: Shell, features: Option<&'static str>) -> Vec<&'static str>
 }
 
 /// The Dev shell and brain binaries Cargo builds now, by executable name.
-fn build(
-    root: &Path,
-    shell: Shell,
-    features: Option<&'static str>,
-) -> Result<Vec<(String, PathBuf)>> {
+fn build(shell: Shell, features: Option<&'static str>) -> Result<Vec<(String, PathBuf)>> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .context("xtask lives inside the workspace")?;
     let shipped = crate::check_core::shipped::Shipped::check(root, build_args(shell, features))?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut metadata = Command::new(&cargo);
@@ -897,13 +892,7 @@ fn artifacts(
     Ok(built)
 }
 
-fn stage(
-    root: &Path,
-    role: &Role<'_>,
-    app: &Path,
-    built: &[(String, PathBuf)],
-    version: u64,
-) -> Result<()> {
+fn stage(role: &Role<'_>, app: &Path, built: &[(String, PathBuf)], version: u64) -> Result<()> {
     let exe = built
         .iter()
         .find(|(name, _)| name == role.exe)
@@ -924,6 +913,9 @@ fn stage(
             resources.join(format!("{}.icns", icon::ICON_FILE)),
             icon::app_icon()?,
         )?;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .context("xtask lives inside the workspace")?;
         for (source, name) in DOCUMENTS {
             std::fs::copy(root.join(source), resources.join(name))
                 .with_context(|| format!("staging {name}"))?;

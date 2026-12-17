@@ -1498,9 +1498,8 @@ fn only_the_shell_is_staged_with_the_app_icon() {
     let [shell, brain] = roles(&AppleIds::DEV, Shell::Nsh, wildcard(), wildcard());
     let shell_app = root.join("Shell.app");
     let brain_app = shell_app.join("Contents/Helpers/Brain.app");
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    stage(workspace, &shell, &shell_app, &built, BUILD).expect("the shell staged");
-    stage(workspace, &brain, &brain_app, &built, BUILD).expect("the brain staged");
+    stage(&shell, &shell_app, &built, BUILD).expect("the shell staged");
+    stage(&brain, &brain_app, &built, BUILD).expect("the brain staged");
     assert_eq!(
         std::fs::read(shell_app.join("Contents/Resources/AppIcon.icns")).expect("the icon"),
         icon::app_icon().expect("the app icon")
@@ -1522,8 +1521,8 @@ fn the_shell_bundle_carries_the_existing_license_and_notices() {
     let built = [(SHELL_EXE.to_owned(), exe)];
     let [shell, _] = roles(&AppleIds::DEV, Shell::Nsh, wildcard(), wildcard());
     let app = root.join("Shell.app");
+    stage(&shell, &app, &built, BUILD).expect("the shell staged");
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    stage(workspace, &shell, &app, &built, BUILD).expect("the shell staged");
     for (source, name) in DOCUMENTS {
         assert_eq!(
             std::fs::read(app.join("Contents/Resources").join(name)).expect(name),
