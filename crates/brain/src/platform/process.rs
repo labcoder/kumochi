@@ -89,8 +89,6 @@ impl ContainmentTier {
 pub enum Containment {
     /// There is no adapter for this launch mode.
     Unsupported,
-    /// The fixed shell-to-brain adapter exists, but product runtime admission is off.
-    Staged(ContainmentTier),
     /// This mode can attempt to acquire the tier's native custody.
     RuntimeEnabled(ContainmentTier),
 }
