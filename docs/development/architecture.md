@@ -347,11 +347,12 @@ support table refuses before that anyway. On first light:
   preflight's latched answer. A valid legacy authority admits history only, not a vault.
 - `containment` is none: no Job and no helpers, so voice, Claude Code, the screen worker and
   speech stay unavailable. Worker assembly needs Kernel containment, so it can't run here.
-- The engine sends within the budget the prerequisites are given. Production passes one model
-  request (`FirstLight::production`): OAuth and catalog traffic don't draw on it, and a second round
-  fails as spent. Tests inject their own budget and read its shared count. The fixtures that
-  assert no request was sent hold one that counts every request, so the check doesn't depend on
-  production's cap. The draw replay's single run comes from its own receipt, not from this budget.
+- The engine sends within the budget the prerequisites are given. Production passes
+  `Budget::from_env()` (`FirstLight::production`), as a normal start does: no cap in a release
+  build, and in a debug build only the cap `KUMOCHI_LIVE_BUDGET` sets, which a live check uses.
+  OAuth and catalog traffic don't draw on it. Tests inject their own budget and read its shared
+  count. The fixtures that assert no request was sent hold one that counts every request. The
+  draw replay's single run comes from its own receipt, not from this budget.
 
 ## Crates
 

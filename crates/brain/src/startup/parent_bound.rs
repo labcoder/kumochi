@@ -106,8 +106,7 @@ impl ProcessInit {
 /// First light's prerequisites: ready only where parent-bound is supported, the macOS
 /// `first-light` Dev build. No name an earlier build wrote may be in the Keychain. The root is the
 /// one custody holds, an earlier run's or a new one; the store, the authority and the settings
-/// judge what's in it. The log is in its `logs`; there are no helpers, and in production one model
-/// request.
+/// judge what's in it. The log is in its `logs`; there are no helpers.
 pub(in crate::startup) struct FirstLight {
     /// The run's model requests; OAuth and catalog traffic never draw on it.
     budget: Budget,
@@ -133,11 +132,12 @@ impl FirstLight {
         super::open_state_held(profile, replay, self.budget.clone(), acquired)
     }
 
-    /// A first-light start in `mode` as production runs it: one model request.
+    /// A first-light start in `mode` as production runs it, drawing on the live budget like
+    /// every other start: no cap unless the live-budget variable sets one.
     pub(in crate::startup) fn production(mode: StartMode) -> Self {
         Self {
             mode,
-            ..Self::new(Budget::limited(Some(1)))
+            ..Self::new(Budget::from_env())
         }
     }
 

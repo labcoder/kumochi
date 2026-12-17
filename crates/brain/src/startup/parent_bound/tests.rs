@@ -531,13 +531,11 @@ fn first_light_is_ready_only_where_parent_bound_is_supported() {
 }
 
 #[test]
-fn first_light_allows_one_model_request_and_refuses_the_second() {
+fn a_production_start_allows_a_second_model_request_in_one_run() {
     let first_light = FirstLight::production(StartMode::Normal);
     let shared = first_light.budget.clone();
     assert!(first_light.budget.reserve());
-    assert!(!first_light.budget.reserve(), "a second round is spent");
-    assert!(!shared.reserve(), "a clone shares the count");
-    assert_eq!(shared.spent(), 1);
+    assert!(shared.reserve(), "a follow-up round draws on the same run");
 }
 
 /// A pair that records how far it was driven: 1 once keyed, 2 once greeted, 3 once served, when
