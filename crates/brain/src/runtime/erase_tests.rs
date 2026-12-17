@@ -188,7 +188,10 @@ async fn a_marker_that_may_be_made_answers_restarting_keeps_the_fence_and_stops_
 /// Fences an erase on `brain` and returns the key the store would admit.
 fn fenced(brain: &mut Brain, request: u32) -> EraseKey {
     match brain.erase_profile(request, Models::Keep).as_slice() {
-        [Effect::Store(StoreOp::EraseAdmits { key })] => *key,
+        [
+            Effect::RetirePreviews { thread: None },
+            Effect::Store(StoreOp::EraseAdmits { key }),
+        ] => *key,
         other => panic!("the erase is fenced and sent to the store, not {other:?}"),
     }
 }
@@ -366,7 +369,10 @@ async fn an_unadopted_key_paste_keeps_an_erase_busy() {
     };
     assert_eq!(
         brain.erase_profile(4, Models::Keep),
-        [Effect::Store(StoreOp::EraseAdmits { key })]
+        [
+            Effect::RetirePreviews { thread: None },
+            Effect::Store(StoreOp::EraseAdmits { key })
+        ]
     );
     brain.account.jobs = original;
     brain.close().await;
@@ -394,7 +400,10 @@ async fn credential_issuing_work_out_keeps_an_erase_busy() {
     };
     assert_eq!(
         brain.erase_profile(4, Models::Keep),
-        [Effect::Store(StoreOp::EraseAdmits { key })]
+        [
+            Effect::RetirePreviews { thread: None },
+            Effect::Store(StoreOp::EraseAdmits { key })
+        ]
     );
     assert!(brain.account.gate().permit().is_none());
     brain.close().await;
@@ -529,7 +538,10 @@ async fn a_fenced_erase_lets_local_writes_go_on() {
     assert!(
         matches!(
             brain.erase_profile(1, Models::Keep).as_slice(),
-            [Effect::Store(StoreOp::EraseAdmits { .. })]
+            [
+                Effect::RetirePreviews { thread: None },
+                Effect::Store(StoreOp::EraseAdmits { .. })
+            ]
         ),
         "a settings write the next start empties doesn't hold the erase"
     );
