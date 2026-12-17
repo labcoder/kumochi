@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::chat::RowKey;
-use nsh_base::text_view::{Document, Image, Parser};
+use nsh_base::text_view::{Block, Document, Image, Inline, Parser};
 use nsh_base::{
     MarkdownOptions, TextViewClasses, TextViewCodeAction, TextViewCodeActionEvent,
     TextViewContextMenuSelectEvent, TextViewImageContext, TextViewLinkPressEvent, TextViewLinks,
@@ -147,7 +147,6 @@ pub(super) fn document(body: Memo<(SharedString, bool)>) -> Memo<Document> {
 )]
 pub(super) fn rich<S>(
     document: Memo<Document>,
-    source: Memo<(SharedString, bool)>,
     strings: &Rc<Strings>,
     conversation: super::Conversation,
     key: RowKey,
@@ -157,6 +156,7 @@ where
     S: Fn(Input) + 'static,
 {
     let notes = Notes::new(NOTE_FOR);
+    let links = computed(move || document.with(link_urls));
     let load = move |url: String| send(Input::LoadPreview { key, url });
     let parts = PROSE.into_iter().fold(TextViewParts::new(), |parts, part| {
         parts.part(part, |style| style.max_w(relative(READING_WIDTH)))
@@ -274,7 +274,7 @@ where
                 .text_color(|| theme().foreground),
         )
         .child(dynamic(move || {
-            previews(conversation, source, key, &preview_strings)
+            previews(conversation, links, key, &preview_strings)
         }))
         .child(notes.caption(Rc::clone(strings)))
 }
@@ -282,24 +282,93 @@ where
 /// The previews of the links asked about in this answer, under its text.
 fn previews(
     conversation: super::Conversation,
-    source: Memo<(SharedString, bool)>,
+    links: Memo<Vec<String>>,
     key: RowKey,
     strings: &Rc<Strings>,
 ) -> impl IntoElement + use<> {
-    let mut rows = view().flex_col().gap(px(4.0));
-    let text = source.with(|(text, _)| text.to_string());
-    for (_, shown) in in_text(&text, conversation.previews(key)) {
-        rows = rows.child(preview(shown, strings));
+    let shown = conversation.previews(key);
+    links.with(|links| {
+        let mut rows = view().flex_col().gap(px(4.0));
+        for (_, shown) in in_text(links, shown) {
+            rows = rows.child(preview(shown, strings));
+        }
+        rows
+    })
+}
+
+/// Every link address in `document`, in the order it reads: the same values a click reports.
+fn link_urls(document: &Document) -> Vec<String> {
+    fn blocks(list: &[Block], out: &mut Vec<String>) {
+        for block in list {
+            match block {
+                Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
+                    inlines(content, out);
+                }
+                Block::Blockquote { children, .. } => blocks(children, out),
+                Block::Details {
+                    summary, children, ..
+                } => {
+                    inlines(summary, out);
+                    blocks(children, out);
+                }
+                Block::List { items, .. } => {
+                    for item in items {
+                        blocks(&item.children, out);
+                    }
+                }
+                Block::CodeBlock(code) => inlines(&code.content, out),
+                Block::Table(table) => {
+                    for row in std::iter::once(&table.head).chain(&table.rows) {
+                        for cell in row {
+                            inlines(&cell.content, out);
+                        }
+                    }
+                }
+                Block::Custom(node) => {
+                    inlines(&node.content, out);
+                    blocks(&node.children, out);
+                }
+                _ => {}
+            }
+        }
     }
-    rows
+    fn inlines(content: &[Inline], out: &mut Vec<String>) {
+        for inline in content {
+            match inline {
+                Inline::Link { url, content, .. } => {
+                    out.push(url.clone());
+                    inlines(content, out);
+                }
+                Inline::Strong { content }
+                | Inline::Emphasis { content }
+                | Inline::Strikethrough { content }
+                | Inline::Underline { content }
+                | Inline::Highlight { content, .. }
+                | Inline::Superscript { content }
+                | Inline::Subscript { content }
+                | Inline::Small { content } => inlines(content, out),
+                Inline::Custom(node) => {
+                    inlines(&node.content, out);
+                    blocks(&node.children, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    blocks(&document.blocks, &mut out);
+    for footnote in &document.footnotes {
+        blocks(&footnote.children, &mut out);
+    }
+    out
 }
 
 /// The cards this row shows: every part of a run shares its cards, so a part keeps only the
 /// links asked about in its own text.
-fn in_text(text: &str, previews: Vec<(String, PreviewShown)>) -> Vec<(String, PreviewShown)> {
+fn in_text(links: &[String], previews: Vec<(String, PreviewShown)>) -> Vec<(String, PreviewShown)> {
     previews
         .into_iter()
-        .filter(|(url, _)| text.contains(url))
+        .filter(|(url, _)| links.contains(url))
         .collect()
 }
 
@@ -432,13 +501,31 @@ mod tests {
                 .map(|url| ((*url).to_owned(), PreviewShown::Loading))
                 .collect()
         };
-        let all = cards(&["https://a.example/1", "https://b.example/2"]);
+        let shown = |text: &str, urls: &[&str]| {
+            super::in_text(&super::link_urls(&super::read(text)), cards(urls))
+        };
         assert_eq!(
-            super::in_text("Read [a](https://a.example/1).", all.clone()),
+            shown(
+                "Read [a](https://a.example/1).",
+                &["https://a.example/1", "https://b.example/2"]
+            ),
             cards(&["https://a.example/1"])
         );
         assert_eq!(
-            super::in_text("Nothing linked here.", all.clone()),
+            shown("Nothing linked here.", &["https://a.example/1"]),
+            Vec::new()
+        );
+        // The parser's address is the click's, even when the source spells it differently.
+        assert_eq!(
+            shown(
+                "See www.start.example/guide",
+                &["http://www.start.example/guide"]
+            ),
+            cards(&["http://www.start.example/guide"])
+        );
+        // A card belongs to the link it was asked for, not to one whose address starts the same.
+        assert_eq!(
+            shown("Read [a](https://a.example/10).", &["https://a.example/1"]),
             Vec::new()
         );
     }
@@ -458,7 +545,6 @@ mod tests {
     fn mounted(document: Memo<Document>, strings: &Rc<Strings>) -> impl IntoElement + use<> {
         rich(
             document,
-            computed(|| (SharedString::default(), false)),
             strings,
             super::super::Conversation::new(Chat::default()),
             RowKey::Answer(kumochi_protocol::message::RunId(0)),

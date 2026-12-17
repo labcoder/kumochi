@@ -190,16 +190,9 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
                 selected: current.get(),
                 ..Default::default()
             })
-            .child(answer::rich(
-                document,
-                source.expect("a rich row has a body"),
-                &strings,
-                c,
-                key,
-                move |input| {
-                    list.send(input);
-                },
-            ))
+            .child(answer::rich(document, &strings, c, key, move |input| {
+                list.send(input);
+            }))
             .into_element()
     } else {
         message_text(writing, body, name, focus, current, target, row)

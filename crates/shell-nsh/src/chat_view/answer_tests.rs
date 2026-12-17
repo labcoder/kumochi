@@ -48,7 +48,6 @@ impl Component for App {
         });
         rich(
             document(computed(move || (body.get(), false))),
-            computed(move || (body.get(), false)),
             &catalog(),
             Conversation::new(Chat::default()),
             kumochi_shell_core::threads::chat::RowKey::Answer(kumochi_protocol::message::RunId(0)),
