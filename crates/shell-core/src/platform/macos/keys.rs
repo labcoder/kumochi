@@ -68,8 +68,13 @@ pub fn listen_access() -> ListenAccess {
     ListenAccess {
         granted: CGPreflightListenEventAccess(),
         // SAFETY: a plain query that takes a request type and never prompts.
-        unanswered: unsafe { IOHIDCheckAccess(LISTEN_EVENT) } == UNANSWERED,
+        unanswered: unanswered(unsafe { IOHIDCheckAccess(LISTEN_EVENT) }),
     }
+}
+
+/// Whether IO Kit's `access` says macOS can still show its alert: only an unanswered one.
+fn unanswered(access: u32) -> bool {
+    access == UNANSWERED
 }
 
 /// Shows macOS's own Input Monitoring alert. Only a user's press calls this: the tap only ever
