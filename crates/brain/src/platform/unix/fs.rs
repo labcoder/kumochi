@@ -36,8 +36,8 @@ pub fn config_dir() -> Option<PathBuf> {
 #[cfg(unix)]
 pub(crate) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(target_os = "macos")]
-    if super::macos::held_store::bound() {
-        return super::macos::held_store::publish_file(from, to);
+    if crate::platform::macos::held_store::bound() {
+        return crate::platform::macos::held_store::publish_file(from, to);
     }
     rustix::fs::renameat_with(
         rustix::fs::CWD,
@@ -56,8 +56,8 @@ pub(crate) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(unix)]
 pub(crate) fn entry_is_file(path: &Path) -> io::Result<bool> {
     #[cfg(target_os = "macos")]
-    if super::macos::held_store::bound() {
-        return super::macos::held_store::entry_is_file(path);
+    if crate::platform::macos::held_store::bound() {
+        return crate::platform::macos::held_store::entry_is_file(path);
     }
     std::fs::symlink_metadata(path).map(|metadata| metadata.is_file())
 }
@@ -69,8 +69,8 @@ pub(crate) fn entry_is_file(path: &Path) -> io::Result<bool> {
 #[cfg(unix)]
 pub(crate) fn len(path: &Path) -> io::Result<u64> {
     #[cfg(target_os = "macos")]
-    if super::macos::held_store::bound() {
-        return super::macos::held_store::len(path);
+    if crate::platform::macos::held_store::bound() {
+        return crate::platform::macos::held_store::len(path);
     }
     std::fs::metadata(path).map(|metadata| metadata.len())
 }
@@ -82,8 +82,8 @@ pub(crate) fn len(path: &Path) -> io::Result<u64> {
 #[cfg(unix)]
 pub(crate) fn remove_file(path: &Path) -> io::Result<()> {
     #[cfg(target_os = "macos")]
-    if super::macos::held_store::bound() {
-        return super::macos::held_store::remove_file(path);
+    if crate::platform::macos::held_store::bound() {
+        return crate::platform::macos::held_store::remove_file(path);
     }
     std::fs::remove_file(path)
 }
@@ -95,8 +95,8 @@ pub(crate) fn remove_file(path: &Path) -> io::Result<()> {
 #[cfg(unix)]
 pub(crate) fn link_file(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(target_os = "macos")]
-    if super::macos::held_store::bound() {
-        return super::macos::held_store::link_file(from, to);
+    if crate::platform::macos::held_store::bound() {
+        return crate::platform::macos::held_store::link_file(from, to);
     }
     std::fs::hard_link(from, to)
 }
@@ -110,8 +110,8 @@ pub(crate) fn create_new_file(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
     #[cfg(target_os = "macos")]
-    if super::macos::held_store::bound() {
-        return super::macos::held_store::create_new_file(path);
+    if crate::platform::macos::held_store::bound() {
+        return crate::platform::macos::held_store::create_new_file(path);
     }
     std::fs::OpenOptions::new()
         .write(true)
@@ -125,8 +125,8 @@ pub(crate) fn create_new_file(path: &Path) -> io::Result<()> {
 #[cfg(unix)]
 pub(crate) fn flush_file(path: &Path) -> io::Result<()> {
     #[cfg(target_os = "macos")]
-    if super::macos::held_store::bound() {
-        return super::macos::held_store::flush_file(path);
+    if crate::platform::macos::held_store::bound() {
+        return crate::platform::macos::held_store::flush_file(path);
     }
     std::fs::OpenOptions::new()
         .write(true)
@@ -143,8 +143,8 @@ pub(crate) fn flush_file(path: &Path) -> io::Result<()> {
 #[cfg(unix)]
 pub(crate) fn confirm_file(path: &Path) -> io::Result<()> {
     #[cfg(target_os = "macos")]
-    if super::macos::held_store::bound() {
-        return super::macos::held_store::confirm_file(path);
+    if crate::platform::macos::held_store::bound() {
+        return crate::platform::macos::held_store::confirm_file(path);
     }
     let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let folder = if folder.as_os_str().is_empty() {
@@ -165,8 +165,8 @@ pub(crate) fn confirm_file(path: &Path) -> io::Result<()> {
 pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     // A held store's file moves within the held folder; settings aren't a store file.
     #[cfg(target_os = "macos")]
-    if super::macos::held_store::resolve_path(to).is_ok() {
-        return super::macos::held_store::replace_file(from, to);
+    if crate::platform::macos::held_store::resolve_path(to).is_ok() {
+        return crate::platform::macos::held_store::replace_file(from, to);
     }
     replace_with(from, to, |from, to| fs::rename(from, to), sync_publication)
 }
@@ -388,7 +388,7 @@ mod tests {
                 .args([
                     "--ignored",
                     "--exact",
-                    "platform::fs::tests::publication_child",
+                    "platform::unix::fs::tests::publication_child",
                 ])
                 .env_clear()
                 .env("TMPDIR", env::temp_dir())
