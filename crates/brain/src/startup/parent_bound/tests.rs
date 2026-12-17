@@ -1064,6 +1064,33 @@ async fn the_stage_driver_fences_on_entry_before_asking_whether_its_ready() {
     }
 }
 
+/// A gate whose lock stays busy keeps retrying, runs no start, and stops retrying at teardown with
+/// no job. Mutations: a busy gate never retries; stop leaves the retries running.
+#[test]
+fn a_busy_gate_retries_until_teardown_and_runs_no_start() {
+    let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&tries);
+    let admit: gate::Admit = Box::new(move || {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        None
+    });
+    let count = || tries.load(std::sync::atomic::Ordering::SeqCst);
+    let gate = HelpersGate::open(admit, Duration::from_millis(5)).expect("the gate");
+    let (sent, ran) = mpsc::channel();
+    gate.when_open(Box::new(move |_| sent.send(()).expect("sent")));
+    let by = std::time::Instant::now() + Duration::from_secs(10);
+    while count() < 3 && std::time::Instant::now() < by {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(count() >= 3, "a busy lock is tried again");
+    assert!(gate.stop().is_none(), "no job was made");
+    std::thread::sleep(Duration::from_millis(50));
+    let stopped = count();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(count(), stopped, "no try after teardown");
+    assert!(ran.try_recv().is_err(), "no start ran");
+}
+
 #[test]
 fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
     let clean = Settled {

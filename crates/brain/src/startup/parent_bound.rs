@@ -34,11 +34,9 @@ pub(crate) const ADMISSION: Duration = Duration::from_secs(10);
 /// drains: half a second inside the shell's 3 s grace [guess]. It bounds no runtime wait.
 pub const HELPER_TARGET: Duration = Duration::from_millis(2500);
 
-mod gate;
+pub(crate) mod gate;
 use gate::GATE_RETRY;
 pub(crate) use gate::HelpersGate;
-#[cfg(test)]
-pub(crate) use gate::admitting;
 
 /// This build doesn't start parent-bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

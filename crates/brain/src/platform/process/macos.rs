@@ -14,7 +14,7 @@ use std::ptr;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::{ChildPipes, Container, LeafRole};
+use super::{ChildPipes, Container};
 
 /// How often a wait looks at a child again.
 const POLL: Duration = Duration::from_millis(10);
@@ -22,6 +22,29 @@ const POLL: Duration = Duration::from_millis(10);
 const EMPTY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Where a leaf finds the helpers lock; 3 is left for its admission.
 const LOCK_FD: libc::c_int = 4;
+
+/// A worker the Group tier may start: the brain's own image with the one argument naming its role.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LeafRole {
+    /// The speech worker.
+    Speech,
+}
+
+impl LeafRole {
+    /// The one argument that starts this role.
+    #[must_use]
+    pub(crate) const fn arg(self) -> &'static str {
+        match self {
+            Self::Speech => crate::SPEECH_WORKER,
+        }
+    }
+
+    /// The role `arg` names, if any.
+    #[must_use]
+    pub(crate) fn named(arg: &str) -> Option<Self> {
+        [Self::Speech].into_iter().find(|role| role.arg() == arg)
+    }
+}
 
 /// The edition's helpers lock, held with `flock`. Every leaf inherits it, and nothing ever unlocks
 /// it: an unlock by any holder would release it for all of them, so it goes only when its last

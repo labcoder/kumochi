@@ -60,6 +60,10 @@ impl HelpersJob {
 /// # Errors
 /// Always `Unsupported`.
 #[cfg(not(target_os = "macos"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the macOS admit_helpers' signature, which gives a busy lock's file back"
+)]
 pub(crate) fn admit_helpers(
     _: File,
     _: std::path::PathBuf,
@@ -81,29 +85,6 @@ impl ContainmentTier {
     #[must_use]
     pub const fn holds(self, need: Self) -> bool {
         matches!((self, need), (Self::Kernel, _) | (Self::Group, Self::Group))
-    }
-}
-
-/// A worker the Group tier may start: the brain's own image with the one argument naming its role.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LeafRole {
-    /// The speech worker.
-    Speech,
-}
-
-impl LeafRole {
-    /// The one argument that starts this role.
-    #[must_use]
-    pub(crate) const fn arg(self) -> &'static str {
-        match self {
-            Self::Speech => crate::SPEECH_WORKER,
-        }
-    }
-
-    /// The role `arg` names, if any.
-    #[must_use]
-    pub(crate) fn named(arg: &str) -> Option<Self> {
-        [Self::Speech].into_iter().find(|role| role.arg() == arg)
     }
 }
 

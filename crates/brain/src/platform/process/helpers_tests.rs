@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use super::{HelpersLock, Job, faults, lock};
 use crate::runtime::Stage;
-use crate::startup::parent_bound::{HelpersGate, admitting, joined};
+use crate::startup::parent_bound::gate::admitting;
+use crate::startup::parent_bound::{HelpersGate, joined};
 use crate::test_support::Scratch;
 
 const BOUND: Duration = Duration::from_secs(10);
