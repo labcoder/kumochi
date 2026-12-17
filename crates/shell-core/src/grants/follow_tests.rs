@@ -1,0 +1,240 @@
+use std::time::{Duration, Instant};
+
+use super::*;
+
+const SETTINGS: Area = Area {
+    x: 500.0,
+    y: 200.0,
+    width: 715.0,
+    height: 600.0,
+};
+const MOVED: Area = Area {
+    x: 560.0,
+    y: 240.0,
+    width: 715.0,
+    height: 600.0,
+};
+
+fn window(id: u32, bounds: Area) -> Window {
+    Window {
+        id,
+        layer: 0,
+        bounds,
+        on_screen: true,
+    }
+}
+
+fn ms(start: Instant, after: u64) -> Instant {
+    start + Duration::from_millis(after)
+}
+
+/// Following window 7, found at `start` and shown once settled, at `start` + 132 ms.
+fn shown(start: Instant) -> Follow {
+    let mut follow = Follow::new(start);
+    assert_eq!(follow.scanned(start, Some(&[window(7, SETTINGS)])), None);
+    for after in [33, 66, 99] {
+        assert_eq!(
+            follow.looked(ms(start, after), Some(window(7, SETTINGS))),
+            None
+        );
+    }
+    assert_eq!(
+        follow.looked(ms(start, 132), Some(window(7, SETTINGS))),
+        Some(Told::Anchor(Some(SETTINGS)))
+    );
+    follow
+}
+
+/// Mutations: take the first window, or a window at another layer or ordered out.
+#[test]
+fn the_window_is_the_largest_ordered_in_one_at_the_normal_layer() {
+    let start = Instant::now();
+    let mut follow = Follow::new(start);
+    assert_eq!(follow.next(), Some((start, Look::Scan)));
+    let small = Area {
+        width: 200.0,
+        height: 100.0,
+        ..SETTINGS
+    };
+    let huge = Area {
+        width: 1700.0,
+        height: 1000.0,
+        ..SETTINGS
+    };
+    let windows = [
+        window(1, small),
+        window(2, SETTINGS),
+        Window {
+            layer: 3,
+            ..window(3, huge)
+        },
+        Window {
+            on_screen: false,
+            ..window(4, huge)
+        },
+    ];
+    assert_eq!(follow.scanned(start, Some(&windows)), None);
+    assert_eq!(follow.next(), Some((ms(start, 33), Look::Window(2))));
+}
+
+/// Mutations: show before the frame settles, tell an unchanged frame again, or keep looking
+/// quickly once it's still.
+#[test]
+fn the_helper_shows_once_the_frame_is_still_and_looks_slow_down_after_it() {
+    let start = Instant::now();
+    let mut follow = shown(start);
+    assert_eq!(follow.next(), Some((ms(start, 165), Look::Window(7))));
+    assert_eq!(
+        follow.looked(ms(start, 165), Some(window(7, SETTINGS))),
+        None
+    );
+    assert_eq!(
+        follow.looked(ms(start, 300), Some(window(7, SETTINGS))),
+        None
+    );
+    assert_eq!(follow.next(), Some((ms(start, 500), Look::Window(7))));
+}
+
+/// Mutations: wait to settle again after a move, or keep the slow rate while moving.
+#[test]
+fn a_moving_window_is_told_at_each_change_and_looked_at_quickly() {
+    let start = Instant::now();
+    let mut follow = shown(start);
+    follow.looked(ms(start, 400), Some(window(7, SETTINGS)));
+    assert_eq!(
+        follow.looked(ms(start, 600), Some(window(7, MOVED))),
+        Some(Told::Anchor(Some(MOVED)))
+    );
+    assert_eq!(follow.next(), Some((ms(start, 633), Look::Window(7))));
+    assert_eq!(follow.looked(ms(start, 633), Some(window(7, MOVED))), None);
+    assert_eq!(follow.looked(ms(start, 900), Some(window(7, MOVED))), None);
+    assert_eq!(follow.next(), Some((ms(start, 1100), Look::Window(7))));
+}
+
+/// Mutations: scan without a bound, or a scan short of it.
+#[test]
+fn finding_stops_after_thirty_scans_a_tenth_of_a_second_apart() {
+    let start = Instant::now();
+    let mut follow = Follow::new(start);
+    for scan in 0..29_u64 {
+        let now = ms(start, scan * 100);
+        let list: Option<&[Window]> = if scan % 2 == 0 { None } else { Some(&[]) };
+        assert_eq!(follow.scanned(now, list), None);
+        assert_eq!(
+            follow.next(),
+            Some((ms(start, scan * 100 + 100), Look::Scan))
+        );
+    }
+    assert_eq!(follow.scanned(ms(start, 2900), None), None);
+    assert_eq!(follow.next(), None);
+    assert_eq!(follow.front(ms(start, 3000)), None);
+    assert_eq!(follow.next(), None, "abandoned stays quiet");
+}
+
+/// A red-button close leaves System Settings running and its window unlisted. Mutations: end on
+/// the first miss, scan for a replacement forever, or tell Gone twice.
+#[test]
+fn a_lost_window_is_replaced_within_three_scans_or_gone_once() {
+    let start = Instant::now();
+    let mut follow = shown(start);
+    assert_eq!(
+        follow.looked(ms(start, 200), None),
+        Some(Told::Anchor(None))
+    );
+    assert_eq!(follow.next(), Some((ms(start, 200), Look::Scan)));
+    assert_eq!(follow.scanned(ms(start, 200), Some(&[])), None);
+    assert_eq!(follow.next(), Some((ms(start, 700), Look::Scan)));
+    assert_eq!(follow.scanned(ms(start, 700), None), None);
+    assert_eq!(follow.scanned(ms(start, 1200), Some(&[])), Some(Told::Gone));
+    assert_eq!(follow.next(), None);
+    assert_eq!(
+        follow.scanned(ms(start, 1300), Some(&[window(9, SETTINGS)])),
+        None
+    );
+    assert_eq!(follow.front(ms(start, 1400)), None);
+}
+
+/// Mutation: keep following the old id.
+#[test]
+fn a_replacement_window_is_followed_by_its_own_id() {
+    let start = Instant::now();
+    let mut follow = shown(start);
+    follow.looked(
+        ms(start, 200),
+        Some(Window {
+            id: 8,
+            ..window(7, SETTINGS)
+        }),
+    );
+    assert_eq!(follow.next(), Some((ms(start, 200), Look::Scan)));
+    assert_eq!(
+        follow.scanned(ms(start, 200), Some(&[window(9, MOVED)])),
+        None
+    );
+    assert_eq!(follow.next(), Some((ms(start, 233), Look::Window(9))));
+    assert_eq!(
+        follow.looked(ms(start, 320), Some(window(9, MOVED))),
+        Some(Told::Anchor(Some(MOVED)))
+    );
+}
+
+/// Mutations: keep polling while the window is ordered out or the app is behind, or show again
+/// without a fresh, settled look.
+#[test]
+fn ordered_out_or_behind_hides_stops_looking_and_settles_again_on_return() {
+    let start = Instant::now();
+    let mut follow = shown(start);
+    let minimized = Window {
+        on_screen: false,
+        ..window(7, SETTINGS)
+    };
+    assert_eq!(
+        follow.looked(ms(start, 200), Some(minimized)),
+        Some(Told::Anchor(None))
+    );
+    assert_eq!(follow.next(), None);
+    assert_eq!(follow.front(ms(start, 1000)), None);
+    assert_eq!(follow.next(), Some((ms(start, 1000), Look::Window(7))));
+    assert_eq!(
+        follow.looked(ms(start, 1000), Some(window(7, SETTINGS))),
+        None
+    );
+    assert_eq!(
+        follow.looked(ms(start, 1120), Some(window(7, SETTINGS))),
+        Some(Told::Anchor(Some(SETTINGS)))
+    );
+    assert_eq!(follow.behind(ms(start, 1200)), Some(Told::Anchor(None)));
+    assert_eq!(follow.next(), None);
+    assert_eq!(follow.behind(ms(start, 1300)), None, "told once");
+}
+
+/// NaN bounds used to keep a follow looking 30 times a second forever. Mutations: pick a window
+/// whose bounds aren't numbers, or keep tracking one.
+#[test]
+fn a_window_whose_bounds_arent_numbers_is_never_followed() {
+    let start = Instant::now();
+    let broken = window(
+        7,
+        Area {
+            x: f32::NAN,
+            ..SETTINGS
+        },
+    );
+    let mut finding = Follow::new(start);
+    assert_eq!(finding.scanned(start, Some(&[broken])), None);
+    assert_eq!(finding.next(), Some((ms(start, 100), Look::Scan)));
+    let mut follow = shown(start);
+    assert_eq!(
+        follow.looked(ms(start, 200), Some(broken)),
+        Some(Told::Anchor(None))
+    );
+    assert_eq!(follow.next(), Some((ms(start, 200), Look::Scan)));
+    for after in [200, 700] {
+        assert_eq!(follow.scanned(ms(start, after), Some(&[broken])), None);
+    }
+    assert_eq!(
+        follow.scanned(ms(start, 1200), Some(&[broken])),
+        Some(Told::Gone)
+    );
+    assert_eq!(follow.next(), None);
+}

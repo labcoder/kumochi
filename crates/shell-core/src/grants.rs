@@ -185,6 +185,18 @@ struct Attempt {
     phase: Phase,
 }
 
+impl Attempt {
+    /// An ask is out and hasn't reported: the first one sent, or a handoff's Ask macOS instead.
+    /// Any other report is stray and touches nothing, the prompt budget included.
+    fn awaits_report(&self) -> bool {
+        match self.phase {
+            Phase::Checking(_) => false,
+            Phase::Out(None) => true,
+            Phase::Out(Some(_)) => self.how != How::Settings,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Row {
     grant: Grant,
@@ -338,10 +350,7 @@ impl Grants {
     /// The backend reports where the ask led.
     pub fn asked(&mut self, id: AttemptId, route: Result<Route, Refused>) -> Vec<Effect> {
         self.changing(|grants, effects| {
-            let Some(attempt) = grants
-                .live(id)
-                .filter(|a| !matches!(a.phase, Phase::Checking(_)))
-            else {
+            let Some(attempt) = grants.live(id).filter(Attempt::awaits_report) else {
                 return;
             };
             let Some(index) = grants.index(attempt.grant) else {
@@ -561,6 +570,9 @@ impl Grants {
 fn prompts(row: &Row) -> bool {
     row.seen.offer == Offer::Prompt && !row.spent
 }
+
+pub mod follow;
+pub mod place;
 
 #[cfg(test)]
 mod tests;
