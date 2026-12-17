@@ -537,6 +537,6 @@ fn an_unasked_listing_says_access_comes_later_and_only_a_failed_check_is_unknown
     );
     assert_eq!(
         crate::strings::Strings::english().get(Text::VoiceMicrophoneUnasked),
-        "Microphone access will be asked for when a feature first needs it."
+        "Kumochi hasn’t asked for microphone access yet."
     );
 }
