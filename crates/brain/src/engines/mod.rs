@@ -500,7 +500,10 @@ impl Finish {
             Self::Failed(failure) => match failure {
                 EngineFailure::Provider => FinishLog::failed("provider"),
                 EngineFailure::Stream(Responses::Provider(error)) => FinishLog::refused(*error),
-                EngineFailure::Stream(_) => FinishLog::failed("stream"),
+                EngineFailure::Stream(failure) => FinishLog {
+                    detail: Some(stream_kind(*failure)),
+                    ..FinishLog::failed("stream")
+                },
                 EngineFailure::Anthropic(Anthropic::Provider(error)) => FinishLog {
                     status: Some(error.status()),
                     ..FinishLog::failed("provider")
@@ -521,13 +524,15 @@ impl Finish {
     }
 }
 
-/// A round's ending as the `run failed` line names it: its kind, the engine failure's kind, an
-/// HTTP status and a provider's code and parameter, with no provider text. It prints as
-/// `failed/provider status=400 code=InvalidRequest param=Reasoning`.
+/// A round's ending as the `run failed` line names it: its kind, the engine failure's kind and
+/// sub-kind, an HTTP status and a provider's code and parameter, with no provider text. It prints
+/// as `failed/provider status=400 code=InvalidRequest param=Reasoning` or
+/// `failed/stream/truncated`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FinishLog {
     kind: &'static str,
     failure: Option<&'static str>,
+    detail: Option<&'static str>,
     status: Option<u16>,
     code: Option<crate::connections::model::error::Code>,
     param: Option<crate::connections::model::error::Param>,
@@ -538,6 +543,7 @@ impl FinishLog {
         Self {
             kind,
             failure: None,
+            detail: None,
             status: None,
             code: None,
             param: None,
@@ -568,6 +574,9 @@ impl fmt::Display for FinishLog {
         if let Some(failure) = self.failure {
             write!(f, "/{failure}")?;
         }
+        if let Some(detail) = self.detail {
+            write!(f, "/{detail}")?;
+        }
         if let Some(status) = self.status {
             write!(f, " status={status}")?;
         }
@@ -578,6 +587,23 @@ impl fmt::Display for FinishLog {
             write!(f, " param={param:?}")?;
         }
         Ok(())
+    }
+}
+
+/// What a Responses stream failure was, as one fixed lowercase name for the `run failed` line.
+fn stream_kind(failure: crate::connections::model::error::Failure) -> &'static str {
+    use crate::connections::model::error::Failure;
+    match failure {
+        Failure::Provider(_) => "provider",
+        Failure::Incomplete => "incomplete",
+        Failure::Truncated => "truncated",
+        Failure::Protocol => "protocol",
+        Failure::Rebuild => "rebuild",
+        Failure::Spent => "spent",
+        Failure::Transport => "transport",
+        Failure::Withheld => "withheld",
+        Failure::Request => "request",
+        Failure::Credential => "credential",
     }
 }
 
@@ -909,8 +935,8 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::{
-        Answer, Asks, CallId, Cancel, Engine, Finish, Opaque, Refused, Round, RunRequest, SendGate,
-        SendLease, Tokens, ToolName, TurnEvent, Usage, answer, start,
+        Answer, Asks, CallId, Cancel, Engine, EngineFailure, Finish, Opaque, Refused, Round,
+        RunRequest, SendGate, SendLease, Tokens, ToolName, TurnEvent, Usage, answer, start,
     };
     use crate::coordinator::{Input, JobKey, JobKind, JobOutput, LeaseId, SendKey};
 
@@ -1346,5 +1372,41 @@ more"
             ),
             "ToolCallStarted { call: CallId(len=6), name: Draw }"
         );
+    }
+
+    #[test]
+    fn a_finish_log_names_a_stream_sub_kind_and_a_refusals_fixed_code() {
+        use crate::connections::model::error::{Failure, ProviderError};
+        let stream = |failure| {
+            Finish::Failed(EngineFailure::Stream(failure))
+                .logged()
+                .to_string()
+        };
+        for (failure, name) in [
+            (Failure::Protocol, "protocol"),
+            (Failure::Truncated, "truncated"),
+            (Failure::Transport, "transport"),
+            (Failure::Request, "request"),
+            (Failure::Incomplete, "incomplete"),
+            (Failure::Spent, "spent"),
+            (Failure::Withheld, "withheld"),
+            (Failure::Credential, "credential"),
+            (Failure::Rebuild, "rebuild"),
+        ] {
+            assert_eq!(stream(failure), format!("failed/stream/{name}"));
+        }
+        let body =
+            br#"{"error":{"code":"invalid_request_error","param":"input","message":"PLANTED"}}"#;
+        assert_eq!(
+            stream(Failure::Provider(ProviderError::answered(400, body))),
+            "failed/provider status=400 code=InvalidRequest param=Input"
+        );
+        let inside = br#"{"error":{"code":"invalid_request_error","param":"reasoning"}}"#;
+        assert_eq!(
+            stream(Failure::Provider(ProviderError::answered(200, inside))),
+            "failed/provider status=200 code=InvalidRequest param=Reasoning"
+        );
+        assert_eq!(Finish::Interrupted.logged().to_string(), "interrupted");
+        assert_eq!(Finish::Completed.logged().to_string(), "completed");
     }
 }
