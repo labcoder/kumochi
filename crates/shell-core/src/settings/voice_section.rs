@@ -46,7 +46,7 @@ pub struct MicrophoneDevice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MicrophoneAccess {
     Allowed,
-    /// Never asked: the system asks when a feature first needs the microphone.
+    /// Never asked: Kumochi hasn't asked for access, and the system hasn't answered.
     Unasked,
     /// The check failed or couldn't say.
     Unverified,

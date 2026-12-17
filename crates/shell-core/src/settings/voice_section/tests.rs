@@ -510,10 +510,10 @@ fn pending_preferences_stay_with_the_ordered_settings_saves() {
     assert!(section.free_memory_when_idle.pending);
 }
 
-/// A listing the system never asked about says access is asked for later, not that the check
-/// failed. Mutations: show an unasked listing as unknown, or an allowed one with any notice.
+/// A listing whose access was never asked for says so, not that the check failed. Mutations:
+/// show an unasked listing as unknown, or an allowed one with any notice.
 #[test]
-fn an_unasked_listing_says_access_comes_later_and_only_a_failed_check_is_unknown() {
+fn an_unasked_listing_says_access_was_not_asked_and_only_a_failed_check_is_unknown() {
     let notice = |access| {
         Microphone::Available {
             devices: &[],
