@@ -3029,13 +3029,13 @@ fn a_link_that_cannot_retry_shows_a_named_recovery_and_offers_nothing() {
 type Recorded<T> = std::cell::RefCell<Vec<T>>;
 
 /// The real pump on a link that can't retry, its reason a named recovery, with `acts` and `posts`
-/// recording what it asks: driven to the recovery placed after the link's channel ended before the
-/// placement answered. Returns the native route's sender and the dock's surface.
+/// recording what it asks. Its link failed; returns the link's and the native route's senders.
 fn placed_recovery<'a>(
     acts: &'a Recorded<&'static str>,
     posts: &'a Recorded<Post>,
 ) -> (
     impl Future<Output = ()> + 'a,
+    async_channel::Sender<LinkEvent>,
     async_channel::Sender<NativeEvent>,
 ) {
     let link = LinkHandle::detached_without_retry();
@@ -3043,7 +3043,6 @@ fn placed_recovery<'a>(
     let (links, link_events) = async_channel::unbounded();
     let (natives, native_events) = async_channel::unbounded();
     links.try_send(failed()).expect("unbounded");
-    drop(links);
     let running = serve(
         Some(link),
         chat::Chat::default(),
@@ -3059,7 +3058,7 @@ fn placed_recovery<'a>(
             }
         },
     );
-    (running, natives)
+    (running, links, natives)
 }
 
 fn polled(running: Pin<&mut impl Future<Output = ()>>) -> Poll<()> {
@@ -3095,7 +3094,7 @@ fn to_placed(
     assert_eq!(
         polled(running.as_mut()),
         Poll::Pending,
-        "the link's end doesn't end the shell"
+        "the failure doesn't end the shell"
     );
     assert!(acts.borrow().is_empty(), "no quit: {:?}", acts.borrow());
     let dock = answer(posts, natives, Op::Place(DockPosition::default().into()));
@@ -3115,7 +3114,8 @@ fn to_placed(
 #[test]
 fn a_named_recovery_outlives_the_links_end_until_the_user_quits() {
     let (acts, posts) = (Recorded::default(), Recorded::default());
-    let (running, natives) = placed_recovery(&acts, &posts);
+    let (running, links, natives) = placed_recovery(&acts, &posts);
+    drop(links);
     let mut running = pin!(running);
     to_placed(running.as_mut(), &acts, &posts, &natives);
     natives
@@ -3152,7 +3152,8 @@ fn a_named_recovery_that_loses_its_dock_quits_and_ends_the_pump() {
         ("the native route's end", false),
     ] {
         let (acts, posts) = (Recorded::default(), Recorded::default());
-        let (running, natives) = placed_recovery(&acts, &posts);
+        let (running, links, natives) = placed_recovery(&acts, &posts);
+        drop(links);
         let mut running = pin!(running);
         let dock = to_placed(running.as_mut(), &acts, &posts, &natives);
         if quit_first {
@@ -3180,6 +3181,36 @@ fn a_named_recovery_that_loses_its_dock_quits_and_ends_the_pump() {
             ["waiting", "quit"],
             "{lost}, quit first {quit_first}"
         );
+    }
+}
+
+/// A held recovery's terminal can come before the link's channel ends: the dock lost, or the native
+/// route ended. The recovery is held from the failure on, so that terminal ends the pump at once,
+/// with the quit asked, and no later link end can hold it again. Mutation: only the link's end
+/// makes the recovery held.
+#[test]
+fn a_terminal_before_the_links_end_still_ends_the_pump() {
+    for lost in ["destroyed", "hidden", "the native route's end"] {
+        let (acts, posts) = (Recorded::default(), Recorded::default());
+        let (running, links, natives) = placed_recovery(&acts, &posts);
+        let mut running = pin!(running);
+        let dock = to_placed(running.as_mut(), &acts, &posts, &natives);
+        match lost {
+            "destroyed" => natives
+                .try_send(NativeEvent::Destroyed(dock))
+                .expect("unbounded"),
+            "hidden" => natives
+                .try_send(NativeEvent::DockPlaced(None))
+                .expect("unbounded"),
+            _ => drop(natives),
+        }
+        assert_eq!(
+            polled(running.as_mut()),
+            Poll::Ready(()),
+            "{lost}: no wait for the link's end"
+        );
+        assert_eq!(*acts.borrow(), ["waiting", "quit"], "{lost}");
+        drop(links);
     }
 }
 

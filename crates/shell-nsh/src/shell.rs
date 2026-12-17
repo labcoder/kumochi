@@ -1836,28 +1836,22 @@ impl Shell {
 
     /// A failed link's recovery, on a link that can't retry: shown where the dock is, or where a
     /// cold dock goes by default, with nothing offered. A dock that can't show it ends the shell.
+    /// The recovery is held from here, so a terminal that comes before the link's end ends it too.
     fn show_recovery(&mut self) -> Option<Act> {
         if matches!(self.placing.shown(), Shown::At(_)) {
             self.owed.push(Owed::Act(Act::Waiting));
-            None
-        } else if self.place_for_retry() {
-            None
-        } else {
-            self.ask_quit()
+        } else if !self.place_for_retry() {
+            return self.ask_quit();
         }
+        self.recovery = Recovery::Held;
+        None
     }
 
-    /// The link's channel ended: true when the shell holds the failed link's recovery, which the
-    /// dock shows, or is placed to show, until the user quits.
-    fn link_ended(&mut self) -> bool {
-        let held = !self.quit
-            && self.linked == LinkState::Failed
-            && !self.link.retries()
-            && copy::has_recovery(self.failed);
-        if held {
-            self.recovery = Recovery::Held;
-        }
-        held
+    /// The link's channel ended: true while the shell holds the failed link's recovery, which the
+    /// dock shows, or is placed to show, until the user quits. A terminal seen before, the dock's
+    /// loss or the native route's end, already ended it.
+    fn link_ended(&self) -> bool {
+        self.recovery == Recovery::Held
     }
 
     /// The held recovery's dock is gone, so nothing shows it: the shell quits and the pump ends.
