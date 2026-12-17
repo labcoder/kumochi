@@ -684,13 +684,21 @@ pub enum ControlToBrain {
     /// It authorizes nothing. Appended.
     ScreenOfferFor(Option<ScreenRecipient>),
     /// The user asked to load a preview of one link, by clicking "Load preview" on it. The brain
-    /// fetches only the page's Open Graph title and description. Answered by exactly one
-    /// [`ControlToShell::LinkPreview`] on this connection. Appended.
+    /// fetches only the page's Open Graph title and description. Answered by one
+    /// [`ControlToShell::LinkPreview`] on this connection, unless it is cancelled, the
+    /// connection ends first, or the profile's erase fence refuses it. Appended.
     LinkPreview {
         /// The shell's number for this request on this connection, echoed in its answer.
         request: u32,
         /// The link, which the brain refuses unless it is http(s) and public.
         url: crate::preview::PreviewUrl,
+    },
+    /// The shell stopped showing the answer that asked for [`Self::LinkPreview`] `request`: it
+    /// left the view, cleared the chat, or replaced its history. The brain aborts the fetch if it
+    /// still runs and sends no answer; a late one is the shell's to discard. Appended.
+    CancelLinkPreview {
+        /// The request number to stop.
+        request: u32,
     },
 }
 

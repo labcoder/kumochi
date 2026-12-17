@@ -102,6 +102,7 @@ impl Tapped for ControlToBrain {
             Self::CancelPictured { .. } => "CancelPictured",
             Self::ScreenOfferFor(_) => "ScreenOfferFor",
             Self::LinkPreview { .. } => "LinkPreview",
+            Self::CancelLinkPreview { .. } => "CancelLinkPreview",
         }
     }
 
@@ -145,6 +146,7 @@ impl Tapped for ControlToBrain {
                     thread: _
                 }
                 | Self::CancelPictured { through: _ }
+                | Self::CancelLinkPreview { request: _ }
         )
     }
 }

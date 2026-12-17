@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// The longest URL a preview request carries, in bytes.
 pub const MAX_URL_BYTES: usize = 2048;
@@ -16,7 +16,7 @@ pub const MAX_DESCRIPTION_CHARS: usize = 500;
 ///
 /// Its Debug shows only its length: a URL is the user's content, and default Debug output of
 /// the control messages that carry it would print it.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct PreviewUrl(String);
 
 impl PreviewUrl {
@@ -38,6 +38,14 @@ impl PreviewUrl {
     }
 }
 
+impl<'de> Deserialize<'de> for PreviewUrl {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let url = String::deserialize(deserializer)?;
+        Self::new(url)
+            .map_err(|_| <D::Error as serde::de::Error>::custom("a preview URL outside its bounds"))
+    }
+}
+
 impl fmt::Debug for PreviewUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("PreviewUrl").field(&self.0.len()).finish()
@@ -45,7 +53,7 @@ impl fmt::Debug for PreviewUrl {
 }
 
 /// One loaded link's Open Graph text, cleaned, bounded and with neither present when absent.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize)]
 pub struct PreviewText {
     /// The page's `og:title`.
     pub title: Option<String>,
@@ -57,6 +65,28 @@ impl PreviewText {
     /// Whether the page gave neither.
     pub fn is_empty(&self) -> bool {
         self.title.is_none() && self.description.is_none()
+    }
+}
+
+impl<'de> Deserialize<'de> for PreviewText {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct AsSent {
+            title: Option<String>,
+            description: Option<String>,
+        }
+
+        let AsSent { title, description } = AsSent::deserialize(deserializer)?;
+        let over = |text: &Option<String>, limit| {
+            text.as_ref()
+                .is_some_and(|text| text.chars().count() > limit)
+        };
+        if over(&title, MAX_TITLE_CHARS) || over(&description, MAX_DESCRIPTION_CHARS) {
+            return Err(<D::Error as serde::de::Error>::custom(
+                "preview text over its limit",
+            ));
+        }
+        Ok(Self { title, description })
     }
 }
 
@@ -83,8 +113,6 @@ pub enum PreviewFailure {
     Refused,
     /// The request or response failed, or ran out of time.
     Failed,
-    /// The page was larger than a preview reads.
-    TooLarge,
     /// The page carried no Open Graph title or description.
     Empty,
 }
@@ -105,6 +133,13 @@ mod tests {
                 .any(|window| window == MARKER.as_bytes()),
             "{debug}"
         );
+        // Neither as a formatted byte list.
+        let numeric = MARKER
+            .bytes()
+            .map(|byte| byte.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert!(!debug.contains(&numeric), "{debug}");
     }
 
     #[test]
@@ -127,6 +162,34 @@ mod tests {
                 result: Ok(text),
             }
         ));
+    }
+
+    #[test]
+    fn a_preview_outside_its_bounds_does_not_decode() {
+        let string = |bytes: usize| postcard::to_stdvec(&"a".repeat(bytes)).unwrap();
+        assert!(postcard::from_bytes::<PreviewUrl>(&string(MAX_URL_BYTES)).is_ok());
+        assert!(postcard::from_bytes::<PreviewUrl>(&string(MAX_URL_BYTES + 1)).is_err());
+        assert!(postcard::from_bytes::<PreviewUrl>(&string(0)).is_err());
+        let text =
+            |title: Option<String>, description: Option<String>| PreviewText { title, description };
+        let cases = [
+            (text(Some("é".repeat(MAX_TITLE_CHARS)), None), true),
+            (text(Some("é".repeat(MAX_TITLE_CHARS + 1)), None), false),
+            (text(None, Some("d".repeat(MAX_DESCRIPTION_CHARS))), true),
+            (
+                text(None, Some("d".repeat(MAX_DESCRIPTION_CHARS + 1))),
+                false,
+            ),
+        ];
+        for (text, decodes) in cases {
+            let bytes = postcard::to_stdvec(&text).unwrap();
+            assert_eq!(
+                postcard::from_bytes::<PreviewText>(&bytes).is_ok(),
+                decodes,
+                "{:?}",
+                text.title.as_ref().map(String::len)
+            );
+        }
     }
 
     #[test]
