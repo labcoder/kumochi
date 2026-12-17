@@ -329,14 +329,14 @@ through each system's decoder and expects the same decisions.
   `Unwired`, which is no failure.
 
 - **No prompt but the user's.** `arm` reads Input Monitoring with `CGPreflightListenEventAccess`
-  and, without the grant, returns `NotGranted` before anything is made. Only the shortcut
-  section's **Allow Input Monitoring…**, shown for `NotGranted` alone, asks, through the
-  permissions machine and the Mac's permissions backend (permissions.md, "The pump" and "The
-  backend"). It reads the answer with `IOHIDCheckAccess`, which never prompts. While the user hasn't answered,
-  it calls `CGRequestListenEventAccess`, which prompts once. Once they have, it opens System
-  Settings at Privacy & Security, Input Monitoring (the fixed links live in shell-core's
-  `platform/macos/privacy.rs`), since macOS doesn't prompt again. A grant takes effect when Kumochi is reopened:
-  `KeysLost` stays final for the process.
+  and, without the grant, returns `NotGranted` before anything is made. The shortcut section shows
+  **Allow Input Monitoring…** while an alert may still be possible and **Open Settings** when the
+  alert is unavailable or the read failed. The press goes through the permissions machine and the
+  Mac's permissions backend (permissions.md, "The pump" and "The backend"). `IOHIDCheckAccess`
+  reads whether macOS can ask, without prompting. Allow can call `CGRequestListenEventAccess`
+  once or fall back to the Settings link; Open Settings only opens that link. The fixed Input
+  Monitoring links live in shell-core's `platform/macos/privacy.rs`. A grant takes effect when
+  Kumochi is reopened: `KeysLost` stays final for the process.
 - **Common modes.** The tap's source and its one timer run in `kCFRunLoopCommonModes`, so a menu
   being tracked doesn't stall a chord edge or a deadline.
 - **The flags start as the keyboard's.** `prev` is seeded from `CGEventSourceFlagsState` at arm,
