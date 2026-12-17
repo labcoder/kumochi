@@ -2151,6 +2151,10 @@ fn clear_carries_the_transport_submit_frontier_and_echoes_the_originating_sessio
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: each answer is asserted in the order the shell reads it"
+)]
 fn a_delete_counts_the_turns_queued_before_it_and_runs_settle_the_brain_s_answers() {
     let (t, u, v) = (ThreadId(9), ThreadId(3), ThreadId(5));
     let link = attended("delete-history");
@@ -2220,11 +2224,16 @@ fn a_delete_counts_the_turns_queued_before_it_and_runs_settle_the_brain_s_answer
     assert_eq!(credit, [bytes, 0, 0, 0], "the held text's credit, once");
     assert!(!runs.holds_for_tests(t));
     assert!(runs.working(), "U's data hasn't ended");
-    let shown = runs.shown().expect("U's text is shown");
-    assert_eq!(shown.text, "a");
     assert_eq!(
-        (shown.run, shown.thread, shown.cut, shown.done),
-        (RunId(1), Some(u), false, true)
+        runs.shown(),
+        Some(&Shown {
+            run: RunId(1),
+            thread: Some(u),
+            text: "a".to_owned(),
+            cut: false,
+            done: true,
+            ..Shown::ended(1)
+        })
     );
     session.grant(bytes);
     assert_eq!(
