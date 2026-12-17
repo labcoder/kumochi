@@ -290,7 +290,7 @@ pub const LIVE_BUDGET_ARG: &str = "--live-budget=";
 pub struct ParentBoundStart {
     /// Configured engines or the offline drawing replay.
     pub mode: StartMode,
-    /// The model request limit for this launch, including zero; `None` is uncapped.
+    /// The positive model request limit for this launch; `None` is uncapped.
     pub live_budget: Option<u32>,
 }
 
@@ -303,10 +303,14 @@ impl From<StartMode> for ParentBoundStart {
     }
 }
 
-/// Reads a request count. Callers decide whether malformed input refuses the start or caps at zero.
+/// Reads a positive request count. The legacy environment reader still maps invalid or zero to zero.
 #[must_use]
 pub fn live_budget_count(value: &str) -> Option<u32> {
-    value.trim().parse().ok()
+    value
+        .trim()
+        .parse::<std::num::NonZeroU32>()
+        .ok()
+        .map(std::num::NonZeroU32::get)
 }
 
 /// The explicit argument carrying an approved cap to the next process.

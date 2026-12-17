@@ -508,8 +508,9 @@ On macOS a parent-bound brain uses two connected Unix stream pairs instead of th
 the Dev NativeShell build starts one, through
 `prepare_owned` ([shell-nsh.md](shell-nsh.md), "The Mac"); every other Mac
 build exits before it links. The shell makes both pairs, sets `SO_NOSIGPIPE` on all four
-ends, keeps one end of each and starts the brain with `--parent-bound` and the other ends on
-its descriptors 3 (control) and 4 (data); see [processes.md](processes.md), "The shell's brain
+ends, keeps one end of each and starts the brain with `--parent-bound`, the optional draw and
+budget arguments, and the other ends on its descriptors 3 (control) and 4 (data); see
+[processes.md](processes.md), "The shell's brain
 child". The sockets prove only that the two ends are connected; the session handshake on top of
 them authenticates.
 
@@ -591,8 +592,9 @@ clears it. A Quit keeps only a definitive refusal (a refused first touch, 75, 78
 decided by `LinkError::definitive` before it reads as a `Refusal`, so a busy Windows pipe isn't 75)
 beside its own receipt, never its own teardown, and a loss seen before the Quit stays `Lost`.
 `prepare_owned` takes the audio session from its caller and refuses as `Unsupported`, before any
-worker and whatever the policy, outside the macOS Dev edition. Draw never relaunches: its first failed attempt or loss
-offers Failed without waiting and ends the link thread. Normal runs `NORMAL_OWNED`, which is
+worker and whatever the policy, outside the macOS Dev edition. Draw and capped starts never
+relaunch: the first failed attempt or loss offers Failed without waiting and ends the link thread.
+Uncapped Normal runs `NORMAL_OWNED`, which is
 `Ordinary`: it reconnects after a first loss and waits for Retry as the Windows link does,
 running first touch again at every READY. After first touch
 the shell reads the instance item, admitted as
@@ -1501,7 +1503,7 @@ nothing, and the unasked `Complete` an ordinary connection may get first is only
 its request lets the next Try again go out. `Restarting`, or that connection ending
 unanswered, ends the link: the shell exits with `SHELL_EXIT_RESTART` without sending `Quitting`,
 and the brain starts a fresh shell, so no state of the old profile outlives the erase. A link that
-never relaunches (the drawing replay's) ends lost instead, and a maintenance connection's Try again never
+never relaunches (drawing replay or capped launch) ends lost instead, and a maintenance connection's Try again never
 restarts the shell. A `Complete` is only a notice.
 
 `Runs` (`runs/erase.rs`) holds the shell's side and gives every view one `EraseStatus`.

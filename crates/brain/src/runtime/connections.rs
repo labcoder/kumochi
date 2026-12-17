@@ -19,7 +19,7 @@ use crate::connections::anthropic::{
     models::{CatalogModel, CheckError},
     route::{Transport, Verified},
 };
-use crate::connections::model::error::RejectionOrigin;
+use crate::connections::model::{budget::Budget, error::RejectionOrigin};
 use crate::context::ConnectionTag;
 use crate::coordinator::{Availability, Input, Ready, RefusedKey, SendKey, model_unavailable};
 use crate::engines::anthropic::live::Live;
@@ -254,13 +254,13 @@ impl Connections {
         ));
     }
 
-    pub(super) fn configure_transport(&mut self, model: ModelTuning) {
+    pub(super) fn configure_transport(&mut self, model: ModelTuning, messages_budget: Budget) {
         #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         if super::credit_fixture::active() {
             return;
         }
         if self.transport.is_none() {
-            self.transport = Transport::native(model);
+            self.transport = Transport::native(model, messages_budget);
         }
     }
 

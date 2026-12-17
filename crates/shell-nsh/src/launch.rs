@@ -47,7 +47,7 @@ pub(crate) enum LaunchError {
     KumoRepeated,
     #[error("--draw-timing comes at most once")]
     DrawTimingRepeated,
-    #[error("--live-budget needs a u32 count")]
+    #[error("--live-budget needs a positive u32 count")]
     LiveBudget,
     #[error("--live-budget comes at most once")]
     LiveBudgetRepeated,
@@ -173,7 +173,10 @@ mod tests {
     fn a_dev_mac_takes_an_explicit_live_budget() {
         let takes_budget = cfg!(debug_assertions)
             && kumochi_protocol::platform::Os::CURRENT == kumochi_protocol::platform::Os::MacOs;
-        for (flag, count) in [("--live-budget=0", 0), ("--live-budget=2", 2)] {
+        for (flag, count) in [
+            ("--live-budget=1", 1),
+            ("--live-budget=4294967295", u32::MAX),
+        ] {
             let expected = if takes_budget {
                 Ok(Launch {
                     live_budget: Some(count),
@@ -186,13 +189,14 @@ mod tests {
         }
         for flag in [
             "--live-budget=",
+            "--live-budget=0",
             "--live-budget=-1",
             "--live-budget=4294967296",
         ] {
             assert_eq!(parse(&[flag]), Err(LaunchError::LiveBudget));
         }
         assert_eq!(
-            parse(&["--live-budget=0", "--live-budget=1"]),
+            parse(&["--live-budget=1", "--live-budget=2"]),
             Err(LaunchError::LiveBudgetRepeated)
         );
     }

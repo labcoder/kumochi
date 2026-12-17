@@ -124,7 +124,7 @@ fn only_a_mac_first_light_debug_brain_takes_the_draw_replay_argument() {
 fn only_a_debug_owned_brain_takes_one_valid_live_budget() {
     let parse = |args: &[&str]| route(args.iter().map(Into::into));
     for (arg, count) in [
-        ("--live-budget=0", 0),
+        ("--live-budget=1", 1),
         ("--live-budget=4294967295", u32::MAX),
     ] {
         let expected = if cfg!(debug_assertions)
@@ -141,6 +141,7 @@ fn only_a_debug_owned_brain_takes_one_valid_live_budget() {
     }
     for extra in [
         &["--live-budget="][..],
+        &["--live-budget=0"],
         &["--live-budget=-1"],
         &["--live-budget=4294967296"],
         &["--live-budget=1", "--live-budget=2"],

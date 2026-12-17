@@ -15,11 +15,38 @@ pub struct Budget {
     used: Arc<AtomicU32>,
 }
 
+/// The two hosted send gates' process budgets. A parent-bound launch gives both the same
+/// counter; the detached route keeps each environment variable's independent allowance.
+pub(crate) struct HostedBudgets {
+    pub(crate) responses: Budget,
+    pub(crate) messages: Budget,
+}
+
+impl HostedBudgets {
+    pub(crate) fn detached() -> Self {
+        Self {
+            responses: Budget::from_env(),
+            messages: Budget::messages_from_env(),
+        }
+    }
+
+    pub(crate) fn shared(budget: Budget) -> Self {
+        Self {
+            responses: budget.clone(),
+            messages: budget,
+        }
+    }
+}
+
 impl Budget {
     /// The cap the live-budget variable sets in a debug build; none in a release build.
     #[must_use]
     pub fn from_env() -> Self {
         Self::from_var(LIVE_BUDGET_ENV)
+    }
+
+    pub(crate) fn messages_from_env() -> Self {
+        Self::from_var(LIVE_KEY_MESSAGES_BUDGET_ENV)
     }
 
     /// The cap `var` sets in a debug build; none in a release build.
@@ -94,6 +121,7 @@ mod tests {
         assert_eq!(limit(Some("2")), Some(2));
         assert_eq!(limit(Some(" 3 ")), Some(3));
         assert_eq!(limit(Some("two")), Some(0));
+        assert_eq!(limit(Some("0")), Some(0));
         assert_eq!(limit(Some("-1")), Some(0));
     }
 

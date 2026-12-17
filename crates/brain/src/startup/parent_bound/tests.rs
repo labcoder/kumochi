@@ -2149,10 +2149,10 @@ mod ordinary {
         let opened = Ordinary::new(injected.clone())
             .open_lent(profile, &mut false)
             .expect("a lent profile opens");
-        assert!(opened.budget.reserve());
-        assert!(opened.budget.reserve());
+        assert!(opened.budgets.responses.reserve());
+        assert!(opened.budgets.responses.reserve());
         assert!(
-            !opened.budget.reserve(),
+            !opened.budgets.responses.reserve(),
             "the third request is past the cap"
         );
         assert_eq!(injected.spent(), 2);
@@ -2169,7 +2169,15 @@ mod ordinary {
             })
             .open_lent(profile, &mut false)
             .expect("a lent profile opens");
-            assert_eq!([(); 3].map(|()| opened.budget.reserve()), expected);
+            let budgets = opened.budgets;
+            assert_eq!(
+                [
+                    budgets.responses.reserve(),
+                    budgets.messages.reserve(),
+                    budgets.responses.reserve(),
+                ],
+                expected
+            );
         }
     }
 

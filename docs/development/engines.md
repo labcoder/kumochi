@@ -618,12 +618,13 @@ approved macOS live check, stage a NativeShell Dev bundle with `mac-bundle --she
 open -n "$APP" --args "--live-budget=$COUNT"
 ```
 
-Use the approved count, an unsigned 32-bit value; zero refuses all hosted requests covered by
-the live budget. Staging doesn't launch the shell. The owned pair passes the cap as a launch
+Use the approved count, a positive unsigned 32-bit value. Staging doesn't launch the shell. The
+owned pair passes the cap as a launch
 argument and keeps the brain's environment empty. The brain logs `live_budget` on its start
 line when capped, and the link can't start a new brain to reset the cap. Ordinary Mac launches
-and release builds are uncapped. This is the existing model-send budget, not a cap on OAuth,
-catalog calls or local inference.
+and release builds are uncapped. Responses and Anthropic Messages spend from the same allowance
+on a capped Mac launch. Detached Windows still uses its separate Messages environment budget.
+OAuth, catalog calls and local inference do not spend the shared launch allowance.
 
 A round refused for a spent budget is saved with the `LiveBudgetSpent` cause on every route,
 and inline compaction records every failure's real cause, never a delivery the run can't prove.

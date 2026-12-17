@@ -354,8 +354,9 @@ On the Mac:
   and speech stay unavailable.
 - The engine sends within the budget the prerequisites are given. An approved Mac live check can
   pass `--live-budget=<count>` to the shell. The owned pair launch passes the validated count to
-  the parent-bound brain in its arguments, not its environment, which stays empty. The brain's
-  start log records the cap, and the shell does not relaunch or offer Retry for a capped brain:
+  the parent-bound brain in its arguments, not its environment, which stays empty. Responses
+  and Anthropic Messages share the allowance. The brain's start log records the cap, and the
+  shell does not relaunch or offer Retry for a capped brain:
   a fresh brain would reset the count. An ordinary Mac launch has no cap. The detached Windows
   path still reads `KUMOCHI_LIVE_BUDGET` in debug builds. OAuth, catalog calls and local inference
   don't draw on the model-send budget. The draw replay's single run comes from its own receipt,

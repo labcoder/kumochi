@@ -379,7 +379,7 @@ the link is now a way to quit. A repeated or out-of-range value, or an unrecogni
 with fixed text and exit 1; no argument value reaches the log or an error.
 
 **The live request cap.** An owned Dev debug launch can take one `--live-budget=<count>` (an
-unsigned 32-bit count, including zero). NativeShell passes only that count to the parent-bound
+positive unsigned 32-bit count). NativeShell passes only that count to the parent-bound
 brain as an argument, never as environment. The brain logs it at startup. A capped link never
 relaunches or offers Retry; an uncapped start keeps the ordinary link policy. See
 [Engines](engines.md) for the approved launch form.

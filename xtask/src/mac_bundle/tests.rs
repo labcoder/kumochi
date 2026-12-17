@@ -122,11 +122,11 @@ fn only_a_native_dev_bundle_stages_an_explicit_live_budget_argument() {
     ];
     let parse = |flags: &[&str]| args(&[&base[..], flags].concat());
     assert_eq!(
-        parse(&["--shell", "nsh", "--live-budget=0"])
+        parse(&["--shell", "nsh", "--live-budget=1"])
             .expect("capped Dev bundle")
             .live_budget
             .map(live_budget_arg),
-        Some("--live-budget=0".to_owned())
+        Some("--live-budget=1".to_owned())
     );
     for (flags, why) in [
         (
@@ -139,10 +139,14 @@ fn only_a_native_dev_bundle_stages_an_explicit_live_budget_argument() {
         ),
         (
             &["--shell", "nsh", "--live-budget=4294967296"],
-            "--live-budget needs a u32 count",
+            "--live-budget needs a positive u32 count",
         ),
         (
-            &["--shell", "nsh", "--live-budget=0", "--live-budget=1"],
+            &["--shell", "nsh", "--live-budget=0"],
+            "--live-budget needs a positive u32 count",
+        ),
+        (
+            &["--shell", "nsh", "--live-budget=1", "--live-budget=2"],
             "--live-budget given twice",
         ),
     ] {

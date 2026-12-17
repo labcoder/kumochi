@@ -116,7 +116,7 @@ fn production_draw_ends_at_its_first_loss() {
 fn a_capped_link_cannot_start_a_fresh_budget_after_loss() {
     let start = ParentBoundStart {
         mode: StartMode::Normal,
-        live_budget: Some(0),
+        live_budget: Some(1),
     };
     let route = route(
         AtReady::new(|| Ok(())),

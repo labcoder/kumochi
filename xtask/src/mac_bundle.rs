@@ -310,7 +310,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let mut shell_kind = None;
     while let Some(flag) = args.next() {
         if let Some(value) = flag.strip_prefix(LIVE_BUDGET_ARG) {
-            let count = live_budget_count(value).context("--live-budget needs a u32 count")?;
+            let count =
+                live_budget_count(value).context("--live-budget needs a positive u32 count")?;
             ensure!(
                 live_budget.replace(count).is_none(),
                 "--live-budget given twice"

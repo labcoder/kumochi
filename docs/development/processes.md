@@ -22,10 +22,10 @@ speech entries check the same platform support table before starting anything. T
 exits 69 for an unsupported mode without initializing logs, creating a runtime or touching app
 data. The detached launcher doesn't observe that status.
 
-Only a first argument of `--parent-bound` selects ParentBound. It must be the only argument;
-anything after it, even an empty or non-Unicode value, exits 64 before the support check. The one
-exception is a macOS `first-light` debug Dev brain, which also takes `--parent-bound --draw-replay`
-to serve the offline drawing replay; every other build exits 64 for it. The route asks protocol's
+Only a first argument of `--parent-bound` selects ParentBound. A macOS Dev debug brain accepts an
+optional final `--live-budget=<positive count>`; a `first-light` build can also take `--draw-replay`
+before that cap to serve its offline replay. Any other tail, including an empty or non-Unicode
+argument, exits 64 before claiming descriptors. The route asks protocol's
 `draw_admission`, the one predicate whose table holds each side's drawing rows, and Windows'
 detached brain asks it for the draw mode in its environment. The Mac shell adds
 `--draw-replay` only when its own `--draw-timing` was admitted
@@ -338,7 +338,8 @@ Windows and Linux keep the detached route's `connect_brain` and get no owner. On
 Dev NativeShell build links, so only it starts a child.
 
 - **What the child inherits.** `start_brain` makes the two socket pairs (`platform/unix/pair.rs`)
-  and spawns the brain with `--parent-bound` as its only argument, an empty environment and
+  and spawns the brain with `--parent-bound`, followed by the draw flag and explicit live cap only
+  when requested. It passes an empty environment and uses
   `POSIX_SPAWN_CLOEXEC_DEFAULT`, so the child gets only what the file actions name: the control
   end on descriptor 3, the data end on 4 and `/dev/null` on 0 to 2. Both ends first move above
   4 and then down, so they land right even when they start on 3 and 4 swapped; a move that
@@ -476,7 +477,7 @@ stateDiagram-v2
 |---|---|
 | The shell dies | The brain relaunches it after 0.2 s, then 1 s, then 5 s, then stops: a fourth crash within a minute isn't relaunched. A shell that dies before connecting counts. A debug brain that has either live key budget (`KUMOCHI_LIVE_KEY_CATALOG_BUDGET`, `KUMOCHI_LIVE_KEY_MESSAGES_BUDGET`) relaunches it with both at 0, so a brain that shell starts gets no key requests |
 | The shell's connection ends without `Quitting` | The brain watches the shell's process, checking every 0.1 s, and keeps accepting its reconnect. A relaunch still in its backoff is skipped when a shell connected meanwhile. A shell that exits with code 0, such as a Quit from Retry, isn't relaunched. One that exits with `SHELL_EXIT_RESTART` is relaunched at once, with no crash count, backoff or drawing clear (ipc.md, "Delete everything"). Any other exit, or a process that can't be checked, is handled as dying |
-| The brain dies | Its helpers end with it. The shell restarts it once; a second loss within a minute shows Retry. On the Mac the shell owns the brain as a child: it reaps it before any replacement and runs first touch again at the new brain's READY. Normal relaunches the same way; Draw never does |
+| The brain dies | Its helpers end with it. The shell restarts it once; a second loss within a minute shows Retry. On the Mac the shell owns the brain as a child: it reaps it before any replacement and runs first touch again at the new brain's READY. Uncapped Normal relaunches the same way; Draw and capped starts never relaunch |
 | No shell for 30 s, and none being relaunched or still running | The brain exits with its helpers, so a shell that gave up on a slow brain or quit before it was up leaves nothing behind. The next shell starts a new brain |
 | A Claude Code launch's process ends or the brain crashes | The launch's run job is terminated and confirmed empty, or the kill-on-close brain job ends it. The next lane call sweeps its folder under the account lock ([claude-code.md](claude-code.md), "Launches") |
 | A shell is started by hand | It finds the running brain through the pipes and the capability |
