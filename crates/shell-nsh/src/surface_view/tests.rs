@@ -13,21 +13,22 @@ fn a_settings_section_follows_the_selected_tab_to_each_host() {
     let admitted = |navigation| Header {
         navigation: signal(navigation),
         admitted: signal(true),
+        row: signal(None),
         targets: None,
     };
     admitted(Navigation::default()).navigate(None, state, |n| {
         n.settings(Some(SettingsTarget::Section(Section::Privacy)))
     });
-    let window = state.selected(Tab::Settings, None);
+    let window = state.selected(Landing::Tab(Tab::Settings));
     assert_eq!(window.tab(), Tab::Settings);
     assert_eq!(window.section(), Section::Privacy);
     admitted(window).navigate(None, state, |n| {
         n.settings(Some(SettingsTarget::Section(Section::Connections)))
     });
-    let panel = state.selected(Tab::Settings, None);
+    let panel = state.selected(Landing::Tab(Tab::Settings));
     assert_eq!(panel.tab(), Tab::Settings);
     assert_eq!(panel.section(), Section::Connections);
-    let row = state.selected(Tab::Settings, Some(SettingsTarget::Row(Row::ShowScreen)));
+    let row = state.selected(Landing::Settings(SettingsTarget::Row(Row::ShowScreen)));
     assert_eq!(row.tab(), Tab::Settings);
     assert_eq!(
         row.section(),
@@ -51,6 +52,7 @@ fn a_chat_visit_retires_when_the_other_host_takes_the_shared_draft() {
     let [panel, window] = [(); 2].map(|()| Header {
         navigation: signal(Navigation::default()),
         admitted: signal(false),
+        row: signal(None),
         targets: None,
     });
     let panel_stamp = state.claim();
@@ -137,6 +139,7 @@ fn a_panel_activated_after_its_mount_enters_chat_and_tasks_as_that_opening() {
     let header = Header {
         navigation: signal(Navigation::default()),
         admitted: signal(false),
+        row: signal(None),
         targets: None,
     };
     let opening = std::rc::Rc::new(std::cell::Cell::new(None::<u64>));
@@ -215,12 +218,14 @@ fn a_row_target_reaches_the_view_state() {
     let admitted = |navigation| Header {
         navigation: signal(navigation),
         admitted: signal(true),
+        row: signal(None),
         targets: None,
     };
-    admitted(Navigation::default()).navigate(None, state, |n| {
+    let header = admitted(Navigation::default());
+    header.navigate(None, state, |n| {
         n.settings(Some(SettingsTarget::Row(Row::ShowScreen)))
     });
-    assert_eq!(state.row.get(), Some(Row::ShowScreen));
+    assert_eq!(header.row.get(), Some(Row::ShowScreen));
 }
 
 /// A landing changes only where the view points: the box keeps the turn it runs.
@@ -235,7 +240,7 @@ fn a_row_landing_leaves_the_box_alone() {
         ..Composer::default()
     };
     state.composer.set(working.clone());
-    let _ = state.selected(Tab::Settings, Some(SettingsTarget::Row(Row::ShowScreen)));
+    let _ = state.selected(Landing::Settings(SettingsTarget::Row(Row::ShowScreen)));
     assert_eq!(
         state.composer.get_untracked(),
         working,
@@ -261,11 +266,11 @@ fn a_task_named_before_browse_lists_it_reads_as_a_new_one() {
         });
     };
     open("");
-    let _ = state.selected(Tab::Tasks, None);
+    let _ = state.selected(Landing::Tab(Tab::Tasks));
     assert_eq!(hint.get_untracked(), "Start a task");
     open("Clouds deck");
     assert_eq!(hint.get_untracked(), "Message Clouds deck");
-    let _ = state.selected(Tab::Chat, None);
+    let _ = state.selected(Landing::Tab(Tab::Chat));
     assert_eq!(hint.get_untracked(), "Message Kumo");
 }
 
@@ -294,11 +299,11 @@ fn each_address_gets_its_own_box_and_a_named_new_task_keeps_its() {
     let seat = move || seat.get_untracked();
     assert_eq!(seat(), 0);
     open(task(4));
-    let _ = state.selected(Tab::Tasks, None);
+    let _ = state.selected(Landing::Tab(Tab::Tasks));
     assert_eq!(seat(), 1);
-    let _ = state.selected(Tab::Chat, None);
+    let _ = state.selected(Landing::Tab(Tab::Chat));
     assert_eq!(seat(), 2);
-    let _ = state.selected(Tab::Tasks, None);
+    let _ = state.selected(Landing::Tab(Tab::Tasks));
     assert_eq!(seat(), 3);
     open(Opened::Overview);
     assert_eq!(seat(), 3, "the overview shows no field");
@@ -327,7 +332,7 @@ fn each_address_gets_its_own_box_and_a_named_new_task_keeps_its() {
     assert_eq!(seat(), 7, "named, the same field");
     named(Opened::New);
     assert_eq!(seat(), 7, "refused back, the same field");
-    let _ = state.selected(Tab::Chat, None);
+    let _ = state.selected(Landing::Tab(Tab::Chat));
     assert_eq!(seat(), 8);
 }
 
@@ -412,6 +417,7 @@ fn the_boxs_route_answers_every_entry_and_outlives_its_content() {
     let header = Header {
         navigation: signal(Navigation::default()),
         admitted: signal(false),
+        row: signal(None),
         targets: None,
     };
     let stamp = state.claim();
@@ -491,8 +497,9 @@ fn a_cards_route_answers_every_entry_and_outlives_its_content() {
     let (natives, reports) = async_channel::unbounded();
     let state = ViewState::with_chat(Conversation::new(chat::Chat::default()), None);
     let header = Header {
-        navigation: signal(state.selected(Tab::Tasks, None)),
+        navigation: signal(state.selected(Landing::Tab(Tab::Tasks))),
         admitted: signal(false),
+        row: signal(None),
         targets: None,
     };
     let stamp = state.claim();
@@ -584,6 +591,7 @@ fn a_stop_with_no_visit_revokes_nothing_and_posts_nothing() {
     let header = Header {
         navigation: signal(Navigation::default()),
         admitted: signal(false),
+        row: signal(None),
         targets: None,
     };
     let stamp = state.claim();
@@ -641,6 +649,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Worded<WINDOW> {
         let header = Header {
             navigation: signal(Navigation::default()),
             admitted: signal(true),
+            row: signal(None),
             targets: None,
         };
         typing_view::header(

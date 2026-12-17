@@ -5,6 +5,7 @@ use kumochi_shell_core::custody::{
     Answer, Custody, EditorId, Entered, Facts, Field, Host, Kind, Pressed, Shown, Source,
 };
 use kumochi_shell_core::presence::typing::{Admission, Submission};
+use kumochi_shell_core::presence::wanted::Landing;
 use kumochi_shell_core::tasks::Tally;
 use nsh_core::element::{Component, NoEvent, Root, Runtime, Scope};
 use nsh_core::{Core, EventKind, EventPayload, LiveRegion, MountItem, Points, Size as Extent};
@@ -1518,7 +1519,7 @@ mod detail {
             shell
                 .chat
                 .park_for_tests(kumochi_shell_core::custody::SlotKey::Kumo, "Kumo words");
-            let header = Header::mounted(state.selected(Tab::Tasks, None));
+            let header = Header::mounted(state.selected(Landing::Tab(Tab::Tasks)));
             let tasks = state.tasks();
             tasks.toggle(CARD);
             let chat = header.chat_mount(

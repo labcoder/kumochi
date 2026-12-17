@@ -45,7 +45,7 @@ use kumochi_shell_core::presence::surface::{
     Binding, Failure, Op, Outcome, Receipt, Request, SurfaceId,
 };
 use kumochi_shell_core::presence::wanted::{
-    Event as SurfaceEvent, Front, Generation, PeekEvent, Primary, Tab, WindowReport,
+    Event as SurfaceEvent, Front, Generation, Landing, PeekEvent, Primary, Tab, WindowReport,
 };
 use kumochi_shell_core::presenter::{Completion, Naming, Refuser};
 use kumochi_shell_core::runs::{Models, RunTail};
@@ -538,13 +538,11 @@ pub(crate) enum WindowEvent {
 pub(crate) enum WindowAsk {
     Show {
         generation: Generation,
-        tab: Tab,
-        target: Option<SettingsTarget>,
+        landing: Landing,
     },
     RestoreShortcut {
         generation: Generation,
-        tab: Tab,
-        target: Option<SettingsTarget>,
+        landing: Landing,
         lease: PairedLease,
     },
     Hide(Generation),

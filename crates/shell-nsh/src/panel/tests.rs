@@ -89,6 +89,7 @@ fn header_navigation_waits_for_activation_and_drops_older_window_callbacks() {
     let retired = Header {
         navigation: nav,
         admitted: signal(false),
+        row: signal(None),
         targets: None,
     };
     panel.window_life.set(Some(2));
@@ -117,6 +118,7 @@ fn header_navigation_waits_for_activation_and_drops_older_window_callbacks() {
     let replacement = Header {
         navigation: signal(Navigation::default()),
         admitted: signal(false),
+        row: signal(None),
         targets: None,
     };
     let (_arrival, _stopped) = panel.begin(3, now);
@@ -165,6 +167,7 @@ fn reopening_the_same_window_returns_to_chat_and_requires_fresh_admission() {
     let header = Header {
         navigation: nav,
         admitted: signal(false),
+        row: signal(None),
         targets: None,
     };
     panel.header.set(Some(header));

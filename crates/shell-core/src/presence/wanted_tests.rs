@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use super::Ending::{Dropped, Failed, Spoken};
 use super::PeekEvent::{BarTapped, HoverEntered, HoverLeft, PullHeld, TurnBegan, TurnEnded};
 use super::{
-    Ask, Asker, DockState, Effect, Event, Front, Generation, Live, Opening, PanelReport,
+    Ask, Asker, DockState, Effect, Event, Front, Generation, Landing, Live, Opening, PanelReport,
     PeekHolders, Primary, Surface, Surfaces, Tab, Visibility, Wanted, WindowReport,
 };
 use crate::presence::geometry::peek::{Click, Hit, Press};
@@ -47,8 +47,7 @@ fn hide(opening: Opening) -> Effect {
 fn show_window(tab: Tab) -> Effect {
     Effect::ShowWindow {
         generation: G1,
-        tab,
-        target: None,
+        landing: Landing::Tab(tab),
     }
 }
 
@@ -719,8 +718,7 @@ fn opening_as_a_window_hands_over_at_its_report() {
             Event::OpenWindow(Tab::Settings),
             Some(Effect::ShowWindow {
                 generation: Generation(2),
-                tab: Tab::Settings,
-                target: None,
+                landing: Landing::Tab(Tab::Settings),
             }),
             None,
             None,
@@ -747,8 +745,7 @@ fn a_settings_destination_rides_with_the_window_ask() {
         Event::OpenSettings(target),
         Some(Effect::ShowWindow {
             generation: G1,
-            tab: Tab::Settings,
-            target: Some(target),
+            landing: Landing::Settings(target),
         }),
         None,
         None,
@@ -923,8 +920,7 @@ fn an_old_generation_report_after_a_reopen_changes_nothing() {
             Event::OpenWindow(Tab::Chat),
             Some(Effect::ShowWindow {
                 generation: g2,
-                tab: Tab::Chat,
-                target: None,
+                landing: Landing::Tab(Tab::Chat),
             }),
             None,
             REST,
@@ -934,6 +930,46 @@ fn an_old_generation_report_after_a_reopen_changes_nothing() {
         (50, window(G1, WindowReport::Minimized), None, None, None),
     ]);
     assert_eq!(run.live(), Live::Window, "the second window stays live");
+}
+
+/// A Settings row asked for while a panel arrives keeps its destination through the wait.
+/// Mutation: hand the pending window back with the tab alone.
+#[test]
+fn a_settings_row_asked_while_a_panel_arrives_keeps_its_destination() {
+    use crate::presence::navigation::{Row, SettingsTarget};
+
+    let mut run = Run::window_shown();
+    run.play(&[
+        (
+            10,
+            Event::BackToDock(Tab::Chat),
+            Some(ask_panel(O1, Asker::BackToDock)),
+            None,
+            None,
+        ),
+        (20, panel(O1, PanelReport::Shown), None, None, None),
+        (
+            30,
+            Event::OpenSettings(SettingsTarget::Row(Row::ShowScreen)),
+            None,
+            None,
+            None,
+        ),
+    ]);
+    let g2 = Generation(2);
+    assert_eq!(
+        run.surfaces
+            .step(run.at(40), panel(O1, PanelReport::Activated)),
+        [
+            Some(Effect::HideWindow(G1)),
+            Some(Effect::ShowWindow {
+                generation: g2,
+                landing: Landing::Settings(SettingsTarget::Row(Row::ShowScreen))
+            }),
+            None
+        ],
+        "the row rides with the window ask after the handover"
+    );
 }
 
 #[test]
@@ -971,8 +1007,7 @@ fn a_window_asked_while_a_panel_arrives_waits_for_its_activation() {
             Some(Effect::HideWindow(G1)),
             Some(Effect::ShowWindow {
                 generation: g2,
-                tab: Tab::Tasks,
-                target: None
+                landing: Landing::Tab(Tab::Tasks)
             }),
             None
         ],

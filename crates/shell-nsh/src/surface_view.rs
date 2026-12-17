@@ -11,7 +11,7 @@ use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::navigation::{
     Focus, Intent, Navigation, Row, Section, SettingsTarget,
 };
-use kumochi_shell_core::presence::wanted::Tab;
+use kumochi_shell_core::presence::wanted::{Landing, Tab};
 use kumochi_shell_core::runs::{Models, Target};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::{self, Open};
@@ -39,8 +39,6 @@ use crate::words::catalog;
 #[derive(Clone, Copy)]
 pub(super) struct ViewState {
     navigation: Signal<Navigation>,
-    /// A Settings row a link landed on, until the view reveals and focuses it.
-    row: Signal<Option<Row>>,
     /// The newest admitted host's stamp: only it reaches the pump's visit.
     writer: Signal<u64>,
     pub(super) chat: Option<Conversation>,
@@ -65,7 +63,6 @@ impl ViewState {
         Self {
             fence: stored(fence),
             navigation: signal(Navigation::default()),
-            row: signal(None),
             writer: signal(0),
             chat,
             composer: signal(Composer::default()),
@@ -152,13 +149,16 @@ impl ViewState {
         }
     }
 
-    /// Selects `tab` for the next show, landing on `target` when the ask named one.
-    pub(super) fn selected(self, tab: Tab, target: Option<SettingsTarget>) -> Navigation {
+    /// Selects `landing` for the next show.
+    pub(super) fn selected(self, landing: Landing) -> Navigation {
         let mut navigation = self.navigation.get_untracked();
-        if let Some(target) = target {
-            navigation.settings(Some(target));
-        } else {
-            navigation.choose(tab, Intent::Roved);
+        match landing {
+            Landing::Settings(target) => {
+                navigation.settings(Some(target));
+            }
+            Landing::Tab(tab) => {
+                navigation.choose(tab, Intent::Roved);
+            }
         }
         self.navigation.set(navigation);
         navigation
@@ -179,6 +179,8 @@ impl ViewState {
 pub(super) struct Header {
     pub(super) navigation: Signal<Navigation>,
     pub(super) admitted: Signal<bool>,
+    /// A Settings row a link landed on, until the view reveals and focuses it.
+    pub(super) row: Signal<Option<Row>>,
     pub(super) targets: Option<HeaderTargets>,
 }
 
@@ -193,6 +195,7 @@ impl Header {
         Self {
             navigation: signal(navigation),
             admitted: signal(false),
+            row: signal(None),
             targets: Some(HeaderTargets {
                 tabs: std::array::from_fn(|_| element_ref()),
                 sections: settings_view::section_refs(),
@@ -225,7 +228,7 @@ impl Header {
                     settings_view::focus_section(targets.sections, section);
                 }
             }
-            Focus::Row(row) => state.row.set(Some(row)),
+            Focus::Row(row) => self.row.set(Some(row)),
         }
     }
 }
@@ -639,6 +642,7 @@ impl Mount {
         let Header {
             navigation,
             admitted,
+            row,
             targets,
         } = header;
         let targets = targets.expect("a mounted header has its focus targets");
@@ -737,7 +741,7 @@ impl Mount {
                 .child(settings_view::content(
                     settings,
                     move || navigation.get().section(),
-                    state.row,
+                    row,
                     (
                         move || if wide() { px(190.0) } else { px(136.0) },
                         targets.sections,

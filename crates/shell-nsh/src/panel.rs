@@ -11,7 +11,7 @@ use async_channel::Sender;
 use kumochi_shell_core::presence::geometry::peek::RoundedRect;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::navigation::{Intent, Navigation};
-use kumochi_shell_core::presence::wanted::{Front, Tab};
+use kumochi_shell_core::presence::wanted::{Front, Landing, Tab};
 use nsh_core::JsonValue;
 use nsh_core::desktop::{
     WindowAttributes, WindowFrame, WindowKind, WindowPointerEvents, WindowPosition,
@@ -489,7 +489,7 @@ impl Panel {
             if let Some(header) = self.header.get() {
                 let back = self.back_tab.take();
                 if let Some(tab) = back {
-                    header.navigation.set(self.view.selected(tab, None));
+                    header.navigation.set(self.view.selected(Landing::Tab(tab)));
                 }
                 header.admitted.set(true);
                 if let Some(tab) = back {

@@ -7,10 +7,9 @@ use kumochi_shell_core::link::Session;
 use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{DockArea, RoundedRect, Shapes, Visibility};
-use kumochi_shell_core::presence::navigation::SettingsTarget;
 use kumochi_shell_core::presence::wanted::{
-    Asker, DockState, Effect, Event, Generation, Live, PanelReport, PanelStatus, PeekEvent,
-    Surfaces, Tab, WindowReport, WindowStatus,
+    Asker, DockState, Effect, Event, Generation, Landing, Live, PanelReport, PanelStatus,
+    PeekEvent, Surfaces, WindowReport, WindowStatus,
 };
 
 use super::voice_settings::SettingsHost;
@@ -19,25 +18,22 @@ use super::{
 };
 use crate::platform::erase::Page;
 
-/// The ask that shows the window on `tab`, inside the shortcut's lease when one is live.
+/// The ask that shows the window at `landing`, inside the shortcut's lease when one is live.
 fn window_ask(
     lease: Option<super::ShortcutLease>,
     session: Option<&Session>,
     generation: Generation,
-    tab: Tab,
-    target: Option<SettingsTarget>,
+    landing: Landing,
 ) -> Option<WindowAsk> {
     let Some(shortcut) = lease else {
         return Some(WindowAsk::Show {
             generation,
-            tab,
-            target,
+            landing,
         });
     };
     Some(WindowAsk::RestoreShortcut {
         generation,
-        tab,
-        target,
+        landing,
         lease: super::PairedLease(shortcut, session?.clone()),
     })
 }
@@ -445,11 +441,10 @@ impl Shell {
                 }
                 Effect::ShowWindow {
                     generation,
-                    tab,
-                    target,
+                    landing,
                 } => {
                     peek.window_binding_expected = true;
-                    let ask = window_ask(lease, self.session.as_ref(), generation, tab, target);
+                    let ask = window_ask(lease, self.session.as_ref(), generation, landing);
                     let Some(ask) = ask else { continue };
                     Next::Window(ask)
                 }

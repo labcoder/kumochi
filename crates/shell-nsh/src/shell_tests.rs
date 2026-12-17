@@ -13,6 +13,7 @@ use kumochi_scene::text::Bounded;
 use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::role::Role;
+use kumochi_shell_core::presence::wanted::Landing;
 use kumochi_shell_core::presenter::fixture::{commit_frame, header, rect};
 use kumochi_shell_core::speaker::Command;
 
@@ -1866,9 +1867,8 @@ fn the_trays_settings_destination_opens_the_window_on_its_row() {
         owed,
         Owed::Next(Next::Window(WindowAsk::Show {
             generation,
-            tab: Tab::Settings,
-            target: Some(landing),
-        })) if *generation == window.generation && *landing == target
+            landing: Landing::Settings(landed),
+        })) if *generation == window.generation && *landed == target
     )));
 }
 
@@ -1908,7 +1908,7 @@ fn a_minimized_popout_restores_on_chat_and_a_refused_back_keeps_it() {
     assert!(!window.shown);
     assert!(shell.owed.iter().any(|owed| matches!(
         owed,
-        Owed::Next(Next::Window(WindowAsk::Show { generation: current, tab: Tab::Settings, .. })) if *current == generation
+        Owed::Next(Next::Window(WindowAsk::Show { generation: current, landing: Landing::Tab(Tab::Settings), .. })) if *current == generation
     )));
     shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
     assert!(shell.panel().is_none(), "window took the foreground");
@@ -1925,7 +1925,7 @@ fn a_minimized_popout_restores_on_chat_and_a_refused_back_keeps_it() {
     shell.native(NativeEvent::Picked(Pick::Open), now);
     assert!(shell.owed.iter().any(|owed| matches!(
         owed,
-        Owed::Next(Next::Window(WindowAsk::Show { generation: current, tab: Tab::Chat, .. })) if *current == generation
+        Owed::Next(Next::Window(WindowAsk::Show { generation: current, landing: Landing::Tab(Tab::Chat), .. })) if *current == generation
     )));
     shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
     shell.owed.clear();
