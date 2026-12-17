@@ -21,8 +21,8 @@ pub const fn supports(mode: Mode) -> bool {
     )
 }
 
-/// Whether a parent-bound start may take its descriptors as `identity`: the feature is a build
-/// switch, and only the Dev edition's names keep it away from another edition's data.
+/// Whether a parent-bound start may take its descriptors as `identity`: only the Dev edition has
+/// Mac identifiers until the Release ones are provisioned.
 #[must_use]
 pub fn admits_parent_bound(identity: ProductIdentity) -> bool {
     supports(Mode::ParentBound) && identity == ProductIdentity::DEV

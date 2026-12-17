@@ -312,7 +312,7 @@ pub(crate) fn ran_in_child(name: &str) -> bool {
 /// [`ran_in_child`] for one `case` of the test `name`, where each case holds its own process-wide
 /// state: true where the caller skips the case, in the parent once that case's child passed and in
 /// the other cases' children.
-#[cfg(all(target_os = "macos", feature = "first-light"))]
+#[cfg(target_os = "macos")]
 pub(crate) fn ran_case_in_child(name: &str, case: usize) -> bool {
     in_child(name, &format!("case {case}"))
 }

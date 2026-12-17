@@ -609,21 +609,21 @@ async fn an_open_refused_during_the_stores_setup_settles_it_unconfirmed() {
 }
 
 #[test]
-fn first_light_is_ready_only_where_parent_bound_is_supported() {
+fn ordinary_is_ready_only_where_parent_bound_is_supported() {
     let expected = if platform::supports(Mode::ParentBound) {
         Ok(())
     } else {
         Err(NotReady)
     };
-    assert_eq!(FirstLight::production(StartMode::Normal).ready(), expected);
+    assert_eq!(Ordinary::production(StartMode::Normal).ready(), expected);
 }
 
 #[test]
 fn an_ordinary_start_allows_every_model_request_of_one_run() {
-    let first_light = FirstLight::production(StartMode::Normal);
-    let shared = first_light.budget.clone();
+    let ordinary = Ordinary::production(StartMode::Normal);
+    let shared = ordinary.budget.clone();
     // OSC-1795's shape: the drawing round, then the round carrying its tool result.
-    assert!(first_light.budget.reserve(), "the drawing round");
+    assert!(ordinary.budget.reserve(), "the drawing round");
     assert!(shared.reserve(), "the round carrying the tool result");
     for round in 3..=10 {
         assert!(shared.reserve(), "round {round}");
@@ -1352,9 +1352,9 @@ fn only_a_mac_first_light_debug_build_opens_the_draw_replay() {
     ));
 }
 
-/// First light's own prerequisites on scratch custody: only a macOS `first-light` build has them.
-#[cfg(all(target_os = "macos", feature = "first-light"))]
-mod first_light {
+/// The ordinary prerequisites on scratch custody: only a macOS build has them.
+#[cfg(target_os = "macos")]
+mod ordinary {
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
@@ -1385,12 +1385,12 @@ mod first_light {
         legacy_absent(&OnceLock::new(), live, |_| Ok(errSecItemNotFound))
     }
 
-    /// First light's preflight, ready, erase gate, open and containment, with the legacy check on
+    /// The ordinary preflight, ready, erase gate, open and containment, with the legacy check on
     /// fake status answers, offline accounts on a fake vault and no process-wide services; with
-    /// `logs` it makes the log's folder as first light does, and installs no logger. It records
+    /// `logs` it makes the log's folder as production does, and installs no logger. It records
     /// whether the authority was there before the accounts, and whether `open` was asked.
     struct Offline {
-        inner: FirstLight,
+        inner: Ordinary,
         logs: bool,
         authority: Option<bool>,
         opened: bool,
@@ -1403,9 +1403,9 @@ mod first_light {
 
         fn with(legacy: Legacy) -> Self {
             Self {
-                inner: FirstLight {
+                inner: Ordinary {
                     legacy,
-                    ..FirstLight::new(counted())
+                    ..Ordinary::new(counted())
                 },
                 logs: false,
                 authority: None,
@@ -1617,7 +1617,7 @@ mod first_light {
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn a_root_serves_a_quit_cleanly_and_a_second_run_reopens_it() {
         if crate::test_support::ran_in_child(
-            "startup::parent_bound::tests::first_light::a_root_serves_a_quit_cleanly_and_a_second_run_reopens_it",
+            "startup::parent_bound::tests::ordinary::a_root_serves_a_quit_cleanly_and_a_second_run_reopens_it",
         ) {
             return;
         }
@@ -1665,7 +1665,7 @@ mod first_light {
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn an_existing_empty_root_opens() {
         if crate::test_support::ran_in_child(
-            "startup::parent_bound::tests::first_light::an_existing_empty_root_opens",
+            "startup::parent_bound::tests::ordinary::an_existing_empty_root_opens",
         ) {
             return;
         }
@@ -1687,7 +1687,7 @@ mod first_light {
         use std::os::unix::fs::DirBuilderExt as _;
 
         if crate::test_support::ran_in_child(
-            "startup::parent_bound::tests::first_light::a_moved_in_root_keeps_its_thread_but_quarantines_the_foreign_key",
+            "startup::parent_bound::tests::ordinary::a_moved_in_root_keeps_its_thread_but_quarantines_the_foreign_key",
         ) {
             return;
         }
@@ -1699,7 +1699,7 @@ mod first_light {
             .unwrap();
         let lock = crate::profile_lock(&stale.join(SESSION_LOCK)).unwrap();
         drop(
-            FirstLight::new(counted())
+            Ordinary::new(counted())
                 .open_lent(lock, &mut false)
                 .unwrap(),
         );
@@ -1747,7 +1747,7 @@ mod first_light {
     async fn a_root_replaced_during_the_run_does_not_settle_clean() {
         for (case, reopened) in [false, true].into_iter().enumerate() {
             if crate::test_support::ran_case_in_child(
-                "startup::parent_bound::tests::first_light::a_root_replaced_during_the_run_does_not_settle_clean",
+                "startup::parent_bound::tests::ordinary::a_root_replaced_during_the_run_does_not_settle_clean",
                 case,
             ) {
                 continue;
@@ -1840,7 +1840,7 @@ mod first_light {
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn a_legacy_refusal_leaves_only_custodys_lock_and_the_next_run_opens_it() {
         if crate::test_support::ran_in_child(
-            "startup::parent_bound::tests::first_light::a_legacy_refusal_leaves_only_custodys_lock_and_the_next_run_opens_it",
+            "startup::parent_bound::tests::ordinary::a_legacy_refusal_leaves_only_custodys_lock_and_the_next_run_opens_it",
         ) {
             return;
         }
@@ -1882,7 +1882,7 @@ mod first_light {
             use std::os::unix::fs::PermissionsExt as _;
 
             if crate::test_support::ran_case_in_child(
-                "startup::parent_bound::tests::first_light::a_leftover_root_opens_or_refuses_by_what_its_files_say",
+                "startup::parent_bound::tests::ordinary::a_leftover_root_opens_or_refuses_by_what_its_files_say",
                 case,
             ) {
                 continue;
@@ -1904,7 +1904,7 @@ mod first_light {
             }
             let custody = custody_at(&support).expect("custody reopens the root");
             let mut acquired = false;
-            let opened = FirstLight::new(counted()).open(&custody, &mut acquired);
+            let opened = Ordinary::new(counted()).open(&custody, &mut acquired);
             assert_eq!(opened.is_ok(), opens, "{row}");
             if let Ok(state) = &opened {
                 use kumochi_protocol::message::{Look, SettingsOp};
@@ -1961,7 +1961,7 @@ mod first_light {
             .expect("a stand-in root");
         let mut acquired = false;
         assert!(refused_root(
-            &FirstLight::new(counted()).open(&custody, &mut acquired)
+            &Ordinary::new(counted()).open(&custody, &mut acquired)
         ));
         assert!(
             entries(&product).is_empty(),
@@ -1979,7 +1979,7 @@ mod first_light {
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     fn a_store_opened_around_the_hook_refuses_the_start() {
         if crate::test_support::ran_in_child(
-            "startup::parent_bound::tests::first_light::a_store_opened_around_the_hook_refuses_the_start",
+            "startup::parent_bound::tests::ordinary::a_store_opened_around_the_hook_refuses_the_start",
         ) {
             return;
         }
@@ -1991,7 +1991,7 @@ mod first_light {
         assert!(custody.lock().expect("real custody").hold_store(&names));
         platform::unhook_store_open();
         let mut acquired = false;
-        let opened = FirstLight::new(counted()).open(&custody, &mut acquired);
+        let opened = Ordinary::new(counted()).open(&custody, &mut acquired);
         assert!(refused_root(&opened), "{:?}", opened.err());
         assert!(acquired, "the store had opened");
         drop(custody);
@@ -2005,7 +2005,7 @@ mod first_light {
     #[test]
     fn a_token_custody_opens_nothing() {
         let mut acquired = false;
-        let mut pre = FirstLight::new(counted());
+        let mut pre = Ordinary::new(counted());
         let custody = SessionCustody::fixture(Arc::new(()));
         let opened = pre.open(&custody, &mut acquired);
         assert!(matches!(
@@ -2023,9 +2023,9 @@ mod first_light {
         use crate::connections::model::text_observation::Observation;
 
         let mut acquired = false;
-        let opened = FirstLight {
+        let opened = Ordinary {
             mode: StartMode::Draw,
-            ..FirstLight::new(counted())
+            ..Ordinary::new(counted())
         }
         .open(&SessionCustody::fixture(Arc::new(())), &mut acquired);
         assert!(matches!(
@@ -2072,9 +2072,9 @@ mod first_light {
             let leftover = dir.join(&name);
             std::fs::write(&leftover, saved).expect("plant one file");
             let mut acquired = false;
-            let opened = FirstLight {
+            let opened = Ordinary {
                 mode: StartMode::Draw,
-                ..FirstLight::new(counted())
+                ..Ordinary::new(counted())
             }
             .open_lent(Arc::clone(&profile), &mut acquired);
             assert!(!acquired, "{name}: no store may open");
@@ -2094,7 +2094,7 @@ mod first_light {
         use std::os::unix::fs::DirBuilderExt as _;
 
         if crate::test_support::ran_in_child(
-            "startup::parent_bound::tests::first_light::a_lent_profile_opens_the_replay_only_in_draw_mode",
+            "startup::parent_bound::tests::ordinary::a_lent_profile_opens_the_replay_only_in_draw_mode",
         ) {
             return;
         }
@@ -2110,9 +2110,9 @@ mod first_light {
                 .expect("the scratch folder resolves");
             let profile = crate::profile_lock(&dir.join(SESSION_LOCK)).expect("scratch profile");
             let mut acquired = false;
-            let opened = FirstLight {
+            let opened = Ordinary {
                 mode,
-                ..FirstLight::new(counted())
+                ..Ordinary::new(counted())
             }
             .open_lent(profile, &mut acquired)
             .expect("a lent profile opens");
@@ -2133,7 +2133,7 @@ mod first_light {
         let scratch = Scratch::new("fl-budget");
         let profile = crate::profile_lock(&private_root(&scratch).join(SESSION_LOCK)).unwrap();
         let injected = Budget::limited(Some(2));
-        let opened = FirstLight::new(injected.clone())
+        let opened = Ordinary::new(injected.clone())
             .open_lent(profile, &mut false)
             .expect("a lent profile opens");
         assert!(opened.budget.reserve());
@@ -2161,16 +2161,16 @@ mod first_light {
         };
 
         if crate::test_support::ran_in_child(
-            "startup::parent_bound::tests::first_light::the_draw_replay_serves_one_run_whatever_the_budget",
+            "startup::parent_bound::tests::ordinary::the_draw_replay_serves_one_run_whatever_the_budget",
         ) {
             return;
         }
         for budget in [Budget::default(), Budget::limited(Some(0))] {
             let scratch = Scratch::new("fl-draw-once");
             let profile = crate::profile_lock(&private_root(&scratch).join(SESSION_LOCK)).unwrap();
-            let opened = FirstLight {
+            let opened = Ordinary {
                 mode: StartMode::Draw,
-                ..FirstLight::new(budget)
+                ..Ordinary::new(budget)
             }
             .open_lent(profile, &mut false)
             .expect("a lent profile opens");
@@ -2234,7 +2234,7 @@ mod first_light {
                 std::fs::write(path, b"not sqlite").unwrap();
             }
             let before = std::fs::read(path).unwrap();
-            let opened = FirstLight::new(counted()).open_lent(Arc::clone(&profile), &mut false);
+            let opened = Ordinary::new(counted()).open_lent(Arc::clone(&profile), &mut false);
             assert!(
                 matches!(opened, Err(BrainError::Authority)),
                 "{:?}",
@@ -2255,7 +2255,7 @@ mod first_light {
         std::fs::write(&db, b"").unwrap();
         let mut acquired = false;
         assert!(matches!(
-            FirstLight::new(counted()).open_lent(profile, &mut acquired),
+            Ordinary::new(counted()).open_lent(profile, &mut acquired),
             Err(BrainError::Store(StoreError::Retired))
         ));
         assert!(!acquired);
@@ -2288,7 +2288,7 @@ mod first_light {
                     std::os::unix::fs::symlink(&target, path).unwrap();
                 }
                 assert!(matches!(
-                    FirstLight::new(counted()).open_lent(Arc::clone(&profile), &mut false),
+                    Ordinary::new(counted()).open_lent(Arc::clone(&profile), &mut false),
                     Err(BrainError::Authority)
                 ));
                 assert_eq!(std::fs::read(&target).unwrap(), before);
@@ -2312,7 +2312,7 @@ mod first_light {
             .pragma_update(None, "user_version", 999)
             .unwrap();
         assert!(matches!(
-            FirstLight::new(counted()).open_lent(profile, &mut false),
+            Ordinary::new(counted()).open_lent(profile, &mut false),
             Err(BrainError::Store(StoreError::NewerSchema {
                 found: 999,
                 ..
@@ -2326,7 +2326,7 @@ mod first_light {
         let scratch = Scratch::new("fl-history");
         let lock = private_root(&scratch).join(SESSION_LOCK);
         let open = || {
-            FirstLight::new(counted())
+            Ordinary::new(counted())
                 .open_lent(crate::profile_lock(&lock).unwrap(), &mut false)
                 .unwrap()
         };
@@ -2398,14 +2398,14 @@ mod first_light {
     #[ignore = "requires a commissioned private APFS parent and no debug fixture (FIXTURE_ENV), \
         SSL_CERT_FILE or SSL_CERT_DIR in the test process (including Cargo config); \
         STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline -p kumochi-brain \
-        --features first-light --lib -- --ignored --exact \
-        startup::parent_bound::tests::first_light::an_interrupted_root_recovers_both_commits \
+        --lib -- --ignored --exact \
+        startup::parent_bound::tests::ordinary::an_interrupted_root_recovers_both_commits \
         --test-threads=1"]
     async fn an_interrupted_root_recovers_both_commits() {
         use rusqlite::{Connection, OpenFlags};
 
         if crate::test_support::ran_in_child(
-            "startup::parent_bound::tests::first_light::an_interrupted_root_recovers_both_commits",
+            "startup::parent_bound::tests::ordinary::an_interrupted_root_recovers_both_commits",
         ) {
             return;
         }
@@ -2463,7 +2463,7 @@ mod first_light {
         }
         let support = std::env::current_dir().unwrap();
         let custody = custody_at(&support).unwrap();
-        let mut pre = FirstLight::new(counted());
+        let mut pre = Ordinary::new(counted());
         let cleared = pre.clear(&custody).is_ok();
         let Ok(LogStart::Run(start)) = pre.log(&custody) else {
             std::process::exit(1);
@@ -2512,7 +2512,7 @@ mod first_light {
         )]
         let mut child = Command::new(std::env::current_exe().expect("this test binary"))
             .args(["--ignored", "--exact"])
-            .arg(format!("startup::parent_bound::tests::first_light::{test}"))
+            .arg(format!("startup::parent_bound::tests::ordinary::{test}"))
             .env_clear()
             .env(INIT_CHILD, test)
             .env("HOME", dir.join("home"))
@@ -2561,12 +2561,12 @@ mod first_light {
         found.remove(0)
     }
 
-    /// First light's log runs the admitted logger in custody's `logs`: one `kumochi-brain` file
+    /// The ordinary log runs the admitted logger in custody's `logs`: one `kumochi-brain` file
     /// whose first line is the fixed start line, and no line names the Support folder.
     /// Mutation: the start writes no first line.
     #[test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
-    fn first_light_logs_to_custodys_folder_through_the_admitted_logger() {
+    fn ordinary_logs_to_custodys_folder_through_the_admitted_logger() {
         use crate::test_support::SENTINEL;
         use kumochi_protocol::constants::{BRAIN_EXE, BRAIN_LOG, EDITION};
 
@@ -2643,7 +2643,7 @@ mod first_light {
         let custody = custody_at(&support).expect("custody");
         move_root();
         assert!(matches!(
-            FirstLight::new(counted()).clear(&custody),
+            Ordinary::new(counted()).clear(&custody),
             Err(BrainError::Store(StoreError::Folder(error)))
                 if error.kind() == io::ErrorKind::AlreadyExists
         ));
