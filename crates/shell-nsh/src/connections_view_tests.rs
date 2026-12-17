@@ -4,7 +4,7 @@ use std::time::Instant;
 use kumochi_protocol::message::{
     AccountView, ClaudeCodeView, ConnectionsView, KeyRejection, KeyView,
 };
-use kumochi_shell_core::connections::Connections;
+use kumochi_shell_core::connections::{Connections, Surface};
 use kumochi_shell_core::link::LinkEvent;
 use nsh_core::element::{
     Component, Interactive, IntoElement, NoEvent, ParentElement, Root, Scope, view,
@@ -33,7 +33,7 @@ impl Component for ProviderRows {
         let mut model = Connections::default();
         model.set_session(Some(1));
         model.admit_key_paste();
-        model.open(|_| false);
+        model.open(Surface::Settings, |_| false);
         for event in [
             LinkEvent::Account {
                 generation: 1,
