@@ -3,8 +3,9 @@ use std::cell::{Cell, RefCell};
 use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::geometry::PhysicalPoint;
 use kumochi_protocol::message::{
-    AudioSession, ControlToBrain, ControlToShell, DataToBrain, GestureId, LeaseGeneration,
-    MAX_RATE, MIN_RATE, Narration, NoticeRevision, OutputGeneration, SceneId, ScreenChoice,
+    AudioSession, ControlToBrain, ControlToShell, DataToBrain, EventId, GestureId, LeaseGeneration,
+    MAX_RATE, MIN_RATE, Narration, NoticeRevision, OutputGeneration, RepeatHow, RunOrigin, SceneId,
+    ScreenChoice, ThreadId,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
 use tokio::sync::{Notify, mpsc};
@@ -77,6 +78,55 @@ async fn early_turns_close_both_pipes_without_replaying_after_a_late_register() 
     }
     brain.close().await;
     assert_eq!(outcomes(&scratch), []);
+}
+
+#[tokio::test]
+async fn a_registered_queued_pair_admits_repeat_and_ask_about_like_other_turns() {
+    let scratch = Scratch::new("queued-turn-kinds");
+    let mut brain = test_support::brain(&scratch, "0 text answer");
+    let repeat = DataToBrain::Repeat {
+        turn: 1,
+        thread: ThreadId(1),
+        event: EventId(1),
+        how: RepeatHow::TryAgain,
+        working: None,
+    };
+    let ask = DataToBrain::AskAbout {
+        turn: 1,
+        scene: SceneId(1),
+        element: kumochi_scene::Handle::new(1, 1).unwrap(),
+    };
+    for (message, refused) in [(repeat, false), (ask, true)] {
+        let result = queued(&mut brain, async |mut shell| {
+            assert_eq!(shell.scenes().await, []);
+            shell.send(&REGISTER).await;
+            assert_eq!(shell.control().await, Some(RECEIPT));
+            let bytes = frame::encode(&message, Pipe::Data).unwrap();
+            shell.data_out.write_all(&bytes).await.unwrap();
+            let answer = shell.control().await;
+            if refused {
+                assert!(
+                    matches!(answer, Some(ControlToShell::TurnRefused { turn: 1, .. })),
+                    "the ask is answered, not dropped: {answer:?}"
+                );
+            } else {
+                assert!(
+                    matches!(
+                        answer,
+                        Some(ControlToShell::RunState {
+                            origin: Some(RunOrigin::Typed { turn: 1 }),
+                            ..
+                        })
+                    ),
+                    "the repeat starts a run named by its turn: {answer:?}"
+                );
+            }
+            drop(shell);
+        })
+        .await;
+        assert_eq!(result, Ended::Lost);
+    }
+    brain.close().await;
 }
 
 #[tokio::test]

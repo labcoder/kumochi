@@ -157,7 +157,9 @@ impl Runs {
             working: confirmed,
         };
         if !send(message) {
-            return self.refuse_repeat(event, RepeatRefusal::Offline);
+            // The pair was open when the press was admitted, and a lost one arrives as its own
+            // link event, which clears the press: a refused send here is a local refusal.
+            return self.refuse_repeat(event, RepeatRefusal::Busy);
         }
         if confirmed.is_some() {
             self.forget_texts(|_| true);

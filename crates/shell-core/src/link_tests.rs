@@ -3638,6 +3638,109 @@ fn authenticated_queued_text_replies_with_talk_back_off() {
 
 #[cfg(debug_assertions)]
 #[test]
+fn a_queued_pair_admits_repeat_and_ask_about_as_turns() {
+    use kumochi_protocol::message::{RepeatHow, SceneId};
+
+    let _device = serialize_playback();
+    let (id, hello, probe, brain) =
+        kumochi_brain::ipc::offline_text_peer("0 text A written reply.".into());
+    let pipe = authenticated_primed(id, hello);
+    let events = patient(pipe.events);
+    let session = connected(next(&events));
+    let generation = session.generation();
+    assert!(matches!(
+        events.recv_timeout(PATIENCE),
+        Ok(LinkEvent::Settings { .. })
+    ));
+    probe.release_ack();
+    probe.release_run();
+    probe.allow_data_credit();
+    let admits = || {
+        let deadline = Instant::now() + PATIENCE;
+        while !pipe.handle.admits_text(Some(&session)) {
+            assert!(
+                Instant::now() < deadline && session.open(),
+                "the registered pair admits a turn"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+    };
+    admits();
+    let repeat = DataToBrain::Repeat {
+        turn: 1,
+        thread: ThreadId(1),
+        event: EventId(1),
+        how: RepeatHow::TryAgain,
+        working: None,
+    };
+    assert!(
+        pipe.handle.send_data(&session, repeat),
+        "a repeat is a queued turn"
+    );
+    let run = loop {
+        match next(&events) {
+            LinkEvent::RunState {
+                generation: connected,
+                run,
+                phase: Phase::Thinking,
+                origin,
+                ..
+            } => {
+                assert_eq!(connected, generation);
+                assert_eq!(origin, Some(RunOrigin::Typed { turn: 1 }));
+                break run;
+            }
+            LinkEvent::Data { bytes, .. } => session.grant(bytes),
+            LinkEvent::TurnRefused { .. } | LinkEvent::Error { .. } => {
+                panic!("the repeat must be admitted")
+            }
+            _ => {}
+        }
+    };
+    loop {
+        match next(&events) {
+            LinkEvent::Data {
+                message: DataToShell::RunEnd { run: ended },
+                bytes,
+                ..
+            } => {
+                assert_eq!(ended, run);
+                session.grant(bytes);
+                break;
+            }
+            LinkEvent::Data { bytes, .. } => session.grant(bytes),
+            _ => {}
+        }
+    }
+    admits();
+    let ask = DataToBrain::AskAbout {
+        turn: 2,
+        scene: SceneId(1),
+        element: kumochi_scene::Handle::new(1, 1).expect("in range"),
+    };
+    assert!(
+        pipe.handle.send_data(&session, ask),
+        "an ask is a queued turn"
+    );
+    loop {
+        match next(&events) {
+            LinkEvent::TurnRefused { turn, .. } => {
+                assert_eq!(turn, 2);
+                break;
+            }
+            LinkEvent::RunState { .. } => panic!("the unresolvable ask starts no run"),
+            LinkEvent::Data { bytes, .. } => session.grant(bytes),
+            _ => {}
+        }
+    }
+    assert!(session.open());
+    pipe.handle.end(&session);
+    assert!(pipe.link.join().unwrap());
+    assert!(brain.join().unwrap());
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn burst_playback_reports_the_entire_due_source_to_brain() {
     use kumochi_protocol::message::{Cursor, SegmentId};
 

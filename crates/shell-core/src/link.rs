@@ -2062,17 +2062,15 @@ impl LinkHandle {
                 screen: ScreenChoice::None,
                 ..
             }
-            | DataToBrain::ReplaceTask { turn, .. } => Some(*turn),
+            | DataToBrain::ReplaceTask { turn, .. }
+            | DataToBrain::Repeat { turn, .. }
+            | DataToBrain::AskAbout { turn, .. } => Some(*turn),
             DataToBrain::TextSubmit {
                 turn,
                 screen: ScreenChoice::Screen(_),
                 ..
             } if TYPED_SCREEN => Some(*turn),
-            DataToBrain::TextSubmit { .. }
-            | DataToBrain::AskAbout { .. }
-            | DataToBrain::Repeat { .. }
-                if session.io.queued =>
-            {
+            DataToBrain::TextSubmit { .. } if session.io.queued => {
                 return false;
             }
             _ => None,

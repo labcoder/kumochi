@@ -170,6 +170,23 @@ fn each_check_at_the_decision_refuses_with_its_reason_and_uses_the_press_up() {
 }
 
 #[test]
+fn a_send_the_pair_refuses_is_busy_not_offline() {
+    let mut runs = ready();
+    assert!(runs.ask_repeat(EVENT, RepeatHow::TryAgain));
+    assert_eq!(
+        runs.decide_repeat(
+            Admission::Proceed,
+            page(Some(RepeatHow::TryAgain)),
+            None,
+            |_| false
+        ),
+        RepeatDecision::Refused(RepeatRefusal::Busy),
+        "the pair was up when the press was admitted; only its own loss is Offline"
+    );
+    assert_eq!(runs.asking(EVENT), Asking::Refused(RepeatRefusal::Busy));
+}
+
+#[test]
 fn a_wait_keeps_the_press_and_a_working_task_is_asked_about_first() {
     let mut runs = ready();
     let page = page(Some(RepeatHow::AskAgain));
