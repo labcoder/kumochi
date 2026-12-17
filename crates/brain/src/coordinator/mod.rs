@@ -24,6 +24,7 @@ mod inline;
 mod job;
 mod lease;
 mod model_choice;
+mod owner;
 mod preview;
 mod provider_draw;
 mod reply_mood;
@@ -1086,7 +1087,8 @@ pub struct Coordinator {
     main_thread: ThreadId,
     last_thread: ThreadId,
     last_run: RunId,
-    current: Option<Run>,
+    /// The one owner of the core.
+    current: owner::Current,
     /// Runs that ended, until the store answers for their outcome.
     ending: Vec<Run>,
     /// The visible set, oldest first, at most four.
@@ -1189,7 +1191,7 @@ impl Coordinator {
             main_thread,
             last_thread,
             last_run,
-            current: None,
+            current: owner::Current::Free,
             ending: Vec::new(),
             scenes,
             clearing: Vec::new(),
@@ -1247,14 +1249,14 @@ impl Coordinator {
 
     /// The run in flight, if any.
     pub fn current_run(&self) -> Option<RunId> {
-        self.current.as_ref().map(|run| run.id)
+        self.current.live().map(|run| run.id)
     }
 
     /// The admitted task; Kumo isn't a task and an ending run no longer owns the slot.
     pub(crate) fn working_task(&self) -> Option<WorkingTask> {
         let run = self
             .current
-            .as_ref()
+            .live()
             .filter(|run| run.thread != self.main_thread)?;
         Some(WorkingTask {
             thread: run.thread,
@@ -1271,7 +1273,7 @@ impl Coordinator {
     pub(crate) fn route_kind(&self, run: RunId) -> Option<ConnectionKind> {
         self.ending
             .iter()
-            .chain(&self.current)
+            .chain(self.current.owned())
             .find(|held| held.id == run)?
             .route
             .map(|route| route.kind)
@@ -1497,7 +1499,8 @@ impl Coordinator {
                         ending.notify = Notify::Nobody;
                     }
                 }
-                if let Some(current) = self.detach() {
+                let taken: Vec<_> = self.current.take_all().collect();
+                for current in taken {
                     let lost = RunEnd::Interrupted(Interruption::ShellLost);
                     self.end(current, lost, None, Notify::Nobody, &mut effects);
                 }
@@ -1541,7 +1544,7 @@ impl Coordinator {
             Input::Clear { scenes } => {
                 if let Some(carried) = self
                     .current
-                    .as_mut()
+                    .live_mut()
                     .and_then(|run| run.key_digest.as_mut())
                     && carried
                         .scenes
@@ -1558,7 +1561,7 @@ impl Coordinator {
             Input::ClearVisible => {
                 if let Some(carried) = self
                     .current
-                    .as_mut()
+                    .live_mut()
                     .and_then(|run| run.key_digest.as_mut())
                 {
                     carried.revoked = true;
@@ -1611,7 +1614,7 @@ impl Coordinator {
             Input::ShowScreenOff => {
                 if let Some(carried) = self
                     .current
-                    .as_mut()
+                    .live_mut()
                     .and_then(|run| run.key_digest.as_mut())
                 {
                     carried.revoked = true;
@@ -1619,7 +1622,7 @@ impl Coordinator {
                 for (id, recipient) in self
                     .ending
                     .iter()
-                    .chain(&self.current)
+                    .chain(self.current.owned())
                     .filter_map(|run| Some((run.id, run.picture_recipient.clone()?)))
                     .collect::<Vec<_>>()
                 {
@@ -1851,7 +1854,7 @@ impl Coordinator {
         };
         let finding = (hold.is_none() && *self.claude_code() == Availability::Finding)
             .then_some(availability::Finding::Due);
-        self.current = Some(Run {
+        let started = Run {
             control: crate::recall::control::CancelOnDrop(control),
             id: run,
             thread,
@@ -1905,7 +1908,8 @@ impl Coordinator {
                 .map(|(rate, generation, mode)| {
                     crate::voice::reply::Reply::new(run, rate, generation, mode)
                 }),
-        });
+        };
+        self.current = owner::Current::Live(started);
         self.begin_turns(effects);
         effects.push(Effect::Control(ControlToShell::RunState {
             run,
@@ -1931,7 +1935,7 @@ impl Coordinator {
             .filter(|ended| ended.ending.as_ref().is_some_and(|ending| !ending.written))
             .map(|ended| ended.id)
             .min();
-        for run in self.ending.iter_mut().chain(self.current.as_mut()) {
+        for run in self.ending.iter_mut().chain(self.current.owned_mut()) {
             if oldest_unwritten.is_none_or(|oldest| run.id <= oldest)
                 && let Some(begin) = run.begin.take()
             {
@@ -2178,7 +2182,7 @@ impl Coordinator {
 
     fn current(&mut self, run: RunId) -> Result<&mut Run, Stale> {
         self.current
-            .as_mut()
+            .live_mut()
             .filter(|current| current.id == run)
             .ok_or(Stale)
     }
@@ -2190,10 +2194,10 @@ impl Coordinator {
 
     /// Takes the current run, its launch's binding revoked before it leaves, whatever ends it.
     fn detach(&mut self) -> Option<Run> {
-        if let Some(current) = &mut self.current {
+        if let Some(current) = self.current.live_mut() {
             current.mcp_authority = None;
         }
-        self.current.take()
+        self.current.take_live()
     }
 
     fn ending_at(&self, run: RunId) -> Result<usize, Stale> {
@@ -2205,11 +2209,7 @@ impl Coordinator {
 
     /// The current run or one still ending.
     fn find(&mut self, run: RunId) -> Result<&mut Run, Stale> {
-        if self
-            .current
-            .as_ref()
-            .is_some_and(|current| current.id == run)
-        {
+        if self.current.live().is_some_and(|current| current.id == run) {
             return self.current(run);
         }
         let at = self.ending_at(run)?;

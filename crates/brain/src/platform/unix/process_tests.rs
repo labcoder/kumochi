@@ -46,7 +46,7 @@ impl Drop for Refusal {
 }
 
 /// Waits until the child has exited, leaving its status for the job to collect.
-fn exited_within(pid: u32, bound: Duration) -> bool {
+pub(super) fn exited_within(pid: u32, bound: Duration) -> bool {
     let id = libc::id_t::try_from(pid).expect("a pid fits");
     let by = Instant::now() + bound;
     while Instant::now() < by {
@@ -264,7 +264,7 @@ fn a_spawn_reaps_an_exited_child_whose_handle_is_gone() {
 
 #[test]
 fn a_reaper_that_cannot_start_leaves_no_job() {
-    let error = Job::start(|_| Err(std::io::Error::other("no thread"))).expect_err("no job");
+    let error = Job::start(None, |_| Err(std::io::Error::other("no thread"))).expect_err("no job");
     assert_eq!(error.to_string(), "no thread");
 }
 

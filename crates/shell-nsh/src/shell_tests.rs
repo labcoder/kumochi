@@ -2535,7 +2535,7 @@ fn first_light_peek(
     )
 }
 
-/// First light's Mac report wires no keys, which isn't a failure: the peek has no failure line
+/// A report with no keys isn't a failure: the peek has no failure line
 /// and no shortcut hint. Mutation: read an unwired report as a lost one.
 #[test]
 fn a_build_without_keys_shows_no_shortcut_failure() {

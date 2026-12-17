@@ -474,8 +474,8 @@ fn spilling_sort(conn: &Connection) -> rusqlite::Result<usize> {
 }
 
 /// A temp file refuses under the hold, so a statement that spills works only on a connection with
-/// the memory temp store, which every store connection sets. Mutation: the `access` hook passes a
-/// path outside the names through.
+/// the memory temp store, which every store connection sets. Mutation: the `open`, `stat` and
+/// `access` hooks pass a temp path outside the names through.
 #[test]
 fn a_spill_refuses_a_temp_file_and_works_in_memory() {
     if child("a_spill_refuses_a_temp_file_and_works_in_memory") {

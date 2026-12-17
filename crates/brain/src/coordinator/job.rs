@@ -141,7 +141,7 @@ impl Job {
 
 impl Coordinator {
     fn current_claude_build(&mut self, key: BuildKey) -> Option<&mut super::admission::Build> {
-        let run = self.current.as_mut().filter(|run| {
+        let run = self.current.live_mut().filter(|run| {
             run.started()
                 && !run.finishing
                 && run
@@ -216,7 +216,7 @@ impl Coordinator {
         route: Route,
         effects: &mut Vec<Effect>,
     ) {
-        if self.current.is_some()
+        if self.current.occupied()
             || self.transport_failed
             || (route.kind == ConnectionKind::ChatGpt && self.account.is_none())
             || route.kind == ConnectionKind::LocalChat

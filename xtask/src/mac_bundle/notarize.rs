@@ -10,7 +10,6 @@ use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::ProductIdentity;
 use serde_json::Value;
 
-use super::TOOL_WAIT;
 use super::process::{bounded, command, output};
 
 /// How notarytool reports a profile name the keychain doesn't hold, before it contacts Apple.
@@ -21,6 +20,9 @@ const UNAVAILABLE: i32 = 69;
 const CHECK_WAIT: Duration = Duration::from_secs(120);
 /// The longest an upload and Apple's verdict may take, so a stalled one fails the task.
 const NOTARY_WAIT: Duration = Duration::from_hours(1);
+/// The longest `ditto` may take to zip the app for notarization: a few hundred MB on a busy
+/// disk is minutes, and a hung one must still fail the task.
+const ZIP_WAIT: Duration = Duration::from_mins(5);
 
 /// The keychain profile `xcrun notarytool store-credentials` saves the notary credentials under:
 /// the team's, so it's named after the product, not the edition.
@@ -82,7 +84,7 @@ pub(super) fn notarize(app: &Path, out: &Path, profile: &str) -> Result<()> {
     let zip = out.join("notarize.zip");
     let mut ditto = Command::new("/usr/bin/ditto");
     ditto.args(["-c", "-k", "--keepParent"]).arg(app).arg(&zip);
-    bounded("ditto", &mut ditto, None, TOOL_WAIT).context("zipping the app for notarization")?;
+    bounded("ditto", &mut ditto, None, ZIP_WAIT).context("zipping the app for notarization")?;
     let mut submit = Command::new("/usr/bin/xcrun");
     submit.args(submit_args(profile)).arg(&zip);
     let verdict = output("notarytool", &mut submit, None, NOTARY_WAIT)
@@ -126,8 +128,9 @@ fn accepted(verdict: &Output, profile: &str) -> Result<()> {
         .unwrap_or("unknown");
     ensure!(
         status == "Accepted" && verdict.status.success(),
-        "Apple didn't accept the app ({status}); \
-         `xcrun notarytool log {id} --keychain-profile {profile}` says why"
+        "notarization didn't pass ({status}, {}); \
+         `xcrun notarytool log {id} --keychain-profile {profile}` says why",
+        verdict.status
     );
     Ok(())
 }
@@ -220,19 +223,19 @@ mod tests {
         let log = format!("`xcrun notarytool log {id} --keychain-profile p` says why");
         assert_eq!(
             refused(&exited(1, &verdict("Invalid"), "")),
-            format!("Apple didn't accept the app (Invalid); {log}")
+            format!("notarization didn't pass (Invalid, exit status: 1); {log}")
         );
         assert_eq!(
             refused(&exited(0, &verdict("In Progress"), "")),
-            format!("Apple didn't accept the app (In Progress); {log}")
+            format!("notarization didn't pass (In Progress, exit status: 0); {log}")
         );
         assert_eq!(
             refused(&exited(1, &verdict("Accepted"), "")),
-            format!("Apple didn't accept the app (Accepted); {log}")
+            format!("notarization didn't pass (Accepted, exit status: 1); {log}")
         );
         assert_eq!(
             refused(&exited(0, r#"{"status":"Rejected"}"#, "")),
-            "Apple didn't accept the app (Rejected); \
+            "notarization didn't pass (Rejected, exit status: 0); \
              `xcrun notarytool log unknown --keychain-profile p` says why"
         );
         for stdout in ["", "{", r#"{"id":"x"}"#, r#"{"status":1}"#] {
