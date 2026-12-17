@@ -971,8 +971,8 @@ ids only: the brain reads the words from the store, and no screenshot goes. It's
 answered like `TextSubmit`, with one run state or one `TurnRefused`, in the same FIFO of turns.
 `working` is the task the shell says is working. While another run is live, the brain admits the
 repeat behind it and stops that run only when the store accepts the repeat; a refused repeat
-stops nothing. The shell still sends `None` and refuses a press while a task works as
-`TaskWorking`. A queued (audio-registration) pair
+stops nothing. The shell asks before a repeat that would stop a working task and sends that
+task as `working` once the question is confirmed; an unconfirmed repeat stops nothing. A queued (audio-registration) pair
 admits it as it admits `TextSubmit`: after its registration, through the same turn queue.
 `RepeatHow` is `TryAgain` (0) or `AskAgain` (1). A turn the store
 can't repeat is answered with the appended `ErrorKey::NotRepeatable` (tag 59).

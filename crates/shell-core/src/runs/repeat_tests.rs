@@ -45,7 +45,7 @@ fn a_model_unavailable_refusal_is_not_busy() {
     assert!(runs.ask_repeat(EVENT, RepeatHow::TryAgain));
     let page = page(Some(RepeatHow::TryAgain));
     assert_eq!(
-        runs.decide_repeat(Admission::Proceed, &page, |_| Ok(())),
+        runs.decide_repeat(Admission::Proceed, &page, None, |_| Ok(())),
         RepeatDecision::Sent
     );
     let reason = ErrorKey::ModelUnavailable.into();
