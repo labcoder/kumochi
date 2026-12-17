@@ -32,6 +32,35 @@ pub(crate) use super::unix::process::KillRefused;
 #[cfg(target_os = "macos")]
 pub(crate) use super::unix::process::admit_helpers;
 
+/// The incarnation that won the parent-bound commit, available to its helper launcher.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LeafLaunch(
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "only the Mac exchanges leaf launch records")
+    )]
+    u64,
+);
+
+impl LeafLaunch {
+    pub(crate) const fn committed(
+        _: crate::shell_process::Committed,
+        incarnation: kumochi_protocol::message::Incarnation,
+    ) -> Self {
+        Self(incarnation.0)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) const fn id(self) -> u64 {
+        self.0
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(in crate::platform) const fn fixture() -> Self {
+        Self(42)
+    }
+}
+
 /// The helpers' job, which only macOS makes.
 #[cfg(not(target_os = "macos"))]
 pub(crate) enum HelpersJob {}
@@ -63,6 +92,7 @@ impl HelpersJob {
 pub(crate) fn admit_helpers(
     _: File,
     _: std::path::PathBuf,
+    _: LeafLaunch,
 ) -> Result<std::io::Result<HelpersJob>, File> {
     Ok(Err(std::io::ErrorKind::Unsupported.into()))
 }

@@ -7,7 +7,7 @@ use std::io;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use crate::platform::HelpersJob as Job;
+use crate::platform::{HelpersJob as Job, LeafLaunch};
 
 /// How often a gate whose lock was busy tries it again [guess]. A retry on a timer checks the
 /// lock again; the lock stays the only evidence.
@@ -22,10 +22,14 @@ pub(crate) type Admit = Box<dyn FnMut() -> Option<io::Result<Job>> + Send>;
 
 /// Tries the helpers lock in `file` each time it's called, until it holds it and makes the job,
 /// which starts only `image`.
-pub(crate) fn admitting(file: std::fs::File, image: std::path::PathBuf) -> Admit {
+pub(crate) fn admitting(
+    file: std::fs::File,
+    image: std::path::PathBuf,
+    launch: LeafLaunch,
+) -> Admit {
     let mut file = Some(file);
     Box::new(
-        move || match crate::platform::admit_helpers(file.take()?, image.clone()) {
+        move || match crate::platform::admit_helpers(file.take()?, image.clone(), launch) {
             Ok(job) => Some(job),
             Err(busy) => {
                 file = Some(busy);

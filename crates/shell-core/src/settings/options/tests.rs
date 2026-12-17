@@ -190,7 +190,7 @@ fn the_checked_dock_cell_follows_saved_pending_and_refused_choices() {
 
 #[test]
 fn along_positions_check_the_nearest_named_cell_without_changing_the_choice() {
-    use kumochi_protocol::message::DockEdge;
+    use kumochi_protocol::message::{DockEdge, Permille};
 
     let mut model = Settings::default();
     for (edge, permille, index) in [
@@ -206,7 +206,10 @@ fn along_positions_check_the_nearest_named_cell_without_changing_the_choice() {
         (DockEdge::Right, 0, 5),
         (DockEdge::Right, 1000, 5),
     ] {
-        let position = DockPosition::Along { edge, permille };
+        let position = DockPosition::Along {
+            edge,
+            permille: Permille::new(permille).expect("a test permille is within the span"),
+        };
         let mut view = saved();
         view.dock_position = position;
         model.set_view(view, Update::Unsolicited);

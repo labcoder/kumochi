@@ -135,7 +135,8 @@ spawn takes `platform::spawn_lock` and the job's lock, refuses once the job refu
 unless SIGCHLD has its default disposition without `SA_NOCLDWAIT`, then `posix_spawn`s
 `[exe, arg]`. The worker gets the two pipes on 0 and 1, `/dev/null` on 2, an empty
 environment, `/` as its folder and the brain's process group. A test's job passes no other
-descriptor; the helpers' job also passes the helpers lock on 4, and nothing else. The process is
+descriptor; the helpers' job also passes an admission socket on 3 and the helpers lock on 4.
+The process is
 made with the job's lock free, so a retirement or a join never waits on a slow spawn; the job
 counts spawns in flight, and `all_reaped` answers `WouldBlock` while one is. `refuse` sets a
 flag without taking either lock, so teardown can call it on the dispatcher while a launch holds
@@ -158,15 +159,25 @@ and `shut_down` are it with five seconds, and report any child that couldn't be 
 reaped, never an empty job. `all_reaped` takes one fresh look and succeeds only once every
 registered child has been seen reaped.
 
-A Mac leaf worker ends with its brain through its own watch, since Darwin has no Job Object to
-end it (`platform/macos/leaf.rs`). Before it reads any request, the worker arms the Darwin parent
-watch below on the brain, its parent. A dedicated thread then owns the watch for the process's
-life, so nothing the worker drops can close it early, and calls `_exit(70)` on the first loss
-verdict or when the watch closes. If the watch can't be armed or its thread can't start, the
-worker exits unserved. It's dormant: no worker loop arms it yet. A test kills a fixture brain and
-sees its fixture worker end within two seconds. This is no kernel guarantee: a worker stopped
-when the brain dies can't run its watch, and nothing guarantees a stopped worker is resumed or
-signalled, so it can survive until something does.
+A Mac leaf must earn a `Seat` before it serves (`platform/macos/leaf.rs`). It checks the
+descriptor set and the watched parent's session and process group, sends a fresh random nonce,
+then requires the peer audit token to name that parent before checking its running code against
+the leaf's designated requirement. The reply must echo the nonce and match the requested role
+and build. The job takes the launch ID from the brain's committed incarnation. Immediately
+before acknowledging, the leaf checks the peer's PID and PID version again and polls its own
+exit/exec queue without waiting on its lifetime watcher. A recorded exit or exec ends it with
+70; other refusals exit unserved with 76. The lifetime watch keeps running after admission.
+
+The initial spawn belongs to the helpers gate's thread; replacements use the supervisor's
+blocking pool. The exchange starts only after the child is registered and both spawn locks
+are released. Partial I/O shares one two-second deadline. The leaf's monitor enforces that
+deadline through completion of the ACK, including a stalled code check. Each helper's admission
+can be attempted only once. An admission failure goes through the usual abandon-and-reap path:
+only a confirmed exit permits a replacement, and retirement can end a child during the exchange.
+The admission socket closes
+before the first request, so the two framing pipes keep their existing EOF behavior. Windows
+continues to admit workers through its Job Object. No Mac worker route uses the seat yet;
+the signed composition must pass before activation. A stopped leaf still cannot run its watch.
 
 ### The helpers lock
 

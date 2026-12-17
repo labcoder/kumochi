@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{ModelChoice, ShortcutChord, ShortcutView, ThreadId};
 use crate::voice::VoicePart;
@@ -226,15 +226,55 @@ pub enum DockPosition {
     Along {
         /// The edge the dock rests on.
         edge: DockEdge,
-        /// Thousandths of the usable span, checked by the brain before saving.
-        permille: u16,
+        /// Thousandths of the usable span.
+        permille: Permille,
     },
 }
 
-impl DockPosition {
-    /// The denominator of an along-edge position.
-    pub const MAX_PERMILLE: u16 = 1000;
+/// Thousandths of a span: 0 to 1000, the denominator included. It is made once, checked, at the
+/// wire and config boundary, so everything past it can rely on the range.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct Permille(u16);
 
+impl Permille {
+    /// The whole span: the far end of an along-edge place.
+    pub const MAX: Self = Self(1000);
+    /// The middle of the span.
+    pub const MID: Self = Self(500);
+    /// The near end.
+    pub const ZERO: Self = Self(0);
+
+    /// `value` as a place, if it is within the span.
+    #[must_use]
+    pub const fn new(value: u16) -> Option<Self> {
+        if value <= Self::MAX.0 {
+            Some(Self(value))
+        } else {
+            None
+        }
+    }
+
+    /// The thousandths.
+    #[must_use]
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for Permille {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = u16::deserialize(deserializer)?;
+        Self::new(value).ok_or_else(|| {
+            serde::de::Error::invalid_value(
+                serde::de::Unexpected::Unsigned(u64::from(value)),
+                &"a permille of at most 1000",
+            )
+        })
+    }
+}
+
+impl DockPosition {
     /// The nine named positions in the tray menu's row-major order.
     pub const ALL: [Self; 9] = [
         Self::TopLeft,
@@ -247,12 +287,6 @@ impl DockPosition {
         Self::BottomCenter,
         Self::BottomRight,
     ];
-
-    /// Whether this position can be saved.
-    #[must_use]
-    pub const fn is_valid(self) -> bool {
-        !matches!(self, Self::Along { permille, .. } if permille > Self::MAX_PERMILLE)
-    }
 }
 
 /// First-run onboarding steps. Wire positions are append-only; see [`OnboardingStep::progress`].
@@ -276,6 +310,8 @@ pub enum OnboardingStep {
     Greeting,
     /// The `NativeShell` voice choices, between connecting accounts and the shortcut.
     Voice,
+    /// The `NativeShell` permissions page after connecting accounts.
+    Permissions,
 }
 
 impl OnboardingStep {
@@ -285,7 +321,8 @@ impl OnboardingStep {
         match self {
             Self::Welcome | Self::Greeting => Some(Self::YourName),
             Self::YourName => Some(Self::Accounts),
-            Self::Accounts => Some(Self::Voice),
+            Self::Accounts => Some(Self::Permissions),
+            Self::Permissions => Some(Self::Voice),
             Self::Voice => Some(Self::Shortcut),
             Self::Shortcut => Some(Self::Ready),
             Self::Ready => None,
@@ -301,9 +338,10 @@ impl OnboardingStep {
             Self::Greeting => 1,
             Self::YourName => 2,
             Self::Accounts => 3,
-            Self::Voice => 4,
-            Self::Shortcut => 5,
-            Self::Ready => 6,
+            Self::Permissions => 4,
+            Self::Voice => 5,
+            Self::Shortcut => 6,
+            Self::Ready => 7,
         }
     }
 }
@@ -583,36 +621,43 @@ impl From<MaxFrameRate> for Option<u16> {
 mod tests {
     use super::{
         AssistantName, DockEdge, DockPosition, MAX_NAME_CHARS, MaxFrameRate, NameError, NotACap,
-        SettingsOp, SettingsView, SttUnload, ThreadId, UserName,
+        Permille, SettingsOp, SettingsView, SttUnload, ThreadId, UserName,
     };
     use crate::voice::VoicePart;
+
+    const fn place(value: u16) -> Permille {
+        match Permille::new(value) {
+            Some(permille) => permille,
+            None => panic!("a test permille is within the span"),
+        }
+    }
 
     const ALONG_POSITIONS: [(DockPosition, &[u8]); 4] = [
         (
             DockPosition::Along {
                 edge: DockEdge::Top,
-                permille: 0,
+                permille: place(0),
             },
             &[5, 9, 0, 0],
         ),
         (
             DockPosition::Along {
                 edge: DockEdge::Bottom,
-                permille: 237,
+                permille: place(237),
             },
             &[5, 9, 1, 237, 1],
         ),
         (
             DockPosition::Along {
                 edge: DockEdge::Left,
-                permille: 500,
+                permille: place(500),
             },
             &[5, 9, 2, 244, 3],
         ),
         (
             DockPosition::Along {
                 edge: DockEdge::Right,
-                permille: 1000,
+                permille: place(1000),
             },
             &[5, 9, 3, 232, 7],
         ),
@@ -930,7 +975,7 @@ mod tests {
         );
         assert!(postcard::from_bytes::<SettingsOp>(&[12]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[12, 2]).is_err());
-        assert!(postcard::from_bytes::<SettingsOp>(&[13, 8]).is_err());
+        assert!(postcard::from_bytes::<SettingsOp>(&[13, 9]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[14]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[14, 2]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[15]).is_err());
@@ -951,6 +996,7 @@ mod tests {
             ([13, 5], OnboardingStep::Language),
             ([13, 6], OnboardingStep::Greeting),
             ([13, 7], OnboardingStep::Voice),
+            ([13, 8], OnboardingStep::Permissions),
         ];
         for (bytes, step) in steps {
             let op = SettingsOp::CompleteOnboardingStep(step);
@@ -961,7 +1007,7 @@ mod tests {
             );
         }
         let view = SettingsView {
-            onboarding_from: OnboardingStep::Shortcut,
+            onboarding_from: OnboardingStep::Permissions,
             talk_back: true,
             stt_unload: SttUnload::After1Hour,
             ..view()
@@ -1061,6 +1107,11 @@ mod tests {
         assert_eq!(
             postcard::from_bytes::<SettingsOp>(&[5, 9, 3, 232]),
             Err(postcard::Error::DeserializeUnexpectedEnd)
+        );
+        assert_eq!(
+            postcard::from_bytes::<SettingsOp>(&[5, 9, 0, 233, 7]),
+            Err(postcard::Error::SerdeDeCustom),
+            "1001 is past the end"
         );
     }
 

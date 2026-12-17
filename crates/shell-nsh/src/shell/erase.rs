@@ -14,7 +14,6 @@ use kumochi_shell_core::settings::{AppearanceChange, Field, Save, VoiceHost};
 use super::{Act, Next, Offer, Owed, Scenes, Shell};
 use crate::platform::erase::{Page, Press, Screen};
 use crate::platform::settings_view::{GeneralDisplay, PrivacyDisplay, VoiceDisplay, VoicePress};
-use crate::platform::welcome_view::Detail;
 use crate::ui::theme::draws;
 
 impl Shell {
@@ -144,7 +143,9 @@ impl Shell {
             if self.page == Page::Welcome(Welcome::Connect) {
                 self.connections_welcome(Leave::HandOverSignIns);
             }
-            if self.page == Page::Welcome(Welcome::Shortcut) {
+            if let Page::Welcome(step) = self.page
+                && super::grants::grants_in_welcome(step)
+            {
                 self.grant_welcome_left();
             }
         }
@@ -280,32 +281,7 @@ impl Shell {
             _ => None,
         };
         let assistant = self.prefs.value(Field::Assistant);
-        let mut welcome_name = "";
-        let welcome = match self.page {
-            Page::Welcome(step) => {
-                let mut detail = Detail {
-                    generation: self.prefs.view_generation(),
-                    ..Detail::default()
-                };
-                if step == Welcome::Language {
-                    detail.notice = self.chat.runs().erase_notice();
-                }
-                if let Some(field) = step.field() {
-                    let name = self.prefs.field(field);
-                    detail.saving = name.saving;
-                    detail.error.clone_from(&name.error);
-                    welcome_name = self.prefs.value(field);
-                }
-                if step == Welcome::Ready {
-                    detail.saving = self.prefs.finishing();
-                    detail.finish_error = self.welcome_finish
-                        == super::welcome::FinishOffer::Unsent
-                        || self.prefs.finish_refusal().is_some();
-                }
-                detail
-            }
-            _ => Detail::default(),
-        };
+        let (welcome, welcome_name) = self.welcome_detail();
         let appearance_generation = self.prefs.view_generation().filter(|_| !self.inert());
         let appearance_saving = self.prefs.appearance_saving();
         let appearance_error = self.prefs.appearance_not_saved();
