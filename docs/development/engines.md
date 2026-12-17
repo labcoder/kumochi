@@ -34,7 +34,7 @@ after their build stops; background jobs keep their separate job-keyed collector
 
 **Stored rounds** (runs.md, "The tool loop") replay per run (D13-M1). A run whose stored items all
 came from this run's route, the same kind under the same sign-in tag, and whose results each
-answer one call of the run made before them, once, replays its rounds natively: each
+answer one call of the run made before them, once, with every call answered, replays its rounds natively: each
 round's items in output order, then its results. A `ChatGPT` round's items carry its text, so of
 its text only what was written after its last round, such as a Stop's partial answer, goes as one
 assistant message. Unspoken drawing narration follows its matching native draw call as a local
