@@ -321,7 +321,7 @@ fn navigation(
                 });
             })
             .element_ref(&next)
-            .accessibility_hint(notice.map(|notice| strings.get(receipt_text(notice)).into()))
+            .accessibility_hint(notice.map(|_| strings.get(Text::EraseComplete).into()))
             .on_layout(move |_: &Bounds<Points>| {
                 if step.field().is_none() && !focused.get_untracked() {
                     focused.set(true);
