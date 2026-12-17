@@ -144,6 +144,9 @@ impl Shell {
             if self.page == Page::Welcome(Welcome::Connect) {
                 self.connections_welcome(Leave::HandOverSignIns);
             }
+            if self.page == Page::Welcome(Welcome::Shortcut) {
+                self.grant_welcome_left();
+            }
         }
         if page != Page::Hidden
             && (self.page == Page::Hidden

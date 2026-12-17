@@ -262,6 +262,33 @@ fn an_old_cleanup_answer_doesnt_overwrite_a_newer_refusal() {
     );
 }
 
+/// The brain's purge debt shows on Privacy, follows its updates, and another connection's
+/// readout is refused.
+#[test]
+fn history_cleanup_debt_is_shown_until_cleanup_runs() {
+    let now = Instant::now();
+    let (mut shell, _) = active_panel(now);
+    let heard = |shell: &mut Shell, generation, pending| {
+        shell.apply(LinkEvent::HistoryCleanupPending {
+            generation,
+            pending,
+        });
+        shell.erase_screen();
+        shell.screen.privacy.cleanup_pending
+    };
+    assert_eq!(
+        shell.screen.privacy.cleanup_pending, None,
+        "before any report"
+    );
+    assert_eq!(heard(&mut shell, 1, true), Some(true));
+    assert_eq!(heard(&mut shell, 1, false), Some(false));
+    assert_eq!(
+        heard(&mut shell, 2, true),
+        Some(false),
+        "another connection's readout"
+    );
+}
+
 /// A Clear the brain turns down, or one with no connection to go to, deletes nothing and says why;
 /// the next Clear can still go.
 #[test]

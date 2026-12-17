@@ -479,8 +479,8 @@ appearance leaves alone, and `Unsupported` says dark, the palette's default.
 
 `dormant.rs` answers `Watch`, `Login` and `Aids` for a backend marked `DormantWatch`, `DormantLogin` and
 `DormantAids`, which only `Unsupported` carries now, though its `start` refuses before the root runs.
-The Mac answers each in its own file under `platform/macos/`; its screen and fullscreen watches and
-its microphone list still answer as the dormant ones do. `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
+The Mac answers each in its own file under `platform/macos/`; its screen and fullscreen watches
+still answer as the dormant ones do, and its microphone list has its own read (`macos/aids.rs`). `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
 `DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
 menu bar item and serves the typing panel. `Keys` answers for a backend marked `DormantKeys`:
 `Unsupported`, whose `escape` would be its own plain Esc lease if it had one. A dormant `REPORT` wires none of those roles, so the pump fails the
@@ -1517,7 +1517,9 @@ restore focus to the taskbar.
 
 A 60-point header sits over the glass: Kumo's place (the overlay draws him there), the Chat,
 Tasks and Settings tabs as one nsh-base `Tabs` switch, and Kumo's state word, which says nothing
-while he is ready. `presence::navigation::Navigation` holds the tab and Settings section;
+while he is ready. Short of room, the state word gives way: it shrinks and is cut to one line
+with an ellipsis, while the host's button, Open as window or Back to the dock, keeps its width.
+`presence::navigation::Navigation` holds the tab and Settings section;
 every opening starts on Chat with the cursor in the field. The tabs take no input, and Ctrl+,
 does nothing, until the opening is activated. Input admission ends when the opening starts to
 close. Arrowing onto a tab selects it and keeps focus on the tabs; a click, or Enter or Space
@@ -3229,7 +3231,10 @@ keyboard or a live screen offer. Without both, no shortcut screenshot can be tak
 this session; the saved choice may apply after a restart. With both, the copy describes what an
 eligible default hold may send and notes that the local Claude Code process may keep a copy.
 This does not grant capture: the hold still needs its setting, recipient, cover and watch checks.
-"Your data" holds Clear Kumo's chat, then Delete everything. Privacy ends with Your files: its
+"Your data" holds Clear Kumo's chat, then Delete everything. Under them it says when the brain
+still owes physical cleanup, so old copies of deleted history are known to stay on disk until it
+can run; the readout is the live `HistoryCleanupPending` bit kept by shell-core's `Runs`
+(`history_cleanup_pending`), not a Clear receipt. Privacy ends with Your files: its
 Open folder sends `PrivacyPress::OpenFolder`, which the pump admits like the switch and turns
 into `Next::ProfileFolder`. The root asks shell-core's `platform::profile_folder` on the blocking
 pool for this edition's product folder in the per-user data root (`%LOCALAPPDATA%` on Windows,
@@ -3629,6 +3634,23 @@ shown, so End or Latest is never followed by an older reader move carrying the c
 use, so Cargo runs its unit tests from the workspace. The tray tests run only on a Mac:
 `cargo test -p nsh-platform-macos --lib tray::tests`. The patch also exports the backend's
 `LoginItem`, which the core reaches only asynchronously and without its approval wait.
+
+The macOS patch also turns AppKit's own window animation off for each of the app's windows the
+backend makes: the main one, and every normal window, dialog and panel (`window::own_ordering`,
+OSC-1794). An overlay's own panel (`popup.rs`) keeps AppKit's default, which wasn't measured.
+Kumochi draws the coming and going of the peek, the typing panel and the popout itself. Under
+AppKit's default behaviour its animation ran as well, and while it ran the window server held the
+main thread's layer commits back. That wait isn't the ordered window's alone: the frames it held
+came after the panel or the popout had been ordered out, so they were the dock's. The rule
+therefore covers every window, and Settings, the welcome window and the quit question, which
+have no reveal of Kumochi's, now open and close with no motion on the Mac.
+
+On a 120 Hz MacBook Pro display, over four launches of an optimized build before the change, the
+largest gap between frames was 65 to 67 ms while the typing panel closed, 100 to 102 ms while a
+window went back to the dock and 99 to 159 ms while a panel opened as a window. Over two launches
+with the animation off they are 17 to 19 ms, 19 to 20 ms and 58 to 59 ms. What is left in the last
+is the window's content's first frame, not the order (OSC-1800). No unit test holds this: AppKit
+makes a window only on the main thread, where no test runs.
 
 The macOS patch implements `sensitive::Editors` for a single line. `Surface::new` installs the
 main-thread handler; a ticket finds a mounted editor by node and process-wide epoch, not by
