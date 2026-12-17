@@ -251,3 +251,28 @@ fn unwind_restores_timeout_and_removes_the_handler() {
     );
     assert_eq!(sum(&conn), Ok(500_000_500_000));
 }
+
+/// A deadline interrupt is never renamed by a pair cancel that lands before the reader's
+/// recheck: the handler records the cause it observed, and the read reports that.
+#[test]
+fn a_deadline_interrupt_stays_a_timeout_when_a_cancel_follows() {
+    let mut conn = Connection::open_in_memory().expect("connection");
+    let control = control();
+    let mut interrupted = false;
+    let result = control.with_handler(&mut conn, |conn, scope| {
+        scope.query(conn, || {
+            *control.test.time.lock().expect("clock") = Some(control.end);
+            let result = conn
+                .query_row::<i64, _, _>(SQL, [], |row| row.get(0))
+                .map_err(|_| Error::Read);
+            interrupted = result.is_err();
+            control.cancel();
+            result
+        })
+    });
+    assert!(
+        interrupted,
+        "SQLite stopped rather than completing after the deadline"
+    );
+    assert_eq!(result, Ok(Err(Error::Timeout)));
+}
