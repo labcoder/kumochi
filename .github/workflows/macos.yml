@@ -117,16 +117,24 @@ jobs:
         run: >-
           cargo test --locked --offline --no-fail-fast
           -p kumochi-shell-core --lib voice::
-      # The carried backend keeps reporting the system's scheme under a forced look (OSC-1758).
-      - name: NativeShell macOS backend color scheme test
+      # The carried backend keeps reporting the system's scheme under a forced look (OSC-1758)
+      # and passes the shared reader-row cases (OSC-1730).
+      - name: NativeShell macOS backend color scheme and reader row tests
         run: |
+          set -o pipefail
           # Its unit tests embed NativeShell's gallery fonts, from the pinned git checkout.
           fonts=("${CARGO_HOME:-$HOME/.cargo}"/git/checkouts/nsh-*/*/examples/gallery/fonts)
           [[ ${#fonts[@]} -eq 1 && -d "${fonts[0]}" ]] || { echo "want one NativeShell checkout: ${fonts[*]}"; exit 1; }
           mkdir -p examples/gallery
           cp -R "${fonts[0]}" examples/gallery/
           cargo test --locked --offline -p nsh-platform-macos --lib \
-            system::tests::the_environment_keeps_the_systems_scheme_under_the_apps_appearance
+            system::tests::the_environment_keeps_the_systems_scheme_under_the_apps_appearance 2>&1 \
+            | tee "$RUNNER_TEMP/color-scheme.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/color-scheme.log"
+          cargo test --locked --offline -p nsh-platform-macos --lib \
+            scroll::tests::reader_rows_pass_the_shared_cases 2>&1 \
+            | tee "$RUNNER_TEMP/reader-rows.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/reader-rows.log"
       - name: Mac bundle task tests (offline, ad-hoc signing only)
         run: >-
           cargo test --locked --offline -p xtask mac_bundle::
