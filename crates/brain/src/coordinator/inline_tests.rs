@@ -22,7 +22,7 @@ fn lifecycle_inline_reader_is_owned_by_the_original_run() {
     let mut core = compacting();
     let read = core
         .current
-        .as_ref()
+        .live()
         .unwrap()
         .build
         .as_ref()
@@ -30,7 +30,7 @@ fn lifecycle_inline_reader_is_owned_by_the_original_run() {
         .control
         .0
         .clone();
-    assert_eq!(read.end, core.current.as_ref().unwrap().control.0.end);
+    assert_eq!(read.end, core.current.live().unwrap().control.0.end);
     assert_eq!(read.check(), Ok(()));
     core.handle(Input::Stop {
         run: R,
@@ -262,7 +262,7 @@ fn formatting_the_run_never_shows_the_summary_being_collected() {
         )),
         Ok(Vec::new())
     );
-    let shown = format!("{:?}", core.current);
+    let shown = format!("{:?}", core.current.live());
     let byte_list = format!("{:?}", SENTINEL.as_bytes());
     assert!(!shown.contains("sentinel"), "the summary text leaked");
     assert!(

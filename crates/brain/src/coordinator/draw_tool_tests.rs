@@ -262,11 +262,11 @@ async fn replaced_build_events_cannot_change_or_finish_the_current_round() {
         .expect("the exposed build waits for deletion");
     assert!(effects.contains(&Effect::Rebuild(crate::coordinator::SendKey::Build(old))));
     assert_eq!(super::engine_key(&core, R), old);
-    assert!(!core.current.as_ref().expect("retained run").started());
-    let before = format!("{:?}", core.current);
+    assert!(!core.current.live().expect("retained run").started());
+    let before = format!("{:?}", core.current.live());
     for input in queued {
         assert_eq!(core.handle(input), Err(super::Stale));
-        assert_eq!(format!("{:?}", core.current), before);
+        assert_eq!(format!("{:?}", core.current.live()), before);
     }
     let building = core
         .handle(Input::Deleted {
@@ -294,7 +294,7 @@ async fn replaced_build_events_cannot_change_or_finish_the_current_round() {
             assert_eq!(super::engine_key(&core, R), new);
             assert!(
                 core.current
-                    .as_ref()
+                    .live()
                     .expect("replacement")
                     .draw_calls
                     .is_empty()
@@ -416,12 +416,12 @@ fn unavailable_drawing_returns_a_fixed_durable_refusal_without_failing_the_run()
     .expect("ack");
     assert!(
         core.current
-            .as_ref()
+            .live()
             .expect("run stays active")
             .ending
             .is_none()
     );
-    assert!(core.current.as_ref().expect("run").draw_calls.is_empty());
+    assert!(core.current.live().expect("run").draw_calls.is_empty());
     core.drawing = crate::drawing::Drawing::default();
     assert_eq!(
         call(&mut core, "unavailable", &args(None)),
@@ -541,7 +541,7 @@ fn an_offered_draw_uses_real_scene_commits_then_waits_for_its_result_write() {
         [(id("model"), ToolOutput::Text("drawn: [s1, s2]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into()))]
     );
     assert_eq!(core.handle(ack), Ok(Vec::new()));
-    assert_eq!(core.current.as_ref().expect("run").steps, 0);
+    assert_eq!(core.current.live().expect("run").steps, 0);
 }
 
 #[test]
@@ -604,7 +604,7 @@ fn preflight_failure(third: Value, expected_error: &str) {
     }
     assert_eq!(commits, 0);
     assert_eq!(store.drawing_scenes().expect("no scene").scenes.len(), 0);
-    let run = core.current.as_ref().expect("current");
+    let run = core.current.live().expect("current");
     assert_eq!(run.answered.len(), 1);
     let ToolOutput::Text(text) = &run.answered[0].1 else {
         panic!("typed refusal, not bare Invalid");
@@ -628,7 +628,7 @@ fn a_preflight_refusal_spends_the_existing_repair_budget() {
             (Dispatch::Committing, Vec::new())
         );
     }
-    let answers = &core.current.as_ref().expect("run").answered;
+    let answers = &core.current.live().expect("run").answered;
     assert_eq!(answers.len(), 3);
     assert_eq!(
         answers[2].1,
@@ -709,7 +709,7 @@ fn retries_join_then_replay_and_changed_arguments_never_redraw() {
             Vec::new()
         )
     );
-    assert_eq!(core.current.as_ref().expect("run").answered.len(), 2);
+    assert_eq!(core.current.live().expect("run").answered.len(), 2);
     assert_eq!(
         store.drawing_scenes().expect("one scene").scenes[0]
             .log
@@ -723,7 +723,7 @@ fn model_and_mcp_ids_and_two_launches_never_share_a_reducer_call() {
     let mut core = offered(vec![T]);
     assert_eq!(call(&mut core, "same", &args(None)).0, Dispatch::Committing);
     for launch in [crate::bridge::LaunchId(1), crate::bridge::LaunchId(2)] {
-        core.current.as_mut().expect("run").mcp = Some(launch);
+        core.current.live_mut().expect("run").mcp = Some(launch);
         let mut effects = Vec::new();
         assert_eq!(
             core.tool_call(
@@ -739,7 +739,7 @@ fn model_and_mcp_ids_and_two_launches_never_share_a_reducer_call() {
             Dispatch::Committing
         );
     }
-    let calls = &core.current.as_ref().expect("run").draw_calls;
+    let calls = &core.current.live().expect("run").draw_calls;
     assert_eq!(calls.len(), 3);
     assert_eq!(
         calls
@@ -762,7 +762,7 @@ fn model_and_mcp_ids_and_two_launches_never_share_a_reducer_call() {
 /// still unspoken.
 fn spoken_with_a_tail(sources: Vec<ThreadId>) -> Coordinator {
     let mut core = offered(sources);
-    core.current.as_mut().expect("run").reply = Some(crate::voice::reply::Reply::new(
+    core.current.live_mut().expect("run").reply = Some(crate::voice::reply::Reply::new(
         R,
         24_000,
         kumochi_protocol::message::OutputGeneration(1),
@@ -893,7 +893,7 @@ fn source_deletion_rebuilds_an_items_only_round_held_by_drawing_without_finishin
         }),
         Ok(Vec::new())
     );
-    assert!(core.current.as_ref().expect("run").finishing);
+    assert!(core.current.live().expect("run").finishing);
     core.handle(Input::Delete {
         thread: source,
         after_turns: 1,
@@ -903,7 +903,7 @@ fn source_deletion_rebuilds_an_items_only_round_held_by_drawing_without_finishin
     let first = write(&mut core, &mut store, &lookup);
     let second = write(&mut core, &mut store, &first);
     let last = write(&mut core, &mut store, &second);
-    assert!(!core.current.as_ref().expect("run").finishing);
+    assert!(!core.current.live().expect("run").finishing);
     assert!(
         !last
             .iter()
@@ -1028,7 +1028,7 @@ fn a_late_drawing_result_cannot_answer_a_replacement_round_twice() {
             .iter()
             .any(|effect| matches!(effect, Effect::Store(StoreOp::RoundItems(_))))
     );
-    assert!(!core.current.as_ref().expect("run").finishing);
+    assert!(!core.current.live().expect("run").finishing);
     let rebuild = core
         .handle(Input::Deleted {
             thread: source,
@@ -1293,7 +1293,7 @@ fn sixty_six_records_complete_and_the_sixty_seventh_keeps_the_durable_prefix() {
             }
         ));
         assert_eq!(result.output, expected);
-        assert_eq!(core.current.as_ref().expect("run").answered.len(), 0);
+        assert_eq!(core.current.live().expect("run").answered.len(), 0);
         let outcome = store.commit_call(result).expect("durable result");
         assert_eq!(outcome, Committed::Done);
         core.handle(Input::CallCommitted {
@@ -1352,7 +1352,7 @@ fn an_inline_begin_is_refused_before_scene_writes_on_model_and_mcp_routes() {
         let scratch = Scratch::new(&format!("draw-tool-inline-{label}"));
         let mut store = store(&scratch);
         let mut core = offered(vec![T]);
-        core.current.as_mut().expect("run").mcp = Some(launch);
+        core.current.live_mut().expect("run").mcp = Some(launch);
         let (dispatch, effects) = invoke(&mut core, refused_caller.clone(), &inline);
         assert_eq!(dispatch, Dispatch::Committing);
         assert_eq!(effects, Vec::new());
@@ -1360,7 +1360,7 @@ fn an_inline_begin_is_refused_before_scene_writes_on_model_and_mcp_routes() {
         assert_eq!(store.drawing_scenes().expect("no scene").scenes.len(), 0);
         assert!(core.drawing.snapshot().scenes.is_empty());
         assert_eq!(
-            core.current.as_ref().expect("run").answered,
+            core.current.live().expect("run").answered,
             vec![(refused_caller.clone(), expected.clone())]
         );
         assert_eq!(
@@ -1394,7 +1394,7 @@ fn an_inline_begin_is_refused_before_scene_writes_on_model_and_mcp_routes() {
             Ok(Vec::new())
         );
         assert_eq!(
-            core.current.as_ref().expect("run").answered,
+            core.current.live().expect("run").answered,
             vec![
                 (refused_caller, expected.clone()),
                 (repair_caller, repaired.clone()),
@@ -1406,7 +1406,7 @@ fn an_inline_begin_is_refused_before_scene_writes_on_model_and_mcp_routes() {
 
 /// A granted send of the run already carried a picture of the screen to a `ChatGPT` model.
 fn sent_picture(core: &mut Coordinator) {
-    let current = core.current.as_mut().expect("run");
+    let current = core.current.live_mut().expect("run");
     current.pictured = true;
     current.sent_screen(
         "gpt-fixture",
@@ -1504,7 +1504,7 @@ fn an_mcp_screen_call_marks_the_run_s_picture_and_is_refused_without_one() {
         let scratch = Scratch::new(&format!("mcp-screen-{pictured}"));
         let mut store = store(&scratch);
         let mut core = offered(vec![T]);
-        core.current.as_mut().expect("run").mcp = Some(launch);
+        core.current.live_mut().expect("run").mcp = Some(launch);
         if pictured {
             sent_picture(&mut core);
         }
@@ -1585,7 +1585,7 @@ fn a_run_that_took_up_a_screen_picture_stores_its_items_without_boxes_whatever_w
             sent_picture(&mut core);
         }
         if case == "another display" {
-            let current = core.current.as_mut().expect("run");
+            let current = core.current.live_mut().expect("run");
             let Some(crate::context::Screen::Picture(_, _, geometry)) = current.screen_mut() else {
                 panic!("the picture");
             };
@@ -1967,7 +1967,7 @@ fn a_held_refusal_of_its_last_step_is_redrawn_in_the_same_run() {
         answer(&mut core, &mut store, &drawn),
         ToolOutput::Text("drawn: [t1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into())
     );
-    assert_eq!(core.current.as_ref().expect("the same run").id, R);
+    assert_eq!(core.current.live().expect("the same run").id, R);
     assert_eq!(core.handle(Input::ReadyWait), Ok(Vec::new()));
 }
 
@@ -2121,7 +2121,7 @@ fn stale_drawing_handoff_commits_and_answers_ended_without_drawing() {
     let expected = ToolOutput::Error(ToolError::Ended);
     assert_eq!(answer(&mut core, &mut store, &effects), expected);
     assert_eq!(
-        core.current.as_ref().expect("current").answered,
+        core.current.live().expect("current").answered,
         vec![(
             Caller::Model {
                 run: R,
@@ -2179,7 +2179,7 @@ fn empty_truncated_and_mistyped_envelopes_refuse_through_the_draw_tool() {
                     .any(|effect| matches!(effect, Effect::Store(StoreOp::CommitCall(_)))),
                 "{name}: rejected envelope does not write a ledger row"
             );
-            let run = core.current.as_ref().expect("current");
+            let run = core.current.live().expect("current");
             assert_eq!(run.answered.len(), 1, "{name}");
             run.answered[0].1.clone()
         };
