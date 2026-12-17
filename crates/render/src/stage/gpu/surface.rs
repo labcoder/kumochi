@@ -70,6 +70,8 @@ pub struct Surface {
     raw: Option<wgpu::Surface<'static>>,
     samples: wgpu::TextureView,
     size: [u32; 2],
+    /// The hold line's coverage.
+    mask: super::Mask,
     bytes: u64,
     pin: Pin,
 }
@@ -112,9 +114,9 @@ pub enum Released {
 
 impl Gpu {
     /// A surface on `visual` of `size` pixels, presenting first in first out a frame behind
-    /// the compositor and charged 24 bytes a pixel. No image is ever asked of one whose
-    /// configure failed: it is dropped here, or forgotten with its device pinned when the device
-    /// is gone, never acquired, viewed or submitted to.
+    /// the compositor and charged 24 bytes a pixel: four samples and two buffers. No image is
+    /// ever asked of one whose configure failed: it is dropped here, or forgotten with its
+    /// device pinned when the device is gone, never acquired, viewed or submitted to.
     ///
     /// # Errors
     /// [`GpuFailure::Poisoned`]; [`GpuFailure::Lost`]; [`GpuFailure::Size`] for a zero side
@@ -155,6 +157,14 @@ impl Gpu {
             return Err(GpuFailure::NoDevice);
         }
         self.reserve(bytes)?;
+        let (mask, mask_bytes) = match self.mask(size) {
+            Ok(made) => made,
+            Err(failure) => {
+                self.budget.refund(bytes);
+                return Err(failure);
+            }
+        };
+        let bytes = bytes + mask_bytes;
         self.hand();
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -203,6 +213,7 @@ impl Gpu {
             raw: Some(surface),
             samples,
             size,
+            mask,
             bytes,
             pin: self.pin.clone(),
         })
@@ -274,8 +285,12 @@ impl Gpu {
             hook(&self.device);
             let texture = &image.texture.as_ref()?.texture;
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let (encoder, drawn) =
-                self.encode(&surface.samples, &view, frame, pictures, built, done);
+            let attached = super::draw::Attached {
+                samples: &surface.samples,
+                resolve: &view,
+                mask: &surface.mask,
+            };
+            let (encoder, drawn) = self.encode(attached, frame, pictures, built, done);
             Some((encoder.finish(), drawn))
         });
         let seen = self.seen(&prepared);

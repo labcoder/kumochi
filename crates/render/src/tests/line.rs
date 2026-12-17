@@ -7,7 +7,7 @@ use kumochi_shell_core::voice::line::{CORE, EDGE, PINK, WHITE};
 
 use super::painter::{presenter_of, shown_host};
 use crate::{
-    Event, FrameBuf, Line, LineAck, Mesh, Painter, Renderer, Report,
+    Event, FrameBuf, Line, LineAck, Mesh, Painter, Piece, Renderer, Report,
     limits::{FRAME_BUFFERS, PICTURES, ROUND_POINTS, ROUND_WIDTH},
     stage::{HOLD_LINE, LineBuf},
 };
@@ -158,7 +158,7 @@ fn every_frame_carries_the_line_and_only_a_change_moves_it_and_owes_a_frame() {
                 outcomes: [None; PICTURES],
                 taken: None,
                 tick: None,
-                line: Some(LineAck {
+                line: Some(LineAck::Drawn {
                     revision: 1,
                     now: NOW + 100,
                 }),
@@ -188,6 +188,121 @@ fn every_frame_carries_the_line_and_only_a_change_moves_it_and_owes_a_frame() {
         painter.owed(),
         "a changed line owes a frame once the last is shown"
     );
+}
+
+/// The shown line follows only a receipt from a frame that still stands, and a blank or empty
+/// one clears or frees it: a release carries what the user saw, never ink a stale, refused,
+/// deferred or retired frame named, and a refused line goes out again.
+/// Mutation: acknowledge before the fence, keep the line on a blank frame, or keep it once the
+/// host is lost.
+#[test]
+fn a_line_receipt_counts_only_from_a_frame_that_still_stands() {
+    let drawn: Ack = |revision| {
+        Some(LineAck::Drawn {
+            revision,
+            now: NOW + 100,
+        })
+    };
+    let blank: Ack = |revision| Some(LineAck::Blank { revision });
+    let cases: [Case; 7] = [
+        (
+            "a standing frame",
+            |_, _| {},
+            drawn,
+            Some(POINTS.to_vec()),
+            true,
+        ),
+        ("a blank frame", |_, _| {}, blank, None, true),
+        (
+            "a refused line",
+            |_, _| {},
+            |_| {
+                Some(LineAck::Drawn {
+                    revision: 99,
+                    now: NOW,
+                })
+            },
+            None,
+            false,
+        ),
+        (
+            "an old connection",
+            |painter, _| painter.reconnect(),
+            drawn,
+            None,
+            false,
+        ),
+        (
+            "a frame behind the fence",
+            |painter, host| painter.hidden(host),
+            drawn,
+            None,
+            false,
+        ),
+        (
+            "a retired host",
+            |painter, host| {
+                painter.retire(host, std::time::Instant::now());
+            },
+            blank,
+            None,
+            true,
+        ),
+        (
+            "a frame with no line in it",
+            |_, _| {},
+            |_| None,
+            None,
+            true,
+        ),
+    ];
+    for (what, before, ack, want, next) in cases {
+        assert_eq!(receipt(before, ack), (want, next), "{what}");
+    }
+}
+
+type Before = fn(&mut Painter, crate::HostId);
+type Ack = fn(u64) -> Option<LineAck>;
+type Case = (&'static str, Before, Ack, Option<Vec<[f32; 2]>>, bool);
+
+/// One painted frame's receipt answered by `ack` after `before` touches the painter: the shown
+/// line after it, and whether the next line goes.
+fn receipt(before: Before, ack: Ack) -> (Option<Vec<[f32; 2]>>, bool) {
+    let (_presenter, frames, now) = presenter_of(vec![(LIVE, vec![rect("old")])]);
+    let (renderer, inbox) = Renderer::linked(|| {});
+    let mut painter = Painter::with(renderer);
+    shown_host(&mut painter, &inbox, &frames, now);
+    painter.set_line(Some(line()));
+    assert!(
+        painter.paint(&frames.borrow(), now).submitted,
+        "a frame goes"
+    );
+    let frame = inbox.frame().expect("a frame is queued");
+    let revision = frame.buf.line().revision();
+    before(&mut painter, frame.host);
+    let report = Report::Frame {
+        host: frame.host,
+        submission: frame.id,
+        at: now,
+        outcomes: [None; PICTURES],
+        taken: None,
+        tick: None,
+        line: ack(revision),
+    };
+    painter.take(
+        Event::frame(&inbox, report, frame.buf, frame.input),
+        &frames.borrow(),
+        now,
+    );
+    let shown = painter.shown_line().map(|line| line.points.to_vec());
+    painter.set_line(Some(Line {
+        points: &POINTS[..2],
+        born: &BORN[..2],
+        now: NOW,
+        width: 4.0,
+        fade: fade(),
+    }));
+    (shown, painter.owed())
 }
 
 #[test]
@@ -284,6 +399,133 @@ fn no_debug_output_carries_the_line_s_points() {
     }
 }
 
+/// Along a straight run the edge keeps exactly the samples the core does not cover: its mask
+/// is signed across the path, so the interpolation crosses zero on it and reads within one
+/// exactly under the core. A cap's fan and a join's miter carry every vertex at a radius, which
+/// no linear mask can name the core's shape with: those wait on the attachment ruling.
+/// Mutation: drop the side's sign, so every vertex of the edge reads positive.
+#[test]
+fn the_edge_keeps_exactly_the_samples_the_core_does_not_cover() {
+    let paths = [vec![[1.0, 4.0], [8.0, 4.0]]];
+    let width = 4.0;
+    let core_half = width * CORE / EDGE / 2.0;
+    let edge_half = width / 2.0;
+    for path in paths {
+        let born = vec![0; path.len()];
+        let mut mesh = Mesh::new();
+        mesh.hold_line(&path, &born, width)
+            .expect("the line builds");
+        let edge = u32::try_from(
+            mesh.pieces()
+                .iter()
+                .position(Piece::under_core)
+                .expect("the edge is the piece drawn under the core"),
+        )
+        .expect("a piece index");
+        // The path's own span: its caps are where the edge's fan cannot be masked, which the
+        // attachment ruling covers.
+        let (low, high) = path.iter().fold(
+            ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]),
+            |(lo, hi), at| {
+                (
+                    [lo[0].min(at[0]), lo[1].min(at[1])],
+                    [hi[0].max(at[0]), hi[1].max(at[1])],
+                )
+            },
+        );
+        let mut checked = 0;
+        let mut y = low[1] - edge_half;
+        while y <= high[1] + edge_half {
+            let mut x = low[0];
+            while x <= high[0] {
+                let at = [x, y];
+                let away = distance(at, &path);
+                let end = |point: [f32; 2]| (at[0] - point[0]).hypot(at[1] - point[1]);
+                let near_end = path.iter().any(|point| end(*point) < edge_half);
+                // The edge's cap fans carry every vertex at the edge's radius, so no linear
+                // mask can name the core's disc there: the attachment ruling covers them.
+                if !near_end && (away - core_half).abs() > 0.05 {
+                    for mask in masks(&mesh, edge, at) {
+                        assert_eq!(
+                            mask.abs() <= 1.0,
+                            away <= core_half,
+                            "{at:?} is {away} from the path, masked {mask}"
+                        );
+                        checked += 1;
+                    }
+                }
+                x += 0.25;
+            }
+            y += 0.25;
+        }
+        assert!(checked > 40, "enough samples were covered: {checked}");
+        assert!(edge_half > core_half);
+    }
+}
+
+/// The edge's masks at `at`: one for each triangle of piece `edge` covering it, interpolated
+/// as the shader interpolates them.
+fn masks(mesh: &Mesh, edge: u32, at: [f32; 2]) -> Vec<f32> {
+    mesh.indices()
+        .chunks(3)
+        .filter_map(|triangle| {
+            let [a, b, c] = <[u32; 3]>::try_from(triangle)
+                .ok()?
+                .map(|corner| &mesh.vertices()[usize::try_from(corner).expect("an index")]);
+            if [a, b, c].iter().any(|vertex| vertex.piece != edge) {
+                return None;
+            }
+            interpolate(
+                [a, b, c].map(|vertex| vertex.at),
+                [a, b, c].map(|vertex| vertex.reveal),
+                at,
+            )
+        })
+        .collect()
+}
+
+/// `values` at the corners `corners` of the triangle, linearly at `at`; none outside it.
+fn interpolate(corners: [[f32; 2]; 3], values: [f32; 3], at: [f32; 2]) -> Option<f32> {
+    let [first, second, third] = corners;
+    let [to_second, to_third, to_at] = [
+        [second[0] - first[0], second[1] - first[1]],
+        [third[0] - first[0], third[1] - first[1]],
+        [at[0] - first[0], at[1] - first[1]],
+    ];
+    let area = to_second[0] * to_third[1] - to_third[0] * to_second[1];
+    if area == 0.0 {
+        return None;
+    }
+    let second_share = (to_at[0] * to_third[1] - to_third[0] * to_at[1]) / area;
+    let third_share = (to_second[0] * to_at[1] - to_at[0] * to_second[1]) / area;
+    let first_share = 1.0 - second_share - third_share;
+    let shares = [first_share, second_share, third_share];
+    shares.iter().all(|share| *share >= 0.0).then(|| {
+        shares
+            .iter()
+            .zip(values)
+            .map(|(share, value)| share * value)
+            .sum()
+    })
+}
+
+/// How far `at` is from `path`, its ends round.
+fn distance(at: [f32; 2], path: &[[f32; 2]]) -> f32 {
+    path.windows(2)
+        .map(|pair| {
+            let [a, b] = [pair[0], pair[1]];
+            let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+            let length = dx * dx + dy * dy;
+            let t = if length == 0.0 {
+                0.0
+            } else {
+                (((at[0] - a[0]) * dx + (at[1] - a[1]) * dy) / length).clamp(0.0, 1.0)
+            };
+            (at[0] - (a[0] + dx * t)).hypot(at[1] - (a[1] + dy * t))
+        })
+        .fold(f32::INFINITY, f32::min)
+}
+
 #[cfg(windows)]
 mod device {
     use kumochi_protocol::message::SceneId;
@@ -294,9 +536,9 @@ mod device {
     };
 
     use crate::{
-        BatchLease, BuildInput, Drawn, Gpu, GpuFailure, Line, Mesh, Outcome, RenderCache,
+        BatchLease, BuildInput, Drawn, Gpu, GpuFailure, Line, LineAck, Mesh, Outcome, RenderCache,
         RequestId, View,
-        limits::{PICTURES, ROUND_POINTS, ROUND_WIDTH},
+        limits::{LINE_PIECES, PICTURES, ROUND_POINTS, ROUND_WIDTH},
         stage::{Control, FrameBuf, LineBuf, Step},
         tests::{
             build, cache, filler, filler_for,
@@ -355,9 +597,19 @@ mod device {
             assert_eq!(listed, Ok(true));
         }
         // Fresh ink, born a moment into the hold: at the slot's clock its age is 0.
-        mesh.hold_line(&[[0.0, 4.0], [8.0, 4.0]], &[100, 100], 4.0)
+        let points = [[0.0, 4.0], [8.0, 4.0]];
+        let born = [100, 100];
+        mesh.hold_line(&points, &born, 4.0)
             .expect("the line builds");
-        gpu.write_line(&mesh, 1, 100).expect("the line is written");
+        let mut line = LineBuf::with_capacity(ROUND_POINTS);
+        line.set(Some(Line {
+            points: &points,
+            born: &born,
+            now: 100,
+            width: 4.0,
+            fade: super::fade(),
+        }));
+        gpu.write_line(&mesh, &line).expect("the line is written");
         let target = gpu.target(8, 8).expect("a target");
         let view = View {
             origin: [0.0, 0.0],
@@ -411,8 +663,6 @@ mod device {
         let born = [250, 250, 250];
         mesh.hold_line(&points, &born, 4.0)
             .expect("the line builds");
-        gpu.write_line(&mesh, 1, 1_000)
-            .expect("the line is written");
         let mut line = LineBuf::with_capacity(ROUND_POINTS);
         line.set(Some(Line {
             points: &points,
@@ -421,6 +671,7 @@ mod device {
             width: 4.0,
             fade: super::fade(),
         }));
+        gpu.write_line(&mesh, &line).expect("the line is written");
         let mut buf = FrameBuf::new();
         buf.set_line(&line);
         let target = gpu.target(8, 8).expect("a target");
@@ -448,6 +699,106 @@ mod device {
         gpu.release_target(target).expect("its own target");
     }
 
+    /// A refused upload claims nothing and the next line is written at once: the slot forgets
+    /// the revision it never drew.
+    /// Mutation: keep the revision on a refused write.
+    #[test]
+    fn a_refused_upload_claims_nothing_and_the_next_line_is_written() {
+        let _one_at_a_time = shared();
+        let mut gpu = software(BUDGET);
+        let paint = Paint {
+            rgb: Rgb::try_from(0xFF_00_00).expect("fixture colour"),
+            opacity: 1.0,
+        };
+        let bordered = || Prim::Rect {
+            rect: Rect {
+                origin: Vec2::new(0.0, 0.0),
+                size: Vec2::new(8.0, 8.0),
+            },
+            radius: 0.0,
+            fill: Some(paint),
+            border: Some((paint, 1.0)),
+        };
+        let mut mesh = Mesh::new();
+        let view = cache(43, 1, &[bordered(), bordered()]);
+        build(&mut BuildInput::new(), &mut mesh, &view).expect("it builds");
+        assert!(
+            mesh.pieces().len() > LINE_PIECES,
+            "more pieces than the line's slot holds"
+        );
+        let points = [[0.0, 4.0], [8.0, 4.0]];
+        let born = [0, 0];
+        let mut line = LineBuf::with_capacity(ROUND_POINTS);
+        line.set(Some(Line {
+            points: &points,
+            born: &born,
+            now: 0,
+            width: 4.0,
+            fade: super::fade(),
+        }));
+        assert_eq!(gpu.write_line(&mesh, &line), Err(GpuFailure::Budget));
+        assert_eq!(gpu.line_ack(), None, "a refused upload claims nothing");
+        mesh.hold_line(&points, &born, 4.0)
+            .expect("the line builds");
+        assert_eq!(gpu.write_line(&mesh, &line), Ok(()));
+        assert_eq!(
+            gpu.line_ack(),
+            Some(LineAck::Drawn {
+                revision: line.revision(),
+                now: 0
+            })
+        );
+    }
+
+    /// A crossing keeps the strongest ink, not the first drawn: a fresh leg crosses an old one
+    /// and the pixel is the old, stronger leg's, equal to a stretch of it alone. First-hit would
+    /// keep the fresh one, drawn first.
+    /// Mutation: keep the first fragment at a sample, as a stencil does.
+    #[test]
+    fn a_crossing_keeps_the_strongest_ink_of_its_two_legs() {
+        let _one_at_a_time = shared();
+        let mut gpu = software(BUDGET);
+        let mut mesh = Mesh::new();
+        // An X: the first leg is fresh and the second old, and they cross in the middle.
+        let points = [[1.0, 4.0], [7.0, 7.0], [1.0, 7.0], [7.0, 4.0]];
+        // 1,400 ms into the hold: the first leg is 1,400 ms old, the second 200.
+        let born = [0, 0, 1_200, 1_200];
+        mesh.hold_line(&points, &born, 4.0)
+            .expect("the line builds");
+        let mut line = LineBuf::with_capacity(ROUND_POINTS);
+        line.set(Some(Line {
+            points: &points,
+            born: &born,
+            now: 1_400,
+            width: 4.0,
+            fade: super::fade(),
+        }));
+        gpu.write_line(&mesh, &line).expect("the line is written");
+        let mut buf = FrameBuf::new();
+        buf.set_line(&line);
+        let target = gpu.target(8, 8).expect("a target");
+        let view = View {
+            origin: [0.0, 0.0],
+            scale: 1.0,
+        };
+        assert_eq!(
+            gpu.draw(&target, &buf, None, &[], view),
+            Ok(Drawn {
+                drawn: 0,
+                empty: 0,
+                unbuilt: 0
+            })
+        );
+        let pixels = gpu.read(&target);
+        // The crossing at (4, 5.5), and one pixel on each leg alone.
+        let crossing = pixels[5 * 8 + 4];
+        let old = pixels[6 * 8 + 2];
+        let fresh = pixels[4 * 8 + 2];
+        assert_eq!(crossing, old, "the crossing is the stronger leg's ink");
+        assert_ne!(crossing, fresh, "not the leg drawn first");
+        gpu.release_target(target).expect("its own target");
+    }
+
     #[test]
     fn the_line_s_slot_is_charged_once_at_open_and_holds_a_line_at_the_round_caps() {
         let _one_at_a_time = shared();
@@ -462,10 +813,19 @@ mod device {
                 ]
             })
             .collect();
+        let born = vec![0; ROUND_POINTS];
         let mut mesh = Mesh::new();
-        mesh.hold_line(&zigzag, &vec![0; ROUND_POINTS], ROUND_WIDTH)
+        mesh.hold_line(&zigzag, &born, ROUND_WIDTH)
             .expect("a line at the caps builds");
-        gpu.write_line(&mesh, 1, 0).expect("and fits the slot");
+        let mut line = LineBuf::with_capacity(ROUND_POINTS);
+        line.set(Some(Line {
+            points: &zigzag,
+            born: &born,
+            now: 0,
+            width: ROUND_WIDTH,
+            fade: super::fade(),
+        }));
+        gpu.write_line(&mesh, &line).expect("and fits the slot");
         assert_eq!(
             (gpu.line_len(), gpu.charged()),
             (u32::try_from(mesh.indices().len()).expect("indices"), OPEN),
@@ -568,8 +928,11 @@ mod device {
             "a clock-only change rebuilds nothing"
         );
         assert_eq!(
-            ack.map(|ack| (ack.revision, ack.now)),
-            Some((1, super::NOW + 500)),
+            ack,
+            Some(LineAck::Drawn {
+                revision: 1,
+                now: super::NOW + 500
+            }),
             "the slot keeps its revision and draws at the new clock"
         );
     }

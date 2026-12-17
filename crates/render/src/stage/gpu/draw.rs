@@ -4,9 +4,11 @@
 
 use std::{fmt, mem::size_of};
 
-use super::{Built, FORMAT, Gpu, GpuFailure, SAMPLES, Target, bytes, channels, label, scoped};
+use super::{
+    Built, FORMAT, Gpu, GpuFailure, Mask, SAMPLES, Target, bytes, channels, label, scoped,
+};
 use crate::limits::{DASH, HALO, STAGE_RECORDS};
-use crate::stage::{FrameBuf, Picture, Record};
+use crate::stage::{FrameBuf, Picture, Record, mesh::HOLD_LINE};
 
 /// Words per encoded record: four rows of four.
 const RECORD_WORDS: usize = 16;
@@ -70,6 +72,15 @@ pub struct View {
     pub scale: f32,
 }
 
+/// What a pass draws into: the target's samples, the view they resolve into, and the hold
+/// line's coverage mask.
+#[derive(Clone, Copy)]
+pub(super) struct Attached<'a> {
+    pub samples: &'a wgpu::TextureView,
+    pub resolve: &'a wgpu::TextureView,
+    pub mask: &'a Mask,
+}
+
 /// Where the drawing is looked at from is the drawing's: nothing.
 impl fmt::Debug for View {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -126,8 +137,12 @@ impl Gpu {
         self.stage_records(first, records, view, target.size())?;
         self.stage_line(target.size())?;
         let done = self.submitted + 1;
-        let (encoder, drawn) =
-            self.encode(&target.samples, &target.view, frame, pictures, built, done);
+        let attached = Attached {
+            samples: &target.samples,
+            resolve: &target.view,
+            mask: &target.mask,
+        };
+        let (encoder, drawn) = self.encode(attached, frame, pictures, built, done);
         target.held.last.set(done);
         self.submit(Some(encoder))?;
         Ok(drawn)
@@ -171,18 +186,25 @@ impl Gpu {
         Ok(pictures)
     }
 
-    /// One pass that clears `samples` and resolves into `resolve`, each record of `pictures`
-    /// drawing its range from the one of `built` of its picture's geometry, marked read by
-    /// submission `done`.
+    /// The mask pass, when the line draws, then one pass that clears the target and resolves
+    /// into its view: each record of `pictures` draws its range from the one of `built` of its
+    /// picture's geometry, marked read by submission `done`, and the line's coverage composites
+    /// over them last.
     pub(super) fn encode(
         &self,
-        samples: &wgpu::TextureView,
-        resolve: &wgpu::TextureView,
+        attached: Attached<'_>,
         frame: &FrameBuf,
         pictures: &[Picture],
         built: &[&Built],
         done: u64,
     ) -> (wgpu::CommandEncoder, Drawn) {
+        let Attached {
+            samples,
+            resolve,
+            mask,
+        } = attached;
+        let boxed = self.line_box(mask);
+        let draws_line = self.line.len > 0 && boxed[2] > 0 && boxed[3] > 0;
         let of = |picture: &Picture| {
             built
                 .iter()
@@ -192,6 +214,10 @@ impl Gpu {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        if draws_line {
+            self.stage_cover(mask, boxed);
+            self.cover_mask(&mut encoder, mask, boxed);
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
@@ -246,14 +272,77 @@ impl Gpu {
                     drawn.empty += 1;
                 }
             }
-            if self.line.len > 0 {
-                pass.set_bind_group(0, &self.line.bind, &[]);
-                pass.set_vertex_buffer(0, self.line.vertices.slice(..));
-                pass.set_index_buffer(self.line.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..self.line.len, 0, LINE_AT..LINE_AT + 1);
+            if draws_line {
+                pass.set_pipeline(&self.composite);
+                pass.set_bind_group(0, &mask.cover, &[]);
+                pass.set_scissor_rect(boxed[0], boxed[1], boxed[2], boxed[3]);
+                pass.draw(0..3, 0..1);
             }
         }
         (encoder, drawn)
+    }
+
+    /// One mask pass: the line's mesh into `mask`, the core in R and the rim in G, scissored to
+    /// the box, keeping the strongest of each.
+    fn cover_mask(&self, encoder: &mut wgpu::CommandEncoder, mask: &Mask, boxed: [u32; 4]) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &mask.view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.mask);
+        pass.set_bind_group(0, &self.line.bind, &[]);
+        pass.set_vertex_buffer(0, self.line.vertices.slice(..));
+        pass.set_index_buffer(self.line.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_scissor_rect(boxed[0], boxed[1], boxed[2], boxed[3]);
+        pass.draw_indexed(0..self.line.len, 0, LINE_AT..LINE_AT + 1);
+    }
+
+    /// The mask's box in target pixels: the line's ink extent, the mask's size wide, kept
+    /// inside the target.
+    fn line_box(&self, mask: &Mask) -> [u32; 4] {
+        let [width, height] = mask.image;
+        let [mask_width, mask_height] = mask.size;
+        let [x0, y0, x1, y1] = self.line.span;
+        let origin = [
+            x0.floor()
+                .clamp(0.0, side(width.saturating_sub(mask_width))),
+            y0.floor()
+                .clamp(0.0, side(height.saturating_sub(mask_height))),
+        ];
+        let size = [
+            (x1.ceil() - origin[0]).clamp(0.0, side(mask_width)),
+            (y1.ceil() - origin[1]).clamp(0.0, side(mask_height)),
+        ];
+        [origin[0], origin[1], size[0], size[1]].map(pixel)
+    }
+
+    /// Stages the composite's uniform: the mask's box, the core's colour and the rim's.
+    fn stage_cover(&self, mask: &Mask, boxed: [u32; 4]) {
+        let [x, y, width, height] = boxed.map(side);
+        let [core, rim] = HOLD_LINE.map(|(rgb, _)| {
+            let [red, green, blue] = channels(rgb);
+            [red, green, blue, 1.0]
+        });
+        let words = [
+            x, y, width, height, core[0], core[1], core[2], core[3], rim[0], rim[1], rim[2], rim[3],
+        ];
+        let mut bytes = [0u8; COVER_WORDS * 4];
+        for (slot, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+            slot.copy_from_slice(&word.to_le_bytes());
+        }
+        self.queue.write_buffer(&mask.box_words, 0, &bytes);
     }
 
     /// Stages the hold line's record for an image of `image` pixels while the line draws. Its
@@ -321,6 +410,28 @@ fn whole(millis: u32) -> u32 {
     (millis as f32).to_bits()
 }
 
+/// Words the composite's uniform holds: the mask's box, the core's colour, the rim's.
+const COVER_WORDS: usize = 12;
+
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a target's pixel counts stay far under the integers f32 holds exactly"
+)]
+fn side(pixels: u32) -> f32 {
+    pixels as f32
+}
+
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped to a target's pixel count, which u32 holds"
+)]
+fn pixel(at: f32) -> u32 {
+    at as u32
+}
+
 /// A record as the shader reads it: its pose taken to clip space through `view` and the
 /// target's size, the origin subtracted once and then scaled; opacity, reveal and dash phase;
 /// whether there is a colour override, the target's size for placing labels, and the override.
@@ -360,17 +471,20 @@ fn record_words(record: &Record, view: View, [width, height]: [u32; 2]) -> [u32;
     .map(f32::to_bits)
 }
 
-/// The record buffer, its bind group layout, the pipeline every geometry draws with and the
-/// one every label draws with.
-pub(super) fn pipeline(
-    device: &wgpu::Device,
-    records_bytes: u64,
-) -> (
-    wgpu::Buffer,
-    wgpu::BindGroupLayout,
-    wgpu::RenderPipeline,
-    label::Labels,
-) {
+/// What every geometry draws with: the record buffer, its layout, the ink pipeline, the mask
+/// pipeline that keeps the hold line's coverage, the composite's layout and pipeline, and the
+/// labels' pipeline.
+pub(super) struct Pipelines {
+    pub records: wgpu::Buffer,
+    pub layout: wgpu::BindGroupLayout,
+    pub ink: wgpu::RenderPipeline,
+    pub mask: wgpu::RenderPipeline,
+    pub cover: wgpu::BindGroupLayout,
+    pub composite: wgpu::RenderPipeline,
+    pub labels: label::Labels,
+}
+
+pub(super) fn pipeline(device: &wgpu::Device, records_bytes: u64) -> Pipelines {
     let records = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: records_bytes,
@@ -412,18 +526,26 @@ pub(super) fn pipeline(
         constants: &constants,
         zero_initialize_workgroup_memory: false,
     };
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let corners = [wgpu::VertexBufferLayout {
+        array_stride: VERTEX_STRIDE,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &CORNERS,
+    }];
+    let target = |format, blend| {
+        Some(wgpu::ColorTargetState {
+            format,
+            blend: Some(blend),
+            write_mask: wgpu::ColorWrites::ALL,
+        })
+    };
+    let ink = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: None,
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
             module: &shader,
             entry_point: Some("vertex"),
             compilation_options: options(),
-            buffers: &[wgpu::VertexBufferLayout {
-                array_stride: VERTEX_STRIDE,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &CORNERS,
-            }],
+            buffers: &corners,
         },
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: None,
@@ -435,17 +557,171 @@ pub(super) fn pipeline(
             module: &shader,
             entry_point: Some("fragment"),
             compilation_options: options(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: FORMAT,
-                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: &[target(
+                FORMAT,
+                wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+            )],
         }),
         multiview_mask: None,
         cache: None,
     });
+    let (mask, cover, composite) = coverage(device, &shader, &pipeline_layout, &constants);
     let labels = label::pipeline(device, &layout, &shader, options);
-    (records, layout, pipeline, labels)
+    Pipelines {
+        records,
+        layout,
+        ink,
+        mask,
+        cover,
+        composite,
+        labels,
+    }
+}
+
+/// The line's coverage: the mask pipeline, and the composite's layout and pipeline that
+/// resolves it once a sample.
+fn coverage(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    pipeline_layout: &wgpu::PipelineLayout,
+    constants: &[(&str, f64)],
+) -> (
+    wgpu::RenderPipeline,
+    wgpu::BindGroupLayout,
+    wgpu::RenderPipeline,
+) {
+    let options = || wgpu::PipelineCompilationOptions {
+        constants,
+        zero_initialize_workgroup_memory: false,
+    };
+    let corners = [wgpu::VertexBufferLayout {
+        array_stride: VERTEX_STRIDE,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &CORNERS,
+    }];
+    let target = |format, blend| {
+        Some(wgpu::ColorTargetState {
+            format,
+            blend: Some(blend),
+            write_mask: wgpu::ColorWrites::ALL,
+        })
+    };
+    // The coverage mask keeps the strongest of each channel: max ignores the factors.
+    let keep = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Max,
+    };
+    let mask = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: Some(pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vertex"),
+            compilation_options: options(),
+            buffers: &corners,
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState {
+            count: SAMPLES,
+            ..Default::default()
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("mask"),
+            compilation_options: options(),
+            targets: &[target(
+                wgpu::TextureFormat::Rg8Unorm,
+                wgpu::BlendState {
+                    color: keep,
+                    alpha: keep,
+                },
+            )],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let cover = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: true,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ],
+    });
+    let composite = composited(device, shader, &cover, constants);
+    (mask, cover, composite)
+}
+
+/// The composite's pipeline: a triangle over the screen, scissored to the mask's box, one
+/// resolved ink a sample.
+fn composited(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    cover: &wgpu::BindGroupLayout,
+    constants: &[(&str, f64)],
+) -> wgpu::RenderPipeline {
+    let options = || wgpu::PipelineCompilationOptions {
+        constants,
+        zero_initialize_workgroup_memory: false,
+    };
+    let cover_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(cover)],
+        immediate_size: 0,
+    });
+    let target = |format, blend| {
+        Some(wgpu::ColorTargetState {
+            format,
+            blend: Some(blend),
+            write_mask: wgpu::ColorWrites::ALL,
+        })
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: Some(&cover_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("cover_vertex"),
+            compilation_options: options(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState {
+            count: SAMPLES,
+            ..Default::default()
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("cover_fragment"),
+            compilation_options: options(),
+            targets: &[target(
+                FORMAT,
+                wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+            )],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// A geometry's bind group: the shared records and its own pieces.

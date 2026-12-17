@@ -132,6 +132,51 @@ fn fragment(s: Sample) -> @location(0) vec4<f32> {
     return vec4(color.xyz * alpha, alpha);
 }
 
+// The hold line's coverage, for the mask: the core's ink in R and the rim's in G, max-blended,
+// so any number of fragments at a sample leave the strongest of each. Nothing is discarded:
+// the whole rim footprint is kept, and a fragment that draws nothing carries zero.
+@fragment
+fn mask(s: Sample) -> @location(0) vec2<f32> {
+    let r = records[s.record];
+    let piece = pieces[s.piece];
+    let alpha = clamp(piece.color.w * r.place.z * s.fade, 0.0, 1.0);
+    if (piece.flags & UNDER) != 0u {
+        return vec2(0.0, alpha);
+    }
+    return vec2(alpha, 0.0);
+}
+
+// The mask's box in target pixels, then the core's colour and the rim's, premultiplied.
+struct Cover {
+    box: vec4<f32>,
+    core: vec4<f32>,
+    rim: vec4<f32>,
+}
+
+@group(0) @binding(0) var coverage: texture_multisampled_2d<f32>;
+@group(0) @binding(1) var<uniform> cover: Cover;
+
+// One triangle over the screen: the mask's box is the scissor.
+@vertex
+fn cover_vertex(@builtin(vertex_index) at: u32) -> @builtin(position) vec4<f32> {
+    return vec4(f32(at & 1u) * 4.0 - 1.0, f32(at >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+
+// One composite a sample: the strongest core if the core covers it, otherwise the strongest
+// rim, so two partial layers never add up. The pass's resolve averages the samples after.
+@fragment
+fn cover_fragment(
+    @builtin(position) at: vec4<f32>,
+    @builtin(sample_index) sample: u32,
+) -> @location(0) vec4<f32> {
+    let pixel = vec2<i32>(at.xy) - vec2<i32>(cover.box.xy);
+    let ink = textureLoad(coverage, pixel, sample);
+    if ink.r > 0.0 {
+        return cover.core * ink.r;
+    }
+    return cover.rim * ink.g;
+}
+
 // cell: x and y, then width and height, as u16 pairs; anchor: the first baseline's leftmost ink
 // in primitive space; origin: that ink's column and the baseline's row in the cell, a u16 pair;
 // alpha: the label's opacity; recolour: 1 when an override recolours it; ink: its 0xRRGGBB;

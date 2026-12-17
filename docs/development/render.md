@@ -229,8 +229,9 @@ platform module names (`platform::BACKEND`). Only the stage side names wgpu.
   as above; one from another device is handed back unreleased, so its own device can still take
   it. A `Built` dropped instead keeps both for the device's life.
 - **Targets.** A `Target` is a 4x multisampled `Bgra8Unorm` texture resolved into a
-  single-sampled one, as GPUI's Windows renderer draws paths, and a 4x multisampled `Stencil8`
-  the hold line draws through. It charges all three: 24 bytes a pixel.
+  single-sampled one, as GPUI's Windows renderer draws paths, and the hold line's coverage
+  mask beside it (below). It charges 20 bytes a pixel for the two: 16 for the four samples and
+  4 for the resolve, and the mask's 8 a pixel on top, as much of it as the budget leaves.
   It is provisional, as a `Built` is, and a draw of a frame with no records stages no write
   that could notice a loss.
   `Gpu::release_target` gives the charge back as above, at once when no draw used it; one from
@@ -1618,11 +1619,17 @@ flowchart LR
   `write_line` only queues writes of the used part, so no mesh buffer is created or charged per
   tick; the 64-byte record is staged through `write_buffer_with` with each present whose clock
   moved. The line's record is the record buffer's last slot, an identity pose in target pixels.
-  Points are in the target's pixels, not world units. The pink core draws first, then the white
-  edge, whose vertices carry their distance from the path over the core's half width: a sample
-  inside the core is discarded, so one sample blends one ink, as the brain's painter blends it.
-  A bend or a straight run therefore composites once; a self-crossing between two faded parts
-  of the trail can still blend twice, since no per-fragment rule sees the other stroke.
+  Points are in the target's pixels, not world units.
+- **Coverage.** The line draws into its own mask, a 4x `RG8` image the target holds: one
+  indexed draw of the line's mesh writes the core's ink to R and the rim's to G, max-blended,
+  so any number of fragments at a sample leave the strongest of each, in any order, and the
+  whole rim footprint is kept. The composite is one triangle scissored to the line's box in
+  the colour pass, after the pictures and labels: it reads the mask at each sample and writes
+  the strongest core premultiplied if R is above zero, otherwise the strongest rim. A cap, a
+  join, a retrace or a crossing takes one ink, and the pass's resolve averages the selected
+  samples after. The box is the line's ink extent from its vertices, the mask's size wide.
+  A frame with a line encodes the mask pass before the colour pass; a frame without one
+  encodes only the colour pass.
 
 ## What is charged and what is fixed
 

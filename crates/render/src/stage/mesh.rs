@@ -10,8 +10,8 @@ use lyon::{
     path::{ControlPointId, EndpointId, IdEvent, PositionStore},
     tessellation::{
         FillGeometryBuilder, FillTessellator, FillVertex, GeometryBuilder, GeometryBuilderError,
-        LineCap, LineJoin, StrokeGeometryBuilder, StrokeOptions, StrokeTessellator, StrokeVertex,
-        TessellationResult, VertexId, VertexSource,
+        LineCap, LineJoin, Side, StrokeGeometryBuilder, StrokeOptions, StrokeTessellator,
+        StrokeVertex, TessellationResult, VertexId, VertexSource,
     },
 };
 
@@ -1014,6 +1014,18 @@ pub(crate) fn earliest([a, b, c]: [f32; 3]) -> usize {
 }
 
 /// Writes lyon's output straight into the mesh's reserved buffers, refusing what wouldn't fit.
+/// The hold line edge's mask at a vertex `offset` from the path, on `side`: its distance over
+/// the core's half width, positive on one side of the path and negative on the other, so the
+/// interpolation across the stroke crosses zero on the path and every sample under the core
+/// reads within one of it.
+fn across(offset: [f32; 2], side: Side, core_half: f32) -> f32 {
+    let sign = match side {
+        Side::Positive => 1.0,
+        Side::Negative => -1.0,
+    };
+    sign * offset[0].hypot(offset[1]) / core_half
+}
+
 /// What a hold line's vertices carry besides the path: when each was born, and the core half
 /// width their across distance is measured against.
 #[derive(Clone, Copy, Default)]
@@ -1180,12 +1192,8 @@ impl StrokeGeometryBuilder for Sink<'_, '_> {
             millis(born[at])
         });
         let across = self.across.map(|core_half| {
-            let [x, y] = [
-                vertex.position().x - vertex.position_on_path().x,
-                vertex.position().y - vertex.position_on_path().y,
-            ];
-            let [nx, ny] = [vertex.normal().x, vertex.normal().y];
-            (x * nx + y * ny) / core_half
+            let offset = vertex.position() - vertex.position_on_path();
+            across([offset.x, offset.y], vertex.side(), core_half)
         });
         let made = self.vertex(vertex.position().to_array(), distance, born)?;
         if let Some(across) = across

@@ -49,13 +49,31 @@ impl RequestId {
     }
 }
 
-/// The hold line a presented frame drew: the slot's revision and the clock it drew it at.
+/// The hold line a presented frame drew, or that it drew none: a blank frame is not the same
+/// as no frame, since a release must carry nothing once the trail has cleared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LineAck {
-    /// The line revision the slot held.
-    pub revision: u64,
-    /// The clock the fade was drawn at, in whole milliseconds from the line's oldest point.
-    pub now: u32,
+pub enum LineAck {
+    /// The frame drew the line, at this clock.
+    Drawn {
+        /// The line revision the slot held.
+        revision: u64,
+        /// The clock the fade was drawn at, in whole milliseconds from the line's oldest point.
+        now: u32,
+    },
+    /// The frame presented with no line in it: the trail is clear.
+    Blank {
+        /// The line revision the slot held, cleared or built.
+        revision: u64,
+    },
+}
+
+impl LineAck {
+    /// The line revision this answers, drawn or not.
+    pub fn revision(&self) -> u64 {
+        match self {
+            Self::Drawn { revision, .. } | Self::Blank { revision } => *revision,
+        }
+    }
 }
 
 /// One submitted frame; a later submission has a larger id.

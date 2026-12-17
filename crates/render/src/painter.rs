@@ -414,6 +414,8 @@ impl Painter {
                 }
             }
             Err(Refused { why, buf, input }) => {
+                // The frame never left, so its line is not out: the next tick may send it.
+                self.unacked = false;
                 self.owed = why != Refusal::Closed;
                 self.home(Some(buf), input);
                 Pass {
@@ -448,20 +450,7 @@ impl Painter {
                 taken: built,
                 line,
                 ..
-            } => {
-                // Only a frame still standing answers for the line: a stale one from an old
-                // connection or host says nothing about what is on screen now.
-                if let Some(ack) = line
-                    && self
-                        .flights
-                        .iter()
-                        .flatten()
-                        .any(|flight| flight.id == submission)
-                {
-                    self.acknowledge(ack);
-                }
-                self.answer(frames, submission, outcomes, built, &mut taken);
-            }
+            } => self.answer(frames, submission, outcomes, built, line, &mut taken),
             Report::Barrier { request, cleared } => {
                 if let Some((_, _, stamped)) = self.barrier.filter(|&(out, ..)| out == request) {
                     self.barrier = sent.map(|next| (next, now + BARRIER_DEADLINE, self.host));
@@ -566,11 +555,19 @@ impl Painter {
     /// The stage presented `ack`'s line: it becomes the line a release reads, and the next
     /// line may go out. An answer for another line than the one out changes nothing.
     fn acknowledge(&mut self, ack: LineAck) {
-        if ack.revision != self.line.revision() {
+        if ack.revision() != self.line.revision() {
             return;
         }
-        self.presented.copy_from(&self.line);
-        self.presented.set_clock(ack.now);
+        match ack {
+            LineAck::Drawn { now, .. } => {
+                self.presented.copy_from(&self.line);
+                self.presented.set_clock(now);
+            }
+            // The frame presented with nothing of the trail in it: a release carries nothing.
+            LineAck::Blank { .. } => {
+                self.presented.set(None);
+            }
+        }
         self.unacked = false;
     }
 
@@ -584,6 +581,7 @@ impl Painter {
         submission: SubmissionId,
         outcomes: [Option<Outcome>; PICTURES],
         built: Option<u32>,
+        line: Option<LineAck>,
         taken: &mut Taken,
     ) {
         let flight = self
@@ -599,6 +597,14 @@ impl Painter {
         }) else {
             return;
         };
+        // Only a frame still standing answers for the line: a stale one from an old
+        // connection or host says nothing about what is on screen now.
+        match line {
+            Some(line) => self.acknowledge(line),
+            // The frame presented with nothing of the line in it, as a refused upload leaves
+            // the slot: the line is not out, and the next tick sends it again.
+            None => self.unacked = false,
+        }
         let built = built.map_or(0, |built| usize::try_from(built).unwrap_or(usize::MAX));
         for (index, part) in flight.parts.into_iter().flatten().enumerate() {
             self.forget(part.geometry);
@@ -720,8 +726,10 @@ impl Painter {
     fn lose(&mut self) {
         self.host = None;
         self.shown = false;
-        // A line sent to a lost host is never answered: the next one goes out at once.
+        // A line sent to a lost host is never answered: the next one goes out at once, and
+        // nothing of it is on screen to release.
         self.unacked = false;
+        self.presented.set(None);
         self.visibility = Visibility::Visible;
         self.owed = false;
         self.opening = None;
