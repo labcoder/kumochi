@@ -697,5 +697,8 @@ fn within(inner: &Path, outer: &Path) -> bool {
         .all(|part| inner.next() == Some(part))
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests;
+
+#[cfg(test)]
+mod policy_tests;
