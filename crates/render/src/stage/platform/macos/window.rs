@@ -1,7 +1,7 @@
 //! The stage thread's host on the Mac (docs/development/render.md): a generation of the stage's
 //! one `Remote`, kept in a stage-thread local so its generations and its occlusion outlive each
-//! host, the `CAMetalLayer` wgpu's surface draws to, and the transaction the surface is
-//! configured in. Every op on the panel itself runs on main. No Mac build opens one yet.
+//! host, the `CAMetalLayer` wgpu's surface draws to, and the transaction it is made and its
+//! surface configured in. Every op on the panel itself runs on main. No Mac build opens one yet.
 
 use std::{
     cell::{Cell, RefCell},
@@ -55,6 +55,15 @@ pub(super) fn news() -> bool {
 pub(crate) struct Visual(Retained<CAMetalLayer>);
 
 impl Visual {
+    /// A new layer, made inside an explicit transaction: `CAMetalLayer`'s init writes the layer,
+    /// and this thread has no run loop to commit the implicit transaction that write would open.
+    /// The window server composites no drawable of a layer made outside one, whatever main and
+    /// the configure commit after.
+    fn new() -> Self {
+        let _committed = Transaction::begin();
+        Self(CAMetalLayer::new())
+    }
+
     /// True: the layer joined its root on main as the panel was made.
     #[expect(
         clippy::unused_self,
@@ -94,8 +103,8 @@ pub(crate) fn surface(
 }
 
 /// Runs `configure` once, on this thread, so the caller's error scope sees its errors, inside one
-/// explicit transaction with implicit actions off: this thread has no run loop to commit an
-/// implicit one. After it, and inside the transaction, the layer's acquire is bounded.
+/// explicit transaction with implicit actions off, as every write this thread makes to the layer
+/// is: it has no run loop to commit an implicit one. After it, and inside the transaction, the layer's acquire is bounded.
 pub(crate) fn configure(surface: &wgpu::Surface<'_>, configure: impl FnOnce()) {
     let _committed = Transaction::begin();
     configure();
@@ -196,14 +205,14 @@ impl Window {
             return Err(WINDOW);
         }
         let opened = display().ok_or(WINDOW)?;
-        let layer = CAMetalLayer::new();
-        let make = panel::opener(Handed(layer.clone()), opened);
+        let visual = Visual::new();
+        let make = panel::opener(Handed(visual.0.clone()), opened);
         let screens = STAGE.with_borrow_mut(|remote| {
             open(remote, make)?;
             Ok(remote.screens())
         })?;
         Ok(Self {
-            visual: Visual(layer),
+            visual,
             opened,
             gone: false,
             screens: unread(screens),
