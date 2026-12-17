@@ -388,7 +388,9 @@ flowchart LR
 with nothing but the standard library: resource 1 is the app icon (16 to 256 px), which
 NativeShell's window class loads, so every window, the taskbar and Alt+Tab show it; 2 and 3 are
 the tray's white and dark outlines (16 to 32 px, see [the tray](#the-tray)). New art is new PNGs
-under the same names. The Mac's app icon and menu bar image aren't wired yet.
+under the same names. The Mac's app icon comes from its bundle (`CFBundleIconFile`,
+[mac-dev-bundle.md](mac-dev-bundle.md)), and its menu bar image is the tray's
+([the tray](#the-tray)).
 
 **Optional taskbar button (not wired).** `platform/windows/taskbar.rs` owns a separate, unowned
 zero-area popup with the app title and shared icon 1. NativeShell gives a zero-size declaration
@@ -475,8 +477,9 @@ appearance leaves alone, and `Unsupported` says dark, the palette's default.
 
 `dormant.rs` answers `Watch`, `Login` and `Aids` for a backend marked `DormantWatch`, `DormantLogin` and
 `DormantAids`, which only `Unsupported` carries now, though its `start` refuses before the root runs.
-The Mac answers each in its own file under `platform/macos/`; its screen and fullscreen watches and
-its microphone list still answer as the dormant ones do. `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
+The Mac answers each in its own file under `platform/macos/`; its screen and fullscreen watches
+still answer as the dormant ones do, and its microphone list has its own read, off until
+`MICROPHONES`. `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
 `DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
 menu bar item and serves the typing panel. `Keys` answers for a backend marked `DormantKeys`:
 `Unsupported`, whose `escape` would be its own plain Esc lease if it had one. A dormant `REPORT` wires none of those roles, so the pump fails the
@@ -3552,7 +3555,7 @@ built-ins and uniforms with `Queue::write_buffer`, for which wgpu makes a stagin
 it later: on Windows, a D3D12 buffer made and freed twice a frame. Each view keeps a few mapped
 buffers instead (`frames::Uploads`). On the reference machine with Kumo working uncapped at 144 Hz,
 that took the UI thread from 0.69 to 0.64 ms of CPU per frame and the shell from 11.1% to 10.4% of a
-core (median of six interleaved pairs); at Balanced's 72 frames, 0.86 to 0.81 ms per frame. A
+core (median of six interleaved pairs); at 72 frames, 0.86 to 0.81 ms per frame. A
 frame fills a free one, its own commands copy from it ahead of the draw, and its encoder maps it
 again once those commands ran (`map_buffer_on_submit`), so there are at most about as many as
 frames on their way (one for Kumo on the reference machine). A buffer that can't be made is mapped with an error rather than a panic,
