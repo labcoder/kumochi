@@ -874,6 +874,10 @@ fn took(result: Result<Option<Deferred<Source>>, Broken>) -> Took {
     })
 }
 
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the fixture mirrors the snapshot's last wire bit"
+)]
 fn preview(
     described: Option<SceneDescriptorV1>,
     ordinal: u16,

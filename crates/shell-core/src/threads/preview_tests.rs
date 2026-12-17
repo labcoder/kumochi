@@ -171,7 +171,8 @@ fn a_log_for_another_thread_is_unavailable() {
 /// revocation; keep the slot of a revoked ask.
 #[test]
 fn every_end_of_the_asks_right_revokes_it() {
-    let ends: [(&str, fn(&mut Threads, &mut Threads)); 5] = [
+    type End = fn(&mut Threads, &mut Threads);
+    let ends: [(&str, End); 5] = [
         ("select", |_, t| t.select(Some(ThreadId(4)))),
         ("deleted", |_, t| t.deleted(THREAD)),
         ("deleted in Tasks", |tasks, _| tasks.deleted(THREAD)),
