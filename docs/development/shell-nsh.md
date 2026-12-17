@@ -1634,9 +1634,13 @@ nothing is kept or read: NativeShell's storage loads its whole map on first use 
 back, so it would put back what the erase swept.
 
 At the next start one owner, `Shell::reopen_window`, checked after every native event and every
-settings view, decides. Once this start's profile is open (its link is up, which on the Mac
-means it took the instance lock at the brain's READY, an ordinary settings view came, and no erase
-or quit is under way) it asks the root once (`Next::ReadKeptWindow`). The root spends the record
+settings view, decides. Once this start's profile is open (`Shell::profile_open`: its link is up,
+which on the Mac means it took the instance lock at the brain's READY, an ordinary settings view
+came, and no erase is under way) and no quit is, it asks the root once (`Next::ReadKeptWindow`).
+Nothing of this run's window is kept before that read, so this run's state never reads as the last
+run's: a window open by then is kept right behind the read. The tray's Open as window and Settings
+wait for the open profile too, so a launch refused the instance never opens the window or loads
+NativeShell's storage. The root spends the record
 and, on the blocking pool, asks `Panels::popout_reopens`. Windows answers no, its default for an
 app that registers no restart. The Mac reads System Settings' "Close windows when quitting an
 application" (`NSQuitAlwaysKeepsWindows`, the toggle's inverse): the toggle on, the default, says
@@ -1644,7 +1648,8 @@ no; off says yes. A relaunch by "Reopen windows when logging back in" follows th
 now (a `shortcut:` in `platform/macos.rs`). A yes comes back as `NativeEvent::ReopenWindow`, and
 the window opens on Chat, once, as a tray pick of Open as window would, when the dock's placement
 is confirmed (its receipt; the Mac sends the geometry first) and Welcome is done. A window action
-the user takes before then, or a quit, ends it. The normal frame retains native minimize, maximize and close; the empty header
+or a panel the user opens before then, or a quit, ends it; one taken before the read still spends
+the record. The normal frame retains native minimize, maximize and close; the empty header
 space drags it too. The window is opaque whatever the Backdrop setting, which is the dock's.
 Its header draws its own Kumo (`kumo::view::header_face`, through `surface_view::Mount::kumo`):
 the peek's facts, shaded at a header's pace (`Focus::Ambient`: Balanced's calm pace of every second

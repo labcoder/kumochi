@@ -200,8 +200,10 @@ pub(super) struct Peek {
 /// The window the last run left open, as this start learns of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reopen {
-    /// Not read yet.
+    /// Not read yet: nothing of the window is kept before the read.
     Unread,
+    /// Not read yet, and a window or panel the user chose since takes its place.
+    Passed,
     /// The root was asked to read it.
     Asked,
     /// It was open and the system brings windows back: owed until it can open.
@@ -264,6 +266,9 @@ impl Peek {
     /// the user pressed is closed already. A quit takes the surfaces without a step, so its close
     /// leaves the window kept for the next start.
     fn keep(&mut self) -> Option<Next> {
+        if matches!(self.reopen, Reopen::Unread | Reopen::Passed) {
+            return None;
+        }
         let open = self
             .surfaces
             .window()
@@ -272,7 +277,8 @@ impl Peek {
     }
 
     /// Steps the surfaces with `event`, and says what to keep of the window, unless an erase holds
-    /// the profile. A window action, a reopen's own included, ends a reopen still pending.
+    /// the profile. A window action, a reopen's own included, or a panel the user opens ends a
+    /// reopen still pending.
     #[expect(
         clippy::fn_params_excessive_bools,
         reason = "whether an erase holds the profile"
@@ -283,14 +289,23 @@ impl Peek {
         event: Event,
         inert: bool,
     ) -> ([Option<Effect>; 3], Option<Next>) {
-        if matches!(
-            event,
-            Event::OpenWindow(_) | Event::BackToDock(_) | Event::Window(..)
-        ) && matches!(self.reopen, Reopen::Asked | Reopen::Owed)
-        {
-            self.reopen = Reopen::Done;
-        }
         let effects = self.surfaces.step(now, event);
+        let panel = effects
+            .iter()
+            .flatten()
+            .any(|effect| matches!(effect, Effect::AskPanel { .. }));
+        if panel
+            || matches!(
+                event,
+                Event::OpenWindow(_) | Event::BackToDock(_) | Event::Window(..)
+            )
+        {
+            self.reopen = match self.reopen {
+                Reopen::Unread => Reopen::Passed,
+                Reopen::Asked | Reopen::Owed => Reopen::Done,
+                settled => settled,
+            };
+        }
         (effects, if inert { None } else { self.keep() })
     }
 
@@ -410,25 +425,36 @@ impl Shell {
         self.surface_from_shortcut(event, now, None);
     }
 
-    /// The one owner of the window the last run left open. It's read once this start's profile is
-    /// open: its link is up, so it owns the instance, an ordinary settings view came, and no erase
-    /// is owed, since the storage it lives in would load the pre-erase map. It opens on Chat, once,
-    /// as a tray pick of Open as window would, when the dock is placed and Welcome is done. Every
-    /// native event and every settings view asks again, so whichever comes last opens it; a quit
-    /// or a window action, its own open included, ends it.
-    pub(super) fn reopen_window(&mut self, now: Instant) {
-        let profile = !self.quitting_or_restarting()
-            && !self.inert()
+    /// This start's profile is open: its link is up, so it owns the instance, an ordinary settings
+    /// view came, and no erase is owed or asked.
+    pub(super) fn profile_open(&self) -> bool {
+        !self.inert()
             && self.session.as_ref().is_some_and(Session::open)
-            && self.prefs.view().is_some();
+            && self.prefs.view().is_some()
+    }
+
+    /// The one owner of the window the last run left open. It's read once this start's profile is
+    /// open, since the storage it lives in would load the pre-erase map, and nothing of the window
+    /// is kept before that read, so this run's state never reads as the last run's. It opens on
+    /// Chat, once, as a tray pick of Open as window would, when the dock is placed and Welcome is
+    /// done. Every native event and every settings view asks again, so whichever comes last opens
+    /// it; a quit, a window action, its own open included, or a panel the user opens ends it.
+    pub(super) fn reopen_window(&mut self, now: Instant) {
+        let profile = !self.quitting_or_restarting() && self.profile_open();
         let ready = profile
             && self.prefs.view().is_some_and(|view| view.onboarded)
             && matches!(self.placing.shown(), Shown::At(_));
         let Some(peek) = &mut self.peek else { return };
         match peek.reopen {
-            Reopen::Unread if profile => {
-                peek.reopen = Reopen::Asked;
+            Reopen::Unread | Reopen::Passed if profile => {
+                peek.reopen = if peek.reopen == Reopen::Unread {
+                    Reopen::Asked
+                } else {
+                    Reopen::Done
+                };
                 self.owed.push(Owed::Next(Next::ReadKeptWindow));
+                // A window open since keeps itself right behind the read, never ahead of it.
+                self.owed.extend(peek.keep().map(Owed::Next));
             }
             Reopen::Owed if ready => self.surface(Event::OpenWindow(Tab::Chat), now),
             _ => {}

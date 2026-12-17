@@ -66,7 +66,7 @@ In NativeShell, right-click the icon for the tray menu; on the Mac, click the me
 either way. **Open as window** opens Chat in a
 separate window, and **Settings** opens it on Settings. On Windows the window comes to the front
 with the keyboard, unless Windows refuses it, for example while an app running as administrator
-is in front. During Welcome both do nothing. **Retry** appears for a failed
+is in front. During Welcome, and while Kumochi is still starting, both do nothing. **Retry** appears for a failed
 background connection after automatic retries end.
 
 If you quit with the window still open, minimized included, it comes back on Chat the next time

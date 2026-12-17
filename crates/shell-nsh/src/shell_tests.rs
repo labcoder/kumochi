@@ -1981,7 +1981,7 @@ fn shown_window(shell: &mut Shell, tab: Tab, now: Instant) -> Generation {
 #[test]
 fn the_window_is_kept_while_it_is_open_and_a_quit_leaves_it_kept() {
     let now = Instant::now();
-    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    let mut shell = asked_to_reopen(now);
     shell.native(NativeEvent::Picked(Pick::Window(Tab::Chat)), now);
     assert_eq!(kept(&mut shell), [false; 0], "asked, not arrived");
     let generation = shell.popout().expect("asked").generation;
@@ -2005,7 +2005,7 @@ fn the_window_is_kept_while_it_is_open_and_a_quit_leaves_it_kept() {
 #[test]
 fn back_to_the_dock_forgets_the_window() {
     let now = Instant::now();
-    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    let mut shell = asked_to_reopen(now);
     shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).0)), now);
     let generation = shown_window(&mut shell, Tab::Chat, now);
     shell.window_event(WindowEvent::Back(generation, Tab::Chat), now);
@@ -2172,7 +2172,7 @@ fn a_newer_window_action_or_a_quit_ends_a_pending_reopen() {
 #[test]
 fn a_close_then_a_quick_quit_leaves_the_window_closed() {
     let now = Instant::now();
-    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    let mut shell = asked_to_reopen(now);
     let generation = shown_window(&mut shell, Tab::Chat, now);
     shell.window_event(WindowEvent::Close(generation), now);
     shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).0)), now);
@@ -2180,6 +2180,71 @@ fn a_close_then_a_quick_quit_leaves_the_window_closed() {
     shell.native(NativeEvent::Quitting(told), now);
     shell.window_event(WindowEvent::Report(generation, WindowReport::Closed), now);
     assert_eq!(kept(&mut shell), [true, false]);
+}
+
+/// What the events so far asked of the record, in order.
+fn storage(shell: &mut Shell) -> Vec<String> {
+    shell
+        .owed
+        .drain(..)
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::ReadKeptWindow) => Some("read".to_owned()),
+            Owed::Next(Next::KeepWindow(open)) => Some(format!("keep {open}")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Before this start's profile is open the tray's Open as window and Settings open nothing: the
+/// window would load the storage and write a record the start would then read as the last
+/// run's. Mutation: let the tray open the window before the profile.
+#[test]
+fn the_tray_opens_no_window_before_the_profile() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+    for tab in [Tab::Chat, Tab::Settings] {
+        shell.native(NativeEvent::Picked(Pick::Window(tab)), now);
+        assert_eq!(shell.popout(), None, "{tab:?}");
+    }
+    assert_eq!(storage(&mut shell), [""; 0]);
+    assert!(shell.apply(settings_at(1, DockPosition::Center)).is_none());
+    shell.native(NativeEvent::Picked(Pick::Window(Tab::Settings)), now);
+    assert!(shell.popout().is_some(), "the profile is open");
+}
+
+/// A window the dock's panel opened before the profile keeps nothing until the record is read,
+/// then keeps itself right behind the read, and the answer doesn't take it over. Mutations: keep
+/// the window before the read; don't keep it once read; let the answer reopen over it.
+#[test]
+fn a_window_before_the_profile_is_kept_only_after_the_read() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.native(NativeEvent::Picked(Pick::Open), now);
+    assert_eq!(owed(&mut shell), ["Open { opening: 1, position: Center }"]);
+    active(&mut shell, 1);
+    shell.window_event(WindowEvent::Open(1, Tab::Settings), now);
+    let generation = shell.popout().expect("asked").generation;
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
+    assert_eq!(storage(&mut shell), [""; 0], "no profile yet");
+    assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+    assert!(shell.apply(settings_at(1, DockPosition::Center)).is_none());
+    assert_eq!(storage(&mut shell), ["read", "keep true"]);
+    shell.native(NativeEvent::ReopenWindow, now);
+    assert_eq!(place_and_shows(&mut shell).1, Vec::<Tab>::new());
+}
+
+/// Choosing the dock's panel while the answer is out ends the reopen: a late yes doesn't put the
+/// window over it. Mutation: let a late answer reopen over a panel the user opened.
+#[test]
+fn opening_the_panel_ends_a_pending_reopen() {
+    let now = Instant::now();
+    let mut shell = asked_to_reopen(now);
+    shell.native(NativeEvent::Picked(Pick::Open), now);
+    assert_eq!(owed(&mut shell), ["Open { opening: 1, position: Center }"]);
+    active(&mut shell, 1);
+    shell.native(NativeEvent::ReopenWindow, now);
+    assert_eq!(shell.popout(), None);
 }
 
 /// Welcome isn't done: the window waits under it, and opens on Chat once settings say it is.

@@ -1665,7 +1665,12 @@ impl Shell {
                 None
             }
             Pick::Window(tab) => {
-                if !self.inert() && !matches!(self.page, Page::Welcome(_)) {
+                // Not before the profile: the window would load NativeShell's storage, and keep a
+                // record this start would then read as the last run's. A stopped link still
+                // answers with its line.
+                if (self.profile_open() || self.link_stopped())
+                    && !matches!(self.page, Page::Welcome(_))
+                {
                     self.surface(SurfaceEvent::OpenWindow(tab), now);
                 }
                 None
