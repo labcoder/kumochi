@@ -6,6 +6,7 @@
 use std::time::{Duration, Instant};
 
 use super::geometry::peek::Visibility;
+use super::navigation::SettingsTarget;
 
 const LEAVE_GRACE: Duration = Duration::from_millis(260);
 const BAR_TAP_LINGER: Duration = Duration::from_secs(6);
@@ -244,6 +245,8 @@ pub enum Event {
     /// The tray menu's Open command: a request to type, never a toggle.
     TrayOpen,
     OpenWindow(Tab),
+    /// Settings at a destination: the tray's Settings item, opened in the window.
+    OpenSettings(SettingsTarget),
     /// The window's "Back to the dock": a request to type into the docked panel.
     BackToDock(Tab),
     Panel(Opening, PanelReport),
@@ -264,10 +267,11 @@ pub enum Effect {
         opening: Opening,
         restore: bool,
     },
-    /// Show, restore or raise the window on `tab`.
+    /// Show, restore or raise the window on `tab`, landing on `target` when it names one.
     ShowWindow {
         generation: Generation,
         tab: Tab,
+        target: Option<SettingsTarget>,
     },
     HideWindow(Generation),
     /// When to send the next `Tick`.
@@ -348,7 +352,7 @@ pub struct Surfaces {
     /// The deadline the host was last told to wake at.
     wake: Option<Instant>,
     /// The window asked for while a panel arrives: it waits for that panel's activation.
-    pending_window: Option<Tab>,
+    pending_window: Option<(Tab, Option<SettingsTarget>)>,
 }
 
 /// A hide that gives the foreground back to no one; only Esc restores.
@@ -430,7 +434,8 @@ impl Surfaces {
                 self.departed = None;
                 self.ask(Tab::Chat, Asker::Tray)
             }
-            Event::OpenWindow(tab) => self.open_window(tab),
+            Event::OpenWindow(tab) => self.open_window(tab, None),
+            Event::OpenSettings(target) => self.open_window(Tab::Settings, Some(target)),
             Event::BackToDock(tab) => match self.open {
                 Open::Window(window)
                     if window.shown
@@ -464,7 +469,7 @@ impl Surfaces {
             Open::Panel(panel) if panel.stage == Stage::Activated => self
                 .pending_window
                 .take()
-                .and_then(|tab| self.open_window(tab)),
+                .and_then(|(tab, target)| self.open_window(tab, target)),
             Open::Panel(_) | Open::BackToDock(..) => None,
             Open::Dock | Open::Window(_) | Open::PopOut(..) => {
                 self.pending_window = None;
@@ -541,6 +546,7 @@ impl Surfaces {
             Open::Window(window) if window.shown => Some(Effect::ShowWindow {
                 generation: window.generation,
                 tab,
+                target: None,
             }),
             Open::Window(_) | Open::Panel(_) | Open::PopOut(..) | Open::BackToDock(..) => None,
         }
@@ -557,7 +563,7 @@ impl Surfaces {
         (panel, Effect::AskPanel { opening, ask })
     }
 
-    fn open_window(&mut self, tab: Tab) -> Option<Effect> {
+    fn open_window(&mut self, tab: Tab, target: Option<SettingsTarget>) -> Option<Effect> {
         let window = |generation| Window {
             generation,
             shown: false,
@@ -567,11 +573,11 @@ impl Surfaces {
             Open::Window(window) if window.shown => window.generation,
             Open::Window(_) | Open::PopOut(..) => return None,
             Open::BackToDock(..) => {
-                self.pending_window = Some(tab);
+                self.pending_window = Some((tab, target));
                 return None;
             }
             Open::Panel(panel) if panel.stage != Stage::Activated => {
-                self.pending_window = Some(tab);
+                self.pending_window = Some((tab, target));
                 return None;
             }
             Open::Dock | Open::Panel(_) => {
@@ -584,7 +590,11 @@ impl Surfaces {
             Open::Panel(panel) => self.open = Open::PopOut(panel, window(generation)),
             _ => {}
         }
-        Some(Effect::ShowWindow { generation, tab })
+        Some(Effect::ShowWindow {
+            generation,
+            tab,
+            target,
+        })
     }
 
     /// Ends whichever panel exists, keeping the window it shares a handover with.

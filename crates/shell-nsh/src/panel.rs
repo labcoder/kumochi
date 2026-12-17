@@ -489,7 +489,7 @@ impl Panel {
             if let Some(header) = self.header.get() {
                 let back = self.back_tab.take();
                 if let Some(tab) = back {
-                    header.navigation.set(self.view.selected(tab));
+                    header.navigation.set(self.view.selected(tab, None));
                 }
                 header.admitted.set(true);
                 if let Some(tab) = back {

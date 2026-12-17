@@ -48,6 +48,7 @@ fn show_window(tab: Tab) -> Effect {
     Effect::ShowWindow {
         generation: G1,
         tab,
+        target: None,
     }
 }
 
@@ -719,6 +720,7 @@ fn opening_as_a_window_hands_over_at_its_report() {
             Some(Effect::ShowWindow {
                 generation: Generation(2),
                 tab: Tab::Settings,
+                target: None,
             }),
             None,
             None,
@@ -732,6 +734,25 @@ fn opening_as_a_window_hands_over_at_its_report() {
         ),
     ]);
     assert_eq!(run.live(), Live::Window, "the handover moved live");
+}
+
+#[test]
+fn a_settings_destination_rides_with_the_window_ask() {
+    use crate::presence::navigation::{Row, SettingsTarget};
+
+    let mut run = Run::activated();
+    let target = SettingsTarget::Row(Row::ShowScreen);
+    run.play(&[(
+        30,
+        Event::OpenSettings(target),
+        Some(Effect::ShowWindow {
+            generation: G1,
+            tab: Tab::Settings,
+            target: Some(target),
+        }),
+        None,
+        None,
+    )]);
 }
 
 #[test]
@@ -903,6 +924,7 @@ fn an_old_generation_report_after_a_reopen_changes_nothing() {
             Some(Effect::ShowWindow {
                 generation: g2,
                 tab: Tab::Chat,
+                target: None,
             }),
             None,
             REST,
@@ -949,7 +971,8 @@ fn a_window_asked_while_a_panel_arrives_waits_for_its_activation() {
             Some(Effect::HideWindow(G1)),
             Some(Effect::ShowWindow {
                 generation: g2,
-                tab: Tab::Tasks
+                tab: Tab::Tasks,
+                target: None
             }),
             None
         ],

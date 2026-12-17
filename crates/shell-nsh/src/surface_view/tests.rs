@@ -1,4 +1,4 @@
-use kumochi_shell_core::presence::navigation::Section;
+use kumochi_shell_core::presence::navigation::{Row, Section};
 use kumochi_shell_core::presence::wanted::{Effect, Event, Surfaces};
 use nsh_core::element::{Runtime, create_root};
 use std::time::Instant;
@@ -18,15 +18,22 @@ fn a_settings_section_follows_the_selected_tab_to_each_host() {
     admitted(Navigation::default()).navigate(None, state, |n| {
         n.settings(Some(SettingsTarget::Section(Section::Privacy)))
     });
-    let window = state.selected(Tab::Settings);
+    let window = state.selected(Tab::Settings, None);
     assert_eq!(window.tab(), Tab::Settings);
     assert_eq!(window.section(), Section::Privacy);
     admitted(window).navigate(None, state, |n| {
         n.settings(Some(SettingsTarget::Section(Section::Connections)))
     });
-    let panel = state.selected(Tab::Settings);
+    let panel = state.selected(Tab::Settings, None);
     assert_eq!(panel.tab(), Tab::Settings);
     assert_eq!(panel.section(), Section::Connections);
+    let row = state.selected(Tab::Settings, Some(SettingsTarget::Row(Row::ShowScreen)));
+    assert_eq!(row.tab(), Tab::Settings);
+    assert_eq!(
+        row.section(),
+        Section::Privacy,
+        "the row implies its section"
+    );
 }
 
 #[test]
@@ -198,6 +205,44 @@ fn the_conversation_waits_for_the_page_of_what_the_box_addresses() {
     assert!(caught_up(on_task, &open, None), "offline, nothing comes");
 }
 
+/// A row target reaches the Settings content as the row it lands on. Mutation: drop it in
+/// `Header::navigate`.
+#[test]
+fn a_row_target_reaches_the_view_state() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let state = ViewState::new();
+    let admitted = |navigation| Header {
+        navigation: signal(navigation),
+        admitted: signal(true),
+        targets: None,
+    };
+    admitted(Navigation::default()).navigate(None, state, |n| {
+        n.settings(Some(SettingsTarget::Row(Row::ShowScreen)))
+    });
+    assert_eq!(state.row.get(), Some(Row::ShowScreen));
+}
+
+/// A landing changes only where the view points: the box keeps the turn it runs.
+/// Mutation: rebuild the view's state when it selects a tab.
+#[test]
+fn a_row_landing_leaves_the_box_alone() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let state = ViewState::new();
+    let working = Composer {
+        working: true,
+        ..Composer::default()
+    };
+    state.composer.set(working.clone());
+    let _ = state.selected(Tab::Settings, Some(SettingsTarget::Row(Row::ShowScreen)));
+    assert_eq!(
+        state.composer.get_untracked(),
+        working,
+        "the turn still runs"
+    );
+}
+
 #[test]
 fn a_task_named_before_browse_lists_it_reads_as_a_new_one() {
     let runtime = Runtime::default();
@@ -216,11 +261,11 @@ fn a_task_named_before_browse_lists_it_reads_as_a_new_one() {
         });
     };
     open("");
-    let _ = state.selected(Tab::Tasks);
+    let _ = state.selected(Tab::Tasks, None);
     assert_eq!(hint.get_untracked(), "Start a task");
     open("Clouds deck");
     assert_eq!(hint.get_untracked(), "Message Clouds deck");
-    let _ = state.selected(Tab::Chat);
+    let _ = state.selected(Tab::Chat, None);
     assert_eq!(hint.get_untracked(), "Message Kumo");
 }
 
@@ -249,11 +294,11 @@ fn each_address_gets_its_own_box_and_a_named_new_task_keeps_its() {
     let seat = move || seat.get_untracked();
     assert_eq!(seat(), 0);
     open(task(4));
-    let _ = state.selected(Tab::Tasks);
+    let _ = state.selected(Tab::Tasks, None);
     assert_eq!(seat(), 1);
-    let _ = state.selected(Tab::Chat);
+    let _ = state.selected(Tab::Chat, None);
     assert_eq!(seat(), 2);
-    let _ = state.selected(Tab::Tasks);
+    let _ = state.selected(Tab::Tasks, None);
     assert_eq!(seat(), 3);
     open(Opened::Overview);
     assert_eq!(seat(), 3, "the overview shows no field");
@@ -282,7 +327,7 @@ fn each_address_gets_its_own_box_and_a_named_new_task_keeps_its() {
     assert_eq!(seat(), 7, "named, the same field");
     named(Opened::New);
     assert_eq!(seat(), 7, "refused back, the same field");
-    let _ = state.selected(Tab::Chat);
+    let _ = state.selected(Tab::Chat, None);
     assert_eq!(seat(), 8);
 }
 
@@ -446,7 +491,7 @@ fn a_cards_route_answers_every_entry_and_outlives_its_content() {
     let (natives, reports) = async_channel::unbounded();
     let state = ViewState::with_chat(Conversation::new(chat::Chat::default()), None);
     let header = Header {
-        navigation: signal(state.selected(Tab::Tasks)),
+        navigation: signal(state.selected(Tab::Tasks, None)),
         admitted: signal(false),
         targets: None,
     };

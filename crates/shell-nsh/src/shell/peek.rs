@@ -3,12 +3,14 @@ use std::num::NonZeroU64;
 use std::time::Instant;
 
 use kumochi_shell_core::escape::Panel as EscapePanel;
+use kumochi_shell_core::link::Session;
 use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{DockArea, RoundedRect, Shapes, Visibility};
+use kumochi_shell_core::presence::navigation::SettingsTarget;
 use kumochi_shell_core::presence::wanted::{
     Asker, DockState, Effect, Event, Generation, Live, PanelReport, PanelStatus, PeekEvent,
-    Surfaces, WindowReport, WindowStatus,
+    Surfaces, Tab, WindowReport, WindowStatus,
 };
 
 use super::voice_settings::SettingsHost;
@@ -16,6 +18,29 @@ use super::{
     Next, Owed, Request, SettingsPress, Shell, TypingAsk, TypingEvent, WindowAsk, WindowEvent,
 };
 use crate::platform::erase::Page;
+
+/// The ask that shows the window on `tab`, inside the shortcut's lease when one is live.
+fn window_ask(
+    lease: Option<super::ShortcutLease>,
+    session: Option<&Session>,
+    generation: Generation,
+    tab: Tab,
+    target: Option<SettingsTarget>,
+) -> Option<WindowAsk> {
+    let Some(shortcut) = lease else {
+        return Some(WindowAsk::Show {
+            generation,
+            tab,
+            target,
+        });
+    };
+    Some(WindowAsk::RestoreShortcut {
+        generation,
+        tab,
+        target,
+        lease: super::PairedLease(shortcut, session?.clone()),
+    })
+}
 
 /// Whether `event` asks for the chat panel.
 fn asks_for_chat(event: Event) -> bool {
@@ -418,20 +443,15 @@ impl Shell {
                         restore,
                     })
                 }
-                Effect::ShowWindow { generation, tab } => {
+                Effect::ShowWindow {
+                    generation,
+                    tab,
+                    target,
+                } => {
                     peek.window_binding_expected = true;
-                    Next::Window(if let Some(shortcut) = lease {
-                        let Some(pair) = self.session.clone() else {
-                            continue;
-                        };
-                        WindowAsk::RestoreShortcut {
-                            generation,
-                            tab,
-                            lease: super::PairedLease(shortcut, pair),
-                        }
-                    } else {
-                        WindowAsk::Show { generation, tab }
-                    })
+                    let ask = window_ask(lease, self.session.as_ref(), generation, tab, target);
+                    let Some(ask) = ask else { continue };
+                    Next::Window(ask)
                 }
                 Effect::HideWindow(generation) => {
                     peek.window_hiding = Some(generation);

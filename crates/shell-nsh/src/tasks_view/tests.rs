@@ -1518,7 +1518,7 @@ mod detail {
             shell
                 .chat
                 .park_for_tests(kumochi_shell_core::custody::SlotKey::Kumo, "Kumo words");
-            let header = Header::mounted(state.selected(Tab::Tasks));
+            let header = Header::mounted(state.selected(Tab::Tasks, None));
             let tasks = state.tasks();
             tasks.toggle(CARD);
             let chat = header.chat_mount(

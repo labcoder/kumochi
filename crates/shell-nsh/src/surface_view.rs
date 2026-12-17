@@ -9,7 +9,7 @@ use kumochi_shell_core::custody::Field;
 use kumochi_shell_core::link::InputFence;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::navigation::{
-    Focus, Intent, Navigation, Section, SettingsTarget,
+    Focus, Intent, Navigation, Row, Section, SettingsTarget,
 };
 use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::runs::{Models, Target};
@@ -39,6 +39,8 @@ use crate::words::catalog;
 #[derive(Clone, Copy)]
 pub(super) struct ViewState {
     navigation: Signal<Navigation>,
+    /// A Settings row a link landed on, until the view reveals and focuses it.
+    row: Signal<Option<Row>>,
     /// The newest admitted host's stamp: only it reaches the pump's visit.
     writer: Signal<u64>,
     pub(super) chat: Option<Conversation>,
@@ -63,6 +65,7 @@ impl ViewState {
         Self {
             fence: stored(fence),
             navigation: signal(Navigation::default()),
+            row: signal(None),
             writer: signal(0),
             chat,
             composer: signal(Composer::default()),
@@ -149,9 +152,14 @@ impl ViewState {
         }
     }
 
-    pub(super) fn selected(self, tab: Tab) -> Navigation {
+    /// Selects `tab` for the next show, landing on `target` when the ask named one.
+    pub(super) fn selected(self, tab: Tab, target: Option<SettingsTarget>) -> Navigation {
         let mut navigation = self.navigation.get_untracked();
-        navigation.choose(tab, Intent::Roved);
+        if let Some(target) = target {
+            navigation.settings(Some(target));
+        } else {
+            navigation.choose(tab, Intent::Roved);
+        }
         self.navigation.set(navigation);
         navigation
     }
@@ -217,6 +225,7 @@ impl Header {
                     settings_view::focus_section(targets.sections, section);
                 }
             }
+            Focus::Row(row) => state.row.set(Some(row)),
         }
     }
 }
@@ -728,6 +737,7 @@ impl Mount {
                 .child(settings_view::content(
                     settings,
                     move || navigation.get().section(),
+                    state.row,
                     (
                         move || if wide() { px(190.0) } else { px(136.0) },
                         targets.sections,

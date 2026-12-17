@@ -39,6 +39,7 @@ fn a_queued_window_restore_loses_authority_when_the_session_retires() {
         ),
         retired: Arc::default(),
         tab: Tab::Chat,
+        target: None,
     };
     REQUESTED.store(7, Ordering::SeqCst);
     ACTIVE.store(41, Ordering::SeqCst);
@@ -75,7 +76,7 @@ impl<const REFUSED_SHORTCUT: bool> Component for BackgroundRestore<REFUSED_SHORT
             generation,
             stage: Stage::Minimized,
         }));
-        let header = Header::mounted(view.selected(Tab::Tasks));
+        let header = Header::mounted(view.selected(Tab::Tasks, None));
         popout.mounted.replace(Some(Rc::new(Mounted {
             header,
             field: element_ref(),
@@ -121,6 +122,7 @@ fn refuse_shortcut(popout: &Popout) {
         ),
         retired: Arc::default(),
         tab: Tab::Chat,
+        target: None,
     };
     let serial = REQUESTED.swap(u64::MAX, Ordering::SeqCst);
     let active = ACTIVE.swap(41, Ordering::SeqCst);
@@ -367,7 +369,7 @@ impl Component for OpeningWithoutFocus {
             stage: Stage::Opening,
         }));
         popout.focus_tab.set(Some(Tab::Settings));
-        let header = Header::mounted(view.selected(Tab::Settings));
+        let header = Header::mounted(view.selected(Tab::Settings, None));
         popout.mounted.replace(Some(Rc::new(Mounted {
             header,
             field: element_ref(),
@@ -447,14 +449,14 @@ impl Component for ReusedWithoutFocus {
         popout
             .window
             .replace(Some(nsh_core::element::desktop::main_window()));
-        let header = Header::mounted(view.selected(Tab::Tasks));
+        let header = Header::mounted(view.selected(Tab::Tasks, None));
         header.admitted.set(true);
         popout.mounted.replace(Some(Rc::new(Mounted {
             header,
             field: element_ref(),
             writer: Cell::default(),
         })));
-        popout.show(generation, Tab::Settings);
+        popout.show(generation, Tab::Settings, None);
         assert_eq!(header.navigation.get_untracked().tab(), Tab::Settings);
         assert!(header.admitted.get_untracked(), "the contents stay shown");
         assert_eq!(
