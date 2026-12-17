@@ -128,13 +128,17 @@ Settings' windows are decoded, for their id, layer, bounds and on-screen flag. I
 workspace's notices, observed on the main thread, which `watch` takes a `MainThreadMarker` to
 prove: an app activated, hid or came back, which hides or returns the helper only when System
 Settings' place in front changed; a Space change or a wake, which looks afresh; sleep, which hides
-it; an app quitting, which ends the follow if it was the System Settings followed, in front or
-not; and Reduce Motion changing. The follow starts from where System Settings is seen, not where
-the link was expected to bring it: behind another app, it looks at nothing until it comes forward.
-A Show System Settings whose link opened wakes it to look again at once, which brings back a
-window minimized while System Settings stayed in front. The helper window tells it whether it
-shows. The follow starts, and ends with `retire`, on the main thread, in the order the pump
-asked; the thread ends when the window is gone or the follow is let go.
+it; System Settings quitting, read from the notice's application by bundle and process, which
+ends the follow if it was the process followed, or any System Settings before one was seen, in
+front or not (another app's quit says nothing); and Reduce Motion changing. The follow starts from
+where System Settings is seen, not where the link was expected to bring it: behind another app, it
+looks at nothing until it comes forward. A Show System Settings whose link opened wakes it to look
+again at once, which brings back a window minimized while System Settings stayed in front. The
+helper window tells it whether it shows. Every wake goes through one `Mutex` holding the follow's
+attempt and sender, so the main thread's notices, the helper on NativeShell's engine thread and
+Show on the worker all reach it from where they run; nothing hops threads to wake it. The
+notices' observers start, and end with `retire`, on the main thread, in the order the pump asked;
+the thread ends when the window is gone or the follow is let go.
 
 ## The pump
 
@@ -154,8 +158,9 @@ before anything is asked: a revoked claim, a page that closed, or Welcome's Shor
 left ends it `Invalid`. The section's `Left`, when its host passes it on, ends the check at once.
 Once the ask is out, the handoff outlives the page losing the keyboard, since System Settings or
 macOS's alert takes the focus, but not the page itself: Welcome's Shortcut page left by Continue,
-Back or closing Welcome, or the pressing Settings host dismissed by Esc, Back to the dock or its
-window's close, ends it `Dismissed`. A new or lost session, and an erase once it's asked, end it
+Back or closing Welcome, or the pressing Settings host dismissed by Esc, Back to the dock, its
+window's close or a press on another of its sections (sent as `GrantPress::Dismissed`), ends it
+`Dismissed`. A new or lost session, and an erase once it's asked, end it
 `Invalid`. The quit ends the open attempt as it begins, before the link closes, and so does the
 link's end, whose release goes straight to the root, so the backend stops serving it. The section draws Input Monitoring's row for keys
 lost as `NotGranted`: **Allow Input Monitoring…** while no attempt is open and the row doesn't read
@@ -225,7 +230,8 @@ never a title, an owner name or pixels. Times come in as `Instant`s, so the test
 | Finding, after the pane opens | A scan every 100 ms, at most 30 | The largest ordered-in normal-layer window, or nothing after the 30th scan |
 | Tracking one window id | That window, 30 a second while its frame changed in the last 300 ms, else 5 a second | Lost from the list |
 | Replacing a lost window | A scan every 500 ms, at most 3 | A replacement, tracked by its own id, or `Gone`, told once |
-| Behind, minimized or another Space | None, except a lost window's bounded scans | `front`, or Show System Settings, which look at once |
+| Behind, minimized or another Space | One look at the followed window, then none, except a lost window's bounded scans; a window found then is kept, not shown | `front`, or Show System Settings, which look at once |
+| Told, but the helper can't show there (no room, a refused open) | None | `front`, Show System Settings, or the helper's word that it shows |
 | System Settings quit | None | `Gone`, told once, from any stage |
 
 The helper first shows once the frame has been still for 120 ms, and again after every return to

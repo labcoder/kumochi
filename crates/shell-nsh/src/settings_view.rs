@@ -189,12 +189,21 @@ pub(super) fn content(
         .min_h(px(0.0))
         .flex_row()
         .gap(px(12.0))
-        .child(section_tabs(
-            width,
-            refs,
-            move || selected_section.get(),
-            select,
-        ))
+        .child(section_tabs(width, refs, move || selected_section.get(), {
+            let leave = preference.clone();
+            move |target| {
+                // Leaving a section ends a permission handoff it began; losing focus doesn't.
+                if target != selected_section.get_untracked()
+                    && let Some(generation) = displayed_generation.get_untracked()
+                {
+                    leave(
+                        generation,
+                        PreferencePress::Grant(crate::platform::shell::GrantPress::Dismissed),
+                    );
+                }
+                select(target);
+            }
+        }))
         .child(
             scroll()
                 .flex_1()

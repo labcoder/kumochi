@@ -83,6 +83,8 @@ pub(crate) enum GrantPress {
     NotNow(AttemptId),
     /// The section's `visit` unmounted or its window lost focus.
     Left(u64),
+    /// The person picked another Settings section in the host that sent it.
+    Dismissed,
     /// A page with rows showed or its window took focus again, or Check again: read every row.
     Check,
 }
@@ -150,9 +152,18 @@ impl Shell {
     /// An attempt it opens keeps both; the check read is admitted against them again, and the
     /// section's end, if it reaches the pump first, ends the attempt before anything is asked.
     pub(super) fn grant_pressed(&mut self, page: GrantPage, press: GrantPress) {
-        if let GrantPress::Left(visit) = press {
-            self.grant_left(|pressed| pressed.visit.id == visit);
-            return;
+        match press {
+            GrantPress::Left(visit) => {
+                self.grant_left(|pressed| pressed.visit.id == visit);
+                return;
+            }
+            GrantPress::Dismissed => {
+                if let GrantPage::Settings(admission) = page {
+                    self.grant_host_dismissed(admission.host);
+                }
+                return;
+            }
+            _ => {}
         }
         if !self.grant_page_admitted(page)
             || matches!(&press, GrantPress::Ask { visit, .. } if !visit.live())
@@ -171,7 +182,7 @@ impl Shell {
             ),
             GrantPress::NotNow(id) => (self.grants.end(id, End::NotNow), None),
             GrantPress::Check => (self.grants.refresh(), None),
-            GrantPress::Left(_) => return,
+            GrantPress::Left(_) | GrantPress::Dismissed => return,
         };
         if self.pressed.is_none()
             && let (Some(attempt), Some((grant, visit))) = (self.grants.open(), drawn)
@@ -196,9 +207,9 @@ impl Shell {
         }
     }
 
-    /// The pressing Settings host was dismissed: Esc, Back to the dock or its window closed. The
-    /// attempt it pressed for ends, handed off or not. A panel that only lost the keyboard to
-    /// System Settings isn't dismissed and never comes here.
+    /// The pressing Settings host was dismissed: Esc, Back to the dock, its window closed, or
+    /// another of its sections picked. The attempt it pressed for ends, handed off or not. A panel
+    /// that only lost the keyboard to System Settings isn't dismissed and never comes here.
     pub(super) fn grant_host_dismissed(&mut self, host: SettingsHost) {
         let pressed_here = self
             .pressed
@@ -523,10 +534,10 @@ mod tests {
         );
     }
 
-    /// A handoff ends when the page that pressed it is dismissed or its session goes, never only
-    /// because System Settings took the keyboard. Mutations: end only a checking attempt on
-    /// Welcome's exit; end on any host's dismissal; keep a handoff across a new session or a lost
-    /// link.
+    /// A handoff ends when the page that pressed it is dismissed, another of its host's sections
+    /// is picked, or its session goes, never only because System Settings took the keyboard.
+    /// Mutations: end only a checking attempt on Welcome's exit; end on any host's dismissal; keep
+    /// a handoff across a section change, a new session or a lost link.
     #[test]
     fn a_dismissed_page_or_a_lost_session_ends_the_handoff() {
         let ended = |shell: &mut Shell, attempt, why| {
@@ -553,6 +564,29 @@ mod tests {
         shell.grant_host_dismissed(SettingsHost::Panel(4));
         assert_eq!(effects(&mut shell), [], "another panel");
         shell.grant_host_dismissed(SettingsHost::Panel(3));
+        ended(&mut shell, attempt, End::Dismissed);
+
+        let (mut shell, page) = self::shell();
+        let attempt = handed(&mut shell, page);
+        let at = |panel| {
+            GrantPage::Settings(Admission {
+                host: SettingsHost::Panel(panel),
+                generation: 1,
+            })
+        };
+        let visit = shell.pressed.as_mut().map(|pressed| {
+            pressed.page = at(3);
+            pressed.visit.id
+        });
+        shell.grant_pressed(at(3), GrantPress::Left(visit.expect("pressed")));
+        assert_eq!(
+            effects(&mut shell),
+            [],
+            "only the keyboard went to System Settings"
+        );
+        shell.grant_pressed(at(4), GrantPress::Dismissed);
+        assert_eq!(effects(&mut shell), [], "another panel's section change");
+        shell.grant_pressed(at(3), GrantPress::Dismissed);
         ended(&mut shell, attempt, End::Dismissed);
 
         let (mut shell, page) = self::shell();

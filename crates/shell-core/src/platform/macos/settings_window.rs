@@ -10,11 +10,11 @@ use std::rc::Rc;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSRunningApplication, NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
-    NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidActivateApplicationNotification,
-    NSWorkspaceDidHideApplicationNotification, NSWorkspaceDidTerminateApplicationNotification,
-    NSWorkspaceDidUnhideApplicationNotification, NSWorkspaceDidWakeNotification,
-    NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
-    NSWorkspaceWillSleepNotification,
+    NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceApplicationKey,
+    NSWorkspaceDidActivateApplicationNotification, NSWorkspaceDidHideApplicationNotification,
+    NSWorkspaceDidTerminateApplicationNotification, NSWorkspaceDidUnhideApplicationNotification,
+    NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidSleepNotification,
+    NSWorkspaceScreensDidWakeNotification, NSWorkspaceWillSleepNotification,
 };
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType,
@@ -23,7 +23,7 @@ use objc2_core_graphics::{
     CGWindowListCopyWindowInfo, CGWindowListOption, kCGWindowBounds, kCGWindowIsOnscreen,
     kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerPID,
 };
-use objc2_foundation::NSString;
+use objc2_foundation::{NSNotification, NSString};
 
 use super::desktop::Observer;
 use crate::grants::follow::Window;
@@ -39,12 +39,6 @@ pub fn owner() -> Option<i32> {
         .firstObject()
         .map(|app| app.processIdentifier())
         .filter(|&pid| pid > 0)
-}
-
-/// Whether process `owner` still runs.
-pub fn running(owner: i32) -> bool {
-    NSRunningApplication::runningApplicationWithProcessIdentifier(owner)
-        .is_some_and(|app| !app.isTerminated())
 }
 
 /// Every window of process `owner`; none when the list is unavailable.
@@ -82,8 +76,8 @@ pub enum Notice {
     Front { fresh: bool },
     /// The Mac or its screens are going to sleep.
     Asleep,
-    /// An app quit; whose isn't read here.
-    Quit,
+    /// System Settings quit: the process that did. Another app's quit says nothing.
+    Quit(i32),
     /// Reduce Motion may have changed.
     Motion,
 }
@@ -123,19 +117,45 @@ pub fn watch(heard: impl Fn(Notice) + 'static, mtm: MainThreadMarker) -> Watch {
         (screens_woke, Notice::Front { fresh: true }),
         (sleeps, Notice::Asleep),
         (screens_sleep, Notice::Asleep),
-        (quit, Notice::Quit),
         (display, Notice::Motion),
     ];
     let heard = Rc::new(heard);
-    Watch(
-        notices
-            .into_iter()
-            .map(|(name, notice)| {
-                let heard = Rc::clone(&heard);
-                Observer::new(&center, name, move |_| heard(notice), mtm)
-            })
-            .collect(),
-    )
+    let mut observers: Vec<_> = notices
+        .into_iter()
+        .map(|(name, notice)| {
+            let heard = Rc::clone(&heard);
+            Observer::new(&center, name, move |_| heard(notice), mtm)
+        })
+        .collect();
+    observers.push(Observer::new(
+        &center,
+        quit,
+        move |note| {
+            if let Some(pid) = quitter(note) {
+                heard(Notice::Quit(pid));
+            }
+        },
+        mtm,
+    ));
+    Watch(observers)
+}
+
+/// The process a termination notice is about, if it's System Settings.
+fn quitter(note: &NSNotification) -> Option<i32> {
+    // SAFETY: a constant AppKit exports.
+    let key = unsafe { NSWorkspaceApplicationKey };
+    let app = note
+        .userInfo()?
+        .objectForKey(key.as_ref())?
+        .downcast::<NSRunningApplication>()
+        .ok()?;
+    let bundle = app.bundleIdentifier()?.to_string();
+    settings_process(&bundle, app.processIdentifier())
+}
+
+/// `pid`, when `bundle` is System Settings'.
+fn settings_process(bundle: &str, pid: i32) -> Option<i32> {
+    (bundle == SETTINGS && pid > 0).then_some(pid)
 }
 
 /// `owner`'s listed windows. Each entry's owner is read first, and another app's entry is
@@ -223,6 +243,14 @@ mod tests {
 
     /// Another app's entry is dropped after its owner is read, with nothing else of it decoded;
     /// System Settings' own goes on to its fields. Mutation: decode the fields before the owner.
+    /// Only System Settings' own quit is heard, with its process. Mutation: hear any app's.
+    #[test]
+    fn only_system_settings_quitting_is_heard() {
+        assert_eq!(settings_process(SETTINGS, 41), Some(41));
+        assert_eq!(settings_process("com.apple.TextEdit", 42), None);
+        assert_eq!(settings_process(SETTINGS, 0), None, "no process");
+    }
+
     #[test]
     fn another_app_s_window_is_dropped_at_its_owner() {
         let (window, keys) = asked(1, 2);

@@ -171,6 +171,8 @@ impl Helper {
             }
             (Target::Hidden | Target::Closed, None) => false,
         };
+        // shortcut: "shows" is an opened window asked to show, not its observed visibility; read
+        // the window's state instead if a desk run finds a shown request that doesn't show.
         if let Some(wanted) = wanted {
             (self.shown)(wanted.attempt, shows);
         }

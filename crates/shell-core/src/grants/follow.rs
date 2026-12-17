@@ -71,8 +71,11 @@ enum Stage {
 #[derive(Debug)]
 pub struct Follow {
     stage: Stage,
-    /// When to look next; none while the followed app isn't in front or after the end.
+    /// When to look next; none while the followed app isn't in front, while the helper has
+    /// nowhere to show, or after the end.
     at: Option<Instant>,
+    /// Whether the followed app is in front: only then is a window shown beside.
+    front: bool,
     told: Option<Area>,
     /// Whether the helper said it shows where it was last told.
     visible: bool,
@@ -88,6 +91,7 @@ impl Follow {
         Self {
             stage: Stage::Finding { scans: 0 },
             at: Some(now),
+            front: true,
             told: None,
             visible: false,
             still_only: false,
@@ -123,13 +127,23 @@ impl Follow {
         Some(Told::Gone)
     }
 
-    /// The helper shows where it was told, or doesn't: no room, a refused open, or hidden.
+    /// The helper shows where it was told, or doesn't: no room, a refused open, or hidden. With
+    /// nowhere to show what was told, nothing is looked at until the app comes forward again or a
+    /// Show; a later word that it shows looks again.
     #[expect(
         clippy::fn_params_excessive_bools,
         reason = "what the helper says is one yes or no"
     )]
-    pub fn visible(&mut self, shows: bool) {
+    pub fn visible(&mut self, now: Instant, shows: bool) {
         self.visible = shows && self.told.is_some();
+        if !matches!(self.stage, Stage::Tracking { .. }) || self.told.is_none() {
+            return;
+        }
+        if !shows {
+            self.at = None;
+        } else if self.at.is_none() && self.front {
+            self.at = Some(now);
+        }
     }
 
     /// Reduce Motion on or off, from now.
@@ -220,7 +234,7 @@ impl Follow {
             self.at = Some(now);
             return self.tell(None);
         };
-        if !window.on_screen {
+        if !window.on_screen || !self.front {
             self.at = None;
             self.stage = Stage::Tracking {
                 id,
@@ -251,32 +265,40 @@ impl Follow {
     /// The followed app is in front again, or a wake asks for a fresh look: it looks now, and the
     /// helper waits for the window to settle once more.
     pub fn front(&mut self, now: Instant) -> Option<Told> {
-        self.pause(now, Some(now))
+        self.pause(now, true)
     }
 
     /// The followed app stopped being in front: another app came forward, a Space changed, or the
-    /// Mac slept. The helper hides and nothing is looked at until [`Follow::front`].
+    /// Mac slept. The helper hides until [`Follow::front`]. A followed window is looked at once
+    /// more, so one closed just before is still found lost; a window found meanwhile, then or by
+    /// a lost window's bounded scans, is kept but not shown.
     pub fn behind(&mut self, now: Instant) -> Option<Told> {
-        self.pause(now, None)
+        self.pause(now, false)
     }
 
-    fn pause(&mut self, now: Instant, at: Option<Instant>) -> Option<Told> {
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "in front or behind is one yes or no"
+    )]
+    fn pause(&mut self, now: Instant, front: bool) -> Option<Told> {
         if matches!(self.stage, Stage::Abandoned | Stage::Gone) {
             return None;
         }
-        // A lost window's bounded scans go on wherever the app is, so its end is always told.
-        if matches!(self.stage, Stage::Replacing { .. }) {
-            return self.tell(None);
+        self.front = front;
+        match self.stage {
+            // A lost window's bounded scans go on wherever the app is, so its end is always told.
+            Stage::Replacing { .. } => {}
+            Stage::Tracking { id, .. } => {
+                self.stage = Stage::Tracking {
+                    id,
+                    frame: None,
+                    changed: now,
+                    shown: false,
+                };
+                self.at = Some(now);
+            }
+            _ => self.at = front.then_some(now),
         }
-        if let Stage::Tracking { id, .. } = self.stage {
-            self.stage = Stage::Tracking {
-                id,
-                frame: None,
-                changed: now,
-                shown: false,
-            };
-        }
-        self.at = at;
         self.tell(None)
     }
 

@@ -38,16 +38,15 @@ static READS: Reads = Reads::new();
 /// while it still does.
 static SHOWN: Mutex<Option<AttemptId>> = Mutex::new(None);
 
-thread_local! {
-    /// The UI thread's follow of System Settings' window: its attempt, its thread's wakes and the
-    /// workspace's notices, all let go when the attempt is retired.
-    static FOLLOWING: RefCell<Option<Following>> = const { RefCell::new(None) };
-}
+/// The follow's wakes: its attempt and the sender its thread receives on, reached from any thread
+/// (the main thread's notices, the engine's helper, the worker's Show).
+static WAKES: Mutex<Option<(AttemptId, mpsc::Sender<Wake>)>> = Mutex::new(None);
 
-struct Following {
-    id: AttemptId,
-    wake: mpsc::Sender<Wake>,
-    _watch: settings_window::Watch,
+thread_local! {
+    /// The main thread's workspace notices for the follow of attempt `id`, let go when the attempt
+    /// is retired: observers live and drop on the thread they were made on.
+    static WATCHING: RefCell<Option<(AttemptId, settings_window::Watch)>> =
+        const { RefCell::new(None) };
 }
 
 /// What wakes a follow before its own clock.
@@ -58,8 +57,8 @@ enum Wake {
     Front { front: bool, fresh: bool },
     /// The link opened again for Show System Settings, with the front app as it is now.
     Show { front: bool },
-    /// An app quit.
-    Quit,
+    /// System Settings quit: the process that did.
+    Quit(i32),
     /// Whether the helper shows where it was last told.
     Visible(bool),
     /// Reduce Motion on or off.
@@ -140,16 +139,7 @@ impl Grants for Mac {
             return;
         }
         work(Box::new(move || {
-            if reopen(&ATTEMPTS, id, privacy::open_input_monitoring) {
-                drop(run_on_main_thread(move || {
-                    wake(
-                        id,
-                        Wake::Show {
-                            front: settings_window::in_front(),
-                        },
-                    );
-                }));
-            }
+            shown_again(&ATTEMPTS, id, privacy::open_input_monitoring);
         }));
     }
 
@@ -161,10 +151,19 @@ impl Grants for Mac {
                 *shown = None;
             }
         }
+        {
+            let mut wakes = WAKES.lock().unwrap_or_else(PoisonError::into_inner);
+            if wakes
+                .as_ref()
+                .is_some_and(|(following, _)| *following == id)
+            {
+                *wakes = None;
+            }
+        }
         drop(run_on_main_thread(move || {
-            FOLLOWING.with_borrow_mut(|following| {
-                if following.as_ref().is_some_and(|f| f.id == id) {
-                    *following = None;
+            WATCHING.with_borrow_mut(|watching| {
+                if watching.as_ref().is_some_and(|(watched, _)| *watched == id) {
+                    *watching = None;
                 }
             });
         }));
@@ -191,13 +190,25 @@ fn polled(
     }
 }
 
-/// Wakes attempt `id`'s follow, if it still follows. On the main thread.
+/// Show System Settings' job on the worker: reopens the link, and once it opened wakes the
+/// follow from here, with the front app as it is now.
+fn shown_again(attempts: &Attempts, id: AttemptId, open: impl FnOnce() -> bool) {
+    if reopen(attempts, id, open) {
+        wake(
+            id,
+            Wake::Show {
+                front: settings_window::in_front(),
+            },
+        );
+    }
+}
+
+/// Wakes attempt `id`'s follow, if it still follows. From any thread.
 fn wake(id: AttemptId, wake: Wake) {
-    FOLLOWING.with_borrow(|following| {
-        if let Some(following) = following.as_ref().filter(|f| f.id == id) {
-            following.wake.send(wake).ok();
-        }
-    });
+    let wakes = WAKES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, sender)) = wakes.as_ref().filter(|(following, _)| *following == id) {
+        sender.send(wake).ok();
+    }
 }
 
 /// Starts following for `id` on the main thread, in place of any follow before it; nothing when
@@ -220,7 +231,7 @@ fn start_following(tell: impl Fn(GrantReport) + Send + 'static, id: AttemptId) {
                     front: false,
                     fresh: true,
                 },
-                Notice::Quit => Wake::Quit,
+                Notice::Quit(pid) => Wake::Quit(pid),
                 Notice::Motion => Wake::Motion(settings_window::reduce_motion()),
             };
             heard.send(wake).ok();
@@ -240,11 +251,8 @@ fn start_following(tell: impl Fn(GrantReport) + Send + 'static, id: AttemptId) {
         tracing::warn!("the permissions follow didn't start");
         return;
     }
-    FOLLOWING.set(Some(Following {
-        id,
-        wake,
-        _watch: watch,
-    }));
+    *WAKES.lock().unwrap_or_else(PoisonError::into_inner) = Some((id, wake));
+    WATCHING.set(Some((id, watch)));
 }
 
 /// Follows System Settings' window for attempt `id` until the window is gone or the follow is let
@@ -283,7 +291,6 @@ fn follow_window(
 trait Sample {
     /// System Settings' process, while it runs.
     fn owner(&self) -> Option<i32>;
-    fn running(&self, owner: i32) -> bool;
     fn windows(&self, owner: i32) -> Option<Vec<Window>>;
     fn window(&self, owner: i32, id: u32) -> Option<Window>;
 }
@@ -293,10 +300,6 @@ struct System;
 impl Sample for System {
     fn owner(&self) -> Option<i32> {
         settings_window::owner()
-    }
-
-    fn running(&self, owner: i32) -> bool {
-        settings_window::running(owner)
     }
 
     fn windows(&self, owner: i32) -> Option<Vec<Window>> {
@@ -354,17 +357,12 @@ impl Follower {
                 self.follow.show(now);
                 if front { None } else { self.follow.behind(now) }
             }
-            Some(Wake::Quit) => {
-                let quit = if let Some(owner) = self.owner {
-                    !sample.running(owner)
-                } else {
-                    self.owner = sample.owner();
-                    self.owner.is_none()
-                };
-                if quit { self.follow.ended() } else { None }
+            Some(Wake::Quit(pid)) if self.owner.is_none_or(|owner| owner == pid) => {
+                self.follow.ended()
             }
+            Some(Wake::Quit(_)) => None,
             Some(Wake::Visible(shows)) => {
-                self.follow.visible(shows);
+                self.follow.visible(now, shows);
                 None
             }
             Some(Wake::Motion(on)) => {
@@ -708,6 +706,7 @@ mod tests {
     #[test]
     fn a_queued_due_read_starts_only_while_its_helper_shows() {
         use kumochi_shell_core::grants::{Effect, Grants};
+        let _statics = statics();
         let (id, other) = two_attempts();
         let mut grants = Grants::new(&[Grant::Keys]);
         let revision = grants.row(Grant::Keys).expect("the row").revision;
@@ -735,6 +734,100 @@ mod tests {
         assert_eq!(poll(), (GrantReport::Unread(Grant::Keys, read), false));
         Mac::helper_shown(other, false);
         assert_eq!(poll(), (GrantReport::Unread(Grant::Keys, read), false));
+    }
+
+    /// The backend's statics, held by one test at a time.
+    fn statics() -> MutexGuard<'static, ()> {
+        static HELD: Mutex<()> = Mutex::new(());
+        HELD.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Follows attempt `id` as `start_following` does, with no notices: its wakes, from any
+    /// thread, reach the returned receiver until the guard lets the follow go.
+    fn following(id: AttemptId) -> (mpsc::Receiver<Wake>, impl Drop) {
+        struct Retired(AttemptId);
+        impl Drop for Retired {
+            fn drop(&mut self) {
+                let mut wakes = WAKES.lock().unwrap_or_else(PoisonError::into_inner);
+                if wakes
+                    .as_ref()
+                    .is_some_and(|(following, _)| *following == self.0)
+                {
+                    *wakes = None;
+                }
+            }
+        }
+        let (wake, wakes) = mpsc::channel();
+        *WAKES.lock().unwrap_or_else(PoisonError::into_inner) = Some((id, wake));
+        (wakes, Retired(id))
+    }
+
+    /// A Show whose link opened again wakes the follow from the permissions worker itself, a plain
+    /// thread with no `NativeShell` engine, and the worker goes on; no pending reopen, a failed one
+    /// or a retired attempt wakes nothing. Mutation: hop to the main thread through the engine's
+    /// `run_on_main_thread`, which panics there.
+    #[test]
+    fn a_show_that_opened_wakes_the_follow_from_the_worker() {
+        static ATTEMPTS: Attempts = Attempts::new();
+        let _statics = statics();
+        let (id, _) = two_attempts();
+        let (wakes, _following) = following(id);
+        ATTEMPTS.serve(id, Grant::Keys);
+        assert_eq!(ATTEMPTS.want_reopen(id), Some(Grant::Keys));
+        // Each job runs on the worker; a later job's run says the earlier one is done.
+        let on_worker = |job: Job| {
+            assert!(work(job));
+            let (done, finished) = mpsc::channel();
+            assert!(work(Box::new(move || {
+                done.send(()).ok();
+            })));
+            assert_eq!(
+                finished.recv_timeout(Duration::from_secs(5)),
+                Ok(()),
+                "the worker still takes jobs"
+            );
+        };
+        on_worker(Box::new(move || shown_again(&ATTEMPTS, id, || true)));
+        let woke = wakes.try_recv();
+        assert!(matches!(woke, Ok(Wake::Show { .. })), "{woke:?}");
+        on_worker(Box::new(move || shown_again(&ATTEMPTS, id, || true)));
+        assert_eq!(ATTEMPTS.want_reopen(id), Some(Grant::Keys));
+        on_worker(Box::new(move || shown_again(&ATTEMPTS, id, || false)));
+        assert_eq!(ATTEMPTS.want_reopen(id), Some(Grant::Keys));
+        ATTEMPTS.retire(id);
+        on_worker(Box::new(move || shown_again(&ATTEMPTS, id, || true)));
+        assert_eq!(
+            wakes.try_recv(),
+            Err(mpsc::TryRecvError::Empty),
+            "no reopen pending, a failed one, or a retired attempt's wakes nothing"
+        );
+    }
+
+    /// The helper's word that it shows, told on the engine's thread, reaches the follow on its own
+    /// and makes the grant due; its word that it hides stops that. Another attempt's word changes
+    /// nothing. Mutation: wake through the main thread's follow, which the engine can't see.
+    #[test]
+    fn the_helper_s_word_from_the_engine_reaches_its_follow() {
+        let _statics = statics();
+        let (id, other) = two_attempts();
+        let (wakes, _following) = following(id);
+        let engine = std::thread::spawn(move || {
+            Mac::helper_shown(id, true);
+            Mac::helper_shown(other, true);
+            Mac::helper_shown(id, false);
+        });
+        assert!(engine.join().is_ok());
+        Mac::helper_shown(other, false);
+        let woke: Vec<_> = wakes.try_iter().collect();
+        assert_eq!(woke, [Wake::Visible(true), Wake::Visible(false)]);
+        let start = Instant::now();
+        let (mut follower, _) = followed(id, start);
+        assert_eq!(
+            follower.turn(ms(start, 210), Some(woke[0]), &RUNNING),
+            [GrantReport::Due(id)]
+        );
+        assert_eq!(follower.turn(ms(start, 220), Some(woke[1]), &RUNNING), []);
+        assert_eq!(ticks(&mut follower, start, 250, 2000, &RUNNING), []);
     }
 
     /// Which of the system's calls a press made: the read, the alert, the link.
@@ -880,17 +973,12 @@ mod tests {
     /// System Settings as a test lists it: its process, whether it runs, and its one window.
     struct Listed {
         owner: Option<i32>,
-        running: bool,
         window: Option<Window>,
     }
 
     impl Sample for Listed {
         fn owner(&self) -> Option<i32> {
             self.owner
-        }
-
-        fn running(&self, owner: i32) -> bool {
-            self.running && self.owner == Some(owner)
         }
 
         fn windows(&self, owner: i32) -> Option<Vec<Window>> {
@@ -910,13 +998,7 @@ mod tests {
 
     const RUNNING: Listed = Listed {
         owner: Some(41),
-        running: true,
         window: Some(WINDOW),
-    };
-    const QUIT: Listed = Listed {
-        owner: None,
-        running: false,
-        window: None,
     };
 
     fn ms(start: Instant, after: u64) -> Instant {
@@ -1018,9 +1100,9 @@ mod tests {
     }
 
     /// System Settings quitting ends the follow whether it was in front or behind another app;
-    /// another app quitting changes nothing; and a System Settings launched later is never taken
+    /// another process's quit changes nothing; and a System Settings launched later is never taken
     /// for the one followed. Mutations: ignore a quit while behind, or before System Settings was
-    /// seen; end on any app's quit; follow whichever System Settings runs.
+    /// seen; end on another System Settings' quit; follow whichever System Settings runs.
     #[test]
     fn system_settings_quitting_ends_the_follow_in_front_or_behind() {
         let (id, _) = two_attempts();
@@ -1031,28 +1113,28 @@ mod tests {
         };
         let (mut follower, _) = followed(id, start);
         assert_eq!(
-            follower.turn(ms(start, 300), Some(Wake::Quit), &RUNNING),
+            follower.turn(ms(start, 300), Some(Wake::Quit(42)), &RUNNING),
             [],
-            "another app"
+            "another System Settings"
         );
         assert_eq!(
             follower.turn(ms(start, 310), Some(behind), &RUNNING),
             [GrantReport::Anchor(id, None)]
         );
         assert_eq!(
-            follower.turn(ms(start, 400), Some(Wake::Quit), &QUIT),
+            follower.turn(ms(start, 400), Some(Wake::Quit(41)), &RUNNING),
             [GrantReport::Gone(id)],
             "quit while behind"
         );
         let (mut front, _) = followed(id, start);
         assert_eq!(
-            front.turn(ms(start, 300), Some(Wake::Quit), &QUIT),
+            front.turn(ms(start, 300), Some(Wake::Quit(41)), &RUNNING),
             [GrantReport::Gone(id)],
             "quit in front"
         );
         let mut unseen = Follower::new(id, start, false, false);
         assert_eq!(
-            unseen.turn(ms(start, 100), Some(Wake::Quit), &QUIT),
+            unseen.turn(ms(start, 100), Some(Wake::Quit(41)), &RUNNING),
             [GrantReport::Gone(id)],
             "quit before it was ever seen in front"
         );

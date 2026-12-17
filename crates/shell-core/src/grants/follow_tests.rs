@@ -179,7 +179,7 @@ fn a_replacement_window_is_followed_by_its_own_id() {
 }
 
 /// Mutations: keep polling while the window is ordered out or the app is behind, or show again
-/// without a fresh, settled look.
+/// without a fresh, settled look. Behind, the window is looked at once more, and no more.
 #[test]
 fn ordered_out_or_behind_hides_stops_looking_and_settles_again_on_return() {
     let start = Instant::now();
@@ -204,6 +204,11 @@ fn ordered_out_or_behind_hides_stops_looking_and_settles_again_on_return() {
         Some(Told::Anchor(Some(SETTINGS)))
     );
     assert_eq!(follow.behind(ms(start, 1200)), Some(Told::Anchor(None)));
+    assert_eq!(follow.next(), Some((ms(start, 1200), Look::Window(7))));
+    assert_eq!(
+        follow.looked(ms(start, 1200), Some(window(7, SETTINGS))),
+        None
+    );
     assert_eq!(follow.next(), None);
     assert_eq!(follow.behind(ms(start, 1300)), None, "told once");
 }
@@ -248,7 +253,7 @@ fn the_grant_is_due_a_read_twice_a_second_only_while_the_helper_shows() {
     follow.scanned(start, Some(&[window(7, SETTINGS)]));
     assert!(!follow.due(start), "not shown yet");
     let mut follow = shown(start);
-    follow.visible(true);
+    follow.visible(start, true);
     let due: Vec<u64> = (0..=10)
         .map(|tick| 1000 + tick * 200)
         .filter(|&after| follow.due(ms(start, after)))
@@ -284,19 +289,19 @@ fn the_grant_is_due_a_read_only_once_the_helper_says_it_shows() {
     let start = Instant::now();
     let mut follow = shown(start);
     assert!(!follow.due(ms(start, 200)), "told, but not shown");
-    follow.visible(false);
+    follow.visible(start, false);
     assert!(!follow.due(ms(start, 300)), "no room or refused");
-    follow.visible(true);
+    follow.visible(start, true);
     assert!(follow.due(ms(start, 400)));
     assert_eq!(
         follow.looked(ms(start, 1000), Some(window(7, MOVED))),
         Some(Told::Anchor(Some(MOVED)))
     );
     assert!(!follow.due(ms(start, 1000)), "moved, not shown there yet");
-    follow.visible(true);
+    follow.visible(start, true);
     assert!(follow.due(ms(start, 1033)));
     follow.behind(ms(start, 1100));
-    follow.visible(true);
+    follow.visible(start, true);
     assert!(!follow.due(ms(start, 1700)), "nothing to show beside");
 }
 
@@ -376,4 +381,66 @@ fn a_lost_window_ends_even_behind_another_app() {
     assert_eq!(follow.scanned(ms(start, 200), Some(&[])), None);
     assert_eq!(follow.scanned(ms(start, 700), Some(&[])), None);
     assert_eq!(follow.scanned(ms(start, 1200), Some(&[])), Some(Told::Gone));
+}
+
+/// A window closed just before another app came forward is still found lost: the look behind
+/// finds it gone and its bounded scans end the follow. Mutation: stop looking at once behind.
+#[test]
+fn a_window_closed_just_before_another_app_came_forward_is_still_found_lost() {
+    let start = Instant::now();
+    let mut follow = shown(start);
+    assert_eq!(follow.behind(ms(start, 150)), Some(Told::Anchor(None)));
+    assert_eq!(follow.next(), Some((ms(start, 150), Look::Window(7))));
+    assert_eq!(follow.looked(ms(start, 150), None), None);
+    assert_eq!(follow.next(), Some((ms(start, 150), Look::Scan)));
+    assert_eq!(follow.scanned(ms(start, 150), Some(&[])), None);
+    assert_eq!(follow.scanned(ms(start, 650), Some(&[])), None);
+    assert_eq!(follow.scanned(ms(start, 1150), Some(&[])), Some(Told::Gone));
+}
+
+/// A replacement found while another app is in front is kept but never shown over that app; it's
+/// shown once System Settings comes forward and the window is still. Mutation: show it behind.
+#[test]
+fn a_replacement_found_behind_another_app_waits_for_the_front() {
+    let start = Instant::now();
+    let mut follow = shown(start);
+    assert_eq!(
+        follow.looked(ms(start, 200), None),
+        Some(Told::Anchor(None))
+    );
+    assert_eq!(follow.behind(ms(start, 210)), None);
+    for after in [210, 700, 1100] {
+        assert_eq!(
+            follow.scanned(ms(start, after), Some(&[window(9, MOVED)])),
+            None
+        );
+        assert_eq!(
+            follow.looked(ms(start, after), Some(window(9, MOVED))),
+            None
+        );
+    }
+    assert_eq!(follow.next(), None, "kept, not looked at");
+    assert_eq!(follow.front(ms(start, 2000)), None);
+    assert_eq!(follow.next(), Some((ms(start, 2000), Look::Window(9))));
+    assert_eq!(follow.looked(ms(start, 2000), Some(window(9, MOVED))), None);
+    assert_eq!(
+        follow.looked(ms(start, 2120), Some(window(9, MOVED))),
+        Some(Told::Anchor(Some(MOVED)))
+    );
+}
+
+/// A helper with nowhere to show what it was told, no room or a refused open, stops the looks
+/// until System Settings comes forward again; its word that it shows looks again. Mutation: keep
+/// looking five times a second for a helper that can't show.
+#[test]
+fn with_nowhere_to_show_nothing_is_looked_at_until_the_front() {
+    let start = Instant::now();
+    let mut follow = shown(start);
+    follow.visible(ms(start, 140), false);
+    assert_eq!(follow.next(), None);
+    follow.visible(ms(start, 150), true);
+    assert_eq!(follow.next(), Some((ms(start, 150), Look::Window(7))));
+    follow.visible(ms(start, 160), false);
+    assert_eq!(follow.front(ms(start, 1000)), Some(Told::Anchor(None)));
+    assert_eq!(follow.next(), Some((ms(start, 1000), Look::Window(7))));
 }
