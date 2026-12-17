@@ -347,6 +347,13 @@ pub enum Input {
     },
     /// A parked model read's deadline may have passed.
     ModelReadsDue,
+    /// The store answered whether a task is still bound to a retired local server's tag.
+    LocalTagChecked {
+        /// The server's tag.
+        tag: u64,
+        /// A task may still be bound to it, or the store couldn't say; either way its claim stays.
+        bound: bool,
+    },
     /// A `StoreSummary` finished.
     SummaryStored {
         /// The job or build that wrote it.
@@ -1318,7 +1325,8 @@ impl Coordinator {
             | Input::EraseProfile { .. }
             | Input::EraseChecked { .. }
             | Input::MainChatPurged { .. }
-            | Input::MainChatUnsupported { .. } => return Err(Stale),
+            | Input::MainChatUnsupported { .. }
+            | Input::LocalTagChecked { .. } => return Err(Stale),
             Input::TaskAttentionRead {
                 session,
                 task,

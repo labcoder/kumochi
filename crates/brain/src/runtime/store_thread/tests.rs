@@ -15,7 +15,7 @@ use rusqlite::Connection;
 use tokio::sync::mpsc;
 
 use super::{Attempt, Purger, Schedule, StoreThread};
-use crate::coordinator::{ClearMainKey, Input, MainChatStored, StoreOp};
+use crate::coordinator::{ClearMainKey, Input, LocalArrival, MainChatStored, StoreOp};
 use crate::platform::{SessionLock, SessionLockError};
 use crate::store::{Cancel, Pause, Pauses, Point, RunEnd, SceneTarget, Store, Swap, UnsentScreen};
 use crate::test_support::Scratch;
@@ -508,29 +508,37 @@ async fn a_turn_for_the_local_server_is_never_stored() {
             kumochi_protocol::message::ChoiceRead::Found { .. }
         ));
     }
+    store
+        .conn_for_tests()
+        .execute(
+            "UPDATE threads SET local_tag = ?1 WHERE id = 2",
+            rusqlite::params![7_u64.to_be_bytes().to_vec()],
+        )
+        .expect("bound to server 7");
     let (acks, mut replies) = mpsc::unbounded_channel();
     let custody = crate::test_support::custody(&store);
     let thread = StoreThread::spawn(store, custody, acks, Schedule::default()).expect("thread");
-    let turn = |thread, title: Option<&str>, run, text: &str, local_default| StoreOp::BeginTurn {
-        thread,
-        title: title.map(Into::into),
-        run,
-        text: text.into(),
-        screen: None,
-        local_default,
-        local: None,
-        replaced: None,
-        generation: None,
-    };
+    let turn =
+        |thread, title: Option<&str>, run, text: &str, local_default, local| StoreOp::BeginTurn {
+            thread,
+            title: title.map(Into::into),
+            run,
+            text: text.into(),
+            screen: None,
+            local_default,
+            local,
+            replaced: None,
+            generation: None,
+        };
     let off = || Some(kumochi_protocol::message::ErrorKey::LocalOff.into());
     let unknown = || Some(kumochi_protocol::message::ErrorKey::ConfigUnreadable.into());
     for (op, refused) in [
         (
-            turn(ThreadId(2), None, RunId(3), "refusedown", Other),
+            turn(ThreadId(2), None, RunId(3), "refusedown", Other, None),
             off(),
         ),
         (
-            turn(ThreadId(3), None, RunId(4), "storedcloud", Local),
+            turn(ThreadId(3), None, RunId(4), "storedcloud", Local, None),
             None,
         ),
         (
@@ -540,19 +548,41 @@ async fn a_turn_for_the_local_server_is_never_stored() {
                 RunId(5),
                 "refuseddefault",
                 Local,
+                None,
             ),
             off(),
         ),
         (
-            turn(ThreadId(5), Some("new"), RunId(6), "storednew", Other),
+            turn(ThreadId(5), Some("new"), RunId(6), "storednew", Other, None),
             None,
         ),
         (
-            turn(ThreadId(3), None, RunId(7), "storedpinned", Unknown),
+            turn(ThreadId(3), None, RunId(7), "storedpinned", Unknown, None),
             None,
         ),
         (
-            turn(ThreadId(6), Some("u"), RunId(8), "refusedunknown", Unknown),
+            turn(
+                ThreadId(2),
+                None,
+                RunId(9),
+                "moved",
+                Other,
+                Some(LocalArrival {
+                    tag: 9,
+                    screen: false,
+                }),
+            ),
+            Some(kumochi_protocol::message::ErrorKey::LocalMoved.into()),
+        ),
+        (
+            turn(
+                ThreadId(6),
+                Some("u"),
+                RunId(8),
+                "refusedunknown",
+                Unknown,
+                None,
+            ),
             unknown(),
         ),
     ] {
@@ -578,6 +608,7 @@ async fn a_turn_for_the_local_server_is_never_stored() {
         ("storednew", vec![ThreadId(5)]),
         ("storedpinned", vec![ThreadId(3)]),
         ("refusedunknown", Vec::new()),
+        ("moved", Vec::new()),
     ] {
         assert_eq!(
             store.pages().search_ids(marker).expect("search"),
@@ -2631,7 +2662,7 @@ fn an_invalid_picture_authorization_leaves_an_owed_correction_for_the_next_valid
     reason = "one table of turns, then what each kept in every table"
 )]
 async fn a_local_turn_is_stored_only_bound_to_its_server() {
-    use kumochi_protocol::message::{Action, ErrorKey, HeldScreen, ScreenClass, UserError};
+    use kumochi_protocol::message::{ErrorKey, HeldScreen, ScreenClass};
 
     let scratch = Scratch::new("local-turn-bound");
     let store = Store::open(&scratch.db()).expect("store");
@@ -2671,14 +2702,7 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
         (
             turn(RunId(3), "refusedmoved", Some((9, false)), None),
             RunId(3),
-            Some(
-                UserError::new(
-                    ErrorKey::ModelUnavailable,
-                    Vec::new(),
-                    vec![Action::OpenSettings],
-                )
-                .expect("one action"),
-            ),
+            Some(ErrorKey::LocalMoved.into()),
         ),
         (
             turn(RunId(4), "refusedoff", None, None),

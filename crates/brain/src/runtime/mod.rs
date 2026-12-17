@@ -680,7 +680,7 @@ impl Brain {
     /// the next start, as after a crash. Reports what each later stage was seen to do.
     pub(crate) async fn quit(mut self, deadline: Instant) -> Shutdown {
         self.settings_owed = Some(settings::Owed::default());
-        self.local.cancel_check();
+        let _ = self.local.cancel_check();
         if !self.signing_out() {
             self.claude.stop();
         }
@@ -770,7 +770,7 @@ impl Brain {
     /// was seen to do.
     pub(crate) async fn close(mut self) -> Shutdown {
         self.settings_owed = Some(settings::Owed::default());
-        self.local.cancel_check();
+        let _ = self.local.cancel_check();
         let deadline = Instant::now() + close_wait();
         self.voice_quit();
         self.pump_settings_offline();
@@ -975,6 +975,12 @@ impl Brain {
             Input::IssueWritten { serial, reply } => {
                 return Some(self.issue_written(serial, reply));
             }
+            Input::LocalTagChecked { tag, bound } => {
+                if !bound {
+                    self.local.forget(ConnectionTag(tag));
+                }
+                return None;
+            }
             Input::ScreenGrantStored { lease, result } => {
                 let before_deadline = self
                     .send_deadlines
@@ -1000,6 +1006,17 @@ impl Brain {
             }
             other => other,
         };
+        self.filing_input(&input);
+        if let Input::ScenesCleared { scenes, ok: true } = &input {
+            self.crashes.cleared(scenes);
+        }
+        let effects = self.coordinator.handle(input).ok();
+        self.settle_mcp();
+        effects
+    }
+
+    /// What filing does when one of its inputs arrives, before the coordinator sees it.
+    fn filing_input(&mut self, input: &Input) {
         if matches!(
             input,
             Input::MainChatStored {
@@ -1012,12 +1029,6 @@ impl Brain {
         if matches!(input, Input::ShellLost) {
             self.filing.cancel();
         }
-        if let Input::ScenesCleared { scenes, ok: true } = &input {
-            self.crashes.cleared(scenes);
-        }
-        let effects = self.coordinator.handle(input).ok();
-        self.settle_mcp();
-        effects
     }
 
     /// Acts on one input with no shell to tell: only the store and the engine act.

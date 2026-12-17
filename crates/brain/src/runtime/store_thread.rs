@@ -30,7 +30,7 @@ use crate::coordinator::{
 use crate::dispatch::Committed;
 use crate::platform::SessionLock;
 use crate::store::{
-    Begun, Cancel, Copied, Deletion, EventKind, NewEvent, Side, Store, StoreError, Swap,
+    Begun, Cancel, Copied, Deletion, EventKind, LocalBind, NewEvent, Side, Store, StoreError, Swap,
     UnsentScreen, cleared_body,
 };
 use attention::Attention;
@@ -673,6 +673,23 @@ fn serve_op(
             purger.op_arrived(store);
             refresh
         }
+        StoreOp::LocalTaskTag { tag } => {
+            purger.op_arriving();
+            // A store that can't answer may still hold the task, so its claim stays.
+            let bound = match store
+                .reconnect()
+                .and_then(|()| store.local_tag_bound(ConnectionTag(tag)))
+            {
+                Ok(bound) => bound,
+                Err(error) => {
+                    tracing::warn!(%error, "a local tag read failed; its claim is kept");
+                    true
+                }
+            };
+            answer(acks, Input::LocalTagChecked { tag, bound });
+            purger.op_arrived(store);
+            false
+        }
         StoreOp::Drawing { serial, write } => {
             purger.op_arriving();
             let reply = store
@@ -1032,15 +1049,19 @@ fn serve_op(
             Ok(
                 match turn_route(store, thread, local_default, local, screen)? {
                     Err(reason) => Input::TurnRefused { run, reason },
-                    Ok(Some(tag))
-                        if !store.begin_local_turn(thread, tag, run, &text, screen)? =>
-                    {
-                        Input::TurnRefused {
-                            run,
-                            reason: crate::coordinator::model_unavailable(),
+                    Ok(Some(tag)) => {
+                        match store.begin_local_turn(thread, tag, run, &text, screen)? {
+                            LocalBind::Bound => Input::TurnStored { run },
+                            LocalBind::Moved => Input::TurnRefused {
+                                run,
+                                reason: ErrorKey::LocalMoved.into(),
+                            },
+                            LocalBind::Refused => Input::TurnRefused {
+                                run,
+                                reason: crate::coordinator::model_unavailable(),
+                            },
                         }
                     }
-                    Ok(Some(_)) => Input::TurnStored { run },
                     Ok(None) => {
                         let title = title.as_deref();
                         store.begin_turn_replacing(thread, title, run, &text, screen, replaced)?;
@@ -1063,6 +1084,7 @@ fn serve_op(
                 Ok(tag) => match store.begin_repeat(thread, run, event, how, tag, replaced)? {
                     Begun::Stored => return Ok(Input::TurnStored { run }),
                     Begun::Unrepeatable => ErrorKey::NotRepeatable.into(),
+                    Begun::LocalMoved => ErrorKey::LocalMoved.into(),
                     Begun::LocalRefused => crate::coordinator::model_unavailable(),
                 },
             };

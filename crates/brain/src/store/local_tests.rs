@@ -4,7 +4,7 @@ use kumochi_protocol::message::{RunId, ThreadId};
 use rusqlite::{Connection, params};
 
 use super::tests::store_at;
-use super::{Store, StoreError};
+use super::{LocalBind, Store, StoreError};
 use crate::context::ConnectionTag;
 use crate::test_support::Scratch;
 
@@ -41,36 +41,41 @@ fn a_fresh_local_task_binds_to_its_first_server_and_keeps_it() {
     let mut store = opened(&scratch);
     fresh(store.conn_for_tests(), 2, "local_chat");
     let first = ConnectionTag(7);
-    assert!(
+    assert_eq!(
         store
             .begin_local_turn(ThreadId(2), first, RunId(1), "first", None)
-            .expect("stored")
+            .expect("stored"),
+        LocalBind::Bound
     );
     assert_eq!(
         tag_of(store.conn_for_tests(), 2),
         Some(7_u64.to_be_bytes().to_vec())
     );
-    assert!(
+    assert_eq!(
         store
             .begin_local_turn(ThreadId(2), first, RunId(2), "again", None)
-            .expect("stored")
+            .expect("stored"),
+        LocalBind::Bound
     );
-    assert!(
-        !store
+    assert_eq!(
+        store
             .begin_local_turn(ThreadId(2), ConnectionTag(9), RunId(3), "moved", None)
-            .expect("refused")
+            .expect("refused"),
+        LocalBind::Moved
     );
     drop(store);
     let mut store = Store::open(&scratch.db()).expect("reopen");
-    assert!(
+    assert_eq!(
         store
             .begin_local_turn(ThreadId(2), first, RunId(4), "after restart", None)
-            .expect("stored")
+            .expect("stored"),
+        LocalBind::Bound
     );
-    assert!(
-        !store
+    assert_eq!(
+        store
             .begin_local_turn(ThreadId(2), ConnectionTag(9), RunId(5), "moved", None)
-            .expect("refused")
+            .expect("refused"),
+        LocalBind::Moved
     );
     let conn = store.conn_for_tests();
     assert_eq!(tag_of(conn, 2), Some(7_u64.to_be_bytes().to_vec()));
@@ -94,15 +99,17 @@ fn the_largest_tag_round_trips() {
     let mut store = opened(&scratch);
     fresh(store.conn_for_tests(), 2, "local_chat");
     let tag = ConnectionTag(u64::MAX);
-    assert!(
+    assert_eq!(
         store
             .begin_local_turn(ThreadId(2), tag, RunId(1), "first", None)
-            .expect("stored")
+            .expect("stored"),
+        LocalBind::Bound
     );
-    assert!(
+    assert_eq!(
         store
             .begin_local_turn(ThreadId(2), tag, RunId(2), "again", None)
-            .expect("stored")
+            .expect("stored"),
+        LocalBind::Bound
     );
     assert_eq!(tag_of(store.conn_for_tests(), 2), Some(vec![0xff; 8]));
 }
@@ -135,10 +142,11 @@ fn only_a_local_task_and_a_real_tag_bind() {
         (main, ConnectionTag(7)),
         (ThreadId(40), ConnectionTag(7)),
     ] {
-        assert!(
-            !store
+        assert_eq!(
+            store
                 .begin_local_turn(thread, tag, RunId(1), "refused", None)
                 .expect("refused"),
+            LocalBind::Refused,
             "{thread:?}"
         );
     }
@@ -172,10 +180,11 @@ fn a_local_task_with_history_from_before_binding_is_never_adopted() {
     drop(conn);
     let mut store = Store::open_existing(&db).expect("migrated");
     assert_eq!(tag_of(store.conn_for_tests(), 2), None);
-    assert!(
-        !store
+    assert_eq!(
+        store
             .begin_local_turn(ThreadId(2), ConnectionTag(7), RunId(2), "new", None)
-            .expect("refused")
+            .expect("refused"),
+        LocalBind::Refused
     );
     let conn = store.conn_for_tests();
     assert_eq!(tag_of(conn, 2), None);
@@ -222,10 +231,11 @@ fn a_local_task_whose_effort_cannot_run_never_binds() {
         .conn_for_tests()
         .execute("UPDATE threads SET effort = 'unheard' WHERE id = 2", [])
         .expect("an unknown effort");
-    assert!(
-        !store
+    assert_eq!(
+        store
             .begin_local_turn(ThreadId(2), ConnectionTag(7), RunId(1), "refused", None)
-            .expect("refused")
+            .expect("refused"),
+        LocalBind::Refused
     );
     let conn = store.conn_for_tests();
     assert_eq!(tag_of(conn, 2), None);
@@ -257,8 +267,27 @@ fn a_model_change_line_leaves_a_task_free_to_bind() {
                     None
                 )
                 .expect("answered"),
-            binds,
+            if binds {
+                LocalBind::Bound
+            } else {
+                LocalBind::Refused
+            },
             "{kind}"
         );
     }
+}
+
+/// A tag reads as bound only while a task carries it, and the zero tag never does.
+#[test]
+fn a_tag_is_bound_only_while_a_task_carries_it() {
+    let scratch = Scratch::new("local-tag-bound");
+    let mut store = opened(&scratch);
+    fresh(store.conn_for_tests(), 2, "local_chat");
+    assert!(!store.local_tag_bound(ConnectionTag(7)).expect("read"));
+    store
+        .begin_local_turn(ThreadId(2), ConnectionTag(7), RunId(1), "first", None)
+        .expect("stored");
+    assert!(store.local_tag_bound(ConnectionTag(7)).expect("read"));
+    assert!(!store.local_tag_bound(ConnectionTag(9)).expect("read"));
+    assert!(!store.local_tag_bound(ConnectionTag(0)).expect("read"));
 }

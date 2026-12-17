@@ -9,12 +9,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 
-use super::{Brain, SavedServer};
+use super::{Brain, Local, SavedServer};
 use crate::connections::local::Failure;
 use crate::connections::local::catalog::Listed;
 use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::context::ConnectionTag;
-use crate::coordinator::{Availability, Ready};
+use crate::coordinator::{Availability, Input, Ready};
 use crate::runtime::account::Event;
 use crate::test_support::{self, Scratch};
 
@@ -573,5 +573,85 @@ async fn a_planted_picture_reaches_only_the_server_its_run_was_admitted_under() 
         timeout(QUIET, old_listener.accept()).await.is_err(),
         "the replaced server"
     );
+    brain.close().await;
+}
+
+/// A claim with nothing live under its tag is forgotten; a task bound to it is the caller's
+/// reason not to ask.
+#[test]
+fn a_claim_with_nothing_live_is_forgotten() {
+    let tag = ConnectionTag(5);
+    let mut local = Local::default();
+    local.claims.push((
+        tag,
+        LoopbackEndpoint::for_tests("127.0.0.1:1"),
+        ModelSlug::new("m").expect("slug"),
+    ));
+    local.forget(tag);
+    assert!(local.claims.is_empty(), "nothing carries it");
+}
+
+/// A live server keeps its claim even when no task is bound yet.
+#[tokio::test]
+async fn a_live_tag_keeps_its_claim() {
+    let scratch = Scratch::new("local-claim-live");
+    let mut brain = test_support::brain(&scratch, "");
+    let model = ModelSlug::new("local-model").expect("slug");
+    let (listener, endpoint) = bound().await;
+    drop(listener);
+    brain
+        .set_local_server(Some((endpoint, model, ConnectionTag(5))))
+        .expect("set");
+    brain.local.forget(ConnectionTag(5));
+    assert_eq!(brain.local.claims.len(), 1, "the server is live");
+    brain.close().await;
+}
+
+/// Hands the brain its inputs until the store's answer for `tag` has been handled, and checks
+/// what it said.
+async fn settle_claim(brain: &mut Brain, tag: ConnectionTag) -> bool {
+    timeout(BOUND, async {
+        loop {
+            let input = brain.inputs.recv().await.expect("an input");
+            let answer = match &input {
+                Input::LocalTagChecked {
+                    tag: checked,
+                    bound,
+                } if *checked == tag.0 => Some(*bound),
+                _ => None,
+            };
+            let _ = brain.handle(input);
+            if let Some(bound) = answer {
+                return bound;
+            }
+        }
+    })
+    .await
+    .expect("the store answered")
+}
+
+/// Retiring a server asks the store about its tag, and the claim goes once no task carries it,
+/// so changing servers all session doesn't grow the claim list.
+#[tokio::test]
+async fn a_retired_tag_with_no_task_is_forgotten() {
+    let scratch = Scratch::new("local-claims-pruned");
+    let mut brain = test_support::brain(&scratch, "");
+    let model = ModelSlug::new("local-model").expect("slug");
+    let (listener, endpoint) = bound().await;
+    drop(listener);
+    brain
+        .set_local_server(Some((endpoint, model, ConnectionTag(5))))
+        .expect("set");
+    brain.set_local_server(None).expect("removed");
+    assert!(
+        brain
+            .local
+            .claims
+            .iter()
+            .any(|(tag, ..)| *tag == ConnectionTag(5)),
+        "kept until the store answers"
+    );
+    assert!(!settle_claim(&mut brain, ConnectionTag(5)).await);
+    assert!(brain.local.claims.is_empty(), "forgotten");
     brain.close().await;
 }

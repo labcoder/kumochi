@@ -18,7 +18,7 @@ use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::connections::model::budget::Budget;
 use crate::connections::model::fence::Fence;
 use crate::context::ConnectionTag;
-use crate::coordinator::{Availability, Input, Ready, model_unavailable};
+use crate::coordinator::{Availability, Input, Ready, StoreOp, model_unavailable};
 use crate::engines::local::LocalEngine;
 use crate::engines::{self, Engine, RunRequest};
 
@@ -93,18 +93,38 @@ pub(super) struct Local {
 }
 
 impl Local {
-    /// Ends the check that hasn't answered, so its answer never counts.
-    pub(super) fn cancel_check(&mut self) {
-        if let Some(check) = self.check.take() {
-            check.fence.revoke();
-            check.task.abort();
-        }
+    /// Ends the check that hasn't answered, so its answer never counts, and names the tag it
+    /// was checking.
+    pub(super) fn cancel_check(&mut self) -> Option<ConnectionTag> {
+        let check = self.check.take()?;
+        check.fence.revoke();
+        check.task.abort();
+        Some(check.saved.tag)
     }
 
-    /// Revokes the server, so nothing built for it connects, writes or reads again.
-    fn retire(&mut self) {
-        if let Some(old) = self.server.take() {
-            old.fence.revoke();
+    /// Revokes the server, so nothing built for it connects, writes or reads again, and names
+    /// the tag it served.
+    fn retire(&mut self) -> Option<ConnectionTag> {
+        let old = self.server.take()?;
+        old.fence.revoke();
+        Some(old.tag)
+    }
+
+    /// Whether a server or check still uses `tag`.
+    fn is_live(&self, tag: ConnectionTag) -> bool {
+        self.server.as_ref().is_some_and(|server| server.tag == tag)
+            || self
+                .check
+                .as_ref()
+                .is_some_and(|check| check.saved.tag == tag)
+    }
+
+    /// Drops `tag`'s claim unless a server or check still uses it. The caller asks only once
+    /// no task is bound to it. A kept claim stops a tag from ever naming a second server while
+    /// something could still carry it.
+    pub(super) fn forget(&mut self, tag: ConnectionTag) {
+        if !self.is_live(tag) {
+            self.claims.retain(|(claimed, ..)| *claimed != tag);
         }
     }
 }
@@ -131,7 +151,9 @@ impl Brain {
                 Budget::default(),
                 server.fence.clone(),
             )),
-            None => Box::new(engines::Unserved::model_unavailable()),
+            None => Box::new(engines::Unserved(engines::EngineFailure::Access(Some(
+                ErrorKey::LocalMoved.into(),
+            )))),
         }
     }
 
@@ -147,10 +169,12 @@ impl Brain {
         saved: Option<SavedServer>,
         link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
-        self.local.cancel_check();
+        if let Some(tag) = self.local.cancel_check() {
+            self.ask_local_tag(tag);
+        }
         self.local.generation += 1;
         let Some(saved) = saved else {
-            self.local.retire();
+            self.retire_local();
             return self.report_local(Availability::Unavailable(ErrorKey::LocalOff.into()), link);
         };
         let unchanged = self
@@ -166,7 +190,7 @@ impl Brain {
             .map(|(_, endpoint, model)| (*endpoint, model));
         let reused = claim.is_some_and(|claim| claim != (saved.endpoint, &saved.model));
         if saved.tag.0 == 0 || reused {
-            self.local.retire();
+            self.retire_local();
             return self.report_local(Availability::Unavailable(model_unavailable()), link);
         }
         if claim.is_none() {
@@ -199,7 +223,7 @@ impl Brain {
             }
             return Ok(());
         }
-        self.local.retire();
+        self.retire_local();
         self.report_local(Availability::Finding, link)
     }
 
@@ -247,8 +271,24 @@ impl Brain {
             }
             Err(failure) => failure.user_error(),
         };
-        self.local.retire();
+        self.retire_local();
         self.report_local(Availability::Unavailable(reason), link)
+    }
+
+    /// Retires the local server and asks the store whether a task is still bound to its tag, so
+    /// the claim can go once none is.
+    fn retire_local(&mut self) {
+        if let Some(tag) = self.local.retire() {
+            self.ask_local_tag(tag);
+        }
+    }
+
+    /// Asks the store about `tag` once it retired. A store that's gone keeps the claim, which is
+    /// the safe way to be wrong.
+    fn ask_local_tag(&self, tag: ConnectionTag) {
+        if let Some(store) = &self.store {
+            let _ = store.send(StoreOp::LocalTaskTag { tag: tag.0 });
+        }
     }
 
     /// Tells the coordinator what the local route can do now, its hold fence applied first.
@@ -279,7 +319,7 @@ impl Brain {
         &mut self,
         server: Option<(LoopbackEndpoint, ModelSlug, ConnectionTag)>,
     ) -> Result<(), Full> {
-        self.local.retire();
+        self.retire_local();
         let Some((endpoint, model, tag)) = server else {
             return self.report_local(Availability::Unavailable(ErrorKey::LocalOff.into()), None);
         };

@@ -960,7 +960,7 @@ a cloud recovery:
 | `Failure` | Error |
 |---|---|
 | `Dormant` | `LocalOff` |
-| `Retired` | `ModelUnavailable` |
+| `Retired` | `LocalMoved` |
 | `Request` | `RequestRefused` |
 | `Spent` | `LiveBudgetSpent` |
 | `AuthRequired`, `Refused`, `Provider` | `LocalRefused` |
@@ -1021,8 +1021,11 @@ sequenceDiagram
   - Removal retires the server and reports `LocalOff`.
   - A zero tag, or a tag first checked in this process for another endpoint or model, retires the
     current server and reports `ModelUnavailable`, with no probe. That first claim outlives
-    failures, refusals and removals, so a retry can't hand a tag, and the tasks bound to it, to
-    another server. Keeping tags unique across restarts is the saver's job.
+    failures, refusals and removals while a stored task is bound to its tag, so a retry can't hand
+    a tag, and the tasks bound to it, to another server. When a server retires, the store is asked
+    whether any task still carries its tag, and a tag none does is forgotten: the claims follow
+    the tasks on disk, not every server ever checked. Keeping tags unique across restarts is the
+    saver's job.
   - Another server retires the current one at once and reports `Finding` until the answer.
   - Only an unchanged server keeps serving while it's checked again.
 - **The answer.** It's taken once, and only for the check still out. A stale or repeated answer,

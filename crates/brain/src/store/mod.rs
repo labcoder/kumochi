@@ -78,6 +78,7 @@ pub(crate) use repeat::Begun;
 pub(crate) use scenes::cleared_body;
 pub use scenes::{SceneState, SceneTarget};
 pub use side::Side;
+pub(crate) use threads::LocalBind;
 pub use threads::TitleSource;
 
 /// Why the store failed.
