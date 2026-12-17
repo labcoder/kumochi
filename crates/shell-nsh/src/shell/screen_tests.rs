@@ -2481,6 +2481,7 @@ fn a_refused_pictured_turn_gives_its_words_back_with_its_notice() {
         generation: 1,
         turn: 1,
         thread: Some(ThreadId(1)),
+        reason: None,
     });
     let told = typed.told_box(now);
     let [
@@ -2620,6 +2621,7 @@ fn a_plain_refusal_after_a_pictured_send_shows_no_screen_notice() {
         generation: 1,
         turn: 2,
         thread: Some(ThreadId(1)),
+        reason: None,
     });
     let told = typed.told_box(now);
     let [chat::compose::Told::Box(chat::boxed::BoxTold::Write(refill))] = &told[..] else {

@@ -125,6 +125,7 @@ fn a_stale_stop_keeps_a_later_turn_s_words() {
         generation: 1,
         turn: 2,
         thread: Some(ThreadId(1)),
+        reason: None,
     });
     let homes: Vec<_> = (chat.box_told().into_iter())
         .filter_map(|told| match told {

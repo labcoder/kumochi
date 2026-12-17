@@ -7,7 +7,7 @@ use std::fmt;
 use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::{
     DataToShell, MAX_VISIBLE_SCENES, SceneDataError, SceneDescriptorV1, SceneHeader, SceneId,
-    SceneSnapshotChunk,
+    ScenePreviewChunk, SceneSnapshotChunk,
 };
 use kumochi_scene::SceneEvent;
 use kumochi_scene::text::Bounded;
@@ -70,6 +70,22 @@ fn described(held: &Held) -> Result<(SceneDescriptorV1, Vec<SceneSnapshotChunk>)
         u32::try_from(state.committed()).map_err(|_| SceneDataError::Descriptor)?,
         u16::try_from(log.len()).map_err(|_| SceneDataError::Descriptor)?,
     )?;
+    let header = SceneHeader {
+        begin: state.header().clone(),
+        layout_version: held.layout_version,
+    };
+    Ok((descriptor, chunked(held.scene, revision, header, log)?))
+}
+
+/// A settled scene's whole log in chunks, its header in chunk 0 and `last` on the final one,
+/// each checked as the shell's decoder and assembler check them. Recovery and history both send
+/// a scene this way.
+fn chunked(
+    scene: SceneId,
+    revision: u32,
+    header: SceneHeader,
+    log: &[SceneEvent],
+) -> Result<Vec<SceneSnapshotChunk>, SceneDataError> {
     let mut last = 0;
     for event in log {
         match event {
@@ -81,16 +97,13 @@ fn described(held: &Held) -> Result<(SceneDescriptorV1, Vec<SceneSnapshotChunk>)
     if last != revision {
         return Err(SceneDataError::Chunk);
     }
-    let mut header = Some(SceneHeader {
-        begin: state.header().clone(),
-        layout_version: held.layout_version,
-    });
+    let mut header = Some(header);
     let mut chunks = Vec::new();
     let (mut start, mut ordinal) = (0, 0);
     while start < log.len() {
         let end = pack(log, start);
         let chunk = SceneSnapshotChunk {
-            scene: held.scene,
+            scene,
             revision,
             ordinal,
             header: header.take(),
@@ -108,7 +121,23 @@ fn described(held: &Held) -> Result<(SceneDescriptorV1, Vec<SceneSnapshotChunk>)
         chunks.push(chunk);
         (start, ordinal) = (end, ordinal + 1);
     }
-    Ok((descriptor, chunks))
+    Ok(chunks)
+}
+
+/// A stored scene's history stream: recovery's chunks, its descriptor riding in chunk zero, so
+/// the reader checks the same counts recovery's descriptor gives.
+pub(crate) fn preview_chunks(
+    scene: SceneId,
+    (revision, committed): (u32, u32),
+    header: SceneHeader,
+    log: &[SceneEvent],
+) -> Result<Vec<ScenePreviewChunk>, SceneDataError> {
+    let entries = u16::try_from(log.len()).map_err(|_| SceneDataError::Descriptor)?;
+    let mut descriptor = Some(SceneDescriptorV1::new(scene, revision, committed, entries)?);
+    chunked(scene, revision, header, log)?
+        .into_iter()
+        .map(|chunk| ScenePreviewChunk::new(descriptor.take(), chunk))
+        .collect()
 }
 
 impl fmt::Debug for Snapshot {

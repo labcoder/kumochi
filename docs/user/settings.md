@@ -14,8 +14,9 @@ editing. **Accounts** manages your [model accounts](accounts.md) and
 
 **Advanced tuning.** To change a built-in limit in `config.toml`, see [Tuning](tuning.md).
 
-In NativeShell, open **Settings…** from the tray or press Ctrl+, in the active panel. Use Up
-and Down in the sidebar to choose a section, then Tab into its controls. Under **Appearance**,
+In NativeShell, open **Settings…** from the tray (it opens on the screen switch under **Privacy**)
+or press Ctrl+, in the active panel. Use Up and Down in the sidebar to choose a section, then Tab
+into its controls. Under **Appearance**,
 **Theme** offers **Match system**, **Dusk**, or **Day**. You can also choose a **Backdrop**: **Glass**
 (on macOS 26 and later, the default there), **Blurred** where the system supports blur, or
 **Solid**. A choice is listed only where the system can draw it. If it can't, the dock uses the

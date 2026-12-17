@@ -3,12 +3,13 @@ use std::num::NonZeroU64;
 use std::time::Instant;
 
 use kumochi_shell_core::escape::Panel as EscapePanel;
+use kumochi_shell_core::link::Session;
 use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{DockArea, RoundedRect, Shapes, Visibility};
 use kumochi_shell_core::presence::wanted::{
-    Asker, DockState, Effect, Event, Generation, Live, PanelReport, PanelStatus, PeekEvent,
-    Surfaces, WindowReport, WindowStatus,
+    Asker, DockState, Effect, Event, Generation, Landing, Live, PanelReport, PanelStatus,
+    PeekEvent, Surfaces, Tab, WindowReport, WindowStatus,
 };
 
 use super::voice_settings::SettingsHost;
@@ -16,6 +17,26 @@ use super::{
     Next, Owed, Request, SettingsPress, Shell, TypingAsk, TypingEvent, WindowAsk, WindowEvent,
 };
 use crate::platform::erase::Page;
+
+/// The ask that shows the window at `landing`, inside the shortcut's lease when one is live.
+fn window_ask(
+    lease: Option<super::ShortcutLease>,
+    session: Option<&Session>,
+    generation: Generation,
+    landing: Landing,
+) -> Option<WindowAsk> {
+    let Some(shortcut) = lease else {
+        return Some(WindowAsk::Show {
+            generation,
+            landing,
+        });
+    };
+    Some(WindowAsk::RestoreShortcut {
+        generation,
+        landing,
+        lease: super::PairedLease(shortcut, session?.clone()),
+    })
+}
 
 /// Whether `event` asks for the chat panel.
 fn asks_for_chat(event: Event) -> bool {
@@ -188,6 +209,27 @@ pub(super) struct Peek {
     window_hiding: Option<Generation>,
     window_binding_expected: bool,
     shortcut: Option<(u64, super::ShortcutLease)>,
+    /// The window the last run left open, across this start.
+    pub(super) reopen: Reopen,
+    /// Whether the window was open at the last step, as last kept for the next start.
+    kept: bool,
+    /// The window whose close the user pressed, kept as closed before its hide is proved.
+    closing: Option<Generation>,
+}
+
+/// The window the last run left open, as this start learns of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reopen {
+    /// Not read yet: nothing of the window is kept before the read.
+    Unread,
+    /// Not read yet, and a window or panel the user chose since takes its place.
+    Passed,
+    /// The root was asked to read it.
+    Asked,
+    /// It was open and the system brings windows back: owed until it can open.
+    Owed,
+    /// Opened, or a newer window action took its place.
+    Done,
 }
 
 #[derive(Debug)]
@@ -205,6 +247,9 @@ impl Default for Peek {
             window_hiding: None,
             window_binding_expected: false,
             shortcut: None,
+            reopen: Reopen::Unread,
+            kept: false,
+            closing: None,
         }
     }
 }
@@ -235,6 +280,56 @@ impl Peek {
         }
         mask.requested = want;
         Some(want)
+    }
+
+    /// Keep whether the window is open after the last step, when that changed; one whose close
+    /// the user pressed is closed already. A quit takes the surfaces without a step, so its close
+    /// leaves the window kept for the next start.
+    fn keep(&mut self) -> Option<Next> {
+        if matches!(self.reopen, Reopen::Unread | Reopen::Passed) {
+            return None;
+        }
+        let open = self
+            .surfaces
+            .window()
+            .is_some_and(|window| window.shown && Some(window.generation) != self.closing);
+        (open != std::mem::replace(&mut self.kept, open)).then_some(Next::KeepWindow(open))
+    }
+
+    /// Steps the surfaces with `event`, and says what to keep of the window, unless an erase holds
+    /// the profile. A window action, a reopen's own included, or a panel the user opens ends a
+    /// reopen still pending.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "whether an erase holds the profile"
+    )]
+    fn step(
+        &mut self,
+        now: Instant,
+        event: Event,
+        inert: bool,
+    ) -> ([Option<Effect>; 3], Option<Next>) {
+        let effects = self.surfaces.step(now, event);
+        let panel = effects
+            .iter()
+            .flatten()
+            .any(|effect| matches!(effect, Effect::AskPanel { .. }));
+        if panel
+            || matches!(
+                event,
+                Event::OpenWindow(_)
+                    | Event::OpenSettings(_)
+                    | Event::BackToDock(_)
+                    | Event::Window(..)
+            )
+        {
+            self.reopen = match self.reopen {
+                Reopen::Unread => Reopen::Passed,
+                Reopen::Asked | Reopen::Owed => Reopen::Done,
+                settled => settled,
+            };
+        }
+        (effects, if inert { None } else { self.keep() })
     }
 
     pub(super) fn placed(&mut self, geometry: Option<DockGeometry>) -> Event {
@@ -316,6 +411,16 @@ impl Shell {
                 self.escape(EscapePanel::Closed, now);
                 return None;
             }
+            WindowEvent::Close(generation) => {
+                // A quit right behind the press can take the surfaces before the hide is proved.
+                if self.window_admitted(generation)
+                    && let Some(peek) = &mut self.peek
+                {
+                    peek.closing = Some(generation);
+                    self.owed.extend(peek.keep().map(Owed::Next));
+                }
+                return None;
+            }
             WindowEvent::Report(generation, report) => {
                 if report == WindowReport::Closed
                     && let Some(peek) = &mut self.peek
@@ -339,8 +444,52 @@ impl Shell {
         None
     }
 
+    /// Whether `event` waits: a published capture holds what it would move, and no window opens
+    /// before the profile, whoever asks, since an opening window loads the profile's placement
+    /// from `NativeShell`'s storage and its record would read as the last run's.
+    fn held(&self, event: Event, now: Instant) -> bool {
+        let window = matches!(event, Event::OpenWindow(_) | Event::OpenSettings(_));
+        (self.capture.has_published_capture(now)
+            && (asks_for_chat(event) || window || matches!(event, Event::BackToDock(_))))
+            || (window && !self.profile_open())
+    }
+
     pub(super) fn surface(&mut self, event: Event, now: Instant) {
         self.surface_from_shortcut(event, now, None);
+    }
+
+    /// This start's profile is open: its link is up, so it owns the instance, an ordinary settings
+    /// view came, and no erase is owed or asked.
+    pub(super) fn profile_open(&self) -> bool {
+        !self.inert()
+            && self.session.as_ref().is_some_and(Session::open)
+            && self.prefs.view().is_some()
+    }
+
+    /// The one owner of the window the last run left open. It's read once this start's profile is
+    /// open, since the storage it lives in would load the pre-erase map, and nothing of the window
+    /// is kept before that read, so this run's state never reads as the last run's. It opens on
+    /// Chat, once, as a tray pick of Open as window would, when the dock is placed and Welcome is
+    /// done. Every native event and every settings view asks again, so whichever comes last opens
+    /// it; a quit, a window action, its own open included, or a panel the user opens ends it.
+    pub(super) fn reopen_window(&mut self, now: Instant) {
+        let profile = !self.quitting_or_restarting() && self.profile_open();
+        let ready = profile
+            && self.prefs.view().is_some_and(|view| view.onboarded)
+            && matches!(self.placing.shown(), Shown::At(_));
+        let Some(peek) = &mut self.peek else { return };
+        match peek.reopen {
+            Reopen::Unread | Reopen::Passed if profile => {
+                peek.reopen = if peek.reopen == Reopen::Unread {
+                    Reopen::Asked
+                } else {
+                    Reopen::Done
+                };
+                self.owed.push(Owed::Next(Next::ReadKeptWindow));
+            }
+            Reopen::Owed if ready => self.surface(Event::OpenWindow(Tab::Chat), now),
+            _ => {}
+        }
     }
 
     pub(super) fn surface_from_shortcut(
@@ -355,11 +504,10 @@ impl Shell {
             self.surface(Event::Peek(PeekEvent::Failed(now)), now);
             return;
         }
-        if self.capture.has_published_capture(now)
-            && (asks_for_chat || matches!(event, Event::OpenWindow(_) | Event::BackToDock(_)))
-        {
+        if self.held(event, now) {
             return;
         }
+        let inert = self.inert();
         let Some(peek) = &mut self.peek else { return };
         let position = self.placing.shown();
         if !peek.owns_input(event) {
@@ -370,7 +518,8 @@ impl Shell {
             return;
         }
         let before = peek.surfaces.panel().map(|p| p.opening.id());
-        let [native, waited, wake] = peek.surfaces.step(now, event);
+        let ([native, waited, wake], kept) = peek.step(now, event, inert);
+        self.owed.extend(kept.map(Owed::Next));
         let after = peek.surfaces.panel().map(|p| p.opening.id());
         if before != after {
             peek.shortcut = after.zip(lease);
@@ -418,20 +567,14 @@ impl Shell {
                         restore,
                     })
                 }
-                Effect::ShowWindow { generation, tab } => {
+                Effect::ShowWindow {
+                    generation,
+                    landing,
+                } => {
                     peek.window_binding_expected = true;
-                    Next::Window(if let Some(shortcut) = lease {
-                        let Some(pair) = self.session.clone() else {
-                            continue;
-                        };
-                        WindowAsk::RestoreShortcut {
-                            generation,
-                            tab,
-                            lease: super::PairedLease(shortcut, pair),
-                        }
-                    } else {
-                        WindowAsk::Show { generation, tab }
-                    })
+                    let ask = window_ask(lease, self.session.as_ref(), generation, landing);
+                    let Some(ask) = ask else { continue };
+                    Next::Window(ask)
                 }
                 Effect::HideWindow(generation) => {
                     peek.window_hiding = Some(generation);
@@ -579,6 +722,25 @@ mod tests {
     use kumochi_shell_core::presence::wanted::Tab;
 
     use super::*;
+
+    /// The record's owner keeps nothing of the window before the last run's record is read, so
+    /// this run's state can't read as the last run's. Mutation: keep before the read.
+    #[test]
+    fn nothing_of_the_window_is_kept_before_the_record_is_read() {
+        let now = Instant::now();
+        let mut peek = Peek::default();
+        assert!(
+            peek.step(now, Event::OpenWindow(Tab::Chat), false)
+                .1
+                .is_none()
+        );
+        let generation = peek.surfaces.window().expect("asked").generation;
+        let shown = Event::Window(generation, WindowReport::Shown);
+        assert!(peek.step(now, shown, false).1.is_none(), "unread");
+        assert!(peek.surfaces.window().is_some_and(|window| window.shown));
+        peek.reopen = Reopen::Done;
+        assert!(matches!(peek.keep(), Some(Next::KeepWindow(true))), "read");
+    }
 
     #[test]
     fn a_dock_shows_at_its_bar_preview_and_keeps_its_place() {

@@ -27,9 +27,12 @@ use crate::shell_process::ShellProcess;
 #[cfg(target_os = "macos")]
 use crate::shell_process::Verdict;
 use crate::startup::custody::SessionCustody;
+#[cfg(target_os = "macos")]
+use crate::startup::parent_bound::HelpersGate;
 use crate::startup::parent_bound::fixture::{Holding, Script, run_on_fixtures};
+#[cfg(target_os = "macos")]
 use crate::startup::parent_bound::gate::admitting;
-use crate::startup::parent_bound::{AdmissionPair, HelpersGate, Root};
+use crate::startup::parent_bound::{AdmissionPair, Root};
 use crate::test_support::Scratch;
 
 /// A pair that hands the test its Brain's observer just before serving, and is otherwise `P`.
@@ -56,6 +59,14 @@ impl<P: AdmissionPair> AdmissionPair for Observed<P> {
         reserve: impl FnOnce() -> IssueSession,
     ) -> Option<Self::Greeted> {
         Some((P::admit(keyed, shell, by, reserve).await?, Some(seen)))
+    }
+
+    fn closed(observed: &Self) -> bool {
+        P::closed(&observed.pair)
+    }
+
+    fn closed_greeted((greeted, _): &Self::Greeted) -> bool {
+        P::closed_greeted(greeted)
     }
 
     fn cell((greeted, _): &Self::Greeted) -> watch::Receiver<bool> {
@@ -656,6 +667,7 @@ async fn a_fatal_refusal_closes_both_legs_while_the_brain_still_settles() {
 }
 
 /// A leaf the helpers' gate started from an admitted job on a lock in `scratch`, with its gate.
+#[cfg(target_os = "macos")]
 fn leaf_gate(
     scratch: &Scratch,
 ) -> (
@@ -695,11 +707,13 @@ fn leaf_gate(
 
 /// Holds the process-wide spawn lock on a thread of its own, as a slow launch would, until it
 /// drops.
+#[cfg(target_os = "macos")]
 struct Launching(
     Option<mpsc::Sender<()>>,
     Option<std::thread::JoinHandle<()>>,
 );
 
+#[cfg(target_os = "macos")]
 impl Launching {
     fn hold() -> Self {
         let (taken, held) = mpsc::channel();
@@ -714,6 +728,7 @@ impl Launching {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for Launching {
     fn drop(&mut self) {
         drop(self.0.take());
@@ -728,6 +743,7 @@ impl Drop for Launching {
 /// settles clean; a leaf that can't be ended makes it Incomplete. Mutations: the retirement starts
 /// after the runtime closes; refusing takes the spawn lock; the join counts a running leaf as
 /// ended.
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn a_quit_retires_the_helpers_while_the_runtime_drains() {
     for (name, ends) in [("pair-helpers", true), ("pair-helpers-unreaped", false)] {

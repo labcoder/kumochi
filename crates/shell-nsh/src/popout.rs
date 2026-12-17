@@ -9,7 +9,7 @@ use std::time::Instant;
 use async_channel::Sender;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::navigation::Intent;
-use kumochi_shell_core::presence::wanted::{Generation, Tab, WindowReport};
+use kumochi_shell_core::presence::wanted::{Generation, Landing, Tab, WindowReport};
 use nsh_base::theme;
 use nsh_core::JsonValue;
 use nsh_core::desktop::{WindowKind, WindowPosition, WindowState};
@@ -63,7 +63,7 @@ struct Life {
 struct ShortcutRestore {
     lease: PairedLease,
     retired: Arc<AtomicBool>,
-    tab: Tab,
+    landing: Landing,
 }
 
 impl ShortcutRestore {
@@ -83,7 +83,8 @@ pub(super) struct Popout {
     natives: Sender<NativeEvent>,
     window: RefCell<Option<WindowRef>>,
     life: Signal<Option<Life>>,
-    focus_tab: Cell<Option<Tab>>,
+    /// Where the next focus lands, set with the window ask and cleared with it.
+    focus_landing: Cell<Option<Landing>>,
     shortcut: RefCell<Option<ShortcutRestore>>,
     mounted: RefCell<Option<Rc<Mounted>>>,
     view: ViewState,
@@ -106,7 +107,7 @@ impl Popout {
             natives,
             window: RefCell::default(),
             life: signal(None),
-            focus_tab: Cell::default(),
+            focus_landing: Cell::default(),
             shortcut: RefCell::default(),
             mounted: RefCell::default(),
             view,
@@ -128,26 +129,29 @@ impl Popout {
 
     pub(super) fn ask(self: &Rc<Self>, ask: WindowAsk) {
         match ask {
-            WindowAsk::Show { generation, tab } => self.show(generation, tab),
+            WindowAsk::Show {
+                generation,
+                landing,
+            } => self.show(generation, landing),
             WindowAsk::RestoreShortcut {
                 generation,
-                tab,
+                landing,
                 lease,
             } => {
-                self.restore_shortcut(generation, tab, lease);
+                self.restore_shortcut(generation, landing, lease);
             }
             WindowAsk::Hide(generation) => self.hide(generation),
         }
     }
 
-    fn show(self: &Rc<Self>, generation: Generation, tab: Tab) {
+    fn show(self: &Rc<Self>, generation: Generation, landing: Landing) {
         self.cancel_shortcut();
         let current = self.life.get_untracked();
         if current.is_some_and(|life| life.stage == Stage::Hiding) {
             self.report(generation, WindowReport::Closed);
             return;
         }
-        self.focus_tab.set(Some(tab));
+        self.focus_landing.set(Some(landing));
         let fresh = current.is_none_or(|life| life.generation != generation);
         if fresh {
             self.life.set(Some(Life {
@@ -166,7 +170,7 @@ impl Popout {
                 if fresh {
                     mounted.header.admitted.set(false);
                 }
-                mounted.header.navigation.set(self.view.selected(tab));
+                mounted.header.navigation.set(self.view.selected(landing));
             }
             window.focus();
             if !fresh {
@@ -178,6 +182,7 @@ impl Popout {
             let declared = declaration()
                 .on_close_press(move |_| {
                     if let Some(life) = close.life.get_untracked() {
+                        close.send(WindowEvent::Close(life.generation));
                         close.hide(life.generation);
                     }
                 })
@@ -207,7 +212,12 @@ impl Popout {
         }
     }
 
-    fn restore_shortcut(self: &Rc<Self>, generation: Generation, tab: Tab, lease: PairedLease) {
+    fn restore_shortcut(
+        self: &Rc<Self>,
+        generation: Generation,
+        landing: Landing,
+        lease: PairedLease,
+    ) {
         if !lease.current()
             || !self.life.get_untracked().is_some_and(|life| {
                 life.generation == generation
@@ -217,11 +227,11 @@ impl Popout {
             return;
         }
         self.cancel_shortcut();
-        self.focus_tab.set(None);
+        self.focus_landing.set(None);
         let request = ShortcutRestore {
             lease,
             retired: Arc::default(),
-            tab,
+            landing,
         };
         self.shortcut.replace(Some(request.clone()));
         let native = request.clone();
@@ -253,13 +263,14 @@ impl Popout {
                 mounted
                     .header
                     .navigation
-                    .set(self.view.selected(request.tab));
+                    .set(self.view.selected(request.landing));
                 self.admit(life, &mounted);
             }
             mounted
                 .header
-                .navigate(Some(mounted.field), self.view, |n| {
-                    n.choose(request.tab, Intent::Activated)
+                .navigate(Some(mounted.field), self.view, |n| match request.landing {
+                    Landing::Settings(target) => n.settings(Some(target)),
+                    Landing::Tab(tab) => n.choose(tab, Intent::Activated),
                 });
         }
     }
@@ -282,7 +293,7 @@ impl Popout {
             generation,
             stage: Stage::Hiding,
         }));
-        self.focus_tab.set(None);
+        self.focus_landing.set(None);
         self.cancel_shortcut();
         if let Some(mounted) = self.mounted.borrow().as_ref() {
             mounted.header.admitted.set(false);
@@ -376,9 +387,12 @@ impl Popout {
                 self.admit(life, &mounted);
             }
             if state.focused
-                && let Some(tab) = self.focus_tab.take()
+                && let Some(landing) = self.focus_landing.take()
             {
-                header.navigate(Some(field), self.view, |n| n.choose(tab, Intent::Activated));
+                header.navigate(Some(field), self.view, |n| match landing {
+                    Landing::Settings(target) => n.settings(Some(target)),
+                    Landing::Tab(tab) => n.choose(tab, Intent::Activated),
+                });
             }
         }
     }
@@ -405,8 +419,8 @@ impl Popout {
     fn content(self: &Rc<Self>) -> impl IntoElement + use<> {
         let window = current_window();
         let field = element_ref();
-        let tab = self.focus_tab.get().unwrap_or(Tab::Chat);
-        let header = Header::mounted(self.view.selected(tab));
+        let landing = self.focus_landing.get().unwrap_or(Landing::Tab(Tab::Chat));
+        let header = Header::mounted(self.view.selected(landing));
         let mounted = Rc::new(Mounted {
             header,
             field,

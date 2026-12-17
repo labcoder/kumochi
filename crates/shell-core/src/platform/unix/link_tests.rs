@@ -1208,7 +1208,7 @@ fn a_link_that_doesnt_relaunch_ends_on_a_refused_first_touch_with_its_kind() {
     until(&states, failed);
     link_ended(&states, &link);
     assert_eq!(
-        link.refusal(),
+        link.reason(),
         Some(LinkRefusal::FirstTouch(FirstTouchError::Busy))
     );
     assert_eq!(
@@ -1248,42 +1248,51 @@ fn a_link_that_doesnt_relaunch_ends_on_its_first_loss() {
     drop(exit);
     until(&states, failed);
     worker_ended(&link);
-    assert_eq!(link.refusal(), Some(LinkRefusal::Lost));
+    assert_eq!(link.reason(), Some(LinkRefusal::Lost));
     assert_eq!(relaunches.load(Ordering::SeqCst), 0);
 }
 
 #[test]
 fn quit_during_settlement_keeps_both_the_recovery_reason_and_child_receipt() {
-    for (code, error, refusal) in [
-        (79, LinkError::StoreRetired, Some(LinkRefusal::StoreRetired)),
-        (80, LinkError::EraseOwed, Some(LinkRefusal::EraseOwed)),
-        (76, LinkError::Rejected, None),
-    ] {
+    let cases = || {
+        [
+            (75, LinkError::Busy, Some(LinkRefusal::BrainBusy)),
+            (
+                78,
+                LinkError::FolderUntrusted,
+                Some(LinkRefusal::FolderUntrusted),
+            ),
+            (79, LinkError::StoreRetired, Some(LinkRefusal::StoreRetired)),
+            (80, LinkError::EraseOwed, Some(LinkRefusal::EraseOwed)),
+            (76, LinkError::Rejected, None),
+        ]
+    };
+    let policies = [Relaunch::Never, Relaunch::Ordinary];
+    for (relaunch, (code, error, refusal)) in policies
+        .into_iter()
+        .flat_map(|relaunch| cases().map(|case| (relaunch, case)))
+    {
         let (entered, settling) = mpsc::channel();
         let (release, released) = mpsc::channel::<()>();
         let (events, _states) = async_channel::unbounded();
         let mut error = Some(error);
-        let link = start_scripted_with(
-            events,
-            AudioSession::Legacy,
-            Relaunch::Never,
-            move |_, _, _| {
-                entered.send(()).unwrap();
-                let _released = released.recv_timeout(BOUND);
-                Err(Failed {
-                    error: error.take().expect("one attempt"),
-                    child: Some(Unconnected::Settled(Settled::Reaped(Exit::Code(code)))),
-                })
-            },
-        );
+        let link = start_scripted_with(events, AudioSession::Legacy, relaunch, move |_, _, _| {
+            entered.send(()).unwrap();
+            let _released = released.recv_timeout(BOUND);
+            Err(Failed {
+                error: error.take().expect("one attempt"),
+                child: Some(Unconnected::Settled(Settled::Reaped(Exit::Code(code)))),
+            })
+        });
         settling.recv_timeout(BOUND).unwrap();
         assert!(link.begin_quit());
         drop(release);
         link.finish_quit();
-        assert_eq!(link.refusal(), refusal);
+        assert_eq!(link.reason(), refusal, "{relaunch:?} {code}");
         assert_eq!(
             link.quit_end(),
-            ended(None, QuitOutcome::Reaped(Exit::Code(code)))
+            ended(None, QuitOutcome::Reaped(Exit::Code(code))),
+            "{relaunch:?} {code}"
         );
     }
 }
@@ -1332,7 +1341,7 @@ fn a_link_that_doesnt_relaunch_keeps_a_refused_first_touch_when_quit_comes_after
     drop(release);
     link.finish_quit();
     assert_eq!(
-        link.refusal(),
+        link.reason(),
         Some(LinkRefusal::FirstTouch(FirstTouchError::Busy))
     );
     assert_eq!(
@@ -1367,7 +1376,7 @@ fn a_link_that_doesnt_relaunch_ends_on_a_busy_brain_with_its_own_kind() {
         };
         until(&states, failed);
         worker_ended(&link);
-        assert_eq!(link.refusal(), Some(refusal), "exit {code}");
+        assert_eq!(link.reason(), Some(refusal), "exit {code}");
         assert_eq!(relaunches.load(Ordering::SeqCst), 0, "exit {code}");
     }
 }
@@ -1379,7 +1388,7 @@ fn a_link_that_doesnt_relaunch_ends_while_its_events_go_unread() {
         Err(LinkError::Rejected.into())
     });
     worker_ended(&link);
-    assert_eq!(link.refusal(), Some(LinkRefusal::Connect));
+    assert_eq!(link.reason(), Some(LinkRefusal::Connect));
     assert!(
         matches!(
             unread.try_recv(),
@@ -1422,7 +1431,7 @@ fn an_attempt_whose_brain_goes_silent_after_ready_expires_at_its_deadline() {
 }
 
 #[test]
-fn first_light_admits_only_the_dev_edition() {
+fn an_owned_link_admits_only_the_dev_edition() {
     use kumochi_protocol::constants::ProductIdentity;
     assert_eq!(
         [
@@ -1430,7 +1439,9 @@ fn first_light_admits_only_the_dev_edition() {
             ProductIdentity::GATE,
             ProductIdentity::RELEASE
         ]
-        .map(crate::platform::admits_first_light),
+        .map(crate::platform::admits_owned),
         [true, false, false]
     );
 }
+
+mod owned;

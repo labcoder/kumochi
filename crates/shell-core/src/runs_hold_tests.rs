@@ -605,7 +605,7 @@ fn busy_new_typed_target_and_gesture_high_water_are_preserved() {
         runs.begin_screen_hold(GestureId(1), 0, ScreenTarget::Unsettled, None),
         Err(Refused::Busy)
     );
-    runs.refused(1, None);
+    runs.refused(1, None, None);
     assert_eq!(
         runs.begin_screen_hold(GestureId(1), 0, ScreenTarget::Unsettled, None),
         Err(Refused::Busy)
@@ -1051,7 +1051,7 @@ fn a_hold_that_shows_the_screen_at_release_is_admitted_as_any_hold_is() {
     assert!(runs.select_thread(None));
     assert_eq!(runs.submit("pending", |_| true), Ok(()));
     assert_eq!(begin(&mut runs, 5, 1), Err(Refused::Busy));
-    runs.refused(1, None);
+    runs.refused(1, None, None);
     // Its first Hold-origin state binds the new thread, as a voice hold's does.
     let selection = runs.revision();
     assert_eq!(

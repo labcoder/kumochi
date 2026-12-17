@@ -37,6 +37,8 @@ pub(crate) enum Error {
     Timeout,
     #[error("the run ended")]
     Ended,
+    #[error("the read was cancelled")]
+    Cancelled,
     #[error("can't configure the history read")]
     Handler,
 }

@@ -27,7 +27,8 @@ use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::input::shortcut::binding::{Listener, Target as ShortcutTarget};
 use kumochi_shell_core::key_paste::{Attempt, KeyWriteResult};
 use kumochi_shell_core::link::{
-    DrawingText, LinkEvent, LinkHandle, LinkState, Session, batch, policy, scene_naming,
+    DrawingText, LinkEvent, LinkHandle, LinkState, Refusal as LinkRefusal, Session, batch, policy,
+    scene_naming,
 };
 use kumochi_shell_core::onboarding::{NameAdvance, ThisRun, Welcome};
 use kumochi_shell_core::platform::clipboard::KeyClipboardResult;
@@ -39,12 +40,13 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::kumo::task::Attention;
 use kumochi_shell_core::presence::kumo::{Facts, Run, Voice};
+use kumochi_shell_core::presence::navigation::SettingsTarget;
 use kumochi_shell_core::presence::role::{Capability, Report, Role};
 use kumochi_shell_core::presence::surface::{
     Binding, Failure, Op, Outcome, Receipt, Request, SurfaceId,
 };
 use kumochi_shell_core::presence::wanted::{
-    Event as SurfaceEvent, Front, Generation, PeekEvent, Primary, Tab, WindowReport,
+    Event as SurfaceEvent, Front, Generation, Landing, PeekEvent, Primary, Tab, WindowReport,
 };
 use kumochi_shell_core::presenter::{Completion, Naming, Refuser};
 use kumochi_shell_core::runs::{Models, RunTail};
@@ -120,6 +122,8 @@ pub(crate) enum Pick {
     /// The peek's Esc control as it was shown, while Windows refuses plain Esc with a drawing shown.
     Escape(Escape),
     Window(Tab),
+    /// The tray's Settings item, at the destination it names.
+    Settings(SettingsTarget),
     Quit,
 }
 
@@ -162,7 +166,7 @@ pub(crate) mod tray;
 pub(crate) mod voice_settings;
 #[path = "shell/welcome.rs"]
 mod welcome;
-pub(crate) use peek::{DockGeometry, Presentation};
+pub(crate) use peek::{DockGeometry, Presentation, Reopen};
 
 /// What reaches the pump beside the link: the UI thread's answers, their deadlines, the bound
 /// window's end, and the quit.
@@ -213,6 +217,8 @@ pub(crate) enum NativeEvent {
     Noted(&'static str),
     /// The one explicit request to type: the typing panel opens, if it can.
     OpenTyping,
+    /// The last run left the window open and this start brings it back, once it can open.
+    ReopenWindow,
     /// A press in the app window.
     Erase(Press),
     Connections(connections::Host, connections::Input),
@@ -319,6 +325,7 @@ impl fmt::Debug for NativeEvent {
             Self::TrayLost(_) => "TrayLost",
             Self::Noted(_) => "Noted",
             Self::OpenTyping => "OpenTyping",
+            Self::ReopenWindow => "ReopenWindow",
             Self::Erase(_) => "Erase",
             Self::Connections(_, _) => "Connections",
             Self::KeyClipboard(..) => "KeyClipboard",
@@ -528,6 +535,8 @@ pub(crate) enum WindowEvent {
     Back(Generation, Tab),
     Settings(Generation, SettingsPress),
     Escape(Generation),
+    /// The user pressed the window's close; its `Closed` report follows once the hide is proved.
+    Close(Generation),
     Report(Generation, WindowReport),
 }
 
@@ -535,11 +544,11 @@ pub(crate) enum WindowEvent {
 pub(crate) enum WindowAsk {
     Show {
         generation: Generation,
-        tab: Tab,
+        landing: Landing,
     },
     RestoreShortcut {
         generation: Generation,
-        tab: Tab,
+        landing: Landing,
         lease: PairedLease,
     },
     Hide(Generation),
@@ -697,6 +706,11 @@ pub(crate) enum Next {
     /// A request for the typing panel.
     Typing(TypingAsk),
     Window(WindowAsk),
+    /// The start that owns the instance and an open profile reads the window the last run left
+    /// open, once, and answers [`NativeEvent::ReopenWindow`] when the system brings it back.
+    ReadKeptWindow,
+    /// Keep whether the window is open, for the next start to bring back; a quit keeps the last.
+    KeepWindow(bool),
     /// A fixed line to log off the engine thread.
     Note(&'static str),
     /// One of the capture exclusion's asks, with the receipt it carries.
@@ -849,6 +863,10 @@ pub(crate) struct Shell {
     allowed: (u64, Option<kumochi_shell_core::grants::Grant>),
     /// The link's state as its events last told it.
     linked: LinkState,
+    /// The link's reason, read once as it last reported Failed.
+    failed: Option<LinkRefusal>,
+    /// The failed link's recovery the pump serves after the link's channel ended.
+    recovery: Recovery,
     /// Kumo's facts as the root last heard them.
     kumo: Told,
     /// The hold whose level the root last heard, if one was pending.
@@ -950,6 +968,8 @@ impl Shell {
             pressed: None,
             allowed: (0, None),
             linked: Told::UNLINKED.facts.link,
+            failed: None,
+            recovery: Recovery::Unheld,
             kumo: Told::UNLINKED,
             heard: None,
             offer: Offer::None,
@@ -1237,6 +1257,9 @@ impl Shell {
                     let event = peek.placed(geometry);
                     self.surface(event, now);
                 }
+                if geometry.is_none() {
+                    self.lose_recovery();
+                }
                 match geometry {
                     Some(g) => self.drive(|driver| driver.docked(g)),
                     None => self.drive(|driver| driver.anchored(None)),
@@ -1282,10 +1305,16 @@ impl Shell {
                 }
                 self.ended |= settled && out.is_none();
                 self.lose_offer();
+                if settled {
+                    self.lose_recovery();
+                }
                 None
             }
             NativeEvent::Quitting(told) => {
                 self.quitting = Some(told);
+                if self.recovery == Recovery::Held {
+                    self.recovery = Recovery::Ended;
+                }
                 self.voice.quit();
                 self.offer = Offer::None;
                 self.placing.stop();
@@ -1352,6 +1381,14 @@ impl Shell {
             }
             NativeEvent::OpenTyping => {
                 self.surface(SurfaceEvent::DoubleTap, now);
+                None
+            }
+            NativeEvent::ReopenWindow => {
+                if let Some(peek) = &mut self.peek
+                    && peek.reopen == Reopen::Asked
+                {
+                    peek.reopen = Reopen::Owed;
+                }
                 None
             }
             NativeEvent::TrayClicked => {
@@ -1501,6 +1538,7 @@ impl Shell {
         if self.dock.settled() {
             self.quitting = None;
         }
+        self.reopen_window(now);
         let post = next.map(|request| self.post(request));
         self.publish_shortcut();
         self.excluding(now);
@@ -1594,6 +1632,7 @@ impl Shell {
             view.failure.and_then(|(_, cause)| cause),
             glance,
             self.linked,
+            self.failed,
             self.keys,
             self.offer,
             self.hold.failed(now).map(|(_, text)| text),
@@ -1611,9 +1650,7 @@ impl Shell {
                     announce::StatusEvent::Completion(session.generation(), completed.id)
                 }),
             (Text::PeekShortcutFailed, _) => Some(announce::StatusEvent::ShortcutFailed),
-            (word @ (Text::Failed | Text::PeekStoreFull), _) => {
-                Some(announce::StatusEvent::LinkFailure(word))
-            }
+            (word, _) if copy::link_failure(word) => Some(announce::StatusEvent::LinkFailure(word)),
             (_, Run::Failed(_)) if key.is_failure() => {
                 self.session
                     .as_ref()
@@ -1650,6 +1687,12 @@ impl Shell {
             Pick::Window(tab) => {
                 if !self.inert() && !matches!(self.page, Page::Welcome(_)) {
                     self.surface(SurfaceEvent::OpenWindow(tab), now);
+                }
+                None
+            }
+            Pick::Settings(target) => {
+                if !self.inert() && !matches!(self.page, Page::Welcome(_)) {
+                    self.surface(SurfaceEvent::OpenSettings(target), now);
                 }
                 None
             }
@@ -1819,12 +1862,53 @@ impl Shell {
         true
     }
 
-    /// The dock placed for Retry offers it; one that can't be placed ends the shell.
+    /// A failed link's recovery, on a link that can't retry: shown where the dock is, or where a
+    /// cold dock goes by default, with nothing offered. A dock that can't show it ends the shell.
+    /// The recovery is held from here, so a terminal that comes before the link's end ends it too.
+    fn show_recovery(&mut self) -> Option<Act> {
+        if matches!(self.placing.shown(), Shown::At(_)) {
+            self.owed.push(Owed::Act(Act::Waiting));
+        } else if !self.place_for_retry() {
+            return self.ask_quit();
+        }
+        self.recovery = Recovery::Held;
+        None
+    }
+
+    /// The link's channel ended: true while the shell holds the failed link's recovery, which the
+    /// dock shows, or is placed to show, until the user quits. A terminal seen before, the dock's
+    /// loss or the native route's end, already ended it.
+    fn link_ended(&self) -> bool {
+        self.recovery == Recovery::Held
+    }
+
+    /// The held recovery's dock is gone, so nothing shows it: the shell quits and the pump ends.
+    fn lose_recovery(&mut self) {
+        if self.recovery == Recovery::Held {
+            self.recovery = Recovery::Ended;
+            let quit = self.ask_quit();
+            self.owed.extend(quit.map(Owed::Act));
+        }
+    }
+
+    /// The native route ended, so a held recovery has nothing left to show it.
+    fn natives_ended(&mut self) {
+        if self.recovery == Recovery::Held {
+            self.recovery = Recovery::Ended;
+        }
+    }
+
+    /// The dock placed for Retry offers it, if the link can retry; one that can't be placed ends
+    /// the shell.
     fn offer_where_placed(&mut self) {
         if self.offer != Offer::Placing {
             return;
         }
         match self.placing.shown() {
+            Shown::At(_) if !self.link.retries() => {
+                self.offer = Offer::None;
+                self.owed.push(Owed::Act(Act::Waiting));
+            }
             Shown::At(_) => self.ask_offer(),
             Shown::Uncertain => self.lose_offer(),
             Shown::Hidden if self.dock.settled() => self.lose_offer(),
@@ -1866,6 +1950,7 @@ impl Shell {
             }
             let now = Instant::now();
             self.sync_welcome(now);
+            self.reopen_window(now);
             if let Some(answer) = self.prefs.take_quit_warning_answer() {
                 self.quit_warning_answered(generation, answer, now);
             }
@@ -2298,7 +2383,12 @@ impl Shell {
         );
         match &event {
             LinkEvent::Connected(session) if session.open() => self.linked = LinkState::Connected,
-            LinkEvent::State(state) => self.linked = *state,
+            LinkEvent::State(state) => {
+                self.linked = *state;
+                if *state == LinkState::Failed {
+                    self.failed = self.link.reason();
+                }
+            }
             _ => {}
         }
         let act = match event {
@@ -2336,7 +2426,11 @@ impl Shell {
                 self.forget_scenes();
                 self.prefs.disconnected();
                 match state {
-                    // Nothing can retry first light's link, so its failure ends the shell.
+                    // A link that can't retry ends the shell on its failure, unless that names a
+                    // recovery of its own: the dock shows it with nothing offered, and the user quits.
+                    LinkState::Failed if !self.link.retries() && copy::has_recovery(self.failed) => {
+                        self.show_recovery()
+                    }
                     LinkState::Failed | LinkState::StoreFull | LinkState::Busy if !self.link.retries() => {
                         self.ask_quit()
                     }
@@ -2670,6 +2764,16 @@ pub(crate) async fn pump(
     .await;
 }
 
+/// A failed link's recovery after its link's channel ended, as the reducer owns it: the pump keeps
+/// serving while it's held and ends once it ends, at the quit's retire, the dock's loss or the
+/// native route's end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Recovery {
+    Unheld,
+    Held,
+    Ended,
+}
+
 /// The drawing's own route into the pump: the stage thread's events, and the one timer the
 /// pump keeps for the drawing's earliest deadline, made by `timer` and dropped when replaced.
 pub(crate) struct Stage<T> {
@@ -2696,7 +2800,9 @@ pub(crate) type NoDrawing = Drawing<fn(Instant) -> Pending<()>>;
 /// and the native events beside them, telling `post` what to ask the UI thread and how the bind
 /// ended; when both routes have one, each takes its turn, and after `TURNS` it lets the engine run
 /// its other tasks. When the link's channel ends the binding retires and the pump asks for quit,
-/// whatever the native route holds; the native route's end only stops its reads. `link` is
+/// whatever the native route holds, unless the shell holds the failed link's recovery: then the
+/// pump serves the native route until the quit's retire, or that route's end. Otherwise the native
+/// route's end only stops its reads. `link` is
 /// `None` when it never started. With `drawing`, the shell draws scenes and its stage route
 /// is the pump's third; without it, every scene is refused. `cuts` is what the dock keys read of
 /// the pump's hold gates from the UI thread.
@@ -2761,12 +2867,16 @@ pub(crate) async fn run<F: Future<Output = ()>>(
     let mut due = pin!(None::<F>);
     wake.settle(&mut shell, due.as_mut());
     settle(&mut shell, &mut act, &mut post);
+    let mut linked = true;
     let mut natives = Some(natives);
     let mut turn = Route::Link;
     let mut ready = 0;
     loop {
+        if shell.recovery == Recovery::Ended {
+            break;
+        }
         let heard = heard(
-            &links,
+            linked.then_some(&links),
             natives.as_ref(),
             events.as_ref(),
             due.as_mut(),
@@ -2788,6 +2898,7 @@ pub(crate) async fn run<F: Future<Output = ()>>(
                 settle(&mut shell, &mut act, &mut post);
                 turn = Route::Native;
             }
+            Heard::Link(Err(RecvError)) if shell.link_ended() => linked = false,
             Heard::Link(Err(RecvError)) => break,
             Heard::Native(Ok(event)) => {
                 if let Some(next) = shell.native(event, Instant::now()) {
@@ -2803,7 +2914,10 @@ pub(crate) async fn run<F: Future<Output = ()>>(
                 settle(&mut shell, &mut act, &mut post);
                 turn = Route::Stage;
             }
-            Heard::Native(Err(RecvError)) => natives = None,
+            Heard::Native(Err(RecvError)) => {
+                natives = None;
+                shell.natives_ended();
+            }
             Heard::Stage(Ok(event)) => {
                 shell.stage(event);
                 wake.settle(&mut shell, due.as_mut());
@@ -2938,14 +3052,14 @@ impl Route {
 /// none. `ready` counts the turns taken since the pump last waited: at `turns` this returns once,
 /// already woken, before it polls anything.
 async fn heard<F: Future<Output = ()>>(
-    links: &Receiver<LinkEvent>,
+    links: Option<&Receiver<LinkEvent>>,
     natives: Option<&Receiver<NativeEvent>>,
     stage: Option<&Events>,
     mut due: Pin<&mut Option<F>>,
     first: Route,
     (ready, turns): (&mut usize, usize),
 ) -> Heard {
-    let mut link = pin!(links.recv());
+    let mut link = pin!(links.map(Receiver::recv));
     let mut native = pin!(natives.map(Receiver::recv));
     let mut next = |cx: &mut Context<'_>| {
         if let Some(timer) = due.as_mut().as_pin_mut()
@@ -2957,7 +3071,9 @@ async fn heard<F: Future<Output = ()>>(
         // the idle others.
         for route in first.order() {
             let queued = match route {
-                Route::Link => taken(links.try_recv()).map(Heard::Link),
+                Route::Link => links
+                    .and_then(|links| taken(links.try_recv()))
+                    .map(Heard::Link),
                 Route::Native => natives
                     .and_then(|natives| taken(natives.try_recv()))
                     .map(Heard::Native),
@@ -2971,7 +3087,10 @@ async fn heard<F: Future<Output = ()>>(
         }
         for route in first.order() {
             let heard = match route {
-                Route::Link => link.as_mut().poll(cx).map(Heard::Link),
+                Route::Link => match link.as_mut().as_pin_mut() {
+                    Some(link) => link.poll(cx).map(Heard::Link),
+                    None => Poll::Pending,
+                },
                 Route::Native => match native.as_mut().as_pin_mut() {
                     Some(native) => native.poll(cx).map(Heard::Native),
                     None => Poll::Pending,

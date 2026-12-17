@@ -162,8 +162,9 @@ jobs:
             -p kumochi-shell-core --lib voice:: 2>&1 \
             | tee "$RUNNER_TEMP/voice-reducer.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/voice-reducer.log"
-      # The carried backend keeps reporting the system's scheme under a forced look (OSC-1758).
-      - name: NativeShell macOS backend color scheme test
+      # The carried backend keeps reporting the system's scheme under a forced look (OSC-1758)
+      # and passes the shared reader-row cases (OSC-1730).
+      - name: NativeShell macOS backend color scheme and reader row tests
         run: |
           set -o pipefail
           # Its unit tests embed NativeShell's gallery fonts, from the pinned git checkout.
@@ -175,6 +176,10 @@ jobs:
             system::tests::the_environment_keeps_the_systems_scheme_under_the_apps_appearance 2>&1 \
             | tee "$RUNNER_TEMP/color-scheme.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/color-scheme.log"
+          cargo test --locked --offline -p nsh-platform-macos --lib \
+            scroll::tests::reader_rows_pass_the_shared_cases 2>&1 \
+            | tee "$RUNNER_TEMP/reader-rows.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/reader-rows.log"
       # The carried backend shows no overlay panel beside a window that is off the screen (OSC-1769).
       # A main-thread test target: it puts a small window on the runner's screen.
       - name: NativeShell macOS backend hidden window popup test

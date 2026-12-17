@@ -21,7 +21,7 @@ impl From<Error> for crate::store::StoreError {
     fn from(error: Error) -> Self {
         match error {
             Error::Timeout => Self::RecallBudget,
-            Error::Ended => Self::Closed,
+            Error::Ended | Error::Cancelled => Self::Closed,
             _ => Self::Read,
         }
     }
@@ -71,10 +71,20 @@ impl Control {
         self.cancel.store(true, Ordering::SeqCst);
     }
 
+    /// The read's own owner flag, in place of the control's: its cancel is the read's cause,
+    /// while an ancestor's is only an ending.
+    pub(crate) fn owned_by(&self, flag: Arc<AtomicBool>) -> Self {
+        Self {
+            cancel: flag,
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn check(&self) -> Result<(), Error> {
-        if self.cancel.load(Ordering::SeqCst)
-            || self.parents.iter().any(|flag| flag.load(Ordering::SeqCst))
-        {
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err(Error::Cancelled);
+        }
+        if self.parents.iter().any(|flag| flag.load(Ordering::SeqCst)) {
             return Err(Error::Ended);
         }
         #[cfg(test)]

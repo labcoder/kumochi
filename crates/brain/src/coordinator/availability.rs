@@ -195,6 +195,12 @@ impl Arrived {
             .unwrap_or(ConnectionTag(0))
     }
 
+    /// Replaces `kind`'s arrival, so a run built later reads the tag its stored turn was
+    /// written with.
+    pub(super) fn set(&mut self, kind: ConnectionKind, tag: Option<ConnectionTag>) {
+        self.0[kind] = tag;
+    }
+
     pub(super) fn is_empty(self) -> bool {
         KINDS.into_iter().all(|kind| self.0[kind].is_none())
     }

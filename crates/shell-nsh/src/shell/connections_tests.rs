@@ -119,6 +119,7 @@ impl Component for App {
             .child(settings_view::content(
                 settings,
                 move || section.get(),
+                signal(None),
                 (px(160.0), settings_view::section_refs()),
                 move |target| section.set(target),
                 |_, _| {},
