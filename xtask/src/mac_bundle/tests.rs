@@ -38,6 +38,20 @@ fn wildcard() -> Profile {
     profile(granted(&[&format!("{TEAM}.*")]))
 }
 
+#[test]
+fn a_development_profile_cannot_stage_a_release_app_id() {
+    for id in ["ai.kumochi.shell", "ai.kumochi.brain"] {
+        let mut release = wildcard();
+        release.entitlements[APP_ID] = json!(format!("{TEAM}.{id}"));
+        assert_eq!(
+            check(&release, id, "ai.kumochi.instance", SHA1, NOW, Mode::Dev)
+                .expect_err("development signs only the Dev edition")
+                .to_string(),
+            "the App ID and keychain group must belong to the signing mode's edition"
+        );
+    }
+}
+
 fn refusal(profile: &Profile) -> String {
     check(profile, BRAIN, GROUP, SHA1, NOW, Mode::Dev)
         .expect_err("refused")
@@ -320,6 +334,7 @@ fn the_nativeshell_shells_binary_is_taken_as_the_bundles_shell() {
             "reason": "compiler-artifact",
             "package_id": here(package),
             "target": { "name": name, "kind": ["bin"] },
+            "profile": { "debug_assertions": true },
             "executable": exe,
         })
         .to_string()
@@ -335,7 +350,7 @@ fn the_nativeshell_shells_binary_is_taken_as_the_bundles_shell() {
         ("kumochid".to_owned(), PathBuf::from("/t/kumochid")),
     ];
     assert_eq!(
-        artifacts(stdout.as_bytes(), &members, Shell::Nsh).expect("both"),
+        artifacts(stdout.as_bytes(), &members, Shell::Nsh, Mode::Dev).expect("both"),
         staged
     );
     let gpui_only = [
@@ -344,7 +359,7 @@ fn the_nativeshell_shells_binary_is_taken_as_the_bundles_shell() {
     ]
     .join("\n");
     assert_eq!(
-        artifacts(gpui_only.as_bytes(), &members, Shell::Nsh)
+        artifacts(gpui_only.as_bytes(), &members, Shell::Nsh, Mode::Dev)
             .expect_err("no NativeShell shell")
             .to_string(),
         "Cargo built no kumochi-nsh"
@@ -381,6 +396,7 @@ fn only_each_workspace_binary_artifact_is_taken() {
             "reason": reason,
             "package_id": id,
             "target": { "name": name, "kind": [kind] },
+            "profile": { "debug_assertions": true },
             "executable": exe,
         })
         .to_string()
@@ -408,7 +424,8 @@ fn only_each_workspace_binary_artifact_is_taken() {
         .concat()
         .join("\n")
     };
-    let taken = |extra: &[String]| artifacts(lines(extra).as_bytes(), &members, Shell::Gpui);
+    let taken =
+        |extra: &[String]| artifacts(lines(extra).as_bytes(), &members, Shell::Gpui, Mode::Dev);
     assert_eq!(
         taken(&[]).expect("both"),
         [
@@ -452,17 +469,67 @@ fn only_each_workspace_binary_artifact_is_taken() {
         "Cargo built more than one kumochid"
     );
     assert_eq!(
-        artifacts(shell.as_bytes(), &members, Shell::Gpui)
+        artifacts(shell.as_bytes(), &members, Shell::Gpui, Mode::Dev)
             .expect_err("missing")
             .to_string(),
         "Cargo built no kumochid"
     );
     assert_eq!(
-        artifacts(lines(&[]).as_bytes(), &members[..1], Shell::Gpui)
+        artifacts(lines(&[]).as_bytes(), &members[..1], Shell::Gpui, Mode::Dev)
             .expect_err("not a member")
             .to_string(),
         "the workspace has no kumochi-brain"
     );
+}
+
+#[test]
+fn the_bundle_refuses_a_helper_from_the_other_build_edition() {
+    let members = [
+        ("kumochi-shell-nsh".to_owned(), here("kumochi-shell-nsh")),
+        ("kumochi-brain".to_owned(), here("kumochi-brain")),
+    ];
+    let artifact = |package: &str, exe: &str, debug: Option<bool>| {
+        json!({
+            "reason": "compiler-artifact",
+            "package_id": here(package),
+            "target": { "name": exe, "kind": ["bin"] },
+            "profile": { "debug_assertions": debug },
+            "executable": format!("/t/{exe}"),
+        })
+    };
+    for (mode, debug) in [(Mode::Dev, true), (Mode::Beta, false)] {
+        let picked = |shell, brain| {
+            let shell = artifact("kumochi-shell-nsh", "kumochi-nsh", shell);
+            let brain = artifact("kumochi-brain", "kumochid", brain);
+            artifacts(
+                format!("{shell}\n{brain}").as_bytes(),
+                &members,
+                Shell::Nsh,
+                mode,
+            )
+        };
+        assert_eq!(
+            picked(Some(debug), Some(debug)).expect("matching pair"),
+            [
+                (SHELL_EXE.to_owned(), PathBuf::from("/t/kumochi-nsh")),
+                (BRAIN_EXE.to_owned(), PathBuf::from("/t/kumochid")),
+            ]
+        );
+        for wrong in [None, Some(!debug)] {
+            assert_eq!(
+                picked(Some(debug), wrong)
+                    .expect_err("refuse the helper")
+                    .to_string(),
+                "Cargo didn't build kumochid for the signing mode's edition"
+            );
+            assert_eq!(
+                picked(wrong, Some(debug))
+                    .expect_err("refuse the shell")
+                    .to_string(),
+                "Cargo didn't build kumochi-nsh for the signing mode's edition"
+            );
+        }
+    }
 }
 
 #[test]
@@ -599,6 +666,79 @@ fn audit_refusal(profile: &Profile, signed: &Value, display: &str) -> String {
 }
 
 #[test]
+fn staged_bundle_ids_and_signed_helper_match_the_shell_edition() {
+    for (mode, other) in [(Mode::Dev, Mode::Beta), (Mode::Beta, Mode::Dev)] {
+        let ids = mode.ids();
+        let other = other.ids();
+        let profile_for = |id| {
+            let mut profile = wildcard();
+            profile.entitlements[APP_ID] = json!(format!("{TEAM}.{id}"));
+            profile.all_devices = mode == Mode::Beta;
+            profile.devices = (mode == Mode::Dev).then_some(1);
+            profile
+        };
+        let [shell, brain] = roles(
+            &ids,
+            Shell::Nsh,
+            profile_for(ids.shell),
+            profile_for(ids.brain),
+        );
+        for role in [&shell, &brain] {
+            assert_eq!(
+                info(role, BUILD).expect("bundle info")["CFBundleIdentifier"],
+                role.id
+            );
+            check(&role.profile, role.id, ids.instance_group, SHA1, NOW, mode)
+                .expect("matching profile");
+        }
+        let wrong = profile_for(other.brain);
+        assert_eq!(
+            check(&wrong, brain.id, ids.instance_group, SHA1, NOW, mode)
+                .expect_err("the other edition's helper does not belong here")
+                .to_string(),
+            format!("it isn't for exactly {}", ids.brain)
+        );
+        assert_eq!(
+            check(
+                &brain.profile,
+                brain.id,
+                other.instance_group,
+                SHA1,
+                NOW,
+                mode
+            )
+            .expect_err("the other edition's keychain group does not belong here")
+            .to_string(),
+            "the App ID and keychain group must belong to the signing mode's edition"
+        );
+        let signed = entitlements(TEAM, TEAM, brain.id, ids.instance_group, brain.microphone);
+        let display = |id: &str| SIGNED_DISPLAY.replace(BRAIN, id);
+        let audit = |shown: &str| {
+            audited(
+                &brain.profile,
+                &signed,
+                shown.as_bytes(),
+                brain.id,
+                ids.instance_group,
+                brain.microphone,
+            )
+        };
+        audit(&display(brain.id)).expect("matching signed helper");
+        for wrong in [
+            display(other.brain),
+            display(brain.id).replace("Identifier=", "Other="),
+        ] {
+            assert_eq!(
+                audit(&wrong)
+                    .expect_err("wrong or missing signed identity")
+                    .to_string(),
+                format!("its signed bundle identifier isn't {}", ids.brain)
+            );
+        }
+    }
+}
+
+#[test]
 fn beta_is_a_flag_given_at_most_once() {
     let full = [
         "--identity",
@@ -612,6 +752,11 @@ fn beta_is_a_flag_given_at_most_once() {
     ];
     let beta = args(&[&["--beta"][..], &full].concat()).expect("beta");
     assert_eq!(beta.mode, Mode::Beta);
+    assert_eq!(
+        beta.shell,
+        Shell::Nsh,
+        "only NativeShell refuses Release at startup"
+    );
     assert_eq!(args(&full).expect("dev").mode, Mode::Dev);
     assert_eq!(
         args(&[&full[..], &["--beta"]].concat())
@@ -713,7 +858,7 @@ fn key_paste_adds_its_feature_only_to_a_first_light_build_given_at_most_once() {
             )
         );
         assert_eq!(
-            build_args(parsed.shell, parsed.features())[9..],
+            build_args(parsed.shell, parsed.features(), parsed.mode)[9..],
             [
                 "--features",
                 "kumochi-brain/first-light,kumochi-shell-nsh/first-light,\
@@ -785,10 +930,19 @@ fn each_shell_builds_its_own_package_and_first_light_adds_both_features() {
             "kumochi-brain",
         ]
     };
-    assert_eq!(build_args(Shell::Gpui, None), dev("kumochi-shell"));
-    assert_eq!(build_args(Shell::Nsh, None), dev("kumochi-shell-nsh"));
     assert_eq!(
-        build_args(Shell::Nsh, Some(FIRST_LIGHT)),
+        build_args(Shell::Gpui, None, Mode::Dev),
+        dev("kumochi-shell")
+    );
+    assert_eq!(
+        build_args(Shell::Nsh, None, Mode::Dev),
+        dev("kumochi-shell-nsh")
+    );
+    let mut release = dev("kumochi-shell-nsh");
+    release[3] = "release";
+    assert_eq!(build_args(Shell::Nsh, None, Mode::Beta), release);
+    assert_eq!(
+        build_args(Shell::Nsh, Some(FIRST_LIGHT), Mode::Dev),
         [
             &dev("kumochi-shell-nsh")[..],
             &[
@@ -869,7 +1023,23 @@ fn each_mode_takes_only_its_own_kind_of_profile() {
     let mut developer_id = wildcard();
     developer_id.all_devices = true;
     developer_id.devices = None;
-    check(&developer_id, BRAIN, GROUP, SHA1, NOW, Mode::Beta).expect("beta takes Developer ID");
+    let release = AppleIds::RELEASE;
+    developer_id.entitlements[APP_ID] = json!(format!("{TEAM}.{}", release.brain));
+    check(
+        &developer_id,
+        release.brain,
+        release.instance_group,
+        SHA1,
+        NOW,
+        Mode::Beta,
+    )
+    .expect("beta takes Release Developer ID");
+    assert_eq!(
+        check(&developer_id, BRAIN, GROUP, SHA1, NOW, Mode::Beta)
+            .expect_err("Developer ID is not a Dev signing mode")
+            .to_string(),
+        "the App ID and keychain group must belong to the signing mode's edition"
+    );
     let mut both = wildcard();
     both.all_devices = true;
     both.devices = Some(2);
@@ -1336,11 +1506,12 @@ fn the_audit_holds_the_audio_input_exception_to_the_role_that_asks_for_it() {
     let shell = "ai.kumochi.dev.shell";
     profile.entitlements[APP_ID] = json!(format!("{PREFIX}.{shell}"));
     let listening = entitlements(PREFIX, TEAM, shell, GROUP, Microphone::Reads);
+    let display = SIGNED_DISPLAY.replace(BRAIN, shell);
     let audit = |signed: &Value, microphone| {
         audited(
             &profile,
             signed,
-            SIGNED_DISPLAY.as_bytes(),
+            display.as_bytes(),
             shell,
             GROUP,
             microphone,

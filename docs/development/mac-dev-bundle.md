@@ -1,14 +1,17 @@
-# macOS Dev bundle
+# macOS bundles
 
 A signed, provisioned bundle is the only way the brain gets its data protection keychain groups
 on macOS: an unsigned or ad-hoc Cargo build can't hold them, so it stays refused. `cargo xtask
-mac-bundle` builds that bundle for the Dev edition. It's for development on a Mac you've
-provisioned. With `--beta` it signs the same Dev edition with a Developer ID identity and
-Developer ID profiles instead, for beta artifacts, and notarizes it once this Mac has the notary
-credentials ([Notarization](#notarization)).
-It carries the GPUI shell unless `--shell nsh` asks for the NativeShell shell
-([shell-nsh.md](shell-nsh.md)). A NativeShell bundle starts its brain as the
-Dev edition. With `--first-light` it also builds the brain's and the NativeShell shell's
+mac-bundle` builds that bundle for the Dev edition by default. It's for development on a Mac
+you've provisioned. `--beta` stages the distinct Release edition with a Developer ID Application
+certificate and two Release Developer ID profiles. That is packaging only: the Release shell and
+parent-bound brain still refuse to start, even if signed. The task does not acquire certificates
+or profiles. The existing beta notarization path still requires its own notary credentials
+([Notarization](#notarization)).
+Dev carries the GPUI shell unless `--shell nsh` asks for the NativeShell shell
+([shell-nsh.md](shell-nsh.md)). Release only stages NativeShell, which already refuses Release
+at startup. A NativeShell Dev bundle starts its Dev brain. With `--first-light` it also builds
+the brain's and the NativeShell shell's
 default-off `first-light` features, which add the offline drawing replay; that flag needs
 `--shell nsh` and is refused with `--beta`. `--key-paste`, only with `--first-light`, also
 turns on the NativeShell shell's `key-paste-acceptance`.
@@ -52,8 +55,8 @@ cargo xtask mac-bundle --shell nsh --first-light --key-paste \
 
 ```mermaid
 flowchart LR
-  P[two profiles: development, or Developer ID with --beta] --> C{checked}
-  C --> B[cargo build --profile bundle: Dev shell, GPUI or NativeShell, and brain; both first-light features with --first-light]
+  P[two profiles: Dev development, or Release Developer ID with --beta] --> C{checked}
+  C --> B[build shell and brain: bundle profile for Dev, release profile for beta]
   B --> S[stage the bundle]
   S --> SB[sign the brain helper] --> SS[sign the shell app]
   SS --> V[verify signatures]
@@ -68,7 +71,7 @@ flowchart LR
   Mac: Apple Development without `--beta`, Developer ID Application with it; no name matching, so codesign can't pick a different one. Each
   profile is read once, and those bytes are both checked and embedded. It must be a current macOS
   profile from one team, authorize that certificate, name exactly the role's App ID from
-  `constants::AppleIds::DEV` under the profile's own App ID prefix, and allow the role's own
+  `constants::AppleIds::{DEV, RELEASE}` under the profile's own App ID prefix, and allow the role's own
   group and the shared instance group under that prefix. The prefix is read from the profile's
   `ApplicationIdentifierPrefix`, never assumed to be the team: they usually match, but an older
   App ID can have its own. Both profiles must share the team and the prefix. Without `--beta`
@@ -81,18 +84,21 @@ flowchart LR
   These checks read the profile's decoded contents without verifying Apple's signature on it, so
   they catch a wrong or stale profile early but aren't the authority: the system is, when it
   launches each app.
-- **The build.** `cargo build --profile bundle`. The workspace's `bundle` profile inherits
+- **The build.** Default: `cargo build --profile bundle`. The workspace's `bundle` profile inherits
   `dev` and pins debug assertions on, so the bundle is the Dev edition under the Dev names
   whatever `dev` itself sets, and it carries the `[profile.dev.package]` overrides. It differs
   in `opt-level = 3`, line-table debug info and no incremental cache. A plain dev build ran the shell's frame work unoptimized
   (OSC-1794): on a 120 Hz MacBook Pro display the largest gap between frames while the peek
   opened was 66 ms and while the panel opened 36 ms, against 28 ms and 19 ms optimized. A cold
   build took about 5 minutes there at four jobs, inside the task's 30-minute limit, and its
-  artifacts go to `target/bundle`, beside a dev build's rather than over it.
-- **Layout.** `Kumochi Dev.app/Contents/MacOS/kumochi`, with the brain nested at
-  `Contents/Helpers/kumochid.app` as a background-only app (`LSBackgroundOnly`). With
-  `--shell nsh` the shell's executable is `kumochi-shell-nsh`'s `kumochi-nsh`, carried under the
-  same name `kumochi`, and its `Info.plist` sets `LSUIElement`: it launches as a menu bar app,
+  artifacts go to `target/bundle`, beside a dev build's rather than over it. `--beta` uses
+  `cargo build --profile release`; Cargo must report the expected debug assertions setting for
+  both executables before either is staged. A helper from the other edition is refused.
+- **Layout.** `Kumochi Dev.app/Contents/MacOS/kumochi` for Dev, `Kumochi.app/Contents/MacOS/kumochi`
+  for Release, with the brain nested at
+  `Contents/Helpers/kumochid.app` as a background-only app (`LSBackgroundOnly`). In NativeShell
+  bundles the shell's executable is `kumochi-shell-nsh`'s `kumochi-nsh`, carried under the name
+  `kumochi`, and its `Info.plist` sets `LSUIElement`. NativeShell Dev launches as a menu bar app,
   then [joins the Dock](shell-nsh.md#the-mac) only while a normal window is open. Each app embeds
   its own profile at `Contents/embedded.provisionprofile`. The shell carries the app icon at
   `Contents/Resources/AppIcon.icns`, named by `CFBundleIconFile`, next to `LICENSE.txt` and
@@ -105,9 +111,9 @@ flowchart LR
   `NSMicrophoneUsageDescription`, the text macOS shows when Kumochi first asks for microphone
   access: `mac-microphone-usage` from `locales/en/shell.ftl`, which must stay one plain line.
 - **Version.** Both `Info.plist`s carry the crate version as `CFBundleShortVersionString` and the
-  build's Unix time in seconds as `CFBundleVersion`. Every bundle shares the Dev identifier, and
-  LaunchServices opens the highest `CFBundleVersion` it has registered for it, so the newest
-  build wins over older copies left in other folders. Before this, every copy carried the same
+  build's Unix time in seconds as `CFBundleVersion`. Copies of each edition share that edition's
+  identifier, and LaunchServices opens the highest `CFBundleVersion` registered for it, so the
+  newest build wins over older copies of that edition left in other folders. Before this, every copy carried the same
   version and LaunchServices could open a stale one (OSC-1741). A build time is used rather than
   a git count, because two builds of one commit must still differ.
 - **Signing.** The brain helper is signed first, then the shell, each with hardened runtime, no
@@ -123,7 +129,8 @@ flowchart LR
   flag. A universal app, or a slice signed with alternate digests, is refused, because the
   display shows only one of its slices or directories. The embedded profile must
   grant exactly the role's App ID and the team, so another role's profile can't stand in. The
-  signed App ID, team and keychain groups must be exactly that profile's prefixed App ID, team
+  signed bundle identifier must match the role's edition and the signed App ID, team and keychain
+  groups must be exactly that profile's prefixed App ID, team
   and granted groups, plus the audio-input exception on the shell only, and nothing else may be
   signed in. These run in both modes,
   so a Dev bundle is held to the same rule.
@@ -141,10 +148,13 @@ flowchart LR
   `kumochi-shell-nsh/key-paste-acceptance` to that list and changes nothing else; it is refused
   without `--first-light` or when given twice. First-light success output says whether API-key
   Paste was enabled by the selected build features; it doesn't check Paste.
-- **Beta mode.** `--beta` changes only the identity and profile kind: `--identity` is a
-  Developer ID Application certificate's hash, and each profile a macOS Developer ID profile
-  for the same Dev App IDs. The bundle, entitlements and K-8 checks are the same, and the bundle
-  is then notarized when it can be ([Notarization](#notarization)).
+- **Identity matrix.** Apple Development signing uses `ai.kumochi.dev.shell` and
+  `ai.kumochi.dev.brain`, with the `ai.kumochi.dev.instance` shared Keychain group suffix.
+  `--beta` uses Developer ID Application signing for `ai.kumochi.shell` and `ai.kumochi.brain`,
+  with the `ai.kumochi.instance` suffix. The role's own Keychain group uses its own App ID.
+  Mixed editions and profiles for the wrong role are refused. The app group suffixes
+  `ai.kumochi.dev.shared` and `ai.kumochi.shared` are only reserved under the signing team;
+  neither bundle is granted an app group entitlement in this cut.
 - **Nothing identifying is printed or committed.** The team, identity and profile values stay in
   the output folder. Messages name only the option or the role, never a path or an argument's
   value. The stderr of codesign and the other tools, and Cargo's build output, which can name them

@@ -16,8 +16,9 @@ inherited environment is a fallback.
 
 The brain's launch mode is a lifetime contract. Windows supports **Detached**, in which the brain
 outlives its shell. **ParentBound** means the shell starts the brain with an inherited pair and
-owns its lifetime; macOS supports it, and only as the Dev edition until the Release identifiers
-are provisioned. Linux supports neither mode. The executable and the library's brain, parent-bound, bridge, screen and
+owns its lifetime; macOS supports it only as the Dev edition. The Release identifiers are reserved
+for packaging, but Release still refuses startup. Linux supports neither mode. The executable
+and the library's brain, parent-bound, bridge, screen and
 speech entries check the same platform support table before starting anything. The executable
 exits 69 for an unsupported mode without initializing logs, creating a runtime or touching app
 data. The detached launcher doesn't observe that status.

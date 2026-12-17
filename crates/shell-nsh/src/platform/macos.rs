@@ -339,9 +339,8 @@ impl Drop for Hold {
     }
 }
 
-/// Reads the flags, only in the Dev build: only the Dev names have Mac identifiers, which keep it
-/// away from another edition's data. Anything else is the brain's 69 for unsupported; with no log
-/// before first touch, a bad flag ends 1 unlogged.
+/// Reads the flags only in the Dev build. Release has packaging IDs but is not admitted. Anything
+/// else is the brain's 69 for unsupported; with no log before first touch, a bad flag ends 1 unlogged.
 fn admit(
     identity: ProductIdentity,
     launch: Result<Launch, LaunchError>,
