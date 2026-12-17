@@ -17,6 +17,9 @@ mod check_core;
 mod check_platform_cfg;
 #[cfg(windows)]
 mod gate;
+// The gate build is Windows-only; its folder rule is tested everywhere.
+#[cfg(any(windows, test))]
+mod gate_target;
 #[cfg(windows)]
 mod hermetic;
 #[cfg(windows)]

@@ -112,7 +112,8 @@ fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
         postcard::to_allocvec(&ErrorKey::NotRepeatable).unwrap(),
         [59]
     );
-    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::NotRepeatable));
+    assert_eq!(postcard::to_allocvec(&ErrorKey::LocalMoved).unwrap(), [60]);
+    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::LocalMoved));
 }
 
 #[test]

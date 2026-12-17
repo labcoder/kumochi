@@ -136,6 +136,53 @@ fn a_failed_turn_is_repeated_once_as_its_delivery_allows_with_its_words() {
     }
 }
 
+/// A local task bound to one server never repeats under another's tag, and nothing is written.
+#[test]
+fn a_repeat_under_another_servers_tag_is_moved() {
+    use crate::context::ConnectionTag;
+
+    let scratch = Scratch::new("repeat-moved");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let (thread, event) = ended(&mut store, None, None, failure(DeliveryProof::NotSent));
+    let runs = store
+        .conn
+        .query_row("SELECT count(*) FROM runs", [], |row| row.get::<_, i64>(0))
+        .expect("count");
+    store
+        .conn
+        .execute(
+            "UPDATE threads SET model = 'local-model', effort = 'low', connection = 'local_chat',
+             local_tag = ?2 WHERE id = ?1",
+            rusqlite::params![
+                i64::try_from(thread.0).expect("small id"),
+                7_u64.to_be_bytes().to_vec()
+            ],
+        )
+        .expect("bound");
+    let (_, run) = next(&store);
+    assert_eq!(
+        store
+            .begin_repeat(
+                thread,
+                run,
+                event,
+                RepeatHow::TryAgain,
+                Some(ConnectionTag(9)),
+                None
+            )
+            .expect("store"),
+        Begun::LocalMoved
+    );
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT count(*) FROM runs", [], |row| row.get::<_, i64>(0))
+            .expect("count"),
+        runs,
+        "nothing was written"
+    );
+}
+
 #[test]
 fn only_the_live_threads_newest_user_turn_is_repeated() {
     let scratch = Scratch::new("repeat-newest");

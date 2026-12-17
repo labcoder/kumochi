@@ -127,7 +127,7 @@ impl super::Run {
 
 impl Coordinator {
     pub(super) fn provider_sources_changed(&mut self, effects: &mut Vec<Effect>) {
-        let affected = self.current.as_ref().and_then(|run| {
+        let affected = self.current.live().and_then(|run| {
             if !run
                 .tools
                 .open
@@ -167,7 +167,7 @@ impl Coordinator {
             CallInput::Draw(DrawAction::Start),
             effects,
         );
-        let Some(run) = self.current.as_mut().filter(|run| {
+        let Some(run) = self.current.live_mut().filter(|run| {
             run.id == build.run
                 && run
                     .build
@@ -209,7 +209,7 @@ impl Coordinator {
 
     pub(super) fn is_provider(&self, run: RunId, call: &CallId) -> bool {
         self.current
-            .as_ref()
+            .live()
             .filter(|current| current.id == run)
             .is_some_and(|current| {
                 current
@@ -540,7 +540,7 @@ impl Coordinator {
     pub(super) fn close_provider_round(&mut self, run: RunId, effects: &mut Vec<Effect>) {
         let calls: Vec<_> = self
             .current
-            .as_ref()
+            .live()
             .filter(|current| current.id == run)
             .map_or_default(|current| {
                 current
@@ -552,7 +552,7 @@ impl Coordinator {
                     .collect()
             });
         for call in calls {
-            if let Some(current) = &mut self.current
+            if let Some(current) = self.current.live_mut()
                 && let Some(p) = current
                     .tools
                     .open
@@ -569,7 +569,7 @@ impl Coordinator {
                 effects.push(Effect::Broken("drawing cleanup lost its run owner"));
                 return;
             }
-            let owned = self.current.as_ref().and_then(|current| {
+            let owned = self.current.live().and_then(|current| {
                 current
                     .tools
                     .open

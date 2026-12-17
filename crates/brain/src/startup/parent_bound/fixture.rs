@@ -13,7 +13,7 @@ use tokio::sync::mpsc as async_mpsc;
 use zeroize::Zeroizing;
 
 use super::{
-    Accounts, AdmissionPair, BrainError, InstanceStore, Instant, Job, LogStart, NotReady,
+    Accounts, AdmissionPair, BrainError, HelpersGate, InstanceStore, Instant, LogStart, NotReady,
     OAuthTuning, OpenedState, ParentBoundError, Prerequisites, ProcessInit, SessionCustody,
     SessionLock, ShellProcess, TokenTuning, VaultHeld, clear_held, run,
 };
@@ -102,6 +102,9 @@ pub(super) struct Scripted<'a> {
     pub(super) calls: Vec<&'static str>,
     #[cfg(test)]
     pub(super) clear_error: Option<BrainError>,
+    /// Runs at the end of a successful clear, as a peer that closes then would.
+    #[cfg(test)]
+    pub(super) clear_run: Option<Box<dyn FnOnce()>>,
     /// A log start to run in place of the scoped subscriber.
     #[cfg(test)]
     pub(super) log_start: Option<crate::platform::LogInstall>,
@@ -110,6 +113,7 @@ pub(super) struct Scripted<'a> {
     admitted_log: bool,
     lose: Option<(LoseAt, ShellProcess)>,
     settings: bool,
+    helpers: Option<HelpersGate>,
 }
 
 impl<'a> Scripted<'a> {
@@ -124,12 +128,15 @@ impl<'a> Scripted<'a> {
             #[cfg(test)]
             clear_error: None,
             #[cfg(test)]
+            clear_run: None,
+            #[cfg(test)]
             log_start: None,
             #[cfg(test)]
             open_error: None,
             admitted_log: false,
             lose: None,
             settings: true,
+            helpers: None,
         };
         (pre, holding)
     }
@@ -153,7 +160,12 @@ impl Prerequisites for Scripted<'_> {
         if let Some(error) = self.clear_error.take() {
             return Err(error);
         }
-        custody.lock().map_or(Ok(()), clear_held)
+        custody.lock().map_or(Ok(()), clear_held)?;
+        #[cfg(test)]
+        if let Some(run) = self.clear_run.take() {
+            run();
+        }
+        Ok(())
     }
 
     fn log(&mut self, custody: &SessionCustody) -> Result<LogStart, BrainError> {
@@ -228,9 +240,9 @@ impl Prerequisites for Scripted<'_> {
         Ok((accounts, Arc::default()))
     }
 
-    fn containment(&mut self) -> Result<Option<Arc<Job>>, BrainError> {
+    fn containment(&mut self, _: &SessionCustody) -> Result<Option<HelpersGate>, BrainError> {
         self.calls.push("containment");
-        Ok(None)
+        Ok(self.helpers.take())
     }
 }
 
@@ -271,6 +283,8 @@ pub(crate) struct Script {
     pub(crate) no_settings: bool,
     /// Starts the production log in the folder real custody holds, as the process's logger.
     pub(crate) admitted_log: bool,
+    /// The helpers' gate the containment stage hands the root, a platform test's real one.
+    pub(crate) helpers: Option<HelpersGate>,
 }
 
 /// Runs a parent-bound start on `pair` with the fixture stages, `custody` and `item`, as
@@ -289,6 +303,7 @@ pub(crate) async fn run_on_fixtures<S: InstanceStore, P: AdmissionPair>(
     pre.script = script.fixture;
     pre.settings = !script.no_settings;
     pre.admitted_log = script.admitted_log;
+    pre.helpers = script.helpers;
     pre.lose = script.lose.map(|at| (at, shell.clone()));
     match script.hold {
         Some(hold) => hold.send(holding).expect("the test takes the hold"),

@@ -9,6 +9,7 @@ use gpui_kit::Task;
 use kumochi_protocol::geometry::PhysicalPoint;
 use kumochi_protocol::message::{ControlToBrain, GestureId, RunId};
 use kumochi_shell_core::link::output::TurnBlock;
+use kumochi_shell_core::settings::VoiceModels;
 
 use super::super::escape::Stopped;
 use super::super::text::HeldSubmit;
@@ -192,7 +193,7 @@ impl Presence {
     fn hold_refusal(&self, cx: &Context<'_, Self>) -> Option<Text> {
         let settings = self.settings.read(cx);
         settings
-            .hold_to_talk_notice()
+            .hold_to_talk_notice(VoiceModels::BOTH)
             .or_else(|| self.runs.task_replacement_notice())
             .or_else(|| {
                 (settings.show_screen_pending() || self.link.voice_stop_pending())

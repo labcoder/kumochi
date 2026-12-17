@@ -18,6 +18,7 @@ use kumochi_shell_core::platform::microphone::{
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::wanted::FAILED_LINGER;
+use kumochi_shell_core::settings::VoiceModels;
 use kumochi_shell_core::speaker::{Command, Frontier};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::Stamp;
@@ -74,6 +75,7 @@ pub(in crate::platform::shell) fn ready_on(
 ) -> (Shell, async_channel::Receiver<ControlToBrain>) {
     // Session 1's output, as a connection opens it with talk-back off: none.
     shell.link.output().begin_quiet(1);
+    shell.voice_models = VoiceModels::BOTH;
     shell.apply(LinkEvent::Voice {
         generation: 1,
         view: VoiceView {
@@ -83,7 +85,7 @@ pub(in crate::platform::shell) fn ready_on(
     });
     shell.apply(settings);
     assert_eq!(
-        shell.prefs.hold_to_talk_notice(),
+        shell.prefs.hold_to_talk_notice(shell.voice_models),
         None,
         "hold-to-talk is on"
     );
@@ -263,6 +265,7 @@ fn a_refused_hold_gives_its_talk_escape_back_once_and_stays_refused() {
     let (link, _data) = LinkHandle::recording();
     let gate = link.microphone_gate();
     let mut shell = Shell::new(link.clone());
+    shell.voice_models = VoiceModels::BOTH;
     shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
     let mut off = settings_at(1, kumochi_protocol::message::DockPosition::Center);
     let LinkEvent::Settings { view, .. } = &mut off else {
@@ -379,6 +382,51 @@ fn a_microphone_refused_before_listening_shows_in_the_peek_for_its_linger() {
     );
 }
 
+/// A host that can't start speech input refuses a hold though the brain says its model is ready
+/// and hold-to-talk is on: the Esc goes back, nothing begins or listens, and Settings' sentence for
+/// it is the peek's line one in the destructive colour for the failure's linger and no longer, with
+/// no pointer on the dock. Mutations: ask the host after the setting, or end that notice
+/// `Dropped`.
+#[test]
+fn a_host_that_cannot_hear_refuses_a_hold_and_says_so_for_the_failure_s_linger() {
+    let now = Instant::now();
+    let (mut shell, _heard) = placed_ready(now);
+    shell.voice_models = VoiceModels::NONE;
+    warm(&mut shell, G1, now);
+    recognize(&mut shell, G1, None, now);
+    assert!(shell.hold.state.pending.is_none(), "no hold was begun");
+    assert_eq!(shell.hold.state.status, Some(Text::VoiceInputUnsupported));
+    let listens = shell.owed.iter();
+    let listens = listens.filter(|owed| matches!(owed, Owed::Next(Next::Listen(_))));
+    assert_eq!(listens.count(), 0, "no microphone opens");
+    shell.native(NativeEvent::Tick, now);
+    let (escapes, copy, peek) = drained(&mut shell);
+    assert_eq!(escapes, [G1], "the refusal gives the Esc back");
+    assert_eq!(peek, [Some(Visibility::Open)]);
+    let line = copy.last().expect("changed copy");
+    assert_eq!(
+        (line.first.as_str(), line.destructive),
+        ("Speech input isn’t available in this build.", true)
+    );
+    let end = now + FAILED_LINGER;
+    shell.native(
+        NativeEvent::Tick,
+        now + FAILED_LINGER.saturating_sub(Duration::from_millis(1)),
+    );
+    let (_, copy, peek) = drained(&mut shell);
+    assert!(
+        copy.is_empty() && peek.is_empty(),
+        "still within its linger"
+    );
+    shell.native(NativeEvent::Tick, end);
+    let (_, copy, peek) = drained(&mut shell);
+    assert_eq!(peek, [Some(Visibility::Rest)], "its linger passed");
+    assert!(
+        copy.last().is_some_and(|line| !line.destructive),
+        "the failure left line one"
+    );
+}
+
 /// `gesture`'s hold, recognized and admitted, with a fake microphone that holds until the hold
 /// stops collecting; returns its worker's running receipt as the root would watch it. The shell is
 /// connected on session 1 with hold-to-talk on.
@@ -389,6 +437,7 @@ pub(in crate::platform::shell) fn admitted(
     now: Instant,
 ) -> async_channel::Receiver<Running> {
     shell.link.output().begin_quiet(1);
+    shell.voice_models = VoiceModels::BOTH;
     shell.apply(LinkEvent::Voice {
         generation: 1,
         view: VoiceView {

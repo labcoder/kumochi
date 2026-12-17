@@ -211,6 +211,110 @@ fn two_kept_drawings_recover_separately_and_continuing_one_keeps_its_place() {
     assert_eq!(painted_rects(&presenter), [left, right, moved]);
 }
 
+fn assert_disjoint(drawn: &[Rect]) {
+    for (index, one) in drawn.iter().enumerate() {
+        for other in &drawn[index + 1..] {
+            assert!(!one.intersects(*other), "{one:?} and {other:?} overlap");
+        }
+    }
+}
+
+/// Begins one kept 2D drawing and activates its first step.
+fn begin_kept(presenter: &mut Presenter, id: SceneId, name: &str, now: std::time::Instant) {
+    let mut header = header();
+    header.begin.others = Others::Keep;
+    header.begin.scene = WireId::try_from(name.to_owned()).expect("scene name");
+    data(
+        presenter,
+        DataToShell::SceneBegin { scene: id, header },
+        now,
+    )
+    .expect("begin the independent drawing");
+    activate_step(presenter, id, 0, rect(name), now);
+}
+
+#[test]
+fn a_third_kept_drawing_stays_clear_of_two_older_ones() {
+    let (mut presenter, now, job) = recovering(vec![(LIVE, rect("old"))]);
+    presenter.set_stage(WIDE);
+    presenter
+        .completed(job.run(&mut Shaper), now)
+        .expect("recovered");
+    presenter.sample(60_000);
+    let first = painted_rects(&presenter)[0];
+
+    for (id, name) in [
+        (SceneId(LIVE.0 + 1), "second"),
+        (SceneId(LIVE.0 + 2), "third"),
+    ] {
+        begin_kept(&mut presenter, id, name, now);
+        presenter.sample(60_000);
+    }
+    let drawn = painted_rects(&presenter);
+    assert_eq!(drawn.len(), 3);
+    assert_eq!(drawn[0], first, "the oldest drawing never moved");
+    assert_disjoint(&drawn);
+
+    presenter.set_stage(Rect {
+        origin: Vec2::new(-40.0, 120.0),
+        size: Vec2::new(2600.0, 1100.0),
+    });
+    presenter.sample(60_000);
+    let resized = painted_rects(&presenter);
+    assert_eq!(resized.len(), 3);
+    assert_disjoint(&resized);
+}
+
+#[test]
+fn an_older_kept_drawing_growing_moves_every_younger_drawing() {
+    let mut presenter = presenter();
+    let now = std::time::Instant::now();
+    let middle = SceneId(LIVE.0 + 1);
+    let youngest = SceneId(LIVE.0 + 2);
+    presenter.set_stage(WIDE);
+    described(&mut presenter, &[youngest, middle, LIVE], now);
+    let mut effects = Vec::new();
+    for (id, name, others) in [
+        (youngest, "youngest", Others::Keep),
+        (middle, "middle", Others::Keep),
+        (LIVE, "old", Others::Clear),
+    ] {
+        let picture = step(
+            r#"{"step":{"id":"draw","put":[{"shape":{"id":"r","kind":"rect","box":[0,0,360,260]}}]}}"#,
+        );
+        let mut frame = snapshot(id, picture);
+        let DataToShell::SceneSnapshotV1 { chunk } = &mut frame else {
+            panic!("a snapshot chunk");
+        };
+        let begin = &mut chunk.header.as_mut().expect("first chunk header").begin;
+        begin.scene = WireId::try_from(name.to_owned()).expect("scene name");
+        begin.others = others;
+        begin.size = Some([360.0, 260.0].map(|axis| axis.try_into().expect("canvas dimension")));
+        effects.extend(data(&mut presenter, frame, now).expect("a snapshot chunk"));
+    }
+    presenter
+        .completed(recovery(effects).run(&mut Shaper), now)
+        .expect("recovered all");
+    presenter.sample(60_000);
+    assert_disjoint(&painted_rects(&presenter));
+
+    let extend = step(
+        r#"{"step":{"id":"extend","put":[{"shape":{"id":"extra","kind":"rect","box":[360,0,160,260]}}]}}"#,
+    );
+    activate_step(&mut presenter, LIVE, 1, extend, now);
+    presenter.sample(60_000);
+    let drawn = painted_rects(&presenter);
+    assert_eq!(drawn.len(), 4, "the oldest gained a rectangle");
+    let grown = drawn[0].union(drawn[1]);
+    for younger in &drawn[2..] {
+        assert!(
+            !grown.intersects(*younger),
+            "a grown older drawing doesn't cover a younger one"
+        );
+    }
+    assert!(!drawn[2].intersects(drawn[3]), "the younger two stay apart");
+}
+
 #[test]
 fn a_full_width_kept_drawing_fits_at_its_normal_scale_in_a_vertical_band() {
     let (mut presenter, now) = live();

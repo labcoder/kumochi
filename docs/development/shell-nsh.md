@@ -391,7 +391,9 @@ flowchart LR
 with nothing but the standard library: resource 1 is the app icon (16 to 256 px), which
 NativeShell's window class loads, so every window, the taskbar and Alt+Tab show it; 2 and 3 are
 the tray's white and dark outlines (16 to 32 px, see [the tray](#the-tray)). New art is new PNGs
-under the same names. The Mac's app icon and menu bar image aren't wired yet.
+under the same names. The Mac's app icon comes from its bundle (`CFBundleIconFile`,
+[mac-dev-bundle.md](mac-dev-bundle.md)), and its menu bar image is the tray's
+([the tray](#the-tray)).
 
 **Optional taskbar button (not wired).** `platform/windows/taskbar.rs` owns a separate, unowned
 zero-area popup with the app title and shared icon 1. NativeShell gives a zero-size declaration
@@ -590,23 +592,31 @@ points. A custom point shows **Custom position** and describes its nearest prese
 selecting it; only an explicit pick requests a save. The projection follows pending and refused
 saves through the existing Settings state. A `GeneralPress` carries a name's or the help box's
 text, so Settings presses aren't `Copy`, and its Debug prints only lengths. Show in the taskbar isn't drawn: NativeShell has no taskbar entry to show.
-**Open when Windows starts** is a switch over the system's own sign-in entry, its only record:
-nothing is saved beside it, so a choice the user made in Task Manager is what the row reads.
+**Open when Windows starts**, **Open at login** on a Mac, is a switch over the system's own
+sign-in entry, its only record: nothing is saved beside it, so a choice the user made in Task
+Manager or System Settings is what the row reads. The row's label and its three lines are the
+backend's (`Login::WORDS`), since each system has its own name for the setting and for the place
+its own switch lives.
 
 - The platform's `Login` trait owns the entry. On Windows (`platform/windows/login.rs`) it is the
   per-user Run value, named for the edition (`ProductIdentity::display_name`, so a Dev build
   never touches an installed Kumochi) and holding this executable's quoted path, read with Task
   Manager's Startup apps record of it (`login_state`). On the Mac (`platform/macos/login.rs`) it
   is NativeShell's `LoginItem`, `SMAppService.mainApp`, whose approval wait in System Settings'
-  Login Items reads as `OffInStartupApps`. `LOGIN` stays false there until a signed bundle's
-  register, approval and removal are checked, so the row isn't drawn and nothing asks the system.
+  Login Items reads as `OffInStartupApps`. A signed Dev bundle on macOS 26.5 showed registering
+  and removing: registering needs no approval and makes macOS post its own "Login Item Added"
+  notification, and removing leaves the item's record there, switched off. The approval line
+  wasn't seen, since a Dev-signed bundle is never made to wait, so `LOGIN` stays false there
+  until that line is read at a desk: the row isn't drawn and nothing asks the system. macOS keeps
+  one item per bundle id and points it at whichever copy last asked, a read included, so every
+  copy of an edition shares one item: showing General in a second Dev bundle moves the item to it.
 - General showing asks `GeneralPress::ReadLogin` where the system keeps an entry (as Voice asks
   for its microphones), since Startup apps can change it meanwhile; a switch press asks
   `OpenAtLogin` under the settings view it was pressed on. The pump keeps one read or change out
   at a time (`LoginDisplay::busy`) and owes `Next::Login`, which the root runs on the blocking
   pool: change, then read back. `NativeEvent::Login` brings the entry read back, which is the
-  row's state, whether the change was refused ("Windows said no to that one.") and whether the
-  read failed ("Couldn't read this from Windows.").
+  row's state, whether the change was refused ("Windows said no to that one.", or macOS) and
+  whether the read failed ("Couldn't read this from Windows.", or macOS).
 - A user's Startup apps choice is theirs. The entry reads `OffInStartupApps`, the switch is
   inert and says to turn it back on there, the adapter refuses to write over it, and nothing ever
   touches that record. A disabled record left without a Run value reads Off, since Task Manager
@@ -843,8 +853,8 @@ rights the measuring session lacked), DWM's CPU, and the allocations above.
 
 The typing panel, pop-out and Welcome share Voice rows. The host declares support for speech
 input and spoken replies separately; `Aids` declares microphone support. Windows supplies all
-three. Mac first light supplies none: the rows say so instead of showing download sizes or
-claiming no microphone was found. Saved choices remain visible but read-only. The pump checks
+three. Mac first light supplies microphone support only: the speech rows say so instead of
+showing download sizes. Saved choices remain visible but read-only. The pump checks
 support again before acting, including automatic microphone refresh. Only Welcome can start
 a microphone check, and only with an available device observation. Preview needs spoken
 replies, not speech input or a microphone. When the first Spoken Replies install finishes, its
@@ -1478,8 +1488,9 @@ current icon. If the executable lacks its icons the tray falls back to `IDI_APPL
 activation toggles the panel. The surface reducer joins a tray click and the panel's departure
 within 250 ms in either order so one click cannot close and reopen the panel. Secondary activation
 opens the system menu. **Open Kumochi** opens Chat on the dock or returns to the existing pop-out;
-**Open as window** opens Chat in the pop-out; **Settings** opens the pop-out on Settings. Its
-tooltip joins the display name to the localized state word, never a task title or error detail.
+**Open as window** opens Chat in the pop-out; **Settings** opens the pop-out on Settings, at
+Privacy's screen switch. Its tooltip joins the display name to the localized state word, never a
+task title or error detail.
 The secondary menu anchors to the registered icon rectangle, including on keyboard activation.
 If Explorer cannot report that rectangle, the menu does not open at an unrelated screen point.
 Explorer re-adds the latest wording on restart. A refused icon leaves the dock without a tray and is
@@ -1561,7 +1572,9 @@ every opening starts on Chat with the cursor in the field. The tabs take no inpu
 does nothing, until the opening is activated. Input admission ends when the opening starts to
 close. Arrowing onto a tab selects it and keeps focus on the tabs; a click, or Enter or Space
 on the selected tab, moves focus to the Chat field, the Tasks tab, or the current Settings
-section. Ctrl+, focuses that section even when Settings is already selected. Escape from
+section. Ctrl+, focuses that section even when Settings is already selected. A Settings
+destination may name a row instead of a section: the row implies its section, and arriving at it
+scrolls it into view and focuses its control. Escape from
 the header, Settings controls or the field goes through the shell-core Escape decision; IME
 composition and an open overlay take their own Escape first. Only `Dismiss` reaches presence
 to close the panel and apply the opening's foreground-restore policy.
@@ -2332,8 +2345,16 @@ read is out or a delete waits. A failed read keeps the shown page and adds "Coul
 page." (a polite live region) and Retry, which sends that read again with a new request. A turn
 that goes or is disabled while it holds the focus hands the focus to the Tasks tab.
 
-shortcut: card times refresh with each change or visit, not on a timer. The turns are buttons
-only; reaching a page's end by scrolling reads nothing (OSC-1586's reader-scroll follow-up).
+A reader's own scroll also turns the page (`tasks_view/reader.rs`): a signed movement into the
+list's real end turns to the page after it, and one at its start turns back. The turn goes
+through the same `Pager`, so a read that is out, a delete that waits, a page whose read failed
+(Retry is the way on) or a turn already out still stops it, and no turn is taken while an editor
+or a question holds words. The pump keeps the seek that turn reads: the pager carries it while
+the read is out, and projects it once as landed when it is. The list is then revealed from its
+leading boundary, or from its end for a step back, in the next frame, once the new page is laid
+out. A failed read, another page landing or the page going drops the turn without a reveal.
+
+shortcut: card times refresh with each change or visit, not on a timer.
 
 #### Tasks in a wide window
 
@@ -3092,6 +3113,11 @@ applies each call's steps at once.
   owner holds no hold for that gesture (a refusal, a failure or an end), the pump gives it back
   once: `Next::TalkEscape(g)`, then `Keys::release_talk` on the UI thread, which lets it go only
   while that gesture's keys still hold it, so a newer hold keeps its own.
+- **A host that can't hear.** `Settings::hold_to_talk_notice` takes the host's `VoiceModels`
+  (`Host::VOICE_MODELS`) and asks it before the setting or the brain's model state, since neither
+  can change it. A host with no speech input, the Mac until its speech worker lands, refuses
+  every hold with the sentence Settings → Voice shows for it, "Speech input isn't available in
+  this build." That notice ends `Failed`, so the peek shows it for the failure's linger.
 - **Gates.** Key-down warms a gate. The dispatcher runs after the event that poked it, or at the
   gates' deadline through the pump's `Wake`; every `Tick` pokes it.
 - **The screen.** At `Effect::Listening` the keys freeze the chord's published screen offer
@@ -3618,7 +3644,7 @@ built-ins and uniforms with `Queue::write_buffer`, for which wgpu makes a stagin
 it later: on Windows, a D3D12 buffer made and freed twice a frame. Each view keeps a few mapped
 buffers instead (`frames::Uploads`). On the reference machine with Kumo working uncapped at 144 Hz,
 that took the UI thread from 0.69 to 0.64 ms of CPU per frame and the shell from 11.1% to 10.4% of a
-core (median of six interleaved pairs); at Balanced's 72 frames, 0.86 to 0.81 ms per frame. A
+core (median of six interleaved pairs); at 72 frames, 0.86 to 0.81 ms per frame. A
 frame fills a free one, its own commands copy from it ahead of the draw, and its encoder maps it
 again once those commands ran (`map_buffer_on_submit`), so there are at most about as many as
 frames on their way (one for Kumo on the reference machine). A buffer that can't be made is mapped with an error rather than a panic,
@@ -3697,6 +3723,23 @@ window went back to the dock and 99 to 159 ms while a panel opened as a window. 
 with the animation off they are 17 to 19 ms, 19 to 20 ms and 58 to 59 ms. What is left in the last
 is the window's content's first frame, not the order (OSC-1800). No unit test holds this: AppKit
 makes a window only on the main thread, where no test runs.
+
+The macOS patch also keeps an overlay's panel off the screen while its window is off it
+(OSC-1769). An anchored overlay shows in a panel of its own, a child window of the window it
+belongs to (`popup.rs`). AppKit takes a window's child windows off the screen and brings them
+back with it, so a panel that was open when its window hid or went to the Dock was never on the
+screen alone. Upstream also ordered each new panel front as it opened. Beside a window that is
+hidden or minimized, that put the panel on the screen by itself, which Kumochi met as two model
+pickers at once, the pop-out's own and the hidden panel's (OSC-1766). `open` still attaches the
+panel, and now orders it front only when its window is visible, which AppKit says of neither a
+hidden nor a minimized one. The panel then shows when its window does, with nothing for the
+backend to hear. The Windows backend already opened popups only for windows that are visible
+and not minimized.
+`tests/hidden_window_popups.rs` holds the four cases: a menu mounted in a window never shown,
+one mounted in a minimized window, and a window that hides or minimizes with its menu open. It
+needs a real window, so it runs on the process's main thread without libtest's harness and puts
+a small window on the screen for a few seconds:
+`cargo test -p nsh-platform-macos --test hidden_window_popups`. The macOS workflow runs it.
 
 The macOS patch implements `sensitive::Editors` for a single line. `Surface::new` installs the
 main-thread handler; a ticket finds a mounted editor by node and process-wide epoch, not by

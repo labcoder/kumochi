@@ -39,12 +39,13 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::kumo::task::Attention;
 use kumochi_shell_core::presence::kumo::{Facts, Run, Voice};
+use kumochi_shell_core::presence::navigation::SettingsTarget;
 use kumochi_shell_core::presence::role::{Capability, Report, Role};
 use kumochi_shell_core::presence::surface::{
     Binding, Failure, Op, Outcome, Receipt, Request, SurfaceId,
 };
 use kumochi_shell_core::presence::wanted::{
-    Event as SurfaceEvent, Front, Generation, PeekEvent, Primary, Tab, WindowReport,
+    Event as SurfaceEvent, Front, Generation, Landing, PeekEvent, Primary, Tab, WindowReport,
 };
 use kumochi_shell_core::presenter::{Completion, Naming, Refuser};
 use kumochi_shell_core::runs::{Models, RunTail};
@@ -120,6 +121,8 @@ pub(crate) enum Pick {
     /// The peek's Esc control as it was shown, while Windows refuses plain Esc with a drawing shown.
     Escape(Escape),
     Window(Tab),
+    /// The tray's Settings item, at the destination it names.
+    Settings(SettingsTarget),
     Quit,
 }
 
@@ -535,11 +538,11 @@ pub(crate) enum WindowEvent {
 pub(crate) enum WindowAsk {
     Show {
         generation: Generation,
-        tab: Tab,
+        landing: Landing,
     },
     RestoreShortcut {
         generation: Generation,
-        tab: Tab,
+        landing: Landing,
         lease: PairedLease,
     },
     Hide(Generation),
@@ -845,6 +848,8 @@ pub(crate) struct Shell {
     grants: kumochi_shell_core::grants::Grants,
     /// The open attempt's press, and the page and section that drew it.
     pressed: Option<grants::Pressed>,
+    /// How many attempts ended allowed, and the last one's grant, for the rows that announce it.
+    allowed: (u64, Option<kumochi_shell_core::grants::Grant>),
     /// The link's state as its events last told it.
     linked: LinkState,
     /// Kumo's facts as the root last heard them.
@@ -946,6 +951,7 @@ impl Shell {
             check: check::CheckOwner::default(),
             grants,
             pressed: None,
+            allowed: (0, None),
             linked: Told::UNLINKED.facts.link,
             kumo: Told::UNLINKED,
             heard: None,
@@ -1647,6 +1653,12 @@ impl Shell {
             Pick::Window(tab) => {
                 if !self.inert() && !matches!(self.page, Page::Welcome(_)) {
                     self.surface(SurfaceEvent::OpenWindow(tab), now);
+                }
+                None
+            }
+            Pick::Settings(target) => {
+                if !self.inert() && !matches!(self.page, Page::Welcome(_)) {
+                    self.surface(SurfaceEvent::OpenSettings(target), now);
                 }
                 None
             }

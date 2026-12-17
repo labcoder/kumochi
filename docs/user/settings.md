@@ -14,8 +14,9 @@ editing. **Accounts** manages your [model accounts](accounts.md) and
 
 **Advanced tuning.** To change a built-in limit in `config.toml`, see [Tuning](tuning.md).
 
-In NativeShell, open **Settings…** from the tray or press Ctrl+, in the active panel. Use Up
-and Down in the sidebar to choose a section, then Tab into its controls. Under **Appearance**,
+In NativeShell, open **Settings…** from the tray (it opens on the screen switch under **Privacy**)
+or press Ctrl+, in the active panel. Use Up and Down in the sidebar to choose a section, then Tab
+into its controls. Under **Appearance**,
 **Theme** offers **Match system**, **Dusk**, or **Day**. You can also choose a **Backdrop**: **Glass**
 (on macOS 26 and later, the default there), **Blurred** where the system supports blur, or
 **Solid**. A choice is listed only where the system can draw it. If it can't, the dock uses the
@@ -79,6 +80,12 @@ an eligible hold on the default shortcut can include a screenshot if screen shar
 the selected model supports it.
 Where shortcuts are supported, **Try it here** is only practice: it doesn't open chat,
 record audio or take a screenshot.
+
+On a Mac, **Privacy** also shows **Input Monitoring**, which lets Kumochi hear the talk shortcut
+while you're in another app. The row says whether macOS allows it, and offers **Allow** or
+**Open Settings**, which takes you to the switch in System Settings. Kumochi never changes it for
+you. If you turn it on while Kumochi runs, the row asks you to quit and reopen Kumochi to use it.
+While Kumochi reconnects to its background process, the row's buttons wait.
 
 The preference can be chosen before speech input is installed. It doesn't install models,
 start recording, reload an unloaded model or change spoken replies. **Installed · unloaded**

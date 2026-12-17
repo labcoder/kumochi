@@ -114,8 +114,9 @@ NativeShell keeps both members of `Threads::task_pair()`: `bounded_pair()` with 
 turns on the shown page, a `Paging` naming the read that installed it: Previous before its
 `previous` edge, More after its `next` edge, and Retry when a read failed while it was shown.
 `turn_tasks` takes one only from the page it was offered on, and none while a read is out or a
-delete waits; the page it reads replaces the shown one. A change reads the shown page again from
-where it started. A rename reads the page its task was last read on, from that page's seek; when
+delete waits; it returns the seek that read takes, and the page it lands replaces the shown one.
+`Paging::landed_since` tells a page that landed from a failed read, which keeps its page.
+A change reads the shown page again from where it started. A rename reads the page its task was last read on, from that page's seek; when
 that isn't the shown page, the reply only refreshes the cached rows (so an open task's title
 follows) and the shown page stays. If that page replies `Changed`, its tasks' renames read the
 shown page instead, now and on later notices. Retry resends a failed rename reread as it was; a
@@ -129,7 +130,12 @@ return or reconnect keeps the last Narrow until a real page answers; editing the
 it. The pager's polite live line asks for more words under the overview or in the wide sidebar
 beside an open task. A `Changed` reply keeps the shown rows, drops both edges and reads
 the first page; a new search or a reconnect starts from the first page and drops the totals until
-it lands. The two members share the four read slots. Chat
+it lands. The pager's turns also follow a reader's own scroll (`tasks_view/reader.rs`): a signed
+movement into the real end of an overflowing list turns to the page after it, and one at its
+start turns back, once per page and only while the shown placement owns the turns. No turn is
+taken while an editor or a question holds words, so a page never takes them away. The page that
+lands is revealed from its leading boundary, or its end for a step back, once it commits.
+The two members share the four read slots. Chat
 stays on Kumo's thread, so its reading position survives a tab switch. Browse lists tasks only
 while a host shows the Tasks tab:
 - The mount tells the pump when a Tasks visit begins and ends, as it does for Chat. Entering shows
@@ -210,8 +216,9 @@ retained `presence/messages.rs` conversation component:
   The messages are the user's turns, the stored answers and the drawing steps; a Stop's record
   of which steps stayed isn't listed, since the steps themselves are.
 
-History labels stored drawing markers “Drawing step” without claiming they appeared on screen.
-A step whose scene has a frame on the shown overlay says “Drawing shown on screen” instead.
+History labels stored drawing markers “I made a drawing here” without claiming they appeared on
+screen. A step whose scene has a frame on the shown overlay says “Drawing shown on screen”
+instead.
 `Presenter::on_screen` names those scenes the way the painter selects them: during a handoff
 the frozen pictures rather than the successor, and never an empty or failed frame. Presence
 copies them into a `Threads` model when its panel opens, and again when they change while

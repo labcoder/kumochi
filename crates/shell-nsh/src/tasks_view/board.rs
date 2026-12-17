@@ -7,8 +7,8 @@ use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{self, Column, Group, Open, Pending};
 use nsh_base::{button, theme};
 use nsh_core::element::{
-    AccessibilityRole, Accessible, Element, ElementRef, FontWeight, IntoElement, ParentElement,
-    ReadSignal, Signal, Styled, each, element_ref, px, scroll, text, view, when,
+    AccessibilityRole, Accessible, Element, ElementRef, FontWeight, Interactive, IntoElement,
+    ParentElement, ReadSignal, Signal, Styled, each, element_ref, px, scroll, text, view, when,
 };
 
 use super::{Face, TasksState, caption, edits, group_name, group_view, ink, line_of, mark, time};
@@ -235,6 +235,9 @@ pub(crate) fn sidebar(
         let (back, send, turn) = (send.clone(), send.clone(), send.clone());
         let cards = state.cards;
         let overview = strings.get(Text::TasksOverview);
+        // A reader reaching this list's edge turns the shown page, as the overview's does.
+        let seam = super::reader::Seam::new(state);
+        let list_at = element_ref();
         view()
             .element_ref(&part)
             .w(|| px(length(Size::SidebarTasks, 220.0)))
@@ -243,7 +246,18 @@ pub(crate) fn sidebar(
             .border_r_1()
             .border_color(|| theme().border)
             .child(
-                scroll().size_full().child(
+                seam.bind(
+                    scroll()
+                        .size_full()
+                        .native_id("tasks:sidebar")
+                        .element_ref(&list_at),
+                    list_at,
+                    cards,
+                    state,
+                    |open| open != Open::Overview,
+                    turn.clone(),
+                )
+                .child(
                     view()
                         .flex_col()
                         .gap(px(16.0))
