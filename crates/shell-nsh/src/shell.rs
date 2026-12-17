@@ -2559,6 +2559,7 @@ impl Shell {
         let session = self.session.as_ref()?;
         session.grant(disposal.credit);
         let scene = disposal.refuse?;
+        tracing::warn!("a scene was refused: this shell draws nothing");
         if self
             .link
             .send_control(session, ControlToBrain::SceneFailed { scene })

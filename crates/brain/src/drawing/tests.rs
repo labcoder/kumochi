@@ -312,6 +312,8 @@ fn a_scene_refusal_never_cancels_an_unrelated_pending_replacement() {
     };
     assert_eq!(clear, &[SceneId(2)]);
 
+    let logs = crate::test_support::Captured::default();
+    let logging = logs.install();
     let refused = store.run(&mut drawing, Input::SceneFailed { scene: SceneId(1) });
     assert_eq!(trace(&refused), ["removed 1", "clear 1"]);
     assert_eq!(refused.calls, []);
@@ -322,6 +324,18 @@ fn a_scene_refusal_never_cancels_an_unrelated_pending_replacement() {
         assert_eq!(stale.effects.len(), 0);
         assert_eq!(stale.calls, []);
     }
+    drop(logging);
+    let text = logs.text();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .map(|(_, line)| line.trim_start())
+        .collect();
+    assert_eq!(
+        lines,
+        ["WARN kumochi_brain::drawing::scenes: the shell failed a scene"],
+        "a live scene's failure is logged once; stale ones are not"
+    );
     let answer = store.answer(&write);
     let committed = reply(&mut drawing, &pending, Ok(answer));
     let committed = store.settle(&mut drawing, committed);
