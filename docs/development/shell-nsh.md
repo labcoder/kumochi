@@ -3721,6 +3721,23 @@ with the animation off they are 17 to 19 ms, 19 to 20 ms and 58 to 59 ms. What i
 is the window's content's first frame, not the order (OSC-1800). No unit test holds this: AppKit
 makes a window only on the main thread, where no test runs.
 
+The macOS patch also keeps an overlay's panel off the screen while its window is off it
+(OSC-1769). An anchored overlay shows in a panel of its own, a child window of the window it
+belongs to (`popup.rs`). AppKit takes a window's child windows off the screen and brings them
+back with it, so a panel that was open when its window hid or went to the Dock was never on the
+screen alone. Upstream also ordered each new panel front as it opened. Beside a window that is
+hidden or minimized, that put the panel on the screen by itself, which Kumochi met as two model
+pickers at once, the pop-out's own and the hidden panel's (OSC-1766). `open` still attaches the
+panel, and now orders it front only when its window is visible, which AppKit says of neither a
+hidden nor a minimized one. The panel then shows when its window does, with nothing for the
+backend to hear. The Windows backend already opened popups only for windows that are visible
+and not minimized.
+`tests/hidden_window_popups.rs` holds the four cases: a menu mounted in a window never shown,
+one mounted in a minimized window, and a window that hides or minimizes with its menu open. It
+needs a real window, so it runs on the process's main thread without libtest's harness and puts
+a small window on the screen for a few seconds:
+`cargo test -p nsh-platform-macos --test hidden_window_popups`. The macOS workflow runs it.
+
 The macOS patch implements `sensitive::Editors` for a single line. `Surface::new` installs the
 main-thread handler; a ticket finds a mounted editor by node and process-wide epoch, not by
 whichever window has focus. `text_input::sensitive` uses its own `NSView` responder in the
