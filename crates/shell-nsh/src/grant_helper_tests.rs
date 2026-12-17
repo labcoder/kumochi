@@ -152,10 +152,14 @@ fn the_helper_says_what_to_do_and_not_now_ends_its_attempt() {
 thread_local! {
     static SHOWN: std::cell::RefCell<Vec<(AttemptId, bool)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// Ends the host's handoff, in the engine's turn.
+    static ENDS: std::cell::RefCell<Option<async_channel::Sender<()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
-/// A root that makes the helper, as the app's does, and runs one handoff through it: shown
-/// without an anchor, then beside System Settings, then ended. `SHOWN` gets what it says.
+/// A root that makes the helper, as the app's does, and starts one handoff through it: shown
+/// without an anchor, then beside System Settings, until `ENDS` ends it. `SHOWN` gets what it
+/// says.
 struct Host;
 
 impl Component for Host {
@@ -170,12 +174,19 @@ impl Component for Host {
         let id = attempt();
         helper.set(Some((id, Grant::Keys, Guide::List)));
         helper.anchor(id, Some(SETTINGS));
-        helper.set(None);
+        let (end, ends) = async_channel::unbounded();
+        ENDS.set(Some(end));
+        drop(nsh_core::element::spawn(async move {
+            if ends.recv().await.is_ok() {
+                helper.set(None);
+            }
+        }));
         view()
     }
 }
 
-fn told(os: Option<Os>) -> Vec<(AttemptId, bool)> {
+/// A core on one display, the helper's host mounted, and what that mount committed.
+fn hosted(os: Option<Os>) -> (Core<ApproxTextEngine>, Vec<MountItem>) {
     let mut core = Core::new(ApproxTextEngine, Size::new(Points(340.0), Points(116.0)));
     if let Some(os) = os {
         core.set_environment(Environment {
@@ -193,17 +204,74 @@ fn told(os: Option<Os>) -> Vec<(AttemptId, bool)> {
     display.bounds = display.visible_bounds;
     core.set_displays(vec![display].into());
     core.mount_root(&Root::new::<Host>(|| ()));
-    core.commit().expect("the host mounted");
-    SHOWN.take()
+    let items = core.commit().expect("the host mounted").items;
+    (core, items)
 }
 
 /// A helper with nowhere to show, or whose window the system refused, says it doesn't show, so
-/// nothing reads the grant on its behalf; one that opened says it shows; a closed one says nothing
-/// more. Mutations: say it shows once placed, whether it opened or not; report for a closed
-/// handoff.
+/// nothing reads the grant on its behalf: once with no anchor, then at each refused open, the
+/// displays' first look placing it again. Mutation: say it shows once placed, whether it opened
+/// or not.
 #[test]
 fn a_helper_that_cannot_show_says_so_for_its_attempt() {
     let id = attempt();
-    assert_eq!(told(None), [(id, false), (id, false)], "the open refused");
-    assert_eq!(told(Some(Os::MacOs)), [(id, false), (id, true)]);
+    drop(hosted(None));
+    assert_eq!(SHOWN.take(), [(id, false); 3], "the open refused");
+}
+
+/// A helper asked to show says it shows only once the system reports its window on screen, and
+/// says it doesn't once the system minimizes or hides it; after the handoff ends it says nothing
+/// more, a late report from its old window included. Mutations: say it shows once asked to;
+/// ignore the system hiding it; report for an ended handoff.
+#[test]
+fn the_helper_shows_only_while_the_system_reports_its_window_on_screen() {
+    use nsh_core::desktop::{DesktopCommand, WindowEvent};
+    use nsh_core::{Command, NodeId};
+
+    let id = attempt();
+    let (mut core, items) = hosted(Some(Os::MacOs));
+    assert_eq!(
+        SHOWN.take(),
+        [(id, false), (id, false)],
+        "no anchor yet, then asked to show but not on screen"
+    );
+    let window = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: Command::Desktop(command),
+            } if matches!(command.as_ref(), DesktopCommand::OpenWindow(open) if open.options.id == "grant-helper") => {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("the helper's window");
+    let report = |core: &mut Core<ApproxTextEngine>, window: NodeId, state| {
+        core.component_event(
+            window,
+            EventKind::Window,
+            &EventPayload::Window(Box::new(WindowEvent::State(Box::new(state)))),
+        );
+        drop(core.commit());
+        SHOWN.take()
+    };
+    let mut on_screen = WindowState::default();
+    on_screen.visible = true;
+    let mut minimized = WindowState::default();
+    minimized.minimized = true;
+    assert_eq!(report(&mut core, window, on_screen), [(id, true)]);
+    assert_eq!(report(&mut core, window, minimized), [(id, false)]);
+    assert_eq!(report(&mut core, window, on_screen), [(id, true)]);
+    assert_eq!(
+        report(&mut core, window, WindowState::default()),
+        [(id, false)],
+        "hidden"
+    );
+    let end = ENDS.take().expect("the host's handoff");
+    assert!(end.try_send(()).is_ok());
+    core.run_component_tasks();
+    drop(core.commit());
+    assert_eq!(SHOWN.take(), [], "the handoff ended");
+    assert_eq!(report(&mut core, window, on_screen), [], "a late report");
 }

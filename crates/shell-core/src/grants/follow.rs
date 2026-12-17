@@ -99,20 +99,40 @@ impl Follow {
         }
     }
 
-    /// System Settings came forward for Show System Settings: a window never found is looked for
-    /// again, and one no longer looked at, minimized or behind, is looked at now.
-    pub fn show(&mut self, now: Instant) {
+    /// The link opened again for Show System Settings, with System Settings in `front` or not: a
+    /// window never found is looked for again, and unless the helper already shows, the window is
+    /// taken up afresh, so a placement refused or out of room is offered once more.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "in front or behind is one yes or no"
+    )]
+    pub fn show(&mut self, now: Instant, front: bool) -> Option<Told> {
         match self.stage {
+            Stage::Gone => None,
+            _ if self.visible && front => None,
             Stage::Abandoned => {
                 *self = Self {
                     still_only: self.still_only,
                     ..Self::new(now)
                 };
+                self.pause(now, front)
             }
-            Stage::Gone => {}
-            _ if self.at.is_none() => self.at = Some(now),
-            _ => {}
+            _ => self.pause(now, front),
         }
+    }
+
+    /// The followed app as the workspace says it is now, in `front` or not, and whether the screen
+    /// may have changed under it: a Space change or a wake. Only a change or a fresh look moves
+    /// the follow, so a word that repeats what was seen tells nothing.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "two yes or no answers the workspace gives"
+    )]
+    pub fn seen(&mut self, now: Instant, front: bool, fresh: bool) -> Option<Told> {
+        if front == self.front && !fresh {
+            return None;
+        }
+        self.pause(now, front)
     }
 
     /// System Settings quit: the window is gone with it, whatever was being looked for.
@@ -129,7 +149,7 @@ impl Follow {
 
     /// The helper shows where it was told, or doesn't: no room, a refused open, or hidden. With
     /// nowhere to show what was told, nothing is looked at until the app comes forward again or a
-    /// Show; a later word that it shows looks again.
+    /// Show, which offers the place again; a later word that it shows looks again.
     #[expect(
         clippy::fn_params_excessive_bools,
         reason = "what the helper says is one yes or no"

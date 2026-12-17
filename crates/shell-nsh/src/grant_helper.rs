@@ -18,8 +18,8 @@ use nsh_core::desktop::{
 };
 use nsh_core::element::desktop::{WindowRef, displays, open_window, window};
 use nsh_core::element::{
-    IntoElement, Owner, ParentElement, SharedString, Signal, Styled, effect, point, px, signal,
-    size, untracked, view,
+    IntoElement, Owner, ParentElement, SharedString, Signal, SignalEquals, Styled, effect, point,
+    px, signal, signal_with, size, untracked, view,
 };
 
 use crate::platform::shell::NativeEvent;
@@ -90,8 +90,12 @@ pub(crate) struct Helper {
     natives: Sender<NativeEvent>,
     wanted: Signal<Option<Wanted>>,
     window: RefCell<Option<WindowRef>>,
-    /// Told after each placing whether the attempt's helper shows, which is what lets the grant
-    /// be read while it does.
+    /// The attempt whose helper was last placed to show, written at every placing; none while
+    /// it's hidden or closed.
+    placed: Signal<Option<AttemptId>>,
+    /// Told whether the attempt's helper shows, which is what lets the grant be read while it
+    /// does: shown once placed and the system reports its window on screen, and not shown at once
+    /// when it's hidden, has no room or its open was refused.
     shown: Box<dyn Fn(AttemptId, bool)>,
 }
 
@@ -106,13 +110,26 @@ impl Helper {
             natives,
             wanted: root.run(|| signal(None)),
             window: RefCell::default(),
+            placed: root.run(|| signal_with(None, SignalEquals::Never)),
             shown: Box::new(shown),
         });
-        let placed = Rc::clone(&helper);
+        let (placing, seeing) = (Rc::clone(&helper), Rc::clone(&helper));
         root.run(|| {
             effect(move || {
                 let areas = areas();
-                untracked(|| placed.place(&areas));
+                untracked(|| placing.place(&areas));
+            });
+            // Each placing waits for the system's word that the window is on screen; a window
+            // the system hides or minimizes later stops the reads.
+            effect(move || {
+                let Some(attempt) = seeing.placed.get() else {
+                    return;
+                };
+                let window = seeing.window.borrow().clone();
+                let on_screen = window
+                    .and_then(|window| window.state())
+                    .is_some_and(|state| state.visible && !state.minimized);
+                untracked(|| (seeing.shown)(attempt, on_screen));
             });
         });
         helper
@@ -146,7 +163,7 @@ impl Helper {
         let wanted = self.wanted.get_untracked();
         let target = target(wanted, displays);
         let window = self.window.borrow().clone();
-        let shows = match (target, window) {
+        let placed = match (target, window) {
             (Target::At([x, y]), None) => {
                 self.open(x, y);
                 self.window.borrow().is_some()
@@ -171,11 +188,11 @@ impl Helper {
             }
             (Target::Hidden | Target::Closed, None) => false,
         };
-        // shortcut: "shows" is an opened window asked to show, not its observed visibility; read
-        // the window's state instead if a desk run finds a shown request that doesn't show.
-        if let Some(wanted) = wanted {
-            (self.shown)(wanted.attempt, shows);
+        let placed = wanted.filter(|_| placed).map(|wanted| wanted.attempt);
+        if let (None, Some(wanted)) = (placed, wanted) {
+            (self.shown)(wanted.attempt, false);
         }
+        self.placed.set(placed);
     }
 
     /// Opens the panel at `x`, `y`; a refused open means no helper, and the row has everything.
