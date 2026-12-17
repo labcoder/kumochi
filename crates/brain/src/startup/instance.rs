@@ -506,7 +506,6 @@ fn spawn<S: InstanceStore>(
     #[cfg(test)]
     let made = Arc::clone(made);
     tokio::task::spawn_blocking(move || {
-        let _custody = custody;
         if let Some(entry) = entry
             && (Instant::now() >= entry.deadline
                 || entry.shell.fence().is_err()
@@ -514,7 +513,7 @@ fn spawn<S: InstanceStore>(
         {
             return None;
         }
-        Some(match job {
+        let result = match job {
             Job::Add(key) => store.add(&key.0).map(Reply::Added),
             Job::Inspect => store.inspect().map(|()| Reply::Done),
             Job::Update(key) => store.update(&key.0).map(|()| Reply::Done),
@@ -527,7 +526,9 @@ fn spawn<S: InstanceStore>(
                     .map(|()| Reply::Matches(copy.0[..].ct_eq(&key.0[..]).into()))
             }
             Job::Delete => store.delete().map(|()| Reply::Done),
-        })
+        };
+        drop(custody);
+        Some(result)
     })
 }
 
