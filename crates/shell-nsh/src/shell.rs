@@ -1320,16 +1320,15 @@ impl Shell {
                     let event = peek.placed(geometry);
                     self.surface(event, now);
                 }
-                match geometry {
-                    Some(g) => self.drive(|driver| driver.docked(g)),
-                    None => {
-                        if let Some(opening) = self.waiting_panel() {
-                            self.typed(TypingEvent::Refused(opening), now);
-                        }
-                        self.cancel_panel_placement();
-                        self.drive(|driver| driver.anchored(None))
+                if let Some(g) = geometry {
+                    self.drive(|driver| driver.docked(g));
+                } else {
+                    if let Some(opening) = self.waiting_panel() {
+                        self.typed(TypingEvent::Refused(opening), now);
                     }
-                };
+                    self.cancel_panel_placement();
+                    self.drive(|driver| driver.anchored(None));
+                }
                 back
             }
             NativeEvent::Anchored(anchor) => {

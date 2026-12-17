@@ -8,7 +8,7 @@ use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{DockArea, RoundedRect, Shapes, Visibility};
 use kumochi_shell_core::presence::wanted::{
-    Asker, DockState, Effect, Event, Generation, Landing, Live, PanelReport, PanelStatus,
+    Ask, Asker, DockState, Effect, Event, Generation, Landing, Live, PanelReport, PanelStatus,
     PeekEvent, Surfaces, Tab, WindowReport, WindowStatus,
 };
 
@@ -35,6 +35,30 @@ fn window_ask(
         generation,
         landing,
         lease: super::PairedLease(shortcut, session?.clone()),
+    })
+}
+
+fn typing_ask(
+    ask: Ask,
+    opening: u64,
+    position: Position,
+    lease: Option<super::ShortcutLease>,
+    session: Option<&Session>,
+) -> Option<TypingAsk> {
+    Some(if ask.from == Asker::BackToDock {
+        TypingAsk::Back {
+            opening,
+            position,
+            tab: ask.tab,
+        }
+    } else if let Some(shortcut) = lease {
+        TypingAsk::OpenShortcut {
+            opening,
+            position,
+            shortcut: super::PairedLease(shortcut, session?.clone()),
+        }
+    } else {
+        TypingAsk::Open { opening, position }
     })
 }
 
@@ -557,27 +581,12 @@ impl Shell {
                     };
                     peek.hiding = None;
                     let opening = opening.id();
-                    let ask = if ask.from == Asker::BackToDock {
-                        TypingAsk::Back {
-                            opening,
-                            position,
-                            tab: ask.tab,
-                        }
-                    } else if let Some((_, shortcut)) =
-                        peek.shortcut.filter(|(id, _)| *id == opening)
-                    {
-                        let Some(pair) = self.session.clone() else {
-                            continue;
-                        };
-                        TypingAsk::OpenShortcut {
-                            opening,
-                            position,
-                            shortcut: super::PairedLease(shortcut, pair),
-                        }
-                    } else {
-                        TypingAsk::Open { opening, position }
-                    };
-                    panel_open = Some((ask, self.owed.len()));
+                    let lease = peek
+                        .shortcut
+                        .filter(|(id, _)| *id == opening)
+                        .map(|(_, lease)| lease);
+                    panel_open = typing_ask(ask, opening, position, lease, self.session.as_ref())
+                        .map(|ask| (ask, self.owed.len()));
                     continue;
                 }
                 Effect::HidePanel { opening, restore } => {

@@ -198,6 +198,10 @@ pub(super) fn admit_panel(ticket: u64, position: Position) -> Option<DockGeometr
     panel_geometry(ticket).filter(|g| g.position == position)
 }
 
+#[expect(
+    clippy::option_option,
+    reason = "the native frame distinguishes ask again from no dock"
+)]
 pub(super) fn admit_placed_panel(
     ticket: u64,
     position: Position,
