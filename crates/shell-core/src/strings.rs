@@ -482,6 +482,8 @@ texts! {
     VoiceMicrophoneSelectedUnavailable => "voice-microphone-selected-unavailable",
     VoiceMicrophoneActionFailed => "voice-microphone-action-failed",
     VoiceMicrophoneOpenWindowsSettings => "voice-microphone-open-windows-settings",
+    VoiceMicrophoneOpenSystemSettings => "voice-microphone-open-system-settings",
+    VoiceMicrophoneUnasked => "voice-microphone-unasked",
     VoiceKumo => "voice-kumo",
     VoiceJuniper => "voice-juniper",
     VoicePlay => "voice-play",
@@ -655,6 +657,8 @@ texts! {
     ShortcutRightCommand => "shortcut-right-command",
     ShortcutNotGranted => "shortcut-not-granted",
     ShortcutAllow => "shortcut-allow",
+    ShortcutShowSettings => "shortcut-show-settings",
+    ShortcutNotNow => "shortcut-not-now",
     // Delete everything
     EraseTooOld => "erase-too-old",
     EraseOthersLeft => "erase-others-left",
@@ -711,6 +715,8 @@ texts! {
     ClearChatConfirm => "clear-chat-confirm",
     ClearChatClearing => "clear-chat-clearing",
     ClearChatDone => "clear-chat-done",
+    ClearChatRemnantsStay => "clear-chat-remnants-stay",
+    HistoryCleanupPending => "history-cleanup-pending",
     ClearChatBusy => "clear-chat-busy",
     ClearChatFailed => "clear-chat-failed",
     ClearChatOffline => "clear-chat-offline",
@@ -1994,10 +2000,20 @@ mod tests {
         assert_eq!(strings.get(Text::ThreadDeleted), "You deleted a task.");
         assert_eq!(
             strings.delete_body("Cloud"),
-            "This removes the task and its drawings from this PC. It can't remove issues you \
-             already filed on GitHub, or what your model provider keeps under its own terms. \
-             Cloud keeps a note that a task was deleted. Anything already in Cloud's \
-             conversation stays, including names it used."
+            "This removes the task and its drawings from Kumochi. Old copies may stay on this \
+             computer until cleanup can run. It can't remove issues you already filed on GitHub, \
+             or what your model provider keeps under its own terms. Cloud keeps a note that a \
+             task was deleted. Anything already in Cloud's conversation stays, including names \
+             it used."
+        );
+    }
+
+    #[test]
+    fn the_clear_confirmation_says_old_copies_may_stay() {
+        assert_eq!(
+            Strings::english().with_names(Text::ClearChatHelp, "Kumo"),
+            "Deletes every message in Kumo’s chat. Tasks stay. Old copies may stay on this \
+             computer until cleanup can run."
         );
     }
 

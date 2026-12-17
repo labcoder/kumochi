@@ -60,8 +60,8 @@ use crate::connections::account::Input as AccountInput;
 use crate::context::{ConnectionTag, Origin, RunSnapshot};
 use crate::coordinator::{Availability, Ready};
 use crate::coordinator::{
-    BuildContext, BuildKey, Coordinator, Effect, Input, JobKey, JobKind, LeaseId, SendKey, StoreOp,
-    Synthesized,
+    BuildContext, BuildKey, Coordinator, Effect, Input, JobKey, JobKind, LeaseId, MainChatStored,
+    SendKey, StoreOp, Synthesized,
 };
 use crate::engines::responses::AccessAsk;
 use crate::engines::{self, Answer, Asks, Cancel, Engine, SendGate, SendLease};
@@ -708,7 +708,7 @@ impl Brain {
                         outcome: Deleted::NotHidden,
                         ..
                     } | Input::MainChatStored {
-                        outcome: ClearChatOutcome::Busy | ClearChatOutcome::Failed,
+                        outcome: MainChatStored::Busy | MainChatStored::Failed,
                         ..
                     }
                 );
@@ -963,6 +963,15 @@ impl Brain {
                     })]
                 });
             }
+            Input::MainChatUnsupported { key, thread } => {
+                return (key.epoch == self.epoch).then(|| {
+                    vec![Effect::Control(ControlToShell::MainChatCleared {
+                        request: key.request,
+                        thread,
+                        outcome: ClearChatOutcome::CleanupUnsupported,
+                    })]
+                });
+            }
             Input::IssueWritten { serial, reply } => {
                 return Some(self.issue_written(serial, reply));
             }
@@ -994,7 +1003,7 @@ impl Brain {
         if matches!(
             input,
             Input::MainChatStored {
-                outcome: ClearChatOutcome::CleanupPending { .. },
+                outcome: MainChatStored::Committed { .. },
                 ..
             }
         ) {
@@ -2419,11 +2428,6 @@ async fn read_data<const WATCH_FATAL: bool>(
                 | DataToBrain::AskAbout { .. },
             )) if !Registration::admits(registration) => {
                 return Ended::Broken("turn before queued audio registration");
-            }
-            Ok(Some(DataToBrain::AskAbout { .. } | DataToBrain::Repeat { .. }))
-                if registration.is_some() =>
-            {
-                return Ended::Broken("non-Plain queued turn");
             }
             Ok(Some(DataToBrain::TextSubmit {
                 turn,

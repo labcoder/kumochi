@@ -476,6 +476,51 @@ fn a_return_to_the_tab_posts_the_overview_again_so_its_times_are_read_then() {
     assert!(again[0].shown_ms >= first[0].shown_ms);
 }
 
+#[cfg(windows)]
+#[test]
+fn an_unchanged_page_is_compared_without_copying_it() {
+    use crate::platform::counting;
+    let (mut shell, _visit, _sent) = tasks_shown();
+    let now = wall_ms();
+    let rows: Vec<ThreadRow> = (2..10)
+        .map(|id| task(id, TaskState::Done, now - 10))
+        .collect();
+    listed(&mut shell, 1, rows.clone());
+    let posted = cards_posted(&mut shell, Instant::now());
+    assert_eq!(posted.len(), 1, "the visit posts the page");
+    let before = counting::made();
+    std::hint::black_box(posted[0].clone());
+    let copy = counting::made() - before;
+
+    // The same page read again: nothing changed, so nothing posts and nothing is copied. The
+    // projection costs a little over one copy, so a second copy would push it past two.
+    let _ = shell.apply(LinkEvent::ThreadsChanged);
+    shell.chat_settle(Instant::now());
+    listed(&mut shell, 2, rows.clone());
+    let before = counting::made();
+    assert_eq!(
+        cards_posted(&mut shell, Instant::now()),
+        [],
+        "nothing changed"
+    );
+    let unchanged = counting::made() - before;
+    assert!(
+        unchanged < copy * 2,
+        "an unchanged page skips the whole-page copy: unchanged {unchanged}, one copy {copy}"
+    );
+
+    // One card moves: the page posts, stamped now rather than with the time last told.
+    let _ = shell.apply(LinkEvent::ThreadsChanged);
+    shell.chat_settle(Instant::now());
+    let mut moved = rows;
+    moved[0] = task(2, TaskState::Done, now - 1000);
+    listed(&mut shell, 3, moved);
+    let at = wall_ms();
+    let posted = cards_posted(&mut shell, Instant::now());
+    assert_eq!(posted.len(), 1, "a change posts");
+    assert!(posted[0].shown_ms >= at, "a changed page is stamped now");
+}
+
 #[test]
 fn show_sleeping_counts_the_sleeping_tasks_this_page_holds() {
     let (mut shell, _visit, _sent) = tasks_shown();
@@ -1566,7 +1611,11 @@ fn a_completion_while_the_tab_is_away_is_acknowledged_once_its_list_returns() {
     shell.chat_settle(Instant::now());
     let back = Visit::new(Host::Panel(1));
     let _ = intend(&mut shell, &back, TasksInput::Enter(String::new()));
-    assert_eq!(acknowledged(&heard), [], "the cached row predates it");
+    assert_eq!(
+        acknowledged(&heard),
+        [(4, 4)],
+        "the return tries the cached row again"
+    );
     let request = reads(&sent)
         .into_iter()
         .find_map(|frame| match frame {
@@ -1588,6 +1637,92 @@ fn a_completion_while_the_tab_is_away_is_acknowledged_once_its_list_returns() {
     shell.chat.tasks_changed();
     drop(cards_posted(&mut shell, Instant::now()));
     assert_eq!(acknowledged(&heard), [], "each run once");
+}
+
+/// A queued acknowledgment can be lost before the store applies it, so only the same visit,
+/// pane and session suppress a repeat; a refresh doesn't, and a newer run still goes.
+#[test]
+fn a_lost_acknowledgment_is_tried_again_on_a_new_session_or_reopen_but_not_a_refresh() {
+    use kumochi_shell_core::link::LinkState;
+
+    let (mut shell, visit, _sent, heard) = openable();
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    assert_eq!(acknowledged(&heard), [(4, 4)]);
+
+    // Queued, then the pair dropped before the brain applied it.
+    let _ = shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let _ = shell.apply(LinkEvent::Connected(session(2)));
+    shell.chat.tasks_changed();
+    drop(cards_posted(&mut shell, Instant::now()));
+    assert_eq!(acknowledged(&heard), [(4, 4)], "the new pair tries again");
+
+    // The same visit and pair showing it again is a refresh, not a retry.
+    shell.chat.tasks_changed();
+    drop(cards_posted(&mut shell, Instant::now()));
+    assert_eq!(acknowledged(&heard), []);
+
+    // Reopening the task independently tries the exact pair again; the store matches it
+    // idempotently.
+    let _ = intend(&mut shell, &visit, TasksInput::Open(Open::Overview));
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    assert_eq!(acknowledged(&heard), [(4, 4)], "a fresh open tries again");
+
+    // Leaving the tab and coming back is a new visit, which tries again too.
+    let _ = intend(&mut shell, &visit, TasksInput::Leave);
+    let back = Visit::new(Host::Panel(1));
+    let _ = intend(&mut shell, &back, TasksInput::Enter(String::new()));
+    assert_eq!(acknowledged(&heard), [(4, 4)], "a new visit tries again");
+
+    // A newer run is acknowledged after the older one, and an older one after that sends nothing.
+    let _ = shell.apply(completed(40));
+    shell.chat_settle(Instant::now());
+    assert_eq!(acknowledged(&heard), [(4, 40)]);
+    let _ = shell.apply(completed(4));
+    shell.chat_settle(Instant::now());
+    assert_eq!(acknowledged(&heard), []);
+}
+
+/// A refused send isn't remembered, so the next attempt on the same pane still tries.
+#[test]
+fn a_refused_acknowledgment_is_not_remembered() {
+    use kumochi_protocol::message::{ControlToBrain, ThreadOp, ThreadTitle};
+
+    let (mut link, sent) = LinkHandle::recording();
+    let heard = link.record_controls_bounded();
+    let (mut shell, visit, _sent) = shown_on((link, sent));
+    listed(
+        &mut shell,
+        1,
+        vec![task(4, TaskState::Done, wall_ms() - 30)],
+    );
+    drop(cards_posted(&mut shell, Instant::now()));
+    let pair = shell.session.clone().expect("connected");
+    let filler = || {
+        ControlToBrain::ThreadOp(ThreadOp::Rename {
+            thread: ThreadId(99),
+            title: ThreadTitle::new("filler").expect("a valid title"),
+        })
+    };
+    while shell.link.send_control(&pair, filler()) {}
+
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    assert_eq!(acknowledged(&heard), [], "the full queue refused it");
+    while heard.try_recv().is_ok() {}
+    shell.chat.tasks_changed();
+    drop(cards_posted(&mut shell, Instant::now()));
+    assert_eq!(acknowledged(&heard), [(4, 4)], "a refusal isn't remembered");
 }
 
 #[test]

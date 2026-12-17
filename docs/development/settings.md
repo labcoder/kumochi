@@ -472,14 +472,15 @@ Missing `hold_to_talk` uses the named on-by-default choice; a present value of t
 fails closed to off without rewriting the file. Its setter changes no other voice preference.
 
 `show_screen` is whether a hold may also show the model a picture of the screen, taken when the
-hold is released. `SetShowScreen` saves it. It has its own key so that `screen_holds`, a choice
-about the window under the pointer, is never read as consent to the whole screen. A file
-without `show_screen` reads as `DEFAULT_SHOW_SCREEN`, on, with one exception: someone who
-refused the window's picture isn't switched to the whole screen unasked, so a `screen_holds`
-that is stored off, or isn't a boolean and so reads as off, makes a missing `show_screen` off
-too. A value of the wrong type reads as off, and so does a file that can't be read. The Privacy
-tab's checkbox sends the op (`presence/settings/privacy.rs`); `screen_holds` keeps its key, and
-no interface sets it any more. `ScreenHolds` speaks for `show_screen`
+hold is released. `SetShowScreen` saves it. A press the link can't take keeps the saved value and
+shows the row's unavailable line, which a new press replaces and a disconnect clears. It has
+its own key so that `screen_holds`, a choice about the window under the pointer, is never read
+as consent to the whole screen. A file without `show_screen` reads as `DEFAULT_SHOW_SCREEN`, on,
+with one exception: someone who refused the window's picture isn't switched to the whole screen
+unasked, so a `screen_holds` that is stored off, or isn't a boolean and so reads as off, makes a
+missing `show_screen` off too. A value of the wrong type reads as off, and so does a file that
+can't be read. The Privacy tab's checkbox sends the op (`presence/settings/privacy.rs`);
+`screen_holds` keeps its key, and no interface sets it any more. `ScreenHolds` speaks for `show_screen`
 ([ipc](ipc.md#screen-holds)). The brain checks it when a screen hold is recognized, released and run, and turning it
 off withdraws every run's screen picture ([engines](engines.md)). `screen_holds` withdraws
 nothing.
@@ -624,8 +625,13 @@ handles it with `ms-settings:privacy-microphone`, the Mac with System Settings' 
 (`privacy::open_microphone` in shell-core), each after reading access afresh. Both hosts fill the
 row through shell-nsh's `platform/microphones.rs`, which maps a non-prompting access read and the
 device list onto one `Observation`: only a denial blocks, only an allowed read verifies access,
-and a list that fails is unknown, never absent. The Mac's row stays off (`Aids::MICROPHONES`)
-until its capture can run a check. Choosing a microphone is a local host action. Play requests the single Juniper sample from the host only when Talking back is
+and a list that fails is unknown, never absent. A permission never asked for (the Mac's
+undetermined) lists the devices and says Kumochi hasn't asked for microphone access yet; only
+a failed check says access couldn't be checked. On the Mac, a permission macOS can't read (before
+macOS 14, or an undocumented value) is unsupported, not blocked. The dispatcher runs this work only
+where `Aids::MICROPHONES` is on, and each backend names its Blocked button (`MICROPHONE_SETTINGS`).
+Welcome's Check microphone needs a listed microphone and a system whose capture runs
+(`MicOwner::CAPTURES`), so the Mac lists microphones but offers no check until its capture lands. Choosing a microphone is a local host action. Play requests the single Juniper sample from the host only when Talking back is
 ready and playback is available, independently of Speak answers aloud. These typed host
 actions do not prompt, enumerate devices, open Settings or play audio in `shell-core`.
 The NativeShell mount owns those adapters, including keeping device work and playback off

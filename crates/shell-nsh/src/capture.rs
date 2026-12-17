@@ -255,14 +255,22 @@ impl Capture {
     }
 
     /// The acquire's bound and the lease's lifetime at `now`: what is still out at the bound has
-    /// failed, and a lease at its deadline is revoked, its failed restores asked again. A tick
-    /// before the instant it was woken for leaves that instant to be asked for again.
-    pub(crate) fn tick(&mut self, now: Instant) {
+    /// failed, and a lease at its deadline is revoked, its failed restores asked again. `woke` is
+    /// the instant the timer that delivered this tick was armed for, if it was one: only the
+    /// lease's own wake delivered before its instant is asked for again. Any other tick, such as
+    /// playback's or the clipboard's, leaves the armed instant standing, so one deadline arms one
+    /// wake.
+    pub(crate) fn tick(&mut self, now: Instant, woke: Option<Instant>) {
         self.exclusion.overdue(now);
         if let Some(key) = self.key {
             self.exclusion.lapse(key, now);
         }
-        self.woken = self.woken.filter(|at| *at <= now);
+        if let Some(at) = self.woken
+            && woke == Some(at)
+            && now < at
+        {
+            self.woken = None;
+        }
     }
 
     /// When the pump must next tick, once for each instant: the acquire's bound while it is out,

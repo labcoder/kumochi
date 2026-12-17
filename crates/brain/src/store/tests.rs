@@ -611,6 +611,20 @@ fn an_old_file_made_by_another_after_the_check_is_kept() {
     assert!(db.exists(), "the copy was published");
 }
 
+/// A link at the old name whose target is missing is a name already there: the adoption fails and
+/// makes neither the link's target nor the store. Mutation: the old file's open may create it.
+#[test]
+fn a_dangling_link_at_the_old_name_fails_the_adoption_and_makes_no_target() {
+    let scratch = Scratch::new("adopt-dangling");
+    std::fs::create_dir_all(scratch.dir()).expect("folder");
+    let db = scratch.dir().join(STORE_FILE);
+    let target = scratch.dir().join("elsewhere.db");
+    crate::platform::test_symlink_file(&target, old_name(&db)).expect("a dangling link");
+    assert!(matches!(Store::open(&db), Err(StoreError::Sql(_))));
+    assert!(!target.exists(), "the link's target wasn't made");
+    assert!(!db.exists(), "nothing was published");
+}
+
 /// The copy takes the old file's exclusive lock, so it's refused while a build from before the
 /// profile's writer lock, or anything else, holds the file.
 #[test]

@@ -77,7 +77,7 @@ fn replace(runs: &mut Runs, target: Option<ThreadId>, thread: ThreadId) {
                 text: "typed".into(),
             }
         );
-        true
+        Ok(())
     })
     .expect("a confirmed turn was sent");
 }

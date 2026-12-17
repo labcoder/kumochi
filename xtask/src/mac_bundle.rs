@@ -42,6 +42,8 @@ const SIGN_WAIT: Duration = Duration::from_secs(120);
 const TOOL_WAIT: Duration = Duration::from_secs(30);
 /// The longest the Dev build may take, so a hung build fails packaging instead of stalling it.
 const BUILD_WAIT: Duration = Duration::from_mins(30);
+/// The workspace profile the bundle's binaries build with: the Dev edition, optimized.
+const PROFILE: &str = "bundle";
 /// More development certificates than any profile carries.
 const MAX_CERTIFICATES: usize = 64;
 /// The default-off features that admit a Dev brain and the `NativeShell` shell for first light.
@@ -760,11 +762,14 @@ fn info(role: &Role<'_>, version: u64) -> Result<Value> {
     Ok(info)
 }
 
-/// The Cargo arguments of the Dev build of `shell` and the brain, with `features` when given.
+/// The Cargo arguments of the optimized Dev build of `shell` and the brain, with `features` when
+/// given.
 fn build_args(shell: Shell, features: Option<&'static str>) -> Vec<&'static str> {
     let mut args = vec![
         "build",
         "--locked",
+        "--profile",
+        PROFILE,
         "--message-format=json-render-diagnostics",
         "-p",
         shell.package().0,
@@ -796,7 +801,7 @@ fn build(shell: Shell, features: Option<&'static str>) -> Result<Vec<(String, Pa
     // Cargo's diagnostics name local paths, so `bounded` withholds them.
     let stdout = bounded("cargo build", &mut command, None, BUILD_WAIT).with_context(|| {
         format!(
-            "the Dev build failed; `cargo build -p {package} -p kumochi-brain{shown}` shows why"
+            "the Dev build failed; `cargo build --profile {PROFILE} -p {package} -p kumochi-brain{shown}` shows why"
         )
     })?;
     artifacts(&stdout, &members(&metadata)?, shell)

@@ -9,8 +9,8 @@ use kumochi_protocol::message::{
 
 use super::{R, T, build_context, built, ends_failed, fresh, start_engine};
 use crate::coordinator::{
-    BuildKey, ClearMainKey, Coordinator, Effect, Input, LeaseId, MAX_HOLD, SEND_DEADLINE, SendKey,
-    Stale, StoreOp,
+    BuildKey, ClearMainKey, Coordinator, Effect, Input, LeaseId, MAX_HOLD, MainChatStored,
+    SEND_DEADLINE, SendKey, Stale, StoreOp,
 };
 use crate::store::{Failure, Interruption, RunEnd};
 
@@ -196,7 +196,7 @@ fn a_task_request_built_from_main_history_cannot_send_after_clear_commits() {
     core.clear_main(clear, 1);
     core.handle(Input::MainChatStored {
         key: clear,
-        outcome: ClearChatOutcome::CleanupPending {
+        outcome: MainChatStored::Committed {
             last_run: Some(RunId(9)),
         },
     })

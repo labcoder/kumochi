@@ -166,7 +166,7 @@ fn commit_cuts_only_main_output_and_completion_leaves_new_chat_alone() {
             run: RunId(5)
         }
     );
-    runs.confirm_task_replacement(offer, draft, AudioSession::Legacy, |_| true)
+    runs.confirm_task_replacement(offer, draft, AudioSession::Legacy, |_| Ok(()))
         .unwrap();
     runs.apply_state(
         RunId(6),
@@ -251,6 +251,65 @@ fn another_clear_can_commit_while_cleanup_is_owed_and_owns_the_next_completion()
     assert_eq!(
         runs.main_chat_cleared(3, 2, MAIN, ClearChatOutcome::Complete),
         Some(ClearChatUpdate::Complete)
+    );
+}
+
+#[test]
+fn an_unsupported_cleanup_settles_the_clear_without_claiming_disk_removal() {
+    let mut runs = ready();
+    runs.confirm_clear_main_chat(|_| true).unwrap();
+    assert_eq!(
+        runs.main_chat_cleared(
+            3,
+            1,
+            MAIN,
+            ClearChatOutcome::CleanupPending { last_run: None },
+        ),
+        Some(ClearChatUpdate::CleanupPending {
+            thread: MAIN,
+            credit: 0,
+        })
+    );
+    assert_eq!(
+        runs.main_chat_cleared(3, 1, MAIN, ClearChatOutcome::CleanupUnsupported),
+        Some(ClearChatUpdate::CleanupUnsupported)
+    );
+    assert_eq!(
+        runs.main_chat_cleared(3, 1, MAIN, ClearChatOutcome::CleanupUnsupported),
+        None
+    );
+}
+
+#[test]
+fn an_old_cleanup_reply_is_retired_without_overwriting_a_newer_refusal() {
+    let mut runs = ready();
+    runs.confirm_clear_main_chat(|_| true).unwrap();
+    assert_eq!(
+        runs.main_chat_cleared(
+            3,
+            1,
+            MAIN,
+            ClearChatOutcome::CleanupPending { last_run: None },
+        ),
+        Some(ClearChatUpdate::CleanupPending {
+            thread: MAIN,
+            credit: 0,
+        })
+    );
+    runs.confirm_clear_main_chat(|_| true).unwrap();
+    assert_eq!(
+        runs.main_chat_cleared(3, 2, MAIN, ClearChatOutcome::Busy),
+        Some(ClearChatUpdate::Busy)
+    );
+    assert_eq!(
+        runs.main_chat_cleared(3, 1, MAIN, ClearChatOutcome::CleanupUnsupported),
+        None,
+        "the older cleanup doesn't overwrite the newer refusal"
+    );
+    assert_eq!(
+        runs.main_chat_cleared(3, 1, MAIN, ClearChatOutcome::Complete),
+        None,
+        "and its receipt is retired"
     );
 }
 

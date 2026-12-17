@@ -218,8 +218,9 @@ One resolver serves two funnels:
   side connections and the authority's included, and so are `-journal`, `-wal` and `-shm`. A folder
   sync after a create or delete gets a duplicate of the held folder.
 - **The store's own file operations**, the `platform` functions the store calls for presence,
-  length, removal (the background leftover sweep included) and adoption's exclusive create,
-  publish, flush and confirm.
+  length, removal (the background leftover sweep included), adoption's exclusive create,
+  publish, flush and confirm, and the purge's link, flush, removal and WAL check. The purge's
+  move is a held rename in tests; outside them macOS has none, so no purge swaps there yet.
 
 Both resolve a path only if its folder is exactly the product path custody walked and its last
 name is one the store or the authority uses (`store::held_names`, built from the purge's own
@@ -227,13 +228,19 @@ list): then they act on that name in the held folder and follow no link. Any oth
 and makes nothing; `/dev/urandom` and `/dev/null` pass through. There's no pathname fallback.
 SQLite `lstat`s the folders above the product folder as it canonicalizes a path; those pass
 through read-only, and a link among them makes the path refuse. The store makes no folder under
-a hold, and the authority's custody requires its folder to be the held one.
+a hold, and the authority's custody requires its folder to be the held one. SQLite's temp files
+refuse too, so every connection keeps its temp store in memory, and a statement that would spill
+works there instead of failing.
 
 The install is all or nothing: a different SQLite version or call table, a call that doesn't set
 or read back, or a default that isn't `unix-posix` puts back the prior calls and default VFS, and
 the start refuses. After the store's first open, `open` checks that the `open` hook served the
 store's file and that it is still the held folder's: that shows the hold is live for that open,
-not for every operation, which each have their own test. Each bound test runs in its own process.
+not for every operation, which each have their own test. A process binds once: a second binding
+refuses, and only tests, which start twice on one folder, may bind the same folder again. None
+of the store's own operations opens and closes a file a connection has open, since on macOS that
+drops every lock the process holds on it; a test keeps another process locked out after them.
+Each bound test runs in its own process.
 Windows is unchanged.
 
 ```mermaid
@@ -432,6 +439,16 @@ and the owner, mode and link-count checks. `platform/macos/` keeps what only Dar
 the APFS volume policy, dataless files, `sysdir` and the Keychain) and the policy built on both.
 Its operations build only for Windows and macOS; other systems get just its refusal,
 `Untrusted`, which every target shares.
+
+The brain is grouping its own platform code the same way, one move at a time.
+`platform/unix/` holds the POSIX code that needs no Darwin call: ordinary file operations
+(publication, durability, free space), `posix_spawn` process custody, and the inherited pair's
+descriptors and hardening. `platform/macos/` keeps what only Darwin has: kqueue's parent watch,
+the held store's SQLite call table, ScreenCaptureKit capture, Mach-O install checks, the
+Keychain, Security-framework credentials and TLS, `os_log`, the Mach clock and `sysdir`
+folders; the socket pair and its record stream follow in the next move. Process custody and the
+entry stay compiled only on the Mac: the shared `unsupported` stubs serve the other Unix
+targets until a non-Mac adapter exists.
 
 The brain reaches every shared protected operation through one facade, `platform/protected.rs`,
 with one signature per operation on every target; Windows-only operations such as `hold_file` stay

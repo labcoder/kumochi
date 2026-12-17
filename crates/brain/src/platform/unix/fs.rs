@@ -36,8 +36,8 @@ pub fn config_dir() -> Option<PathBuf> {
 #[cfg(unix)]
 pub(crate) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(target_os = "macos")]
-    if super::macos::held_store::bound() {
-        return super::macos::held_store::publish_file(from, to);
+    if crate::platform::macos::held_store::bound() {
+        return crate::platform::macos::held_store::publish_file(from, to);
     }
     rustix::fs::renameat_with(
         rustix::fs::CWD,
@@ -56,21 +56,21 @@ pub(crate) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(unix)]
 pub(crate) fn entry_is_file(path: &Path) -> io::Result<bool> {
     #[cfg(target_os = "macos")]
-    if super::macos::held_store::bound() {
-        return super::macos::held_store::entry_is_file(path);
+    if crate::platform::macos::held_store::bound() {
+        return crate::platform::macos::held_store::entry_is_file(path);
     }
     std::fs::symlink_metadata(path).map(|metadata| metadata.is_file())
 }
 
-/// The length of the file at `path`, through a link at it.
+/// The length of the file at `path`, through a link at it; a held store follows none.
 ///
 /// # Errors
 /// Fails as `std::fs::metadata` does, with `NotFound` when nothing is there.
 #[cfg(unix)]
 pub(crate) fn len(path: &Path) -> io::Result<u64> {
     #[cfg(target_os = "macos")]
-    if super::macos::held_store::bound() {
-        return super::macos::held_store::len(path);
+    if crate::platform::macos::held_store::bound() {
+        return crate::platform::macos::held_store::len(path);
     }
     std::fs::metadata(path).map(|metadata| metadata.len())
 }
@@ -82,10 +82,23 @@ pub(crate) fn len(path: &Path) -> io::Result<u64> {
 #[cfg(unix)]
 pub(crate) fn remove_file(path: &Path) -> io::Result<()> {
     #[cfg(target_os = "macos")]
-    if super::macos::held_store::bound() {
-        return super::macos::held_store::remove_file(path);
+    if crate::platform::macos::held_store::bound() {
+        return crate::platform::macos::held_store::remove_file(path);
     }
     std::fs::remove_file(path)
+}
+
+/// Gives the file at `from` the second name `to`, never over a name already there.
+///
+/// # Errors
+/// Fails as `std::fs::hard_link` does, with `AlreadyExists` when `to` is there.
+#[cfg(unix)]
+pub(crate) fn link_file(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if crate::platform::macos::held_store::bound() {
+        return crate::platform::macos::held_store::link_file(from, to);
+    }
+    std::fs::hard_link(from, to)
 }
 
 /// Creates an empty file at `path` with SQLite's permissions, never over anything already there.
@@ -97,8 +110,8 @@ pub(crate) fn create_new_file(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
     #[cfg(target_os = "macos")]
-    if super::macos::held_store::bound() {
-        return super::macos::held_store::create_new_file(path);
+    if crate::platform::macos::held_store::bound() {
+        return crate::platform::macos::held_store::create_new_file(path);
     }
     std::fs::OpenOptions::new()
         .write(true)
@@ -112,8 +125,8 @@ pub(crate) fn create_new_file(path: &Path) -> io::Result<()> {
 #[cfg(unix)]
 pub(crate) fn flush_file(path: &Path) -> io::Result<()> {
     #[cfg(target_os = "macos")]
-    if super::macos::held_store::bound() {
-        return super::macos::held_store::flush_file(path);
+    if crate::platform::macos::held_store::bound() {
+        return crate::platform::macos::held_store::flush_file(path);
     }
     std::fs::OpenOptions::new()
         .write(true)
@@ -130,8 +143,8 @@ pub(crate) fn flush_file(path: &Path) -> io::Result<()> {
 #[cfg(unix)]
 pub(crate) fn confirm_file(path: &Path) -> io::Result<()> {
     #[cfg(target_os = "macos")]
-    if super::macos::held_store::bound() {
-        return super::macos::held_store::confirm_file(path);
+    if crate::platform::macos::held_store::bound() {
+        return crate::platform::macos::held_store::confirm_file(path);
     }
     let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let folder = if folder.as_os_str().is_empty() {
@@ -150,6 +163,11 @@ pub(crate) fn confirm_file(path: &Path) -> io::Result<()> {
 /// If publication is uncertain, exit status 78 tells the scratch runner to retain the root.
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    // A held store's file moves within the held folder; settings aren't a store file.
+    #[cfg(target_os = "macos")]
+    if crate::platform::macos::held_store::resolve_path(to).is_ok() {
+        return crate::platform::macos::held_store::replace_file(from, to);
+    }
     replace_with(from, to, |from, to| fs::rename(from, to), sync_publication)
 }
 
@@ -200,6 +218,12 @@ fn sync_publication(directory: &File, staged: &File) -> io::Result<()> {
 pub fn replace_file(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
+
+/// Whether this host can replace the store's file, which a purge's swap needs.
+///
+/// True only where [`replace_file`] is implemented. The macOS release build waits for the
+/// Mac store swap, so its purge can't run whatever the free-space check says.
+pub const STORE_SWAP: bool = cfg!(all(test, any(target_os = "linux", target_os = "macos")));
 
 /// The bytes available to the caller on the filesystem containing a Unix test path.
 ///
@@ -364,7 +388,7 @@ mod tests {
                 .args([
                     "--ignored",
                     "--exact",
-                    "platform::fs::tests::publication_child",
+                    "platform::unix::fs::tests::publication_child",
                 ])
                 .env_clear()
                 .env("TMPDIR", env::temp_dir())
