@@ -1,6 +1,7 @@
-//! Unix product-folder admission.
+//! POSIX platform code shared by the Unix targets: the product folder, file operations,
+//! process custody and the inherited entry.
 
-use std::fs::{self, File};
+use std::fs::{self as std_fs, File};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::Path;
@@ -8,6 +9,9 @@ use std::path::Path;
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 
+#[cfg(target_os = "macos")]
+pub(super) mod entry;
+pub(super) mod fs;
 #[expect(unsafe_code, reason = "loads pinned native libraries with dlopen")]
 #[cfg_attr(
     not(test),
@@ -17,6 +21,23 @@ use rustix::io::Errno;
     )
 )]
 pub(super) mod library;
+#[cfg_attr(
+    all(not(target_os = "macos"), not(test)),
+    expect(dead_code, reason = "only the Mac starts a brain on an inherited pair")
+)]
+#[expect(unsafe_code, reason = "reads the inherited sockets' options")]
+pub(super) mod pair;
+#[cfg(target_os = "macos")]
+#[expect(
+    unsafe_code,
+    reason = "posix_spawn, waitpid and kill keep custody of macOS workers"
+)]
+pub(super) mod process;
+#[cfg_attr(
+    all(not(target_os = "macos"), not(test)),
+    expect(dead_code, reason = "only the Mac starts a brain on an inherited pair")
+)]
+pub(super) mod stream;
 
 /// Creates the product folder owner-only when missing. Checks the final folder on an open
 /// descriptor, without following a link at its name or changing an existing folder.
@@ -27,8 +48,8 @@ pub(super) mod library;
 pub fn product_folder(path: &Path) -> io::Result<()> {
     let parent = path.parent().ok_or(ErrorKind::InvalidInput)?;
     let leaf = parent.join(path.file_name().ok_or(ErrorKind::InvalidInput)?);
-    fs::create_dir_all(parent)?;
-    if let Err(error) = fs::DirBuilder::new().mode(0o700).create(&leaf)
+    std_fs::create_dir_all(parent)?;
+    if let Err(error) = std_fs::DirBuilder::new().mode(0o700).create(&leaf)
         && error.kind() != ErrorKind::AlreadyExists
     {
         return Err(error);

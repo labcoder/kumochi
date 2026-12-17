@@ -138,7 +138,7 @@ fn a_withdrawal_marks_only_an_attached_turn() {
 }
 
 #[test]
-fn an_unsent_picture_is_cleared_and_every_other_value_kept() {
+fn an_unsent_picture_is_marked_and_every_other_value_kept() {
     let scratch = Scratch::new("held-forgotten");
     let mut store = Store::open(&scratch.db()).expect("store");
     let (thread, attached) = held_run(&mut store, Some(HeldScreen::Attached));
@@ -154,9 +154,9 @@ fn an_unsent_picture_is_cleared_and_every_other_value_kept() {
     assert!(store.grant_screen(sent).expect("authorized"));
     store.sent_screen(sent).expect("sent");
     store
-        .unsent_screen(attached, UnsentScreen::Clear)
-        .expect("cleared");
-    assert_eq!(screen(&store, attached), None);
+        .unsent_screen(attached, UnsentScreen::Unsent)
+        .expect("marked");
+    assert_eq!(screen(&store, attached).as_deref(), Some("unsent"));
     assert_eq!(screen(&store, picture).as_deref(), Some("pending_screen"));
     assert_eq!(
         screen(&store, other_attached).as_deref(),
@@ -164,8 +164,8 @@ fn an_unsent_picture_is_cleared_and_every_other_value_kept() {
     );
     for run in [picture, closed, withdrawn, sent] {
         store
-            .unsent_screen(run, UnsentScreen::Clear)
-            .expect("cleared");
+            .unsent_screen(run, UnsentScreen::Unsent)
+            .expect("marked");
     }
     store
         .unsent_screen(sent, UnsentScreen::Withdrawn)
@@ -173,8 +173,8 @@ fn an_unsent_picture_is_cleared_and_every_other_value_kept() {
     store
         .unsent_screen(sent, UnsentScreen::ModelCantSee)
         .expect("model loss cannot clear a mark");
-    assert_eq!(screen(&store, attached), None);
-    assert_eq!(screen(&store, picture), None);
+    assert_eq!(screen(&store, attached).as_deref(), Some("unsent"));
+    assert_eq!(screen(&store, picture).as_deref(), Some("unsent"));
     assert_eq!(
         screen(&store, other_attached).as_deref(),
         Some("pending_attached")
@@ -190,7 +190,12 @@ fn an_unsent_picture_is_cleared_and_every_other_value_kept() {
     );
     assert_eq!(screen(&store, closed).as_deref(), Some("not_ready"));
     assert_eq!(screen(&store, withdrawn).as_deref(), Some("withdrawn"));
-    assert_eq!(kinds(&store, thread), [PageEventKind::User]);
+    assert_eq!(
+        kinds(&store, thread),
+        [PageEventKind::HeldTurn {
+            screen: HeldScreen::Unsent
+        }]
+    );
 }
 
 #[test]
@@ -352,7 +357,7 @@ fn only_a_committed_authorization_is_recovered_as_sent() {
 }
 
 #[test]
-fn a_picture_cleared_after_an_unsent_send_is_not_recovered_as_sent() {
+fn a_picture_marked_unsent_after_an_unsent_send_is_not_recovered_as_sent() {
     let scratch = Scratch::new("held-unsent-crash");
     let mut store = Store::open(&scratch.db()).expect("store");
     let (forgotten, run) = held_run(&mut store, Some(HeldScreen::Attached));
@@ -362,8 +367,8 @@ fn a_picture_cleared_after_an_unsent_send_is_not_recovered_as_sent() {
     let (cleared, run) = held_run(&mut store, Some(HeldScreen::Attached));
     assert!(store.grant_screen(run).expect("authorized"));
     store
-        .unsent_screen(run, UnsentScreen::Clear)
-        .expect("cleared");
+        .unsent_screen(run, UnsentScreen::Unsent)
+        .expect("marked");
     let (withdrawn, run) = held_run(&mut store, Some(HeldScreen::Screen));
     assert!(store.grant_screen(run).expect("authorized"));
     store
@@ -372,7 +377,12 @@ fn a_picture_cleared_after_an_unsent_send_is_not_recovered_as_sent() {
     drop(store);
     let store = reopened(&scratch);
     assert_eq!(kinds(&store, forgotten), [PageEventKind::FailedUser]);
-    assert_eq!(kinds(&store, cleared), [PageEventKind::FailedUser]);
+    assert_eq!(
+        kinds(&store, cleared),
+        [PageEventKind::FailedHeldTurn {
+            screen: HeldScreen::Unsent
+        }]
+    );
     assert_eq!(
         kinds(&store, withdrawn),
         [PageEventKind::FailedHeldTurn {

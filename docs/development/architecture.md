@@ -241,7 +241,9 @@ refuses, and only tests, which start twice on one folder, may bind the same fold
 of the store's own operations opens and closes a file a connection has open, since on macOS that
 drops every lock the process holds on it; a test keeps another process locked out after them.
 Each bound test runs in its own process.
-Windows is unchanged.
+On Windows the purge's routing changes two things: its clean copy is flushed with `flush_file`,
+which waits out a scanner's hold for up to about a second, and its WAL check reads the entry
+itself, so a link at the WAL name, even a dangling one, blocks the swap.
 
 ```mermaid
 flowchart TD
@@ -347,11 +349,12 @@ support table refuses before that anyway. On first light:
   preflight's latched answer. A valid legacy authority admits history only, not a vault.
 - `containment` is none: no Job and no helpers, so voice, Claude Code, the screen worker and
   speech stay unavailable. Worker assembly needs Kernel containment, so it can't run here.
-- The engine sends within the budget the prerequisites are given. Production passes one model
-  request (`FirstLight::production`): OAuth and catalog traffic don't draw on it, and a second round
-  fails as spent. Tests inject their own budget and read its shared count. The fixtures that
-  assert no request was sent hold one that counts every request, so the check doesn't depend on
-  production's cap. The draw replay's single run comes from its own receipt, not from this budget.
+- The engine sends within the budget the prerequisites are given. Production passes no cap
+  (`FirstLight::production`): the macOS shell starts this brain with an empty environment, so
+  `KUMOCHI_LIVE_BUDGET` never reaches it, and a bounded Mac live session is bounded by its brief.
+  OAuth and catalog traffic don't draw on it. Tests inject their own budget and read its shared
+  count. The fixtures that assert no request was sent hold one that counts every request. The
+  draw replay's single run comes from its own receipt, not from this budget.
 
 ## Crates
 
@@ -439,6 +442,16 @@ and the owner, mode and link-count checks. `platform/macos/` keeps what only Dar
 the APFS volume policy, dataless files, `sysdir` and the Keychain) and the policy built on both.
 Its operations build only for Windows and macOS; other systems get just its refusal,
 `Untrusted`, which every target shares.
+
+The brain groups its own platform code the same way. `platform/unix/` holds the POSIX code
+that needs no Darwin call: ordinary file operations (publication, durability, free space),
+`posix_spawn` process custody, the inherited pair's descriptors and hardening, and the socket
+pair with its record stream (Darwin's SIGPIPE socket option is the one call behind a
+`target_os` check). `platform/macos/` keeps what only Darwin has: kqueue's parent watch, the
+held store's SQLite call table, ScreenCaptureKit capture, Mach-O install checks, the Keychain,
+Security-framework credentials and TLS, `os_log`, the Mach clock and `sysdir` folders. Process
+custody and the entry stay compiled only on the Mac: the shared `unsupported` stubs serve the
+other Unix targets until a non-Mac adapter exists.
 
 The brain reaches every shared protected operation through one facade, `platform/protected.rs`,
 with one signature per operation on every target; Windows-only operations such as `hold_file` stay

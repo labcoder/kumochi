@@ -601,14 +601,14 @@ fn pcm_never_counts_as_a_typed_turn_even_at_the_count_limit() {
             samples: vec![23; 960],
         })
     };
-    assert!(link.handle.send_data(&session, packet()));
+    assert!(link.handle.send_data(&session, packet()).is_ok());
     {
         let outbox = link.handle.shared.outbox.lock().expect("outbox");
         let outbox = outbox.as_ref().expect("connected");
         assert_eq!(outbox.submits.load(Ordering::Acquire), 0);
         outbox.submits.store(u32::MAX, Ordering::Release);
     }
-    assert!(link.handle.send_data(&session, packet()));
+    assert!(link.handle.send_data(&session, packet()).is_ok());
     assert_eq!(
         link.handle
             .shared
@@ -621,15 +621,19 @@ fn pcm_never_counts_as_a_typed_turn_even_at_the_count_limit() {
             .load(Ordering::Acquire),
         u32::MAX
     );
-    assert!(!link.handle.send_data(
-        &session,
-        DataToBrain::TextSubmit {
-            turn: 1,
-            screen: kumochi_protocol::message::ScreenChoice::None,
-            thread: None,
-            text: "not queued".into(),
-        }
-    ));
+    assert!(
+        link.handle
+            .send_data(
+                &session,
+                DataToBrain::TextSubmit {
+                    turn: 1,
+                    screen: kumochi_protocol::message::ScreenChoice::None,
+                    thread: None,
+                    text: "not queued".into(),
+                }
+            )
+            .is_err()
+    );
     drop(link.control);
     assert!(link.link.join().expect("joined"));
 }

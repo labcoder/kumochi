@@ -133,6 +133,8 @@ pub(crate) enum TasksInput {
     Sleeping(Sleeping),
     /// Previous, More tasks or Retry, pressed on the turns offered.
     Page(Box<tasks::Pager>, Turn),
+    /// The same turn, sent by the reader's scroll to an edge: the page that lands is revealed.
+    Scrolled(Box<tasks::Pager>, Turn),
     /// What a Needs you card's reply field tells the pump, as a custody editor on its task.
     Card(ThreadId, boxed::BoxInput),
     /// A card, a reply's Open the task, All tasks, Next or New task.
@@ -162,6 +164,9 @@ impl fmt::Debug for TasksInput {
             Self::Search(words) => f.debug_struct("Search").field("len", &words.len()).finish(),
             Self::Sleeping(sleeping) => f.debug_tuple("Sleeping").field(sleeping).finish(),
             Self::Page(pager, turn) => f.debug_tuple("Page").field(pager).field(turn).finish(),
+            Self::Scrolled(pager, turn) => {
+                f.debug_tuple("Scrolled").field(pager).field(turn).finish()
+            }
             Self::Card(thread, input) => f.debug_tuple("Card").field(thread).field(input).finish(),
             Self::Open(open) => f.debug_tuple("Open").field(open).finish(),
             Self::Delete(thread) => f.debug_tuple("Delete").field(thread).finish(),
@@ -412,6 +417,8 @@ impl Model {
 
     fn leave_tasks(&mut self) {
         self.tasks = None;
+        // A turn still out is not the next visit's to reveal.
+        self.overview.left();
         // The intent outlives the visit, so an open task's history waits for the return.
         self.browse.pause();
         self.intend(Tab::Chat);
@@ -716,9 +723,20 @@ impl Chat {
             // Browse turns only the page this was offered on, and none while a read is out; none
             // either while typed words wait, since that page is going.
             TasksInput::Page(pager, turn) => {
-                if m.overview.search_at.is_some() || !m.browse.turn_tasks(pager.paging, turn) {
+                if m.overview.search_at.is_some()
+                    || m.browse.turn_tasks(pager.paging, turn).is_none()
+                {
                     return None;
                 }
+                m.requests = true;
+            }
+            // The reader's turn: the page that lands is revealed from the edge it continued.
+            TasksInput::Scrolled(pager, turn) => {
+                if m.overview.search_at.is_some() {
+                    return None;
+                }
+                let seek = m.browse.turn_tasks(pager.paging, turn)?;
+                m.overview.turning(turn, pager.paging, seek, pager.open);
                 m.requests = true;
             }
             TasksInput::Open(open) => {

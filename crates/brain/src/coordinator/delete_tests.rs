@@ -10,7 +10,9 @@ use kumochi_protocol::message::{
 use super::{
     R, S, T, ack, admit, draw_step, end_run, engine, fresh, run_end, started, state, step,
 };
-use crate::coordinator::{ClearMainKey, Coordinator, Effect, Input, Stale, StoreOp};
+use crate::coordinator::{
+    ClearMainKey, Coordinator, Effect, Input, MainChatStored, Stale, StoreOp,
+};
 use crate::engines::{EngineFailure, Finish, TurnEvent};
 use crate::store::{Interruption, RunEnd, SceneState};
 
@@ -57,7 +59,7 @@ fn clear_refuses_main_work_but_leaves_an_unrelated_task_running() {
     );
     task.handle(Input::MainChatStored {
         key: CLEAR,
-        outcome: ClearChatOutcome::CleanupPending { last_run: None },
+        outcome: MainChatStored::Committed { last_run: None },
     })
     .unwrap();
     assert_eq!(task.current_run(), Some(R));
@@ -75,7 +77,7 @@ fn clear_fences_main_submits_that_cross_commit_without_spending_a_run_id() {
     assert!(
         core.handle(Input::MainChatStored {
             key: CLEAR,
-            outcome: ClearChatOutcome::CleanupPending {
+            outcome: MainChatStored::Committed {
                 last_run: Some(RunId(9))
             },
         })
@@ -696,7 +698,7 @@ fn an_erase_waits_for_a_delete_or_a_clear_in_flight() {
     assert!(!core.fence_erase(ERASE), "a clear in flight");
     core.handle(Input::MainChatStored {
         key: CLEAR,
-        outcome: ClearChatOutcome::Busy,
+        outcome: MainChatStored::Busy,
     })
     .unwrap();
     assert!(core.fence_erase(ERASE));

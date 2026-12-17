@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use kumochi_protocol::message::{
-    DeliveryProof, DraftId, EventId, HistoryFailureCause, RepeatHow, RunId, ShortcutChord, ThreadId,
+    DeliveryProof, DraftId, EventId, HeldScreen, HistoryFailureCause, RepeatHow, RunId,
+    ShortcutChord, ThreadId,
 };
 use kumochi_shell_core::input::shortcut;
 use kumochi_shell_core::runs::Shown;
@@ -346,7 +347,8 @@ fn delivery_line(
     let reason = match mine.asking {
         Asking::Refused(why) => Some(strings.get(match why {
             RepeatRefusal::Offline => Text::TurnOffline,
-            RepeatRefusal::Busy => Text::TurnBusy,
+            RepeatRefusal::Busy => Text::ChatRepeatBusy,
+            RepeatRefusal::TaskWorking => Text::ChatRepeatTaskWorking,
             RepeatRefusal::Superseded => Text::ChatRepeatSuperseded,
             RepeatRefusal::Unrepeatable => Text::ChatRepeatRefused,
         })),
@@ -363,6 +365,9 @@ fn delivery_line(
     let sending = mine.asking == Asking::Sending;
     let label = strings.get(match mine.repeat {
         _ if sending => Text::ChatSending,
+        Some(RepeatHow::TryAgain) if mine.screen == Some(HeldScreen::Unsent) => {
+            Text::ChatTryAgainWithoutScreenshot
+        }
         Some(RepeatHow::AskAgain) => Text::ChatAskAgain,
         _ => Text::ChatTryAgain,
     });
@@ -405,6 +410,7 @@ fn cause(cause: HistoryFailureCause) -> (Text, Option<Text>) {
             Text::ChatCauseClaudeSignedOut,
             Some(Text::AccountSignInAgain),
         ),
+        HistoryFailureCause::LiveBudgetSpent => (Text::ChatCauseLiveBudgetSpent, None),
     }
 }
 
@@ -655,14 +661,11 @@ fn actions(
     current: Memo<bool>,
     row: Row,
 ) -> View {
-    let Row::Mine(Mine {
-        screenshot_left, ..
-    }) = row
-    else {
+    let Row::Mine(Mine { screen, .. }) = row else {
         return copy(strings, body, Some(assistant), current);
     };
     let copy = copy(strings, body, None, current);
-    if !screenshot_left {
+    if !screen.is_some_and(HeldScreen::is_picture) {
         return copy;
     }
     view()

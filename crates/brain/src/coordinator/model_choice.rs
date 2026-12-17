@@ -166,7 +166,7 @@ impl Coordinator {
             let unborn: Vec<ThreadId> = self
                 .ending
                 .iter()
-                .chain(self.current.as_ref())
+                .chain(self.current.owned())
                 .filter_map(|run| match &run.begin {
                     Some(StoreOp::BeginTurn {
                         thread,

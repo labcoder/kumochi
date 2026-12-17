@@ -24,10 +24,12 @@ use super::tests::{SHORT, bounded, by, hello};
 use crate::ParentBoundError;
 use crate::runtime::{Brain, Ended, Fatal, Seen, Terminal};
 use crate::shell_process::ShellProcess;
+#[cfg(target_os = "macos")]
 use crate::shell_process::Verdict;
 use crate::startup::custody::SessionCustody;
 use crate::startup::parent_bound::fixture::{Holding, Script, run_on_fixtures};
-use crate::startup::parent_bound::{AdmissionPair, Root};
+use crate::startup::parent_bound::gate::admitting;
+use crate::startup::parent_bound::{AdmissionPair, HelpersGate, Root};
 use crate::test_support::Scratch;
 
 /// A pair that hands the test its Brain's observer just before serving, and is otherwise `P`.
@@ -451,6 +453,8 @@ async fn a_writer_that_gets_room_after_the_deadline_writes_no_tuning() {
     Box::pin(root.settle(None, ())).await;
 }
 
+// The parent watch and the isolated child this needs are the Mac's.
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn a_parent_exit_during_a_pending_tuning_ends_fatal_with_nothing_written() {
     let scratch = Scratch::new("pair-tuning-exit");
@@ -560,6 +564,8 @@ async fn the_legs_stay_open_until_the_brain_settles_and_close_before_the_item() 
     assert!(item.get().is_none(), "settlement deleted the item");
 }
 
+// The parent watch and the isolated child this needs are the Mac's.
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn a_parent_exit_while_serving_refuses_and_settles_with_both_peer_ends_open() {
     let scratch = Scratch::new("pair-parent-exit");
@@ -647,4 +653,144 @@ async fn a_fatal_refusal_closes_both_legs_while_the_brain_still_settles() {
     assert_eq!(stages, STAGES);
     assert!(item.get().is_none(), "settlement deleted the item");
     assert!(held.upgrade().is_none(), "settlement let custody go");
+}
+
+/// A leaf the helpers' gate started from an admitted job on a lock in `scratch`, with its gate.
+fn leaf_gate(
+    scratch: &Scratch,
+) -> (
+    HelpersGate,
+    (crate::platform::Helper, crate::platform::ChildPipes),
+) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    std::fs::create_dir_all(scratch.dir()).expect("scratch");
+    let image = scratch.dir().join("leaf");
+    std::fs::write(&image, "#!/bin/sh\nexec /bin/sleep 30\n").expect("the leaf image");
+    std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o700)).expect("executable");
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(scratch.dir().join("edition.helpers.lock"))
+        .expect("the lock file");
+    let gate = HelpersGate::open(admitting(lock, image.clone()), Duration::from_millis(20))
+        .expect("the gate");
+    let (sent, started) = mpsc::channel();
+    gate.when_open(Box::new(move |job| {
+        sent.send(crate::platform::Job::spawn_piped(
+            &image,
+            crate::SPEECH_WORKER,
+            &[&job],
+        ))
+        .expect("sent");
+    }));
+    let leaf = started
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the gate opens on a free lock")
+        .expect("a leaf");
+    (gate, leaf)
+}
+
+/// Holds the process-wide spawn lock on a thread of its own, as a slow launch would, until it
+/// drops.
+struct Launching(
+    Option<mpsc::Sender<()>>,
+    Option<std::thread::JoinHandle<()>>,
+);
+
+impl Launching {
+    fn hold() -> Self {
+        let (taken, held) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _spawning = crate::platform::spawn_lock();
+            taken.send(()).expect("sent");
+            released.recv().ok();
+        });
+        held.recv().expect("the launch holds the spawn lock");
+        Self(Some(release), Some(holder))
+    }
+}
+
+impl Drop for Launching {
+    fn drop(&mut self) {
+        drop(self.0.take());
+        if let Some(holder) = self.1.take() {
+            holder.join().ok();
+        }
+    }
+}
+
+/// Teardown retires the helpers beside the runtime's drains while a launch holds the spawn lock
+/// throughout: the leaf is ended while the accounts' release still holds the runtime, and the Quit
+/// settles clean; a leaf that can't be ended makes it Incomplete. Mutations: the retirement starts
+/// after the runtime closes; refusing takes the spawn lock; the join counts a running leaf as
+/// ended.
+#[tokio::test]
+async fn a_quit_retires_the_helpers_while_the_runtime_drains() {
+    for (name, ends) in [("pair-helpers", true), ("pair-helpers-unreaped", false)] {
+        let scratch = Scratch::new(name);
+        let (gate, (leaf, pipes)) = leaf_gate(&scratch);
+        let refused = (!ends).then(|| crate::platform::KillRefused::new(leaf.pid()));
+        let item = Item::default();
+        let shell = fixture();
+        let (pair, legs) = inherited();
+        let (give, holding) = mpsc::channel();
+        let launching = Launching::hold();
+        let ((ran, stages), (leaf, retired)) = bounded(async {
+            tokio::join!(
+                run_on_fixtures(
+                    &scratch,
+                    pair,
+                    &shell,
+                    by(),
+                    item.clone(),
+                    custody(),
+                    Script {
+                        hold: Some(give),
+                        helpers: Some(gate),
+                        ..Script::default()
+                    },
+                ),
+                async {
+                    let mut greeter = parent(legs, &item).await;
+                    let Holding { mut entered, free } =
+                        holding.try_recv().expect("the accounts' hold");
+                    greeter.hellos().await;
+                    greeter.metrics().await;
+                    greeter.control_until(scenes).await;
+                    greeter.send_control(&ControlToBrain::Quitting).await;
+                    entered
+                        .recv()
+                        .await
+                        .expect("the accounts wait for their release");
+                    let wait = if ends { SHORT * 100 } else { SHORT * 5 };
+                    let (leaf, retired) = tokio::task::spawn_blocking(move || {
+                        let exited = leaf.exits_within(wait).expect("the wait");
+                        (leaf, exited)
+                    })
+                    .await
+                    .expect("the wait ends");
+                    free.send(()).expect("the release waits");
+                    greeter.read_to_end().await;
+                    (leaf, retired)
+                },
+            )
+        })
+        .await;
+        drop(launching);
+        drop(refused);
+        leaf.terminate().ok();
+        drop(pipes);
+        assert_eq!(retired, ends, "{name}: ended while the runtime drained");
+        let expected = if ends {
+            Ok(())
+        } else {
+            Err(ParentBoundError::Incomplete)
+        };
+        assert_eq!(ran, expected, "{name}");
+        assert_eq!(stages, STAGES);
+    }
 }

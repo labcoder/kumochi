@@ -13,6 +13,7 @@ use kumochi_protocol::message::{
     VoiceView,
 };
 use kumochi_shell_core::link::output::TurnBlock;
+use kumochi_shell_core::settings::VoiceModels;
 
 use super::super::Presence;
 use super::super::run_fence_tests::submit_draft;
@@ -484,7 +485,10 @@ fn a_held_chord_once_hold_to_talk_is_off_stops_nothing(cx: &mut TestAppContext) 
     // The pair answers the change before the chord goes down, under the new choice.
     let deadline = Instant::now() + WAIT;
     while reply.owner.read_with(cx, |owner, cx| {
-        owner.settings.read(cx).hold_to_talk_notice()
+        owner
+            .settings
+            .read(cx)
+            .hold_to_talk_notice(VoiceModels::BOTH)
     }) != Some(Text::HoldDisabled)
         || !cuts(&reply, cx)
     {

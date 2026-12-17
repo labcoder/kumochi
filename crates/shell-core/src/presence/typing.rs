@@ -3,7 +3,7 @@
 use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::{Content, LeaseGeneration, NoticeRevision, TypedRelease};
 
-use crate::link::{LinkHandle, Session};
+use crate::link::{LinkHandle, SendDenied, Session};
 use crate::runs::{Refused, Runs, TaskReplacement};
 use crate::strings::Text;
 
@@ -266,7 +266,9 @@ pub fn submit(
     draft: &str,
 ) -> Submission {
     runs.submit_with_audio(draft, link.audio_session(), |turn| {
-        session.is_some_and(|session| link.send_data(session, turn))
+        session.map_or(Err(SendDenied::Offline), |session| {
+            link.send_data(session, turn)
+        })
     })
     .into()
 }

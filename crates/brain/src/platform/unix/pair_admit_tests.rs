@@ -7,9 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kumochi_protocol::frame::{self, Pipe};
-use kumochi_protocol::message::{
-    CAPABILITY_LEN, ControlToBrain, ControlToShell, DataToBrain, IssueSession,
-};
+use kumochi_protocol::message::{CAPABILITY_LEN, ControlToBrain, ControlToShell, DataToBrain};
 use kumochi_session::Session;
 use tokio::io::AsyncReadExt as _;
 use tokio::net::UnixStream;
@@ -18,18 +16,24 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::super::stream::{RecordReader, RecordWriter};
+#[cfg(target_os = "macos")]
 use super::legs::ON_DATA;
 use super::legs::PairLegs;
 use super::tests::{SECRET, bounded, brain, by, ends, fd, hello, shell, sockets};
-use super::{InheritedPair, KeyedPair, PairError, RegisteredPair, admit, adopt, channel, respond};
+use super::{InheritedPair, PairError, RegisteredPair, adopt, channel, respond};
+#[cfg(target_os = "macos")]
+use super::{KeyedPair, admit};
 use crate::ParentBoundError;
 use crate::ipc::{self, Legs as _};
 use crate::runtime::Stage;
 use crate::shell_process::ShellProcess;
+#[cfg(target_os = "macos")]
 use crate::shell_process::Verdict;
 use crate::startup::custody::{CustodyError, SessionCustody};
 use crate::startup::instance::{Added, InstanceStore};
 use crate::startup::parent_bound::{BEFORE_CLAIM, Root};
+#[cfg(target_os = "macos")]
+use kumochi_protocol::message::IssueSession;
 
 /// Where a held delete says it entered, and what releases it.
 type HeldDelete = Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>;
@@ -141,6 +145,7 @@ fn ready_seen(end: &UnixStream) -> bool {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn never() -> IssueSession {
     panic!("no session is reserved")
 }
@@ -244,6 +249,7 @@ impl Greeter {
     }
 
     /// True once the brain closed the data leg with nothing written on it.
+    #[cfg(target_os = "macos")]
     async fn data_closed(&mut self) -> bool {
         matches!(self.data_in.read(&mut [0; 1]).await, Ok(0))
     }
@@ -320,6 +326,8 @@ pub(super) async fn parent(mut ends: [UnixStream; 2], item: &Item) -> Greeter {
     Greeter::new(ends, session)
 }
 
+// The parent watch and the isolated child this needs are the Mac's.
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn a_loss_while_ready_waits_for_room_ends_it_and_writes_nothing() {
     let (pair, [control, _data]) = ends();
@@ -355,6 +363,8 @@ async fn room_that_comes_after_a_loss_still_writes_no_ready() {
     assert!(!seen && !ready_seen(&control));
 }
 
+// The parent watch and the isolated child this needs are the Mac's.
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn a_loss_mid_handshake_refuses_at_once() {
     let (pair, [mut control, _data]) = ends();
@@ -379,6 +389,8 @@ async fn a_loss_mid_handshake_refuses_at_once() {
     );
 }
 
+// The parent watch and the isolated child this needs are the Mac's.
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn a_loss_during_the_text_metrics_read_refuses_and_closes_the_pair() {
     let (pair, [mut control, mut data]) = ends();

@@ -78,7 +78,7 @@ fn task_replacement_consent_is_exact_and_one_use() {
                 text: text.into(),
             }
         );
-        true
+        Ok(())
     })
     .unwrap();
     assert_eq!(runs.stoppable(), Some(RunId(3)), "only the brain stops it");
@@ -105,18 +105,20 @@ fn a_replacement_records_where_it_went_once_its_run_is_named_until_the_pair_goes
     assert!(runs.select_thread(Some(other)));
     let unsent = runs.offer_task_replacement("go").unwrap().unwrap();
     assert_eq!(
-        runs.confirm_task_replacement(unsent, "go", AudioSession::Legacy, |_| false),
+        runs.confirm_task_replacement(unsent, "go", AudioSession::Legacy, |_| Err(
+            crate::link::SendDenied::Offline,
+        )),
         Err(Refused::Offline),
     );
     assert_eq!(runs.stopped_by(working.run), None);
     let refused = runs.offer_task_replacement("go").unwrap().unwrap();
-    runs.confirm_task_replacement(refused, "go", AudioSession::Legacy, |_| true)
+    runs.confirm_task_replacement(refused, "go", AudioSession::Legacy, |_| Ok(()))
         .unwrap();
     assert_eq!(runs.stopped_by(working.run), None, "sent, not admitted");
     assert!(runs.refused(1, Some(other)).is_some());
     assert_eq!(runs.stopped_by(working.run), None);
     let offer = runs.offer_task_replacement("go").unwrap().unwrap();
-    runs.confirm_task_replacement(offer, "go", AudioSession::Legacy, |_| true)
+    runs.confirm_task_replacement(offer, "go", AudioSession::Legacy, |_| Ok(()))
         .unwrap();
     runs.apply_state(
         RunId(3),
@@ -183,7 +185,7 @@ fn carry_on_uses_the_displayed_interruption_and_needs_current_replacement_consen
                 text: text.into(),
             }
         );
-        true
+        Ok(())
     })
     .unwrap();
 

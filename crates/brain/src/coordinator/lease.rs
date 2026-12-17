@@ -230,7 +230,7 @@ impl Coordinator {
             let run = self
                 .ending
                 .iter()
-                .chain(&self.current)
+                .chain(self.current.live())
                 .find(|run| run.id == key.run);
             let cause = match run {
                 Some(run) if matches!(run.screen(), Some(crate::context::Screen::Withdrawn)) => {
@@ -263,7 +263,7 @@ impl Coordinator {
             if let Some(run) = self
                 .ending
                 .iter_mut()
-                .chain(&mut self.current)
+                .chain(self.current.live_mut())
                 .find(|run| run.id == key.run)
             {
                 run.grant_closed = Some((key, cause));
@@ -352,7 +352,7 @@ impl Coordinator {
         key: BuildKey,
         finish: crate::engines::Finish,
     ) -> Option<kumochi_protocol::message::UserError> {
-        let run = self.current.as_ref().filter(|run| run.id == key.run);
+        let run = self.current.live().filter(|run| run.id == key.run);
         let withheld = matches!(
             finish,
             crate::engines::Finish::Failed(
@@ -380,7 +380,7 @@ impl Coordinator {
     pub(crate) fn lose_pictures(&mut self, kind: Option<ConnectionKind>) {
         let revoke_key = self
             .current
-            .as_ref()
+            .live()
             .and_then(|run| run.key_digest.as_ref())
             .is_some_and(|carried| {
                 kind.is_none_or(|kind| carried.recipient.route.kind == kind)
@@ -389,12 +389,12 @@ impl Coordinator {
         if revoke_key
             && let Some(carried) = self
                 .current
-                .as_mut()
+                .live_mut()
                 .and_then(|run| run.key_digest.as_mut())
         {
             carried.revoked = true;
         }
-        let Some((connection, model)) = self.current.as_ref().and_then(|run| {
+        let Some((connection, model)) = self.current.live().and_then(|run| {
             run.screen.as_ref().map_or_else(
                 // A held run with no picture still latches: that fences its protected context.
                 || {
@@ -411,7 +411,7 @@ impl Coordinator {
             |kind| (connection == kind).then_some(super::Lost::Generation),
         );
         if let Some(lost) = lost
-            && let Some(run) = self.current.as_mut()
+            && let Some(run) = self.current.live_mut()
         {
             run.screen_lost.get_or_insert(lost);
         }
@@ -420,7 +420,7 @@ impl Coordinator {
     /// Why the current run ends now: a send may have written its picture, which may no longer go,
     /// so no later request of the run may start.
     pub(super) fn written_picture_lost(&self) -> Option<kumochi_protocol::message::UserError> {
-        let run = self.current.as_ref()?;
+        let run = self.current.live()?;
         (run.exposed() && (run.screen_lost.is_some() || !self.run_pictured(run)))
             .then(|| run.picture_stopped())
     }
@@ -470,7 +470,7 @@ impl Coordinator {
         authorized: Option<Carried>,
         effects: &mut Vec<Effect>,
     ) {
-        if let Some(run) = self.current.as_mut()
+        if let Some(run) = self.current.live_mut()
             && run.build.as_ref().is_some_and(|build| build.key() == key)
             && let Some(waiting) = &run.progress.screen_grant
         {
@@ -496,7 +496,7 @@ impl Coordinator {
         }
         let current = self
             .current
-            .as_ref()
+            .live()
             .filter(|run| run.id == key.run)
             .and_then(|run| Some((run, run.build.as_ref()?)))
             .filter(|(run, build)| {
@@ -610,7 +610,7 @@ impl Coordinator {
             (None, Some(picture)) => {
                 let id = self.next_send(SendKey::Build(key));
                 self.current
-                    .as_mut()
+                    .live_mut()
                     .expect("the run is current")
                     .progress
                     .screen_grant = Some(PendingScreenGrant {
@@ -667,7 +667,7 @@ impl Coordinator {
                 })
             })
             .flatten();
-        if let Some(run) = self.current.as_mut()
+        if let Some(run) = self.current.live_mut()
             && let Some(route) = run.route
         {
             if route.kind == ConnectionKind::AnthropicKey && !inline {
@@ -689,7 +689,7 @@ impl Coordinator {
                 });
             }
         }
-        let run = self.current.as_mut().expect("the run is current");
+        let run = self.current.live_mut().expect("the run is current");
         if !inline {
             run.progress.first_grant.get_or_insert(key);
         }
@@ -715,7 +715,7 @@ impl Coordinator {
         let SendKey::Build(key) = id.key else {
             return Err(Stale);
         };
-        let current = self.current.as_mut().ok_or(Stale)?;
+        let current = self.current.live_mut().ok_or(Stale)?;
         let waiting = current
             .progress
             .screen_grant
@@ -751,7 +751,7 @@ impl Coordinator {
                 }
             }
         }
-        if self.current.as_ref().and_then(super::Run::carried) == Some(waiting.picture) {
+        if self.current.live().and_then(super::Run::carried) == Some(waiting.picture) {
             effects.insert(
                 before,
                 Effect::Store(StoreOp::RestoreScreen { run: key.run }),
@@ -831,7 +831,7 @@ impl Coordinator {
         if unsent
             && let SendKey::Build(key) = lease.key
             && key.round == 1
-            && let Some(run) = self.current.as_mut().filter(|run| {
+            && let Some(run) = self.current.live_mut().filter(|run| {
                 run.id == key.run
                     && run
                         .build
@@ -846,7 +846,7 @@ impl Coordinator {
         }
         if revoked
             && let SendKey::Build(key) = lease.key
-            && self.current.as_ref().is_some_and(|run| {
+            && self.current.live().is_some_and(|run| {
                 run.id == key.run && run.build.as_ref().is_some_and(|build| build.key() == key)
             })
         {
@@ -855,7 +855,7 @@ impl Coordinator {
                 self.fail_with(key.run, Failure::Engine, reason, effects)
                     .expect("the run is current");
             } else if carried {
-                let current = self.current.as_ref().expect("the run is current");
+                let current = self.current.live().expect("the run is current");
                 let reason = current
                     .grant_closed
                     .as_ref()
@@ -864,7 +864,7 @@ impl Coordinator {
                 self.fail_with(key.run, Failure::Engine, reason, effects)
                     .expect("the run is current");
             } else {
-                let picture_lost = self.current.as_ref().is_some_and(|run| {
+                let picture_lost = self.current.live().is_some_and(|run| {
                     run.screen_lost.is_some()
                         || matches!(run.screen(), Some(crate::context::Screen::Withdrawn))
                         || !self.run_pictured(run)
@@ -898,7 +898,7 @@ impl Coordinator {
         if unsent
             && let Some(screen) = self
                 .current
-                .as_mut()
+                .live_mut()
                 .filter(|run| run.id == carried.run)
                 .and_then(|run| run.screen.as_mut())
                 .filter(|screen| {
@@ -917,7 +917,7 @@ impl Coordinator {
             let correction = if withdrawn {
                 UnsentScreen::Withdrawn
             } else {
-                UnsentScreen::Clear
+                UnsentScreen::Unsent
             };
             if let Some(ended) = self.ending.iter_mut().find(|ended| ended.id == run) {
                 ended.progress.unsent_screen = Some(correction);
@@ -949,7 +949,7 @@ impl Coordinator {
         lease: LeaseId,
         effects: &mut Vec<Effect>,
     ) -> Result<(), Stale> {
-        if self.current.as_ref().is_some_and(|run| {
+        if self.current.live().is_some_and(|run| {
             run.progress
                 .screen_grant
                 .as_ref()

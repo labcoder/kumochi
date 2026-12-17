@@ -72,7 +72,7 @@ fn next_offering(core: &mut Coordinator, round: u32, sources: &[ThreadId]) {
 #[test]
 fn repair_turn_speaks_and_shows_the_reply_and_stores_the_repair_as_a_note() {
     let mut core = probing(&[T]);
-    core.current.as_mut().expect("run").reply = Some(Reply::new(
+    core.current.live_mut().expect("run").reply = Some(Reply::new(
         R,
         24_000,
         OutputGeneration(1),
@@ -181,7 +181,7 @@ fn no_retry_releases_answers_with_their_paragraphs_and_speech() {
     let marks = crate::test_support::Captured::default();
     let _capturing = marks.install();
     let mut core = after_error(probing(&[T]));
-    core.current.as_mut().expect("run").reply = Some(Reply::new(
+    core.current.live_mut().expect("run").reply = Some(Reply::new(
         R,
         24_000,
         OutputGeneration(1),
@@ -228,7 +228,7 @@ fn a_repair_opening_can_select_a_mood_only_when_released_as_reply() {
 #[test]
 fn a_leading_close_in_a_held_reply_finishes_the_earlier_speech_tail() {
     let mut core = probing(&[T]);
-    core.current.as_mut().expect("run").reply = Some(Reply::new(
+    core.current.live_mut().expect("run").reply = Some(Reply::new(
         R,
         24_000,
         OutputGeneration(1),
@@ -261,7 +261,7 @@ fn a_draw_say_alone_does_not_make_a_rejection_a_partial_answer() {
     for stored in [false, true] {
         let mut core = probing(&[T]);
         core.current
-            .as_mut()
+            .live_mut()
             .expect("run")
             .unstored
             .narrate("I'll mark it.", Some("draw"));
@@ -610,7 +610,7 @@ fn after_an_error_interruption_drops_held_text_but_failures_keep_it_without_spee
             probing(&[T])
         };
         let mut core = after_error(core);
-        core.current.as_mut().expect("run").reply = Some(Reply::new(
+        core.current.live_mut().expect("run").reply = Some(Reply::new(
             R,
             24_000,
             OutputGeneration(1),
@@ -708,7 +708,7 @@ fn mapped_response(wire: &str) -> (Vec<TurnEvent>, TurnEvent) {
 }
 
 fn speaking(mut core: Coordinator) -> Coordinator {
-    core.current.as_mut().expect("run").reply = Some(Reply::new(
+    core.current.live_mut().expect("run").reply = Some(Reply::new(
         R,
         24_000,
         OutputGeneration(1),

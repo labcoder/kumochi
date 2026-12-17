@@ -96,6 +96,7 @@ fn defaults(choice: Option<ModelChoice>) -> RunSnapshot {
         user: None,
         choice,
         connection: ConnectionTag(7),
+        help_instructions: None,
     }
 }
 
@@ -727,7 +728,7 @@ impl Coordinator {
     #[cfg(windows)]
     pub(crate) fn picture_lost_for_test(&self, run: RunId) -> bool {
         self.current
-            .as_ref()
+            .live()
             .is_some_and(|current| current.id == run && current.screen_lost.is_some())
     }
 }
@@ -1044,12 +1045,9 @@ fn a_pictured_request_whose_picture_went_and_came_back_is_never_granted() {
 fn a_grant_judges_the_request_the_engine_holds_not_the_runs_screen() {
     use crate::coordinator::PictureRoutes;
     let (mut core, _) = pictured_run(KEY, PictureRoutes::new(true, false));
-    core.current
-        .as_mut()
-        .expect("current")
-        .put_screen(crate::context::Screen::PictureNotIncluded(
-            crate::context::ScreenClass::ModelCantSee,
-        ));
+    core.current.live_mut().expect("current").put_screen(
+        crate::context::Screen::PictureNotIncluded(crate::context::ScreenClass::ModelCantSee),
+    );
     let effects = core
         .handle(Input::SendReady {
             key: SendKey::Build(key()),

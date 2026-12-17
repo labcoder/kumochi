@@ -60,9 +60,10 @@ exactly that parent's empty `local` and `roaming` folders, respectively. Stage n
 there. The only shell flag is the required `--quit-after-ms=<1..=120000>`. Do not set
 fixture, recording or live-check overrides, `NSH_FPS` or `NSH_RESTART_AFTER`.
 
-The shell claims its product folder and a private `local\window-state` exclusively.
-NativeShell restores and saves window placement there. Both pipe names, the session
-capability account and the Windows app ID for toast activation append `-run-<id>-<shell PID>`.
+The shell claims its product folder and a private `window-state` inside it exclusively.
+NativeShell restores and saves window placement there, and an erase takes it with the folder.
+Both pipe names, the session capability account and the Windows app ID for toast activation
+append `-run-<id>-<shell PID>`.
 The child checks the initiating shell's process and held lock before claiming the
 run-local anchor folder. The held process guards startup, publication and connection.
 The brain checks it again as it accepts `Quitting`: buffered bytes from a departed
@@ -104,8 +105,11 @@ cargo run --release --package xtask --features kumochi-protocol/gate-identity --
 `slice2-gate` builds a debug brain whatever xtask's profile, since only a debug brain plays
 fixture scripts.
 
-Without `--prebuilt`, a tool builds its own images in `<target>/gate/{debug,release}`.
-`bench idle --baseline <checkout>` builds older Gate source in `<target>/gate-baseline`.
+Without `--prebuilt`, a tool builds its own images in `<target>/gate-<checkout id>/{debug,release}`,
+one folder per checkout (a 16-digit hash of its canonical path) so a target directory shared
+between checkouts can't reuse another checkout's artifacts. `bench idle --baseline <checkout>`
+builds older Gate source in that checkout's own folder. These folders are only a cache: delete
+one when you finish with its checkout.
 `bench idle` builds and measures NativeShell.
 Every image a gate tool launches, built or prebuilt, must carry its startup marker, the Gate
 edition and both override names, `KUMOCHI_GATE_LOCALAPPDATA` and `KUMOCHI_GATE_APPDATA`. The
@@ -203,7 +207,11 @@ renamed to `kumochi.exe` into one folder, pin that copy, and run the copied driv
 
 Gate commands that build their own images strip `CARGO_MANIFEST_*`
 and `CARGO_PKG_*` so the parent's `cargo run` environment doesn't invalidate ring's cache.
-Real input changes still rebuild: in particular, the build ID follows HEAD's reflog.
+Real input changes still rebuild: in particular, the build ID follows HEAD's reflog, and
+`KUMOCHI_CHECKOUT` names the checkout being built: `.cargo/config.toml` sets it for a build
+run from its own checkout, and a gate build sets it for the checkout it builds, `--baseline`
+included. A shared target directory then reruns the stamp instead of reusing another
+checkout's cached one.
 
 ## What a run does
 

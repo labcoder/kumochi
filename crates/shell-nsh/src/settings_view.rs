@@ -1,5 +1,6 @@
 //! Shared Settings sections. Hosts choose the destination, authenticate saves and handle Delete.
 
+use std::rc::Rc;
 use std::time::Instant;
 
 use kumochi_protocol::message::{Backdrop, KumoRate, Look};
@@ -13,14 +14,16 @@ use nsh_core::LiveRegion;
 use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
     Accessible, AnyElement, Element, ElementRef, ElementTarget, IntoElement, IntoReactive,
-    ParentElement, Signal, Styled, View, computed, dynamic, effect, element_ref, px, scroll, view,
-    when,
+    ParentElement, Signal, Stored, Styled, View, computed, dynamic, effect, element_ref, px,
+    scroll, view, when,
 };
 use nsh_core::geometry::Axis;
 
 use super::erase::Screen;
 use super::shell::chat::pick::PickInput;
 use super::shell::connections::{Input, Projection};
+use crate::platform::grants_view;
+use crate::platform::shell::GrantPress;
 use crate::ui::dropdown::dropdown;
 use crate::ui::radio::card;
 use crate::ui::setting::{self, title};
@@ -48,7 +51,9 @@ pub(crate) use about::{AboutDisplay, Document};
 use connections_view::Mode;
 #[cfg(test)]
 pub(crate) use general::NameDisplay;
-pub(crate) use general::{GeneralDisplay, GeneralPress, LoginBusy, LoginDisplay, NameInput};
+pub(crate) use general::{
+    GeneralDisplay, GeneralPress, HelpInput, LoginBusy, LoginDisplay, NameInput,
+};
 pub(crate) use privacy::{PrivacyDisplay, PrivacyPress};
 #[cfg(test)]
 pub(crate) use voice::Preference;
@@ -60,6 +65,8 @@ pub(super) enum PreferencePress {
     Voice(VoicePress),
     General(GeneralPress),
     Privacy(PrivacyPress),
+    /// A press on a permission row.
+    Grant(GrantPress),
     Pick(PickInput),
     Open(Document),
 }
@@ -68,15 +75,19 @@ pub(super) enum PreferencePress {
 pub(crate) struct Settings {
     pub(crate) screen: Signal<Screen>,
     pub(crate) appearance: LiveAppearance,
-    pub(crate) shortcut: fn() -> AnyElement,
+    /// The shortcut section, told where its permission row's presses go.
+    pub(crate) shortcut: fn(Rc<dyn Fn(GrantPress)>) -> AnyElement,
     pub(crate) connections: Signal<Projection>,
     pub(crate) copy_failed: Signal<Option<Instant>>,
     /// What the gate's owner hears: the pending hold's level, or Welcome's microphone check's.
     pub(crate) heard: Signal<VoiceLevel>,
+    /// The count of allowed attempts a permission row last announced, shared by both Settings
+    /// hosts so a handover between them says each once.
+    pub(crate) announced: Stored<u64>,
 }
 
 impl Settings {
-    pub(crate) fn new(shortcut: fn() -> AnyElement) -> Self {
+    pub(crate) fn new(shortcut: fn(Rc<dyn Fn(GrantPress)>) -> AnyElement) -> Self {
         use nsh_core::element::signal;
         Self {
             screen: signal(Screen::default()),
@@ -88,6 +99,7 @@ impl Settings {
                 VoiceLevel::default(),
                 nsh_core::element::SignalEquals::Never,
             ),
+            announced: nsh_core::element::stored(0),
         }
     }
 }
@@ -248,11 +260,27 @@ pub(super) fn content(
                             preference.clone(),
                         )
                         .into_element(),
-                        Section::Shortcut => when(visible, shortcut).into_element(),
+                        Section::Shortcut => {
+                            let generation = displayed_generation.get();
+                            let preference = preference.clone();
+                            let ask: Rc<dyn Fn(GrantPress)> = Rc::new(move |press| {
+                                if let Some(generation) = generation {
+                                    preference(generation, PreferencePress::Grant(press));
+                                }
+                            });
+                            when(visible, move || shortcut(Rc::clone(&ask))).into_element()
+                        }
                         Section::About => about_section(screen, preference.clone()),
                         Section::Privacy => {
                             let generation = displayed_generation.get();
                             let preference = preference.clone();
+                            let granting = preference.clone();
+                            let ask = generation.map(|generation| -> Rc<dyn Fn(GrantPress)> {
+                                Rc::new(move |press| {
+                                    granting(generation, PreferencePress::Grant(press));
+                                })
+                            });
+                            let announced = settings.announced;
                             privacy::content(
                                 screen,
                                 move |press| {
@@ -261,6 +289,9 @@ pub(super) fn content(
                                     }
                                 },
                                 (clear, delete),
+                                when(visible, move || {
+                                    grants_view::rows(screen, ask.clone(), announced)
+                                }),
                             )
                             .into_element()
                         }

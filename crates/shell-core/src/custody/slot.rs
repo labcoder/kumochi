@@ -353,7 +353,7 @@ impl Slot {
                 sent |= out.is_some_and(|out| out.purpose == Purpose::Clear);
                 match &self.reserved {
                     Some(reserved)
-                        if reserved.source == Some(source) && reserved.kind != Kind::Canned =>
+                        if reserved.source == Some(source) && !reserved.kind.is_canned() =>
                     {
                         left = Some(words);
                         sent = false;
@@ -426,7 +426,7 @@ impl Slot {
         if let Some((_, spent)) = reserved.left {
             return (None, spent);
         }
-        let Some(source) = reserved.source.filter(|_| reserved.kind != Kind::Canned) else {
+        let Some(source) = reserved.source.filter(|_| !reserved.kind.is_canned()) else {
             return (None, self.generation);
         };
         let clearable = self.writer == Some(source.editor)

@@ -8,7 +8,7 @@ use std::future::Future;
 use std::pin::pin;
 use std::process::ExitCode;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,7 @@ use kumochi_protocol::constants;
 use kumochi_render::limits::RETIRE_DEADLINE;
 use kumochi_render::system_family;
 use kumochi_scene::theme::Theme;
+use kumochi_shell_core::grants::Effect;
 use kumochi_shell_core::input::shortcut::binding::Action;
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::clipboard::KeyClipboardRead;
@@ -46,15 +47,17 @@ use crate::platform::backstop::{Backstop, Order};
 use crate::platform::capture::{Answer, Ask, Held, Op, Reply};
 use crate::platform::chat_view::LINK_SCHEMES;
 use crate::platform::erase::{self as erase_view, Page, Press, Screen};
+use crate::platform::grants_view;
 use crate::platform::quit_question;
 use crate::platform::settings_view::{Document, Settings};
 use crate::platform::shell::{
-    self, ANSWER, Act, Begun, DockGeometry, NativeEvent, Next, Pick, Post, Quit, Verdict, before,
+    self, ANSWER, Act, Begun, DockGeometry, GrantPress, NativeEvent, Next, Pick, Post, Quit,
+    Verdict, before,
 };
 use crate::platform::shortcut::{self, Section as ShortcutSection};
 use crate::platform::{
-    Aids as _, DOCK_MARKER, Dock, Host as _, Keys, Log as _, Login as _, Os, Scheme as _, Surfaces,
-    Watch as _,
+    Aids as _, DOCK_MARKER, Dock, Grants as _, Host as _, Keys, Log as _, Login as _, Os,
+    Scheme as _, Surfaces, Watch as _,
 };
 use crate::platform::{
     check_source, clipboard, dock_view, hold_source, panel, popout, surface_view,
@@ -63,8 +66,6 @@ use crate::ui::kumo::Preset;
 use crate::ui::kumo::view::{HeaderKumo, displayed_facts};
 use crate::ui::theme;
 use crate::words::catalog;
-
-static NEXT_OPENING: AtomicU64 = AtomicU64::new(0);
 
 /// The app window's frame: a normal, resizable window with a taskbar entry, whose close press the
 /// pump decides.
@@ -153,16 +154,18 @@ pub(crate) fn app_capabilities() -> Capabilities {
     capabilities
 }
 
-/// Each mounted section owns an opening, including a revisit in the same window.
-pub(crate) fn shortcut_section() -> AnyElement {
-    let opening = NEXT_OPENING.fetch_add(1, Ordering::Relaxed) + 1;
+/// Each mounted section owns an opening, including a revisit in the same window, and its
+/// permission row's presses go to `ask` under the opening's visit (`grants_view::visit`).
+pub(crate) fn shortcut_section(ask: Rc<dyn Fn(GrantPress)>) -> AnyElement {
+    let opening = grants_view::opening();
+    let (visit, ask) = grants_view::visit(opening, ask);
     let model = global::<ShortcutSection>();
     let window = nsh_core::element::desktop::current_window();
     let area = element_ref();
     let current = Rc::new(RefCell::new(None::<Arc<AtomicBool>>));
     shortcut::section(
         model,
-        area,
+        (area, visit),
         move |serial, action| {
             if action != Action::Leave && !window.state().is_some_and(|state| state.focused) {
                 return;
@@ -188,9 +191,24 @@ pub(crate) fn shortcut_section() -> AnyElement {
                 Os::press(opening, node, serial, action, live);
             }));
         },
-        || drop(run_on_main_thread(<Os as Keys>::ask)),
+        move |press| ask(press),
     )
     .into_element()
+}
+
+/// Carries out the permissions machine's `effect`; the backend tells `natives`.
+fn grant(effect: Effect, natives: &Sender<NativeEvent>) {
+    let natives = natives.clone();
+    let tell = move |report| drop(natives.try_send(NativeEvent::Grant(report)));
+    match effect {
+        Effect::Read(grant, id) => Os::read(tell, grant, id),
+        Effect::Ask(id, grant, how) => Os::ask(tell, id, grant, how),
+        Effect::Show(id) => Os::show(id),
+        Effect::Release(id, _) => Os::retire(id),
+        // shortcut: no helper follows System Settings and no row announces yet; both come with
+        // the Privacy rows and the helper beside System Settings.
+        Effect::Follow(_) | Effect::Helper(_) | Effect::Say(..) => {}
+    }
 }
 
 /// The backstop's handle for the root, since props take only values the engine can decode.
@@ -482,7 +500,9 @@ impl Component for EmptyApp {
                         route.try_send(NativeEvent::KeyWritten(job.run())).ok();
                     }));
                 }
-                Next::Microphone(work) => Os::microphones(&poster, work),
+                Next::Microphone(work) if Os::MICROPHONES => Os::microphones(&poster, work),
+                Next::Microphone(_) => {}
+                Next::Grant(effect) => grant(effect, &poster),
                 Next::Document(document) => open_document(root, document, &poster),
                 Next::Login(change) => {
                     let route = poster.clone();
@@ -890,7 +910,7 @@ fn playback_wakes(link: Option<&LinkHandle>, natives: &Sender<NativeEvent>, root
     });
 }
 
-/// Tells the pump the timer armed for `at` came, from a task `root` owns.
+/// Sends `NativeEvent::Woke` for `at` when its timer comes, from a task `root` owns.
 fn wake(at: Instant, natives: &Sender<NativeEvent>, root: Owner) {
     let natives = natives.clone();
     root.run(|| {

@@ -2,9 +2,9 @@
 
 Some features need the system's permission first: Input Monitoring for the talk shortcut on the
 Mac, and later the microphone and Screen Recording. One machine in shell-core,
-`grants.rs`, owns every ask. It is plain state with no I/O, no text and no timers. The pump will
-own the one instance and carry out its effects, and a platform backend will do the reads and asks.
-Neither the pump nor the backend is wired yet.
+`grants.rs`, owns every ask. It is plain state with no I/O, no text and no timers. The pump owns
+the one instance and carries out its effects, and a platform backend, `platform::Grants`, does
+the reads and asks.
 
 ## Three facts per permission
 
@@ -79,8 +79,97 @@ The rules, each held by a test in `grants/tests.rs`:
 
 The machine has no timers and no deadlines on the person. Not now is drawn in the row whenever
 `RowState::open` is set, helper or not, and ends the attempt by the ticket drawn with it. A press
-raises the revision, so the pump compares a check's admission against the revision drawn after the
-press.
+raises the revision, so a press carrying the revision drawn before it is refused; the check read
+is admitted against the pressing page, not a revision.
+
+## The backend
+
+`platform::Grants` in shell-nsh is the system's side. `GATED` names the grants a backend can read
+and ask for; with none, as on Windows, whose microphone stays in the Voice section, the pump has
+no rows and never calls it. Each call returns at once:
+
+- `read` reads one grant without prompting and tells `Read` once for the newest read of that
+  grant, with none when it failed; a read a newer one replaced tells nothing;
+- `ask` carries out one press the pump admitted, reading the system afresh first, and tells
+  `Asked` once with the route or why nothing was asked, unless the attempt was retired first;
+- `show` opens the attempt's fixed link again, and `retire` marks the attempt dead. Neither
+  tells anything.
+
+The Mac gates Input Monitoring. Its reads and asks run on one worker thread, so a hung system call
+holds that thread and never multiplies them; each job drains its own Objective-C temporaries. The
+backend serves one attempt at a time, and each system call claims it just before it's made, after
+the fresh read: an attempt retired before then, even while its read was blocked, asks nothing and
+tells nothing. Show presses behind a busy worker queue one reopen of the link, not one each. A
+read is `CGPreflightListenEventAccess` for the access and `IOHIDCheckAccess` for whether macOS
+can still show its alert. A press asks:
+
+| Pressed | macOS can still ask | It does | It reports |
+| --- | --- | --- | --- |
+| Allow, or Ask macOS instead | Yes | `CGRequestListenEventAccess` | `Handed` |
+| Allow, or Open or Show System Settings | No, or any for Settings | Input Monitoring's link | `Settings(List)`, or `Refused(Unopened)` when it didn't open |
+| Ask macOS instead | No | Nothing | `Refused(Spent)` |
+
+The links are constants in shell-core's `platform/macos/privacy.rs`; Chat's link allowlist isn't
+widened. A link that opened means a handler took it, not that the pane showed. The window follower and the microphone's and Screen Recording's arms come with their
+consumers.
+
+## The pump
+
+`shell/grants.rs` keeps the machine for the rows `Os::GATED` names whose feature is wired: Input
+Monitoring's only while the build has keys. It owes each `Read`, `Ask`, `Show` and `Release` to the
+root, which hands it to the backend, and the backend's `GrantReport` comes back as a native
+event. A press comes from a section that draws rows, the shortcut editor or Privacy, as
+`GrantPress`, only from a focused window, with the page that drew it: Settings' host and settings view, as Voice's presses carry them, or
+Welcome's window and view. It carries what the row drew: the revision for Allow and Show System
+Settings, the attempt for Not now, and a claim on the section's `Visit`, one per mount. The section
+revokes its visit itself when it unmounts or its window loses focus, so a host that drops the
+section's end, as the pop-out does once Settings isn't selected, can't leave a claim alive.
+The pump takes a press only while its claim holds and its page is still shown and active, under
+the same settings view and session, with the shell neither quitting nor erasing. An attempt keeps
+its page and claim until its ask goes out, and its check read is admitted against both again just
+before anything is asked: a revoked claim, a page that closed, or Welcome's Shortcut page being
+left ends it `Invalid`. The section's `Left`, when its host passes it on, ends the check at once.
+Once the ask is out, the handoff outlives the page, since System Settings or macOS's alert takes
+the focus. The quit ends the open attempt, and so does the link's end, whose release goes straight
+to the root, so the backend stops serving it. The section draws Input Monitoring's row for keys
+lost as `NotGranted`: **Allow Input Monitoring…** while no attempt is open and the row doesn't read
+on, disabled while one checks or launches, then **Show System Settings** once System Settings was
+opened, and **Not now** whenever an attempt is open. The keys' own line says where the switch is and that Kumochi needs a
+reopen. `Follow` and `Helper` are carried out by nothing yet: they come with the helper.
+
+## The rows
+
+`grants_view.rs` draws every row the pump keeps, in Settings › Privacy (the Welcome page will reuse
+it). The pump puts them on the screen as `GrantsDisplay`: each row's `RowState`, and for Input
+Monitoring whether the keys were lost for want of the grant. A row shows the grant's name, what
+it's for, and a line and buttons for its state:
+
+| The row | It says | Buttons |
+| --- | --- | --- |
+| No read yet | Name and purpose only | None |
+| The read failed | Kumochi couldn't check this, and the path | **Open Settings**, **Check again** |
+| Off, macOS can still ask | Off | **Allow** |
+| Off, macOS won't ask | Off, and the path | **Open Settings** |
+| Checking or launching | Name and purpose | **Allow**, disabled, and **Not now** |
+| macOS's own question is up | Answer macOS's question | **Not now** |
+| System Settings was opened | Dashed: finish in System Settings, and the path | **Show System Settings**, **Ask macOS instead** while macOS can still ask, **Not now** |
+| On | Allowed | None |
+| On, the keys lost for want of it | Allowed. Quit and reopen Kumochi to use it | None |
+
+Every section that draws rows holds a `Visit` from `grants_view::visit`, the shortcut editor
+too. Showing it, or its window taking focus again, sends `Check`, and the pump reads every row
+with `refresh`; nothing else reads, and a read never asks. Privacy mounts its rows only while
+Settings shows, so leaving it ends the visit. Privacy's other parts each redraw from the screen
+on their own, so a screen that changes something else leaves the rows mounted and reads
+nothing. Their presses go out as the settings view's grant presses, which both Settings hosts
+gate as they gate every preference press. While there's no settings view, as while the link
+reconnects, the rows have no route and every button is disabled, as **Clear Kumo's chat** is.
+
+The machine's `Say` stays in the pump: an attempt that ends allowed raises the display's count.
+A rows view announces a rise it sees while its window is shown and not minimized, once across
+both Settings hosts: they share the last count announced, so the panel handing Settings to the
+pop-out says it once. Each view spends every rise it sees, shown or not, so a view mounted
+later, or a window shown again, doesn't repeat it.
 
 ## The helper's place
 

@@ -314,6 +314,16 @@ impl fmt::Debug for LinkEvent {
     }
 }
 
+/// Why [`LinkHandle::send_data`] didn't take a frame: the pair is up but closed to it, or gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendDenied {
+    /// The pair is up but closed to this input now: a hold, a turn in flight, a full writer, an
+    /// erase, or a screen turn a queued pair doesn't take. Try again.
+    Busy,
+    /// The session, its outbox or its pipe is gone: nothing more goes on it.
+    Offline,
+}
+
 /// Link events applied in one update at most [guess]: a fast stream is applied in batches
 /// rather than one UI update per frame.
 const EVENT_BATCH: usize = 256;
@@ -1300,7 +1310,14 @@ impl LinkHandle {
                             && self
                                 .shared
                                 .output
-                                .queued_turn(session.generation, None, || session.open())
+                                .queued_turn(session.generation, None, || {
+                                    if session.open() {
+                                        Ok(())
+                                    } else {
+                                        Err(SendDenied::Offline)
+                                    }
+                                })
+                                .is_ok()
                     })
                     .unwrap_or(false)
             })
@@ -2045,7 +2062,11 @@ impl LinkHandle {
     /// Queues a typed turn or a page request for `session`'s brain, like
     /// [`LinkHandle::send_control`]. A turn is counted once queued; one past the count ends the
     /// connection instead.
-    pub fn send_data(&self, session: &Session, message: DataToBrain) -> bool {
+    ///
+    /// # Errors
+    /// [`SendDenied::Busy`] when the pair is up but closed to this input now; [`SendDenied::Offline`]
+    /// when the session, its outbox or its pipe is gone.
+    pub fn send_data(&self, session: &Session, message: DataToBrain) -> Result<(), SendDenied> {
         use kumochi_protocol::constants::TYPED_SCREEN;
         use kumochi_protocol::message::ScreenChoice;
         let mic = if let DataToBrain::MicPcm(packet) = &message {
@@ -2059,54 +2080,38 @@ impl LinkHandle {
                 screen: ScreenChoice::None,
                 ..
             }
-            | DataToBrain::ReplaceTask { turn, .. } => Some(*turn),
+            | DataToBrain::ReplaceTask { turn, .. }
+            | DataToBrain::Repeat { turn, .. }
+            | DataToBrain::AskAbout { turn, .. } => Some(*turn),
             DataToBrain::TextSubmit {
                 turn,
                 screen: ScreenChoice::Screen(_),
                 ..
             } if TYPED_SCREEN => Some(*turn),
-            DataToBrain::TextSubmit { .. }
-            | DataToBrain::AskAbout { .. }
-            | DataToBrain::Repeat { .. }
-                if session.io.queued =>
-            {
-                return false;
+            DataToBrain::TextSubmit { .. } if session.io.queued => {
+                return Err(SendDenied::Busy);
             }
             _ => None,
         };
         let out = DataOut::Submit(message);
         if !session.open() || (mic.is_some() && self.is_quitting()) {
-            return false;
+            return Err(SendDenied::Offline);
         }
         #[cfg(any(test, feature = "test-support"))]
-        if let Some(recording) = &self.recording {
-            if self.shared.erase_fenced(session.generation) {
-                return false;
+        let out = {
+            let (out, sent) = self.record(session, out, queued_turn);
+            if let Some(sent) = sent {
+                return sent;
             }
-            // A queued session's scripted pair refuses a turn while it keeps turns out, as the
-            // output owner does until the speaking run's quiet receipt.
-            if session.io.queued
-                && queued_turn.is_some()
-                && (self.shared.output.pair_for_tests(session.generation)).is_some_and(|p| !p.turns)
-            {
-                return false;
-            }
-            let mut out = out;
-            let DataOut::Submit(message) = &mut out else {
-                return false;
-            };
-            return recording
-                .try_send(std::mem::replace(message, DataToBrain::Credit { bytes: 0 }))
-                .map_err(|error| DataOut::Submit(error.into_inner()))
-                .is_ok();
-        }
+            out
+        };
         self.shared
             .outbox(session, |outbox| {
                 // Under the outbox, so a microphone packet can't follow an erase queued meanwhile.
                 if self.shared.erase_fenced(session.generation)
                     || mic.is_some() && self.is_quitting()
                 {
-                    return false;
+                    return Err(SendDenied::Offline);
                 }
                 let turn = matches!(
                     &out,
@@ -2121,35 +2126,86 @@ impl LinkHandle {
                     self.shared.lose(session.generation, &session.alive);
                     self.shared
                         .abort_connection(session.generation, &outbox.pipe);
-                    return false;
+                    return Err(SendDenied::Offline);
                 }
-                let enqueue = || outbox.data.try_send(out).is_ok();
+                let enqueue = || match outbox.data.try_send(out) {
+                    Ok(()) => Ok(()),
+                    Err(async_channel::TrySendError::Full(_)) => Err(SendDenied::Busy),
+                    Err(async_channel::TrySendError::Closed(_)) => Err(SendDenied::Offline),
+                };
                 let queued = if session.io.queued && queued_turn.is_some() {
-                    outbox.queued_input.hold.is_none()
-                        && self
-                            .shared
-                            .output
-                            .queued_turn(session.generation, queued_turn, || {
-                                session.open() && enqueue()
-                            })
+                    if outbox.queued_input.hold.is_some() {
+                        return Err(SendDenied::Busy);
+                    }
+                    self.shared
+                        .output
+                        .queued_turn(session.generation, queued_turn, || {
+                            if session.open() {
+                                enqueue()
+                            } else {
+                                Err(SendDenied::Offline)
+                            }
+                        })
                 } else if let Some(gesture) = mic.filter(|_| session.io.queued) {
-                    outbox.queued_input.hold == Some(QueuedHold::Listening(gesture))
+                    if outbox.queued_input.hold == Some(QueuedHold::Listening(gesture))
                         && self.input_is(gesture)
-                        && enqueue()
+                    {
+                        enqueue()
+                    } else {
+                        Err(SendDenied::Busy)
+                    }
                 } else {
                     enqueue()
                 };
-                if queued && turn {
+                if queued.is_ok() && turn {
                     outbox.submits.fetch_add(1, Ordering::SeqCst);
                 }
                 queued
             })
-            .unwrap_or(false)
+            .unwrap_or(Err(SendDenied::Offline))
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl LinkHandle {
+    /// Hands `out` to this handle's recording, if it has one: the message back and what the
+    /// send did, or `None` when no recording stands in for a real pair.
+    fn record(
+        &self,
+        session: &Session,
+        out: DataOut,
+        queued_turn: Option<u32>,
+    ) -> (DataOut, Option<Result<(), SendDenied>>) {
+        let Some(recording) = self.recording.as_ref() else {
+            return (out, None);
+        };
+        if self.shared.erase_fenced(session.generation) {
+            return (out, Some(Err(SendDenied::Offline)));
+        }
+        // A queued session's scripted pair refuses a turn while it keeps turns out, as the
+        // output owner does until the speaking run's quiet receipt.
+        if session.io.queued
+            && queued_turn.is_some()
+            && (self.shared.output.pair_for_tests(session.generation)).is_some_and(|p| !p.turns)
+        {
+            return (out, Some(Err(SendDenied::Busy)));
+        }
+        let mut out = out;
+        let sent = match &mut out {
+            DataOut::Submit(message) => {
+                match recording
+                    .try_send(std::mem::replace(message, DataToBrain::Credit { bytes: 0 }))
+                {
+                    Ok(()) => Ok(()),
+                    Err(async_channel::TrySendError::Full(_)) => Err(SendDenied::Busy),
+                    Err(async_channel::TrySendError::Closed(_)) => Err(SendDenied::Offline),
+                }
+            }
+            DataOut::Credit => Err(SendDenied::Offline),
+        };
+        (out, Some(sent))
+    }
+
     /// A handle with no link thread, pipe or outbox, so every send reports the connection gone.
     pub fn detached() -> Self {
         let (retry, _retries) = async_channel::bounded(1);

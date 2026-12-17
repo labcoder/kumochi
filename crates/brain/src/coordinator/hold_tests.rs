@@ -23,6 +23,7 @@ fn defaults() -> RunSnapshot {
         user: None,
         choice: Some(choice("captured", Effort::High)),
         connection: ConnectionTag(99),
+        help_instructions: None,
     }
 }
 
@@ -155,7 +156,7 @@ fn new_hold_allocates_only_at_submit_with_real_origin_and_no_typed_watermark() {
         1
     );
     assert_eq!(core.turns_read, 0);
-    let current = core.current.as_ref().unwrap();
+    let current = core.current.live().unwrap();
     assert_eq!(current.snapshot.as_ref().unwrap().origin, Origin::Task(T));
     assert_eq!(current.hold.as_ref().unwrap().selection, 12);
     assert_eq!(
@@ -313,7 +314,7 @@ fn pinned_choice_survives_delayed_build_but_still_gets_the_first_catalog_check()
         if listed {
             assert_eq!(
                 core.current
-                    .as_ref()
+                    .live()
                     .unwrap()
                     .snapshot
                     .as_ref()
@@ -1387,11 +1388,11 @@ fn forgotten(effects: &[Effect]) -> Vec<RunId> {
             Effect::Store(
                 StoreOp::RepairScreen {
                     run,
-                    correction: crate::store::UnsentScreen::Clear,
+                    correction: crate::store::UnsentScreen::Unsent,
                 }
                 | StoreOp::EndRun {
                     run,
-                    screen: Some(crate::store::UnsentScreen::Clear),
+                    screen: Some(crate::store::UnsentScreen::Unsent),
                     ..
                 },
             ) => Some(*run),
@@ -1563,6 +1564,8 @@ fn a_turn_still_queued_behind_an_older_run_is_stored_withdrawn() {
 
 #[test]
 fn a_turn_still_queued_when_its_run_ends_is_stored_with_no_picture() {
+    use kumochi_protocol::message::HeldScreen;
+
     const NEXT: RunId = RunId(R.0 + 1);
     let mut core = ready_for("captured");
     core.submit_hold(prepared(&core, Some(T)), "first".into(), None)
@@ -1583,7 +1586,7 @@ fn a_turn_still_queued_when_its_run_ends_is_stored_with_no_picture() {
             title: None,
             run: NEXT,
             text: "second".into(),
-            screen: None,
+            screen: Some(HeldScreen::Unsent),
             local_default: crate::config::DefaultIntent::Other,
             local: None,
             replaced: Some(kumochi_protocol::message::WorkingTask { thread: T, run: R }),
@@ -1710,7 +1713,7 @@ fn only_a_screen_hold_s_picture_makes_a_run_store_its_items_without_boxes() {
         let mut core = ready_for("captured");
         core.submit_hold(prepared(&core, Some(T)), "words".into(), screen)
             .unwrap();
-        assert_eq!(core.current.as_ref().expect("run").pictured, pictured);
+        assert_eq!(core.current.live().expect("run").pictured, pictured);
     }
 }
 

@@ -96,6 +96,12 @@ impl Shell {
                 }
             }
             WelcomeInput::Finish => {}
+            WelcomeInput::Grant(press) => {
+                self.grant_pressed(
+                    super::grants::GrantPage::Welcome { window, generation },
+                    press,
+                );
+            }
         }
     }
 
@@ -144,6 +150,11 @@ impl Shell {
         let send = sender(&self.link, self.session.as_ref());
         self.prefs
             .save(field, |op| send.is_some_and(|send| send(op)));
+    }
+
+    pub(super) fn save_help(&mut self) {
+        let send = sender(&self.link, self.session.as_ref());
+        self.prefs.save_help(|op| send.is_some_and(|send| send(op)));
     }
 }
 

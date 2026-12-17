@@ -8,7 +8,7 @@ use kumochi_protocol::message::{
 
 use super::{BuildKey, ContextBuilt, Coordinator, Effect, Input, R, StoreOp, T, delta, draw_call};
 use crate::context::{Built, ConnectionTag, ModelRequest, Origin, Route, RunSnapshot, ToolSchema};
-use crate::coordinator::availability::{connection_needed, model_unavailable};
+use crate::coordinator::availability::{connection_needed, local_moved, model_unavailable};
 use crate::coordinator::{Availability, JobKey, Ready, RefusedKey, RoundItems, SendKey};
 use crate::engines::{EngineFailure, Finish, TurnEvent};
 use crate::store::{Failure, RunEnd};
@@ -107,6 +107,7 @@ fn built(choice: Option<&str>, tools: Vec<ToolSchema>) -> Input {
                 connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
             }),
             connection: ConnectionTag(7),
+            help_instructions: None,
         }),
         result: Ok(Built {
             request: ModelRequest {
@@ -783,7 +784,7 @@ fn end_of(effects: &[Effect], run: RunId) -> Option<RunEnd> {
 /// The current run's route; it must be bound.
 fn route(core: &Coordinator) -> Route {
     core.current
-        .as_ref()
+        .live()
         .and_then(|run| run.route)
         .expect("a bound current run")
 }
@@ -1463,9 +1464,48 @@ fn a_replaced_local_server_ends_the_run_bound_to_the_old_one() {
     assert_eq!(core.local_tag(&request), Some(ConnectionTag(5)));
     assert_eq!(
         core.handle(kind_ready(local, 9)),
-        Ok(failed(Some(model_unavailable())))
+        Ok(failed(Some(local_moved())))
     );
     assert_eq!(core.local_tag(&request), None);
+}
+
+/// A turn pinned to `ChatGPT` arrived while only the local server was ready. Retiring it before
+/// the first build must not claim the run was local: the build refuses the `ChatGPT` choice.
+#[test]
+fn retiring_a_candidate_before_the_first_build_never_claims_the_runs_route() {
+    let local = kumochi_protocol::message::ConnectionKind::LocalChat;
+    let mut core = turn_after(vec![chatgpt_signed_out(), kind_ready(local, 5)]);
+    assert_eq!(
+        core.handle(Input::Engines(
+            local,
+            Availability::Unavailable(ErrorKey::LocalOff.into())
+        )),
+        Ok(Vec::new()),
+        "a run pinned to ChatGPT is not told it was local"
+    );
+    assert_eq!(
+        core.handle(built(None, Vec::new())),
+        Ok(failed(Some(sign_in())))
+    );
+}
+
+/// A turn pinned to the local server arrived while `ChatGPT` was ready too. Retiring that server
+/// before the first build refuses the local choice as moved, not as an unbound turn.
+#[test]
+fn a_local_choice_whose_server_retired_before_the_build_is_moved() {
+    let local = kumochi_protocol::message::ConnectionKind::LocalChat;
+    let mut core = turn_after(vec![ready(7, &["m"]), kind_ready(local, 5)]);
+    assert_eq!(
+        core.handle(Input::Engines(
+            local,
+            Availability::Unavailable(ErrorKey::LocalOff.into())
+        )),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        core.handle(built_on(local, "local-model")),
+        Ok(failed(Some(local_moved())))
+    );
 }
 
 /// A local route still being checked gives a typed turn no tag, so its store write refuses it as

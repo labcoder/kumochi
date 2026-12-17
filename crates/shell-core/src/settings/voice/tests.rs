@@ -4,7 +4,7 @@ use kumochi_protocol::message::{
 };
 use kumochi_protocol::voice::VoicePart::{SpeechInput, SpokenReplies};
 
-use super::super::{Settings, SettingsOp, Update};
+use super::super::{Settings, SettingsOp, Update, VoiceModels};
 use crate::strings::Text;
 
 fn input_view(speech_input: PartState) -> VoiceView {
@@ -34,6 +34,7 @@ pub(in crate::settings) fn saved(policy: SttUnload) -> SettingsView {
         appearance: kumochi_protocol::message::AppearanceSettings::default(),
         microphone: None,
         warn_on_working_quit: true,
+        help_instructions: None,
     }
 }
 
@@ -48,10 +49,38 @@ fn ready_loading_and_unloaded_input_permit_a_deliberate_hold() {
     let mut state = connected();
     for input in [PartState::Ready, PartState::Loading, PartState::Unloaded] {
         assert!(state.receive_voice(Some(7), 7, input_view(input)));
-        assert_eq!(state.hold_to_talk_notice(), None);
+        assert_eq!(state.hold_to_talk_notice(VoiceModels::BOTH), None);
     }
     state.disconnected();
-    assert_eq!(state.hold_to_talk_notice(), Some(Text::VoiceStatusUnknown));
+    assert_eq!(
+        state.hold_to_talk_notice(VoiceModels::BOTH),
+        Some(Text::VoiceStatusUnknown)
+    );
+}
+
+/// A host that can't start speech input refuses every hold with Settings' sentence for it: with
+/// no brain, with hold-to-talk off and with its model ready, since none of those can change it. A
+/// host without spoken replies still hears. Mutations: ask the host after the setting, or after
+/// the model's state.
+#[test]
+fn a_host_without_speech_input_refuses_every_hold_as_unsupported() {
+    let deaf = VoiceModels {
+        speech_input: false,
+        spoken_replies: true,
+    };
+    let mute = VoiceModels {
+        speech_input: true,
+        spoken_replies: false,
+    };
+    let unsupported = Some(Text::VoiceInputUnsupported);
+    assert_eq!(Settings::default().hold_to_talk_notice(deaf), unsupported);
+    let mut state = connected();
+    assert!(state.receive_voice(Some(7), 7, input_view(PartState::Ready)));
+    assert_eq!(state.hold_to_talk_notice(deaf), unsupported);
+    assert_eq!(state.hold_to_talk_notice(mute), None);
+    assert!(state.send_hold_to_talk(false, |_| true));
+    assert_eq!(state.hold_to_talk_notice(mute), Some(Text::HoldDisabled));
+    assert_eq!(state.hold_to_talk_notice(deaf), unsupported);
 }
 
 #[test]
@@ -721,6 +750,38 @@ fn a_deferred_default_saves_on_unless_the_pair_is_busy() {
         "a save in flight isn't sent twice"
     );
     assert_eq!(sends, 2, "the refused save and the accepted one");
+}
+
+#[test]
+fn a_refused_deferred_default_leaves_nothing_for_a_later_batch() {
+    use crate::link::output::Denied;
+
+    let mut state = connected();
+    assert!(state.receive_voice(Some(7), 7, input_view(PartState::Ready)));
+    let mut on = saved(SttUnload::Kept);
+    on.talk_back = true;
+    assert!(state.receive(Some(7), 7, on.clone(), Update::SpokenRepliesDefaulted));
+    let mut sends = 0;
+    let mut offer = |state: &mut Settings| {
+        state.send_deferred_talk_back(|| {
+            sends += 1;
+            Err(Denied::Busy)
+        })
+    };
+    assert!(!offer(&mut state), "a busy pair takes no save");
+    // The snapshots that follow an Install's batch change nothing: the refusal was offered once.
+    assert!(state.receive(Some(7), 7, on.clone(), Update::Unsolicited));
+    assert!(state.receive(Some(7), 7, on, Update::Unsolicited));
+    assert!(
+        !state.talk_back_pending(),
+        "no save waits for a later batch to send"
+    );
+    assert_eq!(state.talk_back_send_error(), None, "no error is shown");
+    assert!(
+        state.talk_back_restart_needed(),
+        "the tab keeps asking for the restart"
+    );
+    assert_eq!(sends, 1, "the one offer the Install made");
 }
 
 #[test]

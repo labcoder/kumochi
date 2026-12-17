@@ -164,31 +164,29 @@ pub(crate) enum Profile {
     Release,
 }
 
-/// Builds `packages` with the gate identity into `gate` beside this xtask's profile folders, from
-/// `checkout`'s workspace or this one, and returns the profile folder holding them. Cargo rebuilds
-/// anything built there without the feature, so what this returns is always a gate image. Also
-/// returns how long the build took, so a timed run that started right after a full build shows.
-/// Refuses what it built unless each image is compatible with its role, so a baseline checkout
-/// from before the folder override never launches.
+/// Builds `packages` with the gate identity into `gate-<checkout id>` (one folder per checkout)
+/// beside this xtask's profile folders, from `checkout`'s workspace or this one, and returns the
+/// profile folder holding them. Cargo rebuilds anything built there without the feature, so what
+/// this returns is always a gate image. Also returns how long the build took, so a timed run that
+/// started right after a full build shows. Refuses what it built unless each image is compatible
+/// with its role, so a baseline checkout from before the folder override never launches.
 pub(crate) fn build(
     packages: &[&str],
     profile: Profile,
     checkout: Option<&Path>,
 ) -> Result<(PathBuf, Duration)> {
     let started = Instant::now();
-    let target = std::env::current_exe()?
-        .parent()
-        .and_then(Path::parent)
-        .context("xtask is not in a Cargo profile folder")?
-        .join(if checkout.is_some() {
-            "gate-baseline"
-        } else {
-            "gate"
-        });
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .context("xtask is in the workspace")?;
     let root = checkout.unwrap_or(workspace);
+    let target = crate::gate_target::gate_target(
+        std::env::current_exe()?
+            .parent()
+            .and_then(Path::parent)
+            .context("xtask is not in a Cargo profile folder")?,
+        root,
+    )?;
     let mut cargo = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cargo.args([
         "build",
@@ -206,6 +204,8 @@ pub(crate) fn build(
         cargo.arg("--release");
     }
     cargo.arg("--manifest-path").arg(root.join("Cargo.toml"));
+    // Cargo's config names the checkout it runs from, not a baseline checkout it builds.
+    cargo.env("KUMOCHI_CHECKOUT", root);
     let built = live::run_bounded(cargo, BUILD_LIMIT, "the gate build")?;
     ensure!(built.success(), "the gate build failed ({built})");
     let profile = target.join(match profile {

@@ -4,8 +4,8 @@
 //! takes the dock's hover and clicks, shows the menu bar item and serves the typing panel, and
 //! hears the dock's keys through an event tap once Input Monitoring is granted. It reads the pointer,
 //! the primary display, the input counter and Reduce Transparency, and announces the peek's status;
-//! its sign-in entry stays off until a signed check, and the screen and fullscreen watches and the
-//! microphone list answer dormant until their own steps.
+//! its sign-in entry stays off until a desk check, the screen and fullscreen watches answer
+//! dormant until their own steps, and its microphone list reads Core Audio.
 
 use std::io::Write as _;
 use std::process::ExitCode;
@@ -19,8 +19,8 @@ use kumochi_shell_core::escape::EscapeAsk;
 use kumochi_shell_core::input::shortcut::binding::{Action, Route};
 use kumochi_shell_core::instance::FirstTouchError;
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart, Refusal};
-use kumochi_shell_core::platform::macos::Admitted;
 use kumochi_shell_core::platform::macos::desktop::{DisplayWatch, KeyWatch};
+use kumochi_shell_core::platform::macos::{Admitted, support_dir};
 use kumochi_shell_core::presence::role::{Report, Role};
 use kumochi_shell_core::voice::gates::CutView;
 use nsh_core::NodeId;
@@ -39,6 +39,7 @@ use crate::launch::{Launch, LaunchError};
 mod aids;
 mod binding;
 mod dock;
+mod grants;
 mod keys;
 mod login;
 mod pointer;
@@ -88,11 +89,6 @@ impl Keys for Mac {
         live: Option<Arc<AtomicBool>>,
     ) {
         shortcut::press(opening, node, serial, action, live);
-    }
-
-    /// The system's Input Monitoring prompt, or its list once the prompt was answered.
-    fn ask() {
-        kumochi_shell_core::platform::macos::keys::ask();
     }
 }
 
@@ -203,8 +199,12 @@ impl Host for Mac {
 }
 
 pub(super) fn app_options() -> AppOptions {
+    let product = support_dir()
+        .ok()
+        .map(|support| support.join(constants::DATA_DIR));
     AppOptions {
         app_id: constants::SHELL_APP_ID.to_owned(),
+        data_dir: product.map(|product| super::window_state_dir(&product)),
         title: constants::DISPLAY_NAME.to_owned(),
         activation_policy: ActivationPolicy::Accessory,
         on_user_quit: Some(|| binding::tell(NativeEvent::Picked(Pick::Quit))),
@@ -377,7 +377,6 @@ fn first_light(_events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkS
 #[cfg(feature = "first-light")]
 fn first_touch() -> Result<(), FirstTouchError> {
     use kumochi_shell_core::instance::InstanceLock;
-    use kumochi_shell_core::platform::macos::support_dir;
 
     slot().fill(|| {
         let support = support_dir().map_err(|_| FirstTouchError::Refused)?;
@@ -456,6 +455,19 @@ mod tests {
     use nsh_core::{Command, Core, EventKind, EventPayload, MountItem, Points, Size};
 
     use super::*;
+
+    /// A throwaway profile must isolate the shell's own storage, and an erase must remove it:
+    /// both follow from keeping it inside the product folder (OSC-1805).
+    #[test]
+    fn native_shell_keeps_its_storage_in_the_profiles_window_state() {
+        let product = support_dir()
+            .expect("Application Support")
+            .join(constants::DATA_DIR);
+        assert_eq!(
+            app_options().data_dir,
+            Some(product.join(constants::WINDOW_STATE_DIR))
+        );
+    }
 
     #[test]
     fn the_last_normal_window_leaves_the_switcher_only_when_retired() {

@@ -268,6 +268,9 @@ fn gone() -> HRESULT {
 impl crate::platform::Aids for super::Windows {
     const MICROPHONES: bool = !kumochi_protocol::constants::SCOPED_GATE;
 
+    const MICROPHONE_SETTINGS: kumochi_shell_core::strings::Text =
+        kumochi_shell_core::strings::Text::VoiceMicrophoneOpenWindowsSettings;
+
     const DOCUMENTS: bool = true;
 
     fn announce_start(link: Option<LinkHandle>, root: Owner) -> Sender<(Announcement, Instant)> {
@@ -275,9 +278,7 @@ impl crate::platform::Aids for super::Windows {
     }
 
     fn microphones(natives: &Sender<NativeEvent>, work: Work) {
-        if Self::MICROPHONES {
-            super::voice_devices::work(natives, work);
-        }
+        super::voice_devices::work(natives, work);
     }
 }
 

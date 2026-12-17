@@ -552,7 +552,7 @@ fn without_speech_a_held_text_close_still_parts_the_next_text() {
         .filter_map(|line| line.strip_prefix("text "))
         .collect();
     assert_eq!(chat, "a\n\nb");
-    assert_eq!(&*core.current.as_ref().expect("the run").unstored, "a\n\nb");
+    assert_eq!(&*core.current.live().expect("the run").unstored, "a\n\nb");
 }
 
 #[test]
@@ -573,7 +573,7 @@ fn an_unspoken_say_between_closed_text_and_a_held_reply_is_one_paragraph() {
         .iter()
         .filter_map(|line| line.strip_prefix("text "))
         .collect();
-    let stored = &*core.current.as_ref().expect("the run").unstored;
+    let stored = &*core.current.live().expect("the run").unstored;
     let one_blank_line_each = "I'll draw it.\n\nLook here.\n\nDone.";
     assert_eq!(
         (chat.as_str(), stored),
@@ -1517,7 +1517,7 @@ fn deletion_held_data_end_does_not_hold_the_outcome_or_send_lease() {
     let mut core = started();
     let key = core
         .current
-        .as_ref()
+        .live()
         .expect("current")
         .build
         .as_ref()

@@ -2,6 +2,8 @@
 
 use std::os::fd::OwnedFd;
 
+use super::pair::{self, InheritedPair, PairError};
+
 /// The inherited control and data descriptors, owned. Only the executable makes one, from its
 /// descriptors 3 and 4, so the library never takes a process descriptor itself.
 #[derive(Debug)]
@@ -20,9 +22,9 @@ impl InheritedFds {
     /// Checks both descriptors as the inherited pair; needs no runtime.
     ///
     /// # Errors
-    /// As [`super::pair::adopt`].
-    pub(crate) fn adopt(self) -> Result<super::pair::InheritedPair, super::pair::PairError> {
-        super::pair::adopt(self.control, self.data)
+    /// As [`pair::adopt`].
+    pub(crate) fn adopt(self) -> Result<InheritedPair, PairError> {
+        pair::adopt(self.control, self.data)
     }
 }
 
@@ -94,7 +96,7 @@ mod tests {
             .args([
                 "--ignored",
                 "--exact",
-                "platform::macos::entry::tests::harden_child",
+                "platform::unix::entry::tests::harden_child",
             ])
             .env_clear()
             .env(HARDEN_CHILD, "1")
@@ -134,7 +136,7 @@ mod tests {
             .args([
                 "--ignored",
                 "--exact",
-                "platform::macos::entry::tests::library_entry_child",
+                "platform::unix::entry::tests::library_entry_child",
             ])
             .env_clear()
             .env(ENTRY_CHILD, "1")

@@ -134,7 +134,7 @@ library made.
 
 ## The brain's record stream (dormant)
 
-`crates/brain/src/platform/macos/stream.rs` moves one leg's records over tokio I/O. It takes the
+`crates/brain/src/platform/unix/stream.rs` moves one leg's records over tokio I/O. It takes the
 `Sealer` and `Opener` the handshake already advanced, so application nonces carry on from the table
 above. The four adapters of a pair share one `watch` cell, the pair cell that
 `runtime::terminal::Terminal` reads. Nothing creates a pair or a cell outside tests yet.

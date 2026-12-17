@@ -17,6 +17,7 @@ use super::super::shell::voice_settings::{
     MicrophoneView, Observation, SampleView, welcome_offers,
 };
 use super::{Mode, line};
+use crate::platform::{Aids as _, Os};
 use crate::ui::button::{Kind, action, action_button, compact};
 use crate::ui::dropdown::dropdown;
 use crate::ui::setting::{action_strip, row, title};
@@ -214,12 +215,13 @@ impl VoiceDisplay {
                         id: MicrophoneId::new("usb").expect("a valid id"),
                         name: "USB".to_owned(),
                     }]),
-                    access_unverified: false,
+                    access: kumochi_shell_core::settings::MicrophoneAccess::Allowed,
                 },
                 revision: 1,
                 selected: None,
                 busy: false,
                 failed: false,
+                captures: true,
             },
             speak_answers: on(),
             speak_restart_needed: false,
@@ -486,7 +488,7 @@ fn microphone(
             Some((revision, Observation::Blocked)) => {
                 let press = press.clone();
                 action(
-                    local(Text::VoiceMicrophoneOpenWindowsSettings),
+                    local(Os::MICROPHONE_SETTINGS),
                     Kind::Secondary,
                     disabled,
                     move || press(VoicePress::MicrophonePrivacy(revision)),
@@ -750,12 +752,13 @@ mod tests {
                             id: id("usb"),
                             name: "USB".to_owned(),
                         }]),
-                        access_unverified: false,
+                        access: kumochi_shell_core::settings::MicrophoneAccess::Allowed,
                     },
                     revision: 1,
                     selected: Some(id("gone")),
                     busy: false,
                     failed: false,
+                    captures: true,
                 },
                 speak_answers: Preference::default(),
                 speak_restart_needed: false,
@@ -1055,10 +1058,15 @@ mod tests {
             for words in [
                 "Speech input isn’t available in this build.",
                 "Spoken replies aren’t available in this build.",
-                "Microphone access isn’t available in this build.",
             ] {
                 text_id(&items, words);
             }
+            // The Mac's microphone row is on: before its first read, it hasn't been checked.
+            text_id(&items, "Microphone access could not be checked.");
+            assert!(!items.iter().any(|item| matches!(
+                item,
+                MountItem::Text { text, .. } if &*text.text == "Microphone access isn’t available in this build."
+            )));
             for key in [Text::VoiceUse, Text::SpeakAnswersAloud] {
                 let (_, switch) = control(&items, &local(key));
                 assert_eq!(switch.state.checked, Some(Checked::True));

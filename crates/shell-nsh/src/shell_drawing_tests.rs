@@ -494,11 +494,11 @@ fn a_root_whose_preparations_did_not_start_links_nothing_and_quits() {
     assert_eq!(acts.into_inner(), ["Quit"]);
 }
 
-/// Normal Mac first light: its stage hosts nothing yet, so it starts no presenter, and the refuser
-/// credits a retained drawing's snapshot and leaves it alone. A presenter would open the dormant
-/// host for it, refuse it, and so end its stored copy.
+/// A normal launch on a stage that doesn't host: it starts no presenter, and the refuser credits
+/// a retained drawing's snapshot and leaves it alone. A presenter would open the dormant host
+/// for it, refuse it, and so end its stored copy.
 #[test]
-fn a_normal_launch_on_a_dormant_host_credits_a_retained_drawing_and_never_fails_it() {
+fn a_normal_launch_on_a_non_hosting_stage_credits_a_retained_drawing_and_never_fails_it() {
     use kumochi_shell_core::presenter::fixture::snapshot;
 
     let mac = Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing]);
@@ -1392,7 +1392,7 @@ fn submitted_drawing(
     shell
         .chat
         .runs_mut()
-        .submit("turn", |turn| shell.link.send_data(&pair, turn))
+        .submit("turn", |turn| shell.link.send_data(&pair, turn).is_ok())
         .expect("accepted");
     assert_eq!(
         std::iter::from_fn(|| sent.try_recv().ok())
@@ -1557,7 +1557,7 @@ fn the_next_turns_drawing_waits_for_its_own_name_not_the_stopped_turns() {
     shell
         .chat
         .runs_mut()
-        .submit("next", |turn| shell.link.send_data(&pair, turn))
+        .submit("next", |turn| shell.link.send_data(&pair, turn).is_ok())
         .expect("accepted");
     assert!(matches!(
         sent.try_recv(),
@@ -2347,6 +2347,7 @@ fn refused_with_voice(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>) {
         "the peek offers the drawing's stop"
     );
     shell.link.output().begin_quiet(1);
+    shell.voice_models = kumochi_shell_core::settings::VoiceModels::BOTH;
     let ready = kumochi_protocol::message::PartState::Ready;
     let view = kumochi_protocol::message::VoiceView {
         speech_input: ready,

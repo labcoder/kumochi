@@ -123,15 +123,23 @@ refusal or lost custody cannot become a clean exit. That is not proof the group 
 does not promise cleanup of descendants after the leader exits or after the owner crashes, and
 cannot contain descendants that leave the group. Other modes without an adapter remain unsupported.
 
-The dormant macOS `Job` keeps custody of leaf workers, the speech workers, which start no
-descendants. It isn't a kernel tier, and nothing admits it yet: `Job::new` and
-`Job::spawn_piped` return `Unsupported` outside test builds, and worker assembly still asks for
-Kernel. A spawn takes `platform::spawn_lock` and the job's lock, refuses once the job is shut
-down or unless SIGCHLD has its default disposition without `SA_NOCLDWAIT`, then
-`posix_spawn`s `[exe, arg]`. The
-worker gets the two pipes on 0 and 1, `/dev/null` on 2, no other descriptor, an empty
-environment, `/` as its folder and the brain's process group. The child is registered before
-either lock is released, so a shutdown either refuses the spawn or kills the child.
+The macOS `Job` keeps custody of leaf workers, the speech workers, which start no
+descendants. It isn't a kernel tier. Outside test builds the only job is the helpers' job, made
+under the edition's helpers lock (below), and it starts only the brain's own image with one
+argument naming a leaf role (`LeafRole`); anything else returns `Unsupported`. Worker assembly
+asks each mode's tier whether it holds what the worker needs (`ContainmentTier::holds`): Kernel
+holds Group, Group holds only Group, and speech still asks for Kernel, so no leaf starts yet. A
+spawn takes `platform::spawn_lock` and the job's lock, refuses once the job refuses workers or
+unless SIGCHLD has its default disposition without `SA_NOCLDWAIT`, then `posix_spawn`s
+`[exe, arg]`. The worker gets the two pipes on 0 and 1, `/dev/null` on 2, an empty
+environment, `/` as its folder and the brain's process group. A test's job passes no other
+descriptor; the helpers' job also passes the helpers lock on 4, and nothing else. The process is
+made with the job's lock free, so a retirement or a join never waits on a slow spawn; the job
+counts spawns in flight, and `all_reaped` answers `WouldBlock` while one is. `refuse` sets a
+flag without taking either lock, so teardown can call it on the dispatcher while a launch holds
+the spawn lock. A spawn reads the flag under the job's lock before it makes the process and again
+when it registers the child: one refused before is never made, and one made across the refusal
+is ended at its registration and stays registered for the join and the reaper.
 
 The job holds each child by its exact pid until a `waitpid` sees an exit or a fatal signal. A
 stop isn't a reap, and a failed wait latches `Lost`, which is never signalled and never counts
@@ -143,8 +151,10 @@ reaper kills every child still running once and watches every pid on each pass u
 reaped or lost, so one child that survives its kill never holds up another's reap. Each spawn
 first reaps children that exited after their `Helper` was dropped. Exact-pid custody holds
 only while nothing else in the brain waits on these children or changes SIGCHLD.
-`terminate` and `shut_down` report any child that couldn't be killed or wasn't reaped within
-five seconds, never an empty job.
+`retire_by` kills every running child and waits for their reaps until a deadline; `terminate`
+and `shut_down` are it with five seconds, and report any child that couldn't be killed or wasn't
+reaped, never an empty job. `all_reaped` takes one fresh look and succeeds only once every
+registered child has been seen reaped.
 
 A Mac leaf worker ends with its brain through its own watch, since Darwin has no Job Object to
 end it (`platform/macos/leaf.rs`). Before it reads any request, the worker arms the Darwin parent
@@ -155,6 +165,44 @@ worker exits unserved. It's dormant: no worker loop arms it yet. A test kills a 
 sees its fixture worker end within two seconds. This is no kernel guarantee: a worker stopped
 when the brain dies can't run its watch, and nothing guarantees a stopped worker is resumed or
 signalled, so it can survive until something does.
+
+### The helpers lock
+
+Inside one brain the job holds its leaves; across brains nothing did, since a leaf is the brain's
+child and the shell can't wait on it. So a macOS brain makes its helpers' job only while it holds
+the edition's helpers lock, and every leaf it starts holds the lock too. The lock is exclusion
+among Kumochi's own processes, not proof that one exited: a busy lock means helpers are
+unavailable, not that a leaf is alive.
+
+- **Where.** `<DATA_DIR>.helpers.lock` (for example `Kumochi Dev.helpers.lock`) in the Support
+  folder custody admitted, beside the product folder rather than in it, so moving or recreating
+  the product folder leaves every brain of that edition meeting the same file. Storage opens it
+  through custody's held chain as a private regular file with no link followed
+  (`AdmittedLock::open_edition_lock`); it creates the file empty and never writes it, but
+  doesn't check the length of one already there. Erase and uninstall leave it alone.
+- **What it binds.** A held lock binds the file's inode, not its name. Something outside
+  Kumochi that unlinks or replaces the file in the same Support folder splits the edition onto
+  two inodes, each lockable; nothing in Kumochi removes it, and any later removal (G11) waits
+  until no holder is left and no brain is still trying to take it.
+- **How it's held.** An exclusive, non-blocking `flock`. The held descriptor (`HelpersLock`)
+  sits above 4 and every leaf inherits it on 4; a duplicated descriptor is another reference to
+  the same lock, so it frees only when the last holder closes it. Nothing ever unlocks it, since
+  an unlock by any holder would free it for all of them. So it stays held while a brain with a
+  job, or any of its leaves, exists: running or stopped, with the brain gone.
+- **The gate.** Under ParentBound, when the mode's tier holds Group, the brain opens a
+  `HelpersGate` (`startup/parent_bound/gate.rs`) after its stages start. Its own thread runs
+  inside the brain's Tokio runtime, tries the lock at once and then every two seconds while it's
+  busy, and once it holds it makes the job and runs each start registered with `when_open`,
+  claiming one at a time. A busy lock doesn't stop the brain: chat works, helpers are
+  unavailable, and the log says the lock is held. Only a busy lock is retried: any other failure
+  to take or keep it closes the file, which frees the lock, leaves helpers unavailable for this
+  start, and drops every registered start unrun. No feature registers a start yet.
+- **Teardown.** Settlement stops the gate, waiting for no lock but the gate's own: the job
+  refuses new workers, so a start already running can start none, and no new start is claimed.
+  Those not yet claimed are dropped unrun on the gate's thread, never on the dispatcher. It then retires the leaves off the dispatcher beside the runtime's drains, until
+  `HELPER_TARGET` (2.5 s, inside the shell's 3 s quit grace) from teardown's start. The join
+  looks once with `all_reaped`: Confirmed when every leaf was seen reaped, even after the
+  target, and Failed otherwise, which makes the exit Incomplete.
 
 The Darwin parent watch supplies the exit evidence of a parent-bound session: a macOS
 `first-light` Dev start arms it on the shell before admission (above). It registers just the original parent, verifies the kernel's receipt and checks lineage again
@@ -287,7 +335,7 @@ SIGCHLD's disposition. On macOS the link's attempts go through `platform::connec
 Windows and Linux keep the detached route's `connect_brain` and get no owner. On macOS only the
 debug Dev NativeShell build with the `first-light` feature links, so only it starts a child.
 
-- **What the child inherits.** `start_brain` makes the two socket pairs (`platform/macos/pair.rs`)
+- **What the child inherits.** `start_brain` makes the two socket pairs (`platform/unix/pair.rs`)
   and spawns the brain with `--parent-bound` as its only argument, an empty environment and
   `POSIX_SPAWN_CLOEXEC_DEFAULT`, so the child gets only what the file actions name: the control
   end on descriptor 3, the data end on 4 and `/dev/null` on 0 to 2. Both ends first move above

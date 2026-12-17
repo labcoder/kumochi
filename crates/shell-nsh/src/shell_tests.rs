@@ -590,6 +590,7 @@ pub(in crate::platform) fn settings_at(generation: u64, position: DockPosition) 
             appearance: kumochi_protocol::message::AppearanceSettings::default(),
             microphone: None,
             warn_on_working_quit: true,
+            help_instructions: None,
         },
         answer: false,
     }
@@ -732,6 +733,7 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Act(act) => name(Some(&act)).to_owned(),
             Owed::Next(Next::Offer(Some(id))) => format!("offer {id}"),
             Owed::Next(Next::Offer(None)) => "withdraw".to_owned(),
+            Owed::Next(Next::Grant(effect)) => format!("{effect:?}"),
             Owed::Next(Next::Note(_)) => "note".to_owned(),
             Owed::Next(Next::Post(post)) => format!("{:?}", post.request.op),
             Owed::Next(Next::Bound(_) | Next::Destroyed) => "log".to_owned(),
@@ -2533,7 +2535,7 @@ fn first_light_peek(
     )
 }
 
-/// First light's Mac report wires no keys, which isn't a failure: the peek has no failure line
+/// A report with no keys isn't a failure: the peek has no failure line
 /// and no shortcut hint. Mutation: read an unwired report as a lost one.
 #[test]
 fn a_build_without_keys_shows_no_shortcut_failure() {

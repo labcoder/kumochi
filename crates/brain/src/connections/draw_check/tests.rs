@@ -122,6 +122,84 @@ fn the_recorded_calls_draw_and_each_refusal_names_only_its_code_and_field() {
 }
 
 #[test]
+fn the_recorded_y_squared_call_opens_upward() {
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    use kumochi_scene::display::{Prim, WideMeasure};
+    use kumochi_scene::layout::{LayoutState, PrepareInput, SurfaceGeometry, prepare};
+    use kumochi_scene::theme::Theme;
+    use kumochi_scene::{Admission, Frame, GlobalBudget, Record, SceneState, SceneView, WireId};
+
+    let recorded: serde_json::Value =
+        serde_json::from_str(RECORDED[1]).expect("the recorded call is JSON");
+    let begin = serde_json::to_vec(&recorded["records"][0]).expect("the begin record");
+    let Record::Begin(begin) =
+        crate::dispatch::validate_draw_record(&begin).expect("a typed begin")
+    else {
+        panic!("the recorded scene begins");
+    };
+    let mut state = SceneState::begin(begin).expect("a valid begin");
+    let mut budget = GlobalBudget::default();
+    let mut view = SceneView::new(&LayoutState::new(&state), 0);
+    let mut frame = Frame::new();
+    let step = recorded["records"][1].to_string();
+    let Record::Step(step) =
+        crate::dispatch::validate_draw_record(step.as_bytes()).expect("a typed step")
+    else {
+        panic!("the recorded step is a step");
+    };
+    let Admission::New(admission) = state.admit(&step, &budget).expect("an admitted step") else {
+        panic!("the recorded step is new");
+    };
+    let committed = state
+        .commit(admission, &mut budget)
+        .expect("a committed step");
+    let input = PrepareInput::new(
+        committed.preparation,
+        view.layout().clone(),
+        SurfaceGeometry::default(),
+        Arc::new(Theme::default()),
+    )
+    .expect("a consecutive preparation");
+    let prepared =
+        prepare(input, &mut WideMeasure, &AtomicBool::new(false)).expect("a prepared step");
+    view.activate(prepared, 0, 0, &mut frame)
+        .expect("a fresh activation");
+    view.frame(1900, &mut frame).expect("a settled frame");
+    let curve = view
+        .layout()
+        .handle(&WireId::try_from("curve".to_owned()).expect("a wire id"))
+        .expect("the curve is laid out");
+    let points = frame
+        .paint_items()
+        .filter(|(item, _, _)| item.handle == curve)
+        .flat_map(|(_, _, primitives)| primitives)
+        .find_map(|primitive| match primitive {
+            Prim::Line { points, .. } => Some(points),
+            _ => None,
+        })
+        .expect("the curve strokes as one line");
+    let vertex = points
+        .iter()
+        .copied()
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("a stroked curve has points");
+    assert_eq!(
+        [vertex.x, vertex.y],
+        [340.0, 280.0],
+        "the vertex is the lowest point on screen, since scene y runs down"
+    );
+    assert_eq!(
+        (
+            points.first().map(|point| [point.x, point.y]),
+            points.last().map(|point| [point.x, point.y]),
+        ),
+        (Some([60.0, 90.0]), Some([620.0, 90.0])),
+        "both arms rise from the vertex to the same height"
+    );
+}
+
+#[test]
 fn a_refused_or_truncated_call_prints_no_model_text() {
     let marker = "zqxdrawchecksentinel";
     for arguments in [

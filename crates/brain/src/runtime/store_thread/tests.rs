@@ -10,14 +10,12 @@ use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::constants::SESSION_LOCK;
-use kumochi_protocol::message::{
-    ClearChatOutcome, DataToShell, Deleted, PageOf, RunId, Step, ThreadId,
-};
+use kumochi_protocol::message::{DataToShell, Deleted, PageOf, RunId, Step, ThreadId};
 use rusqlite::Connection;
 use tokio::sync::mpsc;
 
 use super::{Attempt, Purger, Schedule, StoreThread};
-use crate::coordinator::{ClearMainKey, Input, StoreOp};
+use crate::coordinator::{ClearMainKey, Input, MainChatStored, StoreOp};
 use crate::platform::{SessionLock, SessionLockError};
 use crate::store::{Cancel, Pause, Pauses, Point, RunEnd, SceneTarget, Store, Swap, UnsentScreen};
 use crate::test_support::Scratch;
@@ -1162,7 +1160,7 @@ fn main_clear_reports_its_commit_before_a_blocked_purge_and_completion_after_ret
         replies.try_recv().unwrap(),
         Input::MainChatStored {
             key,
-            outcome: ClearChatOutcome::CleanupPending { last_run: None },
+            outcome: MainChatStored::Committed { last_run: None },
         }
     );
     assert!(*cleanup.borrow_and_update());
@@ -1294,13 +1292,12 @@ fn a_main_clear_is_answered_on_a_host_without_a_swap_before_a_busy_run_ends() {
         replies.try_recv().unwrap(),
         Input::MainChatStored {
             key,
-            outcome: ClearChatOutcome::CleanupPending { last_run: None },
+            outcome: MainChatStored::Committed { last_run: None },
         }
     );
-    assert_eq!(
-        next(&attempts),
-        Attempt::Unsupported,
-        "the commit settles the purge without asking the busy run"
+    assert!(
+        attempts.try_recv().is_err(),
+        "the commit answers without settling an attempt or touching a retry"
     );
     assert_eq!(
         replies.try_recv().unwrap(),
@@ -1328,7 +1325,7 @@ fn a_main_clear_is_answered_on_a_host_without_a_swap_before_a_busy_run_ends() {
         replies.try_recv().unwrap(),
         Input::MainChatStored {
             key: second,
-            outcome: ClearChatOutcome::CleanupPending { last_run: None },
+            outcome: MainChatStored::Committed { last_run: None },
         }
     );
     assert_eq!(
@@ -1369,7 +1366,7 @@ fn a_clear_is_answered_at_once_on_a_host_without_a_swap() {
         reply_within(&mut replies, patient),
         Input::MainChatStored {
             key,
-            outcome: ClearChatOutcome::CleanupPending { last_run: None },
+            outcome: MainChatStored::Committed { last_run: None },
         }
     );
     assert_eq!(
@@ -1378,6 +1375,109 @@ fn a_clear_is_answered_at_once_on_a_host_without_a_swap() {
         "the disk answer doesn't wait for the quiet timer"
     );
     store_thread.close().blocking_recv().expect("closed");
+}
+
+#[test]
+fn a_refused_clear_on_a_host_without_a_swap_is_not_said_to_owe_cleanup() {
+    let scratch = Scratch::new("clear-refused-no-swap");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    store.recover().expect("recover");
+    let main = store.main_thread().expect("main thread");
+    let (_, issued) = store.high_water().expect("high water");
+    store
+        .begin_turn(main, None, RunId(issued.0 + 1), "working")
+        .expect("turn");
+    let (acks, mut replies) = mpsc::unbounded_channel();
+    let (heard, attempts) = std_mpsc::channel();
+    let schedule = Schedule {
+        store_swap: false,
+        attempts: Some(heard),
+        ..Schedule::default()
+    };
+    let custody = crate::test_support::custody(&store);
+    let store_thread = StoreThread::spawn(store, custody, acks, schedule).expect("thread");
+    let key = ClearMainKey {
+        epoch: 2,
+        request: 1,
+    };
+    assert!(store_thread.send(StoreOp::ClearMain { key, thread: main }));
+    assert_eq!(
+        replies.blocking_recv().expect("reply"),
+        Input::MainChatStored {
+            key,
+            outcome: MainChatStored::Busy,
+        }
+    );
+    assert!(
+        attempts.recv_timeout(Duration::from_millis(200)).is_err(),
+        "a refused clear doesn't settle the purge"
+    );
+
+    // A clear the store can't run fails the same way, with no settle either.
+    let failed = ClearMainKey {
+        epoch: 2,
+        request: 2,
+    };
+    assert!(store_thread.send(StoreOp::ClearMain {
+        key: failed,
+        thread: ThreadId(99),
+    }));
+    assert_eq!(
+        replies.blocking_recv().expect("reply"),
+        Input::MainChatStored {
+            key: failed,
+            outcome: MainChatStored::Failed,
+        }
+    );
+    assert!(
+        attempts.recv_timeout(Duration::from_millis(200)).is_err(),
+        "a failed clear doesn't settle the purge either"
+    );
+    store_thread.close().blocking_recv().expect("closed");
+}
+
+#[test]
+fn a_clear_keeps_a_file_removal_retry() {
+    let scratch = Scratch::new("retry-kept");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    store.recover().expect("recover");
+    let main = store.main_thread().expect("main thread");
+    // The old store a crash can leave, as a folder, so removing it keeps failing.
+    let old = beside(&scratch.db(), ".purge-old");
+    std::fs::create_dir(&old).expect("folder");
+    std::fs::write(old.join("held"), b"x").expect("held file");
+    let (acks, mut replies) = mpsc::unbounded_channel();
+    let (heard, attempts) = std_mpsc::channel();
+    let schedule = Schedule {
+        // Long enough that only the retry set before the clear can bring the next attempt.
+        first_retry: Duration::from_millis(600),
+        last_retry: Duration::from_millis(600),
+        store_swap: false,
+        attempts: Some(heard),
+        ..Schedule::default()
+    };
+    let custody = crate::test_support::custody(&store);
+    let store_thread = StoreThread::spawn(store, custody, acks, schedule).expect("thread");
+    assert_eq!(next(&attempts), Attempt::Failed);
+    let key = ClearMainKey {
+        epoch: 2,
+        request: 1,
+    };
+    assert!(store_thread.send(StoreOp::ClearMain { key, thread: main }));
+    assert_eq!(
+        replies.blocking_recv().expect("reply"),
+        Input::MainChatStored {
+            key,
+            outcome: MainChatStored::Committed { last_run: None },
+        }
+    );
+    assert_eq!(
+        next(&attempts),
+        Attempt::Failed,
+        "the retry set before the clear still runs after its answer"
+    );
+    store_thread.close().blocking_recv().expect("closed");
+    std::fs::remove_dir_all(&old).expect("cleanup");
 }
 
 #[test]
@@ -2205,7 +2305,7 @@ fn a_withdrawn_screen_is_stored_after_its_turn() {
 }
 
 #[test]
-fn an_unsent_screen_is_cleared_after_its_turn() {
+fn an_unsent_screen_is_recorded_after_its_turn() {
     use kumochi_protocol::message::HeldScreen;
     let scratch = Scratch::new("held-forget-op");
     let store = Store::open(&scratch.db()).expect("store");
@@ -2238,7 +2338,7 @@ fn an_unsent_screen_is_cleared_after_its_turn() {
     }));
     assert!(store.send(StoreOp::RepairScreen {
         run,
-        correction: UnsentScreen::Clear
+        correction: UnsentScreen::Unsent
     }));
     store.close().blocking_recv().expect("closed");
     let mut got = Vec::new();
@@ -2248,7 +2348,7 @@ fn an_unsent_screen_is_cleared_after_its_turn() {
     assert_eq!(
         got,
         [Input::TurnStored { run }, Input::TurnStored { run: other }],
-        "nothing answers the clear"
+        "nothing answers the correction"
     );
     let conn = rusqlite::Connection::open(scratch.db()).expect("raw open");
     let stored = |id: i64| -> Option<String> {
@@ -2257,7 +2357,7 @@ fn an_unsent_screen_is_cleared_after_its_turn() {
         })
         .expect("the run's row")
     };
-    assert_eq!(stored(1), None);
+    assert_eq!(stored(1).as_deref(), Some("unsent"));
     assert_eq!(stored(2).as_deref(), Some("pending_attached"));
 }
 
@@ -2288,7 +2388,7 @@ fn an_owed_picture_correction_refuses_new_authority_until_its_row_is_gone() {
         .conn_for_tests()
         .execute_batch(
             "CREATE TRIGGER refuse_late_clear BEFORE UPDATE OF screen ON runs
-         WHEN old.id = 1 AND new.screen IS NULL BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+         WHEN old.id = 1 AND new.screen = 'unsent' BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
         )
         .unwrap();
     let (acks, mut replies) = mpsc::unbounded_channel();
@@ -2309,7 +2409,7 @@ fn an_owed_picture_correction_refuses_new_authority_until_its_row_is_gone() {
         &mut repairs,
         StoreOp::RepairScreen {
             run: RunId(1),
-            correction: UnsentScreen::Clear,
+            correction: UnsentScreen::Unsent,
         },
     );
     super::serve_op(
@@ -2443,7 +2543,7 @@ fn an_invalid_picture_authorization_leaves_an_owed_correction_for_the_next_valid
         .conn_for_tests()
         .execute_batch(
             "CREATE TRIGGER refuse_late_clear BEFORE UPDATE OF screen ON runs
-         WHEN old.id = 1 AND new.screen IS NULL BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+         WHEN old.id = 1 AND new.screen = 'unsent' BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
         )
         .unwrap();
     let (acks, mut replies) = mpsc::unbounded_channel();
@@ -2455,10 +2555,10 @@ fn an_invalid_picture_authorization_leaves_an_owed_correction_for_the_next_valid
     };
     let repair = StoreOp::RepairScreen {
         run: RunId(1),
-        correction: UnsentScreen::Clear,
+        correction: UnsentScreen::Unsent,
     };
     assert_eq!(serve(&mut store, &mut repairs, repair), []);
-    let owed = BTreeMap::from([(RunId(1), UnsentScreen::Clear)]);
+    let owed = BTreeMap::from([(RunId(1), UnsentScreen::Unsent)]);
     assert_eq!(repairs, owed);
     store
         .conn_for_tests()
@@ -2518,7 +2618,7 @@ fn an_invalid_picture_authorization_leaves_an_owed_correction_for_the_next_valid
         ]
     );
     assert!(repairs.is_empty());
-    assert_eq!(screen(&store, 1), None);
+    assert_eq!(screen(&store, 1).as_deref(), Some("unsent"));
     assert_eq!(screen(&store, 2).as_deref(), Some("granted_screen"));
 }
 
@@ -2531,7 +2631,7 @@ fn an_invalid_picture_authorization_leaves_an_owed_correction_for_the_next_valid
     reason = "one table of turns, then what each kept in every table"
 )]
 async fn a_local_turn_is_stored_only_bound_to_its_server() {
-    use kumochi_protocol::message::{Action, ErrorKey, HeldScreen, ScreenClass, UserError};
+    use kumochi_protocol::message::{ErrorKey, HeldScreen, ScreenClass};
 
     let scratch = Scratch::new("local-turn-bound");
     let store = Store::open(&scratch.db()).expect("store");
@@ -2571,14 +2671,7 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
         (
             turn(RunId(3), "refusedmoved", Some((9, false)), None),
             RunId(3),
-            Some(
-                UserError::new(
-                    ErrorKey::ModelUnavailable,
-                    Vec::new(),
-                    vec![Action::OpenSettings],
-                )
-                .expect("one action"),
-            ),
+            Some(ErrorKey::LocalMoved.into()),
         ),
         (
             turn(RunId(4), "refusedoff", None, None),

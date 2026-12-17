@@ -17,19 +17,20 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    ClearChatOutcome, ConnectionKind, Deleted, ErrorKey, HeldScreen, RunId, SceneId, ThreadId,
-    UserError,
+    ConnectionKind, Deleted, ErrorKey, HeldScreen, RunId, SceneId, ThreadId, UserError,
 };
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{oneshot, watch};
 
 use crate::config::DefaultIntent;
 use crate::context::ConnectionTag;
-use crate::coordinator::{ClearMainKey, Input, LocalArrival, ScreenGrantRefusal, StoreOp};
+use crate::coordinator::{
+    ClearMainKey, Input, LocalArrival, MainChatStored, ScreenGrantRefusal, StoreOp,
+};
 use crate::dispatch::Committed;
 use crate::platform::SessionLock;
 use crate::store::{
-    Begun, Cancel, Copied, Deletion, EventKind, NewEvent, Side, Store, StoreError, Swap,
+    Begun, Cancel, Copied, Deletion, EventKind, LocalBind, NewEvent, Side, Store, StoreError, Swap,
     UnsentScreen, cleared_body,
 };
 use attention::Attention;
@@ -757,12 +758,12 @@ fn serve_op(
             let outcome = match store.reconnect().and_then(|()| store.clear_main(thread)) {
                 Ok((_, last_run)) => {
                     purger.main_clear = Some((key, thread, acks.clone()));
-                    ClearChatOutcome::CleanupPending { last_run }
+                    MainChatStored::Committed { last_run }
                 }
-                Err(StoreError::ClearBusy) => ClearChatOutcome::Busy,
+                Err(StoreError::ClearBusy) => MainChatStored::Busy,
                 Err(error) => {
                     tracing::warn!(%error, "the main chat wasn't cleared");
-                    ClearChatOutcome::Failed
+                    MainChatStored::Failed
                 }
             };
             if store.purge_pending() {
@@ -770,9 +771,10 @@ fn serve_op(
             }
             answer(acks, Input::MainChatStored { key, outcome });
             // A host that can't swap the store owes no quiet wait: say now that the disk
-            // copies stay.
-            if !purger.store_swap {
-                purger.settle(Attempt::Unsupported, store);
+            // copies stay. Only a committed clear leaves a receipt to answer, and a retry for
+            // real file work keeps its backoff.
+            if !purger.store_swap && purger.main_clear.is_some() {
+                purger.unsupported_here();
             }
             purger.op_arrived(store);
             false
@@ -1030,15 +1032,19 @@ fn serve_op(
             Ok(
                 match turn_route(store, thread, local_default, local, screen)? {
                     Err(reason) => Input::TurnRefused { run, reason },
-                    Ok(Some(tag))
-                        if !store.begin_local_turn(thread, tag, run, &text, screen)? =>
-                    {
-                        Input::TurnRefused {
-                            run,
-                            reason: crate::coordinator::model_unavailable(),
+                    Ok(Some(tag)) => {
+                        match store.begin_local_turn(thread, tag, run, &text, screen)? {
+                            LocalBind::Bound => Input::TurnStored { run },
+                            LocalBind::Moved => Input::TurnRefused {
+                                run,
+                                reason: ErrorKey::LocalMoved.into(),
+                            },
+                            LocalBind::Refused => Input::TurnRefused {
+                                run,
+                                reason: crate::coordinator::model_unavailable(),
+                            },
                         }
                     }
-                    Ok(Some(_)) => Input::TurnStored { run },
                     Ok(None) => {
                         let title = title.as_deref();
                         store.begin_turn_replacing(thread, title, run, &text, screen, replaced)?;
@@ -1061,6 +1067,7 @@ fn serve_op(
                 Ok(tag) => match store.begin_repeat(thread, run, event, how, tag, replaced)? {
                     Begun::Stored => return Ok(Input::TurnStored { run }),
                     Begun::Unrepeatable => ErrorKey::NotRepeatable.into(),
+                    Begun::LocalMoved => ErrorKey::LocalMoved.into(),
                     Begun::LocalRefused => crate::coordinator::model_unavailable(),
                 },
             };
