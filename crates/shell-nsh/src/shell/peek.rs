@@ -520,6 +520,10 @@ impl Shell {
             SettingsPress::Privacy { generation, press } => {
                 self.privacy_pressed(host, generation, press);
             }
+            SettingsPress::Grant { generation, press } => {
+                let admission = super::voice_settings::Admission { host, generation };
+                self.grant_pressed(super::grants::GrantPage::Settings(admission), press);
+            }
             SettingsPress::Pick { generation, input } => {
                 let admission = super::voice_settings::Admission { host, generation };
                 if self.settings_admitted(admission) {

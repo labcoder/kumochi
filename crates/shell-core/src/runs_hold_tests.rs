@@ -691,7 +691,7 @@ fn refused_turn_keeps_thinking_hold(other: CompetingTurn) {
         let mut attempted = false;
         let send = |_| {
             attempted = true;
-            false
+            Err(crate::link::SendDenied::Offline)
         };
         let busy = match other {
             CompetingTurn::Enter => {

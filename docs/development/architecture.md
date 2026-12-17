@@ -440,6 +440,16 @@ the APFS volume policy, dataless files, `sysdir` and the Keychain) and the polic
 Its operations build only for Windows and macOS; other systems get just its refusal,
 `Untrusted`, which every target shares.
 
+The brain groups its own platform code the same way. `platform/unix/` holds the POSIX code
+that needs no Darwin call: ordinary file operations (publication, durability, free space),
+`posix_spawn` process custody, the inherited pair's descriptors and hardening, and the socket
+pair with its record stream (Darwin's SIGPIPE socket option is the one call behind a
+`target_os` check). `platform/macos/` keeps what only Darwin has: kqueue's parent watch, the
+held store's SQLite call table, ScreenCaptureKit capture, Mach-O install checks, the Keychain,
+Security-framework credentials and TLS, `os_log`, the Mach clock and `sysdir` folders. Process
+custody and the entry stay compiled only on the Mac: the shared `unsupported` stubs serve the
+other Unix targets until a non-Mac adapter exists.
+
 The brain reaches every shared protected operation through one facade, `platform/protected.rs`,
 with one signature per operation on every target; Windows-only operations such as `hold_file` stay
 direct calls into `kumochi-storage`. On Windows the facade forwards to `kumochi-storage`. On macOS

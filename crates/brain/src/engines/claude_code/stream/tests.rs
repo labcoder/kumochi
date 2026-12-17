@@ -30,6 +30,8 @@ const RETRY: &[u8] = include_bytes!("../../../../fixtures/claude-code/retry.json
 const TURNS: &[u8] = include_bytes!("../../../../fixtures/claude-code/turns.jsonl");
 const TEXT_AROUND_TOOL: &[u8] =
     include_bytes!("../../../../fixtures/claude-code/synthetic-text-around-tool.jsonl");
+const HELD_TEXT_AROUND_TOOL: &[u8] =
+    include_bytes!("../../../../fixtures/claude-code/synthetic-held-text-around-tool.jsonl");
 
 /// Feeds `chunks` through one framer and one mapper, keeping everything but `Ignored`.
 fn map(chunks: &[&[u8]]) -> (Result<Vec<Mapped>, ClaudeStreamFailure>, StreamMapper) {
@@ -808,7 +810,7 @@ fn the_recorded_fixtures_hold_no_absolute_path_or_real_uuid() {
             );
         }
     }
-    assert_eq!(files, 6);
+    assert_eq!(files, 7);
 }
 
 /// The recorded text answer with its two text deltas repeated until the stream passes 1 MiB.
@@ -1004,6 +1006,41 @@ fn an_opener_split_across_deltas_anywhere_shows_only_the_text_before_it() {
             );
         }
     }
+}
+
+#[test]
+fn a_tool_blocks_stop_never_closes_a_text_blocks_held_text() {
+    // Anthropic's streaming docs make each content block its own start, deltas and stop, and
+    // Claude Code's Message flow lists them in that order, one block at a time. The mapper keeps
+    // one text block, so the held opener closes at its own block's stop, never at another's.
+    let mut mapper = armed();
+    let events: Vec<Mapped> = HELD_TEXT_AROUND_TOOL
+        .split(|&byte| byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| mapper.line(line).expect("maps"))
+        .collect();
+    assert_eq!(
+        events,
+        [
+            Mapped::Ignored,
+            Mapped::Ignored,
+            text("I'll sketch "),
+            Mapped::Closed(Some(TurnEvent::TextDelta("{\"rec".to_owned()))),
+            Mapped::Ignored,
+            Mapped::Ignored,
+            Mapped::Ignored,
+            Mapped::Ignored,
+            Mapped::Ignored,
+            Mapped::End {
+                usage: Some(Usage {
+                    whole: ANSWER,
+                    first_request: Some(ANSWER),
+                }),
+                finish: Finish::Completed,
+            },
+        ],
+        "the tool block's stop is the seventh line and closes nothing"
+    );
 }
 
 #[test]

@@ -10,7 +10,6 @@ pub(super) mod clock;
     reason = "the Keychain store calls Security and LocalAuthentication"
 )]
 pub(super) mod credential;
-pub(super) mod entry;
 #[expect(
     unsafe_code,
     reason = "installs the held store's hooks in SQLite's call table, which SQLite calls"
@@ -27,15 +26,12 @@ pub(super) mod instance;
 #[expect(unsafe_code, reason = "a worker whose brain is gone ends with _exit")]
 pub(super) mod leaf;
 pub(super) mod log;
-#[expect(unsafe_code, reason = "reads the inherited sockets' options")]
-pub(super) mod pair;
 #[expect(
     unsafe_code,
     reason = "the parent watch owns Darwin process and kqueue calls"
 )]
 pub(super) mod parent;
 pub(super) mod settings;
-pub(super) mod stream;
 
 /// Parent-bound is the one launch with an adapter here: a private process group and the
 /// original-parent watch. It's runtime-enabled only in a `first-light` build, until a held store

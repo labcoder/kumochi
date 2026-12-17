@@ -1392,7 +1392,7 @@ fn submitted_drawing(
     shell
         .chat
         .runs_mut()
-        .submit("turn", |turn| shell.link.send_data(&pair, turn))
+        .submit("turn", |turn| shell.link.send_data(&pair, turn).is_ok())
         .expect("accepted");
     assert_eq!(
         std::iter::from_fn(|| sent.try_recv().ok())
@@ -1557,7 +1557,7 @@ fn the_next_turns_drawing_waits_for_its_own_name_not_the_stopped_turns() {
     shell
         .chat
         .runs_mut()
-        .submit("next", |turn| shell.link.send_data(&pair, turn))
+        .submit("next", |turn| shell.link.send_data(&pair, turn).is_ok())
         .expect("accepted");
     assert!(matches!(
         sent.try_recv(),

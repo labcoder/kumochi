@@ -40,6 +40,7 @@ use kumochi_protocol::message::{
 #[cfg(any(test, feature = "test-support"))]
 use crate::drawing::Scene;
 use crate::drawing::{Broken, Chunk, Drawing, Effect};
+use crate::link::SendDenied;
 use crate::speaker::Frontier;
 
 /// The most streamed answer text kept until history replaces it, from the end [guess].
@@ -127,6 +128,15 @@ pub enum Refused {
     Busy,
     /// No brain to send it to.
     Offline,
+}
+
+impl From<SendDenied> for Refused {
+    fn from(denied: SendDenied) -> Self {
+        match denied {
+            SendDenied::Busy => Self::Busy,
+            SendDenied::Offline => Self::Offline,
+        }
+    }
 }
 
 /// What the first Esc tells the brain.
@@ -750,7 +760,7 @@ impl Runs {
         offer: TaskReplacement,
         draft: &str,
         audio: AudioSession,
-        send: impl FnOnce(DataToBrain) -> bool,
+        send: impl FnOnce(DataToBrain) -> Result<(), SendDenied>,
     ) -> Result<(), Refused> {
         if !self.replacement_matches(&offer)
             || offer.draft.as_str() != draft
@@ -813,7 +823,7 @@ impl Runs {
         text: &str,
         consent: Option<TaskReplacement>,
         audio: AudioSession,
-        send: impl FnOnce(DataToBrain) -> bool,
+        send: impl FnOnce(DataToBrain) -> Result<(), SendDenied>,
     ) -> Result<(), Refused> {
         let CarryOn {
             connection,
@@ -1182,7 +1192,13 @@ impl Runs {
         text: &str,
         send: impl FnOnce(DataToBrain) -> bool,
     ) -> Result<(), Refused> {
-        self.submit_with_audio(text, AudioSession::Legacy, send)
+        self.submit_with_audio(text, AudioSession::Legacy, |message| {
+            if send(message) {
+                Ok(())
+            } else {
+                Err(SendDenied::Offline)
+            }
+        })
     }
 
     /// Whether `text` would be accepted as the next turn now, without sending or changing
@@ -1218,7 +1234,7 @@ impl Runs {
         &mut self,
         text: &str,
         audio: AudioSession,
-        send: impl FnOnce(DataToBrain) -> bool,
+        send: impl FnOnce(DataToBrain) -> Result<(), SendDenied>,
     ) -> Result<(), Refused> {
         self.submit_typed(text, audio, ScreenChoice::None, send)
     }
@@ -1228,7 +1244,7 @@ impl Runs {
         text: &str,
         audio: AudioSession,
         screen: ScreenChoice,
-        send: impl FnOnce(DataToBrain) -> bool,
+        send: impl FnOnce(DataToBrain) -> Result<(), SendDenied>,
     ) -> Result<(), Refused> {
         if self.write_blocked() {
             return Err(Refused::Busy);
@@ -1246,7 +1262,7 @@ impl Runs {
         audio: AudioSession,
         working: Option<WorkingTask>,
         screen: ScreenChoice,
-        send: impl FnOnce(DataToBrain) -> bool,
+        send: impl FnOnce(DataToBrain) -> Result<(), SendDenied>,
     ) -> Result<(), Refused> {
         if working.is_none() && audio == AudioSession::Legacy {
             if self.hold.is_some_and(|hold| hold.run.is_none()) {
@@ -1272,9 +1288,7 @@ impl Runs {
                 text: text.into(),
             }
         };
-        if !send(message) {
-            return Err(Refused::Offline);
-        }
+        send(message)?;
         if working.is_some() || audio == AudioSession::QueuedRequired {
             self.forget_texts(|_| true);
         }

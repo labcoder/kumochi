@@ -535,7 +535,7 @@ pub(super) fn queued_named_run_as(
     acknowledge_queued(&link.control, output);
     let text = queued_text(1, "old owner");
     assert!(
-        link.handle.send_data(&session, text.clone()),
+        link.handle.send_data(&session, text.clone()).is_ok(),
         "the old pair admits its first turn"
     );
     assert_eq!(

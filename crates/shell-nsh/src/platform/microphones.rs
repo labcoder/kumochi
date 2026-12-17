@@ -6,7 +6,7 @@ use std::fmt;
 
 use async_channel::Sender;
 use kumochi_protocol::message::MicrophoneId;
-use kumochi_shell_core::settings::MicrophoneDevice;
+use kumochi_shell_core::settings::{MicrophoneAccess, MicrophoneDevice};
 
 use crate::platform::shell::NativeEvent;
 use crate::platform::shell::voice_settings::{Observation, PrivacyLaunch, Work};
@@ -14,10 +14,10 @@ use crate::platform::shell::voice_settings::{Observation, PrivacyLaunch, Work};
 /// What the system says of this app's microphone access, read without prompting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Access {
-    Allowed,
-    /// Not answered yet, or the read itself failed: never a refusal.
-    Undecided,
+    /// Refused: the row blocks and lists nothing.
     Denied,
+    /// Not refused: the devices are listed, with what the system said of access.
+    Listed(MicrophoneAccess),
 }
 
 /// An input device as its system lists it: an opaque ID stable across launches, and its name.
@@ -34,14 +34,14 @@ impl fmt::Debug for Device {
 
 /// The row for `access` and the devices `list` reads, which runs only when access isn't denied.
 /// A list that failed, or held no device the row can keep, is `Unknown`, never absence; a device
-/// list says nothing of access, so only `Allowed` verifies it.
+/// list says nothing of access, so only an allowed read verifies it.
 pub(crate) fn observation(
     access: Access,
     list: impl FnOnce() -> Option<Vec<Device>>,
 ) -> Observation {
-    if access == Access::Denied {
+    let Access::Listed(access) = access else {
         return Observation::Blocked;
-    }
+    };
     let Some(listed) = list() else {
         return Observation::Unknown;
     };
@@ -63,7 +63,7 @@ pub(crate) fn observation(
     }
     Observation::Available {
         devices: devices.into(),
-        access_unverified: access != Access::Allowed,
+        access,
     }
 }
 
@@ -119,10 +119,24 @@ mod tests {
         }
     }
 
-    /// Mutation: let a listing stand in for access, or call an undecided read a refusal.
+    /// Mutations: let a listing stand in for access, call an undecided read a refusal, or an
+    /// unasked one a failure.
     #[test]
     fn only_allowed_access_verifies_a_listing() {
-        for (access, unverified) in [(Access::Allowed, false), (Access::Undecided, true)] {
+        for (access, listed) in [
+            (
+                Access::Listed(MicrophoneAccess::Allowed),
+                MicrophoneAccess::Allowed,
+            ),
+            (
+                Access::Listed(MicrophoneAccess::Unasked),
+                MicrophoneAccess::Unasked,
+            ),
+            (
+                Access::Listed(MicrophoneAccess::Unverified),
+                MicrophoneAccess::Unverified,
+            ),
+        ] {
             assert_eq!(
                 observation(access, || Some(vec![device(
                     "BuiltInMicrophoneDevice",
@@ -130,7 +144,7 @@ mod tests {
                 )])),
                 Observation::Available {
                     devices: vec![mic("BuiltInMicrophoneDevice", "MacBook Pro Microphone")].into(),
-                    access_unverified: unverified,
+                    access: listed,
                 },
                 "{access:?}"
             );
@@ -149,9 +163,14 @@ mod tests {
     /// Mutations: read a failed list as no microphone, or an empty one as unknown.
     #[test]
     fn a_failed_list_is_unknown_and_an_empty_one_unavailable() {
-        assert_eq!(observation(Access::Allowed, || None), Observation::Unknown);
         assert_eq!(
-            observation(Access::Allowed, || Some(Vec::new())),
+            observation(Access::Listed(MicrophoneAccess::Allowed), || None),
+            Observation::Unknown
+        );
+        assert_eq!(
+            observation(Access::Listed(MicrophoneAccess::Allowed), || Some(
+                Vec::new()
+            )),
             Observation::Unavailable
         );
     }
@@ -162,7 +181,7 @@ mod tests {
     fn only_devices_the_row_can_show_and_save_are_kept() {
         let too_long = "u".repeat(1025);
         assert_eq!(
-            observation(Access::Allowed, || Some(vec![
+            observation(Access::Listed(MicrophoneAccess::Allowed), || Some(vec![
                 device("AppleUSBAudioEngine:1", "USB Mic"),
                 device("AppleUSBAudioEngine:2", " "),
                 device("", "No id"),
@@ -170,11 +189,13 @@ mod tests {
             ])),
             Observation::Available {
                 devices: vec![mic("AppleUSBAudioEngine:1", "USB Mic")].into(),
-                access_unverified: false,
+                access: MicrophoneAccess::Allowed,
             }
         );
         assert_eq!(
-            observation(Access::Allowed, || Some(vec![device("", "No id")])),
+            observation(Access::Listed(MicrophoneAccess::Allowed), || Some(vec![
+                device("", "No id")
+            ])),
             Observation::Unknown
         );
     }
@@ -184,7 +205,12 @@ mod tests {
         let listed = device("sentinel-endpoint", "sentinel-friendly-name");
         assert_eq!(format!("{listed:?}"), "Device { .. }");
         assert_eq!(
-            format!("{:?}", observation(Access::Allowed, || Some(vec![listed]))),
+            format!(
+                "{:?}",
+                observation(Access::Listed(MicrophoneAccess::Allowed), || Some(vec![
+                    listed
+                ]))
+            ),
             "Available(1)"
         );
     }

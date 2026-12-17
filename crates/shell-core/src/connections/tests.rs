@@ -647,20 +647,17 @@ fn github_lists_on_entry_not_on_background_receipt_or_failed_visit_retry() {
     model.open(Surface::Settings, unexpected);
 }
 
-/// Only a Settings host shows the GitHub row: Welcome starts no listing, and the last
-/// Settings host leaving drops the unsent intent even while Welcome stays open.
+/// Only a Settings host shows the GitHub row: Welcome starts no listing, and leaving
+/// Settings before the listing is sent drops the intent.
 #[test]
 fn github_lists_only_while_a_settings_host_shows_it() {
     let now = Instant::now();
     let mut model = Connections::default();
     model.set_session(Some(CURRENT));
-    model.receive(&github(CURRENT, unlisted()), now, unexpected);
     model.open(Surface::Welcome, unexpected);
-    model.open(Surface::Settings, |op| {
-        assert_eq!(op, ControlToBrain::GitHub(GitHubOp::ListReposIfUnlisted));
-        true
-    });
+    model.open(Surface::Settings, unexpected);
     model.github_hidden();
+    // An eligible snapshot would list now if the visit were still waiting.
     model.receive(&github(CURRENT, unlisted()), now, unexpected);
     model.open(Surface::Settings, |op| {
         assert_eq!(op, ControlToBrain::GitHub(GitHubOp::ListReposIfUnlisted));

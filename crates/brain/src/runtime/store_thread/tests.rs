@@ -10,14 +10,12 @@ use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::constants::SESSION_LOCK;
-use kumochi_protocol::message::{
-    ClearChatOutcome, DataToShell, Deleted, PageOf, RunId, Step, ThreadId,
-};
+use kumochi_protocol::message::{DataToShell, Deleted, PageOf, RunId, Step, ThreadId};
 use rusqlite::Connection;
 use tokio::sync::mpsc;
 
 use super::{Attempt, Purger, Schedule, StoreThread};
-use crate::coordinator::{ClearMainKey, Input, StoreOp};
+use crate::coordinator::{ClearMainKey, Input, MainChatStored, StoreOp};
 use crate::platform::{SessionLock, SessionLockError};
 use crate::store::{Cancel, Pause, Pauses, Point, RunEnd, SceneTarget, Store, Swap, UnsentScreen};
 use crate::test_support::Scratch;
@@ -50,6 +48,7 @@ fn spawn_with_room(
         first_retry: Duration::from_millis(20),
         last_retry: Duration::from_millis(20),
         free_space,
+        store_swap: crate::platform::STORE_SWAP,
         attempts: Some(heard),
         observed: None,
         gates: None,
@@ -67,6 +66,20 @@ pub(super) fn next(attempts: &std_mpsc::Receiver<Attempt>) -> Attempt {
     attempts
         .recv_timeout(PATIENCE)
         .expect("the store's thread tried the purge")
+}
+
+/// Waits for one store reply, but only `within`, so a reply that waits for a timer fails.
+fn reply_within(replies: &mut mpsc::UnboundedReceiver<Input>, within: Duration) -> Input {
+    let end = Instant::now() + within;
+    loop {
+        match replies.try_recv() {
+            Ok(reply) => return reply,
+            Err(mpsc::error::TryRecvError::Empty) if Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("no reply within {within:?}: {error}"),
+        }
+    }
 }
 
 /// Waits out repeats a retry already under way can add, then expects the purge to finish.
@@ -1147,7 +1160,7 @@ fn main_clear_reports_its_commit_before_a_blocked_purge_and_completion_after_ret
         replies.try_recv().unwrap(),
         Input::MainChatStored {
             key,
-            outcome: ClearChatOutcome::CleanupPending { last_run: None },
+            outcome: MainChatStored::Committed { last_run: None },
         }
     );
     assert!(*cleanup.borrow_and_update());
@@ -1174,6 +1187,317 @@ fn main_clear_reports_its_commit_before_a_blocked_purge_and_completion_after_ret
     );
     assert!(cleanup.has_changed().unwrap());
     assert!(!*cleanup.borrow_and_update());
+}
+
+#[test]
+fn a_host_that_cant_swap_settles_the_purge_as_unsupported() {
+    let scratch = Scratch::new("unsupported-purge");
+    let mut store = owing(&scratch);
+    let (heard, attempts) = std_mpsc::channel();
+    let schedule = Schedule {
+        first_retry: Duration::from_millis(20),
+        last_retry: Duration::from_millis(20),
+        free_space: |_| panic!("a host without a swap never asks for room"),
+        attempts: Some(heard),
+        ..Schedule::default()
+    };
+    let mut purger = Purger::new(schedule, &store);
+    purger.store_swap = false;
+    let mut cleanup = purger.history_cleanup.subscribe();
+    assert!(
+        *cleanup.borrow_and_update(),
+        "an owed purge is reported now"
+    );
+    purger.start(&mut store);
+    assert_eq!(next(&attempts), Attempt::Unsupported);
+    assert_eq!(purger.timeout(), None, "an unsupported purge isn't retried");
+    assert!(
+        store.purge_pending(),
+        "it stays owed for a build that can purge"
+    );
+    assert_eq!(purge_files(&scratch).len(), 0, "nothing was written");
+
+    purger.op_arrived(&store);
+    assert_eq!(purger.timeout(), None, "an op doesn't re-arm it");
+    assert_eq!(attempts.try_recv(), Err(std_mpsc::TryRecvError::Empty));
+    assert!(!cleanup.has_changed().unwrap());
+    assert!(*cleanup.borrow(), "the cleanup stays pending");
+}
+
+#[test]
+fn a_real_free_space_error_still_retries() {
+    let scratch = Scratch::new("free-space-error");
+    let mut store = owing(&scratch);
+    let (heard, attempts) = std_mpsc::channel();
+    let schedule = Schedule {
+        first_retry: Duration::from_millis(20),
+        last_retry: Duration::from_millis(20),
+        free_space: |_| Err(std::io::ErrorKind::PermissionDenied.into()),
+        attempts: Some(heard),
+        ..Schedule::default()
+    };
+    let mut purger = Purger::new(schedule, &store);
+    purger.start(&mut store);
+    assert_eq!(next(&attempts), Attempt::Failed);
+    assert!(
+        purger.timeout().is_some(),
+        "a real disk error backs off and retries"
+    );
+    assert!(!purger.unsupported);
+
+    purger.schedule.free_space = |_| Ok(u64::MAX);
+    purger.next = Some(Instant::now());
+    let end = Instant::now() + PATIENCE;
+    while purger.timeout().is_some() {
+        purger.tick(&mut store);
+        assert!(Instant::now() < end, "the purge retry finishes");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(next(&attempts), Attempt::Done);
+    assert!(!store.purge_pending());
+    assert_eq!(purge_files(&scratch).len(), 0);
+}
+
+#[test]
+fn a_main_clear_is_answered_on_a_host_without_a_swap_before_a_busy_run_ends() {
+    let scratch = Scratch::new("main-clear-unsupported");
+    let mut store = Store::open(&scratch.db()).unwrap();
+    store.recover().unwrap();
+    let thread = store.main_thread().unwrap();
+    // An unrelated task run keeps the purge's copy admission busy.
+    store
+        .begin_turn(ThreadId(2), Some("task"), RunId(2), "busy")
+        .unwrap();
+    let key = ClearMainKey {
+        epoch: 2,
+        request: 3,
+    };
+    let (acks, mut replies) = mpsc::unbounded_channel();
+    let (heard, attempts) = std_mpsc::channel();
+    let schedule = Schedule {
+        free_space: |_| panic!("a host without a swap never asks for room"),
+        attempts: Some(heard),
+        ..Schedule::default()
+    };
+    let mut purger = Purger::new(schedule, &store);
+    purger.store_swap = false;
+    super::serve_op(
+        &mut store,
+        &mut purger,
+        &acks,
+        &mut BTreeMap::new(),
+        StoreOp::ClearMain { key, thread },
+    );
+    assert_eq!(
+        replies.try_recv().unwrap(),
+        Input::MainChatStored {
+            key,
+            outcome: MainChatStored::Committed { last_run: None },
+        }
+    );
+    assert!(
+        attempts.try_recv().is_err(),
+        "the commit answers without settling an attempt or touching a retry"
+    );
+    assert_eq!(
+        replies.try_recv().unwrap(),
+        Input::MainChatUnsupported { key, thread },
+        "the busy run doesn't delay the disk answer"
+    );
+    assert_eq!(purger.timeout(), None);
+    assert!(store.purge_pending());
+
+    let second = ClearMainKey {
+        epoch: 2,
+        request: 4,
+    };
+    super::serve_op(
+        &mut store,
+        &mut purger,
+        &acks,
+        &mut BTreeMap::new(),
+        StoreOp::ClearMain {
+            key: second,
+            thread,
+        },
+    );
+    assert_eq!(
+        replies.try_recv().unwrap(),
+        Input::MainChatStored {
+            key: second,
+            outcome: MainChatStored::Committed { last_run: None },
+        }
+    );
+    assert_eq!(
+        replies.try_recv().unwrap(),
+        Input::MainChatUnsupported {
+            key: second,
+            thread
+        },
+        "a clear after the purge was found unsupported is answered at once"
+    );
+}
+
+#[test]
+fn a_clear_is_answered_at_once_on_a_host_without_a_swap() {
+    let scratch = Scratch::new("clear-unsupported-now");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    store.recover().expect("recover");
+    let thread = store.main_thread().expect("main thread");
+    let (acks, mut replies) = mpsc::unbounded_channel();
+    let (heard, _attempts) = std_mpsc::channel();
+    let schedule = Schedule {
+        // Long enough that only the commit's own answer can arrive in time.
+        quiet: Duration::from_secs(60),
+        free_space: |_| panic!("a host without a swap never asks for room"),
+        store_swap: false,
+        attempts: Some(heard),
+        ..Schedule::default()
+    };
+    let custody = crate::test_support::custody(&store);
+    let store_thread = StoreThread::spawn(store, custody, acks, schedule).expect("thread");
+    let key = ClearMainKey {
+        epoch: 2,
+        request: 3,
+    };
+    assert!(store_thread.send(StoreOp::ClearMain { key, thread }));
+    let patient = Duration::from_secs(5);
+    assert_eq!(
+        reply_within(&mut replies, patient),
+        Input::MainChatStored {
+            key,
+            outcome: MainChatStored::Committed { last_run: None },
+        }
+    );
+    assert_eq!(
+        reply_within(&mut replies, patient),
+        Input::MainChatUnsupported { key, thread },
+        "the disk answer doesn't wait for the quiet timer"
+    );
+    store_thread.close().blocking_recv().expect("closed");
+}
+
+#[test]
+fn a_refused_clear_on_a_host_without_a_swap_is_not_said_to_owe_cleanup() {
+    let scratch = Scratch::new("clear-refused-no-swap");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    store.recover().expect("recover");
+    let main = store.main_thread().expect("main thread");
+    let (_, issued) = store.high_water().expect("high water");
+    store
+        .begin_turn(main, None, RunId(issued.0 + 1), "working")
+        .expect("turn");
+    let (acks, mut replies) = mpsc::unbounded_channel();
+    let (heard, attempts) = std_mpsc::channel();
+    let schedule = Schedule {
+        store_swap: false,
+        attempts: Some(heard),
+        ..Schedule::default()
+    };
+    let custody = crate::test_support::custody(&store);
+    let store_thread = StoreThread::spawn(store, custody, acks, schedule).expect("thread");
+    let key = ClearMainKey {
+        epoch: 2,
+        request: 1,
+    };
+    assert!(store_thread.send(StoreOp::ClearMain { key, thread: main }));
+    assert_eq!(
+        replies.blocking_recv().expect("reply"),
+        Input::MainChatStored {
+            key,
+            outcome: MainChatStored::Busy,
+        }
+    );
+    assert!(
+        attempts.recv_timeout(Duration::from_millis(200)).is_err(),
+        "a refused clear doesn't settle the purge"
+    );
+
+    // A clear the store can't run fails the same way, with no settle either.
+    let failed = ClearMainKey {
+        epoch: 2,
+        request: 2,
+    };
+    assert!(store_thread.send(StoreOp::ClearMain {
+        key: failed,
+        thread: ThreadId(99),
+    }));
+    assert_eq!(
+        replies.blocking_recv().expect("reply"),
+        Input::MainChatStored {
+            key: failed,
+            outcome: MainChatStored::Failed,
+        }
+    );
+    assert!(
+        attempts.recv_timeout(Duration::from_millis(200)).is_err(),
+        "a failed clear doesn't settle the purge either"
+    );
+    store_thread.close().blocking_recv().expect("closed");
+}
+
+#[test]
+fn a_clear_keeps_a_file_removal_retry() {
+    let scratch = Scratch::new("retry-kept");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    store.recover().expect("recover");
+    let main = store.main_thread().expect("main thread");
+    // The old store a crash can leave, as a folder, so removing it keeps failing.
+    let old = beside(&scratch.db(), ".purge-old");
+    std::fs::create_dir(&old).expect("folder");
+    std::fs::write(old.join("held"), b"x").expect("held file");
+    let (acks, mut replies) = mpsc::unbounded_channel();
+    let (heard, attempts) = std_mpsc::channel();
+    let schedule = Schedule {
+        // Long enough that only the retry set before the clear can bring the next attempt.
+        first_retry: Duration::from_millis(600),
+        last_retry: Duration::from_millis(600),
+        store_swap: false,
+        attempts: Some(heard),
+        ..Schedule::default()
+    };
+    let custody = crate::test_support::custody(&store);
+    let store_thread = StoreThread::spawn(store, custody, acks, schedule).expect("thread");
+    assert_eq!(next(&attempts), Attempt::Failed);
+    let key = ClearMainKey {
+        epoch: 2,
+        request: 1,
+    };
+    assert!(store_thread.send(StoreOp::ClearMain { key, thread: main }));
+    assert_eq!(
+        replies.blocking_recv().expect("reply"),
+        Input::MainChatStored {
+            key,
+            outcome: MainChatStored::Committed { last_run: None },
+        }
+    );
+    assert_eq!(
+        next(&attempts),
+        Attempt::Failed,
+        "the retry set before the clear still runs after its answer"
+    );
+    store_thread.close().blocking_recv().expect("closed");
+    std::fs::remove_dir_all(&old).expect("cleanup");
+}
+
+#[test]
+fn an_unsupported_purge_warns_once_for_the_brain_lifetime() {
+    let scratch = Scratch::new("unsupported-warn");
+    let store = owing(&scratch);
+    let (heard, attempts) = std_mpsc::channel();
+    let schedule = Schedule {
+        attempts: Some(heard),
+        ..Schedule::default()
+    };
+    let mut purger = Purger::new(schedule, &store);
+    let captured = crate::test_support::Captured::default();
+    let _guard = captured.install();
+    purger.settle(Attempt::Unsupported, &store);
+    purger.settle(Attempt::Unsupported, &store);
+    assert_eq!(next(&attempts), Attempt::Unsupported);
+    assert_eq!(next(&attempts), Attempt::Unsupported);
+    let text = captured.text();
+    assert_eq!(text.matches("can't purge the store").count(), 1, "{text}");
 }
 
 #[test]
@@ -1981,7 +2305,7 @@ fn a_withdrawn_screen_is_stored_after_its_turn() {
 }
 
 #[test]
-fn an_unsent_screen_is_cleared_after_its_turn() {
+fn an_unsent_screen_is_recorded_after_its_turn() {
     use kumochi_protocol::message::HeldScreen;
     let scratch = Scratch::new("held-forget-op");
     let store = Store::open(&scratch.db()).expect("store");
@@ -2014,7 +2338,7 @@ fn an_unsent_screen_is_cleared_after_its_turn() {
     }));
     assert!(store.send(StoreOp::RepairScreen {
         run,
-        correction: UnsentScreen::Clear
+        correction: UnsentScreen::Unsent
     }));
     store.close().blocking_recv().expect("closed");
     let mut got = Vec::new();
@@ -2024,7 +2348,7 @@ fn an_unsent_screen_is_cleared_after_its_turn() {
     assert_eq!(
         got,
         [Input::TurnStored { run }, Input::TurnStored { run: other }],
-        "nothing answers the clear"
+        "nothing answers the correction"
     );
     let conn = rusqlite::Connection::open(scratch.db()).expect("raw open");
     let stored = |id: i64| -> Option<String> {
@@ -2033,7 +2357,7 @@ fn an_unsent_screen_is_cleared_after_its_turn() {
         })
         .expect("the run's row")
     };
-    assert_eq!(stored(1), None);
+    assert_eq!(stored(1).as_deref(), Some("unsent"));
     assert_eq!(stored(2).as_deref(), Some("pending_attached"));
 }
 
@@ -2064,7 +2388,7 @@ fn an_owed_picture_correction_refuses_new_authority_until_its_row_is_gone() {
         .conn_for_tests()
         .execute_batch(
             "CREATE TRIGGER refuse_late_clear BEFORE UPDATE OF screen ON runs
-         WHEN old.id = 1 AND new.screen IS NULL BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+         WHEN old.id = 1 AND new.screen = 'unsent' BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
         )
         .unwrap();
     let (acks, mut replies) = mpsc::unbounded_channel();
@@ -2085,7 +2409,7 @@ fn an_owed_picture_correction_refuses_new_authority_until_its_row_is_gone() {
         &mut repairs,
         StoreOp::RepairScreen {
             run: RunId(1),
-            correction: UnsentScreen::Clear,
+            correction: UnsentScreen::Unsent,
         },
     );
     super::serve_op(
@@ -2219,7 +2543,7 @@ fn an_invalid_picture_authorization_leaves_an_owed_correction_for_the_next_valid
         .conn_for_tests()
         .execute_batch(
             "CREATE TRIGGER refuse_late_clear BEFORE UPDATE OF screen ON runs
-         WHEN old.id = 1 AND new.screen IS NULL BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+         WHEN old.id = 1 AND new.screen = 'unsent' BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
         )
         .unwrap();
     let (acks, mut replies) = mpsc::unbounded_channel();
@@ -2231,10 +2555,10 @@ fn an_invalid_picture_authorization_leaves_an_owed_correction_for_the_next_valid
     };
     let repair = StoreOp::RepairScreen {
         run: RunId(1),
-        correction: UnsentScreen::Clear,
+        correction: UnsentScreen::Unsent,
     };
     assert_eq!(serve(&mut store, &mut repairs, repair), []);
-    let owed = BTreeMap::from([(RunId(1), UnsentScreen::Clear)]);
+    let owed = BTreeMap::from([(RunId(1), UnsentScreen::Unsent)]);
     assert_eq!(repairs, owed);
     store
         .conn_for_tests()
@@ -2294,7 +2618,7 @@ fn an_invalid_picture_authorization_leaves_an_owed_correction_for_the_next_valid
         ]
     );
     assert!(repairs.is_empty());
-    assert_eq!(screen(&store, 1), None);
+    assert_eq!(screen(&store, 1).as_deref(), Some("unsent"));
     assert_eq!(screen(&store, 2).as_deref(), Some("granted_screen"));
 }
 

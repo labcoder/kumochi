@@ -2244,7 +2244,7 @@ fn a_pictured_send_whose_turn_moved_while_covered_is_refused() {
     let link = typed.shell.link.clone();
     let session = typed.shell.open_session().expect("open");
     (typed.shell.chat.runs_mut())
-        .submit("in between", |turn| link.send_data(&session, turn))
+        .submit("in between", |turn| link.send_data(&session, turn).is_ok())
         .expect("sent");
     drop(typed.turns());
     watch_started(&mut typed.shell, lease, now);

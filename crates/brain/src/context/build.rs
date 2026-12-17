@@ -540,9 +540,10 @@ fn carried_reply(items: &[Item]) -> (Option<usize>, BTreeMap<&str, String>) {
 }
 
 /// Whether a run's stored rounds replay natively on `kind` and `tag`: at least one native item,
-/// every one from that route, and each result answering a call made before it, once. A calls-only
-/// route (the key's and the local one) requires calls its own encoder takes back, unique within
-/// each group, and a complete group before more text; `ChatGPT` keeps unfinished rounds as before. A foreign or unpaired row makes the whole run text.
+/// every one from that route, each result answering a call made before it, once, and every call
+/// answered. A calls-only route (the key's and the local one) also requires calls its own encoder
+/// takes back, unique within each group, and a complete group before more text. A foreign or
+/// unpaired row makes the whole run text.
 fn replayable(kind: ConnectionKind, tag: ConnectionTag, items: &[Item]) -> bool {
     let key_route = facts::of(kind).replay == Replay::Calls;
     let mut calls = BTreeSet::new();
@@ -585,7 +586,7 @@ fn replayable(kind: ConnectionKind, tag: ConnectionTag, items: &[Item]) -> bool 
             return false;
         }
     }
-    natives && (!key_route || answered.len() == calls.len())
+    natives && answered.len() == calls.len()
 }
 
 /// The id of the call a stored item of a calls-only `kind` holds; none when it isn't one.

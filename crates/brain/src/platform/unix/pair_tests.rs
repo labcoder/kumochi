@@ -12,15 +12,16 @@ use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::time::Instant;
 
+use super::super::stream::{RecordReader, RecordWriter};
 use super::*;
 use crate::ipc::{self, PeerAuth};
-use crate::platform::macos::stream::{RecordReader, RecordWriter};
 
 /// A synthetic group secret; no real key is ever used here.
 pub(super) const SECRET: [u8; SECRET_LEN] = [0x5A; SECRET_LEN];
 const BOUND: Duration = Duration::from_secs(10);
 pub(super) const SHORT: Duration = Duration::from_millis(60);
 
+#[cfg(target_os = "macos")]
 fn no_sigpipe(fd: &impl AsFd) {
     let on: libc::c_int = 1;
     let len = libc::socklen_t::try_from(size_of::<libc::c_int>()).expect("an int fits");
@@ -37,6 +38,9 @@ fn no_sigpipe(fd: &impl AsFd) {
     assert_eq!(set, 0, "SO_NOSIGPIPE set");
 }
 
+#[cfg(not(target_os = "macos"))]
+fn no_sigpipe(_: &impl AsFd) {}
+
 /// A connected stream pair as the shell makes it: SIGPIPE suppressed on both ends.
 pub(super) fn sockets() -> (StdStream, StdStream) {
     let (a, b) = StdStream::pair().expect("socketpair");
@@ -49,7 +53,7 @@ pub(super) fn fd(stream: StdStream) -> OwnedFd {
     OwnedFd::from(stream)
 }
 
-fn id(dev: i64, ino: u64) -> Identity {
+fn id(dev: i128, ino: u64) -> Identity {
     Identity { dev, ino }
 }
 
@@ -108,12 +112,15 @@ async fn adoption_refuses_anything_but_two_connected_unix_streams() {
             "{what}"
         );
     }
-    let (good, _shell) = sockets();
-    let (bare, _peer) = StdStream::pair().expect("socketpair");
-    assert_eq!(
-        adopt(fd(good), fd(bare)).map(|_| ()),
-        Err(PairError::SigPipe)
-    );
+    #[cfg(target_os = "macos")]
+    {
+        let (good, _shell) = sockets();
+        let (bare, _peer) = StdStream::pair().expect("socketpair");
+        assert_eq!(
+            adopt(fd(good), fd(bare)).map(|_| ()),
+            Err(PairError::SigPipe)
+        );
+    }
 }
 
 #[tokio::test]
