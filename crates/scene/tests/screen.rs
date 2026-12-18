@@ -1572,3 +1572,585 @@ fn a_screen_view_sits_on_its_own_display_keeps_off_the_stage_and_paints_nothing_
         assert_eq!(painted(&begun), [], "a begun screen scene with no step");
     }
 }
+
+/// The points of a drawn line, its width, colour, and whether it is closed or dashed.
+fn leader(item: &Item) -> (Vec<Vec2>, f32, Paint, bool, bool) {
+    item.primitives
+        .iter()
+        .find_map(|primitive| match primitive {
+            Prim::Line {
+                points,
+                closed,
+                color,
+                width,
+                dashed,
+            } => Some((points.to_vec(), *width, *color, *closed, *dashed)),
+            _ => None,
+        })
+        .expect("a leader line")
+}
+
+/// Whether `point` lies on one of `rect`'s edges, within a thousandth of a unit.
+fn on_edge(rect: Rect, point: Vec2) -> bool {
+    let inside = point.x >= rect.origin.x - 1e-3
+        && point.x <= rect.max().x + 1e-3
+        && point.y >= rect.origin.y - 1e-3
+        && point.y <= rect.max().y + 1e-3;
+    let edge = (point.x - rect.origin.x).abs() < 1e-3
+        || (point.x - rect.max().x).abs() < 1e-3
+        || (point.y - rect.origin.y).abs() < 1e-3
+        || (point.y - rect.max().y).abs() < 1e-3;
+    inside && edge
+}
+
+#[test]
+fn a_callout_leads_from_its_label_to_its_target_s_padded_edge() {
+    let result = prepared(&[json!([
+        {"callout":{"id":"c","target":{"box":[100,100,40,20]},"text":"Save"}}
+    ])])
+    .expect("prepared");
+    let label = item(&result, "c").bounds;
+    let (points, width, color, closed, dashed) = leader(&item(&result, "c"));
+    assert_eq!(points.len(), 2, "a straight segment");
+    assert!(!closed && !dashed);
+    assert_eq!(
+        (width, color.rgb.get()),
+        (0.5, MARK_RGB),
+        "one logical pixel"
+    );
+    let [from, to] = [points[0], points[1]];
+    assert!(on_edge(label, from), "{from:?} starts on the label");
+    assert!(
+        on_edge(rect([98.0, 98.0, 44.0, 24.0]), to),
+        "{to:?} ends on the target's padded edge"
+    );
+    // The label sits above, so the leader is the vertical gap between them.
+    assert!(
+        near(
+            Rect {
+                origin: from,
+                size: to - from
+            },
+            [120.0, 93.0, 0.0, 5.0]
+        ),
+        "{from:?}..{to:?}"
+    );
+}
+
+#[test]
+fn a_leader_may_cross_a_containing_mark_and_the_label_keeps_the_first_fitting_side() {
+    let result = prepared(&[
+        json!([{"highlight":{"id":"p","target":{"box":[500,250,240,120]},"style":"box"}}]),
+        json!([{"callout":{"id":"c","target":{"box":[600,300,20,10]},"text":"Save"}}]),
+    ])
+    .expect("prepared");
+    let label = item(&result, "c").bounds;
+    let panel = item(&result, "p").bounds;
+    // Top is the first side that fits, above the panel's outline.
+    assert!(
+        label.max().y <= panel.origin.y + 1e-3,
+        "{label:?} {panel:?}"
+    );
+    let (points, ..) = leader(&item(&result, "c"));
+    let [from, to] = [points[0], points[1]];
+    // Every side of a containing mark crosses it: the leader is kept, not dropped.
+    let crosses = from.y < panel.max().y
+        && to.y > panel.origin.y
+        && from.x > panel.origin.x
+        && from.x < panel.max().x;
+    assert!(crosses, "{from:?}..{to:?} crosses {panel:?}");
+}
+
+#[test]
+fn a_leader_stops_at_the_visible_border_of_its_field_s_mark() {
+    let field = [600, 300, 40, 20];
+    let result = prepared(&[json!([
+        {"highlight":{"id":"h","target":{"box":field},"style":"box"}},
+        {"callout":{"id":"c","target":{"box":field},"text":"Save"}}
+    ])])
+    .expect("prepared");
+    let mark = item(&result, "h").bounds;
+    let [from, to] = [
+        leader(&item(&result, "c")).0[0],
+        leader(&item(&result, "c")).0[1],
+    ];
+    assert!(on_edge(mark, to), "{to:?} stops on {mark:?}");
+    // It never enters the mark's stroke or its hole on the way.
+    let middle = from + (to - from) * 0.5;
+    assert!(
+        !(middle.x > mark.origin.x
+            && middle.x < mark.max().x
+            && middle.y > mark.origin.y
+            && middle.y < mark.max().y),
+        "{middle:?} is inside {mark:?}"
+    );
+}
+
+#[test]
+fn a_ref_leader_ends_on_the_referenced_mark_without_double_padding() {
+    let result = prepared(&[json!([
+        {"highlight":{"id":"h","target":{"box":[600,300,40,20]},"style":"box"}},
+        {"callout":{"id":"c","target":{"ref":"h"},"text":"Save"}}
+    ])])
+    .expect("prepared");
+    let mark = item(&result, "h").bounds;
+    let to = leader(&item(&result, "c")).0[1];
+    assert!(on_edge(mark, to), "{to:?} floats off {mark:?}");
+}
+
+#[test]
+fn a_corner_leader_starts_on_the_chip_s_rounded_border() {
+    let result = prepared(&[json!([
+        {"callout":{"id":"c","target":{"box":[600,300,40,20]},"text":"Save","side":"top-right"}}
+    ])])
+    .expect("prepared");
+    let label = item(&result, "c");
+    let (chip, radius, ..) = rects(&label)[0];
+    let from = leader(&label).0[0];
+    // The near corner is the chip's bottom-left; its arc is `radius` from the corner's centre.
+    let centre = Vec2::new(chip.origin.x + radius, chip.max().y - radius);
+    assert!(
+        ((from - centre).x.hypot((from - centre).y) - radius).abs() < 1e-3,
+        "{from:?} is off the rounded {chip:?} (r {radius})"
+    );
+}
+
+#[test]
+fn a_label_takes_a_clear_side_when_the_first_fitting_one_crosses_a_mark() {
+    // A panel around the field puts the first chip's side well above it, where an inner mark
+    // lies on the leader's way down; the bottom side is clear.
+    let result = prepared(&[json!([
+        {"highlight":{"id":"p","target":{"box":[400,200,400,300]},"style":"box"}},
+        {"highlight":{"id":"m","target":{"box":[560,310,80,10]},"style":"box"}},
+        {"callout":{"id":"c","target":{"box":[580,340,40,20]},"text":"Save"}}
+    ])])
+    .expect("prepared");
+    let (panel, obstacle, label) = (
+        item(&result, "p").bounds,
+        item(&result, "m").bounds,
+        item(&result, "c").bounds,
+    );
+    assert!(
+        label.origin.y >= panel.max().y,
+        "{label:?} is below {panel:?}"
+    );
+    let [from, to] = {
+        let points = leader(&item(&result, "c")).0;
+        [points[0], points[1]]
+    };
+    for at in 0..=100u8 {
+        let point = from + (to - from) * (f32::from(at) / 100.0);
+        let inside = point.x > obstacle.origin.x
+            && point.x < obstacle.max().x
+            && point.y > obstacle.origin.y
+            && point.y < obstacle.max().y;
+        assert!(
+            !inside,
+            "{point:?} of {from:?}..{to:?} crosses {obstacle:?}"
+        );
+    }
+}
+
+#[test]
+fn a_leader_over_an_underline_stays_out_of_its_field_s_text() {
+    let field = [600, 300, 40, 20];
+    let result = prepared(&[json!([
+        {"highlight":{"id":"h","target":{"box":field},"style":"underline"}},
+        {"callout":{"id":"c","target":{"box":field},"text":"Save"}}
+    ])])
+    .expect("prepared");
+    let points = leader(&item(&result, "c")).0;
+    let [from, to] = [points[0], points[1]];
+    assert!(to.y <= 300.0 + 1e-3, "{from:?}..{to:?} enters the field");
+    assert!(
+        on_edge(rect([598.0, 298.0, 44.0, 24.0]), to),
+        "{to:?} is off the padded edge"
+    );
+}
+
+/// Whether the item paints `text`.
+fn writes(item: &Item, text: &str) -> bool {
+    item.primitives
+        .iter()
+        .any(|primitive| matches!(primitive, Prim::Text { text: written, .. } if written.as_str() == text))
+}
+
+/// Whether the item paints a leader.
+fn draws_line(item: &Item) -> bool {
+    item.primitives
+        .iter()
+        .any(|primitive| matches!(primitive, Prim::Line { .. }))
+}
+
+/// Samples a leader segment, panicking at the first point inside `field`.
+fn stays_off(from: Vec2, to: Vec2, field: Rect) {
+    for at in 0..=100u8 {
+        let point = from + (to - from) * (f32::from(at) / 100.0);
+        assert!(
+            !(point.x > field.origin.x
+                && point.x < field.max().x
+                && point.y > field.origin.y
+                && point.y < field.max().y),
+            "{point:?} of {from:?}..{to:?} cuts {field:?}"
+        );
+    }
+}
+
+#[test]
+fn a_ref_leader_never_cuts_through_its_field() {
+    // Only the top chip fits between the picture's edges, and the bar is under the field.
+    let field = rect([15.0, 710.0, 1250.0, 5.0]);
+    let result = prepared(&[json!([
+        {"highlight":{"id":"h","style":"underline","target":{"box":[15,710,1250,5]}}},
+        {"callout":{"id":"c","text":"A","side":"top","target":{"ref":"h"}}}
+    ])])
+    .expect("prepared");
+    let points = leader(&item(&result, "c")).0;
+    stays_off(points[0], points[1], field);
+}
+
+#[test]
+fn a_ref_leader_stops_at_a_field_between_blockers() {
+    // An underline between two marks, so only top or bottom can fit.
+    let field = rect([600.0, 706.0, 40.0, 6.0]);
+    let result = prepared(&[json!([
+        {"highlight":{"id":"l","target":{"box":[540,690,50,25]},"style":"box"}},
+        {"highlight":{"id":"r","target":{"box":[645,690,50,25]},"style":"box"}},
+        {"highlight":{"id":"h","target":{"box":[600,706,40,6]},"style":"underline"}},
+        {"callout":{"id":"c","target":{"ref":"h"},"text":"Save"}}
+    ])])
+    .expect("prepared");
+    let label = item(&result, "c");
+    assert_eq!(
+        label.bounds,
+        rect([600.0, 691.0, 40.0, 15.0]),
+        "a fitting label stays"
+    );
+    assert!(writes(&label, "Save"), "the label paints its text");
+    assert!(
+        label.bounds.max().y <= field.origin.y + 1e-3,
+        "{:?} is not flush above {field:?}",
+        label.bounds
+    );
+    assert!(!draws_line(&label), "a flush label draws no leader");
+}
+
+#[test]
+fn a_rounded_ref_leader_stops_at_its_field() {
+    // The panel leaves only the requested top-right chip, whose sharp segment misses the
+    // field but whose painted one cuts it.
+    let field = rect([605.0, 668.0, 70.0, 18.0]);
+    let result = prepared(&[json!([
+        {"highlight":{"id":"p","style":"box","target":{"box":[600,60,80,635]}}},
+        {"highlight":{"id":"h","style":"underline","target":{"box":[605,668,70,18]}}},
+        {"callout":{"id":"c","text":"A","side":"top-right","target":{"ref":"h"}}}
+    ])])
+    .expect("prepared");
+    let points = leader(&item(&result, "c")).0;
+    stays_off(points[0], points[1], field);
+    assert!(
+        (points[1] - Vec2::new(675.0, 668.0)).x.abs() < 1e-3
+            && (points[1] - Vec2::new(675.0, 668.0)).y.abs() < 1e-3,
+        "{:?} does not stop at the near edge",
+        points[1]
+    );
+}
+
+#[test]
+fn a_flush_label_gives_way_to_an_open_side() {
+    // A narrow row: the top chip lands on the field and would draw no leader at all, while the
+    // bottom side reaches the underline cleanly, so the bottom is preferred.
+    let field = rect([600.0, 308.0, 40.0, 6.0]);
+    let result = prepared(&[json!([
+        {"highlight":{"id":"h","style":"underline","target":{"box":[600,308,40,6]}}},
+        {"callout":{"id":"c","text":"A","target":{"ref":"h"}}}
+    ])])
+    .expect("prepared");
+    let label = item(&result, "c");
+    assert!(
+        label.bounds.origin.y >= field.max().y,
+        "{:?} is not below {field:?}",
+        label.bounds
+    );
+    let points = leader(&label).0;
+    stays_off(points[0], points[1], field);
+}
+
+#[test]
+fn a_ref_leader_to_an_arrow_stays_out_of_its_field() {
+    // A huge marker wash leaves only the top side.
+    let field = rect([600.0, 100.0, 80.0, 3.0]);
+    let result = prepared(&[json!([
+        {"highlight":{"id":"h","style":"arrow","target":{"box":[600,100,80,3]}}},
+        {"highlight":{"id":"m","style":"marker","pad":35,"target":{"box":[40,140,1200,540]}}},
+        {"callout":{"id":"c","text":"A","target":{"ref":"h"}}}
+    ])])
+    .expect("prepared");
+    let label = item(&result, "c");
+    assert!(writes(&label, "A"), "the label paints its text");
+    assert!(
+        label.bounds.max().y <= field.origin.y + 1e-3,
+        "{:?} is not flush above {field:?}",
+        label.bounds
+    );
+    assert!(!draws_line(&label), "a flush label draws no leader");
+}
+
+#[test]
+fn a_right_leader_on_a_ring_meets_its_painted_border() {
+    // A nearly circular ring: its inner core collapses on both axes.
+    let field = [15, 15, 33, 33];
+    for target in [json!({"box":field}), json!({"ref":"h"})] {
+        let result = prepared(&[json!([
+            {"highlight":{"id":"h","target":{"box":field},"style":"ring"}},
+            {"callout":{"id":"c","target":target,"text":"A","side":"right"}}
+        ])])
+        .expect("prepared");
+        let (outer, radius, ..) = outline(&rects(&item(&result, "h")), 0x00FF_FFFF);
+        let to = leader(&item(&result, "c")).0[1];
+        let delta = to - outer.center();
+        assert!(
+            (delta.x.hypot(delta.y) - radius).abs() < 1e-3,
+            "{to:?} is off {outer:?} (r {radius})"
+        );
+    }
+}
+
+#[test]
+fn a_corner_leader_ends_on_a_spotlight_s_rounded_border() {
+    let field = [100, 100, 20, 20];
+    for target in [json!({"box":field}), json!({"ref":"h"})] {
+        let result = prepared(&[json!([
+            {"highlight":{"id":"h","target":{"box":field},"style":"spotlight"}},
+            {"callout":{"id":"c","target":target,"text":"A","side":"top-right"}}
+        ])])
+        .expect("prepared");
+        let (outer, radius, ..) = outline(&rects(&item(&result, "h")), 0x00FF_FFFF);
+        let to = leader(&item(&result, "c")).0[1];
+        let centre = Vec2::new(outer.max().x - radius, outer.origin.y + radius);
+        let delta = to - centre;
+        assert!(
+            (delta.x.hypot(delta.y) - radius).abs() < 1e-3,
+            "{to:?} is off {outer:?} (r {radius})"
+        );
+    }
+}
+
+#[test]
+fn a_corner_leader_ends_on_the_mark_s_rounded_border() {
+    let field = [600, 300, 40, 20];
+    for (name, style, target) in [
+        ("box", "box", json!({"box":field})),
+        ("ring", "ring", json!({"box":field})),
+        ("ref", "box", json!({"ref":"h"})),
+    ] {
+        let result = prepared(&[json!([
+            {"highlight":{"id":"h","target":{"box":field},"style":style}},
+            {"callout":{"id":"c","target":target,"text":"Save","side":"top-right"}}
+        ])])
+        .expect("prepared");
+        let (outer, radius, ..) = outline(&rects(&item(&result, "h")), 0x00FF_FFFF);
+        let to = leader(&item(&result, "c")).0[1];
+        // The leader ends on the corner's arc, not on the sharp corner of the bounds.
+        let centre = Vec2::new(outer.max().x - radius, outer.origin.y + radius);
+        let delta = to - centre;
+        assert!(
+            (delta.x.hypot(delta.y) - radius).abs() < 1e-3,
+            "{name}: {to:?} is off {outer:?} (r {radius})"
+        );
+        assert!(
+            delta.x >= -1e-3 && delta.y <= 1e-3,
+            "{name}: {to:?} inward of the corner"
+        );
+    }
+}
+
+#[test]
+fn a_mark_shortens_its_padding_rather_than_cross_another_mark() {
+    // Two 60x18 cells six canvas units apart: the default outline would reach into the other.
+    let result = prepared(&[json!([
+        {"highlight":{"id":"a","target":{"box":[100,100,60,18]},"style":"box"}},
+        {"highlight":{"id":"b","target":{"box":[166,100,60,18]},"style":"box"}}
+    ])])
+    .expect("prepared");
+    let (a, b) = (item(&result, "a").bounds, item(&result, "b").bounds);
+    assert!(!a.intersects(b), "{a:?} meets {b:?}");
+}
+
+/// Nine 60x18 cells on a 64x22 pitch: four canvas units between neighbours on every side.
+fn dense_cells() -> Vec<[f32; 4]> {
+    (-1..=1)
+        .flat_map(|row: i16| {
+            (-1..=1).map(move |col: i16| {
+                [
+                    664.0 + f32::from(col) * 64.0,
+                    340.0 + f32::from(row) * 22.0,
+                    60.0,
+                    18.0,
+                ]
+            })
+        })
+        .collect()
+}
+
+/// One 60x18 box mark, beside another `gap` canvas units to its right.
+fn pair(gap: f32) -> Item {
+    let result = prepared(&[json!([
+        {"highlight":{"id":"a","target":{"box":[100,100,60,18]},"style":"box"}},
+        {"highlight":{"id":"b","target":{"box":[160.0 + gap,100,60,18]},"style":"box"}}
+    ])])
+    .expect("prepared");
+    item(&result, "a")
+}
+
+#[test]
+fn a_shrinking_gap_shrinks_the_corner_before_it_squares_it() {
+    // Sweep the gap where the corner's growth runs out: the corner gives way smoothly and
+    // never snaps square as the padding jumps back.
+    let mut gap = 7.0;
+    let mut last = outline(&rects(&pair(gap)), 0x00FF_FFFF).1;
+    while gap > 4.5 {
+        gap -= 0.05;
+        let white = outline(&rects(&pair(gap)), 0x00FF_FFFF).1;
+        assert!(
+            white <= last + 1e-3,
+            "the corner grows as the {gap} gap shrinks"
+        );
+        assert!(
+            last - white < 0.15,
+            "the corner jumps at the {gap} gap: {last} to {white}"
+        );
+        last = white;
+    }
+    assert!(last > 2.5, "a corner is left at the floor: {last}");
+}
+
+#[test]
+fn diagonal_marks_at_four_units_keep_their_painted_outlines_apart() {
+    // Two cells of the 4-unit grid touching only at a corner: the gap on each axis is 4.
+    let result = prepared(&[json!([
+        {"highlight":{"id":"a","target":{"box":[600,318,60,18]},"style":"box"}},
+        {"highlight":{"id":"b","target":{"box":[664,340,60,18]},"style":"box"}}
+    ])])
+    .expect("prepared");
+    let (a, b) = (item(&result, "a"), item(&result, "b"));
+    assert!(
+        !a.bounds.intersects(b.bounds),
+        "{:?} meets {:?}",
+        a.bounds,
+        b.bounds
+    );
+    for (mark, target) in [
+        (a, [600.0, 318.0, 60.0, 18.0]),
+        (b, [664.0, 340.0, 60.0, 18.0]),
+    ] {
+        let drawn = rects(&mark);
+        assert!(clears(rect(target), outline(&drawn, 0x00FF_FFFF)));
+        assert!(clears(rect(target), outline(&drawn, MARK_RGB)));
+    }
+}
+
+#[test]
+fn a_mark_added_later_shrinks_an_earlier_mark_as_one_step_would() {
+    let a = json!([{"highlight":{"id":"a","target":{"box":[600,318,60,18]},"style":"box"}}]);
+    let b = json!([{"highlight":{"id":"b","target":{"box":[664,340,60,18]},"style":"box"}}]);
+    let incremental = prepared(&[a, b]).expect("prepared");
+    let together = prepared(&[json!([
+        {"highlight":{"id":"a","target":{"box":[600,318,60,18]},"style":"box"}},
+        {"highlight":{"id":"b","target":{"box":[664,340,60,18]},"style":"box"}}
+    ])])
+    .expect("prepared");
+    for name in ["a", "b"] {
+        assert_eq!(
+            item(&incremental, name).bounds,
+            item(&together, name).bounds,
+            "{name} does not see the other mark"
+        );
+    }
+}
+
+#[test]
+fn crowded_marks_keep_their_painted_strokes_apart_without_thinning() {
+    let cells = dense_cells();
+    let put: Vec<Value> = cells
+        .iter()
+        .enumerate()
+        .map(|(at, cell)| json!({"highlight":{"id":format!("h{at}"),"target":{"box":cell},"style":"box"}}))
+        .collect();
+    let result = prepared(&[json!(put)]).expect("prepared");
+    // Each mark's whole painted outline, the outer white edge, and its two tones.
+    let marks: Vec<(Rect, Drawn, Drawn)> = (0..cells.len())
+        .map(|at| {
+            let drawn = rects(&item(&result, &format!("h{at}")));
+            (
+                drawn
+                    .iter()
+                    .map(|(rect, ..)| *rect)
+                    .reduce(Rect::union)
+                    .expect("a painted outline"),
+                outline(&drawn, 0x00FF_FFFF),
+                outline(&drawn, MARK_RGB),
+            )
+        })
+        .collect();
+    for (at, (_, white, purple)) in marks.iter().enumerate() {
+        let target = rect(cells[at]);
+        assert!(clears(target, *white), "mark {at}'s edge covers it");
+        assert!(clears(target, *purple), "mark {at}'s stroke covers it");
+    }
+    for a in 0..marks.len() {
+        for b in a + 1..marks.len() {
+            assert!(
+                !marks[a].0.intersects(marks[b].0),
+                "marks {a} and {b} paint over each other: {:?} {:?}",
+                marks[a].0,
+                marks[b].0
+            );
+        }
+    }
+    // Crowding changes the corners only: both tones keep their designed widths.
+    assert_eq!(marks[4].1.3.expect("edge").1, 2.0);
+    assert_eq!(marks[4].2.3.expect("stroke").1, 1.0);
+}
+
+#[test]
+fn a_matching_pair_takes_one_short_identifier_on_both_sides() {
+    // Two documents side by side, each holding its copy of the same fact.
+    let left = [120.0, 300.0, 140.0, 18.0];
+    let right = [820.0, 300.0, 140.0, 18.0];
+    let result = prepared(&[json!([
+        {"callout":{"id":"left-label","target":{"box":left},"text":"A","side":"top"}},
+        {"callout":{"id":"right-label","target":{"box":right},"text":"A","side":"top"}}
+    ])])
+    .expect("both labels are admitted, with the same text");
+    for (id, own, other) in [("left-label", left, right), ("right-label", right, left)] {
+        let label = item(&result, id);
+        assert!(
+            label
+                .primitives
+                .iter()
+                .any(|prim| matches!(prim, Prim::Text { text, .. } if text.as_str() == "A")),
+            "{id} writes the shared identifier"
+        );
+        assert!(!label.bounds.intersects(rect(own)));
+        let (points, ..) = leader(&label);
+        let to = points[1];
+        // The leader ends on this document's field, not the other one's.
+        let near = |area: [f32; 4]| {
+            let area = rect(area);
+            to.x >= area.origin.x - 2.0
+                && to.x <= area.max().x + 2.0
+                && to.y >= area.origin.y - 2.0
+                && to.y <= area.max().y + 2.0
+        };
+        assert!(near(own), "{id} leads to its own field: {to:?}");
+        assert!(
+            !near(other),
+            "{id} does not lead to the other field: {to:?}"
+        );
+    }
+    assert_ne!(
+        item(&result, "left-label").bounds,
+        item(&result, "right-label").bounds
+    );
+}

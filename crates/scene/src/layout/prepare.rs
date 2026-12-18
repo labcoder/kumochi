@@ -8,7 +8,7 @@ use crate::{
     Begin, ErrorCode, GlobalBudget, Handle, Op, SceneEvent, SceneState, WireId,
     display::{DisplayList, Item, PaintWork, Prim, TextMeasure},
     geom::{Affine, Rect, Vec2},
-    record::{Anchor, Change, Color, Enter, KeyValue, Track},
+    record::{Anchor, Change, Color, Enter, HighlightStyle, KeyValue, Track},
     state::{object, work},
     theme::Theme,
     three::{
@@ -133,10 +133,19 @@ pub fn prepare(
             order.push(id.clone());
         }
     }
-    // A screen step lays every earlier label out again, so one over a new mark moves off it.
+    // A screen step lays every earlier label and outlined mark out again, so one over a new
+    // mark moves or shrinks off it. An arrow keeps its place, and a wash or bar is not an outline.
     if build.screen.is_some() {
         for (id, object) in &after.objects {
-            if matches!(&*object.source, Op::Callout(_)) && !sources.contains_key(id) {
+            let again = match &*object.source {
+                Op::Callout(_) => true,
+                Op::Highlight(highlight) => matches!(
+                    highlight.style,
+                    HighlightStyle::Box | HighlightStyle::Ring | HighlightStyle::Spotlight
+                ),
+                _ => false,
+            };
+            if again && !sources.contains_key(id) {
                 sources.insert(id.clone(), (object.item.handle, Arc::clone(&object.source)));
                 order.push(id.clone());
             }

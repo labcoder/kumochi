@@ -45,6 +45,8 @@ pub const ARROW_LENGTH: f32 = 48.0;
 pub const ARROW_HEAD: [f32; 2] = [9.0, 5.0];
 /// Space between a mark's outside and its label, in logical pixels [designer's number].
 pub const LABEL_GAP: f32 = 6.0;
+/// A label's leader stroke width, in logical pixels [placeholder].
+pub const LEADER_STROKE: f32 = 1.0;
 /// A label's inner padding, in logical pixels [placeholder].
 pub const LABEL_PAD: [f32; 2] = [8.0, 5.0];
 
