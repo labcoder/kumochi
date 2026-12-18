@@ -192,7 +192,7 @@ fn speech_fixture_refuses_the_real_leaf_under_a_foreign_parent() {
 
 #[cfg(speech_leaf_fixture)]
 #[test]
-#[ignore = "requires a separately authorized signed Dev fixture and private APFS scratch: see docs/development/mac-dev-bundle.md"]
+#[ignore = "requires authorization, a pinned signed nested Dev fixture (SIGNED_SPEECH_FIXTURE_BRAIN), and fresh private APFS scratch (SIGNED_SPEECH_FIXTURE_SCRATCH); run `cargo test --locked --offline -p kumochi-brain --features speech-leaf-fixture --test entry -- --ignored --exact speech_fixture_signed_nested_brain_round_trip --nocapture`"]
 fn speech_fixture_signed_nested_brain_round_trip() {
     use std::path::PathBuf;
     use std::process::Stdio;
