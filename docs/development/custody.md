@@ -112,9 +112,10 @@ stateDiagram-v2
   start another send until then. A lost pair releases its permits as refused, and a later `sent` or
   `unsent` for one changes nothing.
 - After erase or a delete, mount again: those vetoes forget every editor on what they cleared.
-- Apply a conditional write only while the field is still at its source. The box's clear also lands on a
-  field typed on since the press while it still begins with the sent words: it takes those off and keeps
-  the rest. Otherwise the field declines.
+- Apply a conditional write only while the field is still at its source. A box's clear also lands on a
+  field typed on since the press: one emptied after that source and retyped keeps the new draft whole;
+  otherwise, while it still begins with the sent words, the clear takes those off and keeps the rest.
+  Any other field declines.
 - Post a `Resume` for a `Ticket` only from the editor that pressed, with its current source and words.
 - Every `enter` is answered. The pump answers one for a visit that isn't current as `Stale`, and the view
   answers one it has no visit to post with the same way; a refused box enters again as its host's next visit

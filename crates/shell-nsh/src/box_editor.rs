@@ -35,6 +35,9 @@ pub(crate) struct BoxEditor {
     id: Stored<Option<EditorId>>,
     /// Custody's source for the field, once `Entered` said it.
     at: Stored<Option<Source>>,
+    /// The source of the last edit that emptied the field: an erase after a clear's `if_at` and
+    /// before a new draft proves that draft a rewrite, not the sent words plus an append.
+    erased: Stored<Option<Source>>,
     /// The slot and pane the current editor entered with.
     entered: Stored<Option<(SlotKey, Pane)>>,
     post: Stored<Option<Post>>,
@@ -238,14 +241,16 @@ impl BoxEditor {
                 stored(None),
                 stored(None),
                 stored(None),
+                stored(None),
             )
         });
-        let (draft, phase, id, at, entered, post) = make;
+        let (draft, phase, id, at, erased, entered, post) = make;
         Self {
             draft,
             phase,
             id,
             at,
+            erased,
             entered,
             post,
             editors,
@@ -307,6 +312,7 @@ impl BoxEditor {
         });
         self.id.replace(Some(id));
         self.at.replace(None);
+        self.erased.replace(None);
         self.draft.set(String::new());
         self.phase.set(Phase::Waiting);
         let post = self.post.with(|post| post.clone());
@@ -380,19 +386,24 @@ impl BoxEditor {
         };
         let answer = match (write.if_at, sent) {
             (Some(cond), Some(sent)) if cond != at => {
-                // shortcut: a rewrite that begins with the sent words loses them (sent "a", the
-                // field retyped as "apple" keeps "pple"); track the edit's span if that bites.
-                match self
-                    .draft
-                    .with_untracked(|d| d.strip_prefix(sent).map(str::to_owned))
-                {
-                    Some(rest) => {
-                        let rest = rest.trim_start().to_owned();
-                        let edits = u32::from(!rest.is_empty());
-                        self.draft.set(rest);
-                        Answer::Applied(Source { edits, ..fresh })
+                if self.rewritten_since(cond) {
+                    Answer::Applied(Source { edits: 1, ..fresh })
+                } else {
+                    // shortcut: a rewrite typed without an observed erase (select all, then
+                    // type) begins with the sent words and loses them (sent "a", the field
+                    // retyped as "apple" keeps "pple"); track the edit's span if that bites.
+                    match self
+                        .draft
+                        .with_untracked(|d| d.strip_prefix(sent).map(str::to_owned))
+                    {
+                        Some(rest) => {
+                            let rest = rest.trim_start().to_owned();
+                            let edits = u32::from(!rest.is_empty());
+                            self.draft.set(rest);
+                            Answer::Applied(Source { edits, ..fresh })
+                        }
+                        None => Answer::Declined(at),
                     }
-                    None => Answer::Declined(at),
                 }
             }
             (Some(cond), None) if cond != at => Answer::Declined(at),
@@ -416,13 +427,30 @@ impl BoxEditor {
         if self.phase.get_untracked() != Phase::Writes || self.draft.with_untracked(|d| d == text) {
             return false;
         }
-        self.at.with(|at| {
+        let at = self.at.with(|at| {
             if let Some(at) = at {
                 at.edits += 1;
             }
+            *at
         });
+        if text.is_empty()
+            && let Some(at) = at
+        {
+            self.erased.replace(Some(at));
+        }
         self.draft.set(text.to_owned());
         true
+    }
+
+    /// Whether the field was emptied after `clear`'s source and filled since, so it holds a
+    /// replacement draft rather than the sent words with an append.
+    fn rewritten_since(self, clear: Source) -> bool {
+        !self.draft.with_untracked(String::is_empty)
+            && self.erased.get().is_some_and(|erased| {
+                erased.editor == clear.editor
+                    && erased.basis == clear.basis
+                    && erased.edits > clear.edits
+            })
     }
 
     /// Enter or Send, with words.
