@@ -3454,8 +3454,10 @@ keeps the saved choice. A disconnect drops that line and any refusal with the vi
 revoke and refresh steps aren't run: no notice or marks show here, and a hold's `Begin` and
 release read the choice in flight. The visible and accessible switch description and Welcome's
 shortcut step read the same disclosure from `PrivacyDisplay`.
-The pump checks for an admitted drawing owner and a wired input counter, not merely a wired
-keyboard or a live screen offer. Without both, no shortcut screenshot can be taken or sent in
+The pump checks for an admitted drawing owner and a counter for an implemented screen release,
+not merely a wired keyboard, paint clock or live screen offer. Windows uses its input counter;
+Mac retains its paint clock but has no release counter until its screen watch is implemented.
+Without both, no shortcut screenshot can be taken or sent in
 this session; the saved choice may apply after a restart. With both, the copy describes what an
 eligible default hold may send and notes that the local Claude Code process may keep a copy.
 This does not grant capture: the hold still needs its setting, recipient, cover and watch checks.

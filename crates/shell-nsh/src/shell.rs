@@ -1032,7 +1032,7 @@ impl Shell {
             watch: None,
             display: None,
             watch_failed: false,
-            counter: Os::INPUT_COUNTER,
+            counter: Os::RELEASE_COUNTER,
             drawable: Backdrop::Solid,
             owed: Vec::new(),
             chat,
