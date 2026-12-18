@@ -207,6 +207,103 @@ fn a_clear_takes_only_the_sent_words_off_the_field() {
     }
 }
 
+/// A draft erased and retyped before the sent clear lands is kept whole, whether or not it still
+/// begins with the sent words: the clear takes off sent words, not the new draft. A refusal's
+/// refill then declines, and the sent words wait as the slot's unsent item. Mutation: strip the
+/// sent prefix whatever the field did before it.
+#[test]
+fn a_clear_keeps_a_draft_retyped_after_an_erase() {
+    for retyped in ["apple", "a"] {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let mut desk = Desk::new();
+        let field = desk.mount();
+        desk.show(field, 0);
+        assert!(field.edited("a"));
+        field.press();
+        desk.settle();
+        let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+            panic!("the press sends");
+        };
+        assert!(field.edited(""));
+        assert!(field.edited(retyped));
+        let clear = desk
+            .custody
+            .sent(permit, 1, "a".into())
+            .clear
+            .expect("the field is cleared");
+        let basis = clear.generation;
+        let told = BoxTold::Clear {
+            write: clear,
+            sent: "a".into(),
+        };
+        assert_eq!(desk.editors.told(told), None);
+        assert_eq!(field.draft.get_untracked(), retyped, "{retyped}");
+        {
+            let posted = desk.posted.borrow();
+            assert_eq!(posted.len(), 1, "{retyped}: one answer");
+            let BoxInput::Answered {
+                answer: Answer::Applied(at),
+                ..
+            } = &posted[0]
+            else {
+                panic!("{retyped}: applied: {posted:?}");
+            };
+            assert_eq!((at.basis, at.edits), (basis, 1), "{retyped}");
+        }
+        assert!(desk.pressed.is_empty(), "{retyped}: no automatic press");
+        desk.settle();
+        let home = desk.custody.heard(Heard::Refused {
+            pair: PAIR,
+            turn: 1,
+            target: Some(ThreadId(1)),
+        });
+        let [
+            Told::Home {
+                write: Some(write), ..
+            },
+        ] = home.as_slice()
+        else {
+            panic!("{retyped}: the words come home through the field: {home:?}");
+        };
+        assert_eq!(desk.editors.told(BoxTold::Write(write.clone())), None);
+        assert_eq!(field.draft.get_untracked(), retyped, "{retyped}");
+        desk.settle();
+        assert_eq!(desk.custody.held(SlotKey::Kumo), Some(Why::NotSent));
+    }
+}
+
+/// An erase before the press is no proof the draft after it was retyped: the clear still takes
+/// only the sent words off an append. Mutation: read any earlier erase as a rewrite.
+#[test]
+fn an_erase_before_the_press_leaves_an_appended_draft_to_the_clear() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let mut desk = Desk::new();
+    let field = desk.mount();
+    desk.show(field, 0);
+    assert!(field.edited("a"));
+    assert!(field.edited(""));
+    assert!(field.edited("a"));
+    field.press();
+    desk.settle();
+    let Pressed::Send(permit) = desk.decide(Admission::Proceed) else {
+        panic!("the press sends");
+    };
+    assert!(field.edited("apple"));
+    let clear = desk
+        .custody
+        .sent(permit, 1, "a".into())
+        .clear
+        .expect("the field is cleared");
+    let told = BoxTold::Clear {
+        write: clear,
+        sent: "a".into(),
+    };
+    assert_eq!(desk.editors.told(told), None);
+    assert_eq!(field.draft.get_untracked(), "pple");
+}
+
 /// A ticket resumes the box that pressed and no other: a box that mounted since posts nothing.
 /// Mutation: resume whichever box writes.
 #[test]

@@ -2140,9 +2140,9 @@ sequenceDiagram
   another control keeps it).
 - **Custody.** Each press carries the source it was made at, never the words a native submit
   reported, so custody refuses a stale press, and a write applies only while the field is still
-  at its `if_at`. A sent press's clear takes only the sent words, keeping anything typed after
-  them. Words that come home show in an untouched box, or else as the slot's "Not sent" item with
-  Restore.
+  at its `if_at`. A sent press's clear keeps a draft retyped after an observed erase whole;
+  otherwise it takes only the sent words off a field that still begins with them. Words that
+  come home show in an untouched box, or else as the slot's "Not sent" item with Restore.
 - **Over speech.** A press only queued speech keeps out cuts it, as a hold does (the hold owner's
   "Hold over speech"), and waits on that run's drain as a `DrainSend`, which carries its permit
   and the pressed words, so those words go when the pair takes turns even after an edit; only the
