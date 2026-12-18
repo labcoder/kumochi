@@ -9,7 +9,7 @@ use kumochi_scene::{
     record::{Others, ScreenDisplay, Surface},
 };
 
-use super::{Frames, Presenter, paint::Slot};
+use super::{Frames, Presenter, paint::Slot, preview::restage_preview};
 
 type Obstacle = (CardRect, CardBand);
 
@@ -262,6 +262,7 @@ impl Presenter {
         let mut frames = self.frames.borrow_mut();
         // A frozen picture keeps its pose on the old stage: it goes rather than show displaced.
         frames.discard_retirement();
+        restage_preview(self.preview.as_mut(), stage, &mut frames);
         let mut older = [None; MAX_VISIBLE_SCENES];
         for (index, (id, scene)) in self.scenes.iter_mut().enumerate() {
             let begin = scene.state.view().header();

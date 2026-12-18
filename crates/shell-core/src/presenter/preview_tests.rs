@@ -1,10 +1,17 @@
 use std::{sync::atomic::Ordering, time::Instant};
 
 use kumochi_protocol::message::{DataToShell, MAX_VISIBLE_SCENES, SceneId, ThreadId};
-use kumochi_scene::{SceneEvent, deferred::Deferred, limits::MAX_RESIDENT_BYTES, record::Surface};
+use kumochi_scene::{
+    SceneEvent,
+    deferred::Deferred,
+    geom::{Rect, Vec2},
+    limits::MAX_RESIDENT_BYTES,
+    record::Surface,
+};
 
 use super::super::fixture::{self, LIVE, Shaper};
 use super::super::snapshot::Source;
+use super::super::tests::painted_rects;
 use super::*;
 use crate::threads::DrawingKey;
 
@@ -192,4 +199,60 @@ fn a_frozen_picture_refuses_a_stored_drawing() {
         presenter.show_preview(stored()).err(),
         Some(PreviewRefused::Busy)
     );
+}
+
+fn next_stage() -> Rect {
+    Rect {
+        origin: Vec2::new(30.0, 40.0),
+        size: Vec2::new(600.0, 400.0),
+    }
+}
+
+/// The still a preview paints when its host was on `stage` before its replay ran.
+fn shown_on(stage: Rect, now: Instant) -> Vec<Rect> {
+    let (mut presenter, _) = fixture::live();
+    assert!(presenter.set_stage(stage), "the host's first stage");
+    let job = fixture::recovery(presenter.show_preview(stored()).expect("idle"));
+    presenter
+        .completed(job.run(&mut Shaper), now)
+        .expect("the replay answers");
+    presenter.frames.borrow_mut().shown = true;
+    assert!(visible(&mut presenter, now));
+    painted_rects(&presenter)
+}
+
+/// A shown still follows the host's stage: the moved pose repaints at once, exactly where a replay
+/// shown on that stage would put it. Mutations: leave the still out of `set_stage`; forget its
+/// frame's re-place.
+#[test]
+fn a_shown_preview_moves_onto_the_new_stage() {
+    let (mut presenter, now) = shown();
+    presenter.frames.borrow_mut().shown = true;
+    assert!(visible(&mut presenter, now));
+    let before = painted_rects(&presenter);
+    assert_eq!(before.len(), 1, "one still");
+
+    let stage = next_stage();
+    assert!(presenter.set_stage(stage), "the stage changed");
+    let (sample, effects) = presenter.sample_at(now).expect("a sample");
+    assert!(effects.is_empty(), "nothing reaches the brain");
+    assert!(sample.changed, "the moved still repaints");
+    let after = painted_rects(&presenter);
+    assert_ne!(after, before, "the still moved off the old stage");
+    assert_eq!(after, shown_on(stage, now), "placed as shown there");
+}
+
+/// A stage change while the replay still runs lands the still on the latest stage.
+#[test]
+fn a_stage_change_during_recovery_places_the_still_on_the_latest_stage() {
+    let (mut presenter, now) = fixture::live();
+    let job = fixture::recovery(presenter.show_preview(stored()).expect("idle"));
+    let stage = next_stage();
+    assert!(presenter.set_stage(stage), "the stage changed");
+    presenter
+        .completed(job.run(&mut Shaper), now)
+        .expect("the replay answers");
+    presenter.frames.borrow_mut().shown = true;
+    assert!(visible(&mut presenter, now));
+    assert_eq!(painted_rects(&presenter), shown_on(stage, now));
 }

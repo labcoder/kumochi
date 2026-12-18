@@ -75,7 +75,7 @@ fn bound_everywhere(presenter: &Presenter) -> bool {
     bound_item_counts(presenter).is_some()
 }
 
-fn painted_rects(presenter: &Presenter) -> Vec<kumochi_scene::geom::Rect> {
+pub(super) fn painted_rects(presenter: &Presenter) -> Vec<kumochi_scene::geom::Rect> {
     use kumochi_scene::display::Prim;
     let mut rects = Vec::new();
     assert!(!presenter.frames.borrow().paint(|frame, _| {
