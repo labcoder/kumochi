@@ -86,7 +86,9 @@ while you're in another app. In the installed Mac app, **Allow** and **Open Sett
 Input Monitoring in System Settings. If Kumochi isn't listed, drag the **Drag Kumochi** tile from
 the small panel into the list, or use **+** to add the app. Turn on the switch yourself; a drag
 doesn't grant access. The row also offers **Ask macOS instead** while the system can still show
-its prompt. **Not now** ends the attempt. The panel follows System Settings while it is in front,
+its prompt. If Kumochi couldn't check the grant, the row offers **Open Settings** and
+**Check again**, which only rereads it. **Not now** ends the attempt. The panel follows System
+Settings while it is in front,
 or hides during movement with Reduce Motion. If you turn it on while Kumochi runs, the row asks
 you to quit and reopen Kumochi to use it.
 While Kumochi reconnects to its background process, the row's buttons wait.

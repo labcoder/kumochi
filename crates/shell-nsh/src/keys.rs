@@ -368,6 +368,7 @@ pub(crate) mod tests {
     use kumochi_shell_core::input::{Edge, Event, Key};
     use kumochi_shell_core::link::LinkHandle;
     use kumochi_shell_core::platform::delivery::EventTime;
+    use kumochi_shell_core::platform::microphone::MicError;
     use kumochi_shell_core::voice::gates::CutView;
 
     use super::{ChordKeys, Delivered, Hold, Legacy};
@@ -573,5 +574,59 @@ pub(crate) mod tests {
         assert_eq!(lost.get(), 1, "the chord's failed send lost it");
         hold.lose();
         assert_eq!(lost.get(), 1);
+    }
+
+    /// A hold recognized on a live route has armed a generation and taken the talk Esc; losing
+    /// the route retires that generation before a start can claim it, gives the Esc back and
+    /// leaves nothing for later keys. Mutation: lose the route without cancelling the armed
+    /// generation.
+    #[test]
+    fn losing_keys_retires_a_recognized_but_unstarted_hold() {
+        let (hold, heard) = wired(ready());
+        let keys = Fake { refuse: false };
+        let due = chord(&hold, &keys, Edge::Down, Instant::now()).expect("a deadline");
+        deliver(&hold, &keys, Event::Deadline, due);
+        let generation = told(&heard)
+            .into_iter()
+            .find_map(|told| match told {
+                NativeEvent::Hold {
+                    key: HoldKey::Recognized { generation, .. },
+                    ..
+                } => Some(generation.expect("a recognized hold's generation")),
+                _ => None,
+            })
+            .expect("a recognized hold");
+        assert!(hold.talk_held(), "the recognized hold took the talk Esc");
+        assert!(!generation.retired(), "armed, not yet started");
+
+        hold.lose();
+
+        assert!(
+            generation.retired(),
+            "retired before a start could claim it"
+        );
+        assert_eq!(generation.reserve().map(|_| ()), Err(MicError::Stale));
+        assert!(!hold.talk_held(), "the talk Esc went back with the hold");
+        assert_eq!(hold.next_stamp(), None, "no later keys get a stamp");
+        let late = deliver(
+            &hold,
+            &keys,
+            Event::Key {
+                key: Key::ChordFirst,
+                edge: Edge::Up,
+            },
+            due,
+        );
+        assert_eq!(
+            (late.deadline, late.open_input),
+            (None, None),
+            "a late release tells nothing"
+        );
+        assert_eq!(
+            chord(&hold, &keys, Edge::Down, due),
+            None,
+            "a fresh chord arms nothing"
+        );
+        assert!(told(&heard).is_empty(), "the lost hold told nothing more");
     }
 }
