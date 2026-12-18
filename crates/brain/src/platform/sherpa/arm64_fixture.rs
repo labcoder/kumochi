@@ -9,6 +9,7 @@ use std::os::unix::{
 use std::path::{Path, PathBuf};
 
 use kumochi_protocol::voice::NativeFile;
+use kumochi_protocol::voice::mac_arm64::{ORT, SHERPA};
 use kumochi_storage::{
     Seal, create_private_dir, create_private_file, hold_private_chain, keep_sealed, open_sealed,
     remove_private_tree, seal_and_publish,
@@ -17,16 +18,6 @@ use kumochi_storage::{
 use super::super::library::{Library, PinError, check_pin};
 use super::{Fns, NativeError, telemetry, untrusted};
 
-const ORT: NativeFile = NativeFile {
-    name: "libonnxruntime.dylib",
-    bytes: 28_775_120,
-    sha256: "3567d114f7299d559993e536d605a6f46d7bc9d2542004accc80ee9bf5457f0b",
-};
-const SHERPA: NativeFile = NativeFile {
-    name: "libsherpa-onnx-c-api.dylib",
-    bytes: 4_133_440,
-    sha256: "c22f53f3c16c077e0ce0f31eca4a6637c86bf842bed67769d6d5a99ebafab340",
-};
 const TEST: &str =
     "platform::sherpa::arm64_fixture::pinned_arm64_speech_abi_loads_from_a_private_stage";
 

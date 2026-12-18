@@ -2,6 +2,8 @@
 //! the size and SHA-256 it must have. The brain downloads and checks against this table, and
 //! `cargo xtask voice-assets` links dev copies from it; nothing else lists these files.
 
+pub mod mac_arm64;
+
 use serde::{Deserialize, Serialize};
 
 /// One of the parts a user installs separately. Append only: the tags travel.
