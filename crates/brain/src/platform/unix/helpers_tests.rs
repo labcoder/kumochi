@@ -4,9 +4,8 @@
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read as _};
 use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -17,11 +16,20 @@ use crate::startup::parent_bound::gate::admitting;
 use crate::startup::parent_bound::{HelpersGate, joined};
 use crate::test_support::Scratch;
 
+#[path = "../../../../../tests/support/mac_group.rs"]
+mod mac_group;
+use mac_group::Group;
+
 const BOUND: Duration = Duration::from_secs(10);
 const SPEECH: &str = crate::SPEECH_WORKER;
 const BRAIN: &str = "KUMOCHI_HELPERS_TEST_BRAIN";
 const HERE: &str = "platform::unix::process::helpers_tests::";
 const RETRY: Duration = Duration::from_millis(20);
+const ADMIT: &str = concat!(
+    "printf '\\0010123456789abcdef' >&3\n",
+    "/bin/dd bs=1 count=122 <&3 >/dev/null 2>/dev/null || exit 1\n",
+    "printf '\\003' >&3\n",
+);
 
 /// The lock file and an executable leaf image in a fresh scratch folder.
 fn fixture(label: &str, leaf: &str) -> (Scratch, PathBuf, PathBuf) {
@@ -106,12 +114,7 @@ fn an_admitted_job_starts_only_its_own_image_in_a_leaf_role() {
 fn a_leaf_can_acknowledge_and_then_observe_framing_eof() {
     let (_scratch, path, image) = fixture(
         "helpers-admission",
-        concat!(
-            "printf '\\0010123456789abcdef' >&3\n",
-            "/bin/dd bs=1 count=122 <&3 >/dev/null 2>/dev/null || exit 1\n",
-            "printf '\\003' >&3\n",
-            "if ! read line; then printf 'eof'; fi\n",
-        ),
+        &format!("{ADMIT}if ! read line; then printf 'eof'; fi\n"),
     );
     let job = Job::admitted(held(&path), image.clone(), LeafLaunch::fixture()).unwrap();
     let (mut helper, super::ChildPipes { stdin, mut stdout }) =
@@ -127,6 +130,39 @@ fn a_leaf_can_acknowledge_and_then_observe_framing_eof() {
     let mut sent = String::new();
     stdout.read_to_string(&mut sent).unwrap();
     assert_eq!((helper.exit_code().unwrap(), sent.as_str()), (0, "eof"));
+}
+
+#[cfg(speech_leaf_fixture)]
+#[tokio::test]
+async fn speech_fixture_confirms_loss_without_launching_a_replacement() {
+    use crate::speech::{Generation, SpeechError, SpeechSupervisor};
+
+    let (_scratch, path, image) = fixture(
+        "single-speech-leaf",
+        &format!(
+            "printf 'start\\n' >> \"${{0%/*}}/starts\"\n{ADMIT}/bin/dd bs=1 count=1 >/dev/null 2>/dev/null\nexit 1\n"
+        ),
+    );
+    let job = Arc::new(Job::admitted(held(&path), image.clone(), LeafLaunch::fixture()).unwrap());
+    let speech = SpeechSupervisor::start_once(image.clone(), Arc::clone(&job)).unwrap();
+    let mut exits = speech.exits();
+    let second = || Job::spawn_piped(&image, SPEECH, &[&job]).map(drop);
+    assert_eq!(second().unwrap_err().kind(), ErrorKind::Other);
+    assert!(matches!(
+        speech.unload_owned(Generation(0)).await,
+        Err(SpeechError::WorkerLost)
+    ));
+    let exit = tokio::time::timeout(BOUND, exits.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((exit.generation, exit.confirmed), (Generation(0), true));
+    assert_eq!(second().unwrap_err().kind(), ErrorKind::Other);
+    assert_eq!(
+        std::fs::read_to_string(image.with_file_name("starts")).unwrap(),
+        "start\n"
+    );
+    job.all_reaped().unwrap();
 }
 
 #[tokio::test]
@@ -179,51 +215,26 @@ fn brain_child(scratch: &Path) {
     std::process::exit(0);
 }
 
-/// The brain stand-in's own process group. Its leader stays an unreaped zombie until the group
-/// is ended, so the group's id can't be reused: a signal to it reaches only the stand-in's leaf.
-struct Group(Child);
-
-impl Group {
-    fn id(&self) -> libc::pid_t {
-        libc::pid_t::try_from(self.0.id()).expect("a pid fits")
-    }
-}
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        // SAFETY: a signal to the group whose leader this test still holds unreaped.
-        unsafe { libc::kill(-self.id(), libc::SIGKILL) };
-        self.0.wait().ok();
-    }
-}
-
 /// Runs the brain stand-in in a group of its own and returns once it has exited, unreaped, with
 /// its leaf's pid.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the brain stand-in is spawned under the shared spawn lock"
-)]
 fn run_brain(test: &str, scratch: &Path) -> (Group, libc::pid_t) {
     let spawning = crate::platform::spawn_lock();
-    let child = Command::new(std::env::current_exe().expect("the test binary"))
+    let mut command = Command::new(std::env::current_exe().expect("the test binary"));
+    command
         .args(["--exact", &format!("{HERE}{test}"), "--nocapture"])
         .env(BRAIN, scratch)
-        .process_group(0)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the brain stand-in");
+        .stderr(Stdio::null());
+    let (group, stdout, _) = Group::spawn(&mut command).expect("the brain stand-in");
     drop(spawning);
-    let mut group = Group(child);
     let mut out = String::new();
-    group
-        .0
-        .stdout
-        .take()
-        .expect("its output")
+    stdout
+        .expect("the output")
         .read_to_string(&mut out)
         .expect("read to its end");
-    assert!(exited_within(group.0.id(), BOUND), "the stand-in exited");
+    group
+        .observe_exit(Instant::now() + BOUND)
+        .expect("the stand-in exited");
     let leaf = out
         .lines()
         .find_map(|line| line.strip_prefix("leaf="))
@@ -245,7 +256,7 @@ fn state(pid: libc::pid_t) -> Option<(u32, u32)> {
 
 /// Whether `pid` is seen in `group` with a status `wanted` accepts within the bound.
 fn seen_within(pid: libc::pid_t, group: &Group, wanted: impl Fn(u32) -> bool) -> bool {
-    let group = u32::try_from(group.id()).expect("a positive group");
+    let group = group.id().as_raw_nonzero().get().unsigned_abs();
     let by = Instant::now() + BOUND;
     while Instant::now() < by {
         if let Some((status, pgid)) = state(pid)
@@ -297,6 +308,31 @@ fn a_leaf_keeps_the_lock_after_its_brain_is_gone_running_or_stopped() {
         assert!(kept, "{label}: the leaf still holds the lock");
         assert!(freed, "{label}: its end frees the lock");
     }
+}
+
+#[test]
+fn speech_fixture_rejects_a_late_zero_and_stops_its_lock_holder() {
+    let (scratch, path, _) = fixture("speech-fixture-late-leader", STOPPING);
+    let (mut group, pid) = run_brain(
+        "a_leaf_keeps_the_lock_after_its_brain_is_gone_running_or_stopped",
+        scratch.dir(),
+    );
+    assert!(seen_within(pid, &group, |status| status == libc::SSTOP));
+    assert!(
+        busy(&path),
+        "the stopped leaf still holds the actual job lock"
+    );
+    assert_eq!(
+        group
+            .finish(Instant::now(), || Ok(()))
+            .expect_err("a late zero is not success")
+            .kind(),
+        ErrorKind::TimedOut,
+    );
+    assert!(
+        frees_within(&path, BOUND),
+        "the owned-group fallback freed the stopped leaf's lock"
+    );
 }
 
 /// A held lock whose descriptor can't be kept fails the admission and frees the lock at once,

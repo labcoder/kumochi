@@ -57,7 +57,14 @@ fn only_the_first_flag_selects_a_route() {
         (&["--screen"], Route::Screen),
         (&["--screen", "--parent-bound"], Route::Screen),
         (&["--speech"], Route::Speech),
-        (&["--speech", "--parent-bound"], Route::Speech),
+        (
+            &["--speech", "--parent-bound"],
+            if cfg!(speech_leaf_fixture) {
+                Route::BadArguments
+            } else {
+                Route::Speech
+            },
+        ),
         (&["--voice"], Route::Voice),
         (&["--mcp-bridge"], Route::Bridge(String::new())),
         (
@@ -202,7 +209,14 @@ fn non_unicode_arguments_follow_the_same_position_rules_without_panicking() {
             Route::Bridge(launch.to_owned()),
         ),
         (vec!["--screen".into(), invalid()], Route::Screen),
-        (vec!["--speech".into(), invalid()], Route::Speech),
+        (
+            vec!["--speech".into(), invalid()],
+            if cfg!(speech_leaf_fixture) {
+                Route::BadArguments
+            } else {
+                Route::Speech
+            },
+        ),
         (
             vec!["--image-check".into(), invalid()],
             Route::Diagnostic(DevCheck::Image),

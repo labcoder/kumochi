@@ -120,13 +120,19 @@ impl ParentWatch {
 }
 
 /// Only the admitting thread reads this queue; the lifetime watch cannot drain its evidence.
-#[cfg_attr(not(test), expect(dead_code, reason = "leaf entry stays dormant"))]
+#[cfg_attr(
+    not(any(test, speech_leaf_fixture)),
+    expect(dead_code, reason = "leaf entry stays dormant")
+)]
 pub(super) struct DecisionWatch {
     pid: u32,
     queue: OwnedFd,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "leaf entry stays dormant"))]
+#[cfg_attr(
+    not(any(test, speech_leaf_fixture)),
+    expect(dead_code, reason = "leaf entry stays dormant")
+)]
 impl DecisionWatch {
     pub(super) fn arm() -> Result<(Self, ParentWatch), Unconfirmed> {
         let pid = parent_id();

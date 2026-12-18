@@ -17,7 +17,7 @@ pub(super) mod credential;
 pub(super) mod held_store;
 pub(super) mod instance;
 #[cfg_attr(
-    not(test),
+    not(any(test, speech_leaf_fixture)),
     expect(
         dead_code,
         reason = "Mac leaf routes stay dormant until the signed composition passes"
@@ -35,6 +35,8 @@ pub(super) mod log;
 )]
 pub(super) mod parent;
 pub(super) mod settings;
+#[cfg(speech_leaf_fixture)]
+pub mod speech_fixture;
 
 /// Parent-bound is the one launch with an adapter here: a private process group and the
 /// original-parent watch, on every build.

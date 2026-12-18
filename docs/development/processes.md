@@ -178,8 +178,19 @@ only a confirmed exit permits a replacement, and retirement can end a child duri
 When Darwin refuses a receive-timeout change after the peer closes, a nonblocking read can still
 take the queued ACK or observe EOF without extending the deadline.
 The admission socket closes before the first request, so the framing pipes keep their EOF
-behavior. Windows continues to admit workers through its Job Object. No Mac worker route uses
-the seat yet; signed composition must pass before activation. A stopped leaf still cannot run its watch.
+behavior. Windows continues to admit workers through its Job Object. No shipping Mac route
+uses the seat. A stopped leaf still cannot run its watch.
+
+The [optional Dev speech fixture](mac-dev-bundle.md#dormant-speech-leaf-check) watches its
+actual driver, takes the one commit claim and consumes it into a fresh `LeafLaunch`. It uses
+the same helpers gate and job restricted to its own image, but only takes a new lock file
+under a private, held scratch folder. It never opens the profile, inherited shell pair or
+credential store. The fixture refuses any further job launch before starting the supervisor
+loop, and pins the unload to the original generation; shipping supervisors still recover as
+before. The executable takes fd 3 only; the platform retains the seat while serving
+the single framed reply, and the inherited lock stays on fd 4. Success requires both a typed
+reply and a confirmed reap after the gate stops. The real-pair test separately compares the
+greeting's reserved incarnation to the launch returned by the normal root.
 
 ### The helpers lock
 
@@ -211,7 +222,7 @@ unavailable, not that a leaf is alive.
   claiming one at a time. A busy lock doesn't stop the brain: chat works, helpers are
   unavailable, and the log says the lock is held. Only a busy lock is retried: any other failure
   to take or keep it closes the file, which frees the lock, leaves helpers unavailable for this
-  start, and drops every registered start unrun. No feature registers a start yet.
+  start, and drops every registered start unrun. No shipping feature registers a start yet.
 - **Teardown.** Settlement stops the gate, waiting for no lock but the gate's own: the job
   refuses new workers, so a start already running can start none, and no new start is claimed.
   Those not yet claimed are dropped unrun on the gate's thread, never on the dispatcher. It then retires the leaves off the dispatcher beside the runtime's drains, until

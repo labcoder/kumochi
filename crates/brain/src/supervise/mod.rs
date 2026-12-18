@@ -38,7 +38,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use self::wire::Frame;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, test, speech_leaf_fixture))]
 pub(crate) use self::wire::write_message;
 pub(crate) use self::wire::{Assembly, Reassembly, Zeroed, read_request, write_sized};
 use crate::platform::{Container, Helper, Job};
@@ -468,7 +468,21 @@ pub(crate) fn start_with_limit<K: Kind>(
     container: Option<Arc<Container>>,
     limit: Option<Arc<Job>>,
 ) -> io::Result<Handle<K>> {
-    let spawn = move || Worker::<K>::spawn(&exe, &jobs, container.as_deref(), limit.clone());
+    supervise(move || Worker::spawn(&exe, &jobs, container.as_deref(), limit.clone()))
+}
+
+#[cfg(speech_leaf_fixture)]
+pub(crate) fn start_once<K: Kind>(exe: PathBuf, job: Arc<Job>) -> io::Result<Handle<K>> {
+    supervise(move || {
+        let started = Worker::spawn(&exe, &job, None, None);
+        job.refuse();
+        started
+    })
+}
+
+fn supervise<K: Kind>(
+    spawn: impl Fn() -> Result<Worker<K>, SpawnFailure> + Clone + Send + 'static,
+) -> io::Result<Handle<K>> {
     let worker = spawn().map_err(|failure| match failure {
         SpawnFailure::Failed(error) => error,
         SpawnFailure::ExitUnconfirmed => io::Error::other("worker exit unconfirmed"),

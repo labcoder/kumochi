@@ -32,6 +32,8 @@ enum Route {
     Bridge(String),
     Screen,
     Speech,
+    #[cfg(speech_leaf_fixture)]
+    SpeechLeafCheck(std::path::PathBuf),
     Voice,
     Diagnostic(DevCheck),
 }
@@ -58,7 +60,20 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
                 .unwrap_or_default(),
         ),
         Some(arg) if arg == SCREEN_WORKER => Route::Screen,
-        Some(arg) if arg == SPEECH_WORKER => Route::Speech,
+        Some(arg) if arg == SPEECH_WORKER => {
+            if cfg!(speech_leaf_fixture) && args.next().is_some() {
+                Route::BadArguments
+            } else {
+                Route::Speech
+            }
+        }
+        #[cfg(speech_leaf_fixture)]
+        Some(arg) if arg == kumochi_brain::platform::speech_fixture::CHECK_ARG => {
+            match args.next() {
+                Some(path) if args.next().is_none() => Route::SpeechLeafCheck(path.into()),
+                _ => Route::BadArguments,
+            }
+        }
         Some(arg) if arg == VOICE_WORKER => Route::Voice,
         Some(arg) if arg == constants::IMAGE_CHECK_ARG => Route::Diagnostic(DevCheck::Image),
         Some(arg) if arg == constants::IMAGE_DIAGNOSTIC_ARG => {
@@ -145,6 +160,10 @@ fn main() -> ExitCode {
     };
     match route {
         Route::BadArguments => ExitCode::from(BAD_ARGUMENTS),
+        #[cfg(speech_leaf_fixture)]
+        Route::Speech => ExitCode::from(platform::speech_leaf()),
+        #[cfg(speech_leaf_fixture)]
+        Route::SpeechLeafCheck(path) => ExitCode::from(speech_leaf_check(&path)),
         _ if !supports(mode) => ExitCode::from(UNAVAILABLE),
         Route::ParentBound(start) => ExitCode::from(parent_bound(start)),
         Route::Detached => run_detached(),
@@ -165,6 +184,7 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        #[cfg(not(speech_leaf_fixture))]
         Route::Speech => {
             if logging::init(constants::SPEECH_LOG).is_err() {
                 return ExitCode::FAILURE;
@@ -183,6 +203,28 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Route::Diagnostic(diagnostic) => run_diagnostic(diagnostic),
+    }
+}
+
+#[cfg(speech_leaf_fixture)]
+fn speech_leaf_check(path: &std::path::Path) -> u8 {
+    use std::io::Write as _;
+
+    match kumochi_brain::platform::speech_fixture::check(path) {
+        Ok(elapsed) => {
+            if writeln!(
+                io::stdout().lock(),
+                "Unloaded; reaped; start-to-admitted-us={}",
+                elapsed.as_micros()
+            )
+            .is_ok()
+            {
+                0
+            } else {
+                INCOMPLETE
+            }
+        }
+        Err(error) => parent_bound_exit(Err(error)),
     }
 }
 

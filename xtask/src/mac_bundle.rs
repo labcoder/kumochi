@@ -53,12 +53,13 @@ const MAX_CERTIFICATES: usize = 64;
 const FIRST_LIGHT: &str = "kumochi-brain/first-light,kumochi-shell-nsh/first-light";
 /// First light's features and the key row's Paste, for the owner's key paste acceptance run.
 const FIRST_LIGHT_KEY_PASTE: &str = "kumochi-brain/first-light,kumochi-shell-nsh/first-light,kumochi-shell-nsh/key-paste-acceptance";
+const SPEECH_LEAF_FIXTURE: &str = "kumochi-brain/speech-leaf-fixture";
 /// The `NativeShell` shell's binary target, which the bundle carries as `SHELL_EXE`: its Windows
 /// executable's stem.
 const NSH_BIN: &str = NSH_SHELL_EXE.split_at(NSH_SHELL_EXE.len() - ".exe".len()).0;
 
 pub(crate) const USAGE: &str =
-    "  mac-bundle [--beta | --first-light [--key-paste]] [--shell nsh] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
+    "  mac-bundle [--beta | --first-light [--key-paste] | --speech-leaf-fixture] [--shell nsh] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
                     for an Anthropic API key check, use --shell nsh --first-light --key-paste
                     and confirm 'first-light API-key paste: enabled'. Without --key-paste
                     you can't add or replace a key. --first-light adds the drawing replay;
@@ -154,6 +155,7 @@ struct Args {
     shell: Shell,
     first_light: bool,
     key_paste: bool,
+    speech_leaf_fixture: bool,
     live_budget: Option<u32>,
     identity: String,
     shell_profile: PathBuf,
@@ -327,8 +329,7 @@ fn roles(ids: &AppleIds, kind: Shell, shell: Profile, brain: Profile) -> [Role<'
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let (mut identity, mut shell, mut brain, mut out) = (None, None, None, None);
     let mut mode = Mode::Dev;
-    let mut first_light = false;
-    let mut key_paste = false;
+    let (mut first_light, mut key_paste, mut speech_leaf_fixture) = (false, false, false);
     let mut live_budget = None;
     let mut shell_kind = None;
     while let Some(flag) = args.next() {
@@ -356,6 +357,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
             key_paste = true;
             continue;
         }
+        if flag == "--speech-leaf-fixture" {
+            ensure!(!speech_leaf_fixture, "--speech-leaf-fixture given twice");
+            speech_leaf_fixture = true;
+            continue;
+        }
         if flag == "--shell" {
             ensure!(shell_kind.is_none(), "--shell given twice");
             ensure!(
@@ -379,6 +385,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
                 .with_context(|| format!("{name} needs a value"))?,
         );
     }
+    ensure!(
+        !speech_leaf_fixture
+            || (mode == Mode::Dev && !first_light && !key_paste && live_budget.is_none()),
+        "--speech-leaf-fixture excludes --beta, --first-light, --key-paste and --live-budget"
+    );
     ensure!(
         !(first_light && mode == Mode::Beta),
         "--first-light builds a Dev bundle only, so it can't be given with --beta"
@@ -410,6 +421,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
         shell: shell_kind,
         first_light,
         key_paste,
+        speech_leaf_fixture,
         live_budget,
         identity: identity.to_ascii_uppercase(),
         shell_profile: shell.context("mac-bundle needs --shell-profile")?.into(),
@@ -421,6 +433,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
 impl Args {
     /// The default-off features the Dev build turns on, if any.
     fn features(&self) -> Option<&'static str> {
+        if self.speech_leaf_fixture {
+            return Some(SPEECH_LEAF_FIXTURE);
+        }
         match (self.first_light, self.key_paste) {
             (true, true) => Some(FIRST_LIGHT_KEY_PASTE),
             (true, false) => Some(FIRST_LIGHT),

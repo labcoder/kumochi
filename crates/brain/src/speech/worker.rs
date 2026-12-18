@@ -8,8 +8,11 @@ use kumochi_protocol::frame::FrameError;
 
 use super::supervisor::Speech;
 use super::wire::{SpeechReply, SpeechRequest, check_audio};
+use super::{reply, reply_unloaded};
 use crate::platform::sherpa::{NativeError, Recognizer, Sherpa, c_path, staging_root};
-use crate::supervise::{Kind as _, read_request, write_message};
+#[cfg(test)]
+use crate::supervise::write_message;
+use crate::supervise::{Kind as _, read_request};
 
 /// The warm-up decode at load: one second of silence at 16 kHz [S5].
 const PREWARM_RATE: u32 = 16_000;
@@ -54,7 +57,7 @@ fn serve_requests() -> Result<(), FrameError> {
                 read(&mut input)?
             }
             SpeechRequest::Unload => {
-                send(&output, id, &SpeechReply::Unloaded)?;
+                reply_unloaded(&mut *output.lock().expect("worker output"), id)?;
                 read(&mut input)?
             }
             #[cfg(debug_assertions)]
@@ -244,10 +247,6 @@ fn decode(recognizer: &Recognizer<'_>, rate: u32, pcm: &[u8]) -> SpeechReply {
 
 fn read(input: &mut impl io::Read) -> Result<Next, FrameError> {
     read_request(input, Speech::MAX_REQUEST)
-}
-
-fn reply(output: &mut impl io::Write, id: u64, reply: &SpeechReply) -> Result<(), FrameError> {
-    write_message(output, id, reply, Speech::MAX_REPLY)
 }
 
 #[cfg(debug_assertions)]

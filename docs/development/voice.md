@@ -1192,6 +1192,12 @@ The Linux test host builds the shared protocol and parent-side supervisor, but h
 speech worker, recognizer or voice runtime. Its native entry refuses before dispatching
 `--speech`.
 
+Ordinary macOS builds also refuse `--speech`. The opt-in
+[Dev admission fixture](mac-dev-bundle.md#dormant-speech-leaf-check) uses the same supervisor,
+wire and empty `Unloaded` reply after its leaf earns a seat. It accepts exactly one `Unload`;
+it does not load libraries or models, decode, inject debug faults or open capture. A successful
+check does not establish release of a loaded model, busy-lock recovery or dictation.
+
 ```mermaid
 flowchart LR
   Client["SpeechHandle"] -->|"Load / Decode / Unload, absolute deadline"| Sup["supervisor task"]

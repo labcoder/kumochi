@@ -17,13 +17,55 @@ default-off `first-light` features, which add the offline drawing replay; that f
 turns on the NativeShell shell's `key-paste-acceptance`.
 
 ```text
-cargo xtask mac-bundle [--beta | --first-light [--key-paste]] [--shell nsh] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
+cargo xtask mac-bundle [--beta | --first-light [--key-paste] | --speech-leaf-fixture] [--shell nsh] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
 ```
 
 For an approved live check, `--live-budget=<count>` is accepted with `--shell nsh` and without
 `--beta`. It prints the explicit shell launch argument after staging; it doesn't embed the cap
 in the bundle or launch the shell. Pass the printed argument for the approved launch as shown
 in [Engines](engines.md).
+
+## Dormant speech leaf check
+
+`--speech-leaf-fixture` selects only the brain's default-off `speech-leaf-fixture` feature
+in a debug Dev bundle. It excludes `--beta`, `--first-light`, `--key-paste` and
+`--live-budget`. It does not change provisioning, bundle identity, hardened runtime or the
+bare brain's exit-69 check. It is not a distribution mode.
+
+Before a separately authorized signed check:
+
+1. Pin the reviewed source head and Dev fixture bundle. Set `SIGNED_SPEECH_FIXTURE_BRAIN` to the
+   canonical absolute path of its nested `Contents/Helpers/<brain>.app/Contents/MacOS/<brain>`,
+   not a copy or the shell. Compare `shasum -a 256 "$SIGNED_SPEECH_FIXTURE_BRAIN"` with the
+   pinned artifact hash. Use `codesign --verify --strict --deep` on the outer bundle and
+   `codesign --verify --strict` on that nested executable. With `codesign --display --verbose=4`,
+   check that its signed identifier, team and hardened runtime match the approved Dev fixture
+   receipt. The test's path check alone does not establish any of this.
+2. Set `SIGNED_SPEECH_FIXTURE_SCRATCH` to a fresh, empty, dedicated mode-0700 folder under a
+   canonical user-owned APFS parent, outside Application Support and file-provider paths. A
+   directory directly under root-owned `/tmp` does not qualify. The held-folder check verifies
+   privacy, not that the caller chose disposable scratch. Never reuse a previous scratch folder.
+
+With those checks complete and the run authorized:
+
+```sh
+cargo test --locked --offline -p kumochi-brain --features speech-leaf-fixture --test entry -- \
+  --ignored --exact speech_fixture_signed_nested_brain_round_trip --nocapture
+```
+
+The test starts the brain headless with an empty environment in a private process group. It
+requires a zero exit and `Unloaded; reaped; start-to-admitted-us=<micros>` before 15 seconds.
+On failure it stops the owned group before reaping its leader; cleanup has a further two
+seconds. The nested leaf stays in that group, so a stopped leaf is covered by that fallback
+even when its own parent watch cannot run.
+The interval starts just before the shared supervisor spawns and ends when it returns ready. Record
+the first run of that signed artifact before warm repeats: this bounds the signing check
+from above, but is not a measurement of `SecCodeCheckValidity` alone. Compare it with the
+existing two-second admission deadline. Account for all fixture children before removing
+only the scratch directory created for this run. A failed run or group signal alone is not
+proof of cleanup; retain that scratch until custody is confirmed. No shell launch, profile,
+credentials, model, microphone or network is involved. Same-image exec ordering and lock
+recovery are separate checks.
 
 ## First-light Anthropic API key check
 
@@ -137,8 +179,8 @@ flowchart LR
   signed in. These run in both modes,
   so a Dev bundle is held to the same rule.
 - **Launch check.** A bare launch is detached, which no Mac build supports, so the signed brain
-  is run once with no arguments and must exit 69 within 10 s, with or without `--first-light`
-  (a Mac brain admits only the parent-bound entry); it's killed and reaped if it doesn't. The system
+  is run once with no arguments and must exit 69 within 10 s in every packaging mode;
+  it's killed and reaped if it doesn't. The system
   kills a binary whose signature or entitlements its profile doesn't authorize before `main`, so a
   69 shows the brain's were accepted. The shell isn't launched, so its signature is only checked
   statically.
