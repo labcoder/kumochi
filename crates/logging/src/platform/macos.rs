@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::io;
+use std::time::Duration;
 
 use kumochi_storage::{AcquisitionError, AdmittedLog, ShellStorage};
 use time::Date;
@@ -17,7 +18,7 @@ const KEEP_FILES: usize = 7;
 /// it before any window exists or in off-UI cleanup, never on a UI thread.
 #[must_use = "retain the logger until off-UI close completes"]
 pub struct Logger {
-    _owner: Logging<AdmittedStore>,
+    owner: Logging<AdmittedStore>,
 }
 
 impl Logger {
@@ -40,7 +41,17 @@ impl Logger {
             })?;
         let writer = owner.writer();
         std::panic::set_hook(Box::new(move |info| writer.panic_at(info.location())));
-        Ok(Self { _owner: owner })
+        Ok(Self { owner })
+    }
+
+    /// At a new READY, revalidate the writer's storage and its named file. Earlier queued
+    /// records stay on the previous descriptor; failed validation leaves no live file until
+    /// a successful READY. Nothing reinstalls the subscriber.
+    ///
+    /// # Errors
+    /// Refuses a stopped or unavailable writer, a timeout, or a refused log file. Call off the UI.
+    pub fn reopen_removed(&self, wait: Duration) -> Result<(), Error> {
+        self.owner.reopen_removed(wait)
     }
 }
 
@@ -67,6 +78,10 @@ impl AdmittedStore {
 impl Store for AdmittedStore {
     type Log = AdmittedLog;
 
+    fn check_storage(&self) -> Result<(), Error> {
+        self.storage.check().map_err(|_| Error::StorageRefused)
+    }
+
     fn open(&mut self, day: Date) -> Result<AdmittedLog, Error> {
         self.storage
             .append_log(&sink::filename(&self.prefix, day)?)
@@ -81,6 +96,10 @@ impl Store for AdmittedStore {
                 incomplete: r.incomplete,
             })
             .map_err(classify)
+    }
+
+    fn reopen_removed(&mut self, current: &AdmittedLog) -> Result<Option<AdmittedLog>, Error> {
+        current.reopen_removed().map_err(classify)
     }
 }
 

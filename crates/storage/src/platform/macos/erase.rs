@@ -21,12 +21,26 @@ impl AdmittedLock {
     /// Whether both names address the same entry on this product volume.
     /// # Errors
     /// A changed chain, invalid basename or failed inspection.
-    pub fn erase_alias(&self, listed: &str, canonical: &str) -> Result<bool, AcquisitionError> {
+    pub fn erase_alias(
+        &self,
+        relative: &Path,
+        listed: &str,
+        canonical: &str,
+    ) -> Result<bool, AcquisitionError> {
         let listed = basename(listed)?;
         let canonical = basename(canonical)?;
-        self.in_product(|root, _| {
-            let entry = look(root, &listed)?;
-            Ok(present(look(root, &canonical))?.is_some_and(|target| same_object(&entry, &target)))
+        self.in_product(|root, user| {
+            let names = relative_names(relative)?;
+            let dir = descend(root, &names, user)?;
+            let Some(target) = present(look(&dir, &canonical))? else {
+                return Ok(false);
+            };
+            let entry = look(&dir, &listed)?;
+            let same = same_object(&entry, &target);
+            if same && entry.st_mode & libc::S_IFMT != libc::S_IFDIR && entry.st_nlink != 1 {
+                return Err(Untrusted::Unsafe);
+            }
+            Ok(same)
         })
     }
 
@@ -35,11 +49,7 @@ impl AdmittedLock {
     /// An unsafe path or object, a failed listing, or a changed custody chain.
     pub fn erase_entries(&self, relative: &Path) -> Result<Vec<OsString>, AcquisitionError> {
         self.in_product(|root, user| {
-            let names = if relative.as_os_str().is_empty() {
-                Vec::new()
-            } else {
-                relative_names(relative)?
-            };
+            let names = relative_names(relative)?;
             let dir = descend(root, &names, user)?;
             let limits = Limits {
                 entries: usize::MAX,
@@ -161,6 +171,9 @@ impl AdmittedLock {
 fn relative_names(path: &Path) -> Result<Vec<CString>, Untrusted> {
     if path.is_absolute() {
         return Err(Untrusted::Unsafe);
+    }
+    if path.as_os_str().is_empty() {
+        return Ok(Vec::new());
     }
     components(path)
 }

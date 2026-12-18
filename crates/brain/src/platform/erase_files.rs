@@ -1,6 +1,6 @@
 //! File operations shared by the erase policy. A custody loan never falls back to its pathname.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::Path;
@@ -125,29 +125,29 @@ impl EraseFiles<'_> {
         Ok(())
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        expect(
-            clippy::unnecessary_wraps,
-            reason = "Mac alias inspection can fail on the held volume"
-        )
-    )]
-    pub(crate) fn bookkeeping_alias(
+    pub(crate) fn named_entry(
         &self,
-        listed: &str,
+        parent: &Path,
+        listed: &OsStr,
         canonical: &str,
     ) -> Result<bool, Untrusted> {
         if listed == canonical {
             return Ok(true);
         }
-        if !listed.eq_ignore_ascii_case(canonical) {
+        if listed.is_ascii() && !listed.eq_ignore_ascii_case(OsStr::new(canonical)) {
             return Ok(false);
         }
         #[cfg(target_os = "macos")]
         if let Some(held) = self.held() {
-            return held.erase_alias(listed, canonical).map_err(admission);
+            return held
+                .erase_alias(
+                    self.relative(parent)?,
+                    listed.to_str().ok_or(Untrusted::Unsafe)?,
+                    canonical,
+                )
+                .map_err(admission);
         }
-        Ok(true)
+        same_entry(&parent.join(listed), &parent.join(canonical))
     }
 
     #[cfg_attr(
@@ -253,6 +253,27 @@ fn io_failure(kind: io::ErrorKind) -> Untrusted {
         Untrusted::Io
     }
 }
+
+#[cfg(unix)]
+fn same_entry(listed: &Path, canonical: &Path) -> Result<bool, Untrusted> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let read = |path: &Path| fs::symlink_metadata(path).map_err(|error| io_failure(error.kind()));
+    let canonical = match read(canonical) {
+        Ok(entry) => entry,
+        Err(Untrusted::Missing) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let listed = read(listed)?;
+    let same = (listed.dev(), listed.ino()) == (canonical.dev(), canonical.ino());
+    if same && !listed.is_dir() && listed.nlink() != 1 {
+        return Err(Untrusted::Unsafe);
+    }
+    Ok(same)
+}
+
+#[cfg(windows)]
+use kumochi_storage::checked::same_entry;
 
 #[cfg(target_os = "macos")]
 fn admission(error: kumochi_storage::AcquisitionError) -> Untrusted {

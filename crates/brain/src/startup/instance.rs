@@ -290,6 +290,7 @@ impl<S: InstanceStore> InstanceAttempt<S> {
         self.state = State::Settled(Stage::Failed); // Drops any key before the delete can start.
         self.state = State::Retiring(spawn(
             &self.store,
+            self.custody.retain_for_call(),
             Job::Delete,
             None,
             #[cfg(test)]
@@ -367,6 +368,7 @@ impl<S: InstanceStore> InstanceAttempt<S> {
         let entry = step_entry(step, shell, deadline, invalid);
         let handle = spawn(
             &self.store,
+            self.custody.retain_for_call(),
             job,
             entry,
             #[cfg(test)]
@@ -452,6 +454,7 @@ impl<S: InstanceStore> InstanceAttempt<S> {
                 step,
                 spawn(
                     &self.store,
+                    self.custody.retain_for_call(),
                     job,
                     None,
                     #[cfg(test)]
@@ -494,6 +497,7 @@ fn fenced<E>(deadline: Instant, shell: &ShellProcess) -> Result<(), Stop<E>> {
 
 fn spawn<S: InstanceStore>(
     store: &Arc<S>,
+    custody: Option<Arc<crate::platform::InstanceLock>>,
     job: Job,
     entry: Option<Entry>,
     #[cfg(test)] made: &Made,
@@ -509,7 +513,7 @@ fn spawn<S: InstanceStore>(
         {
             return None;
         }
-        Some(match job {
+        let result = match job {
             Job::Add(key) => store.add(&key.0).map(Reply::Added),
             Job::Inspect => store.inspect().map(|()| Reply::Done),
             Job::Update(key) => store.update(&key.0).map(|()| Reply::Done),
@@ -522,7 +526,9 @@ fn spawn<S: InstanceStore>(
                     .map(|()| Reply::Matches(copy.0[..].ct_eq(&key.0[..]).into()))
             }
             Job::Delete => store.delete().map(|()| Reply::Done),
-        })
+        };
+        drop(custody);
+        Some(result)
     })
 }
 

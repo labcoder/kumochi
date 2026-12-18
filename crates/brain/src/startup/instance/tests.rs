@@ -784,6 +784,71 @@ async fn native_a_dropped_publish_keeps_the_session_lock_until_settlement_return
     );
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires a private STORAGE_ADMISSION_FIXTURE_PARENT; run cargo test -p kumochi-brain --lib native_a_moved_product_cannot_overlap_another_item_owner -- --ignored"]
+async fn native_a_moved_product_cannot_overlap_another_item_owner() {
+    use kumochi_protocol::constants::DATA_DIR;
+    use std::fs;
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    use crate::startup::custody::CustodyError;
+    use crate::test_support::Scratch;
+
+    let parent = std::env::var_os("STORAGE_ADMISSION_FIXTURE_PARENT").expect("fixture parent");
+    let scratch = Scratch::under(std::path::Path::new(&parent), "instance-moved-product");
+    let support = scratch.dir();
+    let private = |path: &std::path::Path| fs::DirBuilder::new().mode(0o700).create(path);
+    private(support).expect("fixture Support");
+    let store = Fake::new(Item::Absent);
+    let custody = SessionCustody::bootstrap_at(support).expect("first custody");
+    let mut old = InstanceAttempt::new(custody, Arc::clone(&store));
+    assert_eq!(old.publish(&key(), later(), &shell()).await, Ok(()));
+    let product = support.join(DATA_DIR);
+    fs::rename(&product, support.join("moved")).expect("move the first product");
+    private(&product).expect("a replacement product");
+    assert!(!old.custody().intact());
+
+    let (deleting, release) = store.hold(Step::Delete);
+    let interrupted = tokio::time::timeout(Duration::from_millis(50), old.retire()).await;
+    deleting
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the attempt started retirement");
+    let while_retiring = SessionCustody::bootstrap_at(support).map(drop);
+    release.send(()).expect("let the delete finish");
+    assert_eq!(old.settle().await, Stage::Confirmed);
+    drop(old);
+
+    assert!(interrupted.is_err());
+    assert_eq!(while_retiring, Err(CustodyError::Busy));
+    let custody = SessionCustody::bootstrap_at(support).expect("replacement admitted after retire");
+    let mut replacement = InstanceAttempt::new(custody, Arc::clone(&store));
+    assert_eq!(
+        replacement
+            .publish(&Zeroizing::new(OTHER), later(), &shell())
+            .await,
+        Ok(())
+    );
+    assert_eq!(store.item(), Item::Plain(OTHER));
+    let (deleting, release) = store.hold(Step::Delete);
+    let interrupted = tokio::time::timeout(Duration::from_millis(50), replacement.retire()).await;
+    deleting
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the replacement started retirement");
+    let State::Retiring(delete) =
+        std::mem::replace(&mut replacement.state, State::Settled(Stage::Failed))
+    else {
+        panic!("the delete must still be running");
+    };
+    drop(replacement);
+    let without_waiter = SessionCustody::bootstrap_at(support).map(drop);
+    release.send(()).expect("release the replacement's delete");
+    assert_eq!(delete.await.expect("joined"), Some(Ok(Reply::Done)));
+    assert!(interrupted.is_err());
+    assert_eq!(without_waiter, Err(CustodyError::Busy));
+    assert_eq!(SessionCustody::bootstrap_at(support).map(drop), Ok(()));
+}
+
 /// Test support: each dropped [`Wiped`] buffer's address and whether it held only zeros at the
 /// end of its drop, read from the storage itself just before it is freed. Buffers drop on any
 /// thread, so the log is shared.

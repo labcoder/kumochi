@@ -217,7 +217,8 @@ finish, the window lists what's still to clear and offers **Try again**.
 When it's done, Welcome's first step opens with a receipt: "This profile's local data was
 deleted." To sign out of a provider yourself, use its portal to review or end your
 sessions with that provider. If saved sign-ins that this profile didn't create were left in
-Credential Manager, it also says how many ([below](#if-delete-everything-leaves-connections-behind)).
+Windows Credential Manager or the macOS Keychain, it also says how many
+([below](#if-delete-everything-leaves-connections-behind)).
 
 Delete everything doesn't remove what you already sent to a provider, issues filed on GitHub,
 files you saved outside Kumochi's folders, or your provider accounts and API keys. It doesn't sign
@@ -254,15 +255,19 @@ as connections left behind. If you know they're yours, the next section says how
 Delete everything removes only the sign-ins this profile has a record of. A saved sign-in it has
 no record for stays in place, and it reports that connections were left behind. That sign-in may
 be one an older version saved, one left from before this profile's data was lost or moved, or
-one that belongs to another Kumochi profile on this Windows account. Kumochi can't tell which,
+one that belongs to another Kumochi profile on this computer. Kumochi can't tell which,
 so it can't tell you whose it is either.
 
-If another Kumochi profile on this Windows account, for example a copy in another folder, still
+If another Kumochi profile on this computer, for example a copy in another folder, still
 has connections you want to keep, leave the entries as they are: Delete everything still finishes
 and says how many it left, and nothing of the other profile's is lost. That count covers only
 saved connections whose names start with `Kumochi/gen/`; the other names below are never counted.
 
-If you know the remaining sign-ins are yours, for example because this is the only Kumochi
+On macOS, the remaining entries stay in the Keychain. If you can still open the profile that
+saved a sign-in, remove it from that profile. If you can't, you can manage the session or key
+with the provider.
+
+On Windows, if you know the remaining sign-ins are yours, for example because this is the only Kumochi
 profile you've used on this Windows account, you can remove them yourself:
 
 1. Quit Kumochi.

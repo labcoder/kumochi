@@ -62,6 +62,6 @@ pub use platform::windows::{DaclEntry, dacl_entries, dacl_sddl, set_dacl, set_ju
 pub mod checked {
     pub use crate::platform::windows::{
         Aces, Kind, Security, Trusted, check, check_marker, file_id, final_path_matches, open,
-        open_checked, same_final_path,
+        open_checked, same_entry, same_final_path,
     };
 }

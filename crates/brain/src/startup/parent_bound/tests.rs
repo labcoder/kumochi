@@ -1389,12 +1389,18 @@ fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
 }
 
 #[test]
-fn normal_production_keeps_the_erase_owed_refusal_until_custody_is_bound() {
+fn production_maintenance_requires_a_normal_unscoped_start() {
+    let normal = Ordinary::production(StartMode::Normal.into()).erase_profile();
+    assert_eq!(normal.is_some(), !kumochi_protocol::constants::SCOPED_GATE);
     assert!(
-        Ordinary::production(StartMode::Normal.into())
+        Ordinary::production(StartMode::Draw.into())
             .erase_profile()
             .is_none()
     );
+}
+
+#[test]
+fn the_ordinary_open_erase_recheck_still_refuses_an_owed_marker() {
     assert!(matches!(
         erase_gate::<()>(&Ok(Some(()))),
         Err(BrainError::EraseOwed)
@@ -1942,12 +1948,16 @@ mod ordinary {
             "the open created the authority"
         );
         assert_eq!(entries(&product), sorted(&RAN), "no file log, nothing else");
-        let mut beside = vec![DATA_DIR.to_owned(), format!("{DATA_DIR}.helpers.lock")];
+        let mut beside = vec![
+            DATA_DIR.to_owned(),
+            format!("{DATA_DIR}.helpers.lock"),
+            format!("{DATA_DIR}.instance.lock"),
+        ];
         beside.sort();
         assert_eq!(
             entries(&support),
             beside,
-            "the helpers gate opened the edition's lock beside the product folder"
+            "the edition's locks stay beside the product folder"
         );
         assert_eq!(
             budget.spent(),

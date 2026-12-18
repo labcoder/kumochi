@@ -1486,21 +1486,21 @@ receipt reports the number `others`; the former `remote_confirmed` bit remains f
 so existing recordings keep their layout. The notice is kept only in memory: a start that exits
 before a shell connects loses only that notice. A start that didn't erase never sends it.
 
-The Mac parent-bound maintenance path is tested but not enabled in production. An owed marker
-still refuses with `BRAIN_EXIT_ERASE_OWED` (80) before the brain log, ordinary store, settings
-or vault opens. Production must bind marker changes and the sweep to custody's held folder
-before enabling it.
-
 The initial marker probe runs under custody before READY, within the overall admission deadline
 but before the separate tuning deadline. Ordinary open checks again before opening SQLite.
-When maintenance is enabled, the committed pair sends `ShellTuning` and an unasked `Erasing`
-before starting the blocking sweep or opening the erase vault. The shared maintenance loop
-reports the first result without a request and answers Try again with its request. It waits
+For a Normal, unscoped Mac start with an owed marker, the committed pair sends `ShellTuning` and an
+unasked `Erasing` before starting the blocking sweep or opening the erase vault. The sweep and
+marker changes use custody's held folder. Draw and Scoped starts with an owed marker, and an
+ordinary open that finds one only on its recheck, still refuse with `BRAIN_EXIT_ERASE_OWED` (80).
+The shared maintenance loop reports the first result without a request and answers Try again with
+its request. It waits
 for an accepted attempt to settle before releasing custody, even if the pair is lost.
 The shell queues `Complete` before it ends the connection. The child keeps both legs open
 until control closes, bounded by the handshake timeout and parent loss, so its data EOF
 or reap cannot discard the receipt first. The next child opens the ordinary profile;
-the shell keeps the receipt and doesn't count the handover as a crash.
+the shell keeps the receipt and doesn't count the handover as a crash. At the new child's READY,
+the surviving shell's logger replaces an unlinked log descriptor through its held folder before
+the shell reads the instance item ([logging](logging.md)).
 
 ## The shell's side
 

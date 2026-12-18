@@ -1,5 +1,4 @@
-//! The session custody the instance item runs under: the private lock leaf in this edition's
-//! admitted product folder, held from bootstrap to the item's final delete (A-7, A-10).
+//! Session custody: the edition and its product lock, held from bootstrap through item settlement.
 
 use std::fmt;
 use std::sync::Arc;
@@ -70,6 +69,11 @@ impl SessionCustody {
     /// The held lock, for the erase gate's read and the log's folder; a token custody holds none.
     pub(in crate::startup) fn lock(&self) -> Option<&platform::InstanceLock> {
         self.held.as_deref()
+    }
+
+    /// Keeps the locks through a blocking item call even if its async owner unwinds.
+    pub(in crate::startup) fn retain_for_call(&self) -> Option<Arc<platform::InstanceLock>> {
+        self.held.clone()
     }
 
     /// Whether the root custody holds still passes its check; a token custody holds none to lose.

@@ -125,8 +125,7 @@ pub(crate) fn quit_keeps_windows(defaults: &NSUserDefaults) -> bool {
 }
 
 impl Host for Mac {
-    /// Off until the Mac brain's erase of the Keychain and Kumochi's folders exists; flip it with that.
-    const DELETE_EVERYTHING: bool = false;
+    const DELETE_EVERYTHING: bool = !constants::SCOPED_GATE;
 
     /// The dock's window, plain Esc, drawings and the dock's keys, which only the Dev build
     /// reaches: `start` refuses any other. Keys whose tap is refused, as without Input Monitoring,
@@ -898,6 +897,38 @@ mod tests {
             1,
             "the one quit was asked"
         );
+    }
+
+    struct RestartWithoutReap;
+
+    impl Component for RestartWithoutReap {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            Mac::restart();
+            view()
+        }
+    }
+
+    #[test]
+    fn mac_host_does_not_dispatch_restart_when_the_child_was_not_reaped() {
+        let link = LinkHandle::detached();
+        link.mark_restarting();
+        assert!(link.restarting());
+        assert!(!link.restart_reaped());
+        LINK.set(link).expect("this test owns the unstarted link");
+        let mut core = Core::new(
+            super::super::TextEngine::default(),
+            Size::new(Points(100.0), Points(100.0)),
+        );
+        core.mount_root(&Root::of::<RestartWithoutReap>());
+        let batch = core.commit().expect("mounted");
+        assert!(!batch.items.into_iter().any(|item| matches!(
+            item,
+            MountItem::Command { command: Command::Desktop(command), .. }
+                if *command == DesktopCommand::Restart
+        )));
     }
 
     /// Each value of "Close windows when quitting an application", in a scratch suite of its
