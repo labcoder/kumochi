@@ -697,6 +697,253 @@ fn welcome_s_shortcut_section_remounts_only_for_a_new_generation() {
     assert_eq!(show(shortcut_screen(2, "Kumo")), (2, 1), "a new generation");
 }
 
+thread_local! {
+    static PERMISSION_REPORTS: std::cell::RefCell<Option<async_channel::Receiver<kumochi_shell_core::grants::Access>>> = const { std::cell::RefCell::new(None) };
+    static PERMISSION_CHECKS: Cell<usize> = const { Cell::new(0) };
+    static PERMISSION_HANDOFF: Cell<Option<kumochi_shell_core::grants::Offer>> = const { Cell::new(None) };
+}
+
+struct PermissionsPage;
+
+impl Component for PermissionsPage {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::grants_view::{GrantRow, GrantsDisplay};
+        use crate::platform::welcome_view::{Detail, WelcomeInput};
+        use kumochi_shell_core::grants::{
+            Access, Effect, Grant, Grants, Guide, How, Offer, Page as Reading, Route, Seen,
+        };
+        use kumochi_shell_core::onboarding::{Welcome, WelcomePages};
+
+        let handoff = PERMISSION_HANDOFF.take();
+        let project = move |access| {
+            let mut grants = Grants::new(&[Grant::Keys]);
+            let [Effect::Read(Grant::Keys, id)] = grants.refresh()[..] else {
+                panic!("one requested grant");
+            };
+            let seen = Some(Seen {
+                access,
+                offer: handoff.unwrap_or(Offer::Prompt),
+            });
+            grants.read(Grant::Keys, id, seen, Reading::Current);
+            if handoff.is_some() {
+                let revision = grants.row(Grant::Keys).expect("the row").revision;
+                let [Effect::Read(Grant::Keys, id)] =
+                    grants.press(Grant::Keys, revision, How::Settings)[..]
+                else {
+                    panic!("the Settings handoff checks first");
+                };
+                let [Effect::Ask(attempt, Grant::Keys, How::Settings)] =
+                    grants.read(Grant::Keys, id, seen, Reading::Current)[..]
+                else {
+                    panic!("the read admits the handoff");
+                };
+                grants.asked(attempt, Ok(Route::Settings(Guide::List)));
+            }
+            Screen {
+                page: Page::Welcome(Welcome::Permissions),
+                welcome: Detail {
+                    generation: Some(1),
+                    pages: WelcomePages::WithPermissions,
+                    ..Detail::default()
+                },
+                grants: Arc::new(GrantsDisplay {
+                    rows: vec![GrantRow {
+                        grant: Grant::Keys,
+                        state: grants.row(Grant::Keys).expect("the row"),
+                        reopen: false,
+                    }],
+                    ..GrantsDisplay::default()
+                }),
+                ..Screen::default()
+            }
+        };
+        let screen = signal(project(Access::Off));
+        if let Some(reports) = PERMISSION_REPORTS.take() {
+            spawn(async move {
+                while let Ok(access) = reports.recv().await {
+                    screen.set(project(access));
+                }
+            });
+        }
+        erase_view::content(
+            0,
+            Settings {
+                screen,
+                ..Settings::new(super::super::shortcut_section)
+            },
+            |_| {},
+            |window, generation, step, input| {
+                assert_eq!((window, generation, step), (0, 1, Welcome::Permissions));
+                assert!(matches!(input, WelcomeInput::Grant(GrantPress::Check)));
+                PERMISSION_CHECKS.set(PERMISSION_CHECKS.get() + 1);
+            },
+            |_| {},
+        )
+    }
+}
+
+#[test]
+fn welcome_permissions_mounts_the_shared_live_rows_once_per_visit() {
+    use nsh_core::desktop::WindowState;
+    use nsh_core::element::Environment;
+
+    let (post, reports) = async_channel::bounded(1);
+    PERMISSION_REPORTS.set(Some(reports));
+    let mut core = Core::new(
+        crate::platform::TextEngine::default(),
+        Size::new(Points(440.0), Points(620.0)),
+    );
+    core.set_tokens(theme::tokens().expect("the product theme"));
+    let mut focused = WindowState::default();
+    focused.visible = true;
+    focused.focused = true;
+    core.set_environment(Environment {
+        window_state: Some(focused),
+        ..Environment::default()
+    });
+    core.mount_root(&Root::new::<PermissionsPage>(|| ()));
+    let shows = |items: &[MountItem], label: &str| {
+        items
+            .iter()
+            .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == label))
+    };
+    let first = core.commit().expect("the Permissions page");
+    for label in [
+        "Permissions",
+        "Input Monitoring",
+        "Off",
+        "Allow",
+        "Continue",
+    ] {
+        assert!(shows(&first.items, label), "missing {label}");
+    }
+    assert_eq!(PERMISSION_CHECKS.get(), 1);
+    post.try_send(kumochi_shell_core::grants::Access::On)
+        .expect("room for one report");
+    core.run_component_tasks();
+    let next = core.commit().expect("the grant changed");
+    assert!(shows(&next.items, "Allowed"));
+    assert_eq!(
+        PERMISSION_CHECKS.get(),
+        1,
+        "a status update doesn't remount the visit"
+    );
+}
+
+fn welcome_frame_in_window(
+    items: &[MountItem],
+    node: nsh_core::NodeId,
+) -> nsh_core::Bounds<Points> {
+    let frame = |node| {
+        items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Frame { id, frame } if *id == node => Some(*frame),
+                _ => None,
+            })
+            .expect("the node is laid out")
+    };
+    let parent = |node| {
+        items.iter().find_map(|item| match item {
+            MountItem::Insert { parent, child, .. } if *child == node => Some(*parent),
+            _ => None,
+        })
+    };
+    let mut bounds = frame(node);
+    for ancestor in std::iter::successors(parent(node), |&id| parent(id))
+        .take_while(|&id| id != nsh_core::ROOT_ID)
+    {
+        let origin = frame(ancestor).origin;
+        bounds.origin.x += origin.x;
+        bounds.origin.y += origin.y;
+    }
+    bounds
+}
+
+#[test]
+fn welcome_permission_handoff_keeps_its_text_and_actions_inside_the_window() {
+    use kumochi_shell_core::grants::Offer;
+    use nsh_core::element::Environment;
+
+    for (width, scale, offer) in [
+        (360.0, 1.0, Offer::Settings),
+        (440.0, 1.0, Offer::Settings),
+        (360.0, 1.4, Offer::Prompt),
+    ] {
+        let mut core = Core::new(
+            crate::platform::TextEngine::default(),
+            Size::new(Points(width), Points(620.0)),
+        );
+        core.set_tokens(theme::tokens().expect("the product theme"));
+        core.set_font_scale(scale);
+        core.set_environment(Environment {
+            font_scale: scale,
+            ..Environment::default()
+        });
+        PERMISSION_HANDOFF.set(Some(offer));
+        core.mount_root(&Root::new::<PermissionsPage>(|| ()));
+        let items = core.commit().expect("the padded Welcome page").items;
+        let in_window = |node| welcome_frame_in_window(&items, node);
+        let bounds = |prefix: &str| {
+            let node = items
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::Text { id, text, .. } if text.text.starts_with(prefix) => Some(*id),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {prefix}"));
+            in_window(node)
+        };
+        let path = bounds("It's in System Settings");
+        for label in [
+            "Input Monitoring",
+            "Lets Kumochi",
+            "Finish in System Settings",
+            "It's in System Settings",
+        ] {
+            let text = bounds(label);
+            assert!(
+                text.size.width >= Points(100.0)
+                    && text.origin.x >= Points(28.0)
+                    && text.right() <= Points(width - 28.0),
+                "{label} at {width}pt, {scale}×: {text:?}"
+            );
+        }
+        let continues = bounds("Continue");
+        let (viewport, content) = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ScrollContent { id, size } => Some((in_window(*id), *size)),
+                _ => None,
+            })
+            .expect("the row is in Welcome's scroll area");
+        assert!(viewport.bottom() < continues.origin.y);
+        let reachable_bottom = if scale > 1.0 {
+            viewport.origin.y + content.height
+        } else {
+            viewport.bottom()
+        };
+        for label in ["Show System Settings", "Not now"]
+            .into_iter()
+            .chain((offer == Offer::Prompt).then_some("Ask macOS instead"))
+        {
+            let action = bounds(label);
+            assert!(
+                action.origin.x >= Points(28.0)
+                    && action.right() <= Points(width - 28.0)
+                    && action.origin.y >= path.bottom()
+                    && action.bottom() <= reachable_bottom
+                    && action.size.height <= viewport.size.height,
+                "{label} at {width}pt, {scale}×: {action:?}, path {path:?}, viewport {viewport:?}, content {content:?}"
+            );
+        }
+    }
+}
+
 struct Greeting;
 
 impl Component for Greeting {

@@ -17,10 +17,11 @@ pub(super) struct Erase {
     offers: u64,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 enum Receipt {
     #[default]
     None,
+    Opening(Notice),
     Ready(Notice),
     Spent,
 }
@@ -122,14 +123,13 @@ pub enum Maintenance {
     Retrying,
     /// The brain refused a Try again; the erase is still owed.
     Busy,
-    /// The erase finished: the same brain opens the new profile next.
+    /// The erase finished: the next ordinary connection opens the new profile.
     Opening,
 }
 
 /// An erase that finished before this ordinary profile opened: told once, on Welcome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Notice {
-    pub remote_confirmed: bool,
     /// Other profiles' credentials left untouched in the store.
     pub others: u32,
 }
@@ -150,7 +150,7 @@ pub enum EraseUpdate {
     /// An erase finished: a handover on maintenance's connection, else a notice. `others` other
     /// profiles' credentials are still in the store, untouched; their words are
     /// [`crate::strings::Strings::erase_others_left`].
-    Complete { remote_confirmed: bool, others: u32 },
+    Complete { others: u32 },
     /// Nothing was erased: an older build made this profile, so it can't be. Its words are
     /// [`crate::strings::Text::EraseTooOld`]. Another erase needs another connection.
     TooOld,
@@ -168,13 +168,7 @@ impl From<EraseState> for EraseUpdate {
             EraseState::Restarting => Self::Restarting,
             EraseState::Erasing => Self::Erasing,
             EraseState::Incomplete { remaining } => Self::Incomplete(remaining),
-            EraseState::Complete {
-                remote_confirmed,
-                others,
-            } => Self::Complete {
-                remote_confirmed,
-                others,
-            },
+            EraseState::Complete { others, .. } => Self::Complete { others },
             EraseState::TooOld => Self::TooOld,
             EraseState::SettingsUnreadable => Self::SettingsUnreadable,
         }
@@ -235,6 +229,9 @@ impl Runs {
             return;
         }
         erase.maintenance = None;
+        if let Receipt::Opening(notice) = erase.notice {
+            erase.notice = Receipt::Ready(notice);
+        }
         if !std::mem::replace(&mut connection.opened, true) {
             connection.offer = Offer::Consent;
         }
@@ -339,7 +336,12 @@ impl Runs {
                         Offer::Retry(erase.offers),
                     )
                 }
-                EraseState::Complete { .. } => (Maintenance::Opening, Offer::None),
+                EraseState::Complete { others, .. } => {
+                    if !matches!(erase.notice, Receipt::Spent) {
+                        erase.notice = Receipt::Opening(Notice { others });
+                    }
+                    (Maintenance::Opening, Offer::None)
+                }
                 EraseState::Busy
                 | EraseState::Failed
                 | EraseState::TooOld
@@ -358,20 +360,13 @@ impl Runs {
             return Some(state.into());
         }
         let refusal = match (request, state) {
-            (
-                None,
-                EraseState::Complete {
-                    remote_confirmed,
-                    others,
-                },
-            ) => {
+            (None, EraseState::Complete { others, .. }) => {
                 if matches!(erase.notice, Receipt::Spent) {
                     return None;
                 }
-                erase.notice = Receipt::Ready(Notice {
-                    remote_confirmed,
-                    others,
-                });
+                if !matches!(erase.notice, Receipt::Opening(_)) {
+                    erase.notice = Receipt::Ready(Notice { others });
+                }
                 return Some(state.into());
             }
             (Some(_), EraseState::Restarting) => return Some(EraseUpdate::Restarting),
@@ -421,7 +416,7 @@ impl Runs {
     pub fn erase_notice(&self) -> Option<Notice> {
         match self.erase.notice {
             Receipt::Ready(notice) => Some(notice),
-            Receipt::None | Receipt::Spent => None,
+            Receipt::None | Receipt::Opening(_) | Receipt::Spent => None,
         }
     }
 

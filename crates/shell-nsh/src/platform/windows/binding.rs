@@ -1019,11 +1019,15 @@ pub(super) mod tests {
         reason = "one placement, panel and hide transaction"
     )]
     fn check_peek_changes() {
-        use std::num::NonZeroU64;
+        use std::{
+            num::NonZeroU64,
+            time::{Duration, Instant},
+        };
 
         use kumochi_shell_core::presence::geometry::peek::Visibility;
+        use kumochi_shell_core::presence::stage::admission::{SiteChanged, Wait};
 
-        use super::super::dock::{admit_panel, panel_geometry, present, tests};
+        use super::super::dock::{admit_panel, admit_placed_panel, panel_geometry, present, tests};
         use crate::platform::shell::{DockGeometry, Presentation};
 
         let (notices, told) = async_channel::unbounded();
@@ -1099,7 +1103,25 @@ pub(super) mod tests {
             visibility: Some(Visibility::Open),
             ..rest
         };
-        assert_eq!(admit_panel(7, rest.position), Some(panel));
+        let now = Instant::now() + Duration::from_secs(30);
+        let mut wait = Wait::new(7, now);
+        let mut old = rest.panel_site();
+        old.work[2] += 128;
+        let stale = wait.offer(now, old, Some(old)).expect("old proof");
+        assert_eq!(
+            admit_placed_panel(7, rest.position, Some(stale)),
+            Err(SiteChanged)
+        );
+        assert_eq!(panel_geometry(7), None);
+        assert_eq!(next().err(), Some(TryRecvError::Empty));
+        wait.rejected();
+        let current = wait
+            .offer(now, rest.panel_site(), Some(rest.panel_site()))
+            .expect("current proof");
+        assert_eq!(
+            admit_placed_panel(7, rest.position, Some(current)),
+            Ok(Some(panel))
+        );
         assert_eq!(placed(), Some(panel));
         assert_eq!(bounds(parent.0), Some(rest.envelope));
         assert_eq!(bounds(proxy), Some(rest.proxy));

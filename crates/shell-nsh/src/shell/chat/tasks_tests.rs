@@ -36,6 +36,20 @@ pub(super) fn list(request: u32) -> DataToBrain {
     }
 }
 
+/// The Tasks page reads `sent` holds, as (request, words searched, seek): the page redacts its
+/// words in Debug, so tests read them out here.
+fn task_reads(sent: &Receiver<DataToBrain>) -> Vec<(u32, Option<String>, TaskSeek)> {
+    (reads(sent).into_iter())
+        .map(|frame| match frame {
+            DataToBrain::PageRequest {
+                request,
+                page: PageOf::Tasks { search, seek },
+            } => (request, search, seek),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
 #[test]
 fn the_tasks_tab_reads_the_list_while_shown_and_its_replies_are_credited() {
     let (link, sent) = LinkHandle::recording();
@@ -1364,19 +1378,14 @@ fn words_committed_while_no_visit_was_current_are_searched_once_the_tab_is_enter
     let entered = TasksInput::Enter(" lisbon ".into());
     let _ = shell.native(NativeEvent::Tasks(back, entered), at);
     shell.chat_settle(at);
-    assert_eq!(reads(&sent), [list(2)], "the visit reads the list it shows");
+    assert_eq!(
+        task_reads(&sent),
+        [(2, Some("lisbon".into()), TaskSeek::First)],
+        "the visit reads the list it shows, for the words it carries, trimmed"
+    );
     listed(&mut shell, 2, vec![task(2, TaskState::Done, wall_ms())]);
     let _ = cards_posted(&mut shell, at + SEARCH_DELAY);
-    assert_eq!(
-        reads(&sent),
-        [DataToBrain::PageRequest {
-            request: 3,
-            page: PageOf::Tasks {
-                search: Some("lisbon".into()),
-                seek: TaskSeek::First,
-            },
-        }]
-    );
+    assert_eq!(task_reads(&sent), [], "nothing searches again at the delay");
 }
 
 #[test]
@@ -1403,6 +1412,29 @@ fn an_enter_with_the_words_searched_or_pending_searches_nothing_again() {
         at,
     );
     assert_eq!(search_wakes(&mut shell), 0, "already pending");
+}
+
+/// Enter carries the field's words: a search still pending from typing is read at once for the
+/// entered words, so the visit never reads the old list, and nothing searches again at the delay.
+/// Mutation: show the old list and let the pending search win later.
+#[test]
+fn an_enter_carries_its_words_so_the_old_list_is_never_read() {
+    let (mut shell, visit, sent) = tasks_shown();
+    listed(&mut shell, 1, vec![task(2, TaskState::Done, wall_ms())]);
+    drop(cards_posted(&mut shell, Instant::now()));
+    let at = Instant::now();
+    let typed = TasksInput::Search("porto".into());
+    let _ = shell.native(NativeEvent::Tasks(visit.clone(), typed), at);
+    let entered = TasksInput::Enter("porto".into());
+    let _ = shell.native(NativeEvent::Tasks(visit, entered), at);
+    shell.chat_settle(at);
+    assert_eq!(
+        task_reads(&sent),
+        [(2, Some("porto".into()), TaskSeek::First)],
+        "the one read is for the entered words"
+    );
+    let _ = cards_posted(&mut shell, at + SEARCH_DELAY);
+    assert_eq!(task_reads(&sent), [], "nothing searches again at the delay");
 }
 
 /// The tab listing task 3 (Needs you) and task 4 (Done just now), whose controls the test reads.
@@ -2851,6 +2883,126 @@ fn esc_or_a_clear_takes_back_a_card_reply_waiting_for_its_pair() {
         );
         assert_eq!(typed(&sent), [text_submit(1, 3, "21 to 25")], "{how:?}");
     }
+}
+
+/// The shown task's rename editor opened, as the view reports it.
+fn rename_started(shell: &mut Shell, visit: &Visit, thread: ThreadId) {
+    let event = NativeEvent::Tasks(visit.clone(), TasksInput::RenameStarted { thread });
+    let _ = shell.native(event, Instant::now());
+    shell.owed.clear();
+}
+
+/// The tasks the pump answered a rename for in what it owes, draining it.
+fn renames_closed(shell: &mut Shell) -> Vec<ThreadId> {
+    std::mem::take(&mut shell.owed)
+        .into_iter()
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Renamed(thread, None)) => Some(thread),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Esc in the rename editor is one layer of the pump's order, whether or not the field has the
+/// focus: a moving answer takes the press first and the editor keeps its draft, only a press
+/// that reaches the editor closes it, and the panel dismisses after. Mutation: close the editor
+/// ahead of the order, or leave the editor out of the order once the field is unfocused.
+#[test]
+fn esc_in_the_rename_editor_follows_the_pumps_order() {
+    let (mut shell, visit, _sent, heard) = openable();
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    typed_in_box(&mut shell, "first");
+    shell.chat_settle(Instant::now());
+    let _ = shell.apply(first_turn_on(4, Phase::Thinking));
+    rename_started(&mut shell, &visit, ThreadId(4));
+    // The first press goes to the moving answer: the editor keeps its draft.
+    assert!(!shell.escape(kumochi_shell_core::escape::Panel::Open, Instant::now()));
+    assert_eq!(renames_closed(&mut shell), []);
+    assert!(
+        std::iter::from_fn(|| heard.try_recv().ok())
+            .any(|control| matches!(control, ControlToBrain::Stop { .. })),
+        "the press stops the answer"
+    );
+    // The answer ends; the next press reaches the editor and closes it, not the panel.
+    let _ = shell.apply(first_turn_on(4, Phase::Done));
+    assert!(!shell.escape(kumochi_shell_core::escape::Panel::Open, Instant::now()));
+    assert_eq!(renames_closed(&mut shell), [ThreadId(4)]);
+    assert!(
+        shell.escape(kumochi_shell_core::escape::Panel::Open, Instant::now()),
+        "with the editor closed, the panel dismisses"
+    );
+}
+
+/// A rename hidden with the Tasks tab is not Esc's layer: the press dismisses Chat instead of
+/// discarding the draft, which is still in the editor on return. Mutation: keep the rename layer
+/// while the visit is not current.
+#[test]
+fn a_hidden_rename_is_not_escs_layer() {
+    let (mut shell, visit, _sent, _heard) = openable();
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    rename_started(&mut shell, &visit, ThreadId(4));
+    let _ = intend(&mut shell, &visit, TasksInput::Leave);
+    assert!(
+        shell.escape(kumochi_shell_core::escape::Panel::Open, Instant::now()),
+        "Chat dismisses"
+    );
+    assert_eq!(renames_closed(&mut shell), [], "the draft stays");
+}
+
+/// A recovering drawing is still a drawing for Esc while a rename is open: the press clears it
+/// and keeps the editor, as the typing panel's own order has it. Mutation: decide the press as
+/// the rename layer alone, as passing Rename to the decision did.
+#[test]
+fn a_recovering_drawing_clears_before_the_rename_cancels() {
+    use kumochi_render::fixture as scenes;
+    use kumochi_shell_core::presenter::owner::Port;
+    use kumochi_shell_core::presenter::{fixture as present, owner};
+
+    let (mut shell, visit, _sent, _heard) = openable();
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    let jobs = crate::drawing::tests::Jobs::default();
+    let (painter, _stage) = scenes::painter();
+    let drawings = Drawings::new(
+        crate::drawing::tests::staged(),
+        painter,
+        crate::drawing::tests::queued(&jobs),
+        crate::drawing::tests::system_dark,
+    );
+    shell.scenes = Scenes::Drawn(Box::new(drawings));
+    let now = Instant::now();
+    let held = shell
+        .drive(|driver| {
+            let result = present::arrive(
+                driver.presenter(),
+                present::snapshot(SceneId(1), present::rect("held")),
+                now,
+            );
+            owner::scene_effects_at(driver, result, now);
+            driver.presenter().holds_recovery()
+        })
+        .unwrap_or(false);
+    assert!(held, "the snapshot's chunks are held");
+    rename_started(&mut shell, &visit, ThreadId(4));
+    assert!(!shell.escape(kumochi_shell_core::escape::Panel::Open, now));
+    assert_eq!(renames_closed(&mut shell), [], "the editor keeps its draft");
+    assert!(
+        shell
+            .drive(|driver| !driver.presenter().holds_recovery())
+            .unwrap_or(false),
+        "the recovering drawing cleared"
+    );
 }
 
 /// Esc on a card's question closes it as its Not now does: task 4 keeps working, nothing is sent,

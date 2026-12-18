@@ -247,8 +247,8 @@ itself, so a link at the WAL name, even a dangling one, blocks the swap.
 
 ```mermaid
 flowchart TD
-  admit["admit: fence, custody, fence, item, READY,<br/>handshake, greeting, fence, claim"]
-  stage["stage: fence, ready, fence, preflight, live check,<br/>erase gate, log, fence, open, accounts, Brain, containment"]
+  admit["admit: fence, custody, marker probe, fence, item, READY,<br/>handshake, greeting, fence, claim"]
+  stage["stage: fence, ready, fence, erase gate,<br/>preflight, live check, log, fence, open, accounts, Brain, containment"]
   serve["serve: ShellTuning, then both legs"]
   settle["settle: quit or close, the helpers, the legs,<br/>the item, custody, then the log off the dispatcher"]
   admit --> stage --> serve --> settle
@@ -282,13 +282,13 @@ Settlement has no
 admission deadline. The 5-second handshake caps sit inside the admission clock.
 
 `AdmissionPair` is the seam between that shared driver and the platform's pair: it keys,
-admits, exposes the pair's cell and serves. macOS implements it on the inherited pair; other
+admits, exposes the pair's cell and serves the ordinary or maintenance connection. macOS implements it on the inherited pair; other
 platforms have no pair to make one, and the tests drive the same root with a fake.
 
 | Served, then settled | Result |
 |---|---|
 | Any stage short of Confirmed, a root custody no longer holds, or an incomplete Quit | `Incomplete`, over every other row |
-| An authenticated Quit that completed | `Ok` |
+| An authenticated Quit that completed, or a maintenance quit or handover | `Ok` |
 | Lost, Fatal, Broken or Unavailable, even after a clean close | `Refused` |
 | A refusal before serving | that refusal: `Unsupported`, `Busy`, `Untrusted`, `Retired`, `EraseOwed` or `Refused` |
 
@@ -306,12 +306,15 @@ On the Mac:
   settlement deletes the item; no store, authority, settings file or vault has opened. Every other
   build refuses at `ready` first.
 - `clear` is the erase gate, for the product folder custody holds. A root moved from custody's
-  chain refuses first (`Refused`, 76, and 70 at exit, since settlement then fails the instance),
-  before anything is read or made in it. Then it reads the erase markers through custody's held
-  chain (`AdmittedLock::marker_len`), with no pathname and no descriptor lent. An erase the markers
-  confirm is `EraseOwed` (80), with no brain log line and no store write. A read that fails, a
-  marker it can't admit, or markers for both model choices confirm nothing either way, so they're
-  `Refused` (76), never owed and never nothing owed. Under custody the root can't be missing.
+  chain refuses before any ordinary stage; if it moves after admission, settlement also fails
+  the instance (70). Before READY, the initial probe reads markers through custody's held
+  chain (`AdmittedLock::marker_len`), with no pathname and no descriptor lent. Under custody
+  the root can't be missing. After commit the gate checks that custody is still intact.
+  An owed marker sends a Normal, unscoped start into maintenance before ordinary Keychain preflight
+  or the brain log. Custody lends its held folder to the worker, which has its own vault admission
+  and uses the shared erase. Draw and Scoped starts refuse an owed erase with `EraseOwed` (80).
+  A read that fails, a marker it can't admit, or markers for both model choices are `Refused` (76),
+  never owed and never nothing owed.
 - `log` installs the panic hook and starts deferred scene destruction on the calling thread, so
   the scene service runs before `open` and any intake. Then it makes or admits `logs` through the
   held chain (`AdmittedLock::open_logs`), which refuses a moved root, a link or anything unsafe
@@ -324,8 +327,8 @@ On the Mac:
   the writer thread. A start whose wait was dropped closes its logger off the dispatcher too, but
   with no ordering against custody: an abandoned run never settles. Production runs the root to
   settlement.
-  The shell's first touch has made its own `logs` by then, so an erase-owed start can leave that
-  folder and the shell's line recording 80, its only record of why the start stopped.
+  The shell's first touch has made its own `logs` by then, so a start refused at `clear` with
+  `EraseOwed` can leave that folder and the shell's line recording 80.
 - `open` runs once per process. Custody's held chain must still pass; a root moved from it, or a
   second `open`, refuses before SQLite opens. It reads the erase markers again through custody's
   loan, the same held read and the same answer as `clear`. This recheck comes after the log
@@ -352,12 +355,15 @@ On the Mac:
 - `containment` opens the helpers gate ([processes.md](processes.md), "The helpers lock"). No
   leaf starts: worker assembly needs Kernel containment, so voice, Claude Code, the screen worker
   and speech stay unavailable.
-- The engine sends within the budget the prerequisites are given. Production passes
-  `Budget::from_env()`, as Detached does (`Ordinary::production`), but the macOS shell starts this
-  brain with an empty environment, so `KUMOCHI_LIVE_BUDGET` never reaches it and there's no cap, and a bounded Mac live session is bounded by its brief.
-  OAuth and catalog traffic don't draw on it. Tests inject their own budget and read its shared
-  count. The fixtures that assert no request was sent hold one that counts every request. The
-  draw replay's single run comes from its own receipt, not from this budget.
+- The engine sends within the budget the prerequisites are given. An approved Mac live check can
+  pass `--live-budget=<count>` to the shell. The owned pair launch passes the validated count to
+  the parent-bound brain in its arguments, not its environment, which stays empty. Responses
+  and Anthropic Messages share the allowance. The brain's start log records the cap, and the
+  shell does not relaunch or offer Retry for a capped brain:
+  a fresh brain would reset the count. An ordinary Mac launch has no cap. The detached Windows
+  path still reads `KUMOCHI_LIVE_BUDGET` in debug builds. OAuth, catalog calls and local inference
+  don't draw on the model-send budget. The draw replay's single run comes from its own receipt,
+  not from this budget.
 
 ## Crates
 

@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use async_channel::Sender;
-use kumochi_protocol::constants::{self, ProductIdentity, StartMode};
+use kumochi_protocol::constants::{self, ParentBoundStart, ProductIdentity, StartMode};
 use kumochi_protocol::message::{ConnectionKind, Effort, GestureId, ModelChoice, ModelSlug};
 use kumochi_shell_core::escape::EscapeAsk;
 use kumochi_shell_core::input::shortcut::binding::{Action, Route};
@@ -39,6 +39,7 @@ use crate::launch::{Launch, LaunchError};
 mod aids;
 mod binding;
 mod dock;
+mod grant_tile;
 mod grants;
 mod keys;
 mod login;
@@ -124,8 +125,7 @@ pub(crate) fn quit_keeps_windows(defaults: &NSUserDefaults) -> bool {
 }
 
 impl Host for Mac {
-    /// Off until the Mac brain's erase of the Keychain and Kumochi's folders exists; flip it with that.
-    const DELETE_EVERYTHING: bool = false;
+    const DELETE_EVERYTHING: bool = !constants::SCOPED_GATE;
 
     /// The dock's window, plain Esc, drawings and the dock's keys, which only the Dev build
     /// reaches: `start` refuses any other. Keys whose tap is refused, as without Input Monitoring,
@@ -142,10 +142,11 @@ impl Host for Mac {
 
     /// The owned link, whose first touch takes the lock and starts the log, and whose later
     /// touches check them again.
-    // shortcut: nothing restarts the shell, so an erase ends the app and the owner opens it again;
-    // NativeShell's restart takes the erase in G11.
-    fn link(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)> {
-        owned_link(events)
+    fn link(
+        events: Sender<LinkEvent>,
+        live_budget: Option<u32>,
+    ) -> std::io::Result<(LinkHandle, LinkStart)> {
+        owned_link(events, live_budget)
     }
 
     /// The replay's model at low effort, only when `link` starts the brain on the replay: first
@@ -185,12 +186,19 @@ impl Host for Mac {
         slot().end();
     }
 
+    fn restart() {
+        if LINK.get().is_some_and(LinkHandle::restart_reaped) {
+            nsh_core::element::desktop::restart();
+        }
+    }
+
     /// Starts the app on the main thread as an accessory until a normal window opens; a logout's
     /// quit ends the process in `AppKit` instead.
     fn run(root: Root) -> ExitCode {
         let options = app_options();
         let mtm = MainThreadMarker::new().expect("main runs the app on the main thread");
         binding::register(&options.components, mtm);
+        grant_tile::register(&options.components, mtm);
         let _displays = DisplayWatch::new(dock::displays_changed, mtm);
         let _keys = KeyWatch::new(|key| pointer::front(dock::front(key)), mtm);
         // Always `SUCCESS` on the Mac: the ending is read from the slot.
@@ -332,9 +340,8 @@ impl Drop for Hold {
     }
 }
 
-/// Reads the flags, only in the Dev build: only the Dev names have Mac identifiers, which keep it
-/// away from another edition's data. Anything else is the brain's 69 for unsupported; with no log
-/// before first touch, a bad flag ends 1 unlogged.
+/// Reads the flags only in the Dev build. Release has packaging IDs but is not admitted. Anything
+/// else is the brain's 69 for unsupported; with no log before first touch, a bad flag ends 1 unlogged.
 fn admit(
     identity: ProductIdentity,
     launch: Result<Launch, LaunchError>,
@@ -355,7 +362,10 @@ fn replay_model(mode: StartMode) -> Option<ModelChoice> {
     })
 }
 
-fn owned_link(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)> {
+fn owned_link(
+    events: Sender<LinkEvent>,
+    live_budget: Option<u32>,
+) -> std::io::Result<(LinkHandle, LinkStart)> {
     use kumochi_protocol::message::{AudioSession, Narration};
     use kumochi_shell_core::link::{self, AtReady};
 
@@ -363,8 +373,11 @@ fn owned_link(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkSta
         events,
         AudioSession::QueuedRequired,
         Narration::Plain,
-        AtReady::new(first_touch),
-        super::app::start_mode(),
+        AtReady::with_access(first_touch),
+        ParentBoundStart {
+            mode: super::app::start_mode(),
+            live_budget,
+        },
     )?;
     let _first = LINK.set(link.clone());
     Ok((link, start))
@@ -373,12 +386,27 @@ fn owned_link(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkSta
 /// First touch at each brain's READY, on the link's worker. The first takes the lock in the
 /// product folder the brain made and starts the log in its storage, both kept in the slot; a later
 /// one checks the held lock's folders again.
-fn first_touch() -> Result<(), FirstTouchError> {
-    admit_once(&mut slot(), || {
+fn first_touch() -> Result<kumochi_shell_core::link::ReadyAccess, FirstTouchError> {
+    use kumochi_shell_core::link::ReadyAccess;
+
+    let mut slot = slot();
+    if let Slot::Held(held) = &mut *slot {
+        let previous = held.access();
+        let access = held.retry_ready()?;
+        if previous == ReadyAccess::MaintenanceOnly && access == ReadyAccess::Ordinary {
+            started();
+        }
+        return Ok(access);
+    }
+    admit_once(&mut slot, || {
         let support = support_dir().map_err(|_| FirstTouchError::Refused)?;
         let lock = InstanceLock::try_acquire_existing(&support)?;
         Admitted::start(lock).map_err(|_| FirstTouchError::Log)
-    })
+    })?;
+    let Slot::Held(held) = &*slot else {
+        unreachable!("first touch holds the admitted lock")
+    };
+    Ok(held.access())
 }
 
 /// Fills `slot` from `admit`, and only then writes the one "shell started" line.
@@ -389,14 +417,18 @@ fn admit_once<T: AsRef<InstanceLock>>(
     slot.fill(|| {
         let admitted = admit()?;
         // `main`'s line came before there was a log to write it to.
-        tracing::info!(
-            build = kumochi_protocol::BUILD_ID,
-            identity = constants::DATA_DIR,
-            edition = constants::EDITION,
-            "shell started"
-        );
+        started();
         Ok(admitted)
     })
+}
+
+fn started() {
+    tracing::info!(
+        build = kumochi_protocol::BUILD_ID,
+        identity = constants::DATA_DIR,
+        edition = constants::EDITION,
+        "shell started"
+    );
 }
 
 fn slot() -> MutexGuard<'static, Slot<Admitted>> {
@@ -865,6 +897,38 @@ mod tests {
             1,
             "the one quit was asked"
         );
+    }
+
+    struct RestartWithoutReap;
+
+    impl Component for RestartWithoutReap {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            Mac::restart();
+            view()
+        }
+    }
+
+    #[test]
+    fn mac_host_does_not_dispatch_restart_when_the_child_was_not_reaped() {
+        let link = LinkHandle::detached();
+        link.mark_restarting();
+        assert!(link.restarting());
+        assert!(!link.restart_reaped());
+        LINK.set(link).expect("this test owns the unstarted link");
+        let mut core = Core::new(
+            super::super::TextEngine::default(),
+            Size::new(Points(100.0), Points(100.0)),
+        );
+        core.mount_root(&Root::of::<RestartWithoutReap>());
+        let batch = core.commit().expect("mounted");
+        assert!(!batch.items.into_iter().any(|item| matches!(
+            item,
+            MountItem::Command { command: Command::Desktop(command), .. }
+                if *command == DesktopCommand::Restart
+        )));
     }
 
     /// Each value of "Close windows when quitting an application", in a scratch suite of its

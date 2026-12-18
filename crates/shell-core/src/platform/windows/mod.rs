@@ -3,6 +3,7 @@
 pub(super) mod clipboard;
 mod credential;
 mod folders;
+pub mod foreground;
 pub mod keys;
 pub(super) mod microphone;
 pub(super) mod pipe;
@@ -104,7 +105,7 @@ mod owned_link_tests {
                 kumochi_protocol::message::AudioSession::QueuedRequired,
                 kumochi_protocol::message::Narration::Plain,
                 AtReady::new(|| Ok(())),
-                mode,
+                mode.into(),
             );
             assert_eq!(
                 prepared.map(drop).map_err(|error| error.kind()),
@@ -118,8 +119,12 @@ mod owned_link_tests {
     fn no_relaunch_policy_admits_an_owned_link() {
         for mode in [StartMode::Normal, StartMode::Draw] {
             for normal in [Relaunch::Ordinary, Relaunch::Never] {
-                let route =
-                    crate::link::owned(AtReady::new(|| Ok(())), mode, ProductIdentity::DEV, normal);
+                let route = crate::link::owned(
+                    AtReady::new(|| Ok(())),
+                    mode.into(),
+                    ProductIdentity::DEV,
+                    normal,
+                );
                 assert_eq!(
                     route.map(drop).map_err(|error| error.kind()),
                     Err(std::io::ErrorKind::Unsupported),

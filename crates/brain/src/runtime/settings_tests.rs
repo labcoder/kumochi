@@ -292,6 +292,68 @@ async fn a_held_write_never_holds_up_stop_and_the_changes_behind_it_wait() {
     assert_eq!(scratch.config().view().assistant_name.as_str(), "Cirrus");
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_queued_save_cannot_write_into_the_replacement_of_an_erasing_profile() {
+    use std::fs;
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+
+    use crate::erase::{Models, mark_profile};
+    use crate::startup::custody::SessionCustody;
+
+    let scratch = Scratch::trusted("settings-erase-replacement");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(scratch.dir())
+        .expect("private fixtures");
+    let custody = SessionCustody::bootstrap_at(scratch.dir()).expect("held product");
+    let profile = custody.lend_fixture().expect("session loan");
+    let local = profile.data_dir().to_owned();
+    let mut brain = test_support::brain(&scratch, "");
+    brain.config = crate::config::Config::load(Some(local.clone()), ThreadId(1));
+    brain.profile = profile;
+    let release = brain.hold_config_write();
+    brain
+        .queue_settings(
+            SettingsOp::SetAssistantName(AssistantName::new("Nimbus").expect("valid")),
+            None,
+        )
+        .expect("queue settings");
+    brain.pump_settings_offline();
+    mark_profile(&brain.profile, Models::Remove).expect("record the erase");
+    let moved = scratch.dir().join("moved");
+    fs::rename(&local, &moved).expect("move the held product");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&local)
+        .expect("a private replacement");
+    let settings = local.join(CONFIG_FILE);
+    let staged = local.join(format!("{CONFIG_FILE}.tmp"));
+    for (path, bytes) in [(&settings, b"replacement"), (&staged, b"staged-data")] {
+        fs::write(path, bytes).expect("replacement sentinel");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("private sentinel");
+    }
+    let (completed, written) = tokio::sync::oneshot::channel();
+    release
+        .send(Gate::WriteAndSignal(completed))
+        .expect("a queued write");
+    let did_write = tokio::time::timeout(super::PATIENCE, written)
+        .await
+        .expect("bounded completion")
+        .expect("write outcome");
+    brain.close().await;
+
+    assert_eq!(
+        fs::read(&settings).expect("replacement settings"),
+        b"replacement"
+    );
+    assert_eq!(
+        fs::read(&staged).expect("replacement stage"),
+        b"staged-data"
+    );
+    assert!(!did_write, "the moved custody cannot save");
+}
+
 #[tokio::test]
 async fn voice_installer_ops_are_refused_in_order_with_the_changes_around_them() {
     let scratch = Scratch::new("settings-voice-dormant");

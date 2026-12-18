@@ -63,6 +63,8 @@ pub(crate) use connect::{detached::open, handshake_pair};
 #[cfg(windows)]
 pub use kumochi_storage::GateRun;
 #[cfg(target_os = "macos")]
+pub use macos::foreground;
+#[cfg(target_os = "macos")]
 pub use macos::session_id;
 #[cfg(target_os = "macos")]
 pub(crate) use unix::instance::{try_acquire_existing_lock, try_acquire_instance_lock};
@@ -76,6 +78,8 @@ use unsupported::launch_detached;
 pub use unsupported::session_id;
 #[cfg(windows)]
 pub(crate) use windows::PipeClient;
+#[cfg(windows)]
+pub use windows::foreground;
 #[cfg(windows)]
 pub use windows::keys;
 #[cfg(windows)]
@@ -168,7 +172,8 @@ pub(crate) fn brain_path(exe: &std::path::Path) -> std::io::Result<std::path::Pa
 
 /// Whether a link may own its brain as a child as `identity`: only the macOS pair runs first touch
 /// at READY, and only the Dev edition's names keep it away from another edition's data.
-pub(crate) fn admits_owned(identity: kumochi_protocol::constants::ProductIdentity) -> bool {
+#[must_use]
+pub fn admits_owned(identity: kumochi_protocol::constants::ProductIdentity) -> bool {
     cfg!(target_os = "macos") && identity == kumochi_protocol::constants::ProductIdentity::DEV
 }
 

@@ -935,6 +935,79 @@ pub(super) fn seeded_on(
     )
 }
 
+#[tokio::test]
+async fn deleting_the_profile_never_contacts_the_provider_to_sign_out() {
+    use crate::connections::http_client::ISSUER;
+    use crate::coordinator::EraseKey;
+    use crate::erase::Models;
+
+    struct ObserveRevocation(mpsc::UnboundedSender<()>);
+
+    impl Http for ObserveRevocation {
+        fn execute(
+            &self,
+            request: Request,
+        ) -> impl Future<Output = Result<Response, HttpError>> + Send {
+            let body = match request.endpoint {
+                Endpoint::Discovery => {
+                    let _observed = self.0.send(());
+                    json!({
+                        "issuer": ISSUER,
+                        "revocation_endpoint": format!("{ISSUER}/oauth/revoke")
+                    })
+                    .to_string()
+                }
+                Endpoint::Revocation(_) => {
+                    let _observed = self.0.send(());
+                    String::new()
+                }
+                Endpoint::Models(_) => listing().1,
+                _ => String::new(),
+            };
+            std::future::ready(Ok(Response {
+                status: 200,
+                request_id: None,
+                meta: crate::connections::http_client::ResponseMeta::default(),
+                body: Secret::new(Zeroizing::new(body.into_bytes())),
+            }))
+        }
+    }
+
+    let scratch = Scratch::new("erase-without-provider-sign-out");
+    let (sent, mut requests) = mpsc::unbounded_channel();
+    let http = SharedHttp::new(ObserveRevocation(sent));
+    let mut accounts = seeded(&scratch, &FakeStore::default(), http, LATER);
+    prove(&mut accounts).await;
+    assert!(matches!(accounts.view(), AccountView::SignedIn { .. }));
+    let mut brain = test_support::brain_with(&scratch, "", accounts);
+    let effects = brain.record_erase_by(
+        EraseKey {
+            epoch: 0,
+            request: 1,
+            models: Models::Remove,
+        },
+        |_, _| Ok(()),
+    );
+    assert!(matches!(
+        effects.as_slice(),
+        [crate::coordinator::Effect::Control(
+            ControlToShell::ProfileErase {
+                state: kumochi_protocol::message::EraseState::Restarting,
+                ..
+            }
+        )]
+    ));
+    let deadline = brain.erase_ended().expect("erase was recorded");
+    brain.quit(deadline).await;
+    assert_eq!(
+        timeout(PATIENCE, requests.recv())
+            .await
+            .expect("every fake transport released"),
+        None,
+        "an accepted erase must not start a provider sign-out"
+    );
+}
+
 /// [`seeded_on`], with the account system's wall clock `clock`.
 fn seeded_at(
     scratch: &Scratch,
@@ -2656,12 +2729,15 @@ impl Http for Probe {
     }
 }
 
-/// P106-M2: a sign-out cancels the catalog read it outdates, here once the read holds the bearer
-/// and is building its client, so the old account's bearer never goes out after it.
-#[tokio::test]
-async fn a_sign_out_cancels_a_catalog_read_before_its_request_goes_out() {
-    let scratch = Scratch::new("account-catalog-cancelled");
-    let store = FakeStore::default();
+struct HeldCatalogClient {
+    factory: HttpFactory,
+    entered: oneshot::Receiver<()>,
+    release: std_mpsc::Sender<()>,
+    dropped: oneshot::Receiver<()>,
+    models: Arc<AtomicU64>,
+}
+
+fn hold_catalog_client() -> HeldCatalogClient {
     let (entered_tx, entered) = oneshot::channel();
     let (release, held) = std_mpsc::channel::<()>();
     let (dropped_tx, dropped) = oneshot::channel();
@@ -2680,6 +2756,28 @@ async fn a_sign_out_cancels_a_catalog_read_before_its_request_goes_out() {
         held.recv().ok();
         Ok(probe)
     });
+    HeldCatalogClient {
+        factory,
+        entered,
+        release,
+        dropped,
+        models,
+    }
+}
+
+/// P106-M2: a sign-out cancels the catalog read it outdates, here once the read holds the bearer
+/// and is building its client, so the old account's bearer never goes out after it.
+#[tokio::test]
+async fn a_sign_out_cancels_a_catalog_read_before_its_request_goes_out() {
+    let scratch = Scratch::new("account-catalog-cancelled");
+    let store = FakeStore::default();
+    let HeldCatalogClient {
+        factory,
+        entered,
+        release,
+        dropped,
+        models,
+    } = hold_catalog_client();
     let mut accounts = seeded_on(&scratch, &store, factory, LATER);
     prove(&mut accounts).await;
     timeout(PATIENCE, entered)
@@ -2695,6 +2793,57 @@ async fn a_sign_out_cancels_a_catalog_read_before_its_request_goes_out() {
     assert_eq!(models.load(Ordering::SeqCst), 0, "no model list request");
     assert_eq!(accounts.models(), None);
     accounts.close(Instant::now(), Instant::now()).await;
+}
+
+#[tokio::test]
+async fn a_recorded_erase_cancels_a_catalog_read_before_quit() {
+    use kumochi_protocol::message::EraseState;
+
+    use crate::coordinator::{Effect, EraseKey};
+    use crate::erase::Models;
+
+    let scratch = Scratch::trusted("erase-catalog-cancelled");
+    let HeldCatalogClient {
+        factory,
+        entered,
+        release,
+        dropped,
+        models,
+    } = hold_catalog_client();
+    let mut accounts = seeded_on(&scratch, &FakeStore::default(), factory, LATER);
+    prove(&mut accounts).await;
+    timeout(PATIENCE, entered)
+        .await
+        .expect("in time")
+        .expect("the read builds its client");
+    let mut brain = test_support::brain_with(&scratch, "", accounts);
+    assert!(
+        brain.account.fence_issuing(),
+        "a catalog read owns no issuing permit"
+    );
+    assert_eq!(
+        brain.record_erase_by(
+            EraseKey {
+                epoch: 0,
+                request: 1,
+                models: Models::Remove,
+            },
+            |_, _| Ok(()),
+        ),
+        [Effect::Control(ControlToShell::ProfileErase {
+            request: Some(1),
+            state: EraseState::Restarting,
+        })]
+    );
+
+    release.send(()).expect("the catalog's client is held");
+    timeout(PATIENCE, dropped)
+        .await
+        .expect("before Quit")
+        .expect("the client released");
+    assert_eq!(models.load(Ordering::SeqCst), 0, "no request before Quit");
+    let deadline = brain.erase_ended().expect("erase was recorded");
+    brain.quit(deadline).await;
 }
 
 /// The saved registration's client id, if there's one.

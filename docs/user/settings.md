@@ -82,12 +82,13 @@ Where shortcuts are supported, **Try it here** is only practice: it doesn't open
 record audio or take a screenshot.
 
 On a Mac, **Privacy** also shows **Input Monitoring**, which lets Kumochi hear the talk shortcut
-while you're in another app. The row says whether macOS allows it, and offers **Allow** or
-**Open Settings**, which takes you to the switch in System Settings. Kumochi never changes it for
-you. While System Settings is open and in front, a small note sits under its window with what
-to do there and **Not now**; it follows the window as it moves, or with Reduce Motion hides until the
-window stops moving. If you turn it on while Kumochi runs, the row asks you to quit and reopen
-Kumochi to use it.
+while you're in another app. In the installed Mac app, **Allow** and **Open Settings** both open
+Input Monitoring in System Settings. If Kumochi isn't listed, drag the **Drag Kumochi** tile from
+the small panel into the list, or use **+** to add the app. Turn on the switch yourself; a drag
+doesn't grant access. The row also offers **Ask macOS instead** while the system can still show
+its prompt. **Not now** ends the attempt. The panel follows System Settings while it is in front,
+or hides during movement with Reduce Motion. If you turn it on while Kumochi runs, the row asks
+you to quit and reopen Kumochi to use it.
 While Kumochi reconnects to its background process, the row's buttons wait.
 
 The preference can be chosen before speech input is installed. It doesn't install models,
@@ -127,8 +128,8 @@ preview.
 
 **Version and build** identifies the running app. Its copy button copies that complete value.
 In NativeShell, **About** shows the version, with links to Help and the source code. In an
-installed Kumochi on Windows it also opens the **License** and the **Third-party notices** that
-came with it, in your usual text viewer.
+installed Windows build or a Mac app bundle, it also opens the packaged **License** and
+**Third-party notices** in your usual text viewer.
 **Quit** ends Kumochi through the same shutdown path as the tray, and remains available offline.
 
 Settings stays open when you switch to another app. Esc first stops active work or clears a

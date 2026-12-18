@@ -316,6 +316,28 @@ pub(super) fn admit_panel(ticket: u64, position: Position) -> Option<DockGeometr
     panel_geometry(ticket).filter(|g| g.position == position)
 }
 
+pub(super) fn admit_placed_panel(
+    ticket: u64,
+    position: Position,
+    permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
+) -> Result<Option<DockGeometry>, kumochi_shell_core::presence::stage::admission::SiteChanged> {
+    let position = if let Some(permit) = permit {
+        let held = DOCK.take();
+        let g = held.as_ref().and_then(|ui| ui.confirmed);
+        DOCK.set(held);
+        let Some(g) = g else {
+            return Ok(None);
+        };
+        if !permit.allows(ticket, g.panel_site(), std::time::Instant::now()) {
+            return Err(kumochi_shell_core::presence::stage::admission::SiteChanged);
+        }
+        g.position
+    } else {
+        position
+    };
+    Ok(admit_panel(ticket, position))
+}
+
 pub(super) fn panel_geometry(ticket: u64) -> Option<DockGeometry> {
     let held = DOCK.take();
     let geometry = held.as_ref().and_then(|ui| ui.confirmed);
@@ -1369,7 +1391,7 @@ pub(super) mod tests {
     }
 
     fn drag_from_hidden_proxy(ui: &DockUi, told: &async_channel::Receiver<NativeEvent>) {
-        use kumochi_protocol::message::{DockEdge, DockPosition};
+        use kumochi_protocol::message::{DockEdge, DockPosition, Permille};
         use windows::Win32::Foundation::{LPARAM, WPARAM};
         use windows::Win32::UI::Controls::WM_MOUSELEAVE;
         use windows::Win32::UI::WindowsAndMessaging::{
@@ -1393,7 +1415,7 @@ pub(super) mod tests {
             ui.pointer.preview(),
             Some(Position::Along {
                 edge: DockEdge::Top,
-                permille: 505
+                permille: Permille::new(505).expect("within the span")
             })
         );
         send(WM_MOUSELEAVE, 0, 0);
@@ -1417,7 +1439,7 @@ pub(super) mod tests {
             ui.pointer.preview(),
             Some(Position::Along {
                 edge: DockEdge::Bottom,
-                permille: 500
+                permille: Permille::MID
             })
         );
         ui.pointer.settle(stamp);

@@ -9,7 +9,7 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::files::held_marker_len;
+use super::files::{held_marker_len, mark_at};
 use super::protected::{self, ObjectKind};
 use crate::Untrusted;
 use crate::platform::unix::{
@@ -115,6 +115,7 @@ pub struct AdmittedLog {
     file: File,
     directories: Arc<Directories>,
     identity: libc::stat,
+    name: CString,
     prefix: String,
 }
 
@@ -182,6 +183,22 @@ impl AdmittedLock {
         self.directories.check()
     }
 
+    /// Checks that `name` still names this lock and that the held file has no contents.
+    /// # Errors
+    /// The chain or lock was replaced, failed inspection, or contains data.
+    pub fn check_empty_lock(&self, name: &str) -> Result<(), AcquisitionError> {
+        let name = basename(name)?;
+        self.in_product(|product, user| {
+            let held = unix::stat(self.file.file().as_raw_fd())?;
+            unix::safe_regular(&held, user)?;
+            named(product, &name, &held)?;
+            if held.st_size != 0 {
+                return Err(Untrusted::Unsafe);
+            }
+            Ok(())
+        })
+    }
+
     /// Creates or admits `logs` beneath the product folder this lock was taken in, through the held
     /// descriptors, on handles of its own. The lock's checked chain doesn't grow, so for a lock
     /// that holds only the product folder's chain a later fault at `logs` fails the storage, not
@@ -210,12 +227,34 @@ impl AdmittedLock {
     /// name or other unsafe object at the name, and a failed inspection or flush: never `None`.
     pub fn marker_len(&self, name: &OsStr) -> Result<Option<u64>, AcquisitionError> {
         let name = basename(name.to_str().ok_or(Untrusted::Unsafe)?)?;
+        self.in_product(|product, user| held_marker_len(product, &name, user))
+    }
+
+    /// Makes and flushes a marker in this lock's held product folder, never reopening its path.
+    ///
+    /// # Errors
+    /// A non-basename, an unsafe marker, a failed write or flush, or a changed custody chain.
+    pub fn mark_len(&self, name: &str, len: u64) -> Result<(), AcquisitionError> {
+        let name = basename(name)?;
+        self.in_product(|product, user| mark_at(product, &name, user, len))
+    }
+
+    pub(super) fn in_product<T>(
+        &self,
+        operation: impl FnOnce(&File, libc::uid_t) -> Result<T, Untrusted>,
+    ) -> Result<T, AcquisitionError> {
         let held = &self.directories;
         held.check()?;
         let product = &held.held.get(held.private_start).ok_or(Untrusted::Io)?.file;
-        let len = held_marker_len(product, &name, held.user)?;
+        let value = operation(product, held.user)?;
         held.check()?;
-        Ok(len)
+        Ok(value)
+    }
+
+    pub(super) fn product_directories(&self) -> Result<Directories, AcquisitionError> {
+        let held = self.directories.through_product()?;
+        held.check()?;
+        Ok(held)
     }
 
     /// Opens or creates the private `.lock` basename `name` in the Support folder that holds this
@@ -228,13 +267,7 @@ impl AdmittedLock {
     /// A name that isn't one `.lock` component, a chain that no longer passes, a moved product
     /// folder included, a link or unsafe object at the name, and creation or open failure.
     pub fn open_edition_lock(&self, name: &str) -> Result<File, AcquisitionError> {
-        let name = basename(name)?;
-        if !name.to_bytes().ends_with(b".lock") {
-            return Err(Untrusted::Unsafe.into());
-        }
-        let held = &self.directories;
-        let support = held.private_start.checked_sub(1).ok_or(Untrusted::Io)?;
-        held.open_private(support, &name, libc::O_RDWR, true)
+        self.directories.open_edition_lock(name)
     }
 
     /// A close-on-exec duplicate of the held product folder's descriptor, once the chain passes
@@ -262,6 +295,52 @@ impl Write for &AdmittedLog {
 
     fn flush(&mut self) -> io::Result<()> {
         (&self.file).flush()
+    }
+}
+
+impl AdmittedLog {
+    fn open(
+        directories: &Arc<Directories>,
+        name: CString,
+        prefix: String,
+    ) -> Result<Self, AcquisitionError> {
+        let file = directories.open_private(
+            directories.private_start + 1,
+            &name,
+            libc::O_WRONLY | libc::O_APPEND,
+            true,
+        )?;
+        let identity = unix::stat(file.as_raw_fd())?;
+        Ok(Self {
+            file,
+            directories: Arc::clone(directories),
+            identity,
+            name,
+            prefix,
+        })
+    }
+
+    /// Reopens through the held logs folder if the name no longer points to the current file.
+    ///
+    /// # Errors
+    /// Refuses a failed descriptor check or a replacement name the held folder cannot admit.
+    pub fn reopen_removed(&self) -> Result<Option<Self>, AcquisitionError> {
+        let directories = &self.directories;
+        directories.check()?;
+        let folder = &directories.held[directories.private_start + 1].file;
+        match entry_stat(folder, &self.name) {
+            Ok(entry) if same_object(&entry, &self.identity) => {
+                let held =
+                    protected::inspect_object(&self.file, directories.user, ObjectKind::Regular)?;
+                named(folder, &self.name, &held)?;
+                directories.check()?;
+                return Ok(None);
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(AcquisitionError::Open(error.kind())),
+        }
+        Self::open(directories, self.name.clone(), self.prefix.clone()).map(Some)
     }
 }
 
@@ -328,6 +407,13 @@ impl Support {
     /// The held chain, anchor last.
     pub(super) fn into_held(self) -> Directories {
         self.0
+    }
+
+    /// Opens the edition's private lock file in Support, before opening a product folder.
+    /// # Errors
+    /// As [`AdmittedLock::open_edition_lock`].
+    pub fn open_edition_lock(&self, name: &str) -> Result<File, AcquisitionError> {
+        self.0.open_edition_lock(name)
     }
 
     /// Looks up the folder `product` in this anchor without creating it. Only `ENOENT` from opening
@@ -453,6 +539,13 @@ impl Product {
 }
 
 impl ShellStorage {
+    /// Checks the admitted storage, including the log directory.
+    /// # Errors
+    /// A changed chain or a failed inspection.
+    pub fn check(&self) -> Result<(), AcquisitionError> {
+        self.0.check()
+    }
+
     /// Opens/creates one private lock basename in the product directory, never truncating.
     ///
     /// # Errors
@@ -474,21 +567,8 @@ impl ShellStorage {
             .and_then(|s| s.rsplit_once('.'))
             .ok_or(Untrusted::Unsafe)?;
         log_date(prefix, name.as_bytes()).ok_or(Untrusted::Unsafe)?;
-        let prefix = prefix.to_owned();
         let name = basename(name)?;
-        let file = self.0.open_private(
-            self.0.private_start + 1,
-            &name,
-            libc::O_WRONLY | libc::O_APPEND,
-            true,
-        )?;
-        let identity = unix::stat(file.as_raw_fd())?;
-        Ok(AdmittedLog {
-            file,
-            directories: Arc::clone(&self.0),
-            identity,
-            prefix,
-        })
+        AdmittedLog::open(&self.0, name, prefix.to_owned())
     }
 
     /// Makes one finite best-effort pass, protecting this owner's active log by identity.
@@ -632,11 +712,20 @@ impl Directories {
 
     /// Opens/creates one private `.lock` basename in the product folder, never truncating.
     fn open_lock(&self, name: &str) -> Result<File, AcquisitionError> {
+        self.open_lock_at(self.private_start, name)
+    }
+
+    fn open_edition_lock(&self, name: &str) -> Result<File, AcquisitionError> {
+        let support = self.private_start.checked_sub(1).ok_or(Untrusted::Io)?;
+        self.open_lock_at(support, name)
+    }
+
+    fn open_lock_at(&self, parent: usize, name: &str) -> Result<File, AcquisitionError> {
         let name = basename(name)?;
         if !name.to_bytes().ends_with(b".lock") {
             return Err(Untrusted::Unsafe.into());
         }
-        self.open_private(self.private_start, &name, libc::O_RDWR, true)
+        self.open_private(parent, &name, libc::O_RDWR, true)
     }
 
     /// Creates `name` at 0700 in the last held folder, then admits and holds it. An exclusive

@@ -256,6 +256,7 @@ const DRAW_FIXTURE: &str = "Draw the timing fixture.";
 #[derive(Clone, PartialEq, Props)]
 struct EmptyAppProps {
     quit_after_ms: Option<u64>,
+    live_budget: Option<u32>,
 }
 
 /// The dock's app. Its tasks follow the link, bind its window, place it and quit it once.
@@ -312,8 +313,9 @@ impl Component for EmptyApp {
                 }
             })
         });
-        let (drawing, link, events) =
-            shell::linked(started, |draws| shell::started(draws.then(text_profiles)));
+        let (drawing, link, events) = shell::linked(started, |draws| {
+            shell::started(draws.then(text_profiles), props.live_budget)
+        });
         let cuts = CutView::default();
         let cleanups = watch_platform(link.clone(), natives.clone(), cuts.clone());
         let shortcut = global::<ShortcutSection>();
@@ -553,6 +555,7 @@ impl Component for EmptyApp {
                 Next::Post(next) => post(&next, &poster, root, marker),
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
+                Next::TypingPlaced(ask, permit) => panel.ask_placed(ask, Some(permit)),
                 Next::Window(ask) => popout.ask(ask),
                 Next::ReadKeptWindow => reopen_left_window(&poster),
                 Next::KeepWindow(true) => keep_window(),
@@ -753,24 +756,13 @@ fn end_process(code: u8) {
     std::process::exit(i32::from(code));
 }
 
-/// Writes a startup failure's log line on a thread of its own, or drops it when the OS refuses one:
-/// the runtime's blocking pool panics on that refusal, and a shell short of threads must still
-/// reach its quit.
-fn note_failure(log: fn()) {
-    drop(
-        std::thread::Builder::new()
-            .name("kumochi-note".into())
-            .spawn(log),
-    );
-}
-
 fn watch_platform(
     link: Option<LinkHandle>,
     route: Sender<NativeEvent>,
     cuts: CutView,
 ) -> Receiver<()> {
     if link.is_none() {
-        note_failure(|| tracing::error!("can't start the link"));
+        crate::platform::note_failure(|| tracing::error!("can't start the link"));
     }
     let (reports, cleanups) = async_channel::unbounded::<<Os as Dock>::CleanupFailure>();
     let (done, logged) = async_channel::bounded(1);
@@ -1040,7 +1032,7 @@ fn leave(
             if restart {
                 // `run_app` ends the process with 0 or 1 on its own, so the restart's code can't
                 // wait for it.
-                std::process::exit(i32::from(constants::SHELL_EXIT_RESTART));
+                Os::restart();
             }
             quit();
         })
@@ -1113,11 +1105,13 @@ pub(crate) fn run(launch: &Launch, deadline: Option<Instant>, backstop: Backstop
         .get()
         .and_then(|preset| preset.look)
         .unwrap_or_default();
+    let live_budget = launch.live_budget;
     let root = Root::new::<EmptyApp>(move || EmptyAppProps {
         quit_after_ms: deadline.map(|deadline| {
             let left = deadline.saturating_duration_since(Instant::now());
             u64::try_from(left.as_millis()).unwrap_or(u64::MAX)
         }),
+        live_budget,
     })
     .app_id(constants::SHELL_APP_ID)
     .capabilities(app_capabilities())
@@ -1178,13 +1172,13 @@ async fn opened_holding<T>(
     }
 }
 
-/// Opens `document` from beside the executable in the system's viewer, telling `natives` if it
+/// Opens a packaged `document` in the system's viewer, telling `natives` if it
 /// couldn't. Only a `Document` names what opens.
 fn open_document(root: Owner, document: Document, natives: &Sender<NativeEvent>) {
     let failed = natives.clone();
     root.run(|| {
         drop(spawn(async move {
-            let opened = match document.beside_exe() {
+            let opened = match document.path() {
                 Some(path) => open_path(path).await.is_ok(),
                 None => false,
             };

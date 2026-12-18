@@ -28,8 +28,8 @@ pub const ERASE_OLD_GUIDE_URL: &str = "https://github.com/labcoder/kumochi/blob/
 /// The user guide's page on the saved sign-ins Delete everything leaves behind.
 pub const ERASE_CONNECTIONS_GUIDE_URL: &str = "https://github.com/labcoder/kumochi/blob/main/docs/user/accounts.md#if-delete-everything-leaves-connections-behind";
 
-/// Kumochi's own documents: where the repository keeps each, and the name the Windows package
-/// gives it beside the executables. About opens them by that name.
+/// Kumochi's own documents: where the repository keeps each, and the name the package gives
+/// it. About opens them by that name.
 pub const DOCUMENTS: [(&str, &str); 2] = [
     ("LICENSE", "LICENSE.txt"),
     ("assets/licenses/third-party.txt", "third-party.txt"),
@@ -165,24 +165,57 @@ impl ProductIdentity {
     };
 }
 
-/// An edition's macOS identifiers, each prefixed with the signing team when signed.
+const _: () = {
+    if cfg!(feature = "mac-bundle-dev") {
+        require_bundle_identity(ProductIdentity::DEV);
+    }
+    if cfg!(feature = "mac-bundle-release") {
+        require_bundle_identity(ProductIdentity::RELEASE);
+    }
+};
+
+const fn require_bundle_identity(expected: ProductIdentity) {
+    let expected = expected.object_prefix.as_bytes();
+    let active = ProductIdentity::ACTIVE.object_prefix.as_bytes();
+    let mut matched = 0;
+    while matched < expected.len() && matched < active.len() && expected[matched] == active[matched]
+    {
+        matched += 1;
+    }
+    assert!(
+        matched == expected.len() && matched == active.len(),
+        "macOS bundle edition does not match the compiled product identity"
+    );
+}
+
+/// An edition's macOS bundle identifiers and group names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AppleIds {
     /// The shell's bundle identifier, which is also the App ID its profile names.
     pub shell: &'static str,
     /// The nested brain's bundle identifier and App ID.
     pub brain: &'static str,
-    /// The keychain group the shell and the brain share for the instance capability.
+    /// The app group suffix reserved under the signing team. No bundle claims it yet.
+    pub app_group: &'static str,
+    /// The keychain group suffix the shell and brain share, under their App ID prefix.
     pub instance_group: &'static str,
 }
 
 impl AppleIds {
-    /// The Dev edition's identifiers; `ai.kumochi.shell` and `ai.kumochi.brain` stay reserved for
-    /// release builds.
+    /// The Dev edition's isolated identifiers.
     pub const DEV: Self = Self {
-        shell: "ai.kumochi.dev.shell",
+        shell: ProductIdentity::DEV.shell_app_id,
         brain: "ai.kumochi.dev.brain",
+        app_group: "ai.kumochi.dev.shared",
         instance_group: "ai.kumochi.dev.instance",
+    };
+
+    /// The Release edition's identifiers for packaging. They do not admit a running app.
+    pub const RELEASE: Self = Self {
+        shell: ProductIdentity::RELEASE.shell_app_id,
+        brain: "ai.kumochi.brain",
+        app_group: "ai.kumochi.shared",
+        instance_group: "ai.kumochi.instance",
     };
 }
 
@@ -282,6 +315,43 @@ pub const PARENT_BOUND: &str = "--parent-bound";
 /// `first-light` debug brain accepts it.
 pub const DRAW_REPLAY_ARG: &str = "--draw-replay";
 
+/// An optional count of model requests on a debug parent-bound launch.
+pub const LIVE_BUDGET_ARG: &str = "--live-budget=";
+
+/// What the shell starts its owned brain to serve, and its optional live request cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParentBoundStart {
+    /// Configured engines or the offline drawing replay.
+    pub mode: StartMode,
+    /// The positive model request limit for this launch; `None` is uncapped.
+    pub live_budget: Option<u32>,
+}
+
+impl From<StartMode> for ParentBoundStart {
+    fn from(mode: StartMode) -> Self {
+        Self {
+            mode,
+            live_budget: None,
+        }
+    }
+}
+
+/// Reads a positive request count. The legacy environment reader still maps invalid or zero to zero.
+#[must_use]
+pub fn live_budget_count(value: &str) -> Option<u32> {
+    value
+        .trim()
+        .parse::<std::num::NonZeroU32>()
+        .ok()
+        .map(std::num::NonZeroU32::get)
+}
+
+/// The explicit argument carrying an approved cap to the next process.
+#[must_use]
+pub fn live_budget_arg(count: u32) -> String {
+    format!("{LIVE_BUDGET_ARG}{count}")
+}
+
 /// The model slug the offline drawing replay answers as, on the `ChatGpt` connection.
 pub const DRAW_REPLAY_MODEL: &str = "draw-replay";
 
@@ -310,6 +380,9 @@ pub const BRAIN_EXIT_STORE_FULL: u8 = 77;
 /// The shell's exit code after an erase it asked for: the brain starts a fresh shell, with no
 /// crash backoff and no drawing clear.
 pub const SHELL_EXIT_RESTART: u8 = 76;
+
+/// Grace a parent shell gives its owned brain before forcing retirement.
+pub const BRAIN_CHILD_QUIT_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The shell's exit code when it refused to start before linking, since it must draw and its
 /// drawing owner didn't start: the brain counts no crash, clears no drawing and relaunches nothing.
@@ -435,11 +508,6 @@ pub const CLAUDE_CODE_LOCK: &str = "claude-code.lock";
 /// The marker a Disconnect writes, beside [`CLAUDE_CODE_DIR`], before it signs out; while it
 /// stands, the folder is deleted before any `claude` starts.
 pub const CLAUDE_CODE_DELETING: &str = "claude-code.deleting";
-/// The marker beside [`CLAUDE_CODE_DIR`] that records this profile asked for or used a Claude
-/// Code sign-in: made before `auth login` starts and before a signed-in Status is used. Disconnect
-/// leaves it and only Delete everything removes it, so an erase never confirms a sign-in it can't
-/// see, wherever Claude Code kept it.
-pub const CLAUDE_CODE_SIGN_IN: &str = "claude-code.sign-in";
 /// The folder for each Claude Code launch's owned folders, in the [`DATA_DIR`] folder in the local
 /// application data root.
 pub const ENGINE_DIR: &str = "engine";

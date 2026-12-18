@@ -52,6 +52,8 @@ struct Flight {
     placed: u64,
     /// The hold line revision this frame carried, so its receipt answers that line and no other.
     line: u64,
+    pose: u64,
+    whole: bool,
     tickets: [Option<(PaintTicket, GeometryId)>; PICTURES],
     parts: [Option<Mark>; PICTURES],
 }
@@ -74,6 +76,8 @@ pub struct Taken {
     pub failed: bool,
     /// A picture's paint counted: run `take_shown` and `begin_painted`.
     pub counted: bool,
+    /// Pose of a complete, current presentation with no handoff keeping an older picture.
+    pub presented_pose: Option<u64>,
     /// The waiting restack this event let go, now sent.
     pub restacked: Option<RequestId>,
 }
@@ -332,6 +336,11 @@ impl Painter {
     /// waiting swap. The successor's geometry goes first, else an unfinished one's continuation.
     /// With no buffer free it owes a frame, and cuts if a picture left with no swap to carry it.
     pub fn paint(&mut self, frames: &Frames, now: Instant) -> Pass {
+        self.paint_pose(frames, now, frames.placements())
+    }
+
+    /// Records a frame with the caller's pose stamp, echoed only on complete presentation.
+    pub fn paint_pose(&mut self, frames: &Frames, now: Instant, pose: u64) -> Pass {
         let Some(host) = self.host.filter(|_| {
             self.shown
                 && self.visibility == Visibility::Visible
@@ -386,14 +395,24 @@ impl Painter {
             }
             Ok::<_, Failure>(Drawn::Later)
         });
-        if parts[0].is_none()
-            && let Some(unused) = batch.take()
-        {
+        if let Some(unused) = batch.take_if(|_| parts[0].is_none()) {
             self.home(None, Some(unused));
         }
         match self.renderer.submit(host, buf, batch) {
             Ok(id) => {
-                self.flew(id, host, now, frames, tickets, parts);
+                self.flew(&Flight {
+                    id,
+                    connection: self.connection,
+                    host,
+                    seq: self.seq,
+                    at: now,
+                    placed: frames.placements(),
+                    line: self.line.revision(),
+                    pose,
+                    whole: !failed && swap.is_none(),
+                    tickets,
+                    parts,
+                });
                 Pass {
                     submitted: true,
                     failed,
@@ -415,37 +434,21 @@ impl Painter {
     }
 
     /// Records a submitted frame: its flight, the next sequence, and the marks its tickets name.
-    fn flew(
-        &mut self,
-        id: SubmissionId,
-        host: HostId,
-        now: Instant,
-        frames: &Frames,
-        tickets: [Option<(PaintTicket, GeometryId)>; PICTURES],
-        parts: [Option<Mark>; PICTURES],
-    ) {
+    fn flew(&mut self, flight: &Flight) {
         let free = self.flights.iter_mut().find(|slot| slot.is_none());
         if free.is_none() {
             self.renderer.close();
         }
         debug_assert!(free.is_some(), "a frame buffer at home means a free flight");
         if let Some(free) = free {
-            *free = Some(Flight {
-                id,
-                connection: self.connection,
-                host,
-                seq: self.seq,
-                at: now,
-                placed: frames.placements(),
-                line: self.line.revision(),
-                tickets,
-                parts,
-            });
+            *free = Some(*flight);
         }
         self.seq += 1;
         self.owed = false;
-        self.listed = tickets.map(|ticket| ticket.map(|(ticket, _)| ticket.scene));
-        let listed = |geometry| tickets.iter().flatten().any(|(_, g)| *g == geometry);
+        self.listed = flight
+            .tickets
+            .map(|ticket| ticket.map(|(ticket, _)| ticket.scene));
+        let listed = |geometry| flight.tickets.iter().flatten().any(|(_, g)| *g == geometry);
         self.marks = self
             .marks
             .map(|mark| mark.filter(|mark| listed(mark.geometry)));
@@ -671,11 +674,15 @@ impl Painter {
                 Outcome::Presented => {}
             }
         }
+        let mut whole = flight.whole && !stale && flight.tickets[0].is_some();
         for (ticket, outcome) in answered() {
-            if let (Some((ticket, _)), Some(Outcome::Presented)) = (ticket, outcome) {
-                taken.counted |= frames.presented(*ticket);
+            if let Some((ticket, _)) = ticket {
+                let counted = outcome == Some(Outcome::Presented) && frames.presented(*ticket);
+                taken.counted |= counted;
+                whole &= counted;
             }
         }
+        taken.presented_pose = whole.then_some(flight.pose);
     }
 
     /// Copies the next part of a picture's geometry into the batch if the host lacks it. Nothing

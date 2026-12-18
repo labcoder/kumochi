@@ -140,9 +140,11 @@ stays on Kumo's thread, so its reading position survives a tab switch. Browse li
 while a host shows the Tasks tab:
 - The mount tells the pump when a Tasks visit begins and ends, as it does for Chat. Entering shows
   Browse and leaving hides it, so a hidden list reads nothing.
-- A visit reads its host as admission arrives. The host isn't memoized, because the panel keeps
-  its opening and draft stamp in cells that no signal tracks. A memoized host kept the `None` it
-  saw before activation, so no visit began until typing changed the draft.
+- A visit reads its host as admission arrives. The host is memoized, but over admission and the
+  signals it reads, not over the panel's cells: the panel keeps its opening and draft stamp in
+  cells no signal tracks and writes them while the host isn't admitted, or just before it admits
+  it, so the tracked admission write makes the memo read them again. A memo keyed on nothing else
+  kept the `None` it saw before activation, so no visit began until typing changed the draft.
 - The pump sends each member's `pump_requests`: Kumo's page first (and Kumo's own list page while
   its history holds a stopped task's note), then Browse's list page and, once a task is open, its
   page. Each member's `pump_requests` also reads its displayed issue

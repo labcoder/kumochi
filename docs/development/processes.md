@@ -16,16 +16,17 @@ inherited environment is a fallback.
 
 The brain's launch mode is a lifetime contract. Windows supports **Detached**, in which the brain
 outlives its shell. **ParentBound** means the shell starts the brain with an inherited pair and
-owns its lifetime; macOS supports it, and only as the Dev edition until the Release identifiers
-are provisioned. Linux supports neither mode. The executable and the library's brain, parent-bound, bridge, screen and
+owns its lifetime; macOS supports it only as the Dev edition. The Release identifiers are reserved
+for packaging, but Release still refuses startup. Linux supports neither mode. The executable
+and the library's brain, parent-bound, bridge, screen and
 speech entries check the same platform support table before starting anything. The executable
 exits 69 for an unsupported mode without initializing logs, creating a runtime or touching app
 data. The detached launcher doesn't observe that status.
 
-Only a first argument of `--parent-bound` selects ParentBound. It must be the only argument;
-anything after it, even an empty or non-Unicode value, exits 64 before the support check. The one
-exception is a macOS `first-light` debug Dev brain, which also takes `--parent-bound --draw-replay`
-to serve the offline drawing replay; every other build exits 64 for it. The route asks protocol's
+Only a first argument of `--parent-bound` selects ParentBound. A macOS Dev debug brain accepts an
+optional final `--live-budget=<positive count>`; a `first-light` build can also take `--draw-replay`
+before that cap to serve its offline replay. Any other tail, including an empty or non-Unicode
+argument, exits 64 before claiming descriptors. The route asks protocol's
 `draw_admission`, the one predicate whose table holds each side's drawing rows, and Windows'
 detached brain asks it for the draw mode in its environment. The Mac shell adds
 `--draw-replay` only when its own `--draw-timing` was admitted
@@ -57,13 +58,13 @@ executable maps it to a code:
 
 | Result | Exit |
 |---|---|
-| A clean, confirmed quit | 0 |
+| A clean, confirmed quit or maintenance handover | 0 |
 | `Unsupported`: the mode, an identity other than Dev, or missing prerequisites | 69 |
 | `Incomplete`: a settlement stage short of confirmed | 70 |
 | `Busy`: another session holds the instance, another connection holds the history at startup, or the Mac's legacy stop | 75, `BRAIN_EXIT_BUSY`, shared with the shell |
 | `Untrusted`: custody didn't admit this edition's data folder, a folder above it or its lock (not this user's, not private, a link) | 78, `BRAIN_EXIT_FOLDER_UNTRUSTED`, shared with the shell |
 | `Retired`: the store is missing or empty and an old copy may remain after a purge | 79, `BRAIN_EXIT_STORE_RETIRED` |
-| `EraseOwed`: the erase markers, read through custody's held folder, confirm a pending erase. Read at the gate before the log, it writes no brain line; the open's recheck reads them again after the log | 80, `BRAIN_EXIT_ERASE_OWED` |
+| `EraseOwed`: a start that can't enter maintenance finds an owed erase through custody's held folder, or the ordinary open finds one only on its recheck. A Normal, unscoped Mac start that finds it at the initial gate enters maintenance instead. | 80, `BRAIN_EXIT_ERASE_OWED` |
 | `Refused`: the descriptors, hardening, the parent, the pair (a leg the shell closed included), the greeting, the commit claim, a root moved from custody's chain, a store that can't be held in custody's folder or whose first open went around the hold, erase markers that can't be read or admitted, a log that can't start, or serving that ended other than by a Quit | 76 |
 
 Detached keeps 75 for a busy profile, and exits 77, `BRAIN_EXIT_STORE_FULL`, when Credential
@@ -135,7 +136,8 @@ spawn takes `platform::spawn_lock` and the job's lock, refuses once the job refu
 unless SIGCHLD has its default disposition without `SA_NOCLDWAIT`, then `posix_spawn`s
 `[exe, arg]`. The worker gets the two pipes on 0 and 1, `/dev/null` on 2, an empty
 environment, `/` as its folder and the brain's process group. A test's job passes no other
-descriptor; the helpers' job also passes the helpers lock on 4, and nothing else. The process is
+descriptor; the helpers' job also passes an admission socket on 3 and the helpers lock on 4.
+The process is
 made with the job's lock free, so a retirement or a join never waits on a slow spawn; the job
 counts spawns in flight, and `all_reaped` answers `WouldBlock` while one is. `refuse` sets a
 flag without taking either lock, so teardown can call it on the dispatcher while a launch holds
@@ -158,15 +160,26 @@ and `shut_down` are it with five seconds, and report any child that couldn't be 
 reaped, never an empty job. `all_reaped` takes one fresh look and succeeds only once every
 registered child has been seen reaped.
 
-A Mac leaf worker ends with its brain through its own watch, since Darwin has no Job Object to
-end it (`platform/macos/leaf.rs`). Before it reads any request, the worker arms the Darwin parent
-watch below on the brain, its parent. A dedicated thread then owns the watch for the process's
-life, so nothing the worker drops can close it early, and calls `_exit(70)` on the first loss
-verdict or when the watch closes. If the watch can't be armed or its thread can't start, the
-worker exits unserved. It's dormant: no worker loop arms it yet. A test kills a fixture brain and
-sees its fixture worker end within two seconds. This is no kernel guarantee: a worker stopped
-when the brain dies can't run its watch, and nothing guarantees a stopped worker is resumed or
-signalled, so it can survive until something does.
+A Mac leaf must earn a `Seat` before it serves (`platform/macos/leaf.rs`). It checks the
+descriptor set and the watched parent's session and process group, sends a fresh random nonce,
+then requires the peer audit token to name that parent before checking its running code against
+the leaf's designated requirement. The reply must echo the nonce and match the requested role
+and build. The job takes the launch ID from the brain's committed incarnation. Immediately
+before acknowledging, the leaf checks the peer's PID and PID version again and polls its own
+exit/exec queue without waiting on its lifetime watcher. A recorded exit or exec ends it with
+70; other refusals exit unserved with 76. The lifetime watch keeps running after admission.
+
+The initial spawn belongs to the helpers gate's thread; replacements use the supervisor's
+blocking pool. The exchange starts only after the child is registered and both spawn locks
+are released. Partial I/O shares one two-second deadline. The leaf's monitor enforces that
+deadline through completion of the ACK, including a stalled code check. Each helper's admission
+can be attempted only once. An admission failure goes through the usual abandon-and-reap path:
+only a confirmed exit permits a replacement, and retirement can end a child during the exchange.
+When Darwin refuses a receive-timeout change after the peer closes, a nonblocking read can still
+take the queued ACK or observe EOF without extending the deadline.
+The admission socket closes before the first request, so the framing pipes keep their EOF
+behavior. Windows continues to admit workers through its Job Object. No Mac worker route uses
+the seat yet; signed composition must pass before activation. A stopped leaf still cannot run its watch.
 
 ### The helpers lock
 
@@ -338,7 +351,8 @@ Windows and Linux keep the detached route's `connect_brain` and get no owner. On
 Dev NativeShell build links, so only it starts a child.
 
 - **What the child inherits.** `start_brain` makes the two socket pairs (`platform/unix/pair.rs`)
-  and spawns the brain with `--parent-bound` as its only argument, an empty environment and
+  and spawns the brain with `--parent-bound`, followed by the draw flag and explicit live cap only
+  when requested. It passes an empty environment and uses
   `POSIX_SPAWN_CLOEXEC_DEFAULT`, so the child gets only what the file actions name: the control
   end on descriptor 3, the data end on 4 and `/dev/null` on 0 to 2. Both ends first move above
   4 and then down, so they land right even when they start on 3 and 4 swapped; a move that
@@ -478,7 +492,7 @@ stateDiagram-v2
 |---|---|
 | The shell dies | The brain relaunches it after 0.2 s, then 1 s, then 5 s, then stops: a fourth crash within a minute isn't relaunched. A shell that dies before connecting counts. A debug brain that has either live key budget (`KUMOCHI_LIVE_KEY_CATALOG_BUDGET`, `KUMOCHI_LIVE_KEY_MESSAGES_BUDGET`) relaunches it with both at 0, so a brain that shell starts gets no key requests |
 | The shell's connection ends without `Quitting` | The brain watches the shell's process, checking every 0.1 s, and keeps accepting its reconnect. A relaunch still in its backoff is skipped when a shell connected meanwhile. A shell that exits with code 0, such as a Quit from Retry, isn't relaunched. One that exits with `SHELL_EXIT_RESTART` is relaunched at once, with no crash count, backoff or drawing clear (ipc.md, "Delete everything"). Any other exit, or a process that can't be checked, is handled as dying |
-| The brain dies | Its helpers end with it. The shell restarts it once; a second loss within a minute shows Retry. On the Mac the shell owns the brain as a child: it reaps it before any replacement and runs first touch again at the new brain's READY. Normal relaunches the same way; Draw never does |
+| The brain dies | Its helpers end with it. The shell restarts it once; a second loss within a minute shows Retry. On the Mac the shell owns the brain as a child: it reaps it before any replacement and runs first touch again at the new brain's READY. Uncapped Normal relaunches the same way; Draw and capped starts never relaunch |
 | No shell for 30 s, and none being relaunched or still running | The brain exits with its helpers, so a shell that gave up on a slow brain or quit before it was up leaves nothing behind. The next shell starts a new brain |
 | A Claude Code launch's process ends or the brain crashes | The launch's run job is terminated and confirmed empty, or the kill-on-close brain job ends it. The next lane call sweeps its folder under the account lock ([claude-code.md](claude-code.md), "Launches") |
 | A shell is started by hand | It finds the running brain through the pipes and the capability |

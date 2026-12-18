@@ -68,7 +68,9 @@ use crate::platform::shortcut::{
     keys_wired_for,
 };
 use crate::platform::welcome_view::WelcomeInput;
-use crate::platform::{EscapeSource, Host as _, Keys as _, Login as _, LoginState, Os, Watch as _};
+use crate::platform::{
+    EscapeSource, Grants as _, Host as _, Keys as _, Login as _, LoginState, Os, Watch as _,
+};
 use crate::ui::theme::Backdrop;
 
 /// How long a request that asks the UI thread for something new, a bind or a place, waits for its
@@ -159,6 +161,8 @@ mod grants;
 pub(crate) use grants::{GrantPress, Visit};
 #[path = "shell/hold.rs"]
 mod hold;
+#[path = "shell/panel_placement.rs"]
+mod panel_placement;
 pub(crate) use hold::{Join, Listen, MicEvent};
 #[path = "shell/peek.rs"]
 pub(crate) mod peek;
@@ -495,6 +499,10 @@ pub(crate) enum TypingEvent {
     Activated(u64),
     /// It couldn't be identified, shown or activated, so it closed.
     Refused(u64),
+    /// The checked shortcut lost its lease before the panel owned anything to hide.
+    Unstarted(u64),
+    /// The native dock rejected the site's permit without admitting glass.
+    PlacementChanged(u64),
     /// It lost the foreground.
     Deactivated(u64, Front),
     /// Escape in the panel, not consumed by a focused control.
@@ -714,6 +722,10 @@ pub(crate) enum Next {
     TrayGiveBack,
     /// A request for the typing panel.
     Typing(TypingAsk),
+    TypingPlaced(
+        TypingAsk,
+        kumochi_shell_core::presence::stage::admission::Permit,
+    ),
     Window(WindowAsk),
     /// The start that owns the instance and an open profile reads the window the last run left
     /// open, once, and answers [`NativeEvent::ReopenWindow`] when the system brings it back.
@@ -838,6 +850,7 @@ pub(crate) struct Shell {
     /// The open connection; every grant and refusal goes through it.
     session: Option<Session>,
     scenes: Scenes,
+    panel_placement: Option<panel_placement::PendingPanel>,
     /// The draw-timing fixture's question, until it is asked.
     fixture: Option<&'static str>,
     /// The default model sent on each open connection, for a brain started on the drawing replay
@@ -963,7 +976,7 @@ impl Shell {
 
     fn with_chat(link: LinkHandle, chat: chat::Chat, cuts: CutView) -> Self {
         let prefs = Settings::default();
-        let grants = Self::usable_grants(<crate::platform::Os as crate::platform::Host>::REPORT);
+        let grants = Self::usable_grants(Os::GATED, Os::REPORT);
         let shortcut = ShortcutSection::project(&prefs.shortcut, KeysState::Armed)
             .granting(grants.row(kumochi_shell_core::grants::Grant::Keys));
         Self {
@@ -972,6 +985,7 @@ impl Shell {
             pull_stamp: None,
             session: None,
             scenes: Scenes::Refused(Refuser::default()),
+            panel_placement: None,
             fixture: None,
             replay: Os::replay_model(),
             replay_owed: None,
@@ -1103,6 +1117,7 @@ impl Shell {
     /// waits for.
     pub(crate) fn stage(&mut self, event: StageEvent) {
         self.drive(|driver| driver.stage(event));
+        self.follow_panel_placement(Instant::now());
         self.ask_fixture();
     }
 
@@ -1119,6 +1134,7 @@ impl Shell {
     /// The drawing's deadline came.
     pub(crate) fn due(&mut self, now: Instant) {
         self.drive(|driver| driver.due(now));
+        self.follow_panel_placement(now);
     }
 
     /// What the drawing is owed after an event; the deadline to wake it at.
@@ -1131,6 +1147,9 @@ impl Shell {
         )]
         let at = self.drive(|driver| driver.settle());
         at.flatten()
+            .into_iter()
+            .chain(self.follow_panel_placement(Instant::now()))
+            .min()
     }
 
     /// Settles the stage's events the pump took but won't apply.
@@ -1146,7 +1165,7 @@ impl Shell {
     pub(crate) fn start(&mut self, report: Report, now: Instant) -> Option<Post> {
         if !keys_wired_for(report) {
             self.keys.state = KeysState::Unwired;
-            self.grants = Self::usable_grants(report);
+            self.grants = Self::usable_grants(Os::GATED, report);
             self.shortcut = ShortcutSection::project(&self.prefs.shortcut, self.keys.state)
                 .voicing(self.voice_over);
         }
@@ -1307,10 +1326,15 @@ impl Shell {
                     let event = peek.placed(geometry);
                     self.surface(event, now);
                 }
-                match geometry {
-                    Some(g) => self.drive(|driver| driver.docked(g)),
-                    None => self.drive(|driver| driver.anchored(None)),
-                };
+                if let Some(g) = geometry {
+                    self.drive(|driver| driver.docked(g));
+                } else {
+                    if let Some(opening) = self.waiting_panel() {
+                        self.typed(TypingEvent::Refused(opening), now);
+                    }
+                    self.cancel_panel_placement();
+                    self.drive(|driver| driver.anchored(None));
+                }
                 back
             }
             NativeEvent::Anchored(anchor) => {
@@ -3287,11 +3311,12 @@ pub(crate) fn linked<D>(
 /// nothing then holds the sender, so no clone of it outlives the link.
 pub(crate) fn started(
     profiles: Option<impl FnMut(Instant) -> DrawingText + Send + 'static>,
+    live_budget: Option<u32>,
 ) -> (Option<LinkHandle>, Receiver<LinkEvent>) {
     // Unbounded and always drained: a stopped link can't strand the pump behind its own events.
     let (sender, events) = async_channel::unbounded();
     let link = kumochi_scene::deferred::start()
-        .and_then(|()| Os::link(sender))
+        .and_then(|()| Os::link(sender, live_budget))
         .and_then(|(link, start)| {
             let mut profiles = profiles;
             let sample = move |now| {

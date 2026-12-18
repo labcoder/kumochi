@@ -8,7 +8,7 @@
 //! own deletion is used: the vault's sweep, the checked delete through handles, the model
 //! storage's unlink.
 
-use std::fs::{File, TryLockError};
+use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -24,7 +24,7 @@ use crate::config::Config;
 use crate::connections::vault::Vault;
 use crate::connections::vault::erase::Erased;
 use crate::platform::credential::{CredentialStore, PasteStage};
-use crate::platform::{self, SessionLock, Untrusted};
+use crate::platform::{self, EraseFiles, Removal, SessionLock, Untrusted};
 
 /// Pending: the erase is owed. Proved: it's owed and its credentials are proved gone. One name
 /// per model choice, so the choice survives a crash; both of one choice may stand after a crash
@@ -33,11 +33,8 @@ const KEEP_PENDING: &str = "erase-keep-models.pending";
 const REMOVE_PENDING: &str = "erase-remove-models.pending";
 const KEEP_PROVED: &str = "erase-keep-models.proved";
 const REMOVE_PROVED: &str = "erase-remove-models.proved";
+const REMOVE_PROOF_STAGE: &str = "erase-remove-models.proof-stage";
 const MARKERS: [&str; 4] = [KEEP_PENDING, REMOVE_PENDING, KEEP_PROVED, REMOVE_PROVED];
-/// Made by the brain that accepted the erase once every remote sign-out confirmed; absent after a
-/// crash or a timeout, so the next start reports them unconfirmed. It outlives an incomplete
-/// attempt and goes first once the erase is complete, so it never vouches for a later erase.
-const REMOTE_CONFIRMED: &str = "erase-remote.confirmed";
 /// How long a file another process still holds may take to lose its name [guess]. It bounds
 /// when another pass starts, not one slow call.
 const SETTLE: Duration = Duration::from_secs(2);
@@ -192,25 +189,104 @@ fn decide(
 ///
 /// # Errors
 /// The marker's refusal: then the erase isn't owed, or may be, and the caller fails closed.
+#[cfg(all(test, any(windows, target_os = "macos")))]
 pub(crate) fn mark(local: &Path, models: Models) -> Result<(), Untrusted> {
     let _held = platform::hold_chain(local)?;
     platform::mark(&local.join(models.pending()))
 }
 
-/// Records that every remote sign-out of an accepted erase was confirmed.
-///
-/// # Errors
-/// The marker's refusal; the next start then reports the sign-outs unconfirmed.
-pub(crate) fn confirm_remote(local: &Path) -> Result<(), Untrusted> {
-    let _held = platform::hold_chain(local)?;
-    platform::mark(&local.join(REMOTE_CONFIRMED))
+/// Records consent for the profile that the running brain holds.
+pub(crate) fn mark_profile(profile: &SessionLock, models: Models) -> Result<(), Untrusted> {
+    EraseFiles(profile).mark_len(models.pending(), 0)
 }
 
-/// Whether the brain that accepted the owed erase confirmed its remote sign-outs. Read before
-/// [`run`], which deletes the record with everything else.
-pub(crate) fn remote_confirmed(local: &Path) -> bool {
-    platform::hold_chain(local).is_ok()
-        && matches!(platform::marker(&local.join(REMOTE_CONFIRMED)), Ok(Some(_)))
+/// Reads the same profile [`mark_profile`] writes, including after a failed write.
+pub(crate) fn owed_profile(profile: &SessionLock) -> Result<Option<Owed>, Untrusted> {
+    profile
+        .custody()
+        .map_or_else(|| owed(profile.data_dir()), owed_held)
+}
+
+/// Proof from this maintenance run that only marker removal remains. A final unlink can
+/// succeed before its flush fails, so absence alone cannot reconstruct this proof.
+#[derive(Default)]
+pub(crate) struct Finalization(Option<(Models, u32)>);
+
+impl Finalization {
+    pub(crate) fn resume(
+        &mut self,
+        profile: &SessionLock,
+        requested: Models,
+    ) -> Option<Result<u32, Remaining>> {
+        let (swept, others) = self.0?;
+        let files = EraseFiles(profile);
+        let Ok(_held) = files.hold_folder(files.local()) else {
+            return Some(Err(left(Category::Other)));
+        };
+        if files.check_session_lock(SESSION_LOCK).is_err() {
+            return Some(Err(left(Category::Other)));
+        }
+        if swept == Models::Keep {
+            let Ok(owed) = owed_profile(profile) else {
+                return Some(Err(left(Category::Other)));
+            };
+            if requested == Models::Remove || owed.is_some_and(|owed| owed.models == Models::Remove)
+            {
+                if publish_remove_proof(&files, owed, others).is_err() {
+                    return Some(Err(left(Category::Models)));
+                }
+                self.0 = None;
+                return None;
+            }
+            if files.unmark(REMOVE_PROOF_STAGE).is_err() {
+                return Some(Err(left(Category::Other)));
+            }
+        }
+        Some(self.finish(|name| files.unmark(name)))
+    }
+
+    fn finish(
+        &mut self,
+        mut remove: impl FnMut(&str) -> Result<(), Untrusted>,
+    ) -> Result<u32, Remaining> {
+        let (models, others) = self.0.expect("the completed sweep left a proof");
+        for name in [models.pending(), models.proved()] {
+            if remove(name).is_err() {
+                return Err(left(Category::Other));
+            }
+        }
+        self.0 = None;
+        Ok(others)
+    }
+}
+
+/// Publishes the old credential proof with the new model choice before the second sweep.
+fn publish_remove_proof(
+    files: &EraseFiles<'_>,
+    owed: Option<Owed>,
+    others: u32,
+) -> Result<(), Untrusted> {
+    let len = u64::from(others) + 1;
+    match owed {
+        None => {
+            files.mark_len(REMOVE_PROOF_STAGE, len)?;
+            files.rename_marker(REMOVE_PROOF_STAGE, REMOVE_PROVED)
+        }
+        Some(Owed {
+            proved: Some(count),
+            ..
+        }) if count == others => {
+            choose_removal(files)?;
+            files.mark_len(REMOVE_PROVED, len)
+        }
+        _ => Err(Untrusted::Unsafe),
+    }
+}
+
+fn left(category: Category) -> Remaining {
+    let mut remaining = Remaining::default();
+    remaining.add(category);
+    remaining
 }
 
 /// Erases the profile `lock` holds, which must owe an erase, and removes its markers once
@@ -223,6 +299,10 @@ pub(crate) fn remote_confirmed(local: &Path) -> bool {
 /// What's still on this computer. A complete erase answers how many generation names other
 /// profiles wrote its proof found in the credential store, never touched; the proof's length,
 /// one more than that count, keeps it for a resume, which never asks the store again.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the maintenance owner keeps finalization across attempts"
+)]
 pub(crate) fn run<S: CredentialStore>(
     lock: &Arc<SessionLock>,
     profile: &Profile,
@@ -231,22 +311,26 @@ pub(crate) fn run<S: CredentialStore>(
     stage: PasteStage,
     service: &str,
     forget_container: impl FnOnce() -> std::io::Result<()>,
+    finalization: &mut Finalization,
 ) -> Result<u32, Remaining> {
     let mut refused = Remaining::default();
     refused.add(Category::Other);
-    let local = lock.data_dir();
-    let Ok(_held) = platform::hold_chain(local) else {
+    let files = EraseFiles(lock);
+    let local = files.local();
+    let Ok(_held) = files.hold_folder(local) else {
         return Err(refused);
     };
-    if !profile.fits(local) {
+    if !profile.fits(local)
+        || (lock.custody().is_some() && !matches!(profile.settings, Settings::Local))
+    {
         return Err(refused);
     }
-    if models == Models::Remove && choose_removal(local).is_err() {
+    if models == Models::Remove && choose_removal(&files).is_err() {
         // The models are still left and owed as kept, so the shell goes on offering the choice.
         refused.add(Category::Models);
         return Err(refused);
     }
-    let Ok(Some(owed)) = owed(local) else {
+    let Ok(Some(owed)) = owed_profile(lock) else {
         return Err(refused);
     };
     let settings = profile.settings.dir(local);
@@ -255,9 +339,10 @@ pub(crate) fn run<S: CredentialStore>(
     // what to keep. None: what's kept can't be told, so the models and their settings stay.
     let kept = match owed.models {
         Models::Remove => Some(Vec::new()),
-        Models::Keep => kept_parts(local, settings).filter(|kept| {
+        Models::Keep => kept_parts(&files, settings).filter(|kept| {
             kept.is_empty()
-                || platform::write_settings(&settings.join(CONFIG_FILE), listing(kept).as_bytes())
+                || files
+                    .replace_settings(&settings.join(CONFIG_FILE), listing(kept).as_bytes())
                     .is_ok()
         }),
     };
@@ -275,7 +360,9 @@ pub(crate) fn run<S: CredentialStore>(
             },
         )
         .filter(|&others| {
-            platform::mark_len(&local.join(owed.models.proved()), u64::from(others) + 1).is_ok()
+            files
+                .mark_len(owed.models.proved(), u64::from(others) + 1)
+                .is_ok()
         });
     let proved = others.is_some();
     if !proved {
@@ -287,7 +374,7 @@ pub(crate) fn run<S: CredentialStore>(
     // Holding Claude Code's own lock, opened or made without following a link, keeps any lane
     // and any other brain out while its folder goes. An empty lock file holds no data: it stays,
     // like the profile's lock, and is never reported. One with something in it is Claude's data.
-    let claude_lock = ClaudeLock::take(&local.join(CLAUDE_CODE_LOCK));
+    let claude_lock = ClaudeLock::take(&files, &local.join(CLAUDE_CODE_LOCK));
     let claude = claude_lock.is_some();
     let rules = Rules {
         proved,
@@ -300,12 +387,17 @@ pub(crate) fn run<S: CredentialStore>(
         }),
         kept: kept.as_deref(),
         settings: &profile.settings,
+        logs: if lock.custody().is_some() {
+            Logs::Empty
+        } else {
+            Logs::Remove
+        },
     };
     let pass = settle(Instant::now() + SETTLE, || {
         let mut pass = Pass::default();
-        sweep_local(local, &rules, &mut pass);
+        sweep_local(&files, &rules, &mut pass);
         if let Settings::Apart(roaming) = &profile.settings {
-            sweep_roaming(roaming, rules.kept, &mut pass);
+            sweep_roaming(&files, roaming, rules.kept, &mut pass);
         }
         pass
     });
@@ -318,46 +410,34 @@ pub(crate) fn run<S: CredentialStore>(
         // Nothing was left to see, but no pass found nothing to do.
         remaining.add(Category::Other);
     }
-    if remaining.is_empty() {
-        let unmarked = [
-            REMOTE_CONFIRMED,
-            owed.models.pending(),
-            owed.models.proved(),
-        ]
-        .into_iter()
-        .all(|name| match platform::marker(&local.join(name)) {
-            Ok(Some(marker)) => platform::unmark(marker).is_ok(),
-            Ok(None) => true,
-            Err(_) => false,
-        });
-        if !unmarked {
-            remaining.add(Category::Other);
-        }
+    if remaining.is_empty()
+        && let Some(others) = others
+    {
+        finalization.0 = Some((owed.models, others));
+        return finalization.finish(|name| files.unmark(name));
     }
-    others.filter(|_| remaining.is_empty()).ok_or(remaining)
+    Err(remaining)
 }
 
 /// Changes an owed erase that keeps the models to one that removes them. One marker is renamed,
 /// so a stop at any point leaves exactly one choice owed; a proof keeps its count. Removing is
 /// never changed back: the models may already be gone.
-fn choose_removal(local: &Path) -> Result<(), Untrusted> {
-    if owed(local)?.is_none_or(|owed| owed.models == Models::Remove) {
+fn choose_removal(files: &EraseFiles<'_>) -> Result<(), Untrusted> {
+    if owed_profile(files.0)?.is_none_or(|owed| owed.models == Models::Remove) {
         return Ok(());
     }
-    let (from, to) = if platform::marker(&local.join(KEEP_PROVED))?.is_some() {
+    let (from, to) = if files.marker_len(KEEP_PROVED)?.is_some() {
         // A proof standing alone is how a crash between the two leaves them.
-        if let Some(pending) = platform::marker(&local.join(KEEP_PENDING))? {
-            platform::unmark(pending)?;
-        }
+        files.unmark(KEEP_PENDING)?;
         // Its name must be gone too, or the rename would leave both choices owed.
-        if platform::marker(&local.join(KEEP_PENDING))?.is_some() {
+        if files.marker_len(KEEP_PENDING)?.is_some() {
             return Err(Untrusted::Io);
         }
         (KEEP_PROVED, REMOVE_PROVED)
     } else {
         (KEEP_PENDING, REMOVE_PENDING)
     };
-    std::fs::rename(local.join(from), local.join(to)).map_err(|_| Untrusted::Io)
+    files.rename_marker(from, to)
 }
 
 /// Sweeps until a pass finds nothing to delete, starting no pass once `deadline` has passed,
@@ -378,26 +458,27 @@ fn settle(deadline: Instant, mut sweep: impl FnMut() -> Pass) -> Pass {
 /// Whether an erase of `local` could keep the models with the settings in `settings` as they
 /// stand: not while the settings or a part can't be read, since what's kept couldn't be told and
 /// the erase couldn't finish until they could.
-pub(crate) fn can_keep_models(local: &Path, settings: &Path) -> bool {
-    kept_parts(local, settings).is_some()
+pub(crate) fn can_keep_models(profile: &SessionLock, settings: &Path) -> bool {
+    kept_parts(&EraseFiles(profile), settings).is_some()
 }
 
 /// The speech parts to keep: those the settings list as installed, which were verified when they
 /// were, and whose files are all still there. Nothing unlisted is adopted. None when the
 /// settings or a part can't be read; with no models folder there's nothing to keep, so the
 /// settings aren't read.
-fn kept_parts(local: &Path, roaming: &Path) -> Option<Vec<VoicePart>> {
-    let models = local.join(MODELS_DIR);
-    if absent(&models) {
+fn kept_parts(files: &EraseFiles<'_>, roaming: &Path) -> Option<Vec<VoicePart>> {
+    let models = files.local().join(MODELS_DIR);
+    if files.absent(&models) {
         return Some(Vec::new());
     }
-    let _held = match platform::hold_chain(roaming) {
+    let _held = match files.hold_folder(roaming) {
         Err(Untrusted::Missing) => return Some(Vec::new()),
         held => held.ok()?,
     };
     // The settings must be a plain file of their own before what they list is believed, and are
     // read through the handle that checked them.
-    let Some(text) = platform::hold_plain(&roaming.join(CONFIG_FILE))
+    let Some(text) = files
+        .plain(&roaming.join(CONFIG_FILE))
         .ok()?
         .map(std::io::read_to_string)
         .transpose()
@@ -408,7 +489,11 @@ fn kept_parts(local: &Path, roaming: &Path) -> Option<Vec<VoicePart>> {
     let config = Config::parse(&text, ThreadId(0))?;
     let mut kept = Vec::new();
     for part in config.installed() {
-        if crate::runtime::voice::whole(&models, part).ok()? {
+        if crate::runtime::voice::whole_with(&models, part, |dir, names| {
+            files.model_files(dir, names)
+        })
+        .ok()?
+        {
             kept.push(part);
         }
     }
@@ -426,11 +511,15 @@ struct Rules<'a> {
     kept: Option<&'a [VoicePart]>,
     /// Where the settings are: in the local folder, its sweep treats them as the roaming one does.
     settings: &'a Settings,
+    logs: Logs,
 }
 
-/// How an entry is deleted: through checked handles, or unlinked at once even while another
-/// process holds it open, as the model storage does.
-type Remover = fn(&Path) -> Result<(), Untrusted>;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Logs {
+    /// The parent-bound shell's retained lock still checks this directory at the next READY.
+    Empty,
+    Remove,
+}
 
 /// One pass over the folders: what it found left, and whether it tried to delete anything.
 #[derive(Default)]
@@ -440,9 +529,14 @@ struct Pass {
 }
 
 impl Pass {
-    fn remove(&mut self, path: &Path, category: Category, remove: Remover) {
+    fn remove(&mut self, files: &EraseFiles<'_>, path: &Path, category: Category, mode: Removal) {
         self.attempted = true;
-        if remove(path).is_err() || !absent(path) {
+        let removed = files.remove(path, mode);
+        #[cfg(all(test, target_os = "macos"))]
+        if removed.is_ok() {
+            platform::paused(path);
+        }
+        if removed.is_err() || !files.absent(path) {
             self.remaining.add(category);
         }
     }
@@ -450,114 +544,203 @@ impl Pass {
 
 /// Deletes everything in the local folder but the held locks, the markers and what the rules
 /// keep.
-fn sweep_local(local: &Path, rules: &Rules<'_>, pass: &mut Pass) {
-    let Ok(entries) = std::fs::read_dir(local) else {
+fn sweep_local(files: &EraseFiles<'_>, rules: &Rules<'_>, pass: &mut Pass) {
+    if files.check_session_lock(SESSION_LOCK).is_err() {
+        pass.remaining.add(Category::Other);
+        return;
+    }
+    let local = files.local();
+    let Ok(entries) = files.names(local) else {
         pass.remaining.add(Category::Other);
         return;
     };
     for entry in entries {
-        let Some(name) = entry
-            .ok()
-            .and_then(|entry| entry.file_name().into_string().ok())
-        else {
+        let Some(name) = entry.ok().and_then(|name| name.into_string().ok()) else {
             pass.remaining.add(Category::Other);
             continue;
         };
         let path = local.join(&name);
-        if is(&name, SESSION_LOCK)
-            || MARKERS.iter().any(|marker| is(&name, marker))
-            || is(&name, REMOTE_CONFIRMED)
-            || (rules.empty_claude_lock && is(&name, CLAUDE_CODE_LOCK))
-            || held_shell_lock(&path, &name)
-        {
-            continue;
+        match keep_bookkeeping(files, &path, &name, rules) {
+            Ok(false) => {}
+            Ok(true) => continue,
+            Err(_) => {
+                pass.remaining.add(Category::Other);
+                continue;
+            }
         }
         let category = category(&name);
-        if (category == Category::Connections && !rules.proved)
+        let Ok(models) = files.named_entry(local, OsStr::new(&name), MODELS_DIR) else {
+            pass.remaining.add(Category::Models);
+            continue;
+        };
+        if models || category == Category::Models {
+            if !models || matches!(rules.kept, Some([])) {
+                pass.remove(files, &path, Category::Models, Removal::ModelOrLog);
+            } else if let Some(kept) = rules.kept {
+                keep_only(files, &path, kept, pass);
+            }
+        } else if (category == Category::Connections && !rules.proved)
             || (category == Category::ClaudeSignIn && !rules.claude)
         {
             pass.remaining.add(category);
         } else if matches!(rules.settings, Settings::Local) && starts(&name, CONFIG_FILE) {
-            sweep_setting(&path, rules.kept, pass);
-        } else if is(&name, MODELS_DIR) {
-            match rules.kept {
-                None => {}
-                Some([]) => pass.remove(&path, category, platform::remove_model_entry),
-                Some(kept) => keep_only(&path, kept, pass),
-            }
+            sweep_setting(files, &path, rules.kept, pass);
+        } else if is(&name, LOGS_DIR) && rules.logs == Logs::Empty {
+            sweep_logs(files, &path, pass);
         } else {
             // A log another process still writes loses its name at once, as a model does.
-            let remove: Remover = if is(&name, LOGS_DIR) {
-                platform::remove_model_entry
+            let removal = if is(&name, LOGS_DIR) {
+                Removal::ModelOrLog
             } else {
-                platform::remove_tree
+                Removal::Tree
             };
-            pass.remove(&path, category, remove);
+            pass.remove(files, &path, category, removal);
+        }
+    }
+}
+
+fn keep_bookkeeping(
+    files: &EraseFiles<'_>,
+    path: &Path,
+    name: &str,
+    rules: &Rules<'_>,
+) -> Result<bool, Untrusted> {
+    for expected in [SESSION_LOCK]
+        .into_iter()
+        .chain(MARKERS)
+        .chain(rules.empty_claude_lock.then_some(CLAUDE_CODE_LOCK))
+    {
+        if files.named_entry(files.local(), OsStr::new(name), expected)? {
+            return Ok(true);
+        }
+    }
+    if shell_lock_name(name) {
+        files.held_shell_lock(path)
+    } else {
+        Ok(false)
+    }
+}
+
+fn sweep_logs(files: &EraseFiles<'_>, logs: &Path, pass: &mut Pass) {
+    if matches!(files.plain(logs), Ok(Some(_))) {
+        pass.remove(files, logs, Category::Logs, Removal::ModelOrLog);
+        return;
+    }
+    let _held = match files.hold_model_folder(logs) {
+        Ok(held) => held,
+        Err(Untrusted::Missing) => return,
+        Err(_) => {
+            pass.remaining.add(Category::Logs);
+            return;
+        }
+    };
+    let entries = match files.names(logs) {
+        Ok(entries) => entries,
+        Err(Untrusted::Missing) => return,
+        Err(_) => {
+            pass.remaining.add(Category::Logs);
+            return;
+        }
+    };
+    for entry in entries {
+        match entry {
+            Ok(name) => pass.remove(files, &logs.join(name), Category::Logs, Removal::ModelOrLog),
+            Err(_) => pass.remaining.add(Category::Logs),
         }
     }
 }
 
 /// Deletes every entry under `models` that isn't a kept part's manifest file.
-fn keep_only(models: &Path, kept: &[VoicePart], pass: &mut Pass) {
-    let Ok(_held) = platform::hold_model_chain(models) else {
+fn keep_only(files: &EraseFiles<'_>, models: &Path, kept: &[VoicePart], pass: &mut Pass) {
+    let Ok(_held) = files.hold_model_folder(models) else {
         pass.remaining.add(Category::Models);
         return;
     };
-    let Ok(parts) = std::fs::read_dir(models) else {
+    let Ok(parts) = files.names(models) else {
         pass.remaining.add(Category::Models);
         return;
     };
-    for part in parts {
-        let Ok(part) = part else {
+    for name in parts {
+        let Ok(name) = name else {
             pass.remaining.add(Category::Models);
             continue;
         };
-        let path = part.path();
-        let name = part.file_name();
-        let Some(kept) = kept
-            .iter()
-            .find(|kept| name.to_str().is_some_and(|name| is(name, kept.dir())))
-        else {
-            pass.remove(&path, Category::Models, platform::remove_model_entry);
-            continue;
+        let path = models.join(&name);
+        let kept = match match_model(
+            files,
+            models,
+            &name,
+            kept.iter().map(|part| (part.dir(), part)),
+        ) {
+            Ok(Some(kept)) => kept,
+            Ok(None) => {
+                pass.remove(files, &path, Category::Models, Removal::ModelOrLog);
+                continue;
+            }
+            Err(_) => {
+                pass.remaining.add(Category::Models);
+                continue;
+            }
         };
         let manifest: Vec<&str> = kept
             .files()
             .map(|file| file.name)
             .chain(kept.natives().iter().map(|file| file.name))
             .collect();
-        let Ok(_part) = platform::hold_model_chain(&path) else {
+        let Ok(_part) = files.hold_model_folder(&path) else {
             pass.remaining.add(Category::Models);
             continue;
         };
-        let Ok(files) = std::fs::read_dir(&path) else {
+        let Ok(entries) = files.names(&path) else {
             pass.remaining.add(Category::Models);
             continue;
         };
-        for file in files {
-            let Ok(file) = file else {
+        for name in entries {
+            let Ok(name) = name else {
                 pass.remaining.add(Category::Models);
                 continue;
             };
-            if !file
-                .file_name()
-                .to_str()
-                .is_some_and(|name| manifest.iter().any(|kept| is(name, kept)))
-            {
-                pass.remove(&file.path(), Category::Models, platform::remove_model_entry);
+            match match_model(files, &path, &name, manifest.iter().map(|&kept| (kept, ()))) {
+                Ok(Some(())) => {}
+                Ok(None) => pass.remove(
+                    files,
+                    &path.join(name),
+                    Category::Models,
+                    Removal::ModelOrLog,
+                ),
+                Err(_) => pass.remaining.add(Category::Models),
             }
         }
     }
 }
 
+fn match_model<'a, T>(
+    files: &EraseFiles<'_>,
+    folder: &Path,
+    listed: &OsStr,
+    candidates: impl Iterator<Item = (&'a str, T)>,
+) -> Result<Option<T>, Untrusted> {
+    for (name, matched) in candidates {
+        if files.named_entry(folder, listed, name)? {
+            return Ok(Some(matched));
+        }
+    }
+    Ok(None)
+}
+
 /// Empties the roaming folder in place, except for the kept models' listing. Settings whose
 /// models can't be told apart stay with them.
-fn sweep_roaming(roaming: &Path, kept: Option<&[VoicePart]>, pass: &mut Pass) {
+fn sweep_roaming(
+    files: &EraseFiles<'_>,
+    roaming: &Path,
+    kept: Option<&[VoicePart]>,
+    pass: &mut Pass,
+) {
     let Some(kept) = kept else {
         pass.remaining.add(Category::Settings);
         return;
     };
-    let _held = match platform::hold_chain(roaming) {
+    let _held = match files.hold_folder(roaming) {
         Err(Untrusted::Missing) => return,
         Err(_) => {
             pass.remaining.add(Category::Settings);
@@ -565,22 +748,22 @@ fn sweep_roaming(roaming: &Path, kept: Option<&[VoicePart]>, pass: &mut Pass) {
         }
         Ok(held) => held,
     };
-    let Ok(entries) = std::fs::read_dir(roaming) else {
+    let Ok(entries) = files.names(roaming) else {
         pass.remaining.add(Category::Settings);
         return;
     };
-    for entry in entries {
-        let Ok(entry) = entry else {
+    for name in entries {
+        let Ok(name) = name else {
             pass.remaining.add(Category::Settings);
             continue;
         };
-        sweep_setting(&entry.path(), Some(kept), pass);
+        sweep_setting(files, &roaming.join(name), Some(kept), pass);
     }
 }
 
 /// Deletes one settings entry, except the kept models' listing; settings whose models can't be
 /// told apart stay with them.
-fn sweep_setting(path: &Path, kept: Option<&[VoicePart]>, pass: &mut Pass) {
+fn sweep_setting(files: &EraseFiles<'_>, path: &Path, kept: Option<&[VoicePart]>, pass: &mut Pass) {
     let Some(kept) = kept else {
         pass.remaining.add(Category::Settings);
         return;
@@ -591,12 +774,12 @@ fn sweep_setting(path: &Path, kept: Option<&[VoicePart]>, pass: &mut Pass) {
         .is_some_and(|name| is(name, CONFIG_FILE));
     if config && !kept.is_empty() {
         // Its listing is all that says what's kept, so one that differs stays, reported.
-        if !only_listing(path, kept) {
+        if !only_listing(files, path, kept) {
             pass.remaining.add(Category::Settings);
         }
         return;
     }
-    pass.remove(path, Category::Settings, platform::remove_tree);
+    pass.remove(files, path, Category::Settings, Removal::Tree);
 }
 
 /// The settings that list `kept` as installed, and nothing else.
@@ -608,13 +791,11 @@ fn listing(kept: &[VoicePart]) -> String {
     format!("[voice]\ninstalled = [{}]\n", names.join(", "))
 }
 
-fn only_listing(path: &Path, kept: &[VoicePart]) -> bool {
-    matches!(platform::hold_plain(path), Ok(Some(file)) if std::io::read_to_string(&file).is_ok_and(|text| text == listing(kept)))
+fn only_listing(files: &EraseFiles<'_>, path: &Path, kept: &[VoicePart]) -> bool {
+    matches!(files.plain(path), Ok(Some(file)) if std::io::read_to_string(&file).is_ok_and(|text| text == listing(kept)))
 }
 
-/// Whether `name` is a shell's instance lock that a running shell holds: an empty file it needs
-/// for its whole life. One nobody holds is deleted like anything else.
-fn held_shell_lock(path: &Path, name: &str) -> bool {
+fn shell_lock_name(name: &str) -> bool {
     let Some(rest) = name
         .get(..SHELL_LOCK.len())
         .filter(|head| head.eq_ignore_ascii_case(SHELL_LOCK))
@@ -622,21 +803,13 @@ fn held_shell_lock(path: &Path, name: &str) -> bool {
     else {
         return false;
     };
-    let session = rest
-        .strip_suffix(".lock")
-        .or_else(|| rest.strip_suffix(".LOCK"));
-    let named = session.is_some_and(|session| {
-        session.is_empty()
-            || session
-                .strip_prefix('-')
-                .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
-    });
-    // Only metadata is read first: the shell's own handle shares no exclusive access.
-    named
-        && std::fs::symlink_metadata(path)
-            .is_ok_and(|metadata| metadata.file_type().is_file() && metadata.len() == 0)
-        && File::open(path)
-            .is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+    rest.rsplit_once('.').is_some_and(|(session, suffix)| {
+        suffix.eq_ignore_ascii_case("lock")
+            && (session.is_empty()
+                || session.strip_prefix('-').is_some_and(|id| {
+                    !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())
+                }))
+    })
 }
 
 /// Claude Code's lock, held for this erase. Dropping unlocks it, so a handle another process
@@ -645,16 +818,11 @@ struct ClaudeLock(platform::UnlockOnDrop);
 
 impl ClaudeLock {
     /// The lock file opened or made without following a link, locked without waiting.
-    fn take(path: &Path) -> Option<Self> {
-        let file = platform::hold_or_create_plain(path).ok()?;
+    fn take(files: &EraseFiles<'_>, path: &Path) -> Option<Self> {
+        let file = files.plain_lock(path).ok()?;
         file.try_lock().ok()?;
         Some(Self(platform::UnlockOnDrop(file)))
     }
-}
-
-/// Only a definite "not found" counts as gone.
-fn absent(path: &Path) -> bool {
-    matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Product names compare as the file system does: without case.

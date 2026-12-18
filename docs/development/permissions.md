@@ -1,5 +1,10 @@
 # Permissions
 
+Welcome saves progress independently of a build's pages: `Permissions` is onboarding wire
+tag 8, after Connect and before Voice in progress order. `WelcomePages` in shell-core owns the
+page list, including Back, Continue and the progress dots. A build without a Permissions page
+resumes a saved `permissions` at Voice. A save at Voice or later never moves backward.
+
 Some features need the system's permission first: Input Monitoring for the talk shortcut on the
 Mac, and later the microphone and Screen Recording. One machine in shell-core,
 `grants.rs`, owns every ask. It is plain state with no I/O, no text and no timers. The pump owns
@@ -102,18 +107,22 @@ no rows and never calls it. Each call returns at once:
   follow. Neither tells anything.
 
 The Mac gates Input Monitoring. Its reads and asks run on one worker thread, so a hung system call
-holds that thread and never multiplies them; each job drains its own Objective-C temporaries. The
-backend serves one attempt at a time, and each system call claims it just before it's made, after
+holds that thread and never multiplies them; each job drains its own Objective-C temporaries.
+Each grant has one pending read slot on the worker: a newer read replaces the job in that slot
+without adding another queue entry. If the worker cannot start, one best-effort warning is written
+off the UI and engine threads. The backend serves one attempt at a time, and each
+system call claims it just before it's made, after
 the fresh read: an attempt retired before then, even while its read was blocked, asks nothing and
 tells nothing. Show presses behind a busy worker queue one reopen of the link, not one each. A
 read is `CGPreflightListenEventAccess` for the access and `IOHIDCheckAccess` for whether macOS
 can still show its alert. A press asks:
 
-| Pressed | macOS can still ask | It does | It reports |
+| Pressed | Condition | It does | It reports |
 | --- | --- | --- | --- |
-| Allow, or Ask macOS instead | Yes | `CGRequestListenEventAccess` | `Handed` |
-| Allow, or Open or Show System Settings | No, or any for Settings | Input Monitoring's link | `Settings(List)`, or `Refused(Unopened)` when it didn't open |
-| Ask macOS instead | No | Nothing | `Refused(Spent)` |
+| Allow | Running in Kumochi's Dev app bundle | Input Monitoring's link | `Settings(Tile)`, or `Refused(Unopened)` |
+| Allow without a tile, or Ask macOS instead | macOS can still ask | `CGRequestListenEventAccess` | `Handed` |
+| Open or Show System Settings, or Allow without a tile | Any for Settings; macOS can't ask for Allow | Input Monitoring's link | `Settings(Tile)` for the bundle, `Settings(Switch)` without it, or `Refused(Unopened)` |
+| Ask macOS instead | macOS can't ask | Nothing | `Refused(Spent)` |
 
 The links are constants in shell-core's `platform/macos/privacy.rs`; Chat's link allowlist isn't
 widened. A link that opened means a handler took it, not that the pane showed. The microphone's
@@ -151,37 +160,65 @@ drop on the main thread, the drop queued by `retire`.
 `shell/grants.rs` keeps the machine for the rows `Os::GATED` names whose feature is wired: Input
 Monitoring's only while the build has keys. It owes each `Read`, `Ask`, `Show` and `Release` to the
 root, which hands it to the backend, and the backend's `GrantReport` comes back as a native
-event. A press comes from a section that draws rows, the shortcut editor or Privacy, as
+event. A press comes from a section that draws rows, the shortcut editor, Privacy or Welcome's
+Permissions page, as
 `GrantPress`, only from a focused window, with the page that drew it: Settings' host and settings view, as Voice's presses carry them, or
-Welcome's window and view. It carries what the row drew: the revision for Allow and Show System
+Welcome's exact page, window and view. It carries what the row drew: the revision for Allow and Show System
 Settings, the attempt for Not now, and a claim on the section's `Visit`, one per mount. The section
 revokes its visit itself when it unmounts or its window loses focus, so a host that drops the
 section's end, as the pop-out does once Settings isn't selected, can't leave a claim alive.
 The pump takes a press only while its claim holds and its page is still shown and active, under
 the same settings view and session, with the shell neither quitting nor erasing. An attempt keeps
 its page and claim until its ask goes out, and its check read is admitted against both again just
-before anything is asked: a revoked claim, a page that closed, or Welcome's Shortcut page being
-left ends it `Invalid`. The section's `Left`, when its host passes it on, ends the check at once.
+before anything is asked: a revoked claim or a page that closed ends it `Invalid`. The
+section's `Left`, when its host passes it on, ends the check at once.
 Once the ask is out, the handoff outlives the page losing the keyboard, since System Settings or
-macOS's alert takes the focus, but not the page itself: Welcome's Shortcut page left by Continue,
+macOS's alert takes the focus, but not the page itself: leaving Permissions or Shortcut by Continue,
 Back or closing Welcome, or the pressing Settings host dismissed by Esc, Back to the dock, its
 window's close or any change of its section, by the sidebar or a link such as Chat's Open
 Connections (sent as `GrantPress::Dismissed`), ends it
 `Dismissed`. A new or lost session, and an erase once it's asked, end it
 `Invalid`. The quit ends the open attempt as it begins, before the link closes, and so does the
 link's end, whose release goes straight to the root, so the backend stops serving it. The section draws Input Monitoring's row for keys
-lost as `NotGranted`: **Allow Input Monitoring…** while no attempt is open and the row doesn't read
-on, disabled while one checks or launches, then **Show System Settings** once System Settings was
-opened, and **Not now** whenever an attempt is open. The keys' own line says where the switch is and that Kumochi needs a
+lost as `NotGranted`: **Allow Input Monitoring…** while a prompt is still possible or the row
+hasn't been read, and **Open Settings** when only Settings is available or the check failed.
+While an attempt checks or launches, Allow is disabled; once System Settings was opened, the
+button is **Show System Settings**. **Not now** is available throughout the attempt. The keys'
+own line says where the switch is and that Kumochi needs a
 reopen. The root carries out `Follow` through the backend and `Helper` with the helper window.
 The follow's `Anchor` reaches the root only for the open attempt, `Gone` ends the attempt as
 `Gone`, which reads the row once more, and `Due` polls the attempt's own row while that attempt
 is open: the machine's `due` reads it only when no read is in flight and queues none behind it.
+The helper tile's native drag end sends `Dropped` for the attempt the helper was mounted for.
+It makes a read immediately, or queues one read behind an in-flight read. In the latter case the
+pre-drop reply is discarded, even if it says access is on. A cancelled drag, a drop on a different
+target, and a drop on System Settings all mean the same thing: read again, never assume access.
+A removed or replaced attempt ignores the report.
+
+The tile is a Mac native component. The grants worker opens the main Dev bundle directory and
+walks to its executable relative to that descriptor, comparing its device and inode to the
+kernel's vnode for the loaded image. Foundation makes the file-reference URL from the same
+open directory via `/dev/fd`, not from the bundle's launch path. The worker refuses symlinked
+bundle or executable components, identity mismatches and unavailable or non-leaf references.
+The UI takes no source path, URL or file data from the view and does no filesystem check while
+starting a drag. AppKit writes the reference as a file URL, so moving the bundle and replacing
+its old path does not redirect the drag.
+The reference identifies the directory, not an immutable snapshot of its contents. The source
+stays alive until AppKit ends its session; the helper never takes focus or tries to move System
+Settings forward. The visual tile is not a button.
+The same result is available through the system pane's **+** control and the originating row
+still offers **Ask macOS instead** when available. Showing or clicking the tile does not start
+a drag; native pointer movement does. The helper adds no animation for the tile.
 
 ## The rows
 
-`grants_view.rs` draws every row the pump keeps, in Settings › Privacy (the Welcome page will reuse
-it). The pump puts them on the screen as `GrantsDisplay`: each row's `RowState`, and for Input
+`grants_view.rs` draws every row the pump keeps, in Settings › Privacy and Welcome › Permissions.
+The pump enables the Welcome page when the backend exposes at least one wired grant row, not when
+a particular grant is off. Today the Mac shows Input Monitoring; Windows has no separate
+Permissions page and keeps microphone privacy in Voice. A read never asks and no grant blocks
+Continue.
+
+The pump puts them on the screen as `GrantsDisplay`: each row's `RowState`, and for Input
 Monitoring whether the keys were lost for want of the grant. A row shows the grant's name, what
 it's for, and a line and buttons for its state:
 
@@ -194,8 +231,12 @@ it's for, and a line and buttons for its state:
 | Checking or launching | Name and purpose | **Allow**, disabled, and **Not now** |
 | macOS's own question is up | Answer macOS's question | **Not now** |
 | System Settings was opened | Dashed: finish in System Settings, and the path | **Show System Settings**, **Ask macOS instead** while macOS can still ask, **Not now** |
-| On | Allowed | None |
+| On | Allowed, with a decorative check | None |
 | On, the keys lost for want of it | Allowed. Quit and reopen Kumochi to use it | None |
+
+Permission rows put multiple actions in a wrapping strip below the description, so the pane
+path and controls stay visible in a narrow Welcome window. One action stays beside the
+description at the normal text size.
 
 Every section that draws rows holds a `Visit` from `grants_view::visit`, the shortcut editor
 too. Showing it, or its window taking focus again, sends `Check`, and the pump reads every row
@@ -208,7 +249,7 @@ reconnects, the rows have no route and every button is disabled, as **Clear Kumo
 
 The machine's `Say` stays in the pump: an attempt that ends allowed raises the display's count.
 A rows view announces a rise it sees while its window is shown and not minimized, once across
-both Settings hosts: they share the last count announced, so the panel handing Settings to the
+Welcome and both Settings hosts: they share the last count announced, so the panel handing Settings to the
 pop-out says it once. Each view spends every rise it sees, shown or not, so a view mounted
 later, or a window shown again, doesn't repeat it.
 

@@ -15,7 +15,10 @@ use crate::platform::LogInstall;
 /// # Errors
 /// `Logging` when `logs` is refused, a product folder moved from the chain included; the start
 /// fails with `Logging` too.
-pub(crate) fn brain_log(lock: &InstanceLock) -> Result<LogInstall, BrainError> {
+pub(crate) fn brain_log(
+    lock: &InstanceLock,
+    live_budget: Option<u32>,
+) -> Result<LogInstall, BrainError> {
     let storage = lock.open_logs().map_err(|_| BrainError::Logging)?;
     Ok(Box::new(move || {
         let filter = crate::logging::filter(Level::TRACE);
@@ -27,6 +30,7 @@ pub(crate) fn brain_log(lock: &InstanceLock) -> Result<LogInstall, BrainError> {
             build = kumochi_protocol::BUILD_ID,
             identity = DATA_DIR,
             edition = EDITION,
+            live_budget,
             "brain started"
         );
         let started: Box<dyn Send> = Box::new(logger);

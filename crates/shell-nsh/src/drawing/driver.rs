@@ -46,6 +46,7 @@ impl Driver<'_> {
         }
         // Recovered drawings start on a cleared screen, so none keeps the last session's stage.
         self.drawings.placed = None;
+        self.drawings.change_pose();
         owner::draw_changed(self);
     }
 
@@ -250,7 +251,9 @@ impl Port for Driver<'_> {
     /// Records the sample for the pump's next settle, which syncs the host and paints it: never
     /// inside an owner sequence. A drawing no host can show is refused there.
     fn sync(&mut self, sample: Sample) -> Result<(), Infallible> {
-        self.drawings.dirty |= sample.changed;
+        if sample.changed {
+            self.drawings.change_pose();
+        }
         self.drawings.sample = Some(sample);
         Ok(())
     }
@@ -297,6 +300,7 @@ impl Port for Driver<'_> {
 
     fn cut(&mut self) {
         self.drawings.cut = true;
+        self.drawings.change_pose();
     }
 
     /// The host the painter names past a deadline is retired, or a late retire named once; the

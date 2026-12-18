@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{
-    ConnectionKind, DataToShell, DraftId, EventId, ModelInfo, PageEventKind, Phase, RunId, SceneId,
-    SettingsView, TaskRun, TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
+    ConnectionKind, DataToShell, DraftId, EventId, GestureId, ModelInfo, PageEventKind, Phase,
+    RunId, SceneId, SettingsView, TaskRun, TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
 };
 use kumochi_shell_core::custody::Veto;
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
@@ -152,6 +152,14 @@ pub(crate) enum TasksInput {
         thread: ThreadId,
         title: String,
     },
+    /// The open task's rename editor opened, for the thread it edits.
+    RenameStarted {
+        thread: ThreadId,
+    },
+    /// That editor closed without an answer.
+    RenameEnded {
+        thread: ThreadId,
+    },
     /// The open task's Carry on.
     CarryOn,
     /// The host shows projected pane `pane`, a task or a new one, with `composer` its message
@@ -181,6 +189,8 @@ impl fmt::Debug for TasksInput {
                 .field("thread", thread)
                 .field("len", &title.len())
                 .finish(),
+            Self::RenameStarted { thread } => f.debug_tuple("RenameStarted").field(thread).finish(),
+            Self::RenameEnded { thread } => f.debug_tuple("RenameEnded").field(thread).finish(),
             Self::CarryOn => f.write_str("CarryOn"),
             Self::DetailEntered { pane, .. } => f
                 .debug_struct("DetailEntered")
@@ -434,6 +444,18 @@ impl Model {
 }
 
 impl Chat {
+    /// The task whose open rename editor Esc reaches: only while the Tasks visit is the one
+    /// showing, since a hidden editor is not a layer of the press.
+    pub(super) fn renaming(&self) -> Option<ThreadId> {
+        let m = self.0.borrow();
+        m.tasks.is_some().then(|| m.overview.renaming())?
+    }
+
+    /// Takes that editor, for Esc's cancel of it.
+    pub(super) fn rename_cancelled(&mut self) -> Option<ThreadId> {
+        self.0.borrow_mut().overview.rename_cancelled()
+    }
+
     pub(crate) fn new(day_at: fn(i64) -> Day) -> Self {
         let (browse, mut threads) = Threads::task_pair();
         threads.show();
@@ -714,17 +736,13 @@ impl Chat {
         match input {
             TasksInput::Enter(words) => {
                 m.tasks = Some(visit);
+                // Enter carries the field's words: read them now, dropping a search still waiting
+                // from typing, so the list read below is this one and not the one it replaces.
+                m.overview.search_at = None;
+                m.browse.search(&words);
                 m.browse.show();
                 m.requests = true;
                 m.overview.entered();
-                // A field's edit while no visit was current never reached Browse.
-                let asked = m.overview.search_at.as_ref().map_or_else(
-                    || m.browse.query().unwrap_or_default(),
-                    |(_, pending)| pending.trim(),
-                ) != words.trim();
-                if asked {
-                    due = Some(m.overview.search_later(words, now));
-                }
                 m.intend(Tab::Tasks);
             }
             _ if m.tasks.as_ref() != Some(&visit) => return None,
@@ -758,6 +776,8 @@ impl Chat {
             TasksInput::Card(..)
             | TasksInput::Delete(_)
             | TasksInput::Rename { .. }
+            | TasksInput::RenameStarted { .. }
+            | TasksInput::RenameEnded { .. }
             | TasksInput::CarryOn
             | TasksInput::DetailEntered { .. } => {
                 return None;
@@ -993,6 +1013,59 @@ impl Shell {
         }
     }
 
+    /// Runs `edit` on the chat's model, then finishes a hold the edit's selection newly owed a
+    /// cancel for: Voice ends and its one cancel is drained before the event can send.
+    fn retarget<T>(&mut self, edit: impl FnOnce(&mut Model) -> T) -> T {
+        let (result, owed) = {
+            let mut model = self.chat.0.borrow_mut();
+            let before = model.runs.pending_hold_cancel();
+            let result = edit(&mut model);
+            (
+                result,
+                match (before, model.runs.pending_hold_cancel()) {
+                    (None, Some(gesture)) => Some(gesture),
+                    _ => None,
+                },
+            )
+        };
+        if let Some(gesture) = owed {
+            self.retire_selected_hold(gesture);
+        }
+        result
+    }
+
+    /// Finishes a hold a selection newly owed a cancel for, before anything else runs.
+    fn retire_new(&mut self, before: Option<GestureId>) {
+        let after = self.chat.0.borrow().runs.pending_hold_cancel();
+        if let (None, Some(gesture)) = (before, after) {
+            self.retire_selected_hold(gesture);
+        }
+    }
+
+    /// Lends input's target to `thread` for a card's reply or a Carry on, finishing the hold that
+    /// switch retired before anything sends. False, changing nothing, when another loan holds it,
+    /// `thread` is already the target, or the selection is refused; also false when the pair
+    /// closed while that hold retired.
+    fn lend_task(&mut self, thread: ThreadId, session: &Session) -> bool {
+        if !session.open() {
+            return false;
+        }
+        let lent = self.retarget(|m| {
+            if m.lent.is_some()
+                || m.runs.target() == Target::Task(thread)
+                || !m.runs.select_thread(Some(thread))
+            {
+                return false;
+            }
+            m.lent = Some(thread);
+            true
+        });
+        lent && self
+            .session
+            .as_ref()
+            .is_some_and(|current| current.generation() == session.generation() && current.open())
+    }
+
     pub(super) fn tasks_input(&mut self, visit: Visit, input: TasksInput, now: Instant) {
         // A card's field is a custody editor: its leave and write answers count whatever the
         // host, as the box's do, and `box_input` admits the rest itself.
@@ -1006,6 +1079,15 @@ impl Shell {
             TasksInput::Card(..) => {}
             TasksInput::Delete(thread) => self.task_delete(&visit, thread, now),
             TasksInput::Rename { thread, title } => self.task_rename(&visit, thread, &title),
+            TasksInput::RenameStarted { thread } => {
+                let mut m = self.chat.0.borrow_mut();
+                if m.tasks.as_ref() == Some(&visit) {
+                    m.overview.rename_started(thread);
+                }
+            }
+            TasksInput::RenameEnded { thread } => {
+                self.chat.0.borrow_mut().overview.rename_ended(thread);
+            }
             TasksInput::DetailEntered { composer, pane } => {
                 self.detail_entered(&visit, &composer, pane);
             }
@@ -1015,7 +1097,10 @@ impl Shell {
                 }
             }
             input => {
-                if let Some(at) = self.chat.tasks_input(visit, input, now) {
+                let before = self.chat.0.borrow().runs.pending_hold_cancel();
+                let at = self.chat.tasks_input(visit, input, now);
+                self.retire_new(before);
+                if let Some(at) = at {
                     self.owed.push(Owed::Next(Next::Wake(at)));
                 }
             }
@@ -1041,9 +1126,9 @@ impl Shell {
                 let cancels = model.previews.leave(visit.id());
                 model.retiring.waiting.extend(cancels);
             }
-            if tasks == Some(false) {
-                model.leave_tasks();
-            }
+        }
+        if tasks == Some(false) {
+            self.retarget(Model::leave_tasks);
         }
         // Taken down after the host checks, the host follows at once rather than at the next event.
         if self.follow_preview() {

@@ -69,7 +69,10 @@ fn only_the_first_flag_selects_a_route() {
             &["--mcp-bridge", LAUNCH, "--parent-bound"],
             Route::Bridge(LAUNCH.to_owned()),
         ),
-        (&["--parent-bound"], Route::ParentBound(StartMode::Normal)),
+        (
+            &["--parent-bound"],
+            Route::ParentBound(StartMode::Normal.into()),
+        ),
         (&["--parent-bound", ""], Route::BadArguments),
         (&["--parent-bound", "--screen"], Route::BadArguments),
     ] {
@@ -94,7 +97,7 @@ fn only_the_first_flag_selects_a_route() {
 #[test]
 fn only_a_mac_first_light_debug_brain_takes_the_draw_replay_argument() {
     let draw = if cfg!(all(target_os = "macos", draw_replay)) {
-        Route::ParentBound(StartMode::Draw)
+        Route::ParentBound(StartMode::Draw.into())
     } else {
         Route::BadArguments
     };
@@ -114,6 +117,40 @@ fn only_a_mac_first_light_debug_brain_takes_the_draw_replay_argument() {
         (&["--draw-replay"], Route::Detached),
     ] {
         assert!(route(args.iter().map(Into::into)) == expected, "{args:?}");
+    }
+}
+
+#[test]
+fn only_a_debug_owned_brain_takes_one_valid_live_budget() {
+    // Acceptance is exercised only by a Mac Dev debug build; elsewhere this tests refusal.
+    let parse = |args: &[&str]| route(args.iter().map(Into::into));
+    for (arg, count) in [
+        ("--live-budget=1", 1),
+        ("--live-budget=4294967295", u32::MAX),
+    ] {
+        let expected = if cfg!(debug_assertions)
+            && super::admits_parent_bound(constants::ProductIdentity::ACTIVE)
+        {
+            Route::ParentBound(constants::ParentBoundStart {
+                mode: StartMode::Normal,
+                live_budget: Some(count),
+            })
+        } else {
+            Route::BadArguments
+        };
+        assert!(parse(&["--parent-bound", arg]) == expected, "{arg}");
+    }
+    for extra in [
+        &["--live-budget="][..],
+        &["--live-budget=0"],
+        &["--live-budget=-1"],
+        &["--live-budget=4294967296"],
+        &["--live-budget=1", "--live-budget=2"],
+        &["--live-budget=1", "--draw-replay"],
+    ] {
+        let mut args = vec!["--parent-bound"];
+        args.extend_from_slice(extra);
+        assert!(parse(&args) == Route::BadArguments, "{extra:?}");
     }
 }
 

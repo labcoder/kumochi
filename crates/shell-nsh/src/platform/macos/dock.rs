@@ -58,8 +58,7 @@ pub(super) fn place(
     SURFACE.set(Some(surface));
     WANTED.set(Some(position));
     let Some((mut geometry, mut frame)) = geometry(position, mtm) else {
-        window.orderOut(None);
-        hidden();
+        withdraw(|| window.orderOut(None));
         return Outcome::Failed(Failure::Os);
     };
     let turn = begin();
@@ -75,8 +74,7 @@ pub(super) fn place(
             return Outcome::Failed(Failure::Os);
         }
         let Some(next) = self::geometry(position, mtm) else {
-            window.orderOut(None);
-            hidden();
+            withdraw(|| window.orderOut(None));
             return Outcome::Failed(Failure::Os);
         };
         (geometry, frame) = next;
@@ -90,12 +88,13 @@ pub(super) fn place(
     }
     order_front(window, mtm);
     if window.frame() != frame || !window.isVisible() {
-        window.orderOut(None);
-        hidden();
+        withdraw(|| window.orderOut(None));
+        return Outcome::Failed(Failure::Os);
+    }
+    if !draw(geometry) {
         return Outcome::Failed(Failure::Os);
     }
     super::tray::placed(geometry.position.standard_index());
-    draw(geometry);
     anchor(window.windowNumber());
     Outcome::Done
 }
@@ -141,13 +140,17 @@ pub(super) fn front(keyed: Keyed) -> Front {
 
 /// Hides `window`, the dock, in place; a dock never placed is hidden already.
 pub(super) fn hide(window: &NSWindow) -> Outcome {
-    WANTED.set(None);
-    window.orderOut(None);
-    forget();
+    hide_with(|| window.orderOut(None));
     if window.isVisible() {
         return Outcome::Failed(Failure::Os);
     }
     Outcome::Done
+}
+
+fn hide_with(order_out: impl FnOnce()) {
+    WANTED.set(None);
+    PICTURE.set(DockPicture::default());
+    withdraw(order_out);
 }
 
 /// The displays changed: places the dock again where the pump last asked, over the new desktop, as
@@ -196,6 +199,25 @@ pub(super) fn admit_panel(ticket: u64, position: Position) -> Option<DockGeometr
         redraw();
     }
     panel_geometry(ticket).filter(|g| g.position == position)
+}
+
+pub(super) fn admit_placed_panel(
+    ticket: u64,
+    position: Position,
+    permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
+) -> Result<Option<DockGeometry>, kumochi_shell_core::presence::stage::admission::SiteChanged> {
+    let position = if let Some(permit) = permit {
+        let Some(g) = PLACED.get() else {
+            return Ok(None);
+        };
+        if !permit.allows(ticket, g.panel_site(), std::time::Instant::now()) {
+            return Err(kumochi_shell_core::presence::stage::admission::SiteChanged);
+        }
+        g.position
+    } else {
+        position
+    };
+    Ok(admit_panel(ticket, position))
 }
 
 /// The geometry the placed dock confirms for the typing panel's opening `ticket`.
@@ -251,9 +273,6 @@ pub(super) fn moved() {
         {
             restore = Some(saved);
         } else {
-            if let Some(window) = SURFACE.get().and_then(binding::window) {
-                window.orderOut(None);
-            }
             hidden();
             return;
         }
@@ -345,9 +364,20 @@ fn kept(g: DockGeometry) -> bool {
     FRAMED.get() == Some(g.envelope)
 }
 
-/// Confirms the dock shows at `g` as the pump wants it drawn.
-fn draw(g: DockGeometry) {
-    confirm(PICTURE.get().current().place(g));
+/// Confirms the picture only when its input is in place. A refused panel loses the
+/// whole placement, so the pump can ask for it again as for a failed visual frame.
+fn draw(g: DockGeometry) -> bool {
+    let before = PLACED.get();
+    let Some((g, hover)) = pointer::place(PICTURE.get().current().place(g), before) else {
+        hidden();
+        return false;
+    };
+    PLACED.set(Some(g));
+    told(before, Some(g));
+    if let Some(hover) = hover {
+        binding::tell(hover);
+    }
+    true
 }
 
 /// Draws the placed dock with what was presented, once no Place is running: also after a Place a
@@ -358,12 +388,6 @@ fn redraw() {
     {
         draw(placed);
     }
-}
-
-/// Records the dock hidden by the pump, forgetting what was presented.
-fn forget() {
-    PICTURE.set(DockPicture::default());
-    hidden();
 }
 
 /// A Place is setting the frame, so the panel's asks wait for it.
@@ -390,25 +414,22 @@ pub(super) fn peek_opening() -> PeekOpening {
         .map_or(PeekOpening::Closed, PeekOpening::Shown)
 }
 
-/// Confirms the dock shows as `g`, telling the pump if that changed, then whether the pointer
-/// is over it, which the pump hears only of a dock it knows.
-fn confirm(g: DockGeometry) {
-    let before = PLACED.get();
-    let g = g.confirmed_after(before);
-    PLACED.set(Some(g));
-    let hover = pointer::set(Some(g));
-    told(before, Some(g));
-    if let Some(hover) = hover {
-        binding::tell(hover);
-    }
+fn hidden() {
+    withdraw(|| {
+        if let Some(window) = SURFACE.get().and_then(binding::window) {
+            window.orderOut(None);
+        }
+    });
 }
 
-/// Records the dock hidden: a Place still running is superseded, and the pump is told the
-/// pointer left, then that it was hidden if it was placed.
-fn hidden() {
+/// Disarm input before the visual disappears. Report the leave and loss of placement
+/// only after both windows are out, including on Retire and failed placement.
+fn withdraw(order_out: impl FnOnce()) {
     begin();
     let before = PLACED.take();
-    if let Some(left) = pointer::set(None) {
+    let left = pointer::hide();
+    order_out();
+    if let Some(left) = left {
         binding::tell(left);
     }
     told(before, None);
@@ -467,6 +488,13 @@ pub(super) fn primary(mtm: MainThreadMarker) -> Option<f64> {
     Some(NSScreen::screens(mtm).firstObject()?.frame().size.height)
 }
 
+#[cfg(not(test))]
+pub(super) fn visual_number() -> Option<isize> {
+    let window = SURFACE.get().and_then(binding::window)?;
+    let number = window.windowNumber();
+    (window.isVisible() && number > 0).then_some(number)
+}
+
 /// `envelope` (`[x, y, width, height]`, top-left physical pixels) as a bottom-left frame in points
 /// on a primary display `primary` points high; none for an empty rectangle or no scale.
 pub(super) fn frame(envelope: [i32; 4], scale: f32, primary: f64) -> Option<NSRect> {
@@ -487,7 +515,7 @@ mod tests {
     use std::num::NonZeroU64;
 
     use async_channel::Receiver;
-    use kumochi_protocol::message::{DockEdge, DockPosition};
+    use kumochi_protocol::message::{DockEdge, DockPosition, Permille};
     use kumochi_shell_core::presence::geometry::peek::{DisplayTop, Visibility};
     use kumochi_shell_core::presence::wanted::PeekEvent;
 
@@ -572,7 +600,10 @@ mod tests {
     const SIDE: [i32; 2] = [5, 700];
     const LEFT_HALF: Position = Position::Along {
         edge: DockEdge::Left,
-        permille: 503,
+        permille: match Permille::new(503) {
+            Some(permille) => permille,
+            None => panic!("a test permille is within the span"),
+        },
     };
 
     /// `placed` showing at its bar's preview on the left side, halfway down.
@@ -726,6 +757,73 @@ mod tests {
         assert_eq!(heard_placements(&heard), [Some(admitted)]);
         assert_eq!(panel_geometry(5), Some(admitted));
         assert_eq!(panel_geometry(6), None);
+    }
+
+    #[test]
+    fn a_proof_for_a_different_work_area_does_not_admit_glass() {
+        use kumochi_shell_core::presence::stage::admission::Wait;
+        use std::time::{Duration, Instant};
+
+        let (placed, heard) = a_placed_dock();
+        present(Presentation {
+            panel: Some(5),
+            peek: Some(Visibility::Open),
+        });
+        assert_eq!(heard_placements(&heard), [Some(opened(placed, 1))]);
+        let now = Instant::now() + Duration::from_secs(30);
+        let mut wait = Wait::new(5, now);
+        let mut old = placed.panel_site();
+        old.work[2] += 128;
+        let stale = wait.offer(now, old, Some(old)).expect("old proof");
+        assert_eq!(
+            admit_placed_panel(5, placed.position, Some(stale)),
+            Err(kumochi_shell_core::presence::stage::admission::SiteChanged)
+        );
+        assert_eq!(heard_placements(&heard), []);
+        wait.rejected();
+        let current = wait
+            .offer(now, placed.panel_site(), Some(placed.panel_site()))
+            .expect("current proof");
+        let admitted = DockGeometry {
+            panel: Some(5),
+            visibility: Some(Visibility::Open),
+            ..placed
+        };
+        assert_eq!(
+            admit_placed_panel(5, placed.position, Some(current)),
+            Ok(Some(admitted))
+        );
+        assert_eq!(heard_placements(&heard), [Some(admitted)]);
+    }
+
+    #[test]
+    fn an_expired_proof_admits_at_the_docks_new_position() {
+        use kumochi_shell_core::presence::stage::admission::Wait;
+        use std::time::{Duration, Instant};
+
+        let (placed, heard) = a_placed_dock();
+        present(Presentation {
+            panel: Some(5),
+            peek: Some(Visibility::Open),
+        });
+        assert_eq!(heard_placements(&heard), [Some(opened(placed, 1))]);
+        let old = DockGeometry::new(Position::MiddleLeft, placed.area, placed.scale, None)
+            .expect("the old position fits");
+        let now = Instant::now();
+        let mut wait = Wait::new(5, now.checked_sub(Duration::from_secs(1)).unwrap());
+        let expired = wait
+            .offer(now, old.panel_site(), None)
+            .expect("the deadline passed");
+        let admitted = DockGeometry {
+            panel: Some(5),
+            visibility: Some(Visibility::Open),
+            ..placed
+        };
+        assert_eq!(
+            admit_placed_panel(5, old.position, Some(expired)),
+            Ok(Some(admitted))
+        );
+        assert_eq!(heard_placements(&heard), [Some(admitted)]);
     }
 
     #[test]
@@ -996,6 +1094,41 @@ mod tests {
     }
 
     #[test]
+    fn refused_input_withdraws_the_dock_instead_of_confirming_the_card() {
+        let (placed, heard) = a_placed_dock();
+        let rest = Presentation {
+            peek: Some(Visibility::Rest),
+            panel: None,
+        };
+        present(rest);
+        assert_eq!(heard_placements(&heard), [Some(rest.place(placed))]);
+        pointer::native::REFUSE_INPUT.set(true);
+        present(OPEN);
+        assert_eq!(heard_placements(&heard), [None]);
+        assert_eq!(PLACED.get(), None);
+        assert_eq!(pointer::acts_on(), None);
+        assert_eq!(pointer::native::INPUT.get(), None);
+        assert_eq!(peek_opening(), PeekOpening::Closed);
+        pointer::native::REFUSE_INPUT.set(false);
+        draw(placed);
+        assert_eq!(heard_placements(&heard), [Some(opened(placed, 1))]);
+    }
+
+    #[test]
+    fn hiding_disarms_input_before_the_visual_leaves_and_reports_afterwards() {
+        let (placed, heard) = a_placed_dock();
+        present(OPEN);
+        assert_eq!(heard_placements(&heard), [Some(opened(placed, 1))]);
+        assert_eq!(pointer::native::INPUT.get(), Some(placed.shapes.bounds()));
+        hide_with(|| {
+            assert_eq!(pointer::native::INPUT.get(), None, "the visual is leaving");
+            assert_eq!(pointer::acts_on(), None, "the visual is leaving");
+            assert!(heard.is_empty());
+        });
+        assert_eq!(heard_placements(&heard), [None]);
+    }
+
+    #[test]
     fn the_pump_hears_the_dock_before_the_hover_over_it_and_the_leave_before_the_hide() {
         let (placed, heard) = a_placed_dock();
         pointer::native::AT.set(Some([1260, 10]));
@@ -1029,7 +1162,7 @@ mod tests {
     fn a_pump_hide_forgets_the_picture_and_a_failed_place_keeps_it() {
         let (placed, heard) = a_placed_dock();
         present(OPEN);
-        forget();
+        hide_with(|| {});
         draw(placed);
         assert_eq!(
             heard_placements(&heard),

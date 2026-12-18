@@ -822,6 +822,7 @@ fn patient_brain_with(scratch: &Scratch, engine: Box<dyn Engine>) -> Brain {
         crate::runtime::Selected::Fixture(engine),
         scratch.config(),
         crate::test_support::accounts(scratch),
+        crate::connections::model::budget::Budget::messages_from_env(),
         crate::runtime::IssueEpochs::default(),
     )
     .expect("brain")

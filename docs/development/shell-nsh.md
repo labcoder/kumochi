@@ -90,14 +90,18 @@ touch runs on the link's worker at the brain's READY: it takes the lock in the p
 brain holds (`InstanceLock::try_acquire_existing`, which never creates it), starts the shell's log
 in the lock's storage, keeps both (`Admitted`) in the backend's slot and logs `shell started`
 (`main`'s line came before there was a log). A refused first touch leaves the slot empty and
-releases the lock at once, a log refusal's included, and the link ends `Failed`. The slot fills once.
-A later brain's READY checks the held lock's folders again (`InstanceLock::check`) instead: a root
-that still passes answers Ok with no second log or `shell started`, and a moved or replaced one
-refuses while the slot keeps the original lock. After the quit nothing fills it. A Normal start
-relaunches a lost brain once and then offers Retry, as on Windows. The drawing replay doesn't
-relaunch, so it offers no Retry: its `Failed` quits, unless it names a recovery of its own. An
-erase ends the link `Lost` and the owner opens the app again (a `shortcut:` until NativeShell's
-restart takes the erase). When the link reports `Failed`, the shell reads
+releases the lock at once, and the link ends `Failed`. The one exception is a checked plain file
+at `logs`: the slot keeps the lock and allows only authenticated maintenance, not ordinary
+settings. Its next READY checks the same lock and can start the deferred logger after maintenance
+removed the file. An existing logger checks its named log on the writer and reopens it if the old
+file has been unlinked or moved (see [logging](logging.md)).
+A moved or replaced root refuses while the slot keeps the original lock and retires the log.
+After quit nothing fills it. An uncapped Normal
+start relaunches a lost brain once and then offers Retry, as on Windows. A drawing replay or capped
+start doesn't relaunch or offer Retry: its `Failed` quits, unless it names a recovery of its own.
+When an uncapped Normal erase is recorded, the shell asks NativeShell to restart only after
+the parent has reaped its brain; if it cannot confirm the reap, the user reopens the app.
+When the link reports `Failed`, the shell reads
 `LinkHandle::reason` once and the peek names a refusal that has its own recovery (78, 79, 80) with
 a short line from `locales/en/`; anything else keeps the plain failure line, and Busy and a full
 store keep their own states. A link without Retry that fails with such a recovery doesn't quit:
@@ -230,32 +234,44 @@ window:
   a nested Place showed. A Present to a dock not placed is dropped. The peek's opening number is shared
   (`DockGeometry::confirmed_after`), so the announcer reads it the same way on both systems.
 
-**The dock's pointer.** The dock's window passes every click through. `macos/pointer.rs` owns
-up to three clear, non-activating click panels (`NSPanel`) at the dock's level on every workspace.
-They cover the band at rest, the corridor and the card when the peek is open, and the band alone
-once a panel grew from the peek. Only the pill's rectangle reaches beyond the work area.
-The wider band or corridor stops at the menu bar and any side Dock. Hover and clicks use only
-rectangles that read back visible at their requested frames. A short press released in the gap
+**The dock's pointer.** The visual window passes every click through. `macos/pointer.rs` keeps
+one non-activating input panel (`NSPanel`) at the dock's level on every workspace. It never sets
+`ignoresMouseEvents` on that panel: WindowServer tests the backing pixels for a first click.
+The view clears to zero alpha, then paints shell-core's physical `Shapes::row_spans` at 1/255
+without antialiasing. That's the band at rest, the corridor and rounded card when the peek is
+open, and the band alone once a panel grew from the peek. Only the pill's rectangle reaches
+beyond the work area. The wider band or corridor stops at the menu bar and any side Dock.
+Kumo's illustration adds no hit pixels. A short press released in the gap
 below the mark reports the leave skipped during the press, starting the usual hover grace.
-Each confirmed placement and Hide moves them with the dock, so a refused or hidden dock leaves
-nothing taking clicks. Their view takes the first click without activating the app and tracks the
+The input panel keeps the full open extent even at rest: on a resize, AppKit can report a new
+frame before the next click uses it. Only the window rounds out to whole points, not the hit
+rows or camera approach. A presentation displays the changed pixels and requests a Core Animation
+flush before reporting the geometry; this isn't a WindowServer acknowledgement. If the requested
+panel isn't visible at its exact frame and scale, the dock withdraws instead of confirming input.
+Hide and Retire clear and order out input before removing the visual window, then report the change.
+The input view takes the first click without activating the app and tracks the
 pointer while another app is active. Each move, press, drag and release goes through the shared
 `PeekPointer` over shell-core's `hit_with_action`, as on Windows: entering and leaving the owned
 shapes tell `HoverEntered` and `HoverLeft`, a click on the card or corridor `PeekClicked`, and one
 on the peek's live button `Pick::Retry` or `Pick::Escape`. A mouse is never a touch, so the bar
 is never tapped. A new placement reads where the pointer is and tells it after `DockPlaced`, since
-the pump hears hover only over a dock it knows; a Hide tells the leave first. The panels are
-rectangles, where Windows' proxy has a per-pixel mask: the card's rounded corners take the pointer
-and do nothing. Everything else outside the band, corridor and card passes it through, Kumo
-included where it lies outside them.
+the pump hears hover only over a dock it knows; a Hide tells the leave first. AppKit's tracking
+notifications are rectangular, not evidence of ownership: the pointer checks the coordinates
+against the same shapes, including when a region changes under a stationary pointer.
 
-When a camera cutout pushes the centred bar down, a fourth, click-through panel tracks only
+Per-pixel mouse routing is undocumented. If a macOS update breaks it, set `ALPHA_PANEL` to
+`false` in the Mac pointer adapter and rebuild. The rectangular fallback also takes clicks in
+the card's four clear corners. If any requested rectangle is refused, including the hover-only
+camera approach, the entire dock withdraws rather than confirming a partial mask. There is no
+runtime probe.
+
+When a camera cutout pushes the centred bar down, a click-through area tracks only
 entry and exit from the display top to the bottom of the mark. The centred bar is the one the
 shared layout gives the top centre, half a point off the middle of a display an odd number of
 points wide. It extends the band's usual
 16-point margin beyond each side of the cutout, so either approach can reveal the peek.
 Its `ActiveAlways` tracking area feeds the same hover decision, never a press or drag.
-The panel needs the same frame and visibility confirmation, and goes away on Hide, during a
+The area needs the same frame and visibility confirmation, and goes away on Hide, during a
 preview or when the typing panel grows. No pointer polling or global event monitor is needed.
 
 **The bar's drag on the Mac.** A press on the band or corridor also presses shell-core's
@@ -375,8 +391,14 @@ daily log file.
 
 **The flag.** `--quit-after-ms=<n>`, from 1 to 120000 milliseconds (shell-core's
 `quit_after_ms`), at most once, is optional: the brain relaunches a lost shell with no flags, and
-the link is now a way to quit. A repeated or out-of-range value, or any other argument, is refused
+the link is now a way to quit. A repeated or out-of-range value, or an unrecognized argument, is refused
 with fixed text and exit 1; no argument value reaches the log or an error.
+
+**The live request cap.** An owned Dev debug launch can take one `--live-budget=<count>` (an
+positive unsigned 32-bit count). NativeShell passes only that count to the parent-bound
+brain as an argument, never as environment. The brain logs it at startup. A capped link never
+relaunches or offers Retry; an uncapped start keeps the ordinary link policy. See
+[Engines](engines.md) for the approved launch form.
 
 **The typing opener.** A Gate build (`GATE_IDENTITY`, the `kumochi-protocol/gate-identity`
 feature) also takes `--open-typing-after-ms=<n>`, the same range, at most once: that long after the
@@ -455,8 +477,9 @@ required for the dock's click-through. The other windows are the typing panel,
 the [pop-out](#open-as-window), the setup and maintenance host
 ([Delete everything](#delete-everything)), and the working-task quit question, a dialog.
 The dock starts hidden, with no taskbar entry,
-under the app id `SHELL_APP_ID` (`ai.kumochi.dev.shell`, `ai.kumochi.gate.shell`; release's
-`ai.kumochi.shell` stays unused while it's refused) and the title `DISPLAY_NAME`. NativeShell
+under the app id `SHELL_APP_ID` (`ai.kumochi.dev.shell`, `ai.kumochi.gate.shell`) and the title
+`DISPLAY_NAME`. macOS [Release packaging](mac-dev-bundle.md) stages `ai.kumochi.shell`, but
+the Mac's Release startup is still refused. NativeShell
 keeps its own storage (window placement and web storage) in `WINDOW_STATE_DIR` inside the product
 folder in the local application data root, so a throwaway profile isolates it and
 [Delete everything](#delete-everything) removes it. NativeShell's image cache is off. The root
@@ -511,7 +534,7 @@ registers its own components under them in `Host::run`.
 | | `popout_reopens() -> bool`, whether the system brings a quit app's windows back | any; the root asks it on the blocking pool |
 | | `POPOUT_CAN_REOPEN`, whether it ever can; where it can't, the window-open record is neither kept nor read | const |
 | `Scheme` | `system_dark() -> bool`, the system's own scheme, whatever look the app shows | any; the pump reads it on the engine thread |
-| `Aids` | `DOCUMENTS`: whether the package places Kumochi's own documents beside the executable | any |
+| `Aids` | `DOCUMENTS`: whether the package includes Kumochi's own documents (in `Contents/Resources` on the Mac, beside the executable on Windows) | any |
 | | `announce_start(link, root) -> Sender<(Announcement, Instant)>` | engine |
 | | `microphones(natives, work)` | engine, working on a thread of its own |
 
@@ -610,13 +633,13 @@ either closes the other, so neither ticks a model the other replaced. Drawing's 
 its setting (OSC-1539). About (`settings_view::about`) shows Kumo's plain face at rest (the idle and happy
 moves wait on the GPU Kumo, OSC-925), the name, the version from Cargo, and links: Help and Source
 code open their web addresses from the constants file, and License and Third-party notices open
-the files the Windows package places beside the executables (`constants::DOCUMENTS`: `LICENSE.txt`
-and the generated `third-party.txt`) in the system's viewer. A press names a `Document`, never a
-path; `Document` builds the path from the executable's folder and that bare name. When the
-backend's `DOCUMENTS` says the package places them, the root looks for both once at start on the
-blocking pool, and a press opens one with NativeShell's `open_path`, which hands it to the system
-off the UI thread. A document it didn't find isn't offered, so a dev build and the Mac, whose packaging hasn't placed
-them, show neither; a failed open says so until the next press or visit. What's new, the update
+two packaged files (`constants::DOCUMENTS`: `LICENSE.txt` and the generated `third-party.txt`)
+in the system's viewer. A press names a `Document`, never a path. The package puts those files
+beside the executable on Windows and under `Contents/Resources` in the Mac shell bundle.
+When the backend's `DOCUMENTS` says the package carries them, the root looks for both once at
+start on the blocking pool. A press opens the named file with NativeShell's `open_path`, off the
+UI thread. Missing documents aren't offered, so a loose build with no packaged documents shows
+neither; a failed open says so until the next press or visit. What's new, the update
 row and Report a problem wait for updates and problem reports. General (`settings_view::general`) draws Paper's rows from a `GeneralDisplay` the shell
 reads from the shared settings: both names as fields, which edit, save and cancel through
 shell-core's `Field` drafts as Welcome's do, with no Esc of their own: while a name is unsaved the
@@ -1639,6 +1662,18 @@ padding above and below the line keeps the editor centred in its minimum 44-poin
 The icon toggles; the menu command only opens. Dismissing an activated tray request does not
 restore focus to the taskbar.
 
+If the current drawing pose is not proved clear of the proposed glass, the pump reserves the glass
+rectangle before it asks the dock to admit the panel. A drawing sample and the site it was submitted
+for share a pose stamp: even a work-area change that keeps the same logical stage invalidates it.
+Shell-core's `stage::admission` waits for a complete positive presentation of the current clear
+pose. Submission and dropped, partial or stale answers do not release it. Both native docks check
+the permit's opening and geometry before granting glass or input. If a dock moved, it rejects the
+offer once; the pump waits for fresh proof or the original deadline. If Hide or dock loss reaches
+the pump first, the rejection settles that ticket without waiting for a native hide. At 100 ms
+the opening proceeds even without proof. Hide, loss of the dock, quit, or a revoked shortcut cancel
+the held opening. A known empty or disjoint pose needs no paint wait. The receipt proves a successful
+surface present, not when the window system first composed the panel and drawing together on-screen.
+
 A 60-point header sits over the glass: Kumo's place (the overlay draws him there), the Chat,
 Tasks and Settings tabs as one nsh-base `Tabs` switch, and Kumo's state word, which says nothing
 while he is ready. Short of room, the state word gives way: it shrinks and is cut to one line
@@ -2326,7 +2361,9 @@ posted only when it differs from the last. It runs whether or not the tab shows,
 count does. The count is the brain's `needs_you`, so sleeping tasks never count; none shows no chip,
 and the tab's accessible name says "Tasks, n need you". A typed search is read once typing rests
 for 150 ms (a pump wake); until then the list and its rows stay as they were, and only then does
-`Threads::search` clear them for the new read.
+`Threads::search` clear them for the new read. Enter carries the field's words: it drops a search
+still waiting and searches the entered words at once, so the list read on entry is the one the
+field shows, trimmed.
 
 A card's time is read against `Cards::shown_ms`, the projection's clock. The candidate page carries
 the time last told, so an unchanged page compares equal without a copy; only a change, or a visit
@@ -2504,7 +2541,9 @@ posts `TasksInput::Open(Open)`. The pump keeps that intent in `Pump.open`; `Runs
 target. shell-core's `tasks::apply` makes the target follow the tab and the intent, and is called on
 each Tasks visit's Enter and Leave (a hidden panel leaves) and on each `Open`. It compares
 `runs.target()` first, because `select_thread` and `back_to_kumo` each cancel a hold and forget held
-texts. `tasks::reconcile` then runs in every `tasks_settle` while the tab shows, so a link event
+texts. A cancelled hold leaves its one gesture cancel owed (`Runs::pending_hold_cancel`);
+`Shell::retarget` finishes it through Voice before the rest of the event runs, so the selection
+that moved the target can also send. `tasks::reconcile` then runs in every `tasks_settle` while the tab shows, so a link event
 that moved the target (a new task named on its first `RunState`, a refusal back to New) moves the
 intent with it, and Browse's `select` runs only when the open thread changes. Neither runs while
 the target is lent (`Model::lent`: a card's reply, or Carry on from Kumo's chat); its release
@@ -2622,7 +2661,8 @@ waiting in Tasks." with **Carry on** (`Chat::stopped_row`, drawn by `chat_view/r
   it reads none. Only the first page is read, so a task past it reads unnamed.
 - **Carry on** is named "Carry on <task>" for a screen reader when the task is named. Its press
   hands the focus to the box and posts `chat::Input::CarryOn(event)`. The pump lends input's
-  target to the task (`Model::lent`, the lend a Needs you card's reply uses), then pins and sends
+  target to the task (`Shell::lend_task`, the lend a Needs you card's reply uses), finishing the
+  hold that switch cancels before the press is dispatched, then pins and sends
   "Carry on." as the open task's Carry on does, asking first while another task works. A hold
   while it is lent goes to the task, as for a card's reply, but the conversation stays Kumo's:
   `on_task` shows Browse's task only while input is its own, so a task left open in Tasks doesn't
@@ -3221,6 +3261,11 @@ applies each call's steps at once.
   owner holds no hold for that gesture (a refusal, a failure or an end), the pump gives it back
   once: `Next::TalkEscape(g)`, then `Keys::release_talk` on the UI thread, which lets it go only
   while that gesture's keys still hold it, so a newer hold keeps its own.
+- **A selection's hold.** A Tasks intent or a lend that changes input's target retires the hold
+  in `Runs` and owes one gesture cancel. `Shell::retarget` finishes it once the chat borrow drops:
+  `Shell::retire_selected_hold` revokes only that gesture, ends it through the owner, and drains
+  exactly its cancel; a cancel that can't queue ends the pair. A refused selection leaves the
+  hold alone.
 - **A host that can't hear.** `Settings::hold_to_talk_notice` takes the host's `VoiceModels`
   (`Host::VOICE_MODELS`) and asks it before the setting or the brain's model state, since neither
   can change it. A host with no speech input, the Mac until its speech worker lands, refuses
@@ -3352,9 +3397,10 @@ as `Act::Restart` instead: `Quit::restart` arms the grace but never calls `begin
 restart on the owed `Restarting` answer itself, before anything hears it, so a quit asked after
 that, before the pump heard it, finds `LinkHandle::restarting` and ends as the restart too. If the restart outstays its grace, the backstop exits with 76, not 124. The pump owes
 the window's deleting row before the restart, so the root hears them in that order. Steps 1, 4 and the host's
-proof run as above, then `Host::release`, and then the root ends the process itself with `SHELL_EXIT_RESTART` (76),
-because `run_app` would end it with 0 or 1. Every later ask, an event channel's end, a quit
-request or the tray's Quit, finds the ask taken and does nothing. The brain starts the fresh shell.
+proof run as above, then `Host::release` and `Host::restart`. On Windows that exits with
+`SHELL_EXIT_RESTART` (76) and the brain starts the fresh shell. On Mac that requests NativeShell's
+relaunch only when the outgoing brain was reaped; otherwise the shell quits and the erase stays
+owed. Every later ask finds the quit already taken and does nothing.
 
 With `--quit-after-ms`, `main` takes the deadline from the start. The app can't carry an
 instant in its props, which take numbers, so the engine samples the milliseconds left when it
@@ -3470,12 +3516,11 @@ line under the row until the next press or Settings visit.
 - The row then reads the status: requesting, the brain's refusal, a local refusal, offline or in use. In use is the key row's live paste (`Connections::key_paste`): while a pasted key's write holds its permit, Delete… is disabled and a final press sends nothing, so the erase can't run under a key write that outlives a disconnect. It never reads "deleted". On the brain's `Restarting` it reads Paper's "Deleting…", the asking shell's last frame before it exits.
 
 **One switch, per platform.** `Host::DELETE_EVERYTHING` (`platform/mod.rs`) says whether a backend's
-brain erases its system's own sign-ins and files. It is true on Windows since the native complete
-erase passed (OSC-917), and false on the Mac and on unsupported systems. `Shell` takes it as the
+brain erases its system's own sign-ins and files. It is true in unscoped Windows and Mac builds
+and false in Scoped builds and on unsupported systems. `Shell` takes it as the
 value `delete_everything`, and shows it as `Screen::offered`. Where it is false the dialog's final
 button shows disabled and `Shell::confirm_erase` sends nothing, while the row and dialog still
-show. The Mac backend flips the constant with the Mac brain's erase of the Keychain and Kumochi's
-folders, and nothing else does. The shell tests never read the constant: the shared rig sets
+show. The shell tests never read the constant: the shared rig sets
 `delete_everything`, so they run the same on every OS. `a_platform_that_erases_sends_the_confirmation`
 and `a_platform_that_cannot_erase_disables_the_final_button_and_sends_nothing` cover the two
 values. Maintenance's Try again isn't gated: it exists only after an erase was recorded.
@@ -3485,9 +3530,11 @@ launch that never showed Settings. Escape does nothing there; the close press, A
 quits Kumochi, and an unfinished erase stays owed for the next start. The erase itself
 runs only after a restart (`ipc.md`), so this window is the asking host's row carried across it:
 the same Privacy heading, "Your data" label and Delete everything row (`erase::erase_row`). No
-Kumochi window shows between the asking shell's exit and the fresh shell's first frame: the old
-brain settles and the next start runs the first attempt before it publishes. A complete first
-attempt opens on Welcome's first step; anything else opens this window. A failure reads as the
+Kumochi window shows between the asking shell's exit and the fresh shell's first frame. On Windows,
+the next start runs the first attempt before it publishes. A complete first attempt opens on
+Welcome's first step; anything else opens this window. On the Mac, the parent-bound
+maintenance path opens on "Deleting…" when it sends `Erasing`,
+before the attempt runs. A failure reads as the
 row's problem line, in the destructive color: `Incomplete` puts Try again in Delete…'s place and
 lists what's left under it, `Busy` offers nothing, and a link failure offers Retry below. While
 the voice models are listed, the models checkbox shows under the row with help of its own,
@@ -3511,7 +3558,9 @@ flowchart LR
 - **A window that can't open.** If NativeShell refuses the window, or it isn't open 5 seconds after it was declared, the root closes it and tells the pump (`Press::Unshown`). The pump issues an id for each window, one each time the page leaves hidden, and every close or unshown press carries the id of the window it came from, so a press about a window the page has since left changes nothing. The root opens at most one window per id. A maintenance page then takes the bounded quit, and the erase stays owed for the next shell, since nothing could ever answer the page.
 - **Closing the window quits.** The close press takes the bounded quit, as an unshown window does, and the page has no Quit button of its own. Try again, like Delete…, is destructive. When the link fails while the page shows, the page offers the link's **Retry** under a new offer ID, and the backstop waits as it does for the tray's. That Retry is distinct from the erase's **Try again**, which only the current maintenance connection's Incomplete offers, under that offer's own ID.
 - **Incomplete** lists exactly the reported categories in `Category::ALL` order, and adds the Connections help only while Connections is reported.
-- **Opening.** A handover's `Complete` shows "Opening the new profile…" through the expected reconnect. A real link failure gets the link's own recovery instead.
+- **Opening.** A handover's `Complete` shows "Opening the new profile…" through the expected
+  reconnect. The shell saves the receipt for Welcome until the fresh profile opens. A real link
+  failure gets the link's own recovery instead.
 - **Inert while owed.** While an erase is requested or owed, the typing panel, the double tap, holds, tray clicks, dock moves and the dock's hover and bar tap do nothing. A typing panel open when maintenance starts is dismissed. The link's fence already refuses every write but `Quitting` and `EraseProfile`.
 
 The window isn't one of the capture exclusion's slots yet, so a capture is refused while it

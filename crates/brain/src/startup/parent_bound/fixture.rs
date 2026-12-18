@@ -102,6 +102,8 @@ pub(super) struct Scripted<'a> {
     pub(super) calls: Vec<&'static str>,
     #[cfg(test)]
     pub(super) clear_error: Option<BrainError>,
+    #[cfg(test)]
+    erase: Option<super::EraseProfile>,
     /// Runs at the end of a successful clear, as a peer that closes then would.
     #[cfg(test)]
     pub(super) clear_run: Option<Box<dyn FnOnce()>>,
@@ -127,6 +129,8 @@ impl<'a> Scripted<'a> {
             calls: Vec::new(),
             #[cfg(test)]
             clear_error: None,
+            #[cfg(test)]
+            erase: None,
             #[cfg(test)]
             clear_run: None,
             #[cfg(test)]
@@ -168,6 +172,11 @@ impl Prerequisites for Scripted<'_> {
         Ok(())
     }
 
+    #[cfg(test)]
+    fn erase_profile(&self) -> Option<super::EraseProfile> {
+        self.erase
+    }
+
     fn log(&mut self, custody: &SessionCustody) -> Result<LogStart, BrainError> {
         self.calls.push("log");
         #[cfg(test)]
@@ -176,7 +185,7 @@ impl Prerequisites for Scripted<'_> {
         }
         if self.admitted_log {
             let lock = custody.lock().expect("the admitted log needs real custody");
-            return crate::platform::brain_log(lock).map(LogStart::Run);
+            return crate::platform::brain_log(lock, None).map(LogStart::Run);
         }
         #[cfg(test)]
         {
@@ -240,7 +249,11 @@ impl Prerequisites for Scripted<'_> {
         Ok((accounts, Arc::default()))
     }
 
-    fn containment(&mut self, _: &SessionCustody) -> Result<Option<HelpersGate>, BrainError> {
+    fn containment(
+        &mut self,
+        _: &SessionCustody,
+        _: crate::platform::LeafLaunch,
+    ) -> Result<Option<HelpersGate>, BrainError> {
         self.calls.push("containment");
         Ok(self.helpers.take())
     }
@@ -285,6 +298,8 @@ pub(crate) struct Script {
     pub(crate) admitted_log: bool,
     /// The helpers' gate the containment stage hands the root, a platform test's real one.
     pub(crate) helpers: Option<HelpersGate>,
+    #[cfg(test)]
+    pub(crate) erase: Option<super::EraseProfile>,
 }
 
 /// Runs a parent-bound start on `pair` with the fixture stages, `custody` and `item`, as
@@ -305,6 +320,10 @@ pub(crate) async fn run_on_fixtures<S: InstanceStore, P: AdmissionPair>(
     pre.admitted_log = script.admitted_log;
     pre.helpers = script.helpers;
     pre.lose = script.lose.map(|at| (at, shell.clone()));
+    #[cfg(test)]
+    {
+        pre.erase = script.erase;
+    }
     match script.hold {
         Some(hold) => hold.send(holding).expect("the test takes the hold"),
         None => drop(holding),

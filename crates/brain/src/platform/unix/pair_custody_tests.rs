@@ -3,7 +3,7 @@
 //! outlives the stages until the item settles.
 
 use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU8;
@@ -49,6 +49,28 @@ fn sorted(names: &[&str]) -> Vec<String> {
     names
 }
 
+fn assert_edition_lock(support: &Path) {
+    let name = format!("{DATA_DIR}.instance.lock");
+    assert_eq!(
+        entries(support),
+        sorted(&[DATA_DIR, &name]),
+        "only the product folder and its edition lock"
+    );
+    let lock = std::fs::symlink_metadata(support.join(name)).expect("edition lock metadata");
+    let owner = support.metadata().expect("fixture Support metadata").uid();
+    assert_eq!(
+        (
+            lock.is_file(),
+            lock.len(),
+            lock.mode() & 0o7777,
+            lock.nlink(),
+            lock.uid(),
+        ),
+        (true, 0, 0o600, 1, owner),
+        "the edition lock is an empty, private regular file owned by the fixture owner"
+    );
+}
+
 /// The open takes no lock of its own: with custody's flock held, a second one would be Busy and
 /// the open would refuse. The store and the authority land in custody's product folder, and the
 /// authority is this open's: the parent is lost once the store opens, so no accounts start.
@@ -85,11 +107,7 @@ async fn a_lent_open_takes_no_second_lock_and_makes_its_files_in_the_locked_fold
         entries(&product),
         sorted(&[SESSION_LOCK, STORE_FILE, AUTHORITY_FILE])
     );
-    assert_eq!(
-        entries(&support),
-        sorted(&[DATA_DIR]),
-        "nothing beside the product folder"
-    );
+    assert_edition_lock(&support);
     assert_eq!(
         [STORE_FILE, AUTHORITY_FILE].map(|name| scratch.dir().join(name).exists()),
         [false, false],
@@ -169,11 +187,7 @@ async fn custody_holds_its_lock_through_the_item_delete_after_the_stages_drop() 
     // Placement first, so a misplaced file fails here and stays as evidence.
     let leaves = [SESSION_LOCK, STORE_FILE, AUTHORITY_FILE, CONFIG_FILE];
     assert_eq!(entries(&product), sorted(&leaves));
-    assert_eq!(
-        entries(&support),
-        sorted(&[DATA_DIR]),
-        "nothing beside the product folder"
-    );
+    assert_edition_lock(&support);
     assert_eq!(ran, Ok(()));
     assert_eq!(stages, ["clear", "log", "open", "accounts", "containment"]);
     assert_eq!(

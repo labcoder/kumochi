@@ -175,7 +175,19 @@ impl InstanceLock {
         match *self {}
     }
 
+    pub(crate) fn mark_len(&self, _: &str, _: u64) -> Result<(), Untrusted> {
+        match *self {}
+    }
+
     pub(crate) fn hold_store(&self, _: &[std::ffi::OsString]) -> bool {
+        match *self {}
+    }
+
+    pub(crate) fn hold_erase_authority(&self, _: &[std::ffi::OsString]) -> bool {
+        match *self {}
+    }
+
+    pub(crate) fn erase_authority_held(&self, _: &std::path::Path) -> bool {
         match *self {}
     }
 
@@ -193,7 +205,10 @@ impl InstanceLock {
 pub(crate) type LogInstall = Box<dyn FnOnce() -> Result<Box<dyn Send>, crate::BrainError> + Send>;
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn brain_log(lock: &InstanceLock) -> Result<LogInstall, crate::BrainError> {
+pub(crate) fn brain_log(
+    lock: &InstanceLock,
+    _live_budget: Option<u32>,
+) -> Result<LogInstall, crate::BrainError> {
     match *lock {}
 }
 
@@ -289,6 +304,7 @@ pub use windows::{WindowProbe, WindowSample, WindowSession};
 mod connected_shell;
 #[cfg(any(windows, target_os = "macos", test))]
 mod counter;
+mod erase_files;
 #[cfg_attr(
     all(not(windows), not(test)),
     expect(
@@ -318,6 +334,7 @@ pub(crate) mod voice_wire;
 #[cfg(windows)]
 mod voice_worker;
 
+pub(crate) use erase_files::{EraseFiles, Removal};
 pub(crate) use model_files::ModelFiles;
 pub(crate) use shell_process::{ShellOwner, Unconfirmed, arm_parent};
 
@@ -479,7 +496,7 @@ pub use process::{
     ChildPipes, Container, Containment, ContainmentTier, Helper, Job, Launch, Spawned, Stdio,
     containment, launch_detached, spawn, system_env,
 };
-pub(crate) use process::{HelpersJob, admit_helpers};
+pub(crate) use process::{HelpersJob, LeafLaunch, admit_helpers};
 pub(crate) use protected::{
     Left, PartialFile, Untrusted, check_model_final, create_model_dir, create_model_write,
     discard_model, discard_model_partial, hold_chain, hold_model_chain, hold_model_creation,

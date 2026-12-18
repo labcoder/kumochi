@@ -495,6 +495,30 @@ fn selection_away_and_back_cancels_pending_and_thinking_holds() {
     }
 }
 
+/// A selection that retires a hold names exactly that gesture's cancel, once; a refused
+/// selection neither retires it nor owes one.
+#[test]
+fn a_selection_names_its_retired_holds_cancel_once_and_a_refusal_owes_none() {
+    let mut runs = ready();
+    assert!(runs.select_thread(Some(ThreadId(9))));
+    recognized(&mut runs, 1);
+    state(&mut runs, 5, 9, 1, Phase::Thinking);
+    assert_eq!(runs.pending_hold_cancel(), None);
+    assert!(runs.confirm_delete(ThreadId(8)));
+    assert!(
+        !runs.select_thread(Some(ThreadId(8))),
+        "a delete slot refuses"
+    );
+    assert_eq!(runs.pending_hold_cancel(), None);
+    assert_eq!(runs.take_hold_cancel(), None);
+    assert!(runs.hold.is_some(), "the refused selection left it");
+    assert!(runs.select_thread(Some(ThreadId(7))));
+    assert_eq!(runs.pending_hold_cancel(), Some(GestureId(1)));
+    assert_eq!(runs.take_hold_cancel(), cancel(1));
+    assert_eq!(runs.pending_hold_cancel(), None);
+    assert_eq!(runs.take_hold_cancel(), None);
+}
+
 #[test]
 fn delete_cancels_without_a_typed_delete_watermark_or_resurrection() {
     let mut runs = ready();

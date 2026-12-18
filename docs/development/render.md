@@ -907,7 +907,10 @@ leases are lost to their own.
   confirmed shown and not uncertain, from a submission at or after the fence: `mark_failed` for
   each failure, then `presented` for each presentation. A `Failed(Budget)` from a submission made
   before the presenter's latest re-placement (`Frames::placements`) is dropped and owes a frame;
-  a `Build` failure and a presentation from before one still apply.
+  a `Build` failure and a presentation from before one still apply. `Taken::presented_pose`
+  is stricter: it echoes the submitter's pose stamp only for the current placement, with at least
+  one listed picture, no recording failure, no swap waiting at submission, and every listed
+  picture positively presented and counted by the live epoch checks.
 - **The cut.** `cut(frames, now)` moves the fence to the next submission at once and sends a
   barrier that keeps `Frames::on_screen` and the waiting swap. With no buffer free, `paint` cuts
   by itself when a picture it last listed is no longer on screen and the swap doesn't name it.

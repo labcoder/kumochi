@@ -504,7 +504,7 @@ fn confirmation(
     let close = move || consent.set(None);
     let scope = [
         strings.with_names(Text::EraseScopeHistory, &assistant),
-        strings.with_app(Text::EraseScopeConnections),
+        strings.get(Text::EraseScopeConnections),
         strings.get(Text::EraseScopeSettings),
         strings.with_app(Text::EraseScopeLogs),
     ];

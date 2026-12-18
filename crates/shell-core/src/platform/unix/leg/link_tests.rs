@@ -12,12 +12,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::constants::{BRAIN_EXIT_BUSY, SESSION_READY};
-use kumochi_protocol::message::{AudioSession, ControlToBrain};
+use kumochi_protocol::message::{AudioSession, ControlToBrain, ControlToShell, EraseState};
 use kumochi_session::Channel;
 
 use super::super::child::NotStarted;
 use super::super::pair::ShellEnds;
-use super::tests::{Commit, SECRET, ends, respond, scripted};
+use super::tests::{Brain, Commit, SECRET, ends, respond, scripted};
 use crate::instance::FirstTouchError;
 use crate::link::{
     DrawingText, LinkEvent, LinkHandle, LinkState, QuitEnd, QuitEnding, QuitOutcome,
@@ -37,6 +37,10 @@ const BOUND: Duration = Duration::from_secs(10);
 /// no deadline to race: every wait it guards returns on its event, and nothing slow enough to
 /// reach this is a load.
 const HANG_GUARD: Duration = Duration::from_secs(120);
+const ERASE_COMPLETE: EraseState = EraseState::Complete {
+    remote_confirmed: true,
+    others: 2,
+};
 
 #[derive(Default)]
 struct Script {
@@ -164,6 +168,10 @@ enum Then {
     ExitsOnEof(i32),
     /// Commits, then says so once the shell shuts control down.
     SeesShutdown,
+    /// Completes maintenance but doesn't close data or exit until the shell closes control.
+    CompletesErase,
+    /// Acknowledges a live erase, then exits only once control closes, if it can.
+    RecordsErase,
 }
 
 fn brain(child: &Child, then: Then) -> ShellEnds {
@@ -220,7 +228,12 @@ fn brain(child: &Child, then: Then) -> ShellEnds {
             _ => {}
         }
         let deadline = Instant::now() + BOUND;
-        let mut brain = scripted(control, data, audio(&child), Commit::Settings, deadline);
+        let commit = if matches!(then, Then::CompletesErase) {
+            Commit::Maintenance
+        } else {
+            Commit::Settings
+        };
+        let mut brain = scripted(control, data, audio(&child), commit, deadline);
         let held = child.script().after_commit.take();
         if let Some(held) = held {
             let _released = held.recv_timeout(BOUND);
@@ -238,6 +251,15 @@ fn brain(child: &Child, then: Then) -> ShellEnds {
                     reached();
                 }
             }
+            Then::CompletesErase => {
+                brain.control(&ControlToShell::ProfileErase {
+                    request: None,
+                    state: ERASE_COMPLETE,
+                });
+                assert!(brain.shut_down_seen(), "the shell closes after Complete");
+                child.exits(Exit::Code(0));
+            }
+            Then::RecordsErase => record_erase(&mut brain, &child),
             Then::Closes
             | Then::NoReady
             | Then::ExitsBeforeReady(_)
@@ -251,6 +273,20 @@ fn brain(child: &Child, then: Then) -> ShellEnds {
         drop(brain);
     });
     shell
+}
+
+fn record_erase(brain: &mut Brain, child: &Child) {
+    let ControlToBrain::EraseProfile { request, .. } = brain.control_message() else {
+        panic!("expected the erase request");
+    };
+    brain.control(&ControlToShell::ProfileErase {
+        request: Some(request),
+        state: EraseState::Restarting,
+    });
+    assert!(brain.shut_down_seen(), "the shell closes for restart");
+    if !child.script().kill_fails {
+        child.exits(Exit::Code(0));
+    }
 }
 
 /// Holds `child`'s brain after commit until the returned sender is dropped, so the attempt hands
@@ -309,7 +345,7 @@ fn attempt_with(
             Ok((owner, brain(child, then)))
         },
         harden,
-        || Ok(()),
+        || Ok(crate::link::ReadyAccess::Ordinary),
         read_item,
         Channel::Dev,
         audio(child),
@@ -359,19 +395,15 @@ fn link_with(
     mut next: impl FnMut(&Arc<SpawnWord>, Instant) -> Attempt + Send + 'static,
 ) -> (LinkHandle, async_channel::Receiver<LinkEvent>) {
     let (events, states) = async_channel::unbounded();
+    let audio = audio(child);
     let child = child.clone();
     let mut first = true;
-    let handle = start_scripted_with(
-        events,
-        AudioSession::Legacy,
-        relaunch,
-        move |word, _, by| {
-            if std::mem::take(&mut first) {
-                return attempt(word, &child, then, by, honest).map(|(c, owner)| (c, Some(owner)));
-            }
-            next(word, by)
-        },
-    );
+    let handle = start_scripted_with(events, audio, relaunch, move |word, _, by| {
+        if std::mem::take(&mut first) {
+            return attempt(word, &child, then, by, honest).map(|(c, owner)| (c, Some(owner)));
+        }
+        next(word, by)
+    });
     (handle, states)
 }
 
@@ -611,7 +643,7 @@ fn a_quit_during_a_failed_spawn_tells_a_pending_spawn_from_none() {
                     })
                 },
                 || Ok(()),
-                || Ok(()),
+                || Ok(crate::link::ReadyAccess::Ordinary),
                 honest,
                 Channel::Dev,
                 AudioSession::Legacy,
@@ -757,7 +789,7 @@ fn a_quit_parked_before_the_queued_writers_start_is_clean_on_its_own_receipt() {
                 Ok((owner, parked_brain(&brain_child, gate)))
             },
             || Ok(()),
-            || Ok(()),
+            || Ok(crate::link::ReadyAccess::Ordinary),
             honest,
             Channel::Dev,
             AudioSession::QueuedRequired,
@@ -778,6 +810,65 @@ fn a_quit_parked_before_the_queued_writers_start_is_clean_on_its_own_receipt() {
     assert_eq!(link.quit_end(), ended(None, QuitOutcome::Clean));
     let script = child.script();
     assert_eq!((script.exit, script.kills), (Some(Exit::Code(0)), 0));
+}
+
+#[test]
+fn maintenance_delivers_complete_before_the_queued_pair_and_child_retire() {
+    let child = Child::default();
+    child.script().queued = true;
+    let (link, states) = link(&child, Then::CompletesErase, |_, _| {
+        Err(LinkError::Rejected.into())
+    });
+    for expected in [EraseState::Erasing, ERASE_COMPLETE] {
+        until(&states, |event| {
+            matches!(event, LinkEvent::ProfileErase {
+                request: None, state, maintenance: true, ..
+            } if *state == expected)
+        });
+    }
+    until(&states, |event| {
+        matches!(event, LinkEvent::State(LinkState::Reconnecting))
+    });
+    {
+        let script = child.script();
+        assert_eq!((script.exit, script.kills), (Some(Exit::Code(0)), 0));
+    }
+    assert!(!link.restarting());
+    assert!(link.begin_quit());
+    link.finish_quit();
+}
+
+#[test]
+fn an_owned_erase_restarts_only_after_its_child_was_reaped() {
+    for kill_fails in [false, true] {
+        let child = Child::default();
+        child.script().kill_fails = kill_fails;
+        let (link, states) = link(&child, Then::RecordsErase, |_, _| {
+            Err(LinkError::Rejected.into())
+        });
+        hang_guard(&states);
+        let session = loop {
+            if let LinkEvent::Connected(session) = states.recv_blocking().expect("a connection") {
+                break session;
+            }
+        };
+        assert!(link.send_control(
+            &session,
+            ControlToBrain::EraseProfile {
+                request: 1,
+                remove_models: false,
+            }
+        ));
+        until(&states, |event| {
+            matches!(event, LinkEvent::State(LinkState::Restarting))
+        });
+        assert!(link.restarting());
+        assert_eq!(
+            link.restart_reaped(),
+            !kill_fails,
+            "reap, not the erase receipt"
+        );
+    }
 }
 
 #[test]

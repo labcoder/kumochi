@@ -1,14 +1,17 @@
 //! The shell's logger in its lock's admitted storage.
 
+use crate::instance::FirstTouchError;
 use crate::instance::InstanceLock;
-use kumochi_logging::platform::Logger;
+use crate::link::ReadyAccess;
+use crate::platform::connect::HANDSHAKE_TIMEOUT;
+use kumochi_logging::{Error, platform::Logger};
 use kumochi_protocol::constants;
 use tracing_subscriber::filter::{LevelFilter, Targets};
 
 /// Startup admission: the logger and the lock whose storage it writes to.
 /// Field order is drop order, so the logger closes and joins before the lock is released.
 pub struct Admitted {
-    _logging: Logger,
+    logging: Option<Logger>,
     instance: InstanceLock,
 }
 
@@ -25,33 +28,159 @@ impl Admitted {
     /// # Errors
     /// Hands the lock back when the log can't start in its storage.
     pub fn start(instance: InstanceLock) -> Result<Self, InstanceLock> {
-        let Some(storage) = instance.storage().cloned() else {
-            return Err(instance);
+        let logging = match logger(&instance) {
+            Ok(logging) => Some(logging),
+            Err(()) if instance.storage().is_none() && instance.plain_logs_leaf() => None,
+            Err(()) => return Err(instance),
         };
-        // No target filter beyond the build's level, which the logger applies.
-        let filter = Targets::new().with_default(LevelFilter::TRACE);
-        match Logger::install(storage, constants::SHELL_LOG, filter) {
-            Ok(logging) => Ok(Self {
-                _logging: logging,
-                instance,
-            }),
-            Err(_) => Err(instance),
+        Ok(Self { logging, instance })
+    }
+
+    #[must_use]
+    pub fn access(&self) -> ReadyAccess {
+        if self.logging.is_some() {
+            ReadyAccess::Ordinary
+        } else {
+            ReadyAccess::MaintenanceOnly
         }
     }
+
+    /// Rechecks the held lock and the current log after maintenance may have removed its name.
+    /// # Errors
+    /// An untrusted chain or a logging fault other than the same kind of plain `logs` leaf.
+    pub fn retry_ready(&mut self) -> Result<ReadyAccess, FirstTouchError> {
+        if let Some(logging) = &self.logging {
+            logging.reopen_removed(HANDSHAKE_TIMEOUT).map_err(|error| {
+                if error == Error::StorageRefused {
+                    FirstTouchError::Refused
+                } else {
+                    FirstTouchError::Log
+                }
+            })?;
+        } else {
+            self.instance.check()?;
+            self.instance.retry_log_storage();
+            match logger(&self.instance) {
+                Ok(logging) => self.logging = Some(logging),
+                Err(()) if self.instance.storage().is_none() && self.instance.plain_logs_leaf() => {
+                }
+                Err(()) => return Err(FirstTouchError::Log),
+            }
+        }
+        Ok(self.access())
+    }
+}
+
+fn logger(instance: &InstanceLock) -> Result<Logger, ()> {
+    let storage = instance.storage().cloned().ok_or(())?;
+    let filter = Targets::new().with_default(LevelFilter::TRACE);
+    Logger::install(storage, constants::SHELL_LOG, filter).map_err(|_| ())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::os::unix::fs::DirBuilderExt as _;
     use std::path::Path;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use crate::instance::{FirstTouchError, InstanceLock};
+    use crate::link::ReadyAccess;
     use kumochi_protocol::constants;
 
     use super::Admitted;
 
     const SENTINEL: &[u8] = b"planted-path-sentinel";
+
+    #[test]
+    #[ignore = "sets the process's global subscriber; with a private STORAGE_ADMISSION_FIXTURE_PARENT, run cargo test -p kumochi-shell-core --lib a_held_shell_reopens_its_erased_log_at_ready -- --ignored"]
+    fn a_held_shell_reopens_its_erased_log_at_ready() {
+        let parent = std::env::var_os("STORAGE_ADMISSION_FIXTURE_PARENT").expect("fixture parent");
+        let support = Path::new(&parent).join(format!("reopen-log-{}", std::process::id()));
+        let product = support.join(constants::DATA_DIR);
+        for folder in [&support, &product] {
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(folder)
+                .expect("exclusive fixture folder");
+        }
+        let lock = InstanceLock::try_acquire_existing(&support).expect("first touch");
+        let test_panic = std::panic::take_hook();
+        let mut admitted = Admitted::start(lock).expect("original shell logger");
+        std::panic::set_hook(test_panic);
+        let mut logs = fs::read_dir(product.join(constants::LOGS_DIR)).expect("named logs");
+        let log = logs.next().expect("one log").expect("the log name").path();
+        assert!(logs.next().is_none());
+        drop(logs);
+        tracing::info!("before the erase");
+        assert!(wait_for_line(&log, "before the erase").is_some());
+        fs::remove_file(&log).expect("maintenance unlinks the open log");
+        let ready = admitted.retry_ready();
+        tracing::info!("after the erase");
+        let recovered = wait_for_line(&log, "after the erase");
+        let moved = product.join("moved.log");
+        fs::rename(&log, &moved).expect("move the open log out of logs");
+        let moved_ready = admitted.retry_ready();
+        tracing::info!("after the move");
+        let after_move = wait_for_line(&log, "after the move");
+
+        let logs = product.join(constants::LOGS_DIR);
+        let moved_logs = product.join("moved-logs");
+        fs::rename(&logs, &moved_logs).expect("move the admitted logs folder");
+        let refused_ready = admitted.retry_ready();
+        tracing::info!("after the refused READY");
+        let retired = product.join("retired.log");
+        fs::rename(
+            moved_logs.join(log.file_name().expect("named log")),
+            &retired,
+        )
+        .expect("leave no daily log in the recovered folder");
+        fs::rename(&moved_logs, &logs).expect("restore the admitted folder");
+        let restored_ready = admitted.retry_ready();
+        tracing::info!("after storage recovered");
+        let restored = wait_for_line(&log, "after storage recovered");
+
+        drop(admitted);
+        let moved_log = fs::read_to_string(moved).expect("read the moved log");
+        let retired_log = fs::read_to_string(retired).expect("read the retired log");
+        fs::remove_dir_all(&support).expect("remove the owned fixture");
+
+        assert_eq!(ready, Ok(ReadyAccess::Ordinary));
+        let recovered = recovered.expect("the new record reaches a named log");
+        assert!(!recovered.contains("before the erase"));
+        assert_eq!(moved_ready, Ok(ReadyAccess::Ordinary));
+        assert!(
+            after_move.is_some(),
+            "new records reach the named log after a move"
+        );
+        assert_eq!(
+            moved_log, recovered,
+            "the moved log receives no more records"
+        );
+        assert_eq!(refused_ready, Err(FirstTouchError::Refused));
+        assert_eq!(restored_ready, Ok(ReadyAccess::Ordinary));
+        assert!(restored.is_some(), "recovery admits a newly named log");
+        assert_eq!(
+            retired_log,
+            after_move.expect("the last admitted record"),
+            "a READY refusal leaves no later record in the retired log"
+        );
+    }
+
+    fn wait_for_line(log: &Path, line: &str) -> Option<String> {
+        let by = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Ok(text) = fs::read_to_string(log)
+                && text.contains(line)
+            {
+                return Some(text);
+            }
+            if Instant::now() >= by {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 
     #[test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission; sets the process's global subscriber"]

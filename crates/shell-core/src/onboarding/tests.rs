@@ -3,7 +3,7 @@ use kumochi_protocol::message::{
     SettingsView, SttUnload, ThreadId, UserName,
 };
 
-use super::{Landing, Next, Onboarding, Step, ThisRun, account_complete};
+use super::{Landing, Next, Onboarding, Step, ThisRun, Welcome, WelcomePages, account_complete};
 use crate::settings::{Error, Field, Settings, Update};
 
 #[expect(
@@ -86,6 +86,7 @@ fn begin_resumes_at_the_first_step_not_completed() {
         (OnboardingStep::Welcome, Step::Welcome),
         (OnboardingStep::YourName, Step::YourName),
         (OnboardingStep::Accounts, Step::Accounts),
+        (OnboardingStep::Permissions, Step::Shortcut),
         (OnboardingStep::Shortcut, Step::Shortcut),
     ] {
         let view = SettingsView {
@@ -98,6 +99,50 @@ fn begin_resumes_at_the_first_step_not_completed() {
     assert_eq!(Step::Welcome.recorded(), OnboardingStep::Welcome);
     assert_eq!(Step::YourName.recorded(), OnboardingStep::YourName);
     assert_eq!(Step::Accounts.recorded(), OnboardingStep::Accounts);
+}
+
+#[test]
+fn welcome_uses_the_available_pages_in_both_directions_and_when_resuming() {
+    let mut view = view("Kumo", None, false);
+    for (pages, next, previous, progress) in [
+        (
+            WelcomePages::WithoutPermissions,
+            Welcome::Voice,
+            Welcome::Connect,
+            (5, 7),
+        ),
+        (
+            WelcomePages::WithPermissions,
+            Welcome::Permissions,
+            Welcome::Permissions,
+            (6, 8),
+        ),
+    ] {
+        assert_eq!(pages.next(Welcome::Connect), Some(next));
+        assert_eq!(pages.previous(Welcome::Voice), Some(previous));
+        assert_eq!(pages.next(Welcome::Ready), None);
+        assert_eq!(pages.previous(Welcome::Language), None);
+        assert_eq!(pages.progress(Welcome::Voice), Some(progress));
+        if pages == WelcomePages::WithPermissions {
+            assert_eq!(pages.progress(Welcome::Permissions), Some((5, 8)));
+            assert_eq!(pages.previous(Welcome::Permissions), Some(Welcome::Connect));
+            assert_eq!(pages.next(Welcome::Permissions), Some(Welcome::Voice));
+        } else {
+            assert_eq!(pages.progress(Welcome::Permissions), None);
+        }
+        for (saved, expected) in [
+            (OnboardingStep::Welcome, Welcome::Language),
+            (OnboardingStep::Accounts, Welcome::Connect),
+            (OnboardingStep::Permissions, next),
+            (OnboardingStep::Voice, Welcome::Voice),
+            (OnboardingStep::Shortcut, Welcome::Shortcut),
+            (OnboardingStep::Ready, Welcome::Ready),
+        ] {
+            view.onboarding_from = saved;
+            assert_eq!(pages.begin(&view, ThisRun::Owed), Some(expected));
+            assert_eq!(pages.begin(&view, ThisRun::PutOff), None);
+        }
+    }
 }
 
 #[test]

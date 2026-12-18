@@ -31,16 +31,17 @@ reads as no settings; a missing anchor refuses. A save creates the product folde
 it's missing, unlinks any leftover `config.toml.tmp` unread, writes the new text to that
 reserved name with `O_EXCL` at 0600, flushes it, and syncs the anchor. It then checks the old
 file, the staged copy and the folder again, and both names, renames, and flushes the folder
-and the file. These are samples under the brain's
-session lock, not a defence against another process of the same user.
+and the file. Both the ordinary startup's onboarding save and queued saves in a running Mac
+brain use the product directory already held by the session instead of reopening the path.
+They refuse stale custody rather than unlinking a staged file or publishing new settings in a
+replacement folder.
 
 A save ends three ways. It's saved; it's unchanged, because nothing was published or a rename
 error left the old file and the staged copy provably where they were; or it's unconfirmed,
 because a barrier, a rename error or the final recheck left the outcome unproved. An unconfirmed
 save shows its change with screen holds and the screen's picture off, answers
 `SettingsRefused`, and refuses every later change until a restart reads the file again.
-Windows and Linux never report one. The macOS brain still refuses to start, so none of this is
-reached outside its native tests.
+Windows and Linux never report one.
 
 Linux and macOS unit tests use the same settings writer with an explicit scratch directory. Run
 the macOS tests only in a private, sandbox-confined, single-writer scratch root. The adapter
@@ -450,7 +451,7 @@ than growing the window with the text. The existing Settings content region owns
 | `assistant_name` | 1–24 characters | `Kumo` |
 | `user_name` | 1–24 characters, or absent | absent (unset) |
 | `onboarded` | boolean | absent: `true` for a profile in use at start, else `false`; a known fresh profile records `false` before ordinary use |
-| `onboarding_from` | `welcome`, `greeting`, `your_name`, `accounts`, `voice`, `shortcut` or `ready` | absent or invalid: `welcome` |
+| `onboarding_from` | `welcome`, `language`, `greeting`, `your_name`, `accounts`, `permissions`, `voice`, `shortcut` or `ready` | absent or invalid: `welcome` |
 | `max_frame_rate` | 30, 60, 72, 120 or 144, or absent | absent (Automatic) |
 | `default_model` | a table: `connection` (`ChatGpt`, `ClaudeCode` or `AnthropicKey`; absent means `ChatGpt`), `model` (a model slug) and `effort` (`Low` to `Max`, any case), or absent | absent until a catalog is read, or until Claude Code is the only connection |
 | `dock_position` | `top_left`, `top_center`, `top_right`, `middle_left`, `center`, `middle_right`, `bottom_left`, `bottom_center`, `bottom_right`, or an along-edge table | `top_center` |
@@ -480,8 +481,9 @@ the next successful settings write. Without a successful write, another launch m
 remember it after use. An unconfirmed write freezes settings writes until restart.
 `FinishOnboarding` writes `onboarded = true` and removes `onboarding_from`; `onboarded = false` asks for onboarding
 again. `CompleteOnboardingStep` stores the step after the one completed in `onboarding_from`,
-only when that is further than the stored one; completing `accounts` records Voice, `voice` records
-Shortcut and `shortcut` records Ready, without finishing onboarding.
+only when that is further than the stored one. Completing `accounts` records `permissions` on
+both platforms, `permissions` records `voice`, `voice` records `shortcut` and `shortcut` records
+`ready`, without finishing onboarding. A build without a Permissions page resumes at Voice.
 
 **Voice settings** live in a `[voice]` table. `SetTalkBack`, `SetSttUnload` and `SetHoldToTalk` save
 `talk_back`, `stt_unload` and `hold_to_talk` through the same queue and atomic save as every other change, and

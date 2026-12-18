@@ -6,7 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::panic::{self, AssertUnwindSafe};
 
-use kumochi_protocol::constants::{CLAUDE_CODE_DELETING, CLAUDE_CODE_SIGN_IN, SHELL_LOCK};
+use kumochi_protocol::constants::{CLAUDE_CODE_DELETING, SHELL_LOCK};
 
 use super::*;
 use crate::connections::authority;
@@ -14,6 +14,27 @@ use crate::connections::vault::fake::{FakeStore, Fault};
 use crate::test_support::Scratch;
 
 const SERVICE: &str = "kumochi-erase-test";
+
+fn run<S: CredentialStore>(
+    lock: &Arc<SessionLock>,
+    profile: &Profile,
+    models: Models,
+    credentials: S,
+    stage: PasteStage,
+    service: &str,
+    forget_container: impl FnOnce() -> std::io::Result<()>,
+) -> Result<u32, Remaining> {
+    super::run(
+        lock,
+        profile,
+        models,
+        credentials,
+        stage,
+        service,
+        forget_container,
+        &mut Finalization::default(),
+    )
+}
 
 struct Fixture {
     scratch: Scratch,
@@ -172,6 +193,432 @@ fn whole_part(models: &Path, part: VoicePart) -> PathBuf {
 }
 
 #[test]
+fn retry_flushes_an_already_swept_profile_if_the_last_unlink_lost_its_marker() {
+    let fixture = profile_in_use("erase-last-unlink");
+    let proof = fixture.local.join(REMOVE_PROVED);
+    platform::mark_len(&proof, 8).expect("durable proof");
+    let mut finalization = Finalization(Some((Models::Remove, 7)));
+    let result = finalization.finish(|name| {
+        if name == REMOVE_PROVED {
+            fs::remove_file(&proof).expect("the unlink succeeded");
+            return Err(Untrusted::Io);
+        }
+        Ok(())
+    });
+    assert_eq!(result, Err(only(&[Category::Other])));
+    assert_eq!(owed(&fixture.local), Ok(None));
+    assert_eq!(
+        Finalization::default().resume(&fixture.lock, Models::Keep),
+        None
+    );
+    assert_eq!(
+        finalization.resume(&fixture.lock, Models::Keep),
+        Some(Ok(7))
+    );
+    assert_eq!(finalization.resume(&fixture.lock, Models::Keep), None);
+}
+
+#[test]
+#[cfg(any(windows, target_os = "macos"))]
+fn remove_finalization_retries_only_with_a_checked_parent_chain() {
+    let scratch = Scratch::trusted("erase-retry-parent");
+    let parent = scratch.dir();
+    let local = parent.join("local");
+    private_dirs(&local).expect("profile folder");
+    let lock = SessionLock::try_acquire(&local.join(SESSION_LOCK)).expect("held profile lock");
+    let proof = local.join(REMOVE_PROVED);
+    let held = platform::hold_chain(&local).expect("the original chain is admitted");
+    platform::mark_len(&proof, 8).expect("durable erase proof");
+    let mut finalization = Finalization(Some((Models::Remove, 7)));
+
+    #[cfg(windows)]
+    let (chain, leaf) = {
+        platform::set_dacl(parent, |user| {
+            format!("D:P(A;OICI;FA;;;{user})(A;;FA;;;WD)")
+        });
+        let chain = platform::hold_chain(&local).err();
+        let leaf =
+            platform::marker(&proof).and_then(|marker| marker.map(|file| file.len()).transpose());
+        (chain, leaf)
+    };
+    drop(held);
+    #[cfg(target_os = "macos")]
+    let moved = {
+        let moved = parent.join("moved");
+        fs::rename(&local, &moved).expect("the local name no longer gives the held folder");
+        moved
+    };
+    let refused = finalization.resume(&lock, Models::Keep);
+    #[cfg(windows)]
+    platform::set_dacl(parent, |user| format!("D:P(A;OICI;FA;;;{user})"));
+    #[cfg(target_os = "macos")]
+    fs::rename(&moved, &local).expect("restore the original name");
+
+    #[cfg(windows)]
+    {
+        assert_eq!(chain, Some(platform::Untrusted::Unsafe));
+        assert_eq!(leaf, Ok(Some(8)), "the proof itself is still admitted");
+    }
+    assert_eq!(refused, Some(Err(only(&[Category::Other]))));
+    assert_eq!(fs::metadata(&proof).expect("proof retained").len(), 8);
+    assert_eq!(finalization.resume(&lock, Models::Keep), Some(Ok(7)));
+    assert!(!proof.exists());
+}
+
+#[test]
+fn a_remove_retry_after_the_last_unlink_sweeps_the_previously_kept_models() {
+    let fixture = one_folder("erase-final-choice");
+    let files = EraseFiles(&fixture.lock);
+    let models = fixture.local.join(MODELS_DIR);
+    let part = VoicePart::SpokenReplies;
+    whole_part(&models, part);
+    fs::write(fixture.local.join(CONFIG_FILE), listing(&[part])).expect("the model listing");
+    mark(&fixture.local, Models::Keep).expect("keep");
+    assert_eq!(erase(&fixture), Remaining::default());
+    assert!(models.is_dir());
+    files
+        .mark_len(REMOVE_PROOF_STAGE, 1)
+        .expect("a leftover before proof publication");
+    assert_eq!(owed_profile(&fixture.lock), Ok(None));
+
+    let mut finalization = Finalization(Some((Models::Keep, 0)));
+    assert_eq!(
+        finalization.resume(&fixture.lock, Models::Remove),
+        None,
+        "the Remove request must get another sweep, not completion of Keep"
+    );
+    assert_eq!(
+        owed_profile(&fixture.lock),
+        Ok(Some(Owed {
+            models: Models::Remove,
+            proved: Some(0)
+        }))
+    );
+    assert_eq!(erase(&fixture), Remaining::default());
+    assert!(files.absent(&models));
+    assert!(files.absent(&fixture.local.join(CONFIG_FILE)));
+    assert!(files.absent(&fixture.local.join(REMOVE_PROOF_STAGE)));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn maintenance_removes_a_plain_file_named_logs() {
+    let scratch = Scratch::trusted("erase-plain-logs");
+    private_dirs(scratch.dir()).expect("a private Support fixture");
+    let custody = crate::startup::custody::SessionCustody::bootstrap_at(scratch.dir())
+        .expect("a real fixture custody lock");
+    let profile = custody.lend_fixture().expect("the borrowed product");
+    let files = EraseFiles(&profile);
+    let logs = profile.data_dir().join(LOGS_DIR);
+    fs::write(&logs, b"fixture").expect("a plain file where the logs directory would be");
+    let mut pass = Pass::default();
+    sweep_logs(&files, &logs, &mut pass);
+    assert_eq!(pass.remaining, Remaining::default());
+    assert!(pass.attempted);
+    assert!(files.absent(&logs));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "requires a private case-sensitive APFS STORAGE_ADMISSION_FIXTURE_PARENT; run cargo test -p kumochi-brain --lib keep_removes_distinct_case_variants -- --ignored"]
+fn keep_removes_distinct_case_variants() {
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+
+    let scratch = Scratch::trusted("erase-distinct-models");
+    private_dirs(scratch.dir()).expect("private fixture Support");
+    let custody = crate::startup::custody::SessionCustody::bootstrap_at(scratch.dir())
+        .expect("fixture custody");
+    let lock = custody.lend_fixture().expect("held product");
+    let local = lock.data_dir();
+    let models = local.join(MODELS_DIR);
+    let part = VoicePart::SpeechInput;
+    let model = whole_part(&models, part);
+    let stray = [
+        local.join(MODELS_DIR.to_ascii_uppercase()),
+        models.join(part.dir().to_ascii_uppercase()),
+        model.join("TOKENS.TXT"),
+    ];
+    for dir in &stray {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(dir)
+            .expect("a separate entry on the case-sensitive fixture");
+        let file = dir.join("not-a-model");
+        fs::write(&file, b"fixture").expect("stray data");
+        fs::set_permissions(file, fs::Permissions::from_mode(0o600)).expect("private stray file");
+    }
+    resume_held_keep(&lock, part);
+    for dir in stray {
+        assert!(
+            matches!(fs::symlink_metadata(dir), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        );
+    }
+    let files = EraseFiles(&lock);
+    assert!(
+        crate::runtime::voice::whole_with(&models, part, |dir, names| files
+            .model_files(dir, names))
+        .expect("read kept files")
+    );
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "requires a private case-insensitive APFS STORAGE_ADMISSION_FIXTURE_PARENT; run cargo test -p kumochi-brain --lib keep_preserves_a_normalized_model_name -- --ignored"]
+fn keep_preserves_a_normalized_model_name() {
+    let scratch = Scratch::trusted("erase-normalized-model");
+    private_dirs(scratch.dir()).expect("private fixture Support");
+    let custody = crate::startup::custody::SessionCustody::bootstrap_at(scratch.dir())
+        .expect("fixture custody");
+    let lock = custody.lend_fixture().expect("held product");
+    let models = lock.data_dir().join(MODELS_DIR);
+    let part = VoicePart::SpeechInput;
+    let dir = whole_part(&models, part);
+    let normalized = dir.join("to\u{212a}ens.txt");
+    let spare = dir.join("rename.tmp");
+    fs::rename(dir.join("tokens.txt"), &spare).expect("move out of the original name");
+    fs::rename(spare, normalized).expect("install the normalization variant");
+    let whole = || {
+        crate::runtime::voice::whole_with(&models, part, |dir, names| {
+            EraseFiles(&lock).model_files(dir, names)
+        })
+        .expect("read model files")
+    };
+    assert!(whole(), "the volume resolves the canonical name");
+    resume_held_keep(&lock, part);
+    assert!(whole(), "Keep preserves the model the filesystem resolved");
+}
+
+#[cfg(target_os = "macos")]
+fn resume_held_keep(lock: &Arc<SessionLock>, part: VoicePart) {
+    let local = lock.data_dir();
+    let files = EraseFiles(lock);
+    files
+        .replace_settings(&local.join(CONFIG_FILE), listing(&[part]).as_bytes())
+        .expect("private model listing");
+    files.mark_len(KEEP_PROVED, 1).expect("fixture erase proof");
+    assert_eq!(
+        run(
+            lock,
+            &Profile {
+                settings: Settings::Local,
+                claude: local.to_owned(),
+            },
+            Models::Keep,
+            FakeStore::default(),
+            PasteStage::Shared,
+            SERVICE,
+            || Ok(()),
+        ),
+        Ok(0),
+        "a held model with its listing does not prevent completion"
+    );
+    assert_eq!(
+        owed_profile(lock),
+        Ok(None),
+        "the completed keep clears its proof"
+    );
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_product_move_mid_sweep_leaves_the_replacement_untouched_and_erase_owed() {
+    let scratch = Scratch::trusted("erase-move-mid-sweep");
+    private_dirs(scratch.dir()).expect("a private Support fixture");
+    let custody = crate::startup::custody::SessionCustody::bootstrap_at(scratch.dir())
+        .expect("a real fixture custody lock");
+    let profile = custody.lend_fixture().expect("the borrowed product");
+    let local = profile.data_dir().to_owned();
+    let moved = scratch.dir().join("moved");
+    let removed = local.join("erase-first");
+    fs::write(&removed, b"erase this").expect("one admitted removal");
+    mark_profile(&profile, Models::Remove).expect("record the erase");
+    platform::pause_after_check(
+        removed.clone(),
+        Box::new({
+            let local = local.clone();
+            let moved = moved.clone();
+            move || {
+                assert!(!removed.exists(), "the first unlink ran");
+                fs::rename(&local, moved).expect("move the product during the pass");
+                private_dirs(&local).expect("a private replacement");
+                fs::write(local.join("sentinel"), b"replacement").expect("replacement contents");
+            }
+        }),
+    );
+    let result = super::run(
+        &profile,
+        &Profile {
+            settings: Settings::Local,
+            claude: local.clone(),
+        },
+        Models::Keep,
+        FakeStore::default(),
+        PasteStage::Shared,
+        "erase-move-mid-sweep",
+        || Ok(()),
+        &mut Finalization::default(),
+    );
+    assert_eq!(result, Err(left(Category::Other)));
+    assert_eq!(names(&local), ["sentinel"]);
+    assert_eq!(
+        fs::read(local.join("sentinel")).expect("kept"),
+        b"replacement"
+    );
+    assert!(matches!(owed(&moved), Ok(Some(o)) if o.models == Models::Remove));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn maintenance_never_completes_with_content_in_its_held_session_lock() {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let scratch = Scratch::trusted("erase-session-lock-content");
+    private_dirs(scratch.dir()).expect("a private Support fixture");
+    let custody = crate::startup::custody::SessionCustody::bootstrap_at(scratch.dir())
+        .expect("a real fixture custody lock");
+    let profile = custody.lend_fixture().expect("the borrowed product");
+    let local = profile.data_dir();
+    let lock = local.join(SESSION_LOCK);
+    fs::write(&lock, b"unremoved data").expect("the held lock is not empty");
+    mark_profile(&profile, Models::Remove).expect("record the erase");
+    assert_eq!(
+        super::run(
+            &profile,
+            &Profile {
+                settings: Settings::Local,
+                claude: local.to_owned(),
+            },
+            Models::Keep,
+            FakeStore::default(),
+            PasteStage::Shared,
+            "erase-session-lock-content",
+            || Ok(()),
+            &mut Finalization::default(),
+        ),
+        Err(left(Category::Other))
+    );
+    assert_eq!(
+        fs::read(&lock).expect("live lock preserved"),
+        b"unremoved data"
+    );
+    assert!(matches!(owed_profile(&profile), Ok(Some(_))));
+
+    fs::write(&lock, b"").expect("owner clears the held lock");
+    let upper = local.join(SESSION_LOCK.to_ascii_uppercase());
+    let alias = match fs::File::options()
+        .write(true)
+        .create_new(true)
+        .open(&upper)
+    {
+        Ok(_) => {
+            fs::write(&upper, b"distinct entry").expect("case-sensitive fixture");
+            false
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => true,
+        Err(error) => panic!("case-variant fixture: {error}"),
+    };
+    let files = EraseFiles(&profile);
+    let rules = Rules {
+        proved: true,
+        claude: true,
+        empty_claude_lock: false,
+        kept: Some(&[]),
+        settings: &Settings::Local,
+        logs: Logs::Empty,
+    };
+    let mut pass = Pass::default();
+    sweep_local(&files, &rules, &mut pass);
+    assert_eq!(pass.remaining, Remaining::default());
+    assert_eq!(fs::read(&lock).expect("empty live lock"), b"");
+    assert_eq!(upper.is_file(), alias);
+
+    for suffix in [".lock", ".LoCk"] {
+        let shell = local.join(format!("{SHELL_LOCK}{suffix}"));
+        let shell_lock = fs::File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&shell)
+            .expect("shell lock");
+        shell_lock
+            .try_lock()
+            .expect("a running shell owns the lock");
+        fs::write(&shell, b"unremoved shell data").expect("nonempty shell lock");
+        let mut pass = Pass::default();
+        sweep_local(&files, &rules, &mut pass);
+        assert_eq!(pass.remaining, left(Category::Other), "{suffix}");
+        assert_eq!(
+            fs::read(&shell).expect("shell lock preserved"),
+            b"unremoved shell data"
+        );
+        drop(shell_lock);
+        fs::remove_file(&shell).expect("fixture lock released");
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn the_maintenance_sweep_empties_logs_without_invalidating_shell_admission() {
+    use kumochi_protocol::constants::DATA_DIR;
+
+    let scratch = Scratch::trusted("erase-held-shell-logs");
+    private_dirs(scratch.dir()).expect("a private Support fixture");
+    let custody = crate::startup::custody::SessionCustody::bootstrap_at(scratch.dir())
+        .expect("a real fixture custody lock");
+    let profile = custody.lend_fixture().expect("the borrowed product");
+    let local = profile.data_dir();
+    let storage = kumochi_storage::open_shell_storage(scratch.dir(), DATA_DIR)
+        .expect("first touch's storage");
+    let shell_lock = storage
+        .open_instance_lock(&format!("{SHELL_LOCK}.lock"))
+        .expect("first touch's lock");
+    shell_lock.try_lock().expect("the shell holds its lock");
+    let logs = local.join(LOGS_DIR);
+    fs::write(logs.join("old.log"), b"fixture").expect("an old log");
+    let files = EraseFiles(&profile);
+    let rules = Rules {
+        proved: true,
+        claude: true,
+        empty_claude_lock: false,
+        kept: Some(&[]),
+        settings: &Settings::Local,
+        logs: Logs::Empty,
+    };
+    let mut pass = Pass::default();
+    sweep_local(&files, &rules, &mut pass);
+    assert_eq!(pass.remaining, Remaining::default());
+    shell_lock.check().expect("the next READY still passes");
+    assert!(logs.is_dir(), "the admitted directory is still named");
+    assert_eq!(names(&logs), Vec::<String>::new(), "no old log survives");
+    let fresh_log = shell_lock
+        .open_logs()
+        .expect("the new brain's log namespace")
+        .append_log("brain.2000-01-01.log")
+        .expect("a fresh named log");
+    assert_eq!(names(&logs), ["brain.2000-01-01.log"]);
+    drop(fresh_log);
+    fs::rename(local, scratch.dir().join("moved")).expect("move the held product between passes");
+    let replacement = kumochi_storage::open_shell_storage(scratch.dir(), DATA_DIR)
+        .expect("a distinct private product");
+    let _replacement = replacement
+        .open_instance_lock(&format!("{SHELL_LOCK}.lock"))
+        .expect("replacement shell storage");
+    assert!(
+        shell_lock.check().is_err(),
+        "retaining logs never allows a replacement product"
+    );
+    let sentinel = local.join("sentinel");
+    fs::write(&sentinel, b"replacement").expect("a file in the replacement");
+    let mut second = Pass::default();
+    sweep_local(&files, &rules, &mut second);
+    assert_eq!(second.remaining, only(&[Category::Other]));
+    assert_eq!(
+        fs::read(sentinel).expect("replacement intact"),
+        b"replacement"
+    );
+}
+
+#[test]
 fn a_complete_erase_leaves_only_the_held_locks() {
     let fixture = profile_in_use("erase-complete");
     let roaming = fixture.roaming();
@@ -266,6 +713,40 @@ fn a_one_folder_profile_keeps_only_the_scrubbed_listing_beside_kept_models() {
         "[voice]\ninstalled = [\"spoken-replies\"]\n",
         "no name or preference survives"
     );
+}
+
+#[test]
+#[cfg(windows)]
+fn keep_preserves_real_case_insensitive_model_aliases() {
+    let fixture = profile_in_use("erase-model-aliases");
+    let part = VoicePart::SpeechInput;
+    let models = fixture.local.join(MODELS_DIR);
+    let dir = whole_part(&models, part);
+    let rename = |path: &Path, name: &str| {
+        let temporary = path.with_extension("rename");
+        let target = path.with_file_name(name);
+        fs::rename(path, &temporary).expect("rename through a different spelling");
+        fs::rename(temporary, target).expect("install the case variant");
+    };
+    rename(&dir.join("tokens.txt"), "TOKENS.TXT");
+    rename(&dir, &part.dir().to_ascii_uppercase());
+    rename(&models, &MODELS_DIR.to_ascii_uppercase());
+    fs::write(dir.join("stray.bin"), b"not a model")
+        .expect("stray data through canonical spelling");
+    fs::write(fixture.roaming().join(CONFIG_FILE), listing(&[part])).expect("settings");
+    mark(&fixture.local, Models::Keep).expect("owed");
+
+    assert_eq!(erase(&fixture), Remaining::default());
+    assert_eq!(owed(&fixture.local), Ok(None));
+    assert_eq!(names(&models), [part.dir().to_ascii_uppercase()]);
+    assert!(names(&dir).iter().any(|name| name == "TOKENS.TXT"));
+    assert!(
+        crate::runtime::voice::whole_with(&models, part, |dir, names| {
+            EraseFiles(&fixture.lock).model_files(dir, names)
+        })
+        .expect("read kept files")
+    );
+    assert!(!dir.join("stray.bin").exists());
 }
 
 #[test]
@@ -753,26 +1234,27 @@ const UNREADABLE: &[u8] = b"[voice\ninstalled = ";
 fn models_can_be_kept_only_while_the_settings_say_which() {
     let fixture = profile_in_use("erase-can-keep");
     let (local, roaming) = (&fixture.local, fixture.roaming());
+    let files = EraseFiles(&fixture.lock);
     let config = roaming.join(CONFIG_FILE);
     fs::write(&config, UNREADABLE).expect("settings");
     assert_eq!(
-        kept_parts(local, roaming),
+        kept_parts(&files, roaming),
         Some(Vec::new()),
         "no models folder"
     );
-    assert!(can_keep_models(local, roaming));
+    assert!(can_keep_models(&fixture.lock, roaming));
 
     let part = VoicePart::SpokenReplies;
     whole_part(&local.join(MODELS_DIR), part);
     assert!(
-        !can_keep_models(local, roaming),
+        !can_keep_models(&fixture.lock, roaming),
         "settings that don't parse"
     );
 
     let listed = format!("[voice]\ninstalled = [\"{}\"]\n", part.dir());
     fs::write(&config, listed).expect("settings that list the part");
-    assert_eq!(kept_parts(local, roaming), Some(vec![part]));
-    assert!(can_keep_models(local, roaming));
+    assert_eq!(kept_parts(&files, roaming), Some(vec![part]));
+    assert!(can_keep_models(&fixture.lock, roaming));
 }
 
 /// With no models folder, an erase recorded as keeping the models finishes over settings that
@@ -880,8 +1362,8 @@ fn choosing_removal_leaves_one_choice_with_the_proof_s_count() {
     mark(&fixture.local, Models::Keep).expect("owed");
     platform::mark_len(&fixture.local.join(KEEP_PROVED), 3).expect("a proof that found two");
 
-    choose_removal(&fixture.local).expect("chosen");
-    choose_removal(&fixture.local).expect("already chosen");
+    choose_removal(&EraseFiles(&fixture.lock)).expect("chosen");
+    choose_removal(&EraseFiles(&fixture.lock)).expect("already chosen");
 
     assert_eq!(
         owed(&fixture.local),
@@ -897,14 +1379,13 @@ fn choosing_removal_leaves_one_choice_with_the_proof_s_count() {
     assert_eq!(markers, [REMOVE_PROVED]);
 }
 
-/// The sign-outs' confirmation outlives an attempt that left something, so an erase that takes
-/// two starts still reports them confirmed, and goes with the markers once the erase is complete.
 #[test]
 #[cfg(windows)]
-fn the_remote_confirmation_outlives_an_incomplete_attempt() {
-    let fixture = profile_in_use("erase-remote-confirmed");
+fn a_legacy_remote_marker_is_removed_even_when_history_still_owes_a_retry() {
+    let fixture = profile_in_use("erase-legacy-remote-marker");
     mark(&fixture.local, Models::Remove).expect("owed");
-    confirm_remote(&fixture.local).expect("confirmed");
+    let legacy = fixture.local.join("erase-remote.confirmed");
+    fs::write(&legacy, []).expect("an earlier build's confirmation");
     let held = OpenOptions::new()
         .read(true)
         .share_mode(0)
@@ -912,14 +1393,11 @@ fn the_remote_confirmation_outlives_an_incomplete_attempt() {
         .expect("a reader that shares nothing");
 
     assert!(erase(&fixture).contains(Category::History));
-    assert!(
-        remote_confirmed(&fixture.local),
-        "the next start reports them confirmed"
-    );
+    assert!(!legacy.exists(), "the old marker is ordinary profile data");
+    assert!(matches!(owed(&fixture.local), Ok(Some(owed)) if owed.models == Models::Remove));
 
     drop(held);
     assert_eq!(erase(&fixture), Remaining::default());
-    assert!(!remote_confirmed(&fixture.local));
     assert_eq!(names(&fixture.local), [CLAUDE_CODE_LOCK, SESSION_LOCK]);
 }
 
@@ -950,21 +1428,22 @@ fn claude_codes_lock_file_stays_released_and_unreported() {
 #[test]
 fn claude_codes_lock_is_released_while_a_duplicate_handle_lives() {
     let fixture = profile_in_use("erase-claude-lock-dup");
+    let files = EraseFiles(&fixture.lock);
     let path = fixture.local.join(CLAUDE_CODE_LOCK);
-    let held = ClaudeLock::take(&path).expect("taken");
+    let held = ClaudeLock::take(&files, &path).expect("taken");
     let inherited = held
         .0
         .0
         .try_clone()
         .expect("a handle another process could inherit");
     assert!(
-        ClaudeLock::take(&path).is_none(),
+        ClaudeLock::take(&files, &path).is_none(),
         "held while the lock lives"
     );
 
     drop(held);
 
-    drop(ClaudeLock::take(&path).expect("released although the duplicate is open"));
+    drop(ClaudeLock::take(&files, &path).expect("released although the duplicate is open"));
     drop(inherited);
 }
 
@@ -988,11 +1467,11 @@ fn a_claude_lock_with_something_in_it_is_claudes_data() {
     }
 }
 
-/// The record that the profile asked for a Claude Code sign-in goes only with Claude Code's data.
+/// An earlier build's sign-in record still goes with Claude Code's data.
 #[test]
 fn claude_codes_sign_in_marker_is_claudes_data() {
     let fixture = profile_in_use("erase-claude-sign-in-marker");
-    let marker = fixture.local.join(CLAUDE_CODE_SIGN_IN);
+    let marker = fixture.local.join("claude-code.sign-in");
     fs::write(&marker, b"").expect("the marker");
     let lane =
         SessionLock::try_acquire(&fixture.local.join(CLAUDE_CODE_LOCK)).expect("a live lane");

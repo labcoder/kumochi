@@ -511,8 +511,9 @@ On macOS a parent-bound brain uses two connected Unix stream pairs instead of th
 the Dev NativeShell build starts one, through
 `prepare_owned` ([shell-nsh.md](shell-nsh.md), "The Mac"); every other Mac
 build exits before it links. The shell makes both pairs, sets `SO_NOSIGPIPE` on all four
-ends, keeps one end of each and starts the brain with `--parent-bound` and the other ends on
-its descriptors 3 (control) and 4 (data); see [processes.md](processes.md), "The shell's brain
+ends, keeps one end of each and starts the brain with `--parent-bound`, the optional draw and
+budget arguments, and the other ends on its descriptors 3 (control) and 4 (data); see
+[processes.md](processes.md), "The shell's brain
 child". The sockets prove only that the two ends are connected; the session handshake on top of
 them authenticates.
 
@@ -594,8 +595,9 @@ clears it. A Quit keeps only a definitive refusal (a refused first touch, 75, 78
 decided by `LinkError::definitive` before it reads as a `Refusal`, so a busy Windows pipe isn't 75)
 beside its own receipt, never its own teardown, and a loss seen before the Quit stays `Lost`.
 `prepare_owned` takes the audio session from its caller and refuses as `Unsupported`, before any
-worker and whatever the policy, outside the macOS Dev edition. Draw never relaunches: its first failed attempt or loss
-offers Failed without waiting and ends the link thread. Normal runs `NORMAL_OWNED`, which is
+worker and whatever the policy, outside the macOS Dev edition. Draw and capped starts never
+relaunch: the first failed attempt or loss offers Failed without waiting and ends the link thread.
+Uncapped Normal runs `NORMAL_OWNED`, which is
 `Ordinary`: it reconnects after a first loss and waits for Retry as the Windows link does,
 running first touch again at every READY. After first touch
 the shell reads the instance item, admitted as
@@ -860,8 +862,9 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   Greeting at 4–6, then Voice at 7. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.
   `DockPosition` keeps tags 0–8 for the named positions and appends tag 9 for `Along`, carrying
-  an edge and an integer from 0 through 1000. An out-of-range save is refused by the brain
-  through the settings reply. This affects neither the control bootstrap nor any tap payload.
+  an edge and an integer from 0 through 1000. A value past 1000 fails the frame's decode, which
+  closes the control link without a settings reply. This affects neither the control bootstrap nor
+  any tap payload.
 - **Voice preview** appends `ControlToBrain::VoicePreview` (43) and its state
   `ControlToShell::VoicePreview` (45). Play and Stop share a request number on the current
   connection. The shell sends no text; the brain only accepts Play for Ready spoken replies and
@@ -1401,7 +1404,7 @@ sequenceDiagram
         B->>B: fence, store check, marker
         B->>S: ProfileErase Restarting
         S->>S: exits with SHELL_EXIT_RESTART, no Quitting
-        B->>B: remote sign-outs (capped), settle, restart barrier
+        B->>B: settle, restart barrier
         B->>F: launch, as its last act
         F->>N: start a brain
         N->>N: profile lock, marker found, first attempt, no log
@@ -1434,15 +1437,19 @@ From the fence on, the brain refuses unapplied every control that reaches a prov
 credentials outside the coordinator (account, connection, GitHub and issue ops), live or drained
 after the pipe ends, and the owners hold what callbacks would start: `GitHub`'s automatic work
 and issuing requests until the erase lets go, `ChatGPT`'s refresh (a bearer still valid goes out
-unrenewed) and exchange (a callback ends its attempt), and the next voice download. Catalog
-reads and local-server probes create nothing remote and go on. Local writes go on too: the erasing
-start takes the profile lock before it reads the marker, and the old brain holds that lock until
-it exits, so whatever it writes is in the folder that start empties. A write to the profile folder
+unrenewed) and exchange (a callback ends its attempt), and the next voice download. After a
+successful marker write, before `Restarting`, the brain cancels pending browser sign-in, retires
+the old account's catalog, and stops the Claude Code lane. A definite marker refusal leaves that
+work alone. Local writes go on: the erasing start takes the profile lock before it reads the marker,
+and the old brain holds that lock until it exits, so whatever it writes is in the folder that start
+empties. A write to the profile folder
 that runs off the brain's thread, a settings write or a voice model delete, holds a clone of that
-lock until it ends.
+lock until it ends. On Mac, the settings writer also uses the session's held directory to stage
+and replace the settings, so a queued write cannot enter a replacement at the old pathname.
 
 Once the marker may exist the brain ends as Quit however the pair ended, even when the answer
-couldn't be queued. Its quit settles as any other, with the remote sign-outs beside it. Then the
+couldn't be queued. The erase is local: it starts no provider sign-out or revocation. On Windows,
+the detached brain's quit settles like any other. Then the
 restart barrier: the shell that asked has exited, every shutdown stage settled, the capability is
 deleted, and the pipes and the profile lock are released. Only when all of that is shown within
 its wait does `main`, once the runtime is gone, start a fresh shell from the brain's sibling image
@@ -1456,7 +1463,7 @@ process handle. Before a relaunched shell connects, its watcher reads its code t
 `SHELL_EXIT_REFUSED` is set apart (`Session::before_connecting`): a start the shell refused, with
 no crash count, clear or relaunch ([runs](runs.md#shell-crash-containment)).
 
-A start that finds the marker owed runs the erase's first attempt before it publishes its
+A detached Windows start that finds the marker owed runs the erase's first attempt before it publishes its
 capability, since the erase removes the instance capability it finds. A complete first attempt
 goes straight on to the ordinary start. Otherwise it publishes and serves a maintenance connection:
 the ordinary handshake, then `ProfileErase { request: None, state }` as the erase stands, and
@@ -1471,15 +1478,32 @@ checkbox. The brain converts the bit to its `erase::Models` once, where the fram
 shell's `runs::Models` does the same where it builds the frame. The retry's result goes to the
 connection that asked with its request, and a shell that reconnects is told the state as it stands, a finished retry's included, with no request.
 Each status write is bounded by the handshake timeout. The erase's result decides: on
-`Complete { remote_confirmed, others }` maintenance ends whether or not a shell heard it, its capability is
+`Complete` maintenance ends whether or not a shell heard it, its capability is
 deleted, and the same pipes serve the ordinary start, which publishes a new one. Nothing is logged
 or tapped until then, so an erase writes no new log. A start that can't read the markers refuses to
 open anything.
 
 The first ordinary connection after a completed erase in the same process gets
-`ProfileErase { request: None, state: Complete { remote_confirmed, others } }` as its first control frame,
-once. It's kept only in memory: a start that exits before a shell connects loses only that notice.
-A start that didn't erase never sends it.
+`ProfileErase { request: None, state: Complete { .. } }` as its first control frame, once. The
+receipt reports the number `others`; the former `remote_confirmed` bit remains false and ignored
+so existing recordings keep their layout. The notice is kept only in memory: a start that exits
+before a shell connects loses only that notice. A start that didn't erase never sends it.
+
+The initial marker probe runs under custody before READY, within the overall admission deadline
+but before the separate tuning deadline. Ordinary open checks again before opening SQLite.
+For a Normal, unscoped Mac start with an owed marker, the committed pair sends `ShellTuning` and an
+unasked `Erasing` before starting the blocking sweep or opening the erase vault. The sweep and
+marker changes use custody's held folder. Draw and Scoped starts with an owed marker, and an
+ordinary open that finds one only on its recheck, still refuse with `BRAIN_EXIT_ERASE_OWED` (80).
+The shared maintenance loop reports the first result without a request and answers Try again with
+its request. It waits
+for an accepted attempt to settle before releasing custody, even if the pair is lost.
+The shell queues `Complete` before it ends the connection. The child keeps both legs open
+until control closes, bounded by the handshake timeout and parent loss, so its data EOF
+or reap cannot discard the receipt first. The next child opens the ordinary profile;
+the shell keeps the receipt and doesn't count the handover as a crash. At the new child's READY,
+the surviving shell's logger replaces an unlinked log descriptor through its held folder before
+the shell reads the instance item ([logging](logging.md)).
 
 ## The shell's side
 
@@ -1501,11 +1525,23 @@ and an erase that couldn't be queued owes nothing. `Stop`, `StopScenes`, `ClearD
 `Erasing` or `Incomplete`, the first frame after `ShellTuning`, is the only thing that makes a
 maintenance connection: one later on the connection, or one that answers a request, changes
 nothing, and the unasked `Complete` an ordinary connection may get first is only a notice. On a maintenance connection, an `Incomplete` with
-its request lets the next Try again go out. `Restarting`, or that connection ending
-unanswered, ends the link: the shell exits with `SHELL_EXIT_RESTART` without sending `Quitting`,
-and the brain starts a fresh shell, so no state of the old profile outlives the erase. A link that
-never relaunches (the drawing replay's) ends lost instead, and a maintenance connection's Try again never
-restarts the shell. A `Complete` is only a notice.
+its request lets the next Try again go out. `Restarting`, or an ordinary erase ending
+unanswered, ends the link without sending `Quitting`. On Windows the shell exits with
+`SHELL_EXIT_RESTART` and the brain starts a fresh shell. On the Mac, the shell first reaps
+its child and releases its own storage, then asks NativeShell to restart. If the link couldn't
+confirm the reap, the shell quits without starting another instance and leaves the erase owed.
+For a Mac bundle, NativeShell waits up to its exit limit for the old shell, then uses `open -n`
+with the same bundle. It forwards launch arguments after `--args` when present, and adds no
+`--args` otherwise.
+
+A plain private file at the Mac's `logs` name leaves first touch holding its checked lock but
+without a logger. The pair must authenticate normally and its first frame must be maintenance's
+unasked `Erasing`; an ordinary `Settings` cannot pass without the logger. A link or otherwise
+unsafe `logs` leaf still refuses before the item read. After maintenance removes the plain
+file, a later READY makes and admits `logs` through the same lock and starts logging.
+
+A link that never relaunches (drawing replay or capped launch) ends lost instead, and a
+maintenance connection's Try again never restarts the shell. A `Complete` is only a notice.
 
 `Runs` (`runs/erase.rs`) holds the shell's side and gives every view one `EraseStatus`.
 
@@ -1514,7 +1550,11 @@ restarts the shell. A `Complete` is only a notice.
 - **Correlation.** An answer counts only for the request the connection owes. While one is owed, an unasked frame changes nothing.
 - **Classification.** The link marks each `LinkEvent::ProfileErase` with whether its connection is maintenance's, read after the first frame's fence. Only such an event offers a retry. An ordinary request-bearing `Incomplete`, `Erasing` or `Complete` changes nothing.
 - **Losing the connection.** Maintenance outlives a lost connection: the page stays, without its offer or list, until an ordinary snapshot opens the profile.
-- **Complete.** A maintenance `Complete` is a handover (`Opening`). An ordinary connection's unasked `Complete` is the one-time `Notice`, which Welcome shows until the user leaves its first step.
+- **Complete.** A maintenance `Complete` is a handover (`Opening`). `Runs` keeps that receipt
+  through the reconnect and shows it only when a fresh ordinary snapshot opens the profile.
+  An ordinary connection's unasked `Complete` also supplies a receipt, as when the Windows first
+  attempt completed without a maintenance connection. Welcome shows the notice until the user
+  leaves its first step.
 - **Not sent.** A confirmation that never left, because of local work or a link that refused it, is `NotSent`, not the brain's `Failed`.
 
 `link/reader.rs` reads the data pipe. Audio is handled first: queued ingress takes

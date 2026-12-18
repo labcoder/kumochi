@@ -60,7 +60,7 @@ impl Terminal {
         .then_some(Fatal::Refused)
     }
 
-    pub(super) async fn wake_on_fatal(mut self) {
+    pub(crate) async fn wake_on_fatal(mut self) {
         let (notify, mut notified) = mpsc::channel(1);
         let waker = Waker::from(Arc::new(IdleWake(notify)));
         let mut change = pin!(async {

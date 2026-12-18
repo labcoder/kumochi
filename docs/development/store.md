@@ -824,7 +824,7 @@ flowchart TD
     P --> D[Delete every other entry in the local and roaming folders]
     C -- remains --> D
     D --> E{A pass found nothing to delete?}
-    E -- yes, nothing left --> F[Remove .confirmed, .pending, then .proved] --> S
+    E -- yes, nothing left --> F[Remove .pending, then .proved] --> S
     E -- no --> G[Markers stay: Remaining reported, retried at the next start]
 ```
 
@@ -851,27 +851,42 @@ name, the proof with its count when there is one, so a stop at any point leaves 
 choice owed. The settings file is never kept or read again after that; removing is never turned
 back into keeping.
 
-`erase-remote.confirmed`, made by the brain that accepted the erase once every remote sign-out
-confirmed, outlives an incomplete attempt, so an erase that takes several starts still reports
-them confirmed. It goes first once the erase is complete, so it never vouches for a later one.
+Any old `erase-remote.confirmed` file is removed as ordinary profile data, not read as proof.
+After an empty pass with durable credential proof, maintenance keeps the model choice and count
+in memory until all marker removals are durable. If the last unlink succeeds but its flush fails,
+Try again finishes those removals without opening the vault or repeating the sweep. Missing
+markers without that in-memory proof do not count as completion. A retry reacquires the checked
+parent chain before opening any marker and retains its proof if the chain is refused. If Try again changes Keep to
+Remove, it publishes the same credential proof under the Remove marker before sweeping again.
+When the last Keep name is already gone, the new proof is written and flushed under a staging
+name before renaming it into place; an unpublished staging file never authorizes an erase.
 The settings, the authority and SQLite's side files must be plain files with one name before
-they're read or opened, and stay open while they are, so no one can put another file at that name
-in between: the settings are read through the handle that checked them, and the authority's files
-are checked again once SQLite holds them, which covers a side file it made or found since. Names compare without case, as the file system does, and a roaming folder
-inside the local one, or the reverse, is refused before anything goes.
+they're read or opened. Settings are read through the handle that checked them. On Windows the
+authority's files are held while SQLite opens them; on Mac the held VFS admits each open relative
+to the held folder. The authority's files are checked again once SQLite holds them, covering a
+side file it made or found since. A roaming folder inside the local one, or the reverse, is
+refused before anything goes.
 
 Where the settings live is the profile's `erase::Settings`: `Apart`, a roaming folder of their own,
 on Windows, or `Local`, the local folder itself, on the Mac, where the configuration and data
 folders are one. Under `Local` the local sweep treats `config.toml` and its side files as the
 roaming sweep treats its folder: they go, except a kept models' listing, and stay, reported, while
-what's kept can't be told. On the Mac the checks go through storage's macOS file operations, which
-hold each folder's chain and work through its descriptor. A hold there doesn't stop a rename or a
-deletion, and closing one drops this process's record locks on that file, SQLite's included; an
-erase runs only under the profile lock, so no other process opens the authority meanwhile.
+what's kept can't be told. Mac maintenance borrows the same product directory the session
+locked. Marker writes, model and settings reads, replacement of the kept listing, the Claude
+Code lock and each sweep operation resolve names relative to that held folder. A rename can
+invalidate custody and stop the erase, but cannot redirect it into a new product at the old
+path. The held SQLite VFS also uses that directory for the authority and its side files.
+It owns their opens; the erase checks their metadata without closing a second file descriptor,
+which would release SQLite's record locks on macOS.
 
 A complete erase keeps the admitted roaming root in place. It must be readable and empty except
 for the one-key `config.toml` when there are models to keep. The local folder retains only the
 profile lock and a running shell's instance lock, both empty and held, Claude Code's empty lock
-file, and any kept parts' manifest files. Passes repeat until one finds nothing to
+file, and any kept parts' manifest files. On Mac, a live lock that cannot be shown empty stops
+completion, and a distinct case variant is not treated as a bookkeeping name. Parent-bound maintenance also keeps the shell's
+admitted `logs` directory, but sweeps all its entries: the next READY checks the retained
+directory identity and the fresh brain can open a new named log. A plain file at `logs` is removed
+instead, since it isn't an admitted directory. [The shell can connect for maintenance only](ipc.md)
+while that file blocks log admission. Passes repeat until one finds nothing to
 delete, for a bounded settle (2 s) after which no pass starts; what
 won't go is reported by category (`Remaining`), and the markers stay for the next start.

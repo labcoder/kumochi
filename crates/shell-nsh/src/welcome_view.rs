@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
-use kumochi_shell_core::onboarding::Welcome;
+use kumochi_shell_core::onboarding::{Welcome, WelcomePages};
 use kumochi_shell_core::runs::Notice;
 use kumochi_shell_core::settings::Error;
 use kumochi_shell_core::strings::{Strings, Text};
@@ -28,6 +28,7 @@ use crate::words::catalog;
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Detail {
     pub(crate) generation: Option<u64>,
+    pub(crate) pages: WelcomePages,
     pub(crate) notice: Option<Notice>,
     pub(crate) saving: bool,
     pub(crate) error: Option<Error>,
@@ -40,7 +41,7 @@ pub(crate) enum WelcomeInput {
     Name(String),
     SaveName,
     Finish,
-    /// A press on the Shortcut page's permission row.
+    /// A press on a Welcome permission row.
     Grant(GrantPress),
 }
 
@@ -66,6 +67,7 @@ pub(super) fn welcome(
     list_open: Rc<Cell<bool>>,
 ) -> impl IntoElement {
     let screen = settings.screen;
+    let pages = screen.with_untracked(|s| s.welcome.pages);
     let strings = catalog();
     let grant_onboard = onboard.clone();
     let send = move |input| {
@@ -87,7 +89,7 @@ pub(super) fn welcome(
         .flex_1()
         .min_h(px(0.0))
         .gap(|| px(length(Size::GapGroup, 20.0)))
-        .child(progress_dots(step, &strings))
+        .children(progress_dots(pages, step, &strings))
         .children((step != Welcome::Language).then(|| face(step, settings)))
         .child(title(step, screen, Rc::clone(&strings)))
         .child(
@@ -115,6 +117,7 @@ pub(super) fn welcome(
                         },
                     ))
                     .into_element(),
+                Welcome::Permissions => permissions_page(settings, window, grant_onboard, &strings),
                 Welcome::Shortcut => view()
                     .gap(|| px(length(Size::GapGroupHeader, 8.0)))
                     .child({
@@ -150,13 +153,43 @@ pub(super) fn welcome(
             }),
         )
         .child(navigation(
-            step,
+            (pages, step),
             screen,
             notice,
             send,
             finish_later,
             &strings,
         ))
+}
+
+fn permissions_page(
+    settings: Settings,
+    window: u64,
+    onboard: impl Fn(u64, u64, Welcome, WelcomeInput) + Clone + 'static,
+    strings: &Strings,
+) -> nsh_core::element::AnyElement {
+    let screen = settings.screen;
+    let generation = computed(move || screen.with(|s| s.welcome.generation));
+    view()
+        .gap(|| px(length(Size::GapGroupHeader, 8.0)))
+        .child(muted(strings.get(Text::OnboardingPermissionsHelp)))
+        .child(dynamic(move || {
+            let ask = generation
+                .get()
+                .map(|generation| -> Rc<dyn Fn(GrantPress)> {
+                    let onboard = onboard.clone();
+                    Rc::new(move |press| {
+                        onboard(
+                            window,
+                            generation,
+                            Welcome::Permissions,
+                            WelcomeInput::Grant(press),
+                        );
+                    })
+                });
+            super::grants_view::rows(screen, ask, settings.announced)
+        }))
+        .into_element()
 }
 
 fn screen_disclosure(screen: Signal<Screen>, strings: &Rc<Strings>) -> nsh_core::element::View {
@@ -229,6 +262,7 @@ fn title(step: Welcome, screen: Signal<Screen>, strings: Rc<Strings>) -> impl In
                 .with(|screen| strings.with_names(Text::OnboardingGreeting, &screen.assistant)),
             Welcome::YourName => strings.get(Text::OnboardingYourName),
             Welcome::Connect => strings.get(Text::OnboardingConnect),
+            Welcome::Permissions => strings.get(Text::OnboardingPermissions),
             Welcome::Shortcut => strings.get(Text::OnboardingShortcut),
             Welcome::Voice => strings.get(Text::OnboardingVoice),
             Welcome::Ready => strings.get(Text::OnboardingReady),
@@ -238,7 +272,7 @@ fn title(step: Welcome, screen: Signal<Screen>, strings: Rc<Strings>) -> impl In
 }
 
 fn navigation(
-    step: Welcome,
+    (pages, step): (WelcomePages, Welcome),
     screen: Signal<Screen>,
     notice: Option<Notice>,
     send: impl Fn(WelcomeInput) + Clone + 'static,
@@ -263,7 +297,7 @@ fn navigation(
         .items_center()
         .justify_between()
         .gap(px(8.0))
-        .children(step.previous().map(|_| {
+        .children(pages.previous(step).map(|_| {
             action(
                 strings.get(Text::OnboardingBack),
                 Kind::Link,
@@ -287,7 +321,7 @@ fn navigation(
                 });
             })
             .element_ref(&next)
-            .accessibility_hint(notice.map(|notice| strings.get(receipt_text(notice)).into()))
+            .accessibility_hint(notice.map(|_| strings.get(Text::EraseComplete).into()))
             .on_layout(move |_: &Bounds<Points>| {
                 if step.field().is_none() && !focused.get_untracked() {
                     focused.set(true);
@@ -301,37 +335,34 @@ fn navigation(
         )
 }
 
-fn progress_dots(step: Welcome, strings: &Strings) -> impl IntoElement {
-    let total = Welcome::Ready.recorded().progress() + 1;
-    let current = step.recorded().progress();
-    view()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .role(AccessibilityRole::Group)
-        .label(strings.onboarding_progress(current + 1, total))
-        .children((0..total).map(|i| {
-            let current = i == current;
-            view()
-                .w(px(if current { 16.0 } else { 6.0 }))
-                .h(px(6.0))
-                .rounded_full()
-                .bg(move || {
-                    if current {
-                        theme().primary
-                    } else {
-                        theme().border
-                    }
-                })
-        }))
-}
-
-fn receipt_text(notice: Notice) -> Text {
-    if notice.remote_confirmed {
-        Text::EraseComplete
-    } else {
-        Text::EraseCompleteUnconfirmed
-    }
+fn progress_dots(
+    pages: WelcomePages,
+    step: Welcome,
+    strings: &Strings,
+) -> Option<impl IntoElement> {
+    let (current, total) = pages.progress(step)?;
+    Some(
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .role(AccessibilityRole::Group)
+            .label(strings.onboarding_progress(current, total))
+            .children((1..=total).map(|i| {
+                let current = i == current;
+                view()
+                    .w(px(if current { 16.0 } else { 6.0 }))
+                    .h(px(6.0))
+                    .rounded_full()
+                    .bg(move || {
+                        if current {
+                            theme().primary
+                        } else {
+                            theme().border
+                        }
+                    })
+            })),
+    )
 }
 
 fn language(strings: &Strings, notice: Option<Notice>, open: Rc<Cell<bool>>) -> impl IntoElement {
@@ -341,7 +372,7 @@ fn language(strings: &Strings, notice: Option<Notice>, open: Rc<Cell<bool>>) -> 
         view()
             .accessibility_live_region(|| LiveRegion::Polite)
             .gap(px(8.0))
-            .child(body(strings.get(receipt_text(notice))))
+            .child(body(strings.get(Text::EraseComplete)))
             .children((notice.others > 0).then(|| muted(strings.erase_others_left(notice.others))))
     });
     view()

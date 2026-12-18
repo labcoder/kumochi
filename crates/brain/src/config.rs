@@ -7,9 +7,9 @@
 //! value or the parser's diagnostics: both can hold names.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use crate::platform::{SettingsRead, SettingsWrite};
+use crate::platform::{SessionLock, SettingsRead, SettingsWrite};
 use crate::store::choice::StoredChoice;
 use kumochi_protocol::constants::{CONFIG_FILE, DEFAULT_ASSISTANT_NAME};
 use kumochi_protocol::message::{
@@ -76,9 +76,6 @@ pub(crate) enum ConfigError {
     /// A repository default must belong to a positive GitHub account ID.
     #[error("github default account must be positive")]
     InvalidGitHubAccount,
-    /// An along-edge position must fit within the usable span.
-    #[error("dock position is outside its edge")]
-    InvalidDockPosition,
     /// A voice install, remove or cancel, which this build refuses until its installer lands.
     #[error("voice can't be installed or removed yet")]
     VoiceUnavailable,
@@ -89,11 +86,9 @@ impl ConfigError {
     pub(crate) fn key(&self) -> ErrorKey {
         match self {
             Self::Unreadable => ErrorKey::ConfigUnreadable,
-            Self::NoHome
-            | Self::Write(_)
-            | Self::Unconfirmed
-            | Self::InvalidGitHubAccount
-            | Self::InvalidDockPosition => ErrorKey::SettingsRefused,
+            Self::NoHome | Self::Write(_) | Self::Unconfirmed | Self::InvalidGitHubAccount => {
+                ErrorKey::SettingsRefused
+            }
             Self::VoiceUnavailable => ErrorKey::VoiceUnavailable,
         }
     }
@@ -139,7 +134,7 @@ pub enum DefaultIntent {
     Unknown,
 }
 
-/// A change staged for writing. [`Pending::write`] blocks, so it runs off the core loop.
+/// A change staged for writing. [`Pending::write_for`] blocks, so it runs off the core loop.
 pub(crate) struct Pending {
     path: PathBuf,
     table: Table,
@@ -246,7 +241,21 @@ impl Config {
 
     /// Uses the legacy in-use test for unmarked profiles, and records a known fresh profile's
     /// unfinished onboarding before ordinary use can give it history. Called once at start.
-    pub(crate) fn count_in_use(&mut self, account: &AccountView, high_water: RunId) {
+    pub(crate) fn count_in_use(
+        &mut self,
+        account: &AccountView,
+        high_water: RunId,
+        profile: &SessionLock,
+    ) {
+        self.count_in_use_with(account, high_water, |pending| pending.write_for(profile));
+    }
+
+    fn count_in_use_with(
+        &mut self,
+        account: &AccountView,
+        high_water: RunId,
+        write: impl FnOnce(&Pending) -> Result<(), ConfigError>,
+    ) {
         let Ok(table) = &self.table else {
             return;
         };
@@ -256,11 +265,14 @@ impl Config {
             && !table.contains_key(ONBOARDED)
             && matches!(account, AccountView::SignedOut { .. })
         {
-            self.remember_onboarding_owed();
+            self.remember_onboarding_owed(write);
         }
     }
 
-    fn remember_onboarding_owed(&mut self) {
+    fn remember_onboarding_owed(
+        &mut self,
+        write: impl FnOnce(&Pending) -> Result<(), ConfigError>,
+    ) {
         let Ok((path, mut table)) = self.editable() else {
             tracing::warn!("unable to record that onboarding is owed");
             return;
@@ -268,7 +280,7 @@ impl Config {
         table.insert(ONBOARDED.to_owned(), Value::Boolean(false));
         let view = view_of(&table, self.view.main_thread, self.in_use);
         let pending = Pending { path, table, view };
-        match pending.write() {
+        match write(&pending) {
             Ok(()) => self.commit(pending),
             Err(ConfigError::Unconfirmed) => {
                 self.unconfirmed(pending);
@@ -489,9 +501,6 @@ impl Config {
                 table.insert(DEFAULT_MODEL.to_owned(), value);
             }
             SettingsOp::SetDockPosition(position) => {
-                if !position.is_valid() {
-                    return Err(ConfigError::InvalidDockPosition);
-                }
                 let value = Value::try_from(position)
                     .expect("a dock position is a string or an edge and integer");
                 table.insert(DOCK_POSITION.to_owned(), value);
@@ -668,10 +677,22 @@ impl Pending {
     /// # Errors
     /// [`ConfigError::Write`] when any step fails and the old file is untouched;
     /// [`ConfigError::Unconfirmed`] when that isn't known.
+    pub(crate) fn write_for(&self, profile: &SessionLock) -> Result<(), ConfigError> {
+        self.write_with(|path, text| profile.write_settings(path, text))
+    }
+
+    #[cfg(test)]
     pub(crate) fn write(&self) -> Result<(), ConfigError> {
+        self.write_with(crate::platform::write_settings)
+    }
+
+    fn write_with(
+        &self,
+        replace: impl FnOnce(&Path, &[u8]) -> Result<(), SettingsWrite>,
+    ) -> Result<(), ConfigError> {
         let text = toml::to_string(&self.table)
             .map_err(|_| ConfigError::Write(io::Error::from(io::ErrorKind::InvalidData)))?;
-        crate::platform::write_settings(&self.path, text.as_bytes()).map_err(|error| match error {
+        replace(&self.path, text.as_bytes()).map_err(|error| match error {
             SettingsWrite::Unchanged(error) => ConfigError::Write(error),
             SettingsWrite::Unconfirmed => ConfigError::Unconfirmed,
         })
@@ -778,7 +799,6 @@ fn view_of(table: &Table, main_thread: ThreadId, in_use: bool) -> SettingsView {
                 .clone()
                 .try_into::<DockPosition>()
                 .ok()
-                .filter(|position| position.is_valid())
                 .or_else(|| invalid(DOCK_POSITION))
         })
         .unwrap_or_default();

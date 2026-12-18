@@ -669,9 +669,8 @@ A received set never has two owners and never none. A refused save holds the set
 lane; it is tried again once when the attempt moves (as a list entry, since its attempt is gone)
 or on Retry, never on every pass. A live attempt ends then with `CredentialsUnavailable` and
 Retry, since its code could only wait behind the held set.
-A recorded Delete everything takes a held set directly for revocation rather than retrying its
-save, even if the first sign-in never committed tokens. It counts an unconfirmed revocation at
-the sign-out checkpoint; it does not block local erasure.
+A recorded Delete everything drops an unsaved held set from memory instead of saving or revoking
+it. Maintenance removes the profile's durable local credentials; it does not contact providers.
 A pending flag a crash left behind becomes `outcome_unknown` as soon as the next start reads the
 vault, before any save could finish it as known, and a later success never clears it.
 
@@ -1447,8 +1446,10 @@ profile to downgrade. This does not enable Delete everything.
 
 Delete everything erases the profile's credentials with `Vault::erase`, at a start that has
 opened nothing else. It opens the authority without running ordinary startup cleanup, and only
-after `credentials.db` and its SQLite side files are shown to be plain files with one name, held
-so while SQLite opens them and checked again once it has. One pass removes every kind, sweeps
+after `credentials.db` and its SQLite side files are shown to be plain files with one name.
+Windows holds them while SQLite opens them. Mac maintenance binds SQLite to custody's held
+directory before opening the authority, and checks names without taking second descriptors to
+SQLite's locked files. Both check the side files again after the open. One pass removes every kind, sweeps
 every Removed generation (not just the bounded batch), then lists every name under
 `<service>/`, plus, with no authority, the names earlier builds wrote outside it.
 Only a generation name the authority has a row for is deleted, including a v6 quarantined
@@ -1460,10 +1461,15 @@ stays owed. It is `Clean` only when that pass finds nothing it may still owe and
 is Swept; the caller records that proof before it deletes `credentials.db`. A missing authority
 is never recreated.
 
+Keeping downloaded models preserves only the verified manifest, its folders and the scrubbed
+settings listing. A case or normalization variant is kept only when it reaches the same
+filesystem entry as the manifest name. A distinct entry is swept; an unverifiable entry leaves
+Models owed.
+
 Only a v6 authority is eligible for profile erase. Existing v5 rows have no custody, so a v5
 profile can't prove that all records under its authority are its own. The credential
 worker publishes which vault it opened (`Opened`: none, v5 or v6), and Delete everything refuses
-before it signs anything out or records the erase: `TooOld` on a v5 profile, for which the shell
+before it records the erase: `TooOld` on a v5 profile, for which the shell
 has text saying an older version made it, it can't be erased and to start a fresh profile, and
 `Failed` while no vault is open, so custody is unknown. There's no migration: a v5 profile stays
 unerasable (OSC-1352). A v5 authority's erase pass changes no row and deletes no name: it stays
@@ -1499,7 +1505,7 @@ the `.proved` marker it makes before deleting the authority, one byte more than 
 resume after a crash reports the proof's count without asking the store again (and without
 judging names it can no longer classify). An empty `.proved`, left by a stop between making the
 name and setting its length, proves nothing: the authority is still there, and the erase verifies
-again. `Complete { remote_confirmed, others }` carries it, and shell-core has the user's words
+again. The `others` count in `Complete` carries it, and shell-core has the user's words
 for it ready for the Delete everything screen: that many other Kumochi sign-in entries were left
 in the platform's credential store, weren't created by this profile and weren't touched
 (`erase-others-left`, `Strings::erase_others_left`).

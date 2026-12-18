@@ -13,7 +13,7 @@ use kumochi_storage::{
 };
 
 use super::held_store::{self, BindError};
-use crate::platform::Untrusted;
+use crate::platform::{UnlockOnDrop, Untrusted};
 use crate::startup::custody::CustodyError;
 use crate::startup::instance::{Added, InstanceStore};
 
@@ -55,11 +55,11 @@ impl InstanceStore for KeychainItem {
     }
 }
 
-/// Custody's lock, already taken, with the absolute product path its acquisition walked. Only
-/// `lock_in` makes one, once the lock is held, so a lock never pairs with another folder.
+/// Custody's product and edition locks, with the product path their acquisition walked.
 pub(crate) struct InstanceLock {
     lock: AdmittedLock,
     product: PathBuf,
+    _edition: UnlockOnDrop,
 }
 
 impl InstanceLock {
@@ -89,12 +89,15 @@ impl InstanceLock {
     /// The length of the erase marker `name` in the held product folder, or `None` when nothing
     /// has that name, read through the held chain as storage's `marker_len` reads it.
     pub(crate) fn marker_len(&self, name: &str) -> Result<Option<u64>, Untrusted> {
-        self.lock
-            .marker_len(OsStr::new(name))
-            .map_err(|error| match error {
-                AcquisitionError::Admission(error) => error,
-                AcquisitionError::Open(_) => Untrusted::Io,
-            })
+        self.lock.marker_len(OsStr::new(name)).map_err(untrusted)
+    }
+
+    pub(crate) fn mark_len(&self, name: &str, len: u64) -> Result<(), Untrusted> {
+        self.lock.mark_len(name, len).map_err(untrusted)
+    }
+
+    pub(in crate::platform) fn erase_storage(&self) -> &AdmittedLock {
+        &self.lock
     }
 
     /// Binds this process's store to the held product folder, through a duplicate of custody's
@@ -112,6 +115,19 @@ impl InstanceLock {
             Err(error) => tracing::warn!(?error, "the store couldn't be held"),
         }
         bound.is_ok()
+    }
+
+    pub(crate) fn hold_erase_authority(&self, names: &[OsString]) -> bool {
+        if held_store::bound() {
+            self.lock.lend_product().is_ok_and(held_store::is_product)
+        } else {
+            self.hold_store(names)
+        }
+    }
+
+    pub(crate) fn erase_authority_held(&self, authority: &Path) -> bool {
+        held_store::resolve_path(authority).is_ok()
+            && self.lock.lend_product().is_ok_and(held_store::is_product)
     }
 
     /// Whether the store's open of `main` went through the held folder's `open` hook; only that
@@ -151,14 +167,24 @@ pub(crate) fn lock_at(support: &Path) -> Result<InstanceLock, CustodyError> {
     lock_in(support, StartMode::Normal)
 }
 
-/// Refuses another edition first, then admits `support`, holds or privately creates this
-/// edition's product folder, and locks the session leaf on the descriptor it opened. Draw sets
-/// its own default model, so it must make the folder itself, even if another creator races it.
+/// Locks the edition's instance selector before any work on the product folder. Draw sets its
+/// own default model, so it must make the folder itself, even if another creator races it.
 fn lock_in(support: &Path, mode: StartMode) -> Result<InstanceLock, CustodyError> {
     instance_edition(ProductIdentity::ACTIVE).map_err(|_| CustodyError::NotAdmitted)?;
-    let folder = admit_support(support)
-        .and_then(|support| support.product_folder(DATA_DIR))
+    let anchor = admit_support(support).map_err(refused)?;
+    let edition = anchor
+        .open_edition_lock(&format!("{DATA_DIR}.instance.lock"))
         .map_err(refused)?;
+    edition.try_lock().map_err(lock_refused)?;
+    let edition = UnlockOnDrop(edition);
+    let metadata = edition
+        .0
+        .metadata()
+        .map_err(|error| CustodyError::Open(error.kind()))?;
+    if metadata.len() != 0 {
+        return Err(CustodyError::Untrusted);
+    }
+    let folder = anchor.product_folder(DATA_DIR).map_err(refused)?;
     let product = match (mode, folder) {
         (StartMode::Draw, ProductFolder::Held(_)) => {
             return Err(CustodyError::Open(std::io::ErrorKind::AlreadyExists));
@@ -172,20 +198,32 @@ fn lock_in(support: &Path, mode: StartMode) -> Result<InstanceLock, CustodyError
         }
     };
     let lock = product.into_lock(SESSION_LOCK).map_err(refused)?;
-    lock.try_lock().map_err(|error| match error {
-        TryLockError::WouldBlock => CustodyError::Busy,
-        TryLockError::Error(error) => CustodyError::Open(error.kind()),
-    })?;
+    lock.try_lock().map_err(lock_refused)?;
     Ok(InstanceLock {
         lock,
         product: support.join(DATA_DIR),
+        _edition: edition,
     })
+}
+
+fn lock_refused(error: TryLockError) -> CustodyError {
+    match error {
+        TryLockError::WouldBlock => CustodyError::Busy,
+        TryLockError::Error(error) => CustodyError::Open(error.kind()),
+    }
 }
 
 fn refused(error: AcquisitionError) -> CustodyError {
     match error {
         AcquisitionError::Open(kind) => CustodyError::Open(kind),
         AcquisitionError::Admission(_) => CustodyError::Untrusted,
+    }
+}
+
+fn untrusted(error: AcquisitionError) -> Untrusted {
+    match error {
+        AcquisitionError::Admission(error) => error,
+        AcquisitionError::Open(_) => Untrusted::Io,
     }
 }
 

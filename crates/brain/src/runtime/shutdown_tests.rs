@@ -51,6 +51,7 @@ fn brain_under(scratch: &Scratch, profile: Arc<SessionLock>) -> Brain {
         Selected::Fixture(Box::new(Fixture::parse("").expect("script"))),
         scratch.config(),
         test_support::accounts(scratch),
+        crate::connections::model::budget::Budget::messages_from_env(),
         crate::runtime::IssueEpochs::default(),
     )
     .expect("brain")

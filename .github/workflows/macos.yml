@@ -107,6 +107,10 @@ jobs:
             -- --ignored --test-threads=1 platform::macos::shell_files::tests::native_ 2>&1 \
             | tee "$RUNNER_TEMP/fixture-native.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/fixture-native.log"
+          cargo test --locked --offline --no-fail-fast -p kumochi-shell-core --lib \
+            -- --ignored --exact platform::unix::leg::tests::a_plain_logs_file_admits_only_the_maintenance_pair 2>&1 \
+            | tee "$RUNNER_TEMP/fixture-erase-logs.log"
+          grep -q '1 passed; 0 failed' "$RUNNER_TEMP/fixture-erase-logs.log"
       - name: Brain entry tests
         run: cargo test --locked --offline --no-fail-fast -p kumochi-brain --test entry
       - name: macOS worker custody tests
@@ -116,6 +120,26 @@ jobs:
             -p kumochi-brain --lib platform::unix::process:: 2>&1 \
             | tee "$RUNNER_TEMP/worker-custody.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/worker-custody.log"
+      - name: macOS leaf admission tests
+        run: |
+          set -o pipefail
+          cargo test --locked --offline --no-fail-fast \
+            -p kumochi-brain --lib -- platform::macos::leaf:: platform::macos::parent:: 2>&1 \
+            | tee "$RUNNER_TEMP/worker-admission.log"
+          grep -qE 'leaf::tests::wrong_or_unreadable_peer_never_reaches_code_validation \.\.\. ok' \
+            "$RUNNER_TEMP/worker-admission.log"
+          grep -qE 'parent::tests::the_deciding_queue_sees_exit_and_exec_without_a_lifetime_thread \.\.\. ok' \
+            "$RUNNER_TEMP/worker-admission.log"
+      - name: Mac speech staging tests
+        run: |
+          set -o pipefail
+          cargo test --locked --offline --no-fail-fast \
+            -p kumochi-brain --lib platform::sherpa::arm64_fixture:: 2>&1 \
+            | tee "$RUNNER_TEMP/speech-staging.log"
+          grep -qE 'a_nonprivate_stage_parent_refuses_without_creating_anything \.\.\. ok' \
+            "$RUNNER_TEMP/speech-staging.log"
+          grep -qE 'a_same_size_wrong_hash_is_not_published \.\.\. ok' \
+            "$RUNNER_TEMP/speech-staging.log"
       - name: Mac model facade, model download and GPU voice load tests
         run: |
           set -o pipefail
@@ -132,6 +156,10 @@ jobs:
             -p kumochi-brain --lib -- erase:: connections::vault::tests::erase:: 2>&1 \
             | tee "$RUNNER_TEMP/erase.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/erase.log"
+          cargo test --locked --offline --no-fail-fast \
+            -p kumochi-shell-core --lib runs::erase:: 2>&1 \
+            | tee "$RUNNER_TEMP/erase-shell.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/erase-shell.log"
       - name: Shared microphone tests
         run: |
           set -o pipefail

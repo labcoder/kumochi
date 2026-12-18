@@ -1,6 +1,7 @@
-//! `cargo xtask mac-bundle`: the Dev shell app with the brain nested in it as a background
+//! `cargo xtask mac-bundle`: a shell app with the brain nested in it as a background
 //! helper, each with its own provisioning profile, signed with a passed-in Apple Development
-//! identity (or, with `--beta`, a Developer ID one), checked as shipped, and its brain launched
+//! identity for Dev (or, with `--beta`, a Developer ID one for Release), checked as staged,
+//! and its brain launched
 //! once to show the system accepts its entitlements. A `--beta` bundle is then notarized when
 //! this Mac has notarytool's keychain profile.
 
@@ -10,7 +11,10 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
-use kumochi_protocol::constants::{AppleIds, BRAIN_EXE, NSH_SHELL_EXE, ProductIdentity, SHELL_EXE};
+use kumochi_protocol::constants::{
+    AppleIds, BRAIN_EXE, DOCUMENTS, LIVE_BUDGET_ARG, NSH_SHELL_EXE, ProductIdentity, SHELL_EXE,
+    live_budget_arg, live_budget_count,
+};
 use serde_json::{Value, json};
 
 use plist::{catalog_line, plist};
@@ -41,7 +45,7 @@ const SIGN_WAIT: Duration = Duration::from_secs(120);
 const TOOL_WAIT: Duration = Duration::from_secs(30);
 /// The longest the Dev build may take, so a hung build fails packaging instead of stalling it.
 const BUILD_WAIT: Duration = Duration::from_mins(30);
-/// The workspace profile the bundle's binaries build with: the Dev edition, optimized.
+/// The workspace profile for the optimized Dev edition.
 const PROFILE: &str = "bundle";
 /// More development certificates than any profile carries.
 const MAX_CERTIFICATES: usize = 64;
@@ -54,18 +58,21 @@ const FIRST_LIGHT_KEY_PASTE: &str = "kumochi-brain/first-light,kumochi-shell-nsh
 const NSH_BIN: &str = NSH_SHELL_EXE.split_at(NSH_SHELL_EXE.len() - ".exe".len()).0;
 
 pub(crate) const USAGE: &str =
-    "  mac-bundle [--beta | --first-light [--key-paste]] [--shell nsh] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
+    "  mac-bundle [--beta | --first-light [--key-paste]] [--shell nsh] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
                     for an Anthropic API key check, use --shell nsh --first-light --key-paste
                     and confirm 'first-light API-key paste: enabled'. Without --key-paste
                     you can't add or replace a key. --first-light adds the drawing replay;
                     it requires --shell nsh and excludes --beta. Neither connects a Claude
                     subscription.
-                    Build the Dev shell (--shell nsh: NativeShell menu bar app), nest the
+                    --live-budget with --shell nsh (not --beta) prints the argument for a
+                    separately approved capped shell launch. It does not launch the shell.
+                    Build the Dev shell (--shell nsh selects NativeShell; --beta is NativeShell Release), nest the
                     brain as a background helper, embed each profile, sign both
                     with that Apple Development identity (--beta: Developer ID, with
                     Developer ID profiles), check the signed apps carry no get-task-allow,
                     the hardened runtime and their embedded profiles' App ID prefix and
-                    groups, and launch the brain once: it must exit 69, not be killed;
+                    groups, and launch the brain once: it must exit 69, not be killed.
+                    A Release pair is staged only; normal launch remains refused.
                     --beta then notarizes and staples it with notarytool's kumochi-notary
                     keychain profile, or says it's dormant when this Mac has none;
                     prints no team, identity, profile or path";
@@ -75,8 +82,31 @@ pub(crate) const USAGE: &str =
 enum Mode {
     /// Apple Development, with development profiles.
     Dev,
-    /// Developer ID, with Developer ID profiles, for beta artifacts.
+    /// Developer ID, with Developer ID profiles, for dormant Release artifacts.
     Beta,
+}
+
+impl Mode {
+    fn edition(self) -> (ProductIdentity, AppleIds) {
+        match self {
+            Self::Dev => (ProductIdentity::DEV, AppleIds::DEV),
+            Self::Beta => (ProductIdentity::RELEASE, AppleIds::RELEASE),
+        }
+    }
+
+    fn build_profile(self) -> &'static str {
+        match self {
+            Self::Dev => PROFILE,
+            Self::Beta => "release",
+        }
+    }
+
+    fn identity_feature(self) -> &'static str {
+        match self {
+            Self::Dev => "kumochi-protocol/mac-bundle-dev",
+            Self::Beta => "kumochi-protocol/mac-bundle-release",
+        }
+    }
 }
 
 /// Whether a signature carries Apple's secure timestamp, which notarization requires.
@@ -124,6 +154,7 @@ struct Args {
     shell: Shell,
     first_light: bool,
     key_paste: bool,
+    live_budget: Option<u32>,
     identity: String,
     shell_profile: PathBuf,
     brain_profile: PathBuf,
@@ -167,7 +198,7 @@ struct Role<'a> {
 
 pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let args = parse(args)?;
-    let ids = AppleIds::DEV;
+    let (product, ids) = args.mode.edition();
     let read = |file: &Path, name| {
         let bytes = std::fs::read(file).with_context(|| format!("reading the {name} profile"))?;
         decode(bytes).with_context(|| format!("decoding the {name} profile"))
@@ -214,10 +245,8 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     std::fs::create_dir(&args.out).context("creating the output folder, which must not exist")?;
     let features = args.features();
     let version = build_version()?;
-    let built = build(args.shell, features)?;
-    let shell_app = args
-        .out
-        .join(format!("{}.app", ProductIdentity::DEV.data_dir));
+    let built = build(args.shell, features, args.mode)?;
+    let shell_app = args.out.join(format!("{}.app", product.display_name));
     let brain_app = shell_app.join(format!("Contents/Helpers/{BRAIN_EXE}.app"));
     for (role, app) in [(&shell, &shell_app), (&brain, &brain_app)] {
         stage(role, app, &built, version).with_context(|| format!("staging the {}", role.name))?;
@@ -254,12 +283,18 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     if let Some(summary) = first_light_paste_summary(features) {
         println!("{summary}");
     }
-    println!("signed, verified and launched the bundle in the output folder");
+    println!("signed and verified the bundle; the detached brain refused launch as expected");
     if notarizing {
         notarize::notarize(&shell_app, &args.out, &notary)?;
         println!("notarized the bundle and stapled its ticket");
     } else if args.mode == Mode::Beta {
         println!("{}", notarize::dormant(&notary));
+    }
+    if let Some(count) = args.live_budget {
+        println!(
+            "shell launch argument (pass with open -n <app> --args): {}",
+            live_budget_arg(count)
+        );
     }
     Ok(())
 }
@@ -294,8 +329,18 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let mut mode = Mode::Dev;
     let mut first_light = false;
     let mut key_paste = false;
+    let mut live_budget = None;
     let mut shell_kind = None;
     while let Some(flag) = args.next() {
+        if let Some(value) = flag.strip_prefix(LIVE_BUDGET_ARG) {
+            let count =
+                live_budget_count(value).context("--live-budget needs a positive u32 count")?;
+            ensure!(
+                live_budget.replace(count).is_none(),
+                "--live-budget given twice"
+            );
+            continue;
+        }
         if flag == "--beta" {
             ensure!(mode == Mode::Dev, "--beta given twice");
             mode = Mode::Beta;
@@ -313,7 +358,6 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
         }
         if flag == "--shell" {
             ensure!(shell_kind.is_none(), "--shell given twice");
-            // Only `nsh`: the GPUI shell is the default, with no flag.
             ensure!(
                 args.next().as_deref() == Some("nsh"),
                 "--shell takes only nsh"
@@ -343,7 +387,14 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
         !key_paste || first_light,
         "--key-paste needs --first-light: only the acceptance build offers the key row's Paste"
     );
-    let shell_kind = shell_kind.unwrap_or(Shell::Gpui);
+    let shell_kind = shell_kind.unwrap_or(match mode {
+        Mode::Dev => Shell::Gpui,
+        Mode::Beta => Shell::Nsh,
+    });
+    ensure!(
+        live_budget.is_none() || (shell_kind == Shell::Nsh && mode == Mode::Dev),
+        "--live-budget needs --shell nsh and excludes --beta"
+    );
     ensure!(
         !first_light || shell_kind == Shell::Nsh,
         "--first-light needs --shell nsh: only the NativeShell shell has a first-light link"
@@ -359,6 +410,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
         shell: shell_kind,
         first_light,
         key_paste,
+        live_budget,
         identity: identity.to_ascii_uppercase(),
         shell_profile: shell.context("mac-bundle needs --shell-profile")?.into(),
         brain_profile: brain.context("mac-bundle needs --brain-profile")?.into(),
@@ -532,6 +584,11 @@ fn check(
             );
         }
     }
+    let (_, ids) = mode.edition();
+    ensure!(
+        [ids.shell, ids.brain].contains(&id) && group == ids.instance_group,
+        "the App ID and keychain group must belong to the signing mode's edition"
+    );
     ensure!(utc_seconds(&profile.expires), "its expiry isn't a UTC time");
     // Both are ISO 8601 UTC with seconds, so text order is time order.
     ensure!(profile.expires.as_str() > now, "it has expired");
@@ -639,6 +696,14 @@ fn audited(
     ensure!(
         signed.get(APP_ID).and_then(Value::as_str) == Some(app_id.as_str()),
         "its App ID isn't its profile's prefix and {id}"
+    );
+    let text = String::from_utf8_lossy(display);
+    let mut identifiers = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("Identifier="));
+    ensure!(
+        identifiers.next() == Some(id) && identifiers.next().is_none(),
+        "its signed bundle identifier isn't {id}"
     );
     ensure!(
         granted(TEAM_ID) == Some(profile.team.as_str())
@@ -762,14 +827,14 @@ fn info(role: &Role<'_>, version: u64) -> Result<Value> {
     Ok(info)
 }
 
-/// The Cargo arguments of the optimized Dev build of `shell` and the brain, with `features` when
+/// The Cargo arguments of the selected edition's build of `shell` and the brain, with `features` when
 /// given.
-fn build_args(shell: Shell, features: Option<&'static str>) -> Vec<&'static str> {
+fn build_args(shell: Shell, features: Option<&'static str>, mode: Mode) -> Vec<&'static str> {
     let mut args = vec![
         "build",
         "--locked",
         "--profile",
-        PROFILE,
+        mode.build_profile(),
         "--message-format=json-render-diagnostics",
         "-p",
         shell.package().0,
@@ -779,15 +844,21 @@ fn build_args(shell: Shell, features: Option<&'static str>) -> Vec<&'static str>
     if let Some(features) = features {
         args.extend(["--features", features]);
     }
+    args.extend(["--features", mode.identity_feature()]);
     args
 }
 
-/// The Dev shell and brain binaries Cargo builds now, by executable name.
-fn build(shell: Shell, features: Option<&'static str>) -> Result<Vec<(String, PathBuf)>> {
+/// The selected shell and brain binaries Cargo builds now, by executable name.
+fn build(
+    shell: Shell,
+    features: Option<&'static str>,
+    mode: Mode,
+) -> Result<Vec<(String, PathBuf)>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .context("xtask lives inside the workspace")?;
-    let shipped = crate::check_core::shipped::Shipped::check(root, build_args(shell, features))?;
+    let shipped =
+        crate::check_core::shipped::Shipped::check(root, build_args(shell, features, mode))?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut metadata = Command::new(&cargo);
     metadata.args(["metadata", "--format-version", "1", "--no-deps", "--locked"]);
@@ -798,13 +869,15 @@ fn build(shell: Shell, features: Option<&'static str>) -> Result<Vec<(String, Pa
     command.args(shipped.args());
     let shown = features.map_or_default(|list| format!(" --features {list}"));
     let package = shell.package().0;
+    let profile = mode.build_profile();
+    let identity = mode.identity_feature();
     // Cargo's diagnostics name local paths, so `bounded` withholds them.
     let stdout = bounded("cargo build", &mut command, None, BUILD_WAIT).with_context(|| {
         format!(
-            "the Dev build failed; `cargo build --profile {PROFILE} -p {package} -p kumochi-brain{shown}` shows why"
+            "the bundle build failed; `cargo build --profile {profile} -p {package} -p kumochi-brain --features {identity}{shown}` shows why"
         )
     })?;
-    artifacts(&stdout, &members(&metadata)?, shell)
+    artifacts(&stdout, &members(&metadata)?, shell, mode)
 }
 
 /// Each workspace package's opaque Cargo ID, by name.
@@ -833,6 +906,7 @@ fn artifacts(
     stdout: &[u8],
     members: &[(String, String)],
     shell: Shell,
+    mode: Mode,
 ) -> Result<Vec<(String, PathBuf)>> {
     let mut built = Vec::new();
     let (shell_package, shell_bin) = shell.package();
@@ -855,11 +929,20 @@ fn artifacts(
                     && target["name"] == exe
                     && target["kind"] == json!(["bin"])
             })
-            .filter_map(|message| message["executable"].as_str().map(PathBuf::from));
-        let path = found
+            .filter_map(|message| {
+                Some((
+                    PathBuf::from(message["executable"].as_str()?),
+                    message["profile"]["debug_assertions"].as_bool(),
+                ))
+            });
+        let (path, debug) = found
             .next()
             .with_context(|| format!("Cargo built no {exe}"))?;
         ensure!(found.next().is_none(), "Cargo built more than one {exe}");
+        ensure!(
+            debug == Some(mode == Mode::Dev),
+            "Cargo didn't build {exe} for the signing mode's edition"
+        );
         built.push((staged.to_owned(), path));
     }
     Ok(built)
@@ -880,11 +963,19 @@ fn stage(role: &Role<'_>, app: &Path, built: &[(String, PathBuf)], version: u64)
     )?;
     std::fs::write(contents.join("Info.plist"), plist(&info(role, version)?)?)?;
     if role.ui != Ui::Background {
-        std::fs::create_dir(contents.join("Resources"))?;
+        let resources = contents.join("Resources");
+        std::fs::create_dir(&resources)?;
         std::fs::write(
-            contents.join(format!("Resources/{}.icns", icon::ICON_FILE)),
+            resources.join(format!("{}.icns", icon::ICON_FILE)),
             icon::app_icon()?,
         )?;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .context("xtask lives inside the workspace")?;
+        for (source, name) in DOCUMENTS {
+            std::fs::copy(root.join(source), resources.join(name))
+                .with_context(|| format!("staging {name}"))?;
+        }
     }
     Ok(())
 }

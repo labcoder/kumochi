@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use kumochi_protocol::message::{DockEdge, DockPosition};
+use kumochi_protocol::message::{DockEdge, DockPosition, Permille};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{Action, DisplayTop, DockArea, Hit};
 use kumochi_shell_core::presence::wanted::PeekEvent;
@@ -80,11 +80,11 @@ impl Pointer {
     }
 
     fn to(&mut self, g: Option<DockGeometry>, at: Option<[i32; 2]>) -> Option<Told> {
-        told(self.set(g, native::show(g).0, at, AWAY))
+        told(self.set(g, native::show(g).unwrap().0, at, AWAY))
     }
 
     fn held_to(&mut self, g: Option<DockGeometry>, at: Option<[i32; 2]>) -> Option<Told> {
-        told(self.set(g, native::show(g).0, at, HELD))
+        told(self.set(g, native::show(g).unwrap().0, at, HELD))
     }
 }
 /// On the band, in the corridor, on the card, and right of the band at rest.
@@ -109,6 +109,104 @@ fn pointer(visibility: Visibility) -> Pointer {
     let mut pointer = Pointer::default();
     assert_eq!(pointer.to(Some(placed(visibility)), None), None);
     pointer
+}
+
+#[test]
+fn the_mask_matches_the_shared_rows_including_every_card_corner() {
+    for (scale, area) in [(1.0, [0, 0, 1440, 900]), (2.0, [0, 0, 2880, 1800])] {
+        for position in [
+            Position::TopCenter,
+            Position::MiddleLeft,
+            Position::BottomRight,
+        ] {
+            for visibility in [Visibility::Rest, Visibility::Open] {
+                let g = DockGeometry::new(position, area, scale, Some(visibility)).unwrap();
+                let regions = Regions::requested(Some(&g));
+                let [x, y, width, height] = g.shapes.bounds();
+                let bounds = regions.bounds.expect("visible mask");
+                let mut painted = vec![false; usize::try_from(width + 2).unwrap()];
+                for row in y - 1..=y + height {
+                    painted.fill(false);
+                    for [left, right] in regions.spans(&g, row) {
+                        assert!(
+                            contains(bounds, [left, row]) && contains(bounds, [right - 1, row])
+                        );
+                        let at = |v| usize::try_from(v - x + 1).unwrap();
+                        painted[at(left)..at(right)].fill(true);
+                    }
+                    for (offset, &owned) in painted.iter().enumerate() {
+                        let at = [x + i32::try_from(offset).unwrap() - 1, row];
+                        assert_eq!(
+                            owned,
+                            g.shapes.hit(at, visibility).is_some(),
+                            "{position:?} {visibility:?} at {at:?}, scale {scale}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tracking_notice_checks_the_live_point_not_the_rectangle_it_crossed() {
+    let mut pointer = pointer(Visibility::Open);
+    let corner = [550, 64];
+    native::AT.set(Some(corner));
+    assert_eq!(pointer.at(Contact::Tracking, AWAY), None);
+    native::AT.set(Some(CARD));
+    assert_eq!(pointer.at(Contact::Tracking, AWAY), ENTERED);
+    native::AT.set(Some(corner));
+    assert_eq!(pointer.at(Contact::Tracking, AWAY), LEFT);
+    native::AT.set(None);
+}
+
+#[test]
+fn the_mask_changes_without_resizing_the_input_window() {
+    for scale in [1.0, 2.0] {
+        for position in [
+            Position::TopCenter,
+            Position::BottomRight,
+            Position::MiddleLeft,
+        ] {
+            let mut g =
+                DockGeometry::new(position, WITH_MENU, scale, Some(Visibility::Open)).unwrap();
+            let open = Regions::requested(Some(&g));
+            let [x, y, width, height] = g.shapes.card().rect;
+            let card = [x + width / 2, y + height / 2];
+            let painted = |regions: Regions, g: &DockGeometry| {
+                regions
+                    .spans(g, card[1])
+                    .any(|[l, r]| (l..r).contains(&card[0]))
+            };
+            assert!(painted(open, &g));
+            g.visibility = Some(Visibility::Rest);
+            let rest = Regions::requested(Some(&g));
+            assert!(!painted(rest, &g));
+            assert_eq!(rest.bounds, open.bounds, "only the pixels change");
+            g.visibility = Some(Visibility::Open);
+            g.panel = Some(1);
+            let grown = Regions::requested(Some(&g));
+            assert!(!painted(grown, &g));
+            assert_eq!(grown.bounds, open.bounds);
+        }
+    }
+}
+
+#[test]
+fn a_stationary_point_loses_the_card_when_the_mask_shrinks() {
+    let mut pointer = Pointer::default();
+    let open = placed(Visibility::Open);
+    let grown = DockGeometry {
+        panel: Some(1),
+        ..open
+    };
+    assert_eq!(pointer.to(Some(open), Some(CARD)), ENTERED);
+    assert_eq!(pointer.to(Some(grown), Some(CARD)), LEFT);
+    assert_eq!(pointer.regions.spans(&grown, CARD[1]).next(), None);
+    assert_eq!(pointer.to(Some(open), Some(CARD)), ENTERED);
+    assert_eq!(pointer.to(None, Some(CARD)), LEFT);
+    assert_eq!(pointer.regions.bounds, None);
 }
 
 /// The top-centre bar let go where it stays, under `stamp`.
@@ -173,12 +271,33 @@ fn the_menu_keeps_all_but_the_mark_and_the_open_corridor_resumes_below_it() {
         owned(&g),
         [mark, Some([952, 24, 96, 40]), Some([830, 64, 340, 92])]
     );
+    let regions = Regions::requested(Some(&g));
+    assert_eq!(regions.spans(&g, 0).collect::<Vec<_>>(), [[968, 1032]]);
+    assert_eq!(regions.spans(&g, 23).next(), None);
+    assert_eq!(regions.spans(&g, 24).collect::<Vec<_>>(), [[952, 1048]]);
     let mut pointer = Pointer::default();
     assert_eq!(pointer.to(Some(g), Some([1000, 0])), ENTERED);
     for point in [[967, 1], [1032, 1], [1000, 6], [1000, 23]] {
         assert_eq!(pointer.target(point), None);
     }
     assert_eq!(click(&mut pointer, [1000, 24], [1000, 24]), CLICKED);
+}
+
+#[test]
+fn a_half_point_camera_edge_expands_the_window_not_the_hover_or_click_rows() {
+    let area = DockArea {
+        work: [0, 76, 3456, 2158],
+        top: Some(DisplayTop {
+            width: 3456,
+            cutout: Some([1401, 2055, 64]),
+        }),
+    };
+    let g = DockGeometry::new(Position::TopCenter, area, 2.0, Some(Visibility::Open)).unwrap();
+    let regions = Regions::requested(Some(&g));
+    assert_eq!(regions.approach, Some([1369, 0, 718, 76]));
+    assert_eq!(regions.bounds, Some([1368, 0, 720, 376]));
+    assert_eq!(regions.spans(&g, 0).next(), None);
+    assert_eq!(regions.spans(&g, 64).collect::<Vec<_>>(), [[1664, 1792]]);
 }
 
 #[test]
@@ -206,6 +325,8 @@ fn approaching_either_side_of_the_cutout_reveals_the_peek_without_taking_menu_cl
                 })
                 .collect::<Vec<_>>();
             assert_eq!(covering, [PanelInput::HoverOnly]);
+            assert!(contains(pointer.regions.bounds.unwrap(), edge));
+            assert_eq!(pointer.regions.spans(&g, edge[1]).next(), None);
             assert_eq!(pointer.target(edge), None);
             assert_eq!(pointer.at(Contact::Moved(outside), AWAY), LEFT);
         }
@@ -221,7 +342,7 @@ fn approaching_either_side_of_the_cutout_reveals_the_peek_without_taking_menu_cl
         assert_eq!(pointer.target([1580, 0]), None);
         assert_eq!(pointer.at(Contact::Moved([1580, 76]), AWAY), LEFT);
         assert_eq!(pointer.at(Contact::Moved(shoulder), AWAY), ENTERED);
-        let mut regions = native::show(Some(g)).0;
+        let mut regions = native::show(Some(g)).unwrap().0;
         regions.approach = None;
         assert_eq!(
             told(pointer.set(Some(g), regions, Some(shoulder), AWAY)),
@@ -263,6 +384,34 @@ fn the_cutouts_sides_reveal_the_peek_on_a_display_an_odd_number_of_points_wide()
 }
 
 #[test]
+fn the_rectangle_fallback_refuses_a_partial_mask_but_allows_intentionally_absent_panels() {
+    let area = DockArea {
+        work: [0, 76, 2880, 1724],
+        top: Some(DisplayTop {
+            width: 2880,
+            cutout: Some([1300, 1580, 64]),
+        }),
+    };
+    let g = DockGeometry::new(Position::TopCenter, area, 2.0, Some(Visibility::Open)).unwrap();
+    let wanted = Regions::requested(Some(&g));
+    assert!(wanted.accepts_rectangles(&wanted));
+    let mut partial = wanted;
+    assert!(partial.clicks[2].take().is_some(), "the open card");
+    assert!(!wanted.accepts_rectangles(&partial));
+    let mut partial = wanted;
+    assert_eq!(partial.approach.take(), Some([1268, 0, 344, 76]));
+    assert!(!wanted.accepts_rectangles(&partial));
+    let absent = Regions::requested(None);
+    assert!(absent.accepts_rectangles(&absent));
+}
+
+#[test]
+#[should_panic(expected = "Mac display scale must be a positive integer")]
+fn the_input_frame_cannot_round_to_whole_points_with_a_fractional_scale() {
+    whole_points([0, 0, 64, 6], 1.5);
+}
+
+#[test]
 fn a_hidden_or_misframed_panel_cannot_synthesize_hover_beside_a_live_card() {
     let g = DockGeometry::new(Position::TopCenter, WITH_MENU, 1.0, Some(Visibility::Open)).unwrap();
     let [mark, corridor, card] = owned(&g);
@@ -274,6 +423,7 @@ fn a_hidden_or_misframed_panel_cannot_synthesize_hover_beside_a_live_card() {
             confirmed(card, frame(card), Some(frame(card))),
         ],
         approach: None,
+        bounds: None,
     };
     let mut pointer = Pointer::default();
     assert_eq!(pointer.to(Some(g), Some([1000, 2])), ENTERED);
@@ -349,7 +499,7 @@ fn a_side_drag_previews_snaps_and_replays_at_the_same_display_center() {
         pointer.rules.preview(),
         Some(Position::Along {
             edge: DockEdge::Bottom,
-            permille: 500
+            permille: Permille::MID
         })
     );
     assert_eq!(pointer.at(Contact::Dragged([1000, 0]), AWAY), MOVED);
@@ -358,7 +508,7 @@ fn a_side_drag_previews_snaps_and_replays_at_the_same_display_center() {
         preview,
         Some(Position::Along {
             edge: DockEdge::Top,
-            permille: 500
+            permille: Permille::MID
         })
     );
     let shown = DockGeometry::shown(side, preview, WITH_MENU, 1.0, rest).unwrap();
@@ -603,7 +753,7 @@ fn a_bar_dragged_past_six_logical_pixels_previews_and_drops_where_it_is_let_go()
         rest.rules.preview(),
         Some(Position::Along {
             edge: DockEdge::Top,
-            permille: 489
+            permille: Permille::new(489).expect("within the span")
         })
     );
     assert_eq!(rest.at(Contact::Dragged(SIDE), AWAY), MOVED);
@@ -689,7 +839,7 @@ fn a_drop_the_pump_cannot_hear_ends_its_preview_and_one_it_hears_waits() {
     drag(BAND, SIDE);
     let left_half = Some(Position::Along {
         edge: DockEdge::Left,
-        permille: 500,
+        permille: Permille::MID,
     });
     assert_eq!(preview(), left_half);
     let_go(SIDE);

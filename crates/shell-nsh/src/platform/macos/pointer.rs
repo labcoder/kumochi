@@ -1,7 +1,5 @@
-//! The dock's pointer on the Mac, on the UI thread: borderless panels over the rectangles that
-//! hold the rows the confirmed dock owns, which take the pointer there and nowhere else, and tell
-//! the pump the hover and clicks shell-core's peek rules find in them, and the bar's drag. The rest
-//! of the dock passes the pointer through, including the hover approach beside a camera cutout.
+//! The Mac dock's input panel takes the shared peek rows and tracks the approach beside a camera
+//! cutout without taking its clicks. The visual window passes the pointer through everywhere.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -22,6 +20,7 @@ use crate::platform::shell::{DockGeometry, KeyEffect, NativeEvent};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Contact {
     Moved([i32; 2]),
+    Tracking,
     Down([i32; 2]),
     Dragged([i32; 2]),
     Up([i32; 2]),
@@ -49,16 +48,48 @@ enum PanelInput {
 struct Regions {
     clicks: [Option<[i32; 4]>; 3],
     approach: Option<[i32; 4]>,
+    bounds: Option<[i32; 4]>,
 }
 
 impl Regions {
+    /// Intersect the shared rows with the Mac's menu and side Dock limits. Never paint the
+    /// hover-only approach. The mark can overlap the clipped band; the painter copies alpha.
+    fn spans(&self, g: &DockGeometry, y: i32) -> impl Iterator<Item = [i32; 2]> {
+        let rows = g.shapes.row_spans(y, visibility(g));
+        self.clicks
+            .into_iter()
+            .flatten()
+            .flat_map(move |[x, top, w, h]| {
+                rows.into_iter().flatten().filter_map(move |[left, right]| {
+                    let span = [x.max(left), (x + w).min(right)];
+                    ((top..top + h).contains(&y) && span[0] < span[1]).then_some(span)
+                })
+            })
+    }
+
     fn requested(g: Option<&DockGeometry>) -> Self {
-        let Some(g) = g else {
+        let Some(g) = g.filter(|g| g.visibility.is_some()) else {
             return Self::default();
         };
+        // A resized window can still receive a click in its old frame after AppKit reports
+        // the new one. Keep the full extent even at rest and change only its pixels.
+        let mut bounds = g.shapes.bounds();
+        let approach = approach(g);
+        if let Some([ax, ay, aw, ah]) = approach {
+            let [x, y, width, height] = bounds;
+            let left = x.min(ax);
+            let top = y.min(ay);
+            bounds = [
+                left,
+                top,
+                (x + width).max(ax + aw) - left,
+                (y + height).max(ay + ah) - top,
+            ];
+        }
         Self {
             clicks: owned(g),
-            approach: approach(g),
+            approach: approach.filter(|_| g.preview.is_none() && g.panel.is_none()),
+            bounds: Some(whole_points(bounds, g.scale)),
         }
     }
 
@@ -69,16 +100,34 @@ impl Regions {
             .chain([(&mut self.approach, PanelInput::HoverOnly)])
     }
 
+    fn accepts_rectangles(&self, shown: &Self) -> bool {
+        self == shown
+    }
+
     fn hovers(&self, at: [i32; 2], target: Option<Press>) -> bool {
         target.is_some() || self.approach.is_some_and(|rect| contains(rect, at))
     }
 }
 
+/// `AppKit` floors half-point window frames. Round only the outer window, never its input rows.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "the Mac display scale is a positive integer converted from u16"
+)]
+fn whole_points([x, y, width, height]: [i32; 4], scale: f32) -> [i32; 4] {
+    assert!(
+        scale >= 1.0 && scale.fract() == 0.0,
+        "Mac display scale must be a positive integer"
+    );
+    let step = scale as i32;
+    let down = |n: i32| n - n.rem_euclid(step);
+    let up = |n: i32| n + (-n).rem_euclid(step);
+    let (left, top) = (down(x), down(y));
+    [left, top, up(x + width) - left, up(y + height) - top]
+}
+
 fn approach(g: &DockGeometry) -> Option<[i32; 4]> {
-    g.visibility?;
-    if g.preview.is_some() || g.panel.is_some() {
-        return None;
-    }
     let top = g.area.top?;
     let [left, right, bottom] = top.cutout?;
     let [_, y, width, height] = g.shapes.pill().rect;
@@ -128,16 +177,20 @@ thread_local! {
     static POINTER: RefCell<Pointer> = RefCell::default();
 }
 
-/// The band, or the open corridor and card. Outside the work area only the mark takes input.
-// shortcut: rectangles, so the card's rounded corners take the pointer too; a native input
-// region would let them through (OSC-435).
+fn visibility(g: &DockGeometry) -> Visibility {
+    if g.peek_open() {
+        Visibility::Open
+    } else {
+        Visibility::Rest
+    }
+}
+
+/// Bounds of the band, or the open corridor and card. Outside the work area only the mark takes input.
 fn owned(g: &DockGeometry) -> [Option<[i32; 4]>; 3] {
-    let visibility = match g.visibility {
-        None => return [None; 3],
-        Some(_) if g.peek_open() => Visibility::Open,
-        Some(_) => Visibility::Rest,
-    };
-    let [strip, card] = g.shapes.owned_rects(visibility);
+    if g.visibility.is_none() {
+        return [None; 3];
+    }
+    let [strip, card] = g.shapes.owned_rects(visibility(g));
     let [wx, wy, ww, wh] = g.area.work;
     let clipped = strip.and_then(|[x, y, width, height]| {
         let left = x.max(wx);
@@ -211,7 +264,7 @@ impl Pointer {
         let action = self.action.upgrade().map(|action| *action);
         let hit = g
             .shapes
-            .hit_with_action(at, g.visibility?, g.scale, action)?;
+            .hit_with_action(at, visibility(&g), g.scale, action)?;
         Some(Press {
             hit,
             touch_or_pen: false,
@@ -234,6 +287,11 @@ impl Pointer {
             return self.dragging(contact, holds_peek);
         }
         let told = match contact {
+            Contact::Tracking => {
+                let at = native::pointer_at(self.geometry?.scale)?;
+                self.rules
+                    .hover(self.regions.hovers(at, self.target(at)), holds_peek)
+            }
             Contact::Moved(at) => {
                 self.rules.drop_press();
                 self.rules
@@ -296,7 +354,7 @@ impl Pointer {
                 at,
             ),
             // Passing from one panel into another or out of them is no move of the bar.
-            Contact::Moved(_) | Contact::Left => return None,
+            Contact::Moved(_) | Contact::Tracking | Contact::Left => return None,
             // Another button, or a press whose release went unseen.
             Contact::Down(_) | Contact::Other => {
                 return self.rules.cancel().then_some(Heard::Drag(Dragged::Lost));
@@ -391,12 +449,23 @@ fn physical(at: NSPoint, scale: f32, primary: f64) -> Option<[i32; 2]> {
         .then(|| point.map(|v| v as i32))
 }
 
-/// Puts the pointer's panels over what the confirmed dock `g` owns, or orders them out for
-/// none; what to tell the pump about the pointer over them now, once it knows the dock.
-#[must_use]
-pub(super) fn set(g: Option<DockGeometry>) -> Option<NativeEvent> {
-    let (regions, at) = native::show(g);
-    POINTER.with_borrow_mut(|pointer| pointer.set(g, regions, at, crate::platform::app::holds_peek))
+/// Only accepted input can start a peek opening. A picture requesting no input is valid.
+pub(super) fn place(
+    g: DockGeometry,
+    before: Option<DockGeometry>,
+) -> Option<(DockGeometry, Option<NativeEvent>)> {
+    let (regions, at) = native::show(Some(g))?;
+    let g = g.confirmed_after(before);
+    let hover = POINTER.with_borrow_mut(|pointer| {
+        pointer.set(Some(g), regions, at, crate::platform::app::holds_peek)
+    });
+    Some((g, hover))
+}
+
+pub(super) fn hide() -> Option<NativeEvent> {
+    let (regions, at) = native::show(None).unwrap_or_default();
+    POINTER
+        .with_borrow_mut(|pointer| pointer.set(None, regions, at, crate::platform::app::holds_peek))
 }
 
 /// Does what `heard` asks: a release the pump can't hear is never replayed, so its preview ends.
@@ -549,7 +618,8 @@ mod native {
     use nsh_platform_macos::objc2_app_kit::{
         NSApplication, NSBackingStoreType, NSColor, NSEvent, NSEventMask,
         NSEventTrackingRunLoopMode, NSPanel, NSResponder, NSStatusWindowLevel, NSTrackingArea,
-        NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
+        NSTrackingAreaOptions, NSView, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
+        NSWindowStyleMask,
     };
     use nsh_platform_macos::objc2_foundation::{
         NSDate, NSObject, NSObjectNSDelayedPerforming, NSPoint, NSRect,
@@ -565,8 +635,13 @@ mod native {
         physical, watched,
     };
 
+    mod alpha;
+
+    /// Rebuild with `false` if `WindowServer` swallows clicks in the clear frame.
+    const ALPHA_PANEL: bool = true;
+
     thread_local! {
-        /// Three click panels and a click-through approach panel, made as first needed.
+        /// The alpha panel uses the first slot. The rectangle fallback can use all four.
         static PANELS: RefCell<[Option<Retained<NSPanel>>; 4]> = const { RefCell::new([const { None }; 4]) };
         /// The primary display's height in points the panels were framed with.
         static PRIMARY: Cell<f64> = const { Cell::new(0.0) };
@@ -577,8 +652,7 @@ mod native {
     define_class!(
         /// The pointer panel's view: takes each press and move over the panel, a first click
         /// included, and hands it to the pointer.
-        // SAFETY: NSView's real ancestry; the view overrides only event methods, with AppKit's
-        // signatures, and keeps no state.
+        // SAFETY: NSView's real ancestry and AppKit's drawing and event signatures.
         #[unsafe(super(NSView, NSResponder, NSObject))]
         #[thread_kind = MainThreadOnly]
         #[name = "DockPointerView"]
@@ -588,6 +662,18 @@ mod native {
         unsafe impl NSObjectProtocol for View {}
 
         impl View {
+            #[unsafe(method(isFlipped))]
+            fn is_flipped(&self) -> bool {
+                ALPHA_PANEL
+            }
+
+            #[unsafe(method(drawRect:))]
+            fn draw_rect(&self, _dirty: NSRect) {
+                if ALPHA_PANEL {
+                    alpha::draw(self);
+                }
+            }
+
             #[unsafe(method(acceptsFirstMouse:))]
             fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
                 true
@@ -625,13 +711,13 @@ mod native {
 
             #[unsafe(method(mouseEntered:))]
             fn mouse_entered(&self, event: &NSEvent) {
-                heard(self, Contact::Moved, event);
+                heard(self, |_| Contact::Tracking, event);
             }
 
             /// Where it went: from one panel into the other is no leave.
             #[unsafe(method(mouseExited:))]
             fn mouse_exited(&self, event: &NSEvent) {
-                heard(self, Contact::Moved, event);
+                heard(self, |_| Contact::Tracking, event);
             }
 
             /// Checks the held bar's button, until the bar isn't held.
@@ -657,19 +743,28 @@ mod native {
         if input == PanelInput::Clicks {
             options |= NSTrackingAreaOptions::MouseMoved;
         }
+        track(&view, NSRect::ZERO, options);
+        view
+    }
+
+    fn track(
+        view: &NSView,
+        rect: NSRect,
+        options: NSTrackingAreaOptions,
+    ) -> Retained<NSTrackingArea> {
         let owner: &AnyObject = view.as_ref();
         // SAFETY: the view owns the area and keeps it while it lives; there is no user info.
         let area = unsafe {
             NSTrackingArea::initWithRect_options_owner_userInfo(
                 NSTrackingArea::alloc(),
-                NSRect::ZERO,
+                rect,
                 options,
                 Some(owner),
                 None,
             )
         };
         view.addTrackingArea(&area);
-        view
+        area
     }
 
     /// A clear panel that never activates the app or takes the keyboard, above the dock on every
@@ -693,23 +788,50 @@ mod native {
                 | NSWindowCollectionBehavior::FullScreenAuxiliary,
         );
         panel.setHidesOnDeactivate(false);
-        panel.setIgnoresMouseEvents(input == PanelInput::HoverOnly);
-        panel.setContentView(Some(&view(mtm, input)));
+        let view = view(mtm, input);
+        if ALPHA_PANEL {
+            view.setWantsLayer(true);
+            panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
+            panel.setAcceptsMouseMovedEvents(true);
+        } else {
+            panel.setIgnoresMouseEvents(input == PanelInput::HoverOnly);
+        }
+        panel.setContentView(Some(&view));
         panel
     }
 
-    /// Frames a panel over each rectangle `g` owns. Returns only rectangles confirmed visible
-    /// at their frames, and the current pointer location in physical pixels.
-    pub(super) fn show(g: Option<DockGeometry>) -> (Regions, Option<[i32; 2]>) {
-        let Some(mtm) = MainThreadMarker::new() else {
-            return (Regions::default(), None);
-        };
+    /// The confirmed regions and current pointer location, or none if the panel was refused.
+    pub(super) fn show(g: Option<DockGeometry>) -> Option<(Regions, Option<[i32; 2]>)> {
+        let mtm = MainThreadMarker::new()?;
         let primary = dock::primary(mtm);
         if let Some(height) = primary {
             PRIMARY.set(height);
         }
         let mut rects = Regions::requested(g.as_ref());
         let mut panels = PANELS.with_borrow(Clone::clone);
+        let accepted = if ALPHA_PANEL {
+            alpha::show(mtm, &mut panels[0], g, rects, primary) || rects.bounds.is_none()
+        } else {
+            let wanted = rects;
+            rectangles(mtm, &mut panels, g, &mut rects, primary);
+            wanted.accepts_rectangles(&rects)
+        };
+        PANELS.with_borrow_mut(|slots| *slots = panels);
+        let at = g
+            .zip(primary)
+            .and_then(|(g, primary)| physical(NSEvent::mouseLocation(), g.scale, primary));
+        accepted.then_some((rects, at))
+    }
+
+    // shortcut: the fallback takes clicks in the clear card corners; replace it if macOS
+    // offers an exact native input region.
+    fn rectangles(
+        mtm: MainThreadMarker,
+        panels: &mut [Option<Retained<NSPanel>>; 4],
+        g: Option<DockGeometry>,
+        rects: &mut Regions,
+        primary: Option<f64>,
+    ) {
         for (slot, (rect, input)) in panels.iter_mut().zip(rects.panels()) {
             let frame = g
                 .zip(*rect)
@@ -739,11 +861,6 @@ mod native {
                 panel.orderOut(None);
             }
         }
-        PANELS.with_borrow_mut(|slots| *slots = panels);
-        let at = g
-            .zip(primary)
-            .and_then(|(g, primary)| physical(NSEvent::mouseLocation(), g.scale, primary));
-        (rects, at)
     }
 
     /// The pointer's place now, in physical pixels, on a display at `scale`.
@@ -837,6 +954,8 @@ pub(super) mod native {
 
     thread_local! {
         pub(in crate::platform::macos) static AT: Cell<Option<[i32; 2]>> = const { Cell::new(None) };
+        pub(in crate::platform::macos) static INPUT: Cell<Option<[i32; 4]>> = const { Cell::new(None) };
+        pub(in crate::platform::macos) static REFUSE_INPUT: Cell<bool> = const { Cell::new(false) };
         /// The plain Esc registrations held now.
         pub(in crate::platform::macos) static ESCAPES: Cell<u32> = const { Cell::new(0) };
         /// The plain Esc registrations asked for.
@@ -869,8 +988,10 @@ pub(super) mod native {
         Ok(Escape)
     }
 
-    pub(super) fn show(g: Option<DockGeometry>) -> (Regions, Option<[i32; 2]>) {
-        (Regions::requested(g.as_ref()), AT.get())
+    pub(super) fn show(g: Option<DockGeometry>) -> Option<(Regions, Option<[i32; 2]>)> {
+        let regions = Regions::requested(g.as_ref());
+        INPUT.set(regions.bounds.filter(|_| !REFUSE_INPUT.get()));
+        (INPUT.get() == regions.bounds).then_some((regions, AT.get()))
     }
 
     pub(super) fn pointer_at(_: f32) -> Option<[i32; 2]> {

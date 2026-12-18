@@ -404,13 +404,14 @@ impl Brain {
         engine: Selected,
         config: Config,
         mut account: Accounts,
+        messages_budget: crate::connections::model::budget::Budget,
         issue_epochs: IssueEpochs,
     ) -> Result<Self, (std::io::Error, Box<Accounts>)> {
         account.github.restore_default(config.github_default());
         account.github.tuning = config.github_tuning();
         let connections = &mut account.connections;
         if !kumochi_protocol::constants::SCOPED_GATE {
-            connections.configure_transport(config.model_tuning());
+            connections.configure_transport(config.model_tuning(), messages_budget);
         }
         #[cfg(debug_assertions)]
         let mut fixture_engine = false;
@@ -689,9 +690,8 @@ impl Brain {
         Box::pin(async move {
             self.settings_owed = Some(settings::Owed::default());
             self.local.cancel_check();
-            if !self.signing_out() {
-                self.claude.stop();
-            }
+            let owned_erase = self.profile.custody().is_some() && self.erase_ended().is_some();
+            self.claude.stop();
             self.offline(Input::ShellLost);
             self.voice_quit();
             self.pump_settings_offline();
@@ -741,18 +741,14 @@ impl Brain {
             .unwrap_or(false);
             let store = self.close_store(deadline).await;
             let settings = self.drain_settings_by(deadline).await;
-            // The sign-outs' cap is their own; what's left closes in its usual time after them.
-            let deadline = if self.signing_out() {
-                self.finish_sign_outs().await;
-                deadline.max(Instant::now() + close_wait())
-            } else {
-                deadline
-            };
             let claude = self.close_claude(deadline).await;
-            let account = self
-                .account
-                .close(deadline, Instant::now() + REFRESH_WAIT)
-                .await;
+            let refresh_by = Instant::now() + REFRESH_WAIT;
+            let refresh_by = if owned_erase {
+                refresh_by.min(deadline)
+            } else {
+                refresh_by
+            };
+            let account = self.account.close(deadline, refresh_by).await;
             let quit = if cleared && !undeleted && filing_in_time {
                 Quit::Complete
             } else {

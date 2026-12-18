@@ -7,7 +7,8 @@ dock, then asks for the user's name, an account connection and the shortcut.
 ## NativeShell: Welcome
 
 An accepted ordinary `SettingsView` with `onboarded: false` opens the 440 × 620-point Welcome window
-on the first incomplete page: Language, Greeting, Your name, Connect, Voice, Shortcut, then Ready.
+on the first incomplete page: Language, Greeting, Your name, Connect, Permissions (when the host
+has a usable grant row), Voice, Shortcut, then Ready.
 English is the only language choice. Both name fields use the validated settings save.
 Continue waits for a pending name save and leaves a refused edit on its page. Connect uses
 the Settings rows, with no Disconnect
@@ -22,10 +23,13 @@ the device observation or privacy launch that page started; a later visit can't 
 check ([voice.md](voice.md#welcomes-microphone-check)) opens only on a press of **Check
 microphone**, and Kumo above the Voice page listens with it, its light following the level.
 
-`OnboardingStep::Voice` is appended at wire position 7 and ordered between Connect and Shortcut by
-`progress()`, so a profile saved at Voice reopens on Voice; one saved at Shortcut or Ready before
-Voice existed stays there. GPUI has no Voice page and resumes a
-Voice or Ready marker at its Shortcut step.
+[Permissions](permissions.md#the-rows) shows the available grants and their current state without
+asking on arrival. Continue doesn't require any grant. Windows keeps microphone privacy in Voice
+and has no separate Permissions page. `WelcomePages` drives forward, back, resume and the dots:
+a saved Permissions marker goes to Voice if the page is absent. `OnboardingStep::Permissions` is
+appended at wire position 8 (Voice remains 7); `progress()` orders it between Connect and Voice.
+A profile already saved at Voice, Shortcut or Ready stays there. GPUI has neither Permissions
+nor Voice and resumes those markers or Ready at its Shortcut step.
 
 Continue records progress through the brain's ordered settings queue; Back does not rewind
 the saved marker. A refused progress save may show the same step on the next launch. Finish
@@ -39,7 +43,7 @@ open the peek and Chat again after deferral. A stopped link still offers tray Re
 open the failure peek over Welcome. The window keeps its page through an ordinary reconnect;
 an old window or connection can't act on it.
 After erase, an ordinary Complete received before the settings snapshot appears inline on
-Language, including unconfirmed provider sign-outs and known other-profile entries left
+Language, including known other-profile entries left
 untouched. The receipt isn't stored on disk; leaving Language spends it for this shell, so
 Back or reconnect can't bring it back. Maintenance itself never mounts Welcome or displays an
 ordinary success notice. See [the NativeShell host](shell-nsh.md#delete-everything).
@@ -96,7 +100,7 @@ flowchart TD
 
 ## Rules
 
-- **A launch resumes at `onboarding_from`,** clamped to the last step this build has. A step is
+- **A launch resumes at `onboarding_from`,** mapped to a step this build shows. A step is
   recorded as the window moves on from it; the brain keeps only the furthest, and
   `FinishOnboarding` removes the key. A record that's refused or can't be sent shows nothing:
   at worst that step shows again next launch.
