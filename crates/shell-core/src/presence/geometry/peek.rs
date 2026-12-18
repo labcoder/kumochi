@@ -951,6 +951,16 @@ mod tests {
                 shape: Shapes::kumo,
                 expected: [max - 64, 0, 64, 64],
             },
+            Boundary {
+                position: Position::Along {
+                    edge: DockEdge::Left,
+                    permille: Permille::ZERO,
+                },
+                refused: ([0, min, 1440, 167], 1.0),
+                accepted: ([0, min + 1, 1440, 167], 1.0),
+                shape: Shapes::kumo,
+                expected: [168, min, 64, 64],
+            },
         ];
         for case in cases {
             let ((refused, at), (accepted, scale)) = (case.refused, case.accepted);
