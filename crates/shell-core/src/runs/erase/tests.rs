@@ -439,10 +439,7 @@ fn a_maintenance_start_retries_after_incomplete_until_complete() {
     };
     assert_eq!(
         runs.profile_erased(4, Some(2), complete, true),
-        Some(EraseUpdate::Complete {
-            remote_confirmed: false,
-            others: 0
-        })
+        Some(EraseUpdate::Complete { others: 0 })
     );
     assert_eq!(
         status(&runs),
@@ -606,10 +603,7 @@ fn a_maintenance_receipt_survives_handover_and_waits_for_the_fresh_profile() {
     };
     assert_eq!(
         runs.profile_erased(4, None, complete, true),
-        Some(EraseUpdate::Complete {
-            remote_confirmed: true,
-            others: 3,
-        })
+        Some(EraseUpdate::Complete { others: 3 })
     );
     assert_eq!(
         status(&runs),
@@ -635,10 +629,7 @@ fn a_maintenance_receipt_survives_handover_and_waits_for_the_fresh_profile() {
     runs.profile_opened(5);
     assert_eq!(
         runs.erase_notice(),
-        Some(Notice {
-            remote_confirmed: true,
-            others: 3,
-        }),
+        Some(Notice { others: 3 }),
         "the new brain didn't need to repeat the receipt"
     );
     runs.left_welcome();
@@ -659,18 +650,9 @@ fn an_ordinary_complete_is_a_notice_until_welcome_is_left() {
         };
         assert_eq!(
             runs.profile_erased(3, None, complete, false),
-            Some(EraseUpdate::Complete {
-                remote_confirmed,
-                others
-            })
+            Some(EraseUpdate::Complete { others })
         );
-        assert_eq!(
-            runs.erase_notice(),
-            Some(Notice {
-                remote_confirmed,
-                others
-            })
-        );
+        assert_eq!(runs.erase_notice(), Some(Notice { others }));
     }
     assert_eq!(runs.target(), Target::Task(TASK));
     assert_eq!(runs.scenes().count(), 1);

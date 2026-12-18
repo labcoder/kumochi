@@ -43,7 +43,7 @@ open the peek and Chat again after deferral. A stopped link still offers tray Re
 open the failure peek over Welcome. The window keeps its page through an ordinary reconnect;
 an old window or connection can't act on it.
 After erase, an ordinary Complete received before the settings snapshot appears inline on
-Language, including unconfirmed provider sign-outs and known other-profile entries left
+Language, including known other-profile entries left
 untouched. The receipt isn't stored on disk; leaving Language spends it for this shell, so
 Back or reconnect can't bring it back. Maintenance itself never mounts Welcome or displays an
 ordinary success notice. See [the NativeShell host](shell-nsh.md#delete-everything).

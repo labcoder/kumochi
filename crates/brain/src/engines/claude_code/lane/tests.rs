@@ -151,7 +151,7 @@ fn login(kind: &str, config: &Path, store: &Path) {
     if kind == "loginhang" {
         std::thread::sleep(Duration::from_secs(60));
     }
-    // `hidden` keeps its sign-in only in `.claude.json`, which the check doesn't name, as the
+    // `hidden` keeps its sign-in only in `.claude.json`, as the
     // legacy Console API key does; it goes with the folder.
     if kind == "hidden" {
         fs::write(config.join(".claude.json"), b"{}").expect("sign in");
@@ -536,6 +536,10 @@ async fn next(lane: &mut Lane) -> Done {
         .expect("the lane answers")
 }
 
+pub(crate) async fn result_or_stop(lane: &mut Lane) -> Option<Done> {
+    lane.done.recv().await
+}
+
 /// Runs `work` at generation 0, which every new lane admits.
 async fn call(lane: &mut Lane, work: Work) -> Result<Outcome, Failure> {
     assert!(lane.submit(0, work), "admitted");
@@ -882,9 +886,7 @@ async fn a_junction_in_the_folder_is_deleted_as_a_link_and_disconnect_finishes()
     set_junction(&link, &outside).expect("a junction out of the folder");
     assert_eq!(
         call(&mut lane, Work::Disconnect).await,
-        Ok(Outcome::Removed {
-            sign_in_file: false
-        })
+        Ok(Outcome::Removed)
     );
     assert!(lane.close(soon()).await);
     assert_eq!(fs::read(&kept).expect("still there"), b"kept");
@@ -1340,7 +1342,7 @@ async fn disconnect_deletes_the_local_sign_in_without_logout() {
     );
     assert_eq!(
         call(&mut lane, Work::Disconnect).await,
-        Ok(Outcome::Removed { sign_in_file: true })
+        Ok(Outcome::Removed)
     );
     assert!(lane.close(soon()).await);
     assert_eq!(
@@ -1351,9 +1353,9 @@ async fn disconnect_deletes_the_local_sign_in_without_logout() {
     assert!(!base.marker().exists());
 }
 
-/// A link at the sign-in file's name counts as a sign-in even when its target is gone.
+/// Local deletion removes a dangling sign-in link without following it.
 #[tokio::test]
-async fn a_dangling_link_at_the_sign_in_file_counts_as_a_sign_in() {
+async fn disconnect_removes_a_dangling_sign_in_link() {
     let base = Base::new("sign-in-link");
     let (host, _switches) = host(&base, "out");
     let mut lane = Lane::start(host).expect("lane");
@@ -1366,7 +1368,7 @@ async fn a_dangling_link_at_the_sign_in_file_counts_as_a_sign_in() {
     set_junction(&link, &base.0.join("gone")).expect("a junction to nothing");
     assert_eq!(
         call(&mut lane, Work::Disconnect).await,
-        Ok(Outcome::Removed { sign_in_file: true })
+        Ok(Outcome::Removed)
     );
     assert!(lane.close(soon()).await);
     assert!(!base.owned().exists());
@@ -1380,9 +1382,7 @@ async fn disconnect_does_not_need_an_install_to_delete_the_folder() {
     drop(super::owned_folders(base.0.path()).unwrap());
     assert_eq!(
         call(&mut lane, Work::Disconnect).await,
-        Ok(Outcome::Removed {
-            sign_in_file: false
-        })
+        Ok(Outcome::Removed)
     );
     assert!(lane.close(soon()).await);
     assert_eq!(base.calls(), Vec::<String>::new());
