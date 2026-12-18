@@ -306,7 +306,8 @@ pub(crate) fn section(
 }
 
 /// Input Monitoring's row for keys lost for want of it, shown only then and drawn afresh from each
-/// row: Allow while a prompt may still be possible, otherwise Open Settings if access isn't on.
+/// row: Allow while unread or while a prompt may still be possible. A failed read offers
+/// Open Settings and Check again, even when the last good read said access was on.
 /// Checking and launching disable the action; a handoff offers Show System Settings and the
 /// system's prompt while it is still available.
 /// Not now is offered throughout the attempt. Each press carries the revision and attempt it was
@@ -326,6 +327,7 @@ fn allow(
     let labels = [
         Text::ShortcutAllow,
         Text::GrantOpenSettings,
+        Text::GrantCheckAgain,
         Text::ShortcutShowSettings,
         Text::GrantAskMacos,
         Text::ShortcutNotNow,
@@ -335,7 +337,7 @@ fn allow(
         let Some(row) = row.get() else {
             return view().into_element();
         };
-        let [allow, settings, show, ask_macos, not_now] = labels.clone();
+        let [allow, settings, check, show, ask_macos, not_now] = labels.clone();
         let pressed = |how| {
             let ask = ask.clone();
             let visit = visit.clone();
@@ -351,8 +353,9 @@ fn allow(
         let open = row.open;
         let in_settings = matches!(open, Some((_, Open::Settings(_))));
         let primary = match open {
+            None if row.failed => Some((settings, How::Settings, false)),
             None if row.seen.access == Access::On => None,
-            None if row.failed || (row.seen.access == Access::Off && !row.prompt) => {
+            None if row.seen.access == Access::Off && !row.prompt => {
                 Some((settings, How::Settings, false))
             }
             None => Some((allow, How::Main, false)),
@@ -360,12 +363,17 @@ fn allow(
             Some(_) => None,
         };
         let dismiss = ask.clone();
+        let retry = ask.clone();
         view()
             .flex_row()
             .flex_wrap()
             .gap(px(8.0))
             .children(primary.map(|(label, how, disabled)| {
                 action_button(label, Kind::Primary, move || disabled).on_press(pressed(how))
+            }))
+            .children((open.is_none() && row.failed).then(|| {
+                action_button(check, Kind::Secondary, || false)
+                    .on_press(move || retry(GrantPress::Check))
             }))
             .children(in_settings.then(|| {
                 action_button(show, Kind::Primary, || false).on_press(pressed(How::Settings))
@@ -885,6 +893,7 @@ pub(super) mod tests {
         [
             "Allow Input Monitoring…",
             "Open Settings",
+            "Check again",
             "Show System Settings",
             "Ask macOS instead",
             "Not now",
@@ -968,7 +977,11 @@ pub(super) mod tests {
             },
         ] {
             let (mut core, items) = mount(lost(row));
-            assert_eq!(buttons(&items), [("Open Settings", false)], "{row:?}");
+            let mut expected = vec![("Open Settings", false)];
+            if row.failed {
+                expected.push(("Check again", false));
+            }
+            assert_eq!(buttons(&items), expected, "{row:?}");
             let button = control(&items, "Open Settings");
             assert!(core.component_event(button, EventKind::Press, &EventPayload::None));
             assert_eq!(
@@ -981,6 +994,47 @@ pub(super) mod tests {
                 }]
             );
         }
+    }
+
+    #[test]
+    fn a_failed_read_after_allowed_can_be_retried_from_shortcut() {
+        let mut grants = Grants::new(&[Grant::Keys]);
+        let unread = grants.row(Grant::Keys).expect("the unread row");
+        assert_eq!(
+            buttons(&mount(lost(unread)).1),
+            [("Allow Input Monitoring…", false)]
+        );
+        let [Effect::Read(Grant::Keys, first)] = grants.refresh()[..] else {
+            panic!("the first read");
+        };
+        grants.read(
+            Grant::Keys,
+            first,
+            Some(Seen {
+                access: Access::On,
+                offer: Offer::Settings,
+            }),
+            Page::Current,
+        );
+        let [Effect::Read(Grant::Keys, second)] = grants.refresh()[..] else {
+            panic!("the next read");
+        };
+        grants.read(Grant::Keys, second, None, Page::Current);
+        let row = grants.row(Grant::Keys).expect("the failed row");
+        assert_eq!(
+            row.seen.access,
+            Access::On,
+            "keep the last good observation"
+        );
+        let (mut core, items) = mount(lost(row));
+        assert_eq!(
+            buttons(&items),
+            [("Open Settings", false), ("Check again", false)]
+        );
+        assert_eq!(ASKS.take(), []);
+        let button = control(&items, "Check again");
+        assert!(core.component_event(button, EventKind::Press, &EventPayload::None));
+        assert_eq!(ASKS.take(), [GrantPress::Check]);
     }
 
     /// Each state draws its own buttons: none once the read is on, a disabled Allow with Not now

@@ -330,9 +330,11 @@ through each system's decoder and expects the same decisions.
 
 - **No prompt but the user's.** `arm` reads Input Monitoring with `CGPreflightListenEventAccess`
   and, without the grant, returns `NotGranted` before anything is made. The shortcut section shows
-  **Allow Input Monitoring…** while an alert may still be possible and **Open Settings** when the
-  alert is unavailable or the read failed. The press goes through the permissions machine and the
-  Mac's permissions backend (permissions.md, "The pump" and "The backend"). `IOHIDCheckAccess`
+  **Allow Input Monitoring…** before the first read or while an alert may still be possible, and
+  **Open Settings** when the alert is unavailable. A failed read offers **Open Settings** and
+  **Check again**, even after an earlier Allowed result. Check again only reads. The press goes
+  through the permissions machine and the Mac's permissions backend (permissions.md, "The pump"
+  and "The backend"). `IOHIDCheckAccess`
   reads whether macOS can ask, without prompting. Allow can call `CGRequestListenEventAccess`
   once or fall back to the Settings link; Open Settings only opens that link. The fixed Input
   Monitoring links live in shell-core's `platform/macos/privacy.rs`. A grant takes effect when
