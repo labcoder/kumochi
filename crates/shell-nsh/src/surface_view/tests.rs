@@ -109,6 +109,9 @@ fn a_chat_visit_retires_when_the_other_host_takes_the_shared_draft() {
     };
     assert_eq!(words, "lisbon", "the visit carries the field's words");
     assert_eq!(tasks.host(), current.host());
+    // Typing moves only the shared signal: the visit reads it untracked and stays.
+    state.tasks().search.set("lisb".into());
+    assert!(reports.is_empty(), "a keystroke restarts no visit");
     window.navigate(None, state, |n| n.choose(Tab::Chat, Intent::Roved));
     let Ok(NativeEvent::Chat(reopened, chat::Input::Enter)) = reports.try_recv() else {
         panic!("returning to Chat created a new visit");

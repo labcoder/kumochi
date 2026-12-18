@@ -736,17 +736,13 @@ impl Chat {
         match input {
             TasksInput::Enter(words) => {
                 m.tasks = Some(visit);
+                // Enter carries the field's words: read them now, dropping a search still waiting
+                // from typing, so the list read below is this one and not the one it replaces.
+                m.overview.search_at = None;
+                m.browse.search(&words);
                 m.browse.show();
                 m.requests = true;
                 m.overview.entered();
-                // A field's edit while no visit was current never reached Browse.
-                let asked = m.overview.search_at.as_ref().map_or_else(
-                    || m.browse.query().unwrap_or_default(),
-                    |(_, pending)| pending.trim(),
-                ) != words.trim();
-                if asked {
-                    due = Some(m.overview.search_later(words, now));
-                }
                 m.intend(Tab::Tasks);
             }
             _ if m.tasks.as_ref() != Some(&visit) => return None,

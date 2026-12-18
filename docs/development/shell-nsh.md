@@ -2360,7 +2360,9 @@ posted only when it differs from the last. It runs whether or not the tab shows,
 count does. The count is the brain's `needs_you`, so sleeping tasks never count; none shows no chip,
 and the tab's accessible name says "Tasks, n need you". A typed search is read once typing rests
 for 150 ms (a pump wake); until then the list and its rows stay as they were, and only then does
-`Threads::search` clear them for the new read.
+`Threads::search` clear them for the new read. Enter carries the field's words: it drops a search
+still waiting and searches the entered words at once, so the list read on entry is the one the
+field shows, trimmed.
 
 A card's time is read against `Cards::shown_ms`, the projection's clock. The candidate page carries
 the time last told, so an unchanged page compares equal without a copy; only a change, or a visit
