@@ -605,8 +605,11 @@ Settings is drawn as Paper lays it out, from five more:
   control on the right, 10 points above and below, and a `border` divider below. Notes are
   `caption`, Paper's muted 12/16 (`text-caption`). The row makes the control with the notes'
   ref. A switch or dropdown the notes are about points `accessibility_described_by` at it, so
-  screen readers read the notes after the control's name. `ui::setting::title` is a section's
-  heading, at Paper's 20/26 (`text-heading`).
+  screen readers read the notes after the control's name. `ui::setting::wrapping_row` is the
+  same row for a wide control in a narrow host: when the label column would fall below 160
+  points, as General's 280-point help box does at the panel's width, the control takes its own
+  line under the label instead of fragmenting its title and notes. `ui::setting::title` is a
+  section's heading, at Paper's 20/26 (`text-heading`).
 - `ui::switch::switch` for a setting that is on or off: a 36 × 20 track that fills with `primary`
   while the thumb slides to its end, without the slide under reduced motion.
 - `ui::dropdown::dropdown` for one of a list: NativeShell's `select` behind an outlined trigger
