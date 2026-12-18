@@ -431,7 +431,8 @@ impl Header {
         });
         let listing = computed(move || navigation.get().tab() == Tab::Tasks);
         let cards = tasks.cards;
-        // Read on each admission, never memoized: a host's cells change with no signal.
+        // Read again at each admission: a host's cells change with no signal, but admission is
+        // one, so the memo `visits` keeps over this is re-read when they change.
         let host = Rc::new(host);
         let on = move |shows: Memo<bool>| {
             let host = Rc::clone(&host);
