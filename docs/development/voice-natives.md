@@ -79,13 +79,19 @@ The test-only `platform::sherpa::arm64_fixture` exercises the pinned sherpa/ORT 
 starting a worker, creating a recognizer or opening a microphone. It reads the two arm64
 libraries extracted from `sherpa-onnx-v2.0.1-osx-arm64-shared-lib.tar.bz2` from the same v2.0.1
 release. The archive SHA-256 is
-`e2d57ad9c83803d6c48f259caa66e44879bd4c4724c61f0d51a277b411bffb1d`. The fixture checks each
-library's own byte count and SHA-256 while copying into a fresh private APFS directory. It
+`e2d57ad9c83803d6c48f259caa66e44879bd4c4724c61f0d51a277b411bffb1d`. The fixture uses the two
+upstream `protocol::voice::mac_arm64` pins, separate from the Windows manifests. It checks each
+library's byte count and SHA-256 while copying into a fresh private APFS directory. It
 checks the sealed files before loading the staged paths, ONNX Runtime first, then checks the
 pathnames reported for both exports. A nonprivate stage parent or same-size library with the
 wrong hash must refuse.
 The normal arm64 Mac CI runs those two refusal tests with local scratch and synthetic bytes.
 It does not need the vendor archive or run the native load.
+
+The same protocol module owns a data-only record for the libraries' future signed byte sizes
+and hashes. It has a versioned header and exactly two fixed slots, ONNX Runtime then sherpa-onnx,
+without paths. The codec does not authenticate files; there is no signed loader or packager
+using the record yet, and it is not part of the speech wire.
 
 With the pins already extracted, build the brain test binary with
 `cargo test --locked --offline -p kumochi-brain --lib --no-run`. Run the reported executable
