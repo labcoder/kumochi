@@ -2781,6 +2781,89 @@ fn general_shows_paper_s_rows_with_both_names_as_fields() {
     assert_eq!(&*position, "Top center");
 }
 
+/// General's help box keeps its title and hint readable: the 520-point panel stacks the box
+/// under them, a wide window keeps it beside them and inside the row's right edge.
+#[test]
+fn general_stacks_the_help_box_only_in_the_compact_panel() {
+    let frame = |items: &[MountItem], node| {
+        items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Frame { id, frame } if *id == node => Some(*frame),
+                _ => None,
+            })
+            .expect("laid out")
+    };
+    let parent = |items: &[MountItem], node| {
+        items.iter().rev().find_map(|item| match item {
+            MountItem::Insert { parent, child, .. } if *child == node => Some(*parent),
+            _ => None,
+        })
+    };
+    for (extent, stacked) in [
+        (size(px(520.0), px(600.0)), true),
+        (size(px(920.0), px(720.0)), false),
+    ] {
+        let (mut core, mut items) = mount_at::<MountedPanel<true>>(Os::Windows, extent, 1.0);
+        activate_tab(&mut core, tab_node(&items, "Settings"));
+        items.extend(core.commit().expect("Settings opened").items);
+        activate_tab(&mut core, tab_node(&items, "General"));
+        items.extend(core.commit().expect("General opened").items);
+        let text = |prefix: &str| {
+            items
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::Text { id, text, .. } if text.text.starts_with(prefix) => Some(*id),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no text starting {prefix:?}"))
+        };
+        let help = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Input { id, config } if config.multiline => Some(*id),
+                _ => None,
+            })
+            .expect("the help box");
+        let (label_id, hint_id) = (text("How "), text("Anything you want "));
+        let (label, hint, field) = (
+            frame(&items, label_id),
+            frame(&items, hint_id),
+            frame(&items, help),
+        );
+        assert!(
+            label.size.width >= Points(200.0) && hint.size.width >= Points(200.0),
+            "the title {label:?} and hint {hint:?} are squeezed in {extent:?}"
+        );
+        let (label_top, hint_top, field_top) = (
+            top(&items, label_id),
+            top(&items, hint_id),
+            top(&items, help),
+        );
+        if stacked {
+            assert!(
+                field_top >= hint_top + hint.size.height.0,
+                "the help box {field:?} should sit under the hint in {extent:?}"
+            );
+        } else {
+            assert!(
+                field_top < label_top + label.size.height.0
+                    && label_top < field_top + field.size.height.0,
+                "the help box {field:?} should share the title's line in {extent:?}"
+            );
+            let wrapper = parent(&items, help).expect("the help box's lane");
+            let row = parent(&items, wrapper).expect("the help box's row");
+            let right = frame(&items, wrapper).origin.x.0 + field.origin.x.0 + field.size.width.0;
+            assert!(
+                right <= frame(&items, row).size.width.0,
+                "the help box ends at {right} outside its row in {extent:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_custom_bar_position_can_be_replaced_by_its_nearest_named_anchor() {
     for custom in [true, false] {

@@ -23,7 +23,7 @@ use crate::platform::{Login as _, LoginState, LoginWords, Os};
 use crate::ui::button::{Kind, action, action_with_focus};
 use crate::ui::control::focus_ring;
 use crate::ui::dropdown::dropdown;
-use crate::ui::setting::{row, title};
+use crate::ui::setting::{row, title, wrapping_row};
 use crate::ui::switch::switch;
 use crate::ui::text::caption;
 use crate::ui::theme::{LiveAppearance, text_input};
@@ -356,7 +356,7 @@ fn help(
         );
     let change = press.clone();
     let submit = press;
-    row(label, notes, move |notes| {
+    wrapping_row(label, notes, move |notes| {
         text_input()
             .label(label)
             .multiline(true)
