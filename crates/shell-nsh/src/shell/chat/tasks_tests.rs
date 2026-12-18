@@ -36,6 +36,20 @@ pub(super) fn list(request: u32) -> DataToBrain {
     }
 }
 
+/// The Tasks page reads `sent` holds, as (request, words searched, seek): the page redacts its
+/// words in Debug, so tests read them out here.
+fn task_reads(sent: &Receiver<DataToBrain>) -> Vec<(u32, Option<String>, TaskSeek)> {
+    (reads(sent).into_iter())
+        .map(|frame| match frame {
+            DataToBrain::PageRequest {
+                request,
+                page: PageOf::Tasks { search, seek },
+            } => (request, search, seek),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
 #[test]
 fn the_tasks_tab_reads_the_list_while_shown_and_its_replies_are_credited() {
     let (link, sent) = LinkHandle::recording();
@@ -1364,19 +1378,14 @@ fn words_committed_while_no_visit_was_current_are_searched_once_the_tab_is_enter
     let entered = TasksInput::Enter(" lisbon ".into());
     let _ = shell.native(NativeEvent::Tasks(back, entered), at);
     shell.chat_settle(at);
-    assert_eq!(reads(&sent), [list(2)], "the visit reads the list it shows");
+    assert_eq!(
+        task_reads(&sent),
+        [(2, Some("lisbon".into()), TaskSeek::First)],
+        "the visit reads the list it shows, for the words it carries, trimmed"
+    );
     listed(&mut shell, 2, vec![task(2, TaskState::Done, wall_ms())]);
     let _ = cards_posted(&mut shell, at + SEARCH_DELAY);
-    assert_eq!(
-        reads(&sent),
-        [DataToBrain::PageRequest {
-            request: 3,
-            page: PageOf::Tasks {
-                search: Some("lisbon".into()),
-                seek: TaskSeek::First,
-            },
-        }]
-    );
+    assert_eq!(task_reads(&sent), [], "nothing searches again at the delay");
 }
 
 #[test]
@@ -1403,6 +1412,29 @@ fn an_enter_with_the_words_searched_or_pending_searches_nothing_again() {
         at,
     );
     assert_eq!(search_wakes(&mut shell), 0, "already pending");
+}
+
+/// Enter carries the field's words: a search still pending from typing is read at once for the
+/// entered words, so the visit never reads the old list, and nothing searches again at the delay.
+/// Mutation: show the old list and let the pending search win later.
+#[test]
+fn an_enter_carries_its_words_so_the_old_list_is_never_read() {
+    let (mut shell, visit, sent) = tasks_shown();
+    listed(&mut shell, 1, vec![task(2, TaskState::Done, wall_ms())]);
+    drop(cards_posted(&mut shell, Instant::now()));
+    let at = Instant::now();
+    let typed = TasksInput::Search("porto".into());
+    let _ = shell.native(NativeEvent::Tasks(visit.clone(), typed), at);
+    let entered = TasksInput::Enter("porto".into());
+    let _ = shell.native(NativeEvent::Tasks(visit, entered), at);
+    shell.chat_settle(at);
+    assert_eq!(
+        task_reads(&sent),
+        [(2, Some("porto".into()), TaskSeek::First)],
+        "the one read is for the entered words"
+    );
+    let _ = cards_posted(&mut shell, at + SEARCH_DELAY);
+    assert_eq!(task_reads(&sent), [], "nothing searches again at the delay");
 }
 
 /// The tab listing task 3 (Needs you) and task 4 (Done just now), whose controls the test reads.
