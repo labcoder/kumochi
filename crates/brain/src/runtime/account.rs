@@ -16,7 +16,7 @@ use kumochi_protocol::message::{
     AccountOp, AccountRecovery, AccountView, Action, ConnectionKind, ControlToShell, DataToShell,
     ErrorKey, ModelInfo, ModelSlug, PlanState, ScreenHolds, ScreenOff, SettingsOp, UserError,
 };
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
 use zeroize::Zeroizing;
@@ -154,6 +154,7 @@ struct Catalog {
     /// Moves whenever the account stops being usable; a read started before is dropped.
     epoch: u64,
     usable: bool,
+    stopped: bool,
     /// The read out, while it waits for the bearer, its client or the answer.
     read: Option<AbortHandle>,
     /// The last successful read, cleared as a unit when the account stops being usable.
@@ -186,6 +187,7 @@ impl Catalog {
         reason = "one predicate drives both the usability edge and the retained flag"
     )]
     fn set_usable(&mut self, usable: bool) {
+        let usable = usable && !self.stopped;
         if self.usable && !usable {
             self.epoch += 1;
             self.cancel();
@@ -232,7 +234,6 @@ pub(crate) struct Accounts {
     events: mpsc::UnboundedReceiver<Input>,
     /// The live attempt; dropping it fences the opener and aborts the listener.
     listener: Option<Listening>,
-    erase_revoke_until: watch::Sender<Option<Instant>>,
     pub(super) net: Net,
     /// Callers waiting for the bearer, by ticket.
     tickets: HashMap<u64, oneshot::Sender<Access>>,
@@ -361,7 +362,6 @@ impl Accounts {
             events_tx,
             events,
             listener: None,
-            erase_revoke_until: watch::Sender::new(None),
             net,
             tickets: HashMap::new(),
             next_ticket: 0,
@@ -417,8 +417,11 @@ impl Accounts {
         &self.state.gate
     }
 
-    pub(super) fn bound_erase_revocation(&self, until: Instant) {
-        self.erase_revoke_until.send_replace(Some(until));
+    pub(super) fn retire_after_erase(&mut self) {
+        self.state.retire_sign_in_after_erase();
+        drop(self.listener.take());
+        self.catalog.stopped = true;
+        self.catalog.set_usable(false);
     }
 
     #[cfg_attr(
@@ -845,7 +848,6 @@ impl Accounts {
                     self.oauth.backoff,
                     Arc::clone(&self.net.http),
                     self.events_tx.clone(),
-                    self.erase_revoke_until.subscribe(),
                 ))),
                 // Never aborted: the old token may already have rotated.
                 Effect::Refresh {
@@ -1261,37 +1263,14 @@ async fn revoke_task(
     backoff: [Duration; 2],
     http: HttpFactory,
     events: mpsc::UnboundedSender<Input>,
-    mut erase_cutoff: watch::Receiver<Option<Instant>>,
 ) {
     if !opened.may_revoke() {
         events.send(Input::Revoked(Vec::new())).ok();
         return;
     }
-    let deadline = erase_cutoff
-        .borrow()
-        .map_or(deadline, |until| until.min(deadline));
-    let erase_expired = async {
-        let cut = erase_cutoff
-            .wait_for(Option::is_some)
-            .await
-            .ok()
-            .and_then(|until| *until);
-        if let Some(cut) = cut {
-            tokio::time::sleep_until(cut).await;
-        } else {
-            std::future::pending::<()>().await;
-        }
-    };
-    let revoke = async {
-        match account_http(http, deadline, std::future::pending()).await {
-            Ok(http) if opened.may_revoke() => revoke(&http, entries, deadline, backoff).await,
-            _ => Vec::new(),
-        }
-    };
-    let confirmed = tokio::select! {
-        biased;
-        () = erase_expired => Vec::new(),
-        confirmed = revoke => confirmed,
+    let confirmed = match account_http(http, deadline, std::future::pending()).await {
+        Ok(http) if opened.may_revoke() => revoke(&http, entries, deadline, backoff).await,
+        _ => Vec::new(),
     };
     events.send(Input::Revoked(confirmed)).ok();
 }

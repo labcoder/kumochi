@@ -824,7 +824,7 @@ flowchart TD
     P --> D[Delete every other entry in the local and roaming folders]
     C -- remains --> D
     D --> E{A pass found nothing to delete?}
-    E -- yes, nothing left --> F[Remove .confirmed, .pending, then .proved] --> S
+    E -- yes, nothing left --> F[Remove .pending, then .proved] --> S
     E -- no --> G[Markers stay: Remaining reported, retried at the next start]
 ```
 
@@ -851,9 +851,7 @@ name, the proof with its count when there is one, so a stop at any point leaves 
 choice owed. The settings file is never kept or read again after that; removing is never turned
 back into keeping.
 
-`erase-remote.confirmed`, made by the brain that accepted the erase once every remote sign-out
-confirmed, outlives an incomplete attempt, so an erase that takes several starts still reports
-them confirmed. It goes first once the erase is complete, so it never vouches for a later one.
+Any old `erase-remote.confirmed` file is removed as ordinary profile data, not read as proof.
 After an empty pass with durable credential proof, maintenance keeps the model choice and count
 in memory until all marker removals are durable. If the last unlink succeeds but its flush fails,
 Try again finishes those removals without opening the vault or repeating the sweep. Missing

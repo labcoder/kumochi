@@ -6,7 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::panic::{self, AssertUnwindSafe};
 
-use kumochi_protocol::constants::{CLAUDE_CODE_DELETING, CLAUDE_CODE_SIGN_IN, SHELL_LOCK};
+use kumochi_protocol::constants::{CLAUDE_CODE_DELETING, SHELL_LOCK};
 
 use super::*;
 use crate::connections::authority;
@@ -1379,14 +1379,13 @@ fn choosing_removal_leaves_one_choice_with_the_proof_s_count() {
     assert_eq!(markers, [REMOVE_PROVED]);
 }
 
-/// The sign-outs' confirmation outlives an attempt that left something, so an erase that takes
-/// two starts still reports them confirmed, and goes with the markers once the erase is complete.
 #[test]
 #[cfg(windows)]
-fn the_remote_confirmation_outlives_an_incomplete_attempt() {
-    let fixture = profile_in_use("erase-remote-confirmed");
+fn a_legacy_remote_marker_is_removed_even_when_history_still_owes_a_retry() {
+    let fixture = profile_in_use("erase-legacy-remote-marker");
     mark(&fixture.local, Models::Remove).expect("owed");
-    confirm_remote(&fixture.lock).expect("confirmed");
+    let legacy = fixture.local.join("erase-remote.confirmed");
+    fs::write(&legacy, []).expect("an earlier build's confirmation");
     let held = OpenOptions::new()
         .read(true)
         .share_mode(0)
@@ -1394,14 +1393,11 @@ fn the_remote_confirmation_outlives_an_incomplete_attempt() {
         .expect("a reader that shares nothing");
 
     assert!(erase(&fixture).contains(Category::History));
-    assert!(
-        remote_confirmed(&fixture.lock),
-        "the next start reports them confirmed"
-    );
+    assert!(!legacy.exists(), "the old marker is ordinary profile data");
+    assert!(matches!(owed(&fixture.local), Ok(Some(owed)) if owed.models == Models::Remove));
 
     drop(held);
     assert_eq!(erase(&fixture), Remaining::default());
-    assert!(!remote_confirmed(&fixture.lock));
     assert_eq!(names(&fixture.local), [CLAUDE_CODE_LOCK, SESSION_LOCK]);
 }
 
@@ -1471,11 +1467,11 @@ fn a_claude_lock_with_something_in_it_is_claudes_data() {
     }
 }
 
-/// The record that the profile asked for a Claude Code sign-in goes only with Claude Code's data.
+/// An earlier build's sign-in record still goes with Claude Code's data.
 #[test]
 fn claude_codes_sign_in_marker_is_claudes_data() {
     let fixture = profile_in_use("erase-claude-sign-in-marker");
-    let marker = fixture.local.join(CLAUDE_CODE_SIGN_IN);
+    let marker = fixture.local.join("claude-code.sign-in");
     fs::write(&marker, b"").expect("the marker");
     let lane =
         SessionLock::try_acquire(&fixture.local.join(CLAUDE_CODE_LOCK)).expect("a live lane");

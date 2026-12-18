@@ -749,7 +749,6 @@ texts! {
     EraseMaintBusy => "erase-maint-busy",
     EraseOpening => "erase-opening",
     EraseComplete => "erase-complete",
-    EraseCompleteUnconfirmed => "erase-complete-unconfirmed",
     ClearChatTitle => "clear-chat-title",
     ClearChatOpen => "clear-chat-open",
     ClearChatHelp => "clear-chat-help",

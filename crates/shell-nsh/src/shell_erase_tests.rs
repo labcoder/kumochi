@@ -290,12 +290,7 @@ fn the_erase_receipt_belongs_to_the_first_visit_to_language() {
         (
             false,
             3,
-            vec![
-                format!(
-                    "{COMPLETE} Not all provider sign-outs were confirmed. You can check your sessions with your providers."
-                ),
-                catalog().erase_others_left(3),
-            ],
+            vec![COMPLETE.to_owned(), catalog().erase_others_left(3)],
         ),
     ] {
         let mut shell = Shell::new(LinkHandle::detached());
@@ -335,10 +330,7 @@ fn the_erase_receipt_belongs_to_the_first_visit_to_language() {
             press(&mut shell, Press::Close { window });
             press(&mut shell, Press::Unshown { window });
         }
-        let expected = Some(Notice {
-            remote_confirmed,
-            others,
-        });
+        let expected = Some(Notice { others });
         assert_eq!(shell.screen.welcome.notice, expected);
         assert_eq!(mounted_erase_receipt(&shell.screen), lines);
         let welcome_window = shell.screen.window;
@@ -380,13 +372,7 @@ fn finish_later_while_offline_spends_the_receipt_without_finishing() {
     });
     shell.apply(fresh(1));
     shell.erase_screen();
-    assert_eq!(
-        shell.screen.welcome.notice,
-        Some(Notice {
-            remote_confirmed: false,
-            others: 0
-        })
-    );
+    assert_eq!(shell.screen.welcome.notice, Some(Notice { others: 0 }));
     sent(&heard);
     shell.apply(LinkEvent::State(LinkState::Reconnecting));
     close(&mut shell);

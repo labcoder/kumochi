@@ -2539,7 +2539,9 @@ posts `TasksInput::Open(Open)`. The pump keeps that intent in `Pump.open`; `Runs
 target. shell-core's `tasks::apply` makes the target follow the tab and the intent, and is called on
 each Tasks visit's Enter and Leave (a hidden panel leaves) and on each `Open`. It compares
 `runs.target()` first, because `select_thread` and `back_to_kumo` each cancel a hold and forget held
-texts. `tasks::reconcile` then runs in every `tasks_settle` while the tab shows, so a link event
+texts. A cancelled hold leaves its one gesture cancel owed (`Runs::pending_hold_cancel`);
+`Shell::retarget` finishes it through Voice before the rest of the event runs, so the selection
+that moved the target can also send. `tasks::reconcile` then runs in every `tasks_settle` while the tab shows, so a link event
 that moved the target (a new task named on its first `RunState`, a refusal back to New) moves the
 intent with it, and Browse's `select` runs only when the open thread changes. Neither runs while
 the target is lent (`Model::lent`: a card's reply, or Carry on from Kumo's chat); its release
@@ -2657,7 +2659,8 @@ waiting in Tasks." with **Carry on** (`Chat::stopped_row`, drawn by `chat_view/r
   it reads none. Only the first page is read, so a task past it reads unnamed.
 - **Carry on** is named "Carry on <task>" for a screen reader when the task is named. Its press
   hands the focus to the box and posts `chat::Input::CarryOn(event)`. The pump lends input's
-  target to the task (`Model::lent`, the lend a Needs you card's reply uses), then pins and sends
+  target to the task (`Shell::lend_task`, the lend a Needs you card's reply uses), finishing the
+  hold that switch cancels before the press is dispatched, then pins and sends
   "Carry on." as the open task's Carry on does, asking first while another task works. A hold
   while it is lent goes to the task, as for a card's reply, but the conversation stays Kumo's:
   `on_task` shows Browse's task only while input is its own, so a task left open in Tasks doesn't
@@ -3256,6 +3259,11 @@ applies each call's steps at once.
   owner holds no hold for that gesture (a refusal, a failure or an end), the pump gives it back
   once: `Next::TalkEscape(g)`, then `Keys::release_talk` on the UI thread, which lets it go only
   while that gesture's keys still hold it, so a newer hold keeps its own.
+- **A selection's hold.** A Tasks intent or a lend that changes input's target retires the hold
+  in `Runs` and owes one gesture cancel. `Shell::retarget` finishes it once the chat borrow drops:
+  `Shell::retire_selected_hold` revokes only that gesture, ends it through the owner, and drains
+  exactly its cancel; a cancel that can't queue ends the pair. A refused selection leaves the
+  hold alone.
 - **A host that can't hear.** `Settings::hold_to_talk_notice` takes the host's `VoiceModels`
   (`Host::VOICE_MODELS`) and asks it before the setting or the brain's model state, since neither
   can change it. A host with no speech input, the Mac until its speech worker lands, refuses

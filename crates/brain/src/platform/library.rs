@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, Read as _};
 
 use sha2::{Digest as _, Sha256};
 
@@ -29,7 +29,7 @@ pub(crate) fn check_pin(
     file: &mut File,
     bytes: u64,
     sha256: &str,
-    mut copy: Option<&mut File>,
+    mut copy: Option<&mut dyn io::Write>,
 ) -> Result<(), PinError> {
     if file.metadata().map_err(|_| PinError::Io)?.len() != bytes {
         return Err(PinError::Mismatch);

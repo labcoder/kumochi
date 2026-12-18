@@ -130,9 +130,7 @@ A Console or API-key sign-in chosen in Claude Code's window also works.
 Kumochi points Claude Code's sign-in stores at its own Claude Code folder, and Disconnect removes
 that folder. Some Claude Code versions keep a sign-in in Windows Credential Manager instead,
 which Disconnect doesn't remove. Disconnect never signs out with Anthropic, and an API key Claude
-Code created stays valid in the Console until you delete it there. Once Kumochi has asked Claude
-Code to sign in, or found it signed in, **Delete everything** reports that not every provider
-sign-out was confirmed.
+Code created stays valid in the Console until you delete it there.
 
 Sign-in stops after five minutes. **Cancel** stops it sooner; if a sign-in was already saved,
 Cancel does not sign it out. **Disconnect Claude Code** asks for confirmation and removes
@@ -211,22 +209,22 @@ Old copies may stay on this computer until cleanup can run.
 **Delete everything** removes this profile's chats, tasks, saved connections, settings and logs
 from this computer. It's in Settings → Privacy → **Your data**: choose **Delete…**. The
 confirmation asks first, with Cancel selected. **Also remove downloaded voice models** starts
-unchecked, which keeps fully installed voice models. Kumochi then tries to sign out with the
-providers that support it and restarts into a window that shows the deletion. You can't use the
-profile until deletion finishes. Closing that window, Alt+F4 included, quits Kumochi; the
-deletion continues the next time you open Kumochi. If it can't finish, the window lists what's
-still to clear and offers **Try again**.
+unchecked, which keeps fully installed voice models. Kumochi restarts into a window that shows
+the deletion. You can't use the profile until deletion finishes. Closing that window, Alt+F4
+included, quits Kumochi; the deletion continues the next time you open Kumochi. If it can't
+finish, the window lists what's still to clear and offers **Try again**.
 
 When it's done, Welcome's first step opens with a receipt: "This profile's local data was
-deleted." If a provider's sign-out wasn't confirmed, the receipt says so, and you can check your
+deleted." To sign out of a provider yourself, use its portal to review or end your
 sessions with that provider. If saved sign-ins that this profile didn't create were left in
 Windows Credential Manager or the macOS Keychain, it also says how many
 ([below](#if-delete-everything-leaves-connections-behind)).
 
 Delete everything doesn't remove what you already sent to a provider, issues filed on GitHub,
-files you saved outside Kumochi's folders, or your provider accounts and API keys. A Claude Code
-sign-in that some Claude Code versions keep in Credential Manager stays, and so do files Claude
-Code wrote in your own folders (see [Claude Code](#claude-code)).
+files you saved outside Kumochi's folders, or your provider accounts and API keys. It doesn't sign
+out with providers or revoke keys; manage those keys with their providers. A Claude Code sign-in
+that some versions keep in Credential Manager stays, and so do files Claude Code wrote in your own
+folders (see [Claude Code](#claude-code)).
 
 Downloaded voice models can be kept only while the settings file can be read, since it lists
 them. If it can't, a request to keep them changes nothing and Kumochi says so; reopen Kumochi and

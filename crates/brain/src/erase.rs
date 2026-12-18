@@ -35,10 +35,6 @@ const KEEP_PROVED: &str = "erase-keep-models.proved";
 const REMOVE_PROVED: &str = "erase-remove-models.proved";
 const REMOVE_PROOF_STAGE: &str = "erase-remove-models.proof-stage";
 const MARKERS: [&str; 4] = [KEEP_PENDING, REMOVE_PENDING, KEEP_PROVED, REMOVE_PROVED];
-/// Made by the brain that accepted the erase once every remote sign-out confirmed; absent after a
-/// crash or a timeout, so the next start reports them unconfirmed. It outlives an incomplete
-/// attempt and goes first once the erase is complete, so it never vouches for a later erase.
-const REMOTE_CONFIRMED: &str = "erase-remote.confirmed";
 /// How long a file another process still holds may take to lose its name [guess]. It bounds
 /// when another pass starts, not one slow call.
 const SETTLE: Duration = Duration::from_secs(2);
@@ -201,7 +197,7 @@ pub(crate) fn mark(local: &Path, models: Models) -> Result<(), Untrusted> {
 
 /// Records consent for the profile that the running brain holds.
 pub(crate) fn mark_profile(profile: &SessionLock, models: Models) -> Result<(), Untrusted> {
-    write_profile_marker(profile, models.pending())
+    EraseFiles(profile).mark_len(models.pending(), 0)
 }
 
 /// Reads the same profile [`mark_profile`] writes, including after a failed write.
@@ -209,26 +205,6 @@ pub(crate) fn owed_profile(profile: &SessionLock) -> Result<Option<Owed>, Untrus
     profile
         .custody()
         .map_or_else(|| owed(profile.data_dir()), owed_held)
-}
-
-/// Records that every remote sign-out of an accepted erase was confirmed.
-///
-/// # Errors
-/// The marker's refusal; the next start then reports the sign-outs unconfirmed.
-pub(crate) fn confirm_remote(profile: &SessionLock) -> Result<(), Untrusted> {
-    write_profile_marker(profile, REMOTE_CONFIRMED)
-}
-
-fn write_profile_marker(profile: &SessionLock, name: &str) -> Result<(), Untrusted> {
-    EraseFiles(profile).mark_len(name, 0)
-}
-
-/// Whether the brain that accepted the owed erase confirmed its remote sign-outs. Read before
-/// [`run`], which deletes the record with everything else.
-pub(crate) fn remote_confirmed(profile: &SessionLock) -> bool {
-    let files = EraseFiles(profile);
-    files.hold_folder(files.local()).is_ok()
-        && matches!(files.marker_len(REMOTE_CONFIRMED), Ok(Some(_)))
 }
 
 /// Proof from this maintenance run that only marker removal remains. A final unlink can
@@ -274,7 +250,7 @@ impl Finalization {
         mut remove: impl FnMut(&str) -> Result<(), Untrusted>,
     ) -> Result<u32, Remaining> {
         let (models, others) = self.0.expect("the completed sweep left a proof");
-        for name in [REMOTE_CONFIRMED, models.pending(), models.proved()] {
+        for name in [models.pending(), models.proved()] {
             if remove(name).is_err() {
                 return Err(left(Category::Other));
             }
@@ -629,7 +605,7 @@ fn keep_bookkeeping(
     name: &str,
     rules: &Rules<'_>,
 ) -> Result<bool, Untrusted> {
-    for expected in [SESSION_LOCK, REMOTE_CONFIRMED]
+    for expected in [SESSION_LOCK]
         .into_iter()
         .chain(MARKERS)
         .chain(rules.empty_claude_lock.then_some(CLAUDE_CODE_LOCK))

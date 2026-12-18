@@ -130,7 +130,6 @@ pub enum Maintenance {
 /// An erase that finished before this ordinary profile opened: told once, on Welcome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Notice {
-    pub remote_confirmed: bool,
     /// Other profiles' credentials left untouched in the store.
     pub others: u32,
 }
@@ -151,7 +150,7 @@ pub enum EraseUpdate {
     /// An erase finished: a handover on maintenance's connection, else a notice. `others` other
     /// profiles' credentials are still in the store, untouched; their words are
     /// [`crate::strings::Strings::erase_others_left`].
-    Complete { remote_confirmed: bool, others: u32 },
+    Complete { others: u32 },
     /// Nothing was erased: an older build made this profile, so it can't be. Its words are
     /// [`crate::strings::Text::EraseTooOld`]. Another erase needs another connection.
     TooOld,
@@ -169,13 +168,7 @@ impl From<EraseState> for EraseUpdate {
             EraseState::Restarting => Self::Restarting,
             EraseState::Erasing => Self::Erasing,
             EraseState::Incomplete { remaining } => Self::Incomplete(remaining),
-            EraseState::Complete {
-                remote_confirmed,
-                others,
-            } => Self::Complete {
-                remote_confirmed,
-                others,
-            },
+            EraseState::Complete { others, .. } => Self::Complete { others },
             EraseState::TooOld => Self::TooOld,
             EraseState::SettingsUnreadable => Self::SettingsUnreadable,
         }
@@ -343,15 +336,9 @@ impl Runs {
                         Offer::Retry(erase.offers),
                     )
                 }
-                EraseState::Complete {
-                    remote_confirmed,
-                    others,
-                } => {
+                EraseState::Complete { others, .. } => {
                     if !matches!(erase.notice, Receipt::Spent) {
-                        erase.notice = Receipt::Opening(Notice {
-                            remote_confirmed,
-                            others,
-                        });
+                        erase.notice = Receipt::Opening(Notice { others });
                     }
                     (Maintenance::Opening, Offer::None)
                 }
@@ -373,21 +360,12 @@ impl Runs {
             return Some(state.into());
         }
         let refusal = match (request, state) {
-            (
-                None,
-                EraseState::Complete {
-                    remote_confirmed,
-                    others,
-                },
-            ) => {
+            (None, EraseState::Complete { others, .. }) => {
                 if matches!(erase.notice, Receipt::Spent) {
                     return None;
                 }
                 if !matches!(erase.notice, Receipt::Opening(_)) {
-                    erase.notice = Receipt::Ready(Notice {
-                        remote_confirmed,
-                        others,
-                    });
+                    erase.notice = Receipt::Ready(Notice { others });
                 }
                 return Some(state.into());
             }

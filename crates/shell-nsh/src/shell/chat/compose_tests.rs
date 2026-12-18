@@ -3,7 +3,7 @@
 
 use async_channel::Receiver;
 use kumochi_protocol::message::{
-    ControlToBrain, DataToBrain, DataToShell, Deleted, DockPosition, EventId, PageEvent,
+    ControlToBrain, DataToBrain, DataToShell, Deleted, DockPosition, EventId, GestureId, PageEvent,
     PageEventKind, PageOf, Phase, RepeatHow, RunId, RunOrigin, ScreenChoice, TaskFact, TaskRun,
     TaskRunOutcome, TaskState, ThreadId, ThreadKind, ThreadRow, WorkingTask,
 };
@@ -22,6 +22,7 @@ use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose::{Asking, Composer, Input, Told, Trailing};
 use crate::platform::shell::chat::pick::{ChipShown, ModelShown};
 use crate::platform::shell::chat::{self, Host, Visit};
+use crate::platform::shell::hold::tests as hold_tests;
 use crate::words::catalog;
 use kumochi_shell_core::escape::SpeechEscapeOwner;
 
@@ -2167,6 +2168,56 @@ fn carry_on_from_kumos_note_lends_the_task_once_and_returns_input_when_named() {
         "carried on, only the first sentence stays"
     );
     assert_eq!(chat.note_refused(), None, "the press it refused went");
+}
+
+/// Carry on from Kumo's note while a hold of Kumo's box thinks: the selection retires the hold
+/// once, through Voice, before the turn is sent, so the turn goes in the same event.
+#[test]
+fn carry_on_from_kumos_note_retires_the_thinking_hold_before_submitting() {
+    let mut chat = chat_open();
+    chat.noted();
+    assert!(chat.listed(&[stopped_row("Pricing notes", STOPPED.1)]));
+    hold_tests::thinking_in_chat(&mut chat.shell);
+    assert!(chat.note().1);
+    chat.carry_on();
+    assert_eq!(
+        chat.turns(),
+        [DataToBrain::TextSubmit {
+            turn: 1,
+            screen: ScreenChoice::None,
+            thread: Some(STOPPED.0),
+            text: "Carry on.".into(),
+        }]
+    );
+    assert_eq!(chat.target(), Target::Task(STOPPED.0));
+    hold_tests::assert_chat_hold_retired(&chat.shell, &chat.controls);
+}
+
+/// Carry on whose task holds a delete slot is refused: the thinking hold stays Voice's with no
+/// cancel, until its run answers.
+#[test]
+fn a_refused_carry_on_preserves_the_thinking_hold_until_answering() {
+    let mut chat = chat_open();
+    chat.noted();
+    assert!(chat.listed(&[stopped_row("Pricing notes", STOPPED.1)]));
+    assert!(chat.shell.chat.runs_mut().confirm_delete(STOPPED.0));
+    hold_tests::thinking_in_chat(&mut chat.shell);
+    chat.carry_on();
+    assert_eq!(chat.turns(), []);
+    assert!(chat.shell.hold.state.owns(GestureId(1)));
+    assert_eq!(hold_tests::gesture_cancels(&chat.controls), []);
+    let _ = chat.shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(5),
+        thread: ThreadId(1),
+        phase: Phase::Answering,
+        error: None,
+        origin: Some(RunOrigin::Hold {
+            gesture: GestureId(1),
+        }),
+    });
+    assert!(!chat.shell.hold.state.owns(GestureId(1)));
+    assert_eq!(hold_tests::gesture_cancels(&chat.controls), []);
 }
 
 /// A Carry on from Kumo's note that can't go, pressed again while the first goes, says why on
