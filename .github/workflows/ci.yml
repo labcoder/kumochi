@@ -126,7 +126,7 @@ jobs:
           $baseline = @()
           if ($env:BASE) { $baseline = @('--base', $env:BASE) }
           cargo xtask check-platform-cfg @baseline
-      - run: cargo clippy -p kumochi-shell-core --lib --locked -- -D warnings
+      - run: cargo clippy -p kumochi-attach-seal -p kumochi-shell-core --lib --locked -- -D warnings
         if: steps.select.outputs.full == 'true'
       - run: cargo clippy --workspace --exclude kumochi-shell-nsh --all-targets --locked -- -D warnings
         if: steps.select.outputs.full == 'true'
