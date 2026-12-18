@@ -700,6 +700,8 @@ texts! {
     GrantCheckAgain => "grant-check-again",
     GrantAskMacos => "grant-ask-macos",
     GrantHelperList => "grant-helper-list",
+    GrantHelperTile => "grant-helper-tile",
+    GrantDragApp => "grant-drag-app",
     GrantHelperSwitch => "grant-helper-switch",
     GrantHelperPassword => "grant-helper-password",
     // Delete everything

@@ -307,7 +307,8 @@ pub(crate) fn section(
 
 /// Input Monitoring's row for keys lost for want of it, shown only then and drawn afresh from each
 /// row: Allow while a prompt may still be possible, otherwise Open Settings if access isn't on.
-/// Checking and launching disable the action; an open handoff offers Show System Settings.
+/// Checking and launching disable the action; a handoff offers Show System Settings and the
+/// system's prompt while it is still available.
 /// Not now is offered throughout the attempt. Each press carries the revision and attempt it was
 /// drawn with, and its section's claim.
 fn allow(
@@ -326,6 +327,7 @@ fn allow(
         Text::ShortcutAllow,
         Text::GrantOpenSettings,
         Text::ShortcutShowSettings,
+        Text::GrantAskMacos,
         Text::ShortcutNotNow,
     ]
     .map(|text| strings.get(text));
@@ -333,7 +335,7 @@ fn allow(
         let Some(row) = row.get() else {
             return view().into_element();
         };
-        let [allow, settings, show, not_now] = labels.clone();
+        let [allow, settings, show, ask_macos, not_now] = labels.clone();
         let pressed = |how| {
             let ask = ask.clone();
             let visit = visit.clone();
@@ -347,6 +349,7 @@ fn allow(
             }
         };
         let open = row.open;
+        let in_settings = matches!(open, Some((_, Open::Settings(_))));
         let primary = match open {
             None if row.seen.access == Access::On => None,
             None if row.failed || (row.seen.access == Access::Off && !row.prompt) => {
@@ -364,8 +367,11 @@ fn allow(
             .children(primary.map(|(label, how, disabled)| {
                 action_button(label, Kind::Primary, move || disabled).on_press(pressed(how))
             }))
-            .children(matches!(open, Some((_, Open::Settings(_)))).then(|| {
+            .children(in_settings.then(|| {
                 action_button(show, Kind::Primary, || false).on_press(pressed(How::Settings))
+            }))
+            .children((in_settings && row.prompt).then(|| {
+                action_button(ask_macos, Kind::Secondary, || false).on_press(pressed(How::Request))
             }))
             .children(open.map(|(id, _)| {
                 action_button(not_now, Kind::Secondary, || false)
@@ -880,6 +886,7 @@ pub(super) mod tests {
             "Allow Input Monitoring…",
             "Open Settings",
             "Show System Settings",
+            "Ask macOS instead",
             "Not now",
         ]
         .into_iter()
@@ -977,7 +984,7 @@ pub(super) mod tests {
     }
 
     /// Each state draws its own buttons: none once the read is on, a disabled Allow with Not now
-    /// while the check is out, and Show System Settings with Not now once System Settings was
+    /// while the check is out, and Show System Settings, Ask macOS instead and Not now once Settings was
     /// opened. Mutations: offer Allow when on; drop Not now before System Settings opens; keep
     /// Allow after.
     #[test]
@@ -995,7 +1002,11 @@ pub(super) mod tests {
         );
         assert_eq!(
             buttons(&mount(lost(opened)).1),
-            [("Show System Settings", false), ("Not now", false)]
+            [
+                ("Show System Settings", false),
+                ("Ask macOS instead", false),
+                ("Not now", false),
+            ]
         );
     }
 
@@ -1026,6 +1037,38 @@ pub(super) mod tests {
                 GrantPress::NotNow(attempt),
             ]
         );
+    }
+
+    #[test]
+    fn the_shortcuts_handoff_offers_the_prompt_until_it_is_spent() {
+        let Rows { opened, .. } = rows();
+        let (post, updates) = async_channel::bounded(1);
+        UPDATES.set(Some(updates));
+        let (mut core, items) = mount(lost(opened));
+        let request = control(&items, "Ask macOS instead");
+        assert!(core.component_event(request, EventKind::Press, &EventPayload::None));
+        assert_eq!(
+            ASKS.take(),
+            [GrantPress::Ask {
+                grant: Grant::Keys,
+                revision: opened.revision,
+                how: How::Request,
+                visit: SECTION_VISIT.with(Visit::claim),
+            }]
+        );
+        let spent = RowState {
+            revision: opened.revision + 1,
+            prompt: false,
+            ..opened
+        };
+        post.try_send(lost(spent)).expect("room for one");
+        core.run_component_tasks();
+        let items = core.commit().expect("the spent row").items;
+        assert!(!core.component_event(request, EventKind::Press, &EventPayload::None));
+        assert!(!items.iter().any(
+            |item| matches!(item, MountItem::Text { text, .. } if text.text == "Ask macOS instead")
+        ));
+        assert_eq!(ASKS.take(), []);
     }
 
     /// A row drawn again is new buttons: the old Allow is gone, so it can't send the newer row's

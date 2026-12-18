@@ -39,6 +39,7 @@ use crate::launch::{Launch, LaunchError};
 mod aids;
 mod binding;
 mod dock;
+mod grant_tile;
 mod grants;
 mod keys;
 mod login;
@@ -198,6 +199,7 @@ impl Host for Mac {
         let options = app_options();
         let mtm = MainThreadMarker::new().expect("main runs the app on the main thread");
         binding::register(&options.components, mtm);
+        grant_tile::register(&options.components, mtm);
         let _displays = DisplayWatch::new(dock::displays_changed, mtm);
         let _keys = KeyWatch::new(|key| pointer::front(dock::front(key)), mtm);
         // Always `SUCCESS` on the Mac: the ending is read from the slot.
