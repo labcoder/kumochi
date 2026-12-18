@@ -50,6 +50,8 @@ struct Flight {
     seq: u64,
     at: Instant,
     placed: u64,
+    /// The hold line revision this frame carried, so its receipt answers that line and no other.
+    line: u64,
     tickets: [Option<(PaintTicket, GeometryId)>; PICTURES],
     parts: [Option<Mark>; PICTURES],
 }
@@ -80,10 +82,6 @@ pub struct Taken {
 /// is out, while the stage reads the host hidden or on an uncertain host, and passes an answer on
 /// only for the current connection and host, at or after the fence.
 #[derive(Debug)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each is one fact of the host: shown, uncertain, owed and whether the line is out"
-)]
 pub struct Painter {
     renderer: Renderer,
     connection: u64,
@@ -104,11 +102,16 @@ pub struct Painter {
     listed: [Option<SceneId>; PICTURES],
     /// The hold's line, which every frame submitted carries.
     line: LineBuf,
+    /// The line last handed out, kept after a clear so a receipt can still name what it drew.
+    sent: LineBuf,
     /// The hold's line the stage last presented, at the clock it drew it: what a release
     /// carries, since it is what the user saw.
     presented: LineBuf,
-    /// Whether `line` may not be on screen yet: the next line waits until this one is shown.
-    unacked: bool,
+    /// The line out and not yet answered: the next one waits for a receipt of its own flight.
+    pending: Option<u64>,
+    /// The submission order of the newest line receipt applied, so a late answer to an older
+    /// frame never overwrites a newer one.
+    line_seq: u64,
 }
 
 impl Painter {
@@ -142,8 +145,10 @@ impl Painter {
             marks: [None; PICTURES],
             listed: [None; PICTURES],
             line: LineBuf::with_capacity(ROUND_POINTS),
+            sent: LineBuf::with_capacity(ROUND_POINTS),
             presented: LineBuf::with_capacity(ROUND_POINTS),
-            unacked: false,
+            pending: None,
+            line_seq: 0,
         }
     }
 
@@ -227,21 +232,23 @@ impl Painter {
     /// Sets the hold's line drawn over every picture, or none. A line past [`ROUND_POINTS`] or
     /// `ROUND_WIDTH`, or with a point not finite, is no line. A change owes a frame.
     ///
-    /// One line is out at a time: while the stage hasn't presented the last, a new line is
-    /// dropped, and the caller sets the one it holds again after the stage's answer. So this
+    /// One line is out at a time: while the stage hasn't answered the last, a new line is
+    /// dropped, and the caller sets the one it holds again after the stage's answer. A clear
+    /// supersedes the line out, since the slot draws nothing from the next frame on. So this
     /// painter's line is the last one shown, or the one waiting for its answer, and a release
     /// can name what the user saw.
     pub fn set_line(&mut self, line: Option<Line<'_>>) {
         if line.is_none() {
+            self.pending = None;
             self.owed |= self.line.set(None);
-            self.unacked = false;
             return;
         }
-        if self.unacked {
+        if self.pending.is_some() {
             return;
         }
         if self.line.set(line) {
-            self.unacked = true;
+            self.sent.copy_from(&self.line);
+            self.pending = Some(self.sent.revision());
             self.owed = true;
         }
     }
@@ -277,10 +284,12 @@ impl Painter {
             })
     }
 
-    /// The hold's line is over, or a new one begins: the shown line belongs to neither.
+    /// The hold's line is over, or a new one begins: the shown line belongs to neither, and
+    /// neither does an answer still out for it.
     pub fn forget_shown(&mut self) {
         self.presented.set(None);
-        self.unacked = false;
+        self.pending = None;
+        self.line_seq = self.seq;
     }
 
     /// Asks for one tick at the next refresh.
@@ -384,30 +393,7 @@ impl Painter {
         }
         match self.renderer.submit(host, buf, batch) {
             Ok(id) => {
-                let free = self.flights.iter_mut().find(|slot| slot.is_none());
-                if free.is_none() {
-                    self.renderer.close();
-                }
-                debug_assert!(free.is_some(), "a frame buffer at home means a free flight");
-                if let Some(free) = free {
-                    *free = Some(Flight {
-                        id,
-                        connection: self.connection,
-                        host,
-                        seq: self.seq,
-                        at: now,
-                        placed: frames.placements(),
-                        tickets,
-                        parts,
-                    });
-                }
-                self.seq += 1;
-                self.owed = false;
-                self.listed = tickets.map(|ticket| ticket.map(|(ticket, _)| ticket.scene));
-                let listed = |geometry| tickets.iter().flatten().any(|(_, g)| *g == geometry);
-                self.marks = self
-                    .marks
-                    .map(|mark| mark.filter(|mark| listed(mark.geometry)));
+                self.flew(id, host, now, frames, tickets, parts);
                 Pass {
                     submitted: true,
                     failed,
@@ -415,7 +401,9 @@ impl Painter {
             }
             Err(Refused { why, buf, input }) => {
                 // The frame never left, so its line is not out: the next tick may send it.
-                self.unacked = false;
+                self.pending = self
+                    .pending
+                    .filter(|pending| *pending != buf.line().revision());
                 self.owed = why != Refusal::Closed;
                 self.home(Some(buf), input);
                 Pass {
@@ -424,6 +412,43 @@ impl Painter {
                 }
             }
         }
+    }
+
+    /// Records a submitted frame: its flight, the next sequence, and the marks its tickets name.
+    fn flew(
+        &mut self,
+        id: SubmissionId,
+        host: HostId,
+        now: Instant,
+        frames: &Frames,
+        tickets: [Option<(PaintTicket, GeometryId)>; PICTURES],
+        parts: [Option<Mark>; PICTURES],
+    ) {
+        let free = self.flights.iter_mut().find(|slot| slot.is_none());
+        if free.is_none() {
+            self.renderer.close();
+        }
+        debug_assert!(free.is_some(), "a frame buffer at home means a free flight");
+        if let Some(free) = free {
+            *free = Some(Flight {
+                id,
+                connection: self.connection,
+                host,
+                seq: self.seq,
+                at: now,
+                placed: frames.placements(),
+                line: self.line.revision(),
+                tickets,
+                parts,
+            });
+        }
+        self.seq += 1;
+        self.owed = false;
+        self.listed = tickets.map(|ticket| ticket.map(|(ticket, _)| ticket.scene));
+        let listed = |geometry| tickets.iter().flatten().any(|(_, g)| *g == geometry);
+        self.marks = self
+            .marks
+            .map(|mark| mark.filter(|mark| listed(mark.geometry)));
     }
 
     /// Settles the event, so its buffers are home, then applies what it says if it still stands.
@@ -552,23 +577,35 @@ impl Painter {
             .min()
     }
 
-    /// The stage presented `ack`'s line: it becomes the line a release reads, and the next
-    /// line may go out. An answer for another line than the one out changes nothing.
-    fn acknowledge(&mut self, ack: LineAck) {
-        if ack.revision() != self.line.revision() {
-            return;
-        }
-        match ack {
-            LineAck::Drawn { now, .. } => {
-                self.presented.copy_from(&self.line);
-                self.presented.set_clock(now);
+    /// Applies a standing frame's receipt of the hold line: first what the user saw, only from
+    /// frames in presentation order, then the line that flight carried, which alone frees the
+    /// next one. A clear leaves nothing pending, so an old answer can't free a newer line.
+    fn acknowledge(&mut self, flight: &Flight, line: Option<LineAck>) {
+        if flight.seq >= self.line_seq {
+            self.line_seq = flight.seq + 1;
+            match line {
+                Some(LineAck::Drawn { revision, now }) => {
+                    if revision == self.sent.revision() {
+                        self.presented.copy_from(&self.sent);
+                        self.presented.set_clock(now);
+                    } else if revision == self.presented.revision() {
+                        // An older slot shown again while the line was deferred: same ink.
+                        self.presented.set_clock(now);
+                    }
+                }
+                // The frame presented with nothing of the trail in it: the shown ink is gone.
+                Some(LineAck::Blank { .. }) => {
+                    self.presented.set(None);
+                }
+                // Not presented: nothing on screen changed.
+                None => {}
             }
-            // The frame presented with nothing of the trail in it: a release carries nothing.
-            LineAck::Blank { .. } => {
-                self.presented.set(None);
-            }
         }
-        self.unacked = false;
+        if self.pending == Some(flight.line)
+            || line.is_some_and(|line| self.pending == Some(line.revision()))
+        {
+            self.pending = None;
+        }
     }
 
     /// Moves the marks by the parts the stage took, then hands the outcomes to the presenter:
@@ -599,12 +636,7 @@ impl Painter {
         };
         // Only a frame still standing answers for the line: a stale one from an old
         // connection or host says nothing about what is on screen now.
-        match line {
-            Some(line) => self.acknowledge(line),
-            // The frame presented with nothing of the line in it, as a refused upload leaves
-            // the slot: the line is not out, and the next tick sends it again.
-            None => self.unacked = false,
-        }
+        self.acknowledge(&flight, line);
         let built = built.map_or(0, |built| usize::try_from(built).unwrap_or(usize::MAX));
         for (index, part) in flight.parts.into_iter().flatten().enumerate() {
             self.forget(part.geometry);
@@ -728,8 +760,9 @@ impl Painter {
         self.shown = false;
         // A line sent to a lost host is never answered: the next one goes out at once, and
         // nothing of it is on screen to release.
-        self.unacked = false;
+        self.pending = None;
         self.presented.set(None);
+        self.line_seq = self.seq;
         self.visibility = Visibility::Visible;
         self.owed = false;
         self.opening = None;

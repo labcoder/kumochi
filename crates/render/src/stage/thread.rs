@@ -12,9 +12,9 @@ use kumochi_protocol::message::{LeaseGeneration, SceneId};
 
 use super::{
     BuildInput, Built, Control, Cursor, Event, EventSink, Failure, FrameBuf, GeometryId, Gpu,
-    GpuFailure, HostEnd, HostFailure, HostId, Inbox, Mesh, Open, OpenFailure, Opened, Outcome,
-    Page, Part, Raster, Report, RequestId, Shape, Sheet, Show, Stack, Submission, Surface, Swap,
-    Tick, View, Visibility, extent,
+    GpuFailure, HostEnd, HostFailure, HostId, Inbox, LineAck, Mesh, Open, OpenFailure, Opened,
+    Outcome, Page, Part, Raster, Report, RequestId, Shape, Sheet, Show, Stack, Submission, Surface,
+    Swap, Tick, View, Visibility, extent,
     platform::{Signal, Timer, Window, Woke, dispatch, refresh, wait},
     ring,
     show::Geometry,
@@ -946,9 +946,16 @@ impl Stage {
         self.release_unneeded();
         let at = clock();
         let tick = self.due(at);
-        let line = (drawn == Presented::Shown)
-            .then(|| self.gpu.as_ref().and_then(Gpu::line_ack))
-            .flatten();
+        // A presented frame always answers for the line: what the slot drew, or a blank named
+        // by the frame's revision when the slot held none. No present answers nothing.
+        let line = (drawn == Presented::Shown).then(|| {
+            self.gpu
+                .as_ref()
+                .and_then(Gpu::line_ack)
+                .unwrap_or(LineAck::Blank {
+                    revision: buf.line().revision(),
+                })
+        });
         let report = Report::Frame {
             host,
             submission: id,
@@ -968,12 +975,18 @@ impl Stage {
 
     /// Builds the hold's line `buf` carries into the device's slot once its revision moved, or
     /// clears the slot for none. It waits while the mesh holds an unfinished geometry, whose
-    /// next batch comes with the next frame.
+    /// next batch comes with the next frame, but a clear needs no tessellation and goes at once.
     fn build_line(&mut self, buf: &FrameBuf) {
         let line = buf.line();
         let Some(gpu) = self.gpu.as_mut() else {
             return;
         };
+        if line.get().is_none() {
+            // Keep the revision the slot held: a presented blank frame is told apart from no
+            // presentation, so a release after the trail cleared carries nothing.
+            gpu.clear_line();
+            return;
+        }
         if gpu.line_revision() == Some(line.revision()) {
             // The same geometry at a newer clock: the record moves, the buffers don't.
             gpu.set_line_clock(line.now());

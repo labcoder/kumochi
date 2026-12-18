@@ -2,14 +2,19 @@
 //! caps is none, the stage builds it once per change and keeps it through a barrier, its slot
 //! is charged once at open, and it draws over every picture.
 
-use kumochi_shell_core::presenter::fixture::{LIVE, rect};
+use std::{cell::RefCell, time::Instant};
+
+use kumochi_shell_core::presenter::{
+    Frames,
+    fixture::{LIVE, rect},
+};
 use kumochi_shell_core::voice::line::{CORE, EDGE, PINK, WHITE};
 
 use super::painter::{presenter_of, shown_host};
 use crate::{
     Event, FrameBuf, Line, LineAck, Mesh, Painter, Piece, Renderer, Report,
     limits::{FRAME_BUFFERS, PICTURES, ROUND_POINTS, ROUND_WIDTH},
-    stage::{HOLD_LINE, LineBuf},
+    stage::{HOLD_LINE, LineBuf, Submission},
 };
 
 const POINTS: [[f32; 2]; 3] = [[1.0, 2.0], [5.0, 2.0], [5.0, 6.0]];
@@ -223,7 +228,7 @@ fn a_line_receipt_counts_only_from_a_frame_that_still_stands() {
                 })
             },
             None,
-            false,
+            true,
         ),
         (
             "an old connection",
@@ -265,6 +270,17 @@ type Before = fn(&mut Painter, crate::HostId);
 type Ack = fn(u64) -> Option<LineAck>;
 type Case = (&'static str, Before, Ack, Option<Vec<[f32; 2]>>, bool);
 
+/// A second line, two points, so setting it reshapes the first.
+fn changed() -> Line<'static> {
+    Line {
+        points: &POINTS[..2],
+        born: &BORN[..2],
+        now: NOW,
+        width: 4.0,
+        fade: fade(),
+    }
+}
+
 /// One painted frame's receipt answered by `ack` after `before` touches the painter: the shown
 /// line after it, and whether the next line goes.
 fn receipt(before: Before, ack: Ack) -> (Option<Vec<[f32; 2]>>, bool) {
@@ -303,6 +319,119 @@ fn receipt(before: Before, ack: Ack) -> (Option<Vec<[f32; 2]>>, bool) {
         fade: fade(),
     }));
     (shown, painter.owed())
+}
+
+/// Answers `frame` as the stage would: `line` is what the frame presented of the hold line,
+/// none when it presented nothing.
+fn answer(
+    painter: &mut Painter,
+    inbox: &crate::stage::Inbox,
+    frames: &RefCell<Frames>,
+    now: Instant,
+    frame: Submission,
+    line: Option<LineAck>,
+) {
+    let report = Report::Frame {
+        host: frame.host,
+        submission: frame.id,
+        at: now,
+        outcomes: [None; PICTURES],
+        taken: None,
+        tick: None,
+        line,
+    };
+    let event = Event::frame(inbox, report, frame.buf, frame.input);
+    painter.take(event, &frames.borrow(), now);
+}
+
+/// The line out is freed only by its own flight: an answer to an older frame leaves A
+/// pending, so the next line waits until A was actually presented.
+/// Mutation: free the line on any frame's answer.
+#[test]
+fn an_older_frames_answer_does_not_free_the_line_out() {
+    let (_presenter, frames, now) = presenter_of(vec![(LIVE, vec![rect("old")])]);
+    let (renderer, inbox) = Renderer::linked(|| {});
+    let mut painter = Painter::with(renderer);
+    shown_host(&mut painter, &inbox, &frames, now);
+    assert!(
+        painter.paint(&frames.borrow(), now).submitted,
+        "a frame goes"
+    );
+    let older = inbox.frame().expect("a frame is queued");
+    painter.set_line(Some(line()));
+    assert!(
+        painter.paint(&frames.borrow(), now).submitted,
+        "a frame goes"
+    );
+    let out = inbox.frame().expect("a frame is queued");
+    let revision = out.buf.line().revision();
+    answer(&mut painter, &inbox, &frames, now, older, None);
+    painter.set_line(Some(changed()));
+    assert!(!painter.owed(), "the next line waits for A's own flight");
+    let drawn = LineAck::Drawn {
+        revision,
+        now: NOW + 100,
+    };
+    answer(&mut painter, &inbox, &frames, now, out, Some(drawn));
+    painter.set_line(Some(changed()));
+    assert!(painter.owed(), "and goes once that flight was answered");
+}
+
+/// A present is what a receipt proves: a presented blank empties the release after shown
+/// ink, a frame that presented nothing leaves it, and renewed movement goes out after a
+/// clear.
+/// Mutation: keep the shown line on a blank, or clear it on an unpresented frame.
+#[test]
+fn a_presented_blank_empties_the_release_and_no_present_keeps_it() {
+    let (_presenter, frames, now) = presenter_of(vec![(LIVE, vec![rect("old")])]);
+    let (renderer, inbox) = Renderer::linked(|| {});
+    let mut painter = Painter::with(renderer);
+    shown_host(&mut painter, &inbox, &frames, now);
+    let paint = |painter: &mut Painter| {
+        assert!(
+            painter.paint(&frames.borrow(), now).submitted,
+            "a frame goes"
+        );
+        inbox.frame().expect("a frame is queued")
+    };
+    painter.set_line(Some(line()));
+    let shown = paint(&mut painter);
+    let revision = shown.buf.line().revision();
+    let drawn = LineAck::Drawn { revision, now: NOW };
+    answer(&mut painter, &inbox, &frames, now, shown, Some(drawn));
+    assert!(painter.shown_line().is_some(), "the ink was presented");
+    // The trail clears: the slot draws nothing from the next frame on.
+    painter.set_line(None);
+    let blank = paint(&mut painter);
+    let carried = blank.buf.line().revision();
+    answer(
+        &mut painter,
+        &inbox,
+        &frames,
+        now,
+        blank,
+        Some(LineAck::Blank { revision: carried }),
+    );
+    assert!(
+        painter.shown_line().is_none(),
+        "a presented blank leaves no ink for the release"
+    );
+    // Renewed movement after the clear goes out at once.
+    painter.set_line(Some(changed()));
+    assert!(painter.owed(), "the clear freed the next line");
+    let renewed = paint(&mut painter);
+    let revision = renewed.buf.line().revision();
+    let drawn = LineAck::Drawn { revision, now: NOW };
+    answer(&mut painter, &inbox, &frames, now, renewed, Some(drawn));
+    assert!(painter.shown_line().is_some(), "the renewed ink is shown");
+    // A frame that presented nothing at all proves nothing about the screen.
+    painter.set_line(None);
+    let unpresented = paint(&mut painter);
+    answer(&mut painter, &inbox, &frames, now, unpresented, None);
+    assert!(
+        painter.shown_line().is_some(),
+        "no present leaves the shown ink"
+    );
 }
 
 #[test]
@@ -632,7 +761,7 @@ mod device {
         // The frame carries no line of its own: the clock the shader reads is the slot's.
         gpu.set_line_clock(100 + 1_500);
         let faded = draw(&mut gpu);
-        gpu.clear_line(2);
+        gpu.clear_line();
         let cleared = draw(&mut gpu);
         assert_eq!(
             lined,

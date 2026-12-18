@@ -62,7 +62,8 @@ pub enum LineAck {
     },
     /// The frame presented with no line in it: the trail is clear.
     Blank {
-        /// The line revision the slot held, cleared or built.
+        /// The line revision the slot held, cleared or built; the frame's own when the slot
+        /// never held one.
         revision: u64,
     },
 }
@@ -209,8 +210,8 @@ pub enum Report {
         taken: Option<u32>,
         /// A tick that was due with it.
         tick: Option<Tick>,
-        /// The hold line the frame presented: the slot it drew, revision and clock, or none
-        /// when it presented nothing or drew no line.
+        /// The hold line the frame presented: the slot it drew, revision and clock, or blank
+        /// when it drew none. None only when nothing was presented.
         line: Option<LineAck>,
     },
     /// A barrier was taken.

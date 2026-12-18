@@ -1468,7 +1468,7 @@ fn a_release_carries_the_shown_line_and_its_fade() {
     rig.tick_at([124, 100], start);
     show_line(
         &mut rig,
-        LineAck {
+        LineAck::Drawn {
             revision: 1,
             now: 0,
         },
@@ -1476,7 +1476,7 @@ fn a_release_carries_the_shown_line_and_its_fade() {
     rig.tick_at([200, 100], start + Duration::from_millis(750));
     let (points, born, now, _) = rig.line().expect("the line is drawn");
     assert_eq!(now, 750, "the clock moved");
-    show_line(&mut rig, LineAck { revision: 2, now });
+    show_line(&mut rig, LineAck::Drawn { revision: 2, now });
     // A newer sample, past the oldest points' fade, is not shown yet.
     rig.tick_at([300, 100], start + Duration::from_millis(1_600));
     let expected: Vec<(Vec2, u8)> = points

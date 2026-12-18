@@ -610,10 +610,21 @@ impl Gpu {
         }
     }
 
-    /// The slot holds no line and names none: the stage gave up its host.
+    /// The slot holds no line and names none: the stage gave up its host, or a write failed, so
+    /// the next frame tries the line again.
     pub(crate) fn forget_line(&mut self) {
         self.line.len = 0;
         self.line.revision = None;
+        self.line.now = 0;
+        self.line.fade = 0;
+        self.line.span = [0.0; 4];
+    }
+
+    /// The slot draws nothing from the next submission on, keeping the revision it held, so a
+    /// presented blank frame is told apart from no presentation: a release after the trail
+    /// cleared carries no ink.
+    pub(crate) fn clear_line(&mut self) {
+        self.line.len = 0;
         self.line.now = 0;
         self.line.fade = 0;
         self.line.span = [0.0; 4];
@@ -1281,14 +1292,6 @@ fn ready<T>(future: impl Future<Output = T>) -> Option<T> {
 
 #[cfg(all(test, windows))]
 impl Gpu {
-    /// The hold line's slot draws nothing from the next submission on, holding `revision`.
-    pub(crate) fn clear_line(&mut self, revision: u64) {
-        self.line.len = 0;
-        self.line.revision = Some(revision);
-        self.line.now = 0;
-        self.line.fade = 0;
-    }
-
     /// Opens Direct3D 12's software adapter, as every device test does.
     pub(crate) fn software(budget: u64) -> Result<Self, GpuFailure> {
         let options = wgpu::RequestAdapterOptions {
