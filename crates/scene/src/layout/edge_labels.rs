@@ -20,7 +20,7 @@ const _: () = assert!(
 );
 
 pub(super) fn separate(state: &mut LayoutState, build: &Build<'_>) -> Result<(), PrepareError> {
-    let ids: Vec<_> = state
+    let mut ids: Vec<_> = state
         .objects
         .iter()
         .filter(|(_, object)| matches!(&*object.source, Op::Edge(edge) if edge.label.is_some()))
@@ -29,7 +29,11 @@ pub(super) fn separate(state: &mut LayoutState, build: &Build<'_>) -> Result<(),
     if ids.is_empty() {
         return Ok(());
     }
-    let mut occupied = obstacles(state)?;
+    // A larger chip has fewer legal samples, so it claims its place before smaller ones can
+    // crowd it out.
+    ids.sort_by(|a, b| chip_area(state, b).total_cmp(&chip_area(state, a)));
+    let ink = obstacles(state)?;
+    let mut chips = Vec::<Rect>::new();
     // shortcut: revisiting every label makes placement quadratic in label count; add a spatial index if any legal scene's measured preparation exceeds 50 ms or preparation is on the M2 or B9 critical path.
     for id in ids {
         build.check_cancel()?;
@@ -53,29 +57,39 @@ pub(super) fn separate(state: &mut LayoutState, build: &Build<'_>) -> Result<(),
         let middle = curve_middle * SUBDIVISIONS;
         let candidates = std::iter::once(middle)
             .chain((1..middle).flat_map(|offset| [middle - offset, middle + offset]));
-        // shortcut: interior curve samples can run out of room; keep the midpoint label until post-D1 routing can make space.
-        let chip = candidates
-            .map(|index| {
-                let segment = index / SUBDIVISIONS;
-                let t = FRACTIONS[index % SUBDIVISIONS];
-                Rect::centered(
-                    points[segment] * (1.0 - t) + points[segment + 1] * t,
-                    old.size,
-                )
-            })
-            .find(|candidate| {
-                let bounds = world.bounds(*candidate);
-                candidate.within_canvas()
-                    && bounds.within_canvas()
-                    && occupied.iter().all(|other| {
-                        !bounds.intersects(Rect {
-                            origin: other.origin - Vec2::new(CLEARANCE, CLEARANCE),
-                            size: other.size + Vec2::new(2.0 * CLEARANCE, 2.0 * CLEARANCE),
-                        })
-                    })
-            })
+        let mut free = None;
+        // Real overlap first, then spacing, among samples clear of nodes and text.
+        let mut clear_of_ink: Option<(f32, f32, Rect)> = None;
+        for index in candidates {
+            let segment = index / SUBDIVISIONS;
+            let t = FRACTIONS[index % SUBDIVISIONS];
+            let candidate = Rect::centered(
+                points[segment] * (1.0 - t) + points[segment + 1] * t,
+                old.size,
+            );
+            let bounds = world.bounds(candidate);
+            if !candidate.within_canvas() || !bounds.within_canvas() {
+                continue;
+            }
+            if ink.iter().any(|other| bounds.intersects(grown(*other))) {
+                continue;
+            }
+            let (real, halo) = chip_overlap(bounds, &chips);
+            if halo == 0.0 {
+                free = Some(candidate);
+                break;
+            }
+            if clear_of_ink
+                .is_none_or(|(best_real, best_halo, _)| (real, halo) < (best_real, best_halo))
+            {
+                clear_of_ink = Some((real, halo, candidate));
+            }
+        }
+        // shortcut: a curve that runs through a node and between other labels can leave no sample clear of both; keep the least overlapping sample clear of nodes and text until post-D1 routing can make space.
+        let chip = free
+            .or(clear_of_ink.map(|(_, _, candidate)| candidate))
             .unwrap_or_else(|| Rect::centered(points[curve_middle], old.size));
-        occupied.push(world.bounds(chip));
+        chips.push(world.bounds(chip));
         let mut bounds = point_bounds(points)?.union(chip);
         for primitive in &*object.item.primitives {
             if let Prim::Fill { points, .. } = primitive {
@@ -99,6 +113,42 @@ pub(super) fn separate(state: &mut LayoutState, build: &Build<'_>) -> Result<(),
         object.item.bounds = bounds;
     }
     Ok(())
+}
+
+fn chip_area(state: &LayoutState, id: &crate::WireId) -> f32 {
+    state.objects[id]
+        .item
+        .primitives
+        .iter()
+        .find_map(|primitive| match primitive {
+            Prim::Rect { rect, .. } => Some(rect.size.x * rect.size.y),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+fn grown(rect: Rect) -> Rect {
+    let grow = Vec2::new(CLEARANCE, CLEARANCE);
+    Rect {
+        origin: rect.origin - grow,
+        size: rect.size + grow * 2.0,
+    }
+}
+
+/// Real and clearance-grown overlap of `bounds` with `chips`, each summed over all chips.
+fn chip_overlap(bounds: Rect, chips: &[Rect]) -> (f32, f32) {
+    chips.iter().fold((0.0, 0.0), |(real, halo), other| {
+        (
+            real + intersection(bounds, *other),
+            halo + intersection(bounds, grown(*other)),
+        )
+    })
+}
+
+fn intersection(a: Rect, b: Rect) -> f32 {
+    let x = (a.max().x.min(b.max().x) - a.origin.x.max(b.origin.x)).max(0.0);
+    let y = (a.max().y.min(b.max().y) - a.origin.y.max(b.origin.y)).max(0.0);
+    x * y
 }
 
 fn obstacles(state: &LayoutState) -> Result<Vec<Rect>, PrepareError> {

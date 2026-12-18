@@ -1720,8 +1720,9 @@ origins name the wrapping box, while item bounds continue to describe aligned in
 Edge labels use rounded theme-background chips with 4-pixel horizontal and 2-pixel
 vertical padding. After all edges are prepared and bowed, group frames and title
 origins settle using canonical midpoint-chip bounds, not the previous pass's nudges.
-Then a wire-id-ordered pass places each
-chip at the curve midpoint, then tries alternating earlier/later quarter-segment samples
+Then a pass places labelled edges largest chip first, in wire-id
+order among equal sizes, since a larger chip has fewer legal samples. Each chip starts at
+the curve midpoint, then tries alternating earlier/later quarter-segment samples
 of its own curve until its world-space bounds avoid node bounds, group-title ink,
 the four border strips of titled frames and the chips already placed. Occupied
 rectangles grow by 4 world pixels, so adjacent chips have a visible gap. The frame
@@ -1729,8 +1730,11 @@ interior is not an obstacle. This placement moves labels, not the underlying rou
 This includes parent and resting model transforms, and runs again after updates
 or removals without retaining a second label cache. The quarter-segment table's
 array length is tied to its subdivision count at compile time, and the procedural
-piece count must be positive and even. If all 63 interior samples
-are occupied, the label stays at the midpoint rather than disappearing; continuous
+piece count must be positive and even. When no sample clears everything, the chip
+takes the sample with the least real overlap, then the most spacing, among those clear
+of nodes, group titles and frame borders, so it may crowd another chip but not cover a
+node or its text; the midpoint remains only when the whole curve runs through nodes or
+text. Continuous
 placement and making extra routing room are deferred until after D1. Collision
 avoidance is for resting geometry, not crossings introduced by later animation.
 The pass revisits every label, so its cost grows quadratically with label count; add a spatial index when any legal scene's measured preparation exceeds 50 ms or preparation appears on the critical path in the M2 or B9 gates.
