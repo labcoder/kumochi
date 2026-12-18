@@ -7,7 +7,7 @@ use kumochi_protocol::message::{
     SceneId, SegmentId, SettingsView, StepRef, SttUnload, ThreadId,
 };
 
-use super::super::{Output, Retirement};
+use super::super::{Abort, Output, Retirement};
 use super::{
     Active, Delivery, LOCAL_QUIET, NarratedReservation, OutputOwner, Queued, RECEIPT_QUEUED, Speech,
 };
@@ -85,29 +85,28 @@ fn settings_modes() -> (SettingsView, SettingsView) {
     (off, on)
 }
 
-#[test]
-fn voice_preview_works_with_talk_back_off_but_excludes_turns_until_it_is_retired() {
+/// One preview at a time while Talk-back is off, and no turn until it retires.
+fn off_mode_preview_excludes_turns(owner: &OutputOwner, session: u64) {
     use kumochi_protocol::message::{
         VoicePreviewAction::{Play, Stop},
         VoicePreviewState,
     };
 
-    let owner = silent_owner();
-    assert_eq!(owner.try_preview_ready(7), Ok(true));
-    assert!(!owner.queued_preview(8, 1, Play, || true));
-    assert!(owner.queued_preview(7, 1, Play, || true));
+    assert_eq!(owner.try_preview_ready(session), Ok(true));
+    assert!(!owner.queued_preview(session + 1, 1, Play, || true));
+    assert!(owner.queued_preview(session, 1, Play, || true));
     assert_eq!(
-        owner.queued_turn(7, Some(1), || Ok(())),
+        owner.queued_turn(session, Some(1), || Ok(())),
         Err(SendDenied::Busy)
     );
-    assert!(!owner.queued_preview(7, 2, Play, || true));
-    assert!(!owner.queued_preview(7, 2, Stop, || true));
-    assert!(owner.queued_preview(7, 1, Stop, || true));
-    assert!(!owner.preview_finished(7, 1, VoicePreviewState::Finished));
+    assert!(!owner.queued_preview(session, 2, Play, || true));
+    assert!(!owner.queued_preview(session, 2, Stop, || true));
+    assert!(owner.queued_preview(session, 1, Stop, || true));
+    assert!(!owner.preview_finished(session, 1, VoicePreviewState::Finished));
     {
         let mut state = owner.lock();
         let (_, queued) = state
-            .speech_queue(7)
+            .speech_queue(session)
             .expect("explicit preview can speak while off");
         let mut active = bound(LOCAL_QUIET);
         active.preview = true;
@@ -115,9 +114,9 @@ fn voice_preview_works_with_talk_back_off_but_excludes_turns_until_it_is_retired
         queued.preview.as_mut().unwrap().run = Some(active.id);
         queued.active = Some(active);
     }
-    assert!(!owner.preview_finished(7, 2, VoicePreviewState::Finished));
-    assert!(owner.preview_finished(7, 1, VoicePreviewState::Finished));
-    assert_eq!(owner.try_preview_ready(7), Ok(false));
+    assert!(!owner.preview_finished(session, 2, VoicePreviewState::Finished));
+    assert!(owner.preview_finished(session, 1, VoicePreviewState::Finished));
+    assert_eq!(owner.try_preview_ready(session), Ok(false));
     {
         let state = owner.lock();
         state
@@ -131,10 +130,10 @@ fn voice_preview_works_with_talk_back_off_but_excludes_turns_until_it_is_retired
             .fetch_or(RECEIPT_QUEUED, Ordering::Release);
     }
     assert!(
-        owner.queued_turn(7, Some(1), || Ok(())) == Err(SendDenied::Busy),
+        owner.queued_turn(session, Some(1), || Ok(())) == Err(SendDenied::Busy),
         "quiet control alone cannot replace the preview before its data tail"
     );
-    assert!(owner.end_queued_run(7, RunId(1)));
+    assert!(owner.end_queued_run(session, RunId(1)));
     assert_eq!(
         owner
             .lock()
@@ -145,50 +144,65 @@ fn voice_preview_works_with_talk_back_off_but_excludes_turns_until_it_is_retired
             .take(),
         Some((1, VoicePreviewState::Finished))
     );
-    assert_eq!(owner.try_preview_ready(7), Ok(true));
+    assert_eq!(owner.try_preview_ready(session), Ok(true));
     assert!(
-        !owner.queued_preview(7, 1, Play, || true),
+        !owner.queued_preview(session, 1, Play, || true),
         "a completed request cannot reserve the pair again"
     );
     assert!(
-        owner.queued_preview(7, 2, Play, || true),
+        owner.queued_preview(session, 2, Play, || true),
         "a new request can reserve it"
     );
 }
 
 #[test]
-fn voice_preview_finishes_only_when_its_late_quiet_receipt_is_queued() {
+fn voice_preview_works_with_talk_back_off_but_excludes_turns_until_it_is_retired() {
+    off_mode_preview_excludes_turns(&silent_owner(), 7);
+}
+
+#[test]
+fn a_conducted_pair_auditions_with_talk_back_off_too() {
+    let (shared, _opened) = narrated_shared();
+    shared
+        .output
+        .lock()
+        .queued
+        .as_mut()
+        .expect("the pair")
+        .talk_back = Some(false);
+    off_mode_preview_excludes_turns(&shared.output, 1);
+}
+
+/// The preview is not complete until the worker's quiet receipt is queued, whatever ran before.
+fn late_quiet_finishes_preview(shared: &Arc<Shared>, session: u64) {
     use super::offer_queued_report;
     use kumochi_protocol::message::{ControlToBrain, VoicePreviewAction::Play, VoicePreviewState};
 
-    let shared = Arc::new(Shared {
-        output: silent_owner(),
-        ..Shared::default()
-    });
     let owner = &shared.output;
-    assert!(owner.queued_preview(7, 1, Play, || true));
+    assert!(owner.queued_preview(session, 1, Play, || true));
     let proof = {
         let mut state = owner.lock();
-        let (_, queued) = state.queue(7).unwrap();
+        let (_, queued) = state.queue(session).unwrap();
         let mut active = bound(0);
         active.preview = true;
+        active.delivery = None;
         queued.preview.as_mut().unwrap().run = Some(active.id);
         let proof = Arc::clone(&active.proof);
         queued.active = Some(active);
         proof
     };
-    assert!(owner.end_queued_run(7, RunId(1)));
-    assert!(owner.preview_finished(7, 1, VoicePreviewState::Finished));
-    assert!(!owner.preview_finished(7, 1, VoicePreviewState::Finished));
+    assert!(owner.end_queued_run(session, RunId(1)));
+    assert!(owner.preview_finished(session, 1, VoicePreviewState::Finished));
+    assert!(!owner.preview_finished(session, 1, VoicePreviewState::Finished));
     assert_eq!(
         owner.lock().queued.as_ref().unwrap().preview_completion,
         None
     );
     let (out, _messages) = async_channel::bounded(1);
     assert!(offer_queued_report(
-        &Arc::downgrade(&shared),
+        &Arc::downgrade(shared),
         &proof,
-        7,
+        session,
         RunId(1),
         &out,
         ControlToBrain::SpeechStopped {
@@ -197,8 +211,8 @@ fn voice_preview_finishes_only_when_its_late_quiet_receipt_is_queued() {
         },
     ));
     let mut finished = None;
-    owner.watch_preview_end(7, |notice| {
-        assert_eq!(owner.try_preview_ready(7), Ok(true));
+    owner.watch_preview_end(session, |notice| {
+        assert_eq!(owner.try_preview_ready(session), Ok(true));
         finished = Some(notice);
         false
     });
@@ -209,6 +223,23 @@ fn voice_preview_finishes_only_when_its_late_quiet_receipt_is_queued() {
             VoicePreviewState::Finished
         ))
     );
+}
+
+#[test]
+fn voice_preview_finishes_only_when_its_late_quiet_receipt_is_queued() {
+    late_quiet_finishes_preview(
+        &Arc::new(Shared {
+            output: silent_owner(),
+            ..Shared::default()
+        }),
+        7,
+    );
+}
+
+#[test]
+fn a_conducted_previews_late_quiet_receipt_finishes_it() {
+    let (shared, _opened) = narrated_shared();
+    late_quiet_finishes_preview(&shared, 1);
 }
 
 #[test]
@@ -291,10 +322,29 @@ fn voice_preview_failed_stop_fences_a_late_started_before_aborting_the_pair() {
     ));
 }
 
-#[test]
-fn voice_preview_local_deadline_aborts_an_idle_pair_without_data_end_or_ping() {
+/// A preview whose exact data end never comes is ended by its own deadline, with no Ping.
+fn local_deadline_aborts_preview(owner: &OutputOwner, session: u64, aborted: &AtomicBool) {
     use kumochi_protocol::message::{VoicePreviewAction::Play, VoicePreviewState};
 
+    assert!(owner.queued_preview(session, 1, Play, || true));
+    {
+        let mut state = owner.lock();
+        let (_, queued) = state.queue(session).unwrap();
+        let mut active = bound(RECEIPT_QUEUED | LOCAL_QUIET);
+        active.preview = true;
+        active.delivery = None;
+        active.run_end_by = Some(Instant::now() + Duration::from_millis(10));
+        queued.preview.as_mut().unwrap().run = Some(active.id);
+        queued.active = Some(active);
+    }
+    assert!(owner.preview_finished(session, 1, VoicePreviewState::Finished));
+    owner.watch_preview_end(session, |_| panic!("no completion without the data tail"));
+    assert!(aborted.load(Ordering::Acquire));
+    assert_eq!(owner.try_preview_ready(session), Ok(false));
+}
+
+#[test]
+fn voice_preview_local_deadline_aborts_an_idle_pair_without_data_end_or_ping() {
     let owner = OutputOwner::default();
     let aborted = Arc::new(AtomicBool::new(false));
     let witness = Arc::clone(&aborted);
@@ -309,21 +359,17 @@ fn voice_preview_local_deadline_aborts_an_idle_pair_without_data_end_or_ping() {
             )
             .is_some()
     );
-    assert!(owner.queued_preview(7, 1, Play, || true));
-    {
-        let mut state = owner.lock();
-        let (_, queued) = state.queue(7).unwrap();
-        let mut active = bound(RECEIPT_QUEUED | LOCAL_QUIET);
-        active.preview = true;
-        active.delivery = None;
-        active.run_end_by = Some(Instant::now() + Duration::from_millis(10));
-        queued.preview.as_mut().unwrap().run = Some(active.id);
-        queued.active = Some(active);
-    }
-    assert!(owner.preview_finished(7, 1, VoicePreviewState::Finished));
-    owner.watch_preview_end(7, |_| panic!("no completion without the data tail"));
-    assert!(aborted.load(Ordering::Acquire));
-    assert_eq!(owner.try_preview_ready(7), Ok(false));
+    local_deadline_aborts_preview(&owner, 7, &aborted);
+}
+
+#[test]
+fn a_conducted_previews_local_deadline_still_ends_the_pair() {
+    let aborted = Arc::new(AtomicBool::new(false));
+    let witness = Arc::clone(&aborted);
+    let (shared, _opened) = narrated_shared_aborting(Arc::new(move || {
+        witness.store(true, Ordering::Release);
+    }));
+    local_deadline_aborts_preview(&shared.output, 1, &aborted);
 }
 
 #[test]
@@ -637,6 +683,15 @@ fn narrated_shared() -> (
     Arc<Shared>,
     mpsc::Receiver<crate::speaker::queued::FixturePlayback>,
 ) {
+    narrated_shared_aborting(Arc::new(|| {}))
+}
+
+fn narrated_shared_aborting(
+    abort: Abort,
+) -> (
+    Arc<Shared>,
+    mpsc::Receiver<crate::speaker::queued::FixturePlayback>,
+) {
     let (device, opened) = mpsc::sync_channel(1);
     let shared = Arc::new(Shared {
         narrated: true,
@@ -645,7 +700,7 @@ fn narrated_shared() -> (
     });
     let pair = shared.output.begin_queued(
         1,
-        Arc::new(|| {}),
+        abort,
         Instant::now() + Duration::from_secs(5),
         || false,
         |deadline| {
@@ -656,6 +711,195 @@ fn narrated_shared() -> (
     );
     assert!(pair.is_some());
     (shared, opened)
+}
+
+#[test]
+fn a_conducted_pair_auditions_while_narration_is_idle() {
+    use kumochi_protocol::message::VoicePreviewAction::Play;
+
+    let (shared, _opened) = narrated_shared();
+    let owner = &shared.output;
+    assert_eq!(
+        owner.try_preview_ready(1),
+        Ok(true),
+        "an idle conducted pair can play the sample"
+    );
+    assert!(owner.queued_preview(1, 1, Play, || true));
+    assert_eq!(
+        owner.try_preview_ready(1),
+        Ok(false),
+        "one audition at a time"
+    );
+}
+
+#[test]
+fn a_conducted_preview_waits_for_quiet_run_end_and_handoff() {
+    use super::{CONTROL_ENDED, DATA_ENDED};
+
+    let (shared, _opened) = narrated_shared();
+    let owner = &shared.output;
+    let settled = DATA_ENDED | CONTROL_ENDED | RECEIPT_QUEUED;
+    for (proof, delivery, expected) in [
+        (settled, Some(Delivery::default()), false),
+        (DATA_ENDED | CONTROL_ENDED, None, false),
+        (settled, None, true),
+    ] {
+        let mut state = owner.lock();
+        let queued = state.queued.as_mut().expect("the pair");
+        let mut active = bound(proof);
+        active.delivery = delivery;
+        queued.active = Some(active);
+        drop(state);
+        assert_eq!(
+            owner.try_preview_ready(1),
+            Ok(expected),
+            "quiet, RunEnd and handoff are separate facts: proof {proof:#b}"
+        );
+    }
+}
+
+#[test]
+fn a_conducted_preview_waits_for_the_promised_runs_handoff() {
+    use super::{CONTROL_ENDED, DATA_ENDED};
+
+    let (shared, _opened) = narrated_shared();
+    let owner = &shared.output;
+    let bridge = owner
+        .lock()
+        .queued
+        .as_ref()
+        .and_then(|queued| queued.narrated.clone())
+        .expect("a conducted pair");
+    let Output::Queued(output) = owner.lock().output else {
+        panic!("a queued pair");
+    };
+    let assignment = Assignment {
+        session: 1,
+        output,
+        run: RunId(1),
+        segment: SegmentId(0),
+        step: StepRef {
+            scene: SceneId(1),
+            index: 0,
+        },
+    };
+    assert!(bridge.promised(assignment));
+    {
+        let mut state = owner.lock();
+        let mut active = bound(DATA_ENDED | CONTROL_ENDED | RECEIPT_QUEUED);
+        active.delivery = None;
+        state.queued.as_mut().expect("the pair").active = Some(active);
+    }
+    assert_eq!(
+        owner.try_preview_ready(1),
+        Ok(false),
+        "a promised run that hasn't handed off still owns narration"
+    );
+    bridge.stop(RunId(1));
+    bridge.run_end(RunId(1));
+    assert_eq!(
+        owner.try_preview_ready(1),
+        Ok(true),
+        "its exact RunEnd hands off"
+    );
+}
+
+#[test]
+fn a_conducted_preview_is_plain_and_returns_the_pair_to_narration() {
+    use super::{BindingOrigin, offer_queued_report};
+    use kumochi_protocol::message::{
+        ControlToBrain,
+        VoicePreviewAction::{Play, Stop},
+        VoicePreviewState,
+    };
+
+    let (shared, _opened) = narrated_shared();
+    let owner = &shared.output;
+    let (out, _control) = async_channel::bounded(8);
+    assert!(owner.queued_preview(1, 1, Play, || true));
+    assert!(owner.bind_queued(
+        1,
+        RunId(1),
+        BindingOrigin::Preview(1),
+        &out,
+        |_| {},
+        Arc::downgrade(&shared)
+    ));
+    let proof = {
+        let state = owner.lock();
+        let queued = state.queued.as_ref().expect("the pair");
+        let active = queued.active.as_ref().expect("the started preview");
+        assert!(active.preview);
+        assert!(
+            active.delivery.is_none(),
+            "a preview speaks plainly, never through the conductor"
+        );
+        Arc::clone(&active.proof)
+    };
+    assert!(
+        !owner.can_reserve_hold(1),
+        "a preview excludes holds while it sounds"
+    );
+    assert!(
+        !owner.bind_queued(
+            1,
+            RunId(2),
+            RunOrigin::Hold {
+                gesture: GestureId(1)
+            },
+            &out,
+            |_| {},
+            Arc::downgrade(&shared)
+        ),
+        "a preview is exclusive"
+    );
+    assert!(owner.queued_preview(1, 1, Stop, || true));
+    assert!(offer_queued_report(
+        &Arc::downgrade(&shared),
+        &proof,
+        1,
+        RunId(1),
+        &out,
+        ControlToBrain::SpeechStopped {
+            run: RunId(1),
+            cursor: None,
+        },
+    ));
+    assert!(owner.end_queued_run(1, RunId(1)));
+    assert!(owner.preview_finished(1, 1, VoicePreviewState::Finished));
+    assert_eq!(
+        owner
+            .lock()
+            .queued
+            .as_mut()
+            .expect("the pair")
+            .preview_completion
+            .take(),
+        Some((1, VoicePreviewState::Finished))
+    );
+    assert_eq!(owner.try_preview_ready(1), Ok(true));
+    assert!(owner.bind_queued(
+        1,
+        RunId(2),
+        RunOrigin::Hold {
+            gesture: GestureId(1)
+        },
+        &out,
+        |_| {},
+        Arc::downgrade(&shared)
+    ));
+    let state = owner.lock();
+    let active = state
+        .queued
+        .as_ref()
+        .and_then(|queued| queued.active.as_ref())
+        .expect("the next narrated run");
+    assert_eq!(active.id, RunId(2));
+    assert!(!active.preview);
+    assert!(
+        active.delivery.is_some(),
+        "narration resumes with its promise"
+    );
 }
 
 #[test]
@@ -796,4 +1040,210 @@ fn a_turn_after_the_owner_was_ended_is_reported_as_gone() {
         Err(SendDenied::Offline),
         "the owner is gone even before the session is marked closed"
     );
+}
+
+#[test]
+fn a_silent_turn_leaves_the_conducted_audition_window_open() {
+    use super::BindingOrigin;
+    use kumochi_protocol::message::VoicePreviewAction::Play;
+
+    let (shared, _opened) = narrated_shared();
+    let owner = &shared.output;
+    let (out, _control) = async_channel::bounded(8);
+    owner.lock().queued.as_mut().expect("the pair").talk_back = Some(false);
+    let run = RunId(1);
+    assert!(owner.bind_queued(
+        1,
+        run,
+        RunOrigin::Hold {
+            gesture: GestureId(1)
+        },
+        &out,
+        |_| {},
+        Arc::downgrade(&shared)
+    ));
+    assert!(owner.end_queued_run(1, run));
+    assert_eq!(
+        owner.try_preview_ready(1),
+        Ok(false),
+        "terminal control is still missing"
+    );
+    owner.queued_terminal(1, run);
+    assert_eq!(
+        owner.try_preview_ready(1),
+        Ok(true),
+        "both ends, with no quiet receipt owed by a silent run"
+    );
+    assert!(owner.queued_preview(1, 1, Play, || true));
+    assert!(owner.bind_queued(
+        1,
+        RunId(2),
+        BindingOrigin::Preview(1),
+        &out,
+        |_| {},
+        Arc::downgrade(&shared)
+    ));
+}
+
+#[test]
+fn a_preview_binds_through_brief_bridge_contention() {
+    use super::BindingOrigin;
+    use kumochi_protocol::message::VoicePreviewAction::Play;
+
+    let (shared, _opened) = narrated_shared();
+    let owner = &shared.output;
+    assert!(owner.queued_preview(1, 1, Play, || true));
+    let bridge = owner
+        .lock()
+        .queued
+        .as_ref()
+        .and_then(|queued| queued.narrated.clone())
+        .expect("a narrated pair");
+    let (held, holding) = mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let _state = bridge.hold_state();
+        held.send(()).expect("the test waits");
+        std::thread::sleep(Duration::from_millis(200));
+    });
+    holding.recv().expect("the bridge is held");
+    let (out, _control) = async_channel::bounded(8);
+    assert!(
+        owner.bind_queued(
+            1,
+            RunId(1),
+            BindingOrigin::Preview(1),
+            &out,
+            |_| {},
+            Arc::downgrade(&shared)
+        ),
+        "a busy bridge delays the preview bind instead of refusing it"
+    );
+    holder.join().expect("the holder finished");
+}
+
+/// A preview stopped before its `Started` still arms the absolute deadline at bind.
+fn stopped_before_started_arms_deadline(shared: &Arc<Shared>, session: u64) {
+    use super::BindingOrigin;
+    use kumochi_protocol::message::VoicePreviewAction::{Play, Stop};
+
+    let owner = &shared.output;
+    assert!(owner.queued_preview(session, 1, Play, || true));
+    assert!(owner.queued_preview(session, 1, Stop, || true));
+    let (out, _control) = async_channel::bounded(8);
+    assert!(owner.bind_queued(
+        session,
+        RunId(1),
+        BindingOrigin::Preview(1),
+        &out,
+        |_| {},
+        Arc::downgrade(shared)
+    ));
+    let state = owner.lock();
+    let active = state
+        .queued
+        .as_ref()
+        .and_then(|queued| queued.active.as_ref())
+        .expect("the preview run");
+    assert_eq!(active.id, RunId(1));
+    assert!(
+        active.run_end_by.is_some(),
+        "a stopping preview arms its absolute deadline even when the stop came first"
+    );
+}
+
+#[test]
+fn a_preview_stopped_before_it_started_arms_its_deadline_on_a_plain_pair() {
+    stopped_before_started_arms_deadline(
+        &Arc::new(Shared {
+            output: silent_owner(),
+            ..Shared::default()
+        }),
+        7,
+    );
+}
+
+#[test]
+fn a_preview_stopped_before_it_started_arms_its_deadline_on_a_conducted_pair() {
+    let (shared, _opened) = narrated_shared();
+    stopped_before_started_arms_deadline(&shared, 1);
+}
+
+/// A stop of an active preview keeps its already armed deadline and wakes the parked watcher.
+fn a_stop_wakes_a_parked_preview_watcher(shared: &Arc<Shared>, session: u64) {
+    use super::Preview;
+
+    let owner = &shared.output;
+    let run = RunId(1);
+    {
+        let mut state = owner.lock();
+        let (_, queued) = state.queue(session).expect("the pair");
+        let mut active = bound(0);
+        active.preview = true;
+        active.delivery = None;
+        queued.preview = Some(Preview {
+            request: 1,
+            run: Some(run),
+            stopping: true,
+            terminal: None,
+        });
+        queued.active = Some(active);
+    }
+    let (returned, watcher) = mpsc::channel();
+    let watching = Arc::clone(shared);
+    let parked = std::thread::spawn(move || {
+        watching.output.watch_preview_end(session, |_| true);
+        returned.send(()).expect("the test waits");
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    {
+        let mut state = owner.lock();
+        let active = state
+            .queued
+            .as_mut()
+            .and_then(|queued| queued.active.as_mut())
+            .expect("the preview run");
+        active.run_end_by = Some(Instant::now() + Duration::from_millis(100));
+    }
+    let armed = owner
+        .lock()
+        .queued
+        .as_ref()
+        .and_then(|queued| queued.active.as_ref())
+        .and_then(|active| active.run_end_by);
+    assert!(owner.revoke_queued(session, run));
+    assert_eq!(
+        owner
+            .lock()
+            .queued
+            .as_ref()
+            .and_then(|queued| queued.active.as_ref())
+            .and_then(|active| active.run_end_by),
+        armed,
+        "the stop keeps the absolute deadline instead of renewing it"
+    );
+    watcher
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the stop wakes the parked watcher");
+    parked.join().expect("the watcher returned");
+    assert!(
+        owner.lock().session.is_none(),
+        "the deadline ended the pair"
+    );
+}
+
+#[test]
+fn a_stop_wakes_a_parked_preview_watcher_on_a_plain_pair() {
+    a_stop_wakes_a_parked_preview_watcher(
+        &Arc::new(Shared {
+            output: silent_owner(),
+            ..Shared::default()
+        }),
+        7,
+    );
+}
+
+#[test]
+fn a_stop_wakes_a_parked_preview_watcher_on_a_conducted_pair() {
+    let (shared, _opened) = narrated_shared();
+    a_stop_wakes_a_parked_preview_watcher(&shared, 1);
 }

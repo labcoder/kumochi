@@ -3193,7 +3193,6 @@ impl Link {
         let spawned = (|| {
             if let Some((started, deadline)) = registration {
                 let shared = Arc::clone(&self.shared);
-                let plain = !self.shared.narrated;
                 let events = events.clone();
                 spawn_helper("queued-start-deadline", &mut helpers, move || {
                     if started
@@ -3201,7 +3200,7 @@ impl Link {
                         .is_err()
                     {
                         shared.output.end(generation);
-                    } else if plain {
+                    } else {
                         shared
                             .output
                             .watch_preview_end(generation, |notice| match notice {
