@@ -13,6 +13,7 @@ use kumochi_protocol::message::SceneId;
 use kumochi_scene::{
     Frame, SceneView,
     deferred::Deferred,
+    geom::Rect,
     layout::{LayoutState, SceneRecovery},
     limits::MAX_RESIDENT_BYTES,
     record::Surface,
@@ -45,6 +46,19 @@ pub(super) struct Preview {
 pub(super) struct Shown {
     pub(super) view: SceneView,
     rest: LayoutState,
+}
+
+/// Moves a shown still onto the host's new stage and re-places its frame there, as a live scene's
+/// view is moved.
+pub(super) fn restage_preview(preview: Option<&mut Preview>, stage: Rect, frames: &mut Frames) {
+    let Some(preview) = preview else {
+        return;
+    };
+    let Some(shown) = preview.shown.as_mut() else {
+        return;
+    };
+    shown.view.set_stage(stage);
+    frames.reposition(preview.scene, &shown.view);
 }
 
 impl Presenter {
@@ -164,8 +178,6 @@ impl Presenter {
             state.header(),
             self.display,
         );
-        // shortcut: the still keeps the stage it opened at; follow restaging if previews stay up
-        // across dock moves in practice.
         drop(Deferred::new(state, bytes));
         let frame = Frame::new();
         let cache = self.stage.stage(&view);

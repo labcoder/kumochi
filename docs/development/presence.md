@@ -733,6 +733,8 @@ same 64 MiB residency and paint limits a live scene gets; it paints at rest, bes
 
 - It is never live membership: `on_screen()` leaves it out, so no history row reads as shown,
   and nothing about it reaches the brain, the model, speech or the logs.
+- It follows the host's stage. A dock or panel change moves the still onto the new stage in
+  place, as a live drawing's view is moved, and its next sample reports the change.
 - Live work comes first. The first data frame naming a live scene, Clear (Esc's or the brain's),
   a failed paint and the connection's end each end it; its replay is cancelled and its frame and
   view go to the dropper. A replay answered after its end installs nothing.
