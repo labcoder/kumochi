@@ -109,7 +109,9 @@ no rows and never calls it. Each call returns at once:
 The Mac gates Input Monitoring. Its reads and asks run on one worker thread, so a hung system call
 holds that thread and never multiplies them; each job drains its own Objective-C temporaries.
 Each grant has one pending read slot on the worker: a newer read replaces the job in that slot
-without adding another queue entry. If the worker cannot start, one best-effort warning is written
+without adding another queue entry. If the receiver shuts down before taking the read, dropping
+the queued wake reports failure for the latest read in that slot, not for any replaced read. If
+the worker cannot start, one best-effort warning is written
 off the UI and engine threads. The backend serves one attempt at a time, and each
 system call claims it just before it's made, after
 the fresh read: an attempt retired before then, even while its read was blocked, asks nothing and

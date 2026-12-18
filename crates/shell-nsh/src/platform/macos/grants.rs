@@ -485,11 +485,45 @@ impl Attempts {
 }
 
 /// One pending read per grant, even while the worker is stuck. A new read replaces the one
-/// waiting in its slot, but an in-flight system call can finish.
+/// waiting in its slot, but an in-flight system call can finish. A queued wake owns that slot
+/// until it runs or the receiver drops it.
 struct Reads {
-    microphone: Mutex<Option<Job>>,
-    keys: Mutex<Option<Job>>,
-    screen: Mutex<Option<Job>>,
+    microphone: ReadSlot,
+    keys: ReadSlot,
+    screen: ReadSlot,
+}
+
+type ReadSlot = Mutex<Option<PendingRead>>;
+
+struct PendingRead {
+    run: Job,
+    failed: Job,
+}
+
+struct ReadWake(Option<&'static ReadSlot>);
+
+impl ReadWake {
+    fn take(&mut self) -> Option<PendingRead> {
+        self.0
+            .take()?
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    fn run(mut self) {
+        if let Some(read) = self.take() {
+            (read.run)();
+        }
+    }
+}
+
+impl Drop for ReadWake {
+    fn drop(&mut self) {
+        if let Some(read) = self.take() {
+            (read.failed)();
+        }
+    }
 }
 
 impl Reads {
@@ -501,29 +535,20 @@ impl Reads {
         }
     }
 
-    fn queue(&'static self, grant: Grant, job: Job, send: &mpsc::Sender<Job>) -> bool {
+    fn queue(&'static self, grant: Grant, read: PendingRead, send: &mpsc::Sender<Job>) {
         let slot = match grant {
             Grant::Microphone => &self.microphone,
             Grant::Keys => &self.keys,
             Grant::Screen => &self.screen,
         };
         let mut pending = slot.lock().unwrap_or_else(PoisonError::into_inner);
-        if pending.replace(job).is_some() {
-            return true;
+        if pending.replace(read).is_some() {
+            return;
         }
-        if send
-            .send(Box::new(move || {
-                let job = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
-                if let Some(job) = job {
-                    job();
-                }
-            }))
-            .is_err()
-        {
-            *pending = None;
-            return false;
-        }
-        true
+        let wake = ReadWake(Some(slot));
+        let result = send.send(Box::new(move || wake.run()));
+        drop(pending);
+        drop(result);
     }
 }
 
@@ -533,9 +558,28 @@ fn queue_read(
     id: ReadId,
     read: impl FnOnce() -> GrantReport + Send + 'static,
 ) {
-    let reply = tell.clone();
-    let job = Box::new(move || reply(read()));
-    if !worker().is_some_and(|sender| READS.queue(grant, job, sender)) {
+    queue_read_on(&READS, worker(), tell, grant, id, read);
+}
+
+fn queue_read_on(
+    reads: &'static Reads,
+    sender: Option<&mpsc::Sender<Job>>,
+    tell: impl Fn(GrantReport) + Clone + Send + 'static,
+    grant: Grant,
+    id: ReadId,
+    read: impl FnOnce() -> GrantReport + Send + 'static,
+) {
+    if let Some(sender) = sender {
+        let reply = tell.clone();
+        reads.queue(
+            grant,
+            PendingRead {
+                run: Box::new(move || reply(read())),
+                failed: Box::new(move || tell(GrantReport::Read(grant, id, None))),
+            },
+            sender,
+        );
+    } else {
         tell(GrantReport::Read(grant, id, None));
     }
 }
@@ -1035,9 +1079,19 @@ mod tests {
         static READS: Reads = Reads::new();
         let (send, worker) = mpsc::channel();
         let (report, heard) = mpsc::channel();
-        for (grant, value) in [(Grant::Keys, 1), (Grant::Microphone, 2), (Grant::Keys, 3)] {
+        let queue = |grant, value| {
             let report = report.clone();
-            assert!(READS.queue(grant, Box::new(move || report.send(value).unwrap()), &send));
+            READS.queue(
+                grant,
+                PendingRead {
+                    run: Box::new(move || report.send(value).unwrap()),
+                    failed: Box::new(|| panic!("the worker is alive")),
+                },
+                &send,
+            );
+        };
+        for (grant, value) in [(Grant::Keys, 1), (Grant::Microphone, 2), (Grant::Keys, 3)] {
+            queue(grant, value);
         }
         let queued: Vec<_> = worker.try_iter().collect();
         assert_eq!(queued.len(), 2, "one queued job for each grant");
@@ -1047,13 +1101,69 @@ mod tests {
         let mut values: Vec<_> = heard.try_iter().collect();
         values.sort_unstable();
         assert_eq!(values, [2, 3], "only the newest read of each grant runs");
-        assert!(READS.queue(
-            Grant::Keys,
-            Box::new(move || report.send(4).unwrap()),
-            &send
-        ));
+        queue(Grant::Keys, 4);
         worker.try_recv().unwrap()();
         assert_eq!(heard.try_recv(), Ok(4));
+    }
+
+    #[test]
+    fn a_stopped_worker_reports_the_latest_pending_read_as_failed() {
+        use kumochi_shell_core::grants::{Effect, Grants as Machine};
+
+        static READS: Reads = Reads::new();
+        let (send, worker) = mpsc::channel();
+        let (report, heard) = mpsc::channel();
+        let mut machine = Machine::new(&[Grant::Keys]);
+        let [Effect::Read(Grant::Keys, old)] = machine.refresh()[..] else {
+            panic!("the first read");
+        };
+        machine.unread(Grant::Keys, old);
+        let [Effect::Read(Grant::Keys, latest)] = machine.refresh()[..] else {
+            panic!("the replacement read");
+        };
+        for id in [old, latest] {
+            let report = report.clone();
+            queue_read_on(
+                &READS,
+                Some(&send),
+                move |answer| report.send(answer).unwrap(),
+                Grant::Keys,
+                id,
+                || panic!("the worker must have stopped before reading"),
+            );
+        }
+        assert!(matches!(heard.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        drop(worker);
+        assert!(matches!(
+            heard.try_recv(),
+            Ok(GrantReport::Read(Grant::Keys, id, None)) if id == latest
+        ));
+        assert!(
+            heard.try_recv().is_err(),
+            "the replaced read does not report"
+        );
+        machine.read(
+            Grant::Keys,
+            latest,
+            None,
+            kumochi_shell_core::grants::Page::Current,
+        );
+        let [Effect::Read(Grant::Keys, retry)] = machine.refresh()[..] else {
+            panic!("the retry");
+        };
+        queue_read_on(
+            &READS,
+            Some(&send),
+            move |answer| report.send(answer).unwrap(),
+            Grant::Keys,
+            retry,
+            || panic!("the receiver is already gone"),
+        );
+        assert!(matches!(
+            heard.try_recv(),
+            Ok(GrantReport::Read(Grant::Keys, id, None)) if id == retry
+        ));
+        assert!(heard.try_recv().is_err(), "the retry reports only once");
     }
 
     #[test]
