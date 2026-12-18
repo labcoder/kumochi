@@ -1,9 +1,9 @@
 //! Exact geometry for the diagram look review's visible-link and clearance regressions.
 use kumochi_scene::{
-    GlobalBudget, Handle, StopCut,
-    display::{Prim, TextMeasure},
+    GlobalBudget, Handle, SceneState, StopCut,
+    display::{MeasureError, Prim, TextMeasure, TextStyle},
     geom::{Rect, Vec2},
-    layout::{LayoutState, SurfaceGeometry},
+    layout::{LayoutState, PreparedStep, SurfaceGeometry},
     motion::{Frame, FrameItem, SceneView},
     text::Bounded,
 };
@@ -11,7 +11,7 @@ use serde_json::json;
 
 #[path = "support/scene.rs"]
 mod scene_support;
-use scene_support::{id, new_scene, prepared, prepared_on};
+use scene_support::{id, new_scene, prepared, prepared_on, prepared_with};
 
 fn frame(layout: &LayoutState) -> Frame {
     let mut frame = Frame::new();
@@ -634,4 +634,250 @@ fn each_frame_side_repels_a_chip_independently() {
             "{side}"
         );
     }
+}
+
+/// Eight pixels a character and ten a line, wrapped at the label width like the shell's text.
+struct Wrapped;
+
+impl TextMeasure for Wrapped {
+    fn measure(
+        &mut self,
+        text: &str,
+        _style: TextStyle,
+        max_width: Option<f32>,
+    ) -> Result<[f32; 2], MeasureError> {
+        let width = f32::from(u16::try_from(text.chars().count()).expect("fixture text")) * 8.0;
+        let limit = max_width.unwrap_or(width);
+        let lines = (width / limit).ceil().max(1.0);
+        Ok([width.min(limit), 10.0 * lines])
+    }
+}
+
+/// A three-node vertical cycle with a wide two-line central node and a long feedback label.
+fn feedback_scene(b_pos: Option<[f32; 2]>, labels: [&str; 3]) -> (SceneState, PreparedStep) {
+    let mut scene = new_scene("feedback_clearance");
+    let before = LayoutState::new(&scene);
+    let mut put = vec![
+        json!({"diagram":{"id":"diagram","dir":"down","box":[0,0,600,600]}}),
+        json!({"node":{"id":"a","in":"diagram","label":"Top"}}),
+        json!({"node":{"id":"b","in":"diagram","label":"A much wider middle node that wraps a lot","sub":"with a subtitle"}}),
+        json!({"node":{"id":"c","in":"diagram","label":"Bottom"}}),
+        json!({"edge":{"id":"ab","in":"diagram","from":"a","to":"b","label":labels[0]}}),
+        json!({"edge":{"id":"bc","in":"diagram","from":"b","to":"c","label":labels[1]}}),
+        json!({"edge":{"id":"fb","in":"diagram","from":"c","to":"a","label":labels[2]}}),
+    ];
+    if let Some(pos) = b_pos {
+        put.push(json!({"anim":{"target":"b","track":"pos","keys":[[0,pos]]}}));
+    }
+    let picture = prepared_with(
+        &mut scene,
+        &mut GlobalBudget::default(),
+        &before,
+        json!({"id":"fb","put":put}),
+        SurfaceGeometry::default(),
+        &mut Wrapped,
+    );
+    (scene, picture)
+}
+
+#[test]
+fn a_feedback_label_keeps_off_the_central_node_and_the_other_chips() {
+    let (scene, picture) = feedback_scene(None, ["x", "x", "a really rather long feedback label"]);
+    let central = picture
+        .after
+        .bounds(&id("b"))
+        .expect("bounds")
+        .expect("central node");
+    assert_eq!(
+        central,
+        Rect {
+            origin: Vec2::new(198.0, 128.0),
+            size: Vec2::new(204.0, 54.0)
+        }
+    );
+    let names = ["ab", "bc", "fb"];
+    let chips: Vec<Rect> = names
+        .iter()
+        .map(|name| chip(&picture.after, scene.handle(&id(name)).expect("edge")))
+        .collect();
+    for (index, rect) in chips.iter().enumerate() {
+        let name = names[index];
+        assert!(!rect.intersects(central), "{name} covers the central node");
+        assert!(
+            chips[..index].iter().all(|other| !rect.intersects(*other)),
+            "{name} covers an earlier chip"
+        );
+    }
+    assert_eq!(
+        chips,
+        [
+            Rect {
+                origin: Vec2::new(292.0, 85.0),
+                size: Vec2::new(16.0, 14.0),
+            },
+            Rect {
+                origin: Vec2::new(292.0, 214.375),
+                size: Vec2::new(16.0, 14.0),
+            },
+            Rect {
+                origin: Vec2::new(114.265_625, 186.3125),
+                size: Vec2::new(188.0, 24.0),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_feedback_label_clears_a_central_node_authored_onto_its_arc() {
+    let (scene, picture) = feedback_scene(
+        Some([-80.0, 0.0]),
+        ["x", "x", "a really rather long feedback label"],
+    );
+    let central = picture
+        .after
+        .bounds(&id("b"))
+        .expect("bounds")
+        .expect("central node");
+    assert_eq!(
+        central,
+        Rect {
+            origin: Vec2::new(118.0, 128.0),
+            size: Vec2::new(204.0, 54.0)
+        },
+        "the authored position is kept"
+    );
+    let feedback = chip(&picture.after, scene.handle(&id("fb")).expect("edge"));
+    assert!(!feedback.intersects(central), "fb covers the central node");
+    for name in ["ab", "bc"] {
+        let rect = chip(&picture.after, scene.handle(&id(name)).expect("edge"));
+        assert!(!rect.intersects(central), "{name} covers the central node");
+        assert!(
+            !rect.intersects(feedback),
+            "{name} covers the feedback chip"
+        );
+    }
+    assert_eq!(
+        feedback,
+        Rect {
+            origin: Vec2::new(114.265_625, 186.3125),
+            size: Vec2::new(188.0, 24.0)
+        }
+    );
+}
+
+#[test]
+fn a_feedback_label_falls_back_to_the_least_crowded_clear_sample() {
+    let (scene, picture) = feedback_scene(
+        None,
+        [
+            "x",
+            "wait for the next turns",
+            "the answer comes back after the whole step set",
+        ],
+    );
+    let nodes: Vec<Rect> = ["a", "b", "c"]
+        .iter()
+        .map(|name| {
+            picture
+                .after
+                .bounds(&id(name))
+                .expect("bounds")
+                .expect("node")
+        })
+        .collect();
+    let chips: Vec<Rect> = ["ab", "bc", "fb"]
+        .iter()
+        .map(|name| chip(&picture.after, scene.handle(&id(name)).expect("edge")))
+        .collect();
+    for (index, rect) in chips.iter().enumerate() {
+        assert!(
+            nodes.iter().all(|node| !rect.intersects(*node)),
+            "{index} covers a node"
+        );
+        assert!(
+            chips
+                .iter()
+                .enumerate()
+                .all(|(other, chip)| other == index || !rect.intersects(*chip)),
+            "{index} covers another chip"
+        );
+    }
+    assert_eq!(
+        chips,
+        [
+            Rect {
+                origin: Vec2::new(292.0, 85.0),
+                size: Vec2::new(16.0, 14.0),
+            },
+            Rect {
+                origin: Vec2::new(206.0, 225.125),
+                size: Vec2::new(188.0, 24.0),
+            },
+            Rect {
+                origin: Vec2::new(120.5, 187.5),
+                size: Vec2::new(188.0, 34.0),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_fallback_sample_prefers_real_clearance_over_halo_spacing() {
+    let mut scene = new_scene("multi_label");
+    let before = LayoutState::new(&scene);
+    let picture = prepared_with(
+        &mut scene,
+        &mut GlobalBudget::default(),
+        &before,
+        json!({"id":"trace","put":[
+            {"diagram":{"id":"diagram","dir":"down","box":[0,0,600,600]}},
+            {"node":{"id":"a","in":"diagram","label":"Top"}},
+            {"node":{"id":"b","in":"diagram","label":"A much wider middle node that wraps a lot","sub":"with a subtitle"}},
+            {"node":{"id":"c","in":"diagram","label":"Central node ok","sub":"with a subtitle"}},
+            {"node":{"id":"d","in":"diagram","label":"Bottom"}},
+            {"edge":{"id":"ab","in":"diagram","from":"a","to":"b"}},
+            {"edge":{"id":"bc","in":"diagram","from":"b","to":"c","label":"wait for the next turn"}},
+            {"edge":{"id":"bd","in":"diagram","from":"b","to":"d","label":"back to the last node ok"}},
+            {"edge":{"id":"ca","in":"diagram","from":"c","to":"a","label":"the feedback comes home"}},
+            {"edge":{"id":"cd","in":"diagram","from":"c","to":"d"}}
+        ]}),
+        SurfaceGeometry::default(),
+        &mut Wrapped,
+    );
+    let nodes: Vec<Rect> = ["a", "b", "c", "d"]
+        .iter()
+        .map(|name| {
+            picture
+                .after
+                .bounds(&id(name))
+                .expect("bounds")
+                .expect("node")
+        })
+        .collect();
+    let names = ["bc", "bd", "ca"];
+    let chips: Vec<Rect> = names
+        .iter()
+        .map(|name| chip(&picture.after, scene.handle(&id(name)).expect("edge")))
+        .collect();
+    for (index, rect) in chips.iter().enumerate() {
+        let name = names[index];
+        assert!(
+            nodes.iter().all(|node| !rect.intersects(*node)),
+            "{name} covers a node"
+        );
+        assert!(
+            chips
+                .iter()
+                .enumerate()
+                .all(|(other, chip)| other == index || !rect.intersects(*chip)),
+            "{name} covers another chip"
+        );
+    }
+    assert_eq!(
+        chips[0],
+        Rect {
+            origin: Vec2::new(208.0, 211.0),
+            size: Vec2::new(184.0, 14.0),
+        }
+    );
 }
