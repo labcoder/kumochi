@@ -1222,7 +1222,7 @@ flowchart LR
   model, by route and slug, with the show-screen choice on and the target on that default by the
   chat's committed answer (`Runs::screen_target`, never the thread list's row; an unread chat is
   voice only, [ipc](ipc.md#screen-holds)), while this shell draws and has a display, its watch and
-  keys, and an input counter. So the Mac stays voice only.
+  keys, and a release counter (`Watch::RELEASE_COUNTER`). So the Mac stays voice only.
 - **Not wired yet.** Narration, the plain escape, activity and run changes do nothing: this shell asks for plain narration and has no run state to update. Where it doesn't
   draw, the shell starts neither the drawing owner nor `text_profiles`, so it measures
   nothing, opens no host and refuses every drawing. Where it draws, each scene frame carries its
@@ -3065,15 +3065,16 @@ Only a screen hold's release asks for a capture. `released` gives a `Cover`, and
 stops the line, takes its sampler and requests the capture under the release's `Admission::Screen`;
 a refused request, or a watch that left the wait as it was asked, refuses the release at once.
 Each ticket lives in one `WatchPhase`: `Covering` holds the cover, `Starting` the watch, and
-`Listening` none. `advance_watch` waits while the cover is acquired, then reads the input counter
-(`Watch::INPUT_COUNTER`), after the last exclude, through `covered`, and starts the screen watch if
-`holds` passes; `WatchStarted` answers `watched`, which sends the one `ScreenRelease` and publishes
-its lease. The watch's one exit, once it isn't current or its hold's gesture is over, answers the
-phase's ticket (which refuses the release), stops a started watch and gives back a granted lease,
-or a cover still acquiring for a hold that ended. The hold's words wait for that answer (voice.md),
-and the lease's own lifetime bounds it. The link's `ScreenHolds` for the current pair and the model
-catalog are kept for the offer, and every link batch ends with `hold_screen_changed`, which
-republishes it and stops a hold's line once the notice isn't `On`. The keys mark an end continuous
+`Listening` none. `advance_watch` waits while the cover is acquired, then reads the release
+counter (`Watch::RELEASE_COUNTER`), after the last exclude, through `covered`, and starts the
+screen watch if `holds` passes; `WatchStarted` answers `watched`, which sends the one
+`ScreenRelease` and publishes its lease. The watch's one exit, once it isn't current or its
+hold's gesture is over, answers the phase's ticket (which refuses the release), stops a started
+watch and gives back a granted lease, or a cover still acquiring for a hold that ended. The
+hold's words wait for that answer (voice.md), and the lease's own lifetime bounds it. The link's
+`ScreenHolds` for the current pair and the model catalog are kept for the offer, and every link
+batch ends with `hold_screen_changed`, which republishes it and stops a hold's line once the
+notice isn't `On`. The keys mark an end continuous
 only when they read it in the layout still in front with the talk Esc trusted once it went back;
 `NshLive` checks that mark with the keys' stamp, and never reads the Esc trust again: trust lost
 later isn't seen by a release already in flight, since only rebuilt keys move the stamp.

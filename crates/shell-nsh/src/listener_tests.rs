@@ -387,6 +387,57 @@ fn broken_continuity_ends_the_lease_until_the_next_neutral() {
     assert_eq!(heard(&told), [Event::Checked(5, Listener::Ready); 2]);
 }
 
+/// A press retired the default's lease, and the keys coming back on the same route cannot arm it
+/// again; only a newer route takes a fresh lease, and the retired one cannot displace it.
+/// Mutations: lease again on the retired route; let the late route displace the newer lease.
+#[test]
+fn a_retired_default_cannot_rearm_on_neutral_before_route_replacement() {
+    let (_ratchet, router, told) = wired(5);
+    let keys = Rc::new(Keys::default());
+    keys.neutral.set(true);
+    router.armed(&keys, ());
+    router.install(Route {
+        serial: 5,
+        target: Target::Default,
+    });
+    assert!(matches!(router.legacy(), Legacy::Active(lease) if lease.serial == 5));
+    assert_eq!(heard(&told), [Event::Checked(5, Listener::Ready)]);
+
+    router.press(1, Some(FRONT), 5, Action::Capture, Some(live()));
+    assert!(
+        matches!(router.legacy(), Legacy::Suspended),
+        "the press retired it"
+    );
+    router.disarm();
+    router.armed(&keys, ());
+    assert!(
+        matches!(router.legacy(), Legacy::Suspended),
+        "a resumed listener cannot re-arm the route it retired"
+    );
+    router.observe_neutral(&keys);
+    assert_eq!(
+        heard(&told),
+        [act(1, 5, Action::Capture)],
+        "no second Ready"
+    );
+
+    assert!(advance(6));
+    router.install(Route {
+        serial: 6,
+        target: Target::Default,
+    });
+    assert!(matches!(router.legacy(), Legacy::Active(lease) if lease.serial == 6));
+    router.install(Route {
+        serial: 5,
+        target: Target::Default,
+    });
+    assert!(
+        matches!(router.legacy(), Legacy::Active(lease) if lease.serial == 6),
+        "a late route cannot displace the newer lease"
+    );
+    assert_eq!(heard(&told), [Event::Checked(6, Listener::Ready)]);
+}
+
 #[test]
 fn a_mounted_editor_permit_works_without_an_nsh_task_and_revokes_on_blur() {
     let live = Arc::new(AtomicBool::new(true));

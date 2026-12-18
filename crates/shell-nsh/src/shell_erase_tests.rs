@@ -199,6 +199,8 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
         (false, Some(true), save_only),
         (true, Some(false), save_only),
         (true, Some(true), capable),
+        #[cfg(windows)]
+        (true, None, capable),
         #[cfg(target_os = "macos")]
         (true, None, save_only),
     ] {
@@ -216,6 +218,11 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
             shell.counter = counter.then_some::<fn() -> i64>(|| 0);
         } else {
             assert!(<crate::platform::Os as crate::platform::Watch>::INPUT_COUNTER.is_some());
+            assert_eq!(
+                <crate::platform::Os as crate::platform::Watch>::RELEASE_COUNTER.is_some(),
+                expected == capable,
+                "the platform's own release counter"
+            );
         }
         shell.show(Page::Welcome(Welcome::Shortcut));
         shell.erase_screen();
