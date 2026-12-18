@@ -247,7 +247,10 @@ semantic admission still refuses them.
   outline. A box, ring or spotlight is a two-tone rounded outline (a 2 px `#6B5CF0` stroke with
   a 1 px white edge each side, the same in both palettes) wholly outside the target's padded
   box: 4 px out for a box, with corners of 6, and for a ring, with corners of `RING_RADIUS` (12),
-  and 6 px out with corners of 8 for a spotlight. Its inner edge is grown by `r(1 − 1/√2)` for a corner radius `r`, so the corner
+  and 6 px out with corners of 8 for a spotlight. When another marked box is nearer than
+  that, the padding shrinks first and then the corner radius, never the other way, so two
+  outlines meet at most: each stays within half the larger axis gap to the next mark. The
+  two-tone stroke, 4 px, is the floor: below 8 px apart, outlines can overlap. Its inner edge is grown by `r(1 − 1/√2)` for a corner radius `r`, so the corner
   arc clears the padded corner. A ring round a small thing and a box round a wide, short one get
   round ends. An underline is the same two-tone bar 2 px below the thing, as wide as it. A
   marker is the one mark over its thing, by design: `#6B5CF0` at `MAX_MARKER_OPACITY` (28%)
@@ -263,9 +266,18 @@ semantic admission still refuses them.
   `put[i].highlight`.
   A label sits off every other object, every box a mark points
   at, and its own target's marked box grown to cover any object around that target: first on
-  the named side, then on the others. Labels are laid out after the other marks of their
-  step, and every step lays the earlier labels out again: a label stays where it is until a
-  new mark lands on it, and then moves. A label of the step with no side inside the canvas
+  the named side, then on the others, preferring a side whose leader crosses no other mark
+  and whose label covers no leader placed before it; with none clear, the first that fits.
+  A shown label runs a one-logical-pixel leader from its rounded border to the target's
+  visible border, the bounds of the mark drawn on it or of the referenced object, and to its
+  padded box only when nothing is drawn around it: a label-to-field pointer, not a link
+  between two fields. A label flush with what it names may draw no leader. A reference to a
+  mark that hangs off one side of its field, an underline or arrow, stops at the field's near
+  edge when the line would cross it. For a matching pair, give both callouts the same short text rather
+  than trying to draw between them. Labels are laid out after the other marks of their step,
+  and every step lays the earlier labels and outlined marks out again: a label or outline
+  stays where it is until a new mark lands on it, and then moves or shrinks. An arrow is the
+  exception: laid out before, it keeps its place. A label of the step with no side inside the canvas
   fails the step with `NoRoom` at `put[i].callout` in that step; an earlier label left with no
   side sits out of the frame for that step and is tried again on each later one, and takes no
   room while it sits out. Every drawn object's bounds count as taken, so a

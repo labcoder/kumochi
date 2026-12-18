@@ -2,7 +2,9 @@
 //! beside them, with every chrome size in logical pixels.
 use super::{
     PrepareError,
-    primitives::{Build, Geometry, aim, arrow_head_sized, point_bounds, rect, target},
+    primitives::{
+        Build, Geometry, aim, arrow_head_sized, layout_error, point_bounds, rect, target,
+    },
     state::{LayoutState, Placed},
 };
 use crate::{
@@ -10,11 +12,11 @@ use crate::{
     display::{Item, Paint, Prim, TextStyle},
     geom::{Affine, Rect, Vec2},
     limits::{MAX_MARKER_OPACITY, MAX_SPOTLIGHT_DIM},
-    record::{Align, Callout, Highlight, HighlightStyle, Rgb, Side, Target},
+    record::{Align, Anchor, Callout, Highlight, HighlightStyle, Rgb, Side, Target},
     screen::{
-        ARROW_HEAD, ARROW_LENGTH, LABEL_GAP, LABEL_PAD, MARK_EDGE, MARK_EDGE_RGB, MARK_PAD,
-        MARK_RADIUS, MARK_RGB, MARK_STROKE, MARKER_PAD, MARKER_RADIUS, RING_LOOP_MAX, RING_RADIUS,
-        SPOTLIGHT_PAD, SPOTLIGHT_RADIUS, SPOTLIGHT_RGB, UNDERLINE_GAP,
+        ARROW_HEAD, ARROW_LENGTH, LABEL_GAP, LABEL_PAD, LEADER_STROKE, MARK_EDGE, MARK_EDGE_RGB,
+        MARK_PAD, MARK_RADIUS, MARK_RGB, MARK_STROKE, MARKER_PAD, MARKER_RADIUS, RING_LOOP_MAX,
+        RING_RADIUS, SPOTLIGHT_PAD, SPOTLIGHT_RADIUS, SPOTLIGHT_RGB, UNDERLINE_GAP,
     },
 };
 use std::{f32::consts::FRAC_1_SQRT_2, sync::Arc};
@@ -101,6 +103,17 @@ pub(super) fn highlight(
         _ if long >= short * 3.0 => looped,
         _ => MARK_RADIUS * unit,
     };
+    let (pad, radius) = capped_chrome(
+        build,
+        state,
+        handle,
+        target,
+        highlight.style,
+        pad,
+        radius,
+        outline,
+    );
+    let padded = grow(target, pad);
     let outer = grow(grow(padded, radius * (1.0 - FRAC_1_SQRT_2)), outline);
     let mut primitives = Vec::with_capacity(6);
     let bounds = match highlight.style {
@@ -141,21 +154,14 @@ pub(super) fn highlight(
             bounds
         }
         HighlightStyle::Spotlight | HighlightStyle::Box | HighlightStyle::Ring => {
-            if highlight.style == HighlightStyle::Spotlight {
-                primitives = build.spotlight(outer, paint(SPOTLIGHT_RGB).faded(MAX_SPOTLIGHT_DIM));
-            }
-            primitives.push(Prim::Rect {
-                rect: outer,
-                radius: radius + outline,
-                fill: None,
-                border: Some((paint(MARK_EDGE_RGB), outline)),
-            });
-            primitives.push(Prim::Rect {
-                rect: grow(outer, -edge),
-                radius: radius + stroke + edge,
-                fill: None,
-                border: Some((color, stroke)),
-            });
+            primitives = outlined(
+                build,
+                highlight.style,
+                outer,
+                radius,
+                [stroke, edge, outline],
+                color,
+            );
             outer
         }
     };
@@ -303,31 +309,7 @@ pub(super) fn callout(
     if cached.is_none() {
         off_arrows(build, state, handle, marked(op), "callout")?;
     }
-    let reach = MARK_PAD + MARK_STROKE + MARK_EDGE * 2.0 + LABEL_GAP;
-    let mut keep_out = grow(own, reach * unit);
-    let mut taken = build
-        .screen
-        .as_ref()
-        .map_or_else(Vec::new, |screen| screen.marked.clone());
-    for object in state
-        .objects
-        .values()
-        .filter(|object| object.item.handle != handle)
-    {
-        taken.extend(marked(&object.source));
-        if object.item.primitives.is_empty() {
-            continue;
-        }
-        let bounds = state.world_bounds(object)?;
-        if bounds.origin.x <= own.origin.x
-            && bounds.origin.y <= own.origin.y
-            && bounds.max().x >= own.max().x
-            && bounds.max().y >= own.max().y
-        {
-            keep_out = keep_out.union(grow(bounds, LABEL_GAP * unit));
-        }
-        taken.push(bounds);
-    }
+    let (keep_out, taken, leaders) = label_room(build, state, handle, own, unit)?;
     let viewport = build.viewport;
     let fits = |rect: &Rect| {
         rect.origin.x >= viewport.origin.x
@@ -337,17 +319,33 @@ pub(super) fn callout(
             && !rect.intersects(keep_out)
             && taken.iter().all(|other| !rect.intersects(*other))
     };
+    // The leader runs from the label's rounded border to the target's visible border. A side
+    // whose leader crosses another mark, or whose label would cover an earlier leader, is taken
+    // only when no fitting side gives a clear one.
+    let end = leader_end(state, &callout.target, own, unit)?;
+    let leader = |rect: Rect| leader_for(rect, &end, unit).0;
+    // The painted segment decides every side: one that had to stop at its field's edge, crosses
+    // another mark or would cover an earlier leader is taken only when none is clear.
+    let clear = |rect: Rect| {
+        let ((from, to), stopped) = leader_for(rect, &end, unit);
+        !stopped
+            && taken
+                .iter()
+                .all(|other| surrounds(*other, own) || !meets(from, to, *other))
+            && !covers(&leaders, rect)
+    };
     let named = callout.side.filter(|side| *side != Side::Center);
-    let shown = cached
-        .map(|old| Rect::centered(old.anchors[1], size))
-        .filter(fits)
-        .or_else(|| {
-            named
-                .into_iter()
-                .chain(SIDES.into_iter().filter(|side| Some(*side) != named))
-                .map(|side| beside(keep_out, size, side))
-                .find(fits)
-        });
+    let order = named
+        .into_iter()
+        .chain(SIDES.into_iter().filter(|side| Some(*side) != named));
+    let shown = label_rect(
+        cached.map(|old| Rect::centered(old.anchors[1], size)),
+        order,
+        keep_out,
+        size,
+        &fits,
+        &clear,
+    );
     // An earlier label with no side left sits out this step and is tried again on the next.
     let (center, rect) = match (shown, cached) {
         (Some(rect), _) => (rect.center(), rect),
@@ -361,22 +359,32 @@ pub(super) fn callout(
     let primitives: Arc<[Prim]> = if shown.is_none() {
         Arc::from([])
     } else {
-        Arc::new([
-            Prim::Rect {
-                rect,
-                radius: MARK_RADIUS * unit,
-                fill: Some(Paint::from(build.theme.surface_raised).faded(0.96)),
-                border: Some((color, MARK_STROKE * unit * 0.75)),
-            },
-            Prim::Text {
-                origin: rect.origin + pad,
-                text: callout.text.clone(),
-                style,
-                color: build.theme.fg.into(),
-                max_width: None,
-                align: Align::Left,
-            },
-        ])
+        let (from, to) = leader(rect);
+        let mut primitives = Vec::with_capacity(3);
+        if from != to {
+            primitives.push(Prim::Line {
+                points: Arc::from([from, to]),
+                closed: false,
+                color,
+                width: LEADER_STROKE * unit,
+                dashed: false,
+            });
+        }
+        primitives.push(Prim::Rect {
+            rect,
+            radius: MARK_RADIUS * unit,
+            fill: Some(Paint::from(build.theme.surface_raised).faded(0.96)),
+            border: Some((color, MARK_STROKE * unit * 0.75)),
+        });
+        primitives.push(Prim::Text {
+            origin: rect.origin + pad,
+            text: callout.text.clone(),
+            style,
+            color: build.theme.fg.into(),
+            max_width: None,
+            align: Align::Left,
+        });
+        Arc::from(primitives)
     };
     let mut placed = Placed::new(
         Item {
@@ -393,6 +401,391 @@ pub(super) fn callout(
     );
     placed.anchors = [center, center];
     Ok(placed)
+}
+
+/// The two-tone outline around `outer` in `chrome`, the stroke, edge and their outline width,
+/// with a spotlight's scrim outside it.
+fn outlined(
+    build: &Build<'_>,
+    style: HighlightStyle,
+    outer: Rect,
+    radius: f32,
+    chrome: [f32; 3],
+    color: Paint,
+) -> Vec<Prim> {
+    let [stroke, edge, outline] = chrome;
+    let mut primitives = Vec::with_capacity(3);
+    if style == HighlightStyle::Spotlight {
+        primitives.extend(build.spotlight(outer, paint(SPOTLIGHT_RGB).faded(MAX_SPOTLIGHT_DIM)));
+    }
+    primitives.push(Prim::Rect {
+        rect: outer,
+        radius: radius + outline,
+        fill: None,
+        border: Some((paint(MARK_EDGE_RGB), outline)),
+    });
+    primitives.push(Prim::Rect {
+        rect: grow(outer, -edge),
+        radius: radius + stroke + edge,
+        fill: None,
+        border: Some((color, stroke)),
+    });
+    primitives
+}
+
+/// What a label keeps out of: its target grown by the leader's reach and any object around it,
+/// every mark or object it may not sit on, and the leaders already drawn.
+type Room = (Rect, Vec<Rect>, Vec<(Vec2, Vec2)>);
+
+/// The room around a label's target, and the marks and leaders in it.
+fn label_room(
+    build: &Build<'_>,
+    state: &LayoutState,
+    handle: Handle,
+    own: Rect,
+    unit: f32,
+) -> Result<Room, PrepareError> {
+    let reach = MARK_PAD + MARK_STROKE + MARK_EDGE * 2.0 + LABEL_GAP;
+    let mut keep_out = grow(own, reach * unit);
+    let mut taken = build
+        .screen
+        .as_ref()
+        .map_or_else(Vec::new, |screen| screen.marked.clone());
+    let mut leaders = Vec::new();
+    for object in state
+        .objects
+        .values()
+        .filter(|object| object.item.handle != handle)
+    {
+        taken.extend(marked(&object.source));
+        if matches!(&*object.source, Op::Callout(_)) {
+            leaders.extend(
+                object
+                    .item
+                    .primitives
+                    .iter()
+                    .filter_map(|primitive| match primitive {
+                        Prim::Line { points, .. } if points.len() == 2 => {
+                            Some((points[0], points[1]))
+                        }
+                        _ => None,
+                    }),
+            );
+        }
+        if object.item.primitives.is_empty() {
+            continue;
+        }
+        let bounds = state.world_bounds(object)?;
+        if bounds.origin.x <= own.origin.x
+            && bounds.origin.y <= own.origin.y
+            && bounds.max().x >= own.max().x
+            && bounds.max().y >= own.max().y
+        {
+            keep_out = keep_out.union(grow(bounds, LABEL_GAP * unit));
+        }
+        taken.push(bounds);
+    }
+    Ok((keep_out, taken, leaders))
+}
+
+/// The visible border a leader stops at: its painted rectangle and corner radius, and the
+/// field a hanging mark points at, which the leader must not cross.
+struct Border {
+    rect: Rect,
+    radius: f32,
+    field: Option<Rect>,
+}
+
+/// The border a leader stops at: the bounds of a mark enclosing the target, or of a referenced
+/// object, and the target's padded box only when nothing encloses it. An underline or arrow
+/// hangs off one side, so its field is what lies between the two.
+fn leader_end(
+    state: &LayoutState,
+    target: &Target,
+    own: Rect,
+    unit: f32,
+) -> Result<Border, PrepareError> {
+    if let Target::Anchor(Anchor::Ref(id)) = target {
+        let object = state
+            .objects
+            .get(id)
+            .ok_or_else(|| layout_error(ErrorCode::UnknownRef))?;
+        let radius = border_radius(object);
+        if let Op::Highlight(highlight) = &*object.source {
+            match highlight.style {
+                HighlightStyle::Underline => {
+                    let (_, field) = super::primitives::target(state, &highlight.target, None)?;
+                    return Ok(Border {
+                        rect: own,
+                        radius,
+                        field: Some(field),
+                    });
+                }
+                HighlightStyle::Arrow => {
+                    let (_, field) = super::primitives::target(state, &highlight.target, None)?;
+                    let (rect, radius) = painted_shaft(object).unwrap_or((own, radius));
+                    return Ok(Border {
+                        rect,
+                        radius,
+                        field: Some(field),
+                    });
+                }
+                _ => {}
+            }
+        }
+        return Ok(Border {
+            rect: own,
+            radius,
+            field: None,
+        });
+    }
+    let mut end: Option<(Rect, f32)> = None;
+    for object in state.objects.values() {
+        if !matches!(&*object.source, Op::Highlight(_)) || marked(&object.source) != Some(own) {
+            continue;
+        }
+        let bounds = state.world_bounds(object)?;
+        if !surrounds(bounds, own) {
+            continue;
+        }
+        let radius = border_radius(object);
+        end = Some(match end {
+            Some((outer, outer_radius)) if outer_radius >= radius => {
+                (outer.union(bounds), outer_radius)
+            }
+            _ => (bounds, radius),
+        });
+    }
+    let (rect, radius) = end.unwrap_or_else(|| (grow(own, MARK_PAD * unit), 0.0));
+    Ok(Border {
+        rect,
+        radius,
+        field: None,
+    })
+}
+
+/// The corner radius of an item's painted border, or of its outermost fill when it has none.
+fn border_radius(object: &Placed) -> f32 {
+    let mut filled = None;
+    for primitive in object.item.primitives.iter() {
+        if let Prim::Rect { radius, border, .. } = primitive {
+            if border.is_some() {
+                return *radius;
+            }
+            filled = filled.or(Some(*radius));
+        }
+    }
+    filled.unwrap_or(0.0)
+}
+
+/// The white shaft bar of a placed arrow, painted along its whole rounded rect.
+fn painted_shaft(object: &Placed) -> Option<(Rect, f32)> {
+    object
+        .item
+        .primitives
+        .iter()
+        .find_map(|primitive| match primitive {
+            Prim::Rect {
+                rect,
+                radius,
+                fill: Some(_),
+                border: None,
+            } => Some((*rect, *radius)),
+            _ => None,
+        })
+}
+
+/// The leader a label at `rect` paints, from its rounded border to the target's rounded border,
+/// and whether it had to stop at the near edge of the field its target hangs off. One segment
+/// serves the side checks, the fallback and the painting.
+fn leader_for(rect: Rect, end: &Border, unit: f32) -> ((Vec2, Vec2), bool) {
+    let (_, to) = nearest(rect, end.rect);
+    let from = rounded(rect, MARK_RADIUS * unit, to);
+    let to = rounded(end.rect, end.radius, from);
+    match end.field {
+        Some(field) if meets(from, to, field) => ((from, nearest_point(field, from)), true),
+        _ => ((from, to), false),
+    }
+}
+
+/// The point of `rect` nearest `point`.
+fn nearest_point(rect: Rect, point: Vec2) -> Vec2 {
+    Vec2::new(
+        point.x.clamp(rect.origin.x, rect.max().x),
+        point.y.clamp(rect.origin.y, rect.max().y),
+    )
+}
+
+/// Whether any of the segments `from`..`to` passes through `rect`: a later label may not paint
+/// over a leader placed before it.
+fn covers(segments: &[(Vec2, Vec2)], rect: Rect) -> bool {
+    segments.iter().any(|(from, to)| meets(*from, *to, rect))
+}
+
+/// Whether `outer` holds every point of `inner`.
+fn surrounds(outer: Rect, inner: Rect) -> bool {
+    outer.origin.x <= inner.origin.x
+        && outer.origin.y <= inner.origin.y
+        && outer.max().x >= inner.max().x
+        && outer.max().y >= inner.max().y
+}
+
+/// The nearest point on `rect`'s rounded border to `toward`: the straight edge except past a
+/// corner's centre, where the corner's arc is nearest. The core is the centre plus a nonnegative
+/// half-extent, so a collapsed axis clamps to one coordinate instead of inverting its bounds.
+#[expect(
+    clippy::float_cmp,
+    reason = "a clamp either keeps a coordinate exactly or moves it to a bound"
+)]
+fn rounded(rect: Rect, radius: f32, toward: Vec2) -> Vec2 {
+    let radius = radius.max(0.0).min(rect.size.x.min(rect.size.y) * 0.5);
+    let center = rect.center();
+    let room = Vec2::new(
+        (rect.size.x * 0.5 - radius).max(0.0),
+        (rect.size.y * 0.5 - radius).max(0.0),
+    );
+    let point = nearest_point(rect, toward);
+    let offset = point - center;
+    let core = center
+        + Vec2::new(
+            offset.x.clamp(-room.x, room.x),
+            offset.y.clamp(-room.y, room.y),
+        );
+    if core.x == point.x || core.y == point.y {
+        return point;
+    }
+    let toward = toward - core;
+    let length = toward.x.hypot(toward.y);
+    if length <= f32::EPSILON {
+        return core;
+    }
+    core + toward * (radius / length)
+}
+
+/// The mark's padding and corner radius, shortened so its outline stays within half the gap to
+/// the nearest other marked box: the padding first, then the corner growth. The two-tone stroke
+/// is the floor, so marks nearer than it still meet. Only an outlined style shrinks.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one mark's geometry, each part named at the call"
+)]
+fn capped_chrome(
+    build: &Build<'_>,
+    state: &LayoutState,
+    handle: Handle,
+    target: Rect,
+    style: HighlightStyle,
+    pad: f32,
+    radius: f32,
+    outline: f32,
+) -> (f32, f32) {
+    if !matches!(
+        style,
+        HighlightStyle::Box | HighlightStyle::Ring | HighlightStyle::Spotlight
+    ) {
+        return (pad, radius);
+    }
+    let step = build
+        .screen
+        .as_ref()
+        .map_or(&[][..], |screen| screen.marked.as_slice());
+    let others = step.iter().copied().chain(
+        state
+            .objects
+            .values()
+            .filter(|object| object.item.handle != handle)
+            .filter_map(|object| marked(&object.source)),
+    );
+    let nearest = others
+        .filter(|other| !other.intersects(target))
+        .fold(f32::INFINITY, |nearest, other| {
+            nearest.min(separation(target, other))
+        });
+    let budget = (nearest * 0.5 - outline).max(0.0);
+    let growth = radius * (1.0 - FRAC_1_SQRT_2);
+    if pad + growth <= budget {
+        return (pad, radius);
+    }
+    if growth <= budget {
+        return ((budget - growth).min(pad), radius);
+    }
+    // No room for the corner's growth: the padding is already gone, so the corner keeps the
+    // rest. Never give the padding back as the gap shrinks.
+    (0.0, (budget / (1.0 - FRAC_1_SQRT_2)).min(radius))
+}
+
+/// The label's box: the cached place if it still fits, then each side in turn, preferring one
+/// whose leader crosses no mark; the first that fits when none is clear.
+fn label_rect(
+    cached: Option<Rect>,
+    order: impl Iterator<Item = Side>,
+    keep_out: Rect,
+    size: Vec2,
+    fits: &impl Fn(&Rect) -> bool,
+    clear: &impl Fn(Rect) -> bool,
+) -> Option<Rect> {
+    let mut candidates: Vec<Rect> = cached.filter(fits).into_iter().collect();
+    candidates.extend(order.map(|side| beside(keep_out, size, side)).filter(fits));
+    candidates
+        .iter()
+        .copied()
+        .find(|rect| clear(*rect))
+        .or_else(|| candidates.first().copied())
+}
+
+/// The distance between two rects: zero when they meet. An outline grows on both axes, so the
+/// larger axis gap is the one it has to stay within half of; the diagonal is not one distance.
+fn separation(a: Rect, b: Rect) -> f32 {
+    let axis = |origin: f32, size: f32, other: Rect, along: fn(Rect) -> (f32, f32)| {
+        let (low, high) = along(other);
+        (origin - high).max(low - (origin + size)).max(0.0)
+    };
+    let x = |rect: Rect| (rect.origin.x, rect.max().x);
+    let y = |rect: Rect| (rect.origin.y, rect.max().y);
+    axis(a.origin.x, a.size.x, b, x).max(axis(a.origin.y, a.size.y, b, y))
+}
+
+/// The nearest pair of points of two rects, the first on `a`: the segment between them. Rects
+/// that face each other across an axis share one coordinate on it, so the segment stays square.
+fn nearest(a: Rect, b: Rect) -> (Vec2, Vec2) {
+    let axis = |low: f32, high: f32, other: (f32, f32), center: f32| {
+        let (other_low, other_high) = other;
+        if high < other_low {
+            (high, other_low)
+        } else if other_high < low {
+            (low, other_high)
+        } else {
+            let at = center.clamp(other_low, other_high);
+            (at, at)
+        }
+    };
+    let (ax, bx) = axis(a.origin.x, a.max().x, (b.origin.x, b.max().x), a.center().x);
+    let (ay, by) = axis(a.origin.y, a.max().y, (b.origin.y, b.max().y), a.center().y);
+    (Vec2::new(ax, ay), Vec2::new(bx, by))
+}
+
+/// Whether the segment `from`..`to` passes through `rect`'s interior; touching an edge does not.
+fn meets(from: Vec2, to: Vec2, rect: Rect) -> bool {
+    let delta = to - from;
+    let (mut low, mut high) = (0.0_f32, 1.0_f32);
+    for (origin, direction, min, max) in [
+        (from.x, delta.x, rect.origin.x, rect.max().x),
+        (from.y, delta.y, rect.origin.y, rect.max().y),
+    ] {
+        if direction.abs() < f32::EPSILON {
+            if origin <= min || origin >= max {
+                return false;
+            }
+        } else {
+            let (a, b) = ((min - origin) / direction, (max - origin) / direction);
+            low = low.max(a.min(b));
+            high = high.min(a.max(b));
+            if low >= high {
+                return false;
+            }
+        }
+    }
+    low < high
 }
 
 const SIDES: [Side; 8] = [
@@ -421,5 +814,121 @@ fn beside(keep_out: Rect, label: Vec2, side: Side) -> Rect {
     Rect {
         origin,
         size: label,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{covers, meets, nearest, separation};
+    use crate::geom::{Rect, Vec2};
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
+        Rect {
+            origin: Vec2::new(x, y),
+            size: Vec2::new(width, height),
+        }
+    }
+
+    #[test]
+    fn nearest_gives_the_segment_between_two_rects() {
+        let a = rect(0.0, 0.0, 10.0, 10.0);
+        assert_eq!(
+            nearest(a, rect(20.0, 0.0, 10.0, 10.0)),
+            (Vec2::new(10.0, 5.0), Vec2::new(20.0, 5.0))
+        );
+        assert_eq!(
+            nearest(a, rect(0.0, 20.0, 10.0, 10.0)),
+            (Vec2::new(5.0, 10.0), Vec2::new(5.0, 20.0))
+        );
+        assert_eq!(
+            nearest(a, rect(20.0, 20.0, 10.0, 10.0)),
+            (Vec2::new(10.0, 10.0), Vec2::new(20.0, 20.0))
+        );
+    }
+
+    #[test]
+    fn a_later_chip_may_not_cover_an_earlier_leader() {
+        // A leader from a chip's corner into its target, and the chip that would hide its end.
+        let earlier = [(Vec2::new(167.0, 93.0), Vec2::new(162.0, 98.0))];
+        assert!(covers(&earlier, rect(161.0, 93.5, 16.0, 15.0)));
+        // Beside it, on a free side, the chip keeps the leader whole.
+        assert!(!covers(&earlier, rect(184.0, 93.5, 16.0, 15.0)));
+    }
+
+    #[test]
+    fn a_chip_flush_with_a_leader_covers_no_ink() {
+        let leader = [(Vec2::new(100.0, 100.0), Vec2::new(100.0, 50.0))];
+        // Flush with the leader's end: it hides nothing beyond the cap.
+        assert!(!covers(&leader, rect(80.0, 100.0, 40.0, 20.0)));
+        // Beside it: only the boundary is shared.
+        assert!(!covers(&leader, rect(100.0, 60.0, 40.0, 20.0)));
+        // Across it: the leader runs into the chip's interior.
+        assert!(covers(&leader, rect(80.0, 70.0, 40.0, 40.0)));
+    }
+
+    #[test]
+    fn a_clear_candidate_wins_over_an_earlier_fitting_one() {
+        use super::{Side, beside, label_rect};
+        let keep_out = rect(0.0, 0.0, 100.0, 100.0);
+        let size = Vec2::new(10.0, 10.0);
+        let fits = |_: &Rect| true;
+        let order = [Side::Top, Side::Bottom];
+        let below = |rect: Rect| rect.origin.y >= keep_out.max().y;
+        assert_eq!(
+            label_rect(None, order.into_iter(), keep_out, size, &fits, &below),
+            Some(beside(keep_out, size, Side::Bottom))
+        );
+        // With no clear side, the first that fits is kept.
+        assert_eq!(
+            label_rect(None, order.into_iter(), keep_out, size, &fits, &|_| false),
+            Some(beside(keep_out, size, Side::Top))
+        );
+    }
+
+    #[test]
+    fn separation_counts_the_larger_axis_gap() {
+        let a = rect(0.0, 0.0, 10.0, 10.0);
+        // Touching at a corner: both axes see the same 4, never the diagonal's 5.657.
+        assert_eq!(separation(a, rect(14.0, 14.0, 10.0, 10.0)), 4.0);
+        // One axis far: the near axis is what an outline could still reach across.
+        assert_eq!(separation(a, rect(14.0, 100.0, 10.0, 10.0)), 90.0);
+        assert_eq!(separation(a, rect(20.0, 100.0, 10.0, 10.0)), 90.0);
+    }
+
+    #[test]
+    fn nearest_stays_square_when_the_rects_overlap_on_an_axis() {
+        // A label under an off-centre panel: both x projections overlap, so the segment is
+        // vertical at the nearest shared x, never a diagonal between the two edges.
+        let label = rect(240.0, 77.0, 40.0, 13.0);
+        let panel = rect(271.0, 118.0, 60.0, 20.0);
+        assert_eq!(
+            nearest(label, panel),
+            (Vec2::new(271.0, 90.0), Vec2::new(271.0, 118.0))
+        );
+    }
+
+    #[test]
+    fn meets_counts_the_interior_and_not_a_touched_edge() {
+        let r = rect(10.0, 10.0, 10.0, 10.0);
+        assert!(
+            meets(Vec2::new(0.0, 15.0), Vec2::new(30.0, 15.0), r),
+            "straight through"
+        );
+        assert!(
+            meets(Vec2::new(0.0, 0.0), Vec2::new(15.0, 15.0), r),
+            "diagonal in"
+        );
+        assert!(
+            !meets(Vec2::new(0.0, 10.0), Vec2::new(30.0, 10.0), r),
+            "along the top edge"
+        );
+        assert!(
+            !meets(Vec2::new(0.0, 5.0), Vec2::new(30.0, 5.0), r),
+            "above"
+        );
+        assert!(
+            !meets(Vec2::new(5.0, 5.0), Vec2::new(10.0, 10.0), r),
+            "ends at the corner"
+        );
     }
 }
