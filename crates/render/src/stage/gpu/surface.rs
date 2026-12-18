@@ -26,9 +26,6 @@ use crate::stage::{
 pub(super) const POLLS: u32 = RELEASE_POLLS;
 /// Frames queued ahead of the compositor, so Direct3D 12 keeps two buffers.
 const LATENCY: u32 = 1;
-/// Bytes a surface requests a pixel: four samples, then two buffers, of four bytes each.
-const PIXEL_BYTES: u64 = 4 * 4 + 2 * 4;
-const _: () = assert!(SAMPLES == 4, "the pixel charge counts four samples");
 
 /// One device's pin, shared by the `Gpu` and whatever can leave its work in doubt. Set once and
 /// never cleared: every call on that device refuses from then on, and its device and queue are
@@ -69,7 +66,12 @@ pub struct Surface {
     gpu: u64,
     raw: Option<wgpu::Surface<'static>>,
     samples: wgpu::TextureView,
+    /// The two-band layout's one reusable half-height resolve: the colour pass resolves into it
+    /// and each band is copied from it into the swap chain's image.
+    band: Option<(wgpu::Texture, wgpu::TextureView)>,
     size: [u32; 2],
+    /// The hold line's coverage.
+    mask: super::Mask,
     bytes: u64,
     pin: Pin,
 }
@@ -112,9 +114,9 @@ pub enum Released {
 
 impl Gpu {
     /// A surface on `visual` of `size` pixels, presenting first in first out a frame behind
-    /// the compositor and charged 24 bytes a pixel. No image is ever asked of one whose
-    /// configure failed: it is dropped here, or forgotten with its device pinned when the device
-    /// is gone, never acquired, viewed or submitted to.
+    /// the compositor and charged 24 bytes a pixel: four samples and two buffers. No image is
+    /// ever asked of one whose configure failed: it is dropped here, or forgotten with its
+    /// device pinned when the device is gone, never acquired, viewed or submitted to.
     ///
     /// # Errors
     /// [`GpuFailure::Poisoned`]; [`GpuFailure::Lost`]; [`GpuFailure::Size`] for a zero side
@@ -142,22 +144,31 @@ impl Gpu {
     ) -> Result<Surface, GpuFailure> {
         self.usable()?;
         let [width, height] = size;
-        let bytes = u64::from(width)
-            .checked_mul(u64::from(height))
-            .and_then(|pixels| pixels.checked_mul(PIXEL_BYTES))
-            .ok_or(GpuFailure::Budget)?;
+        #[cfg(all(test, windows))]
+        let force = self.force_bands;
+        #[cfg(not(all(test, windows)))]
+        let force = false;
+        let layout = super::Layout::of(size, true, force);
         let surface = platform::surface(&self.instance, visual).ok_or(GpuFailure::Refused)?;
         let can = surface.get_capabilities(&self.adapter);
+        // A band's resolve is copied into the swap chain's image, so it must take a copy.
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+            | if layout.bands == 2 {
+                wgpu::TextureUsages::COPY_DST
+            } else {
+                wgpu::TextureUsages::empty()
+            };
         if !can.formats.contains(&FORMAT)
             || !can.alpha_modes.contains(&platform::ALPHA)
             || !can.present_modes.contains(&wgpu::PresentMode::Fifo)
+            || !can.usages.contains(usage)
         {
             return Err(GpuFailure::NoDevice);
         }
-        self.reserve(bytes)?;
+        self.reserve(layout.bytes)?;
         self.hand();
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage,
             format: FORMAT,
             width,
             height,
@@ -168,12 +179,13 @@ impl Gpu {
         };
         let made = scoped(&self.device, || {
             platform::configure(&surface, || surface.configure(&self.device, &config));
-            self.device
+            let samples = self
+                .device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: None,
                     size: wgpu::Extent3d {
                         width,
-                        height,
+                        height: layout.rows,
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
@@ -183,12 +195,32 @@ impl Gpu {
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                     view_formats: &[],
                 })
-                .create_view(&wgpu::TextureViewDescriptor::default())
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            let mask = self.mask([width, layout.rows], size);
+            let band = (layout.bands == 2).then(|| {
+                let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d {
+                        width,
+                        height: layout.rows,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                });
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                (texture, view)
+            });
+            (samples, mask, band)
         });
-        let samples = match self.live().and(made) {
-            Ok(samples) => samples,
+        let (samples, mask, band) = match self.live().and(made) {
+            Ok(made) => made,
             Err(failure) => {
-                self.budget.refund(bytes);
+                self.budget.refund(layout.bytes);
                 // A configure that met a loss may have left a swap chain the GPU still holds.
                 if failure == GpuFailure::Lost || self.gone() {
                     mem::forget(surface);
@@ -202,8 +234,10 @@ impl Gpu {
             gpu: self.id,
             raw: Some(surface),
             samples,
+            band,
             size,
-            bytes,
+            mask,
+            bytes: layout.bytes,
             pin: self.pin.clone(),
         })
     }
@@ -274,8 +308,19 @@ impl Gpu {
             hook(&self.device);
             let texture = &image.texture.as_ref()?.texture;
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let (encoder, drawn) =
-                self.encode(&surface.samples, &view, frame, pictures, built, done);
+            let attached = super::draw::Attached {
+                samples: &surface.samples,
+                resolve: surface.band.as_ref().map_or(&view, |(_, view)| view),
+                mask: &surface.mask,
+                bands: surface
+                    .band
+                    .as_ref()
+                    .map(|(resolve, _)| super::draw::Bands {
+                        output: texture,
+                        resolve,
+                    }),
+            };
+            let (encoder, drawn) = self.encode(attached, frame, pictures, built, done);
             Some((encoder.finish(), drawn))
         });
         let seen = self.seen(&prepared);

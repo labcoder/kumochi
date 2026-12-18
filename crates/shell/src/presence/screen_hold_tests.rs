@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::{Entity, TestAppContext};
-use kumochi_protocol::geometry::{PhysicalPoint, PointerPath, ReleasePointer};
+use kumochi_protocol::geometry::{PathPoint, PhysicalPoint, PointerPath, ReleasePointer};
 use kumochi_protocol::message::{
     CaptureFailure, CaptureFor, ConnectionKind, ControlToBrain, DataToBrain, DataToShell, Effort,
     GestureId, HeldScreen, HoldFailure, HoldStatus, LeaseGeneration, ModelChoice, ModelInfo,
@@ -333,7 +333,7 @@ pub(super) fn screen_release(
         t_qpc: RELEASED,
         excluded_qpc: STAMP,
         pointer: ReleasePointer(pointer),
-        path: PointerPath(path.to_vec()),
+        path: PointerPath(path.iter().copied().map(PathPoint::opaque).collect()),
         notice: Some(kumochi_protocol::message::NoticeRevision::FIRST),
     }
 }

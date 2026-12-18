@@ -1,11 +1,11 @@
-use kumochi_protocol::geometry::PhysicalPoint;
+use kumochi_protocol::geometry::{PathPoint, PhysicalPoint};
 
 use super::*;
 use crate::screen::encode::JPEG_CAP;
 use crate::screen::ink::InkBounds;
 
 /// A display frame of `size` held under generation 1, with `ink` to paint, as the actor pins it.
-fn held(size: [u32; 2], ink: Vec<PhysicalPoint>) -> Rig {
+fn held(size: [u32; 2], ink: Vec<PathPoint>) -> Rig {
     let mut rig = Rig::new(size, 200);
     rig.take(1, size, 0).expect("a frame");
     rig.screen.pin(
@@ -56,7 +56,10 @@ fn a_display_that_moved_rescaled_or_vanished_refuses_and_releases_its_frame() {
 
 #[test]
 fn a_sealed_path_is_painted_on_the_image_and_its_bounds_come_back() {
-    let path = vec![PhysicalPoint([-2550, 10]), PhysicalPoint([-2540, 10])];
+    let path = vec![
+        PathPoint::opaque(PhysicalPoint([-2550, 10])),
+        PathPoint::opaque(PhysicalPoint([-2540, 10])),
+    ];
     let mut rig = held([40, 30], path);
     rig.screen.display_at = |bounds| Some((bounds, 144));
     let context = seal(&mut rig).expect("sealed");
@@ -85,7 +88,10 @@ fn a_sealed_path_is_painted_on_the_image_and_its_bounds_come_back() {
 
 #[test]
 fn neither_the_context_nor_its_bounds_print_where_the_user_pointed() {
-    let path = vec![PhysicalPoint([-2550, 10]), PhysicalPoint([-2540, 10])];
+    let path = vec![
+        PathPoint::opaque(PhysicalPoint([-2550, 10])),
+        PathPoint::opaque(PhysicalPoint([-2540, 10])),
+    ];
     let mut rig = held([40, 30], path);
     rig.screen.display_at = |bounds| Some((bounds, 144));
     let context = seal(&mut rig).expect("sealed");

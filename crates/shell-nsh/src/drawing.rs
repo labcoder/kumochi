@@ -24,7 +24,7 @@ use kumochi_scene::display::TextMeasure;
 use kumochi_scene::geom::Rect;
 use kumochi_scene::layout::{DEFAULT_CANVAS, SurfaceGeometry};
 use kumochi_scene::theme::Theme;
-use kumochi_shell_core::input::path::PathRecorder;
+use kumochi_shell_core::input::path::{PathRecorder, fade_ms};
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::link::policy::Sent;
 use kumochi_shell_core::presence::drawing_host::machine::{
@@ -263,6 +263,9 @@ pub(crate) struct Drawings {
     line: Option<Sampler>,
     /// The line's points as the painter takes them, reserved once.
     points: Vec<[f32; 2]>,
+    /// When each point is, in whole milliseconds from the line's start, in step with `points`,
+    /// reserved once.
+    borns: Vec<u32>,
     /// Where the pointer is, and the primary display the host covers.
     pub(crate) cursor: fn() -> Option<PhysicalPoint>,
     pub(crate) primary: fn() -> Option<(PhysicalRect, f32)>,
@@ -328,6 +331,7 @@ impl Drawings {
             presented: None,
             line: None,
             points: Vec::with_capacity(ROUND_POINTS),
+            borns: Vec::with_capacity(ROUND_POINTS),
             cursor: Os::cursor,
             primary: Os::primary_display,
             relay,
@@ -563,14 +567,22 @@ impl Drawings {
             return;
         };
         let recorder = PathRecorder::new(origin, scale, display);
-        self.line = Some(Sampler::new(gesture, recorder));
+        self.line = Some(Sampler::fading(gesture, recorder));
+        // A fast second hold must not read the first one's shown ink.
+        self.painter.forget_shown();
         self.painter.want_tick();
     }
 
-    /// Stops the line: the painter draws none, and the sampler goes to the release.
+    /// Stops the line: the painter draws none, and the sampler goes to the release carrying the
+    /// line the stage last presented, which is what the user saw.
     pub(crate) fn stop_line(&mut self) -> Option<Sampler> {
         self.painter.set_line(None);
-        self.line.take()
+        let mut sampler = self.line.take()?;
+        if let Some(shown) = self.painter.shown_line() {
+            sampler.shown(shown.points, shown.born, shown.now);
+        }
+        self.painter.forget_shown();
+        Some(sampler)
     }
 
     /// Samples the pointer into a running line at `now`, the tick's clock, and hands the painter a
@@ -579,13 +591,31 @@ impl Drawings {
         let Some(sampler) = self.line.as_mut() else {
             return false;
         };
-        if (self.cursor)().is_some_and(|point| sampler.sample(point, now)) {
-            let line = sampler.line();
-            self.points.clear();
-            self.points.extend(line.iter().map(|at| [at.x, at.y]));
+        if let Some(point) = (self.cursor)() {
+            sampler.sample(point, now);
+        }
+        // The fade moves with the clock alone, so the painter is handed the line every frame.
+        sampler.frame(now);
+        self.borns.clear();
+        self.borns.extend(sampler.born());
+        let clock = sampler.elapsed(now);
+        let line = sampler.line();
+        self.points.clear();
+        self.points.extend(line.iter().map(|at| [at.x, at.y]));
+        // One point has no geometry: it draws nothing, so it keeps no host and asks for no
+        // blank presents. The tick still runs, so renewed movement starts a line again.
+        if self.points.len() < 2 {
+            self.painter.set_line(None);
+        } else {
             let width = 2.0 * EDGE * shrink(sampler.display());
-            let points = &self.points;
-            self.painter.set_line(Some(Line { points, width }));
+            let (points, borns) = (&self.points, &self.borns);
+            self.painter.set_line(Some(Line {
+                points,
+                born: borns,
+                now: clock,
+                width,
+                fade: fade_ms(),
+            }));
         }
         true
     }
@@ -594,7 +624,7 @@ impl Drawings {
     fn line_drawn(&self) -> bool {
         self.line
             .as_ref()
-            .is_some_and(|sampler| !sampler.line().is_empty())
+            .is_some_and(|sampler| sampler.line().len() > 1)
     }
 
     /// What the host machine is called with now.

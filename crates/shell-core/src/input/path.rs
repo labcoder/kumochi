@@ -3,7 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::geometry::{MAX_PATH_POINTS, PhysicalPoint, PhysicalRect, PointerPath};
+use kumochi_protocol::geometry::{
+    MAX_PATH_POINTS, PathPoint, PhysicalPoint, PhysicalRect, PointerPath,
+};
 
 /// How far the pointer must go from where it was at recognition before anything is recorded,
 /// in logical pixels: a hand resting on the mouse draws nothing. Once it has gone that far the
@@ -27,6 +29,27 @@ const TOLERANCE: f64 = 1.0;
 const FULL: usize = MAX_PATH_POINTS - 1;
 /// The most points a full path is thinned to.
 const THINNED: usize = MAX_PATH_POINTS * 3 / 4;
+/// How long a kept point stays on the line: it fades to nothing over this, so the trail clears
+/// about a second and a half after it was drawn.
+pub const FADE: Duration = Duration::from_millis(1_500);
+/// The alpha a point kept `age` ago is drawn at, 0 to 255: opaque when new, nothing at [`FADE`].
+pub fn alpha(age: Duration) -> u8 {
+    alpha_ms(u32::try_from(age.as_millis()).unwrap_or(u32::MAX))
+}
+
+/// [`FADE`] in whole milliseconds: the hold line's shader fades over it.
+pub fn fade_ms() -> u32 {
+    u32::try_from(FADE.as_millis()).expect("the fade in whole milliseconds")
+}
+
+/// [`alpha`] for an age in whole milliseconds: the same formula the hold line's fade repeats in
+/// the shader, so the picture and the release agree. Rounded up, so a point shows until it has
+/// fully faded and nothing is lost to whole-millisecond truncation before [`FADE`].
+pub fn alpha_ms(age_ms: u32) -> u8 {
+    let fade = fade_ms();
+    let left = fade - age_ms.min(fade);
+    u8::try_from((left * 255).div_ceil(fade)).expect("at most 255")
+}
 
 /// Records a hold's pointer path in physical desktop pixels. It has no `Debug`: where the user
 /// pointed is theirs.
@@ -50,6 +73,8 @@ pub struct PathRecorder {
     /// The pointer's last place on the display since the path started: where the line ends.
     end: Option<PhysicalPoint>,
     points: Vec<PhysicalPoint>,
+    /// When each kept point was kept, in step with `points`.
+    stamps: Vec<Instant>,
 }
 
 impl PathRecorder {
@@ -69,6 +94,7 @@ impl PathRecorder {
             kept: None,
             end: None,
             points: Vec::with_capacity(MAX_PATH_POINTS),
+            stamps: Vec::with_capacity(MAX_PATH_POINTS),
         }
     }
 
@@ -97,6 +123,7 @@ impl PathRecorder {
                 point
             };
             self.points.push(start);
+            self.stamps.push(now);
             self.eased = start.0.map(f64::from);
             (start, true)
         };
@@ -110,6 +137,7 @@ impl PathRecorder {
             return started;
         }
         self.points.push(eased);
+        self.stamps.push(now);
         self.kept = Some(now);
         if self.points.len() > FULL {
             self.thin();
@@ -125,8 +153,8 @@ impl PathRecorder {
         let mut tolerance = self.tolerance;
         while self.points.len() > THINNED {
             let before = self.points.len();
-            straighten(&mut self.points, tolerance);
-            if before - self.points.len() < before / 8 {
+            let left = straighten(&mut self.points, &mut self.stamps, tolerance);
+            if before - left < before / 8 {
                 tolerance *= 2.0;
             }
         }
@@ -143,6 +171,25 @@ impl PathRecorder {
         &self.points
     }
 
+    /// When each kept point was kept, in step with [`Self::points`].
+    pub fn stamps(&self) -> &[Instant] {
+        &self.stamps
+    }
+
+    /// Drops the kept points older than `cutoff`, and never the newest: the fading trail has
+    /// drawn them out, and a history of them would thin the live part of a long hold. The
+    /// easing, the dead zone and the line's end stay as they are.
+    pub fn forget_before(&mut self, cutoff: Instant) {
+        let gone = self
+            .stamps
+            .iter()
+            .take_while(|stamp| **stamp < cutoff)
+            .count()
+            .min(self.points.len().saturating_sub(1));
+        self.points.drain(..gone);
+        self.stamps.drain(..gone);
+    }
+
     /// Where the line ends: the pointer's last place on the display since the path started.
     /// The kept points trail it by the easing.
     #[must_use]
@@ -150,14 +197,15 @@ impl PathRecorder {
         self.end
     }
 
-    /// The path a release carries: empty when the pointer never left the dead zone, and
-    /// otherwise ending at `pointer`, where the pointer itself was at release.
+    /// The path a release carries, whole and opaque: empty when the pointer never left the
+    /// dead zone, and otherwise ending at `pointer`, where the pointer itself was at release.
+    /// The GPUI shell draws its line opaque, so this is exactly what it shows.
     pub fn finish(mut self, pointer: PhysicalPoint) -> PointerPath {
         let ends_elsewhere = self.points.last().is_some_and(|last| *last != pointer);
         if ends_elsewhere && on(self.display, pointer) {
             self.points.push(pointer);
         }
-        PointerPath(self.points)
+        PointerPath(self.points.into_iter().map(PathPoint::opaque).collect())
     }
 }
 
@@ -189,24 +237,28 @@ fn pixel(at: f64) -> i32 {
 /// Drops each point that lies within `tolerance` of the straight stretch from the kept point
 /// before it to the point after it, which then stays. So one pass takes at most every second
 /// point, moves the line by less than `tolerance`, and keeps the first and the last.
-fn straighten(points: &mut Vec<PhysicalPoint>, tolerance: f64) {
+fn straighten(points: &mut Vec<PhysicalPoint>, stamps: &mut Vec<Instant>, tolerance: f64) -> usize {
     let (mut kept, mut next) = (1, 1);
     while next + 1 < points.len() {
         let [before, at, after] = [points[kept - 1], points[next], points[next + 1]];
-        if off_stretch_squared(at, before, after) < tolerance * tolerance {
-            points[kept] = after;
-            next += 2;
+        let (drawn, following) = if off_stretch_squared(at, before, after) < tolerance * tolerance {
+            (next + 1, next + 2)
         } else {
-            points[kept] = at;
-            next += 1;
-        }
+            (next, next + 1)
+        };
+        points[kept] = points[drawn];
+        stamps[kept] = stamps[drawn];
+        next = following;
         kept += 1;
     }
     if next < points.len() {
         points[kept] = points[next];
+        stamps[kept] = stamps[next];
         kept += 1;
     }
     points.truncate(kept);
+    stamps.truncate(kept);
+    kept
 }
 
 /// How far `at` is from the straight stretch between `from` and `to`, squared. Past either
@@ -339,10 +391,10 @@ mod tests {
             assert_eq!(path.points().len(), 2_047);
             path
         };
-        // The room that is left is the release's.
+        // The room that is left is the release's, and what faded out is not sent.
         let released = filled().finish(at(0, 40));
-        assert_eq!(released.0.len(), 2_048);
-        assert_eq!(released.0.last(), Some(&at(0, 40)));
+        assert!(released.0.len() <= MAX_PATH_POINTS);
+        assert_eq!(released.0.last(), Some(&PathPoint::opaque(at(0, 40))));
         assert_eq!(released.check(), Ok(()));
 
         let mut path = filled();
@@ -516,6 +568,60 @@ mod tests {
     }
 
     #[test]
+    fn a_point_fades_to_nothing_over_a_second_and_a_half() {
+        let ms = Duration::from_millis;
+        assert_eq!(alpha(Duration::ZERO), 255);
+        assert_eq!(alpha(ms(750)), 128);
+        assert_eq!(
+            alpha(ms(1_499)),
+            1,
+            "a point shows until it has fully faded"
+        );
+        assert_eq!(alpha(ms(1_500)), 0);
+        assert_eq!(alpha(ms(9_000)), 0, "gone stays gone");
+    }
+
+    #[test]
+    fn a_release_carries_the_whole_path_opaque() {
+        let mut path = PathRecorder::new(ORIGIN, 1.0, DISPLAY);
+        assert!(path.sample(at(100, 0), Instant::now()));
+        assert_eq!(
+            path.finish(at(104, 0)),
+            PointerPath(vec![
+                PathPoint::opaque(ORIGIN),
+                PathPoint::opaque(at(100, 0)),
+                PathPoint::opaque(at(104, 0)),
+            ]),
+            "the GPUI shell draws the line whole, so its release is the whole path"
+        );
+    }
+
+    #[test]
+    fn thinning_keeps_a_stamp_with_every_point() {
+        let mut path = recorder(1.0);
+        let base = path.at;
+        for index in 0..3_000 {
+            path.sample(at(2 * index, 0));
+        }
+        assert!(path.points().len() < MAX_PATH_POINTS);
+        // A sample a second apart: the eased point is the sample, so a point at x = 2j was
+        // kept by sample j, at `base` plus j + 1 seconds, and the line's first point by the
+        // first sample past the dead zone, j = 12.
+        for (at, stamp) in path.points().iter().zip(path.path.stamps()) {
+            let expected = if *at == ORIGIN {
+                13
+            } else {
+                u64::try_from((at.0[0] - ORIGIN.0[0]) / 2).expect("small") + 1
+            };
+            assert_eq!(
+                *stamp,
+                base + Duration::from_secs(expected),
+                "the stamp of {at:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_release_ends_the_path_where_the_pointer_is_and_starts_none() {
         // Still inside the dead zone: nothing was drawn, so nothing is sent, wherever the
         // pointer is when the keys come up.
@@ -529,26 +635,33 @@ mod tests {
             let mut path = PathRecorder::new(ORIGIN, 1.0, DISPLAY);
             assert!(!path.sample(ORIGIN, start));
             assert!(path.sample(at(100, 0), start + Duration::from_millis(12)));
-            path
+            (path, start + Duration::from_millis(12))
         };
+        let places = |path: PointerPath| -> Vec<PhysicalPoint> {
+            path.0.into_iter().map(|point| point.at).collect()
+        };
+        let (path, _) = trailing();
         assert_eq!(
-            trailing().finish(at(100, 0)),
-            PointerPath(vec![ORIGIN, at(63, 0), at(100, 0)])
+            places(path.finish(at(100, 0))),
+            [ORIGIN, at(63, 0), at(100, 0)]
         );
+        let (path, _) = trailing();
         assert_eq!(
-            trailing().finish(at(104, 7)),
-            PointerPath(vec![ORIGIN, at(63, 0), at(104, 7)]),
+            places(path.finish(at(104, 7))),
+            [ORIGIN, at(63, 0), at(104, 7)],
             "where the pointer is at release, not where a frame last read it"
         );
+        let (path, _) = trailing();
         assert_eq!(
-            trailing().finish(at(63, 0)),
-            PointerPath(vec![ORIGIN, at(63, 0)]),
+            places(path.finish(at(63, 0))),
+            [ORIGIN, at(63, 0)],
             "not twice"
         );
         let [left, _] = DISPLAY.origin;
+        let (path, _) = trailing();
         assert_eq!(
-            trailing().finish(PhysicalPoint([left - 1, 0])),
-            PointerPath(vec![ORIGIN, at(63, 0)]),
+            places(path.finish(PhysicalPoint([left - 1, 0]))),
+            [ORIGIN, at(63, 0)],
             "only what the display shows"
         );
     }
@@ -566,6 +679,31 @@ mod tests {
         assert!(path.points().len() > MAX_PATH_POINTS / 3);
         assert_eq!(path.points().first(), Some(&ORIGIN));
         assert_eq!(path.finish(at(0, 40)).check(), Ok(()));
+    }
+
+    #[test]
+    fn forgetting_older_than_a_cutoff_keeps_the_newest_and_the_easing() {
+        let mut path = recorder(1.0);
+        let mut kept = Vec::new();
+        for step in 0..6i32 {
+            let point = at(24 + step * 4, 0);
+            path.sample(point);
+            kept.push((point, path.at));
+        }
+        let end = path.path.end();
+        path.path.forget_before(kept[3].1);
+        let expected: Vec<PhysicalPoint> = kept[3..].iter().map(|(point, _)| *point).collect();
+        assert_eq!(
+            path.points(),
+            &expected[..],
+            "the points older than the cutoff go, the cutoff's and newer stay"
+        );
+        assert_eq!(path.path.end(), end, "the line's end stays");
+        // The newest point is never dropped: a cleared trail keeps its anchor.
+        path.path.forget_before(kept[5].1 + Duration::from_secs(1));
+        assert_eq!(path.points().len(), 1);
+        assert_eq!(path.path.end(), end);
+        assert!(kept.len() > 1);
     }
 
     #[test]
@@ -590,10 +728,7 @@ mod tests {
         }
         // A point off the display leaves a started line as it was.
         assert!(!path.sample(PhysicalPoint([right + 100, bottom + 100])));
-        assert_eq!(
-            path.finish(corners[1]),
-            PointerPath(vec![ORIGIN, corners[0], corners[1]])
-        );
+        assert_eq!(path.points(), [ORIGIN, corners[0], corners[1]]);
     }
 
     #[test]

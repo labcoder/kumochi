@@ -1018,7 +1018,7 @@ fn release() -> HoldRelease {
     use kumochi_protocol::geometry::{PhysicalPoint, PointerPath};
     HoldRelease {
         pointer: PhysicalPoint([-2_345_678, 8_765_432]),
-        path: PointerPath(vec![PhysicalPoint([3_456_789, -9_876_543])]),
+        path: PointerPath::opaque(vec![PhysicalPoint([3_456_789, -9_876_543])]),
         lease: kumochi_protocol::message::LeaseGeneration(434_343),
         t_qpc: 616_161_616,
         excluded_qpc: 717_171_717,
@@ -1182,7 +1182,7 @@ fn only_the_current_hold_of_that_kind_builds_one_screen_release_while_the_notice
             t_qpc: 616_161_616,
             excluded_qpc: 717_171_717,
             pointer: ReleasePointer(PhysicalPoint([-2_345_678, 8_765_432])),
-            path: PointerPath(vec![PhysicalPoint([3_456_789, -9_876_543])]),
+            path: PointerPath::opaque(vec![PhysicalPoint([3_456_789, -9_876_543])]),
             notice: Some(kumochi_protocol::message::NoticeRevision::FIRST.next()),
         })
     );

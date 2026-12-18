@@ -6,7 +6,7 @@ use super::{
 };
 use crate::frame::{self, HEADER_LEN, Pipe};
 use crate::geometry::{
-    PathTooLong, PhysicalPoint, PhysicalRect, PointerPath, ReleasePointer, WindowRef,
+    PathPoint, PathTooLong, PhysicalPoint, PhysicalRect, PointerPath, ReleasePointer, WindowRef,
 };
 use crate::tap::{self, Direction, Record, Tapped};
 
@@ -664,12 +664,12 @@ fn a_screen_holds_controls_append_redacted_tags_and_fit_the_control_cap() {
         t_qpc: u64::MAX,
         excluded_qpc: u64::MAX,
         pointer: ReleasePointer(corner),
-        path: PointerPath(vec![corner; 2_048]),
+        path: PointerPath(vec![PathPoint::opaque(corner); 2_048]),
         notice: Some(super::NoticeRevision(std::num::NonZeroU64::MAX)),
     };
     for (message, tag, size, op) in [
         (recognized, 29, 48, "ScreenHoldRecognized"),
-        (release, 30, 20_534, "ScreenRelease"),
+        (release, 30, 22_582, "ScreenRelease"),
     ] {
         assert_eq!(postcard::to_allocvec(&message).expect("encodes")[0], tag);
         round_trip(&message, Pipe::Control, size);
@@ -698,8 +698,14 @@ fn a_screen_holds_controls_append_redacted_tags_and_fit_the_control_cap() {
     for (path, bytes) in [
         (Vec::new(), &[30, 1, 2, 3, 4, 10, 11, 0, 0][..]),
         (
-            vec![PhysicalPoint([7, 8]), PhysicalPoint([-1, 0])],
-            &[30, 1, 2, 3, 4, 10, 11, 2, 14, 16, 1, 0, 0][..],
+            vec![
+                PathPoint::opaque(PhysicalPoint([7, 8])),
+                PathPoint {
+                    at: PhysicalPoint([-1, 0]),
+                    alpha: 128,
+                },
+            ],
+            &[30, 1, 2, 3, 4, 10, 11, 2, 14, 16, 255, 1, 0, 128, 0][..],
         ),
     ] {
         let message = release(path);
@@ -710,7 +716,7 @@ fn a_screen_holds_controls_append_redacted_tags_and_fit_the_control_cap() {
 
 #[test]
 fn a_pointer_path_holds_at_most_2048_points() {
-    let path = |points| PointerPath(vec![PhysicalPoint([1, 2]); points]);
+    let path = |points| PointerPath(vec![PathPoint::opaque(PhysicalPoint([1, 2])); points]);
     assert_eq!(path(0).check(), Ok(()));
     assert_eq!(path(2_048).check(), Ok(()));
     assert_eq!(path(2_049).check(), Err(PathTooLong));
@@ -726,7 +732,7 @@ fn where_the_user_pointed_is_absent_from_debug_and_from_the_tap() {
         t_qpc: 3,
         excluded_qpc: 4,
         pointer: ReleasePointer(PhysicalPoint([at_release, at_release])),
-        path: PointerPath(vec![PhysicalPoint([in_path, in_path])]),
+        path: PointerPath(vec![PathPoint::opaque(PhysicalPoint([in_path, in_path]))]),
         notice: None,
     };
     let message = release(IN_PATH, AT_RELEASE);

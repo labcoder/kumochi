@@ -49,6 +49,34 @@ impl RequestId {
     }
 }
 
+/// The hold line a presented frame drew, or that it drew none: a blank frame is not the same
+/// as no frame, since a release must carry nothing once the trail has cleared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineAck {
+    /// The frame drew the line, at this clock.
+    Drawn {
+        /// The line revision the slot held.
+        revision: u64,
+        /// The clock the fade was drawn at, in whole milliseconds from the line's oldest point.
+        now: u32,
+    },
+    /// The frame presented with no line in it: the trail is clear.
+    Blank {
+        /// The line revision the slot held, cleared or built; the frame's own when the slot
+        /// never held one.
+        revision: u64,
+    },
+}
+
+impl LineAck {
+    /// The line revision this answers, drawn or not.
+    pub fn revision(&self) -> u64 {
+        match self {
+            Self::Drawn { revision, .. } | Self::Blank { revision } => *revision,
+        }
+    }
+}
+
 /// One submitted frame; a later submission has a larger id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SubmissionId(u64);
@@ -78,6 +106,10 @@ pub trait EventSink: Send + 'static {
     ///
     /// # Errors
     /// The event, when the route is gone; the stage thread never retries it.
+    #[expect(
+        clippy::result_large_err,
+        reason = "the event goes back whole, on a path taken once per event"
+    )]
     fn post(&self, event: Event) -> Result<(), Event>;
 }
 
@@ -178,6 +210,9 @@ pub enum Report {
         taken: Option<u32>,
         /// A tick that was due with it.
         tick: Option<Tick>,
+        /// The hold line the frame presented: the slot it drew, revision and clock, or blank
+        /// when it drew none. None only when nothing was presented.
+        line: Option<LineAck>,
     },
     /// A barrier was taken.
     Barrier {

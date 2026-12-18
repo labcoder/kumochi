@@ -75,6 +75,7 @@ fn an_event_a_submission_and_a_control_print_kinds_and_counts_and_no_label() {
         outcomes,
         taken: Some(1),
         tick: None,
+        line: None,
     };
     let event = Event::frame(
         &inbox(owner),

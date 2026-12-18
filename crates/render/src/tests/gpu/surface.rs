@@ -21,8 +21,8 @@ use crate::{
 pub(in crate::tests) const CHILD: &str = "RENDER_SURFACE_CHILD";
 /// How long a copy may run before it is killed and its case fails.
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
-/// An 8 by 8 surface: four samples and two buffers of four bytes a pixel.
-const SURFACE_8_BYTES: u64 = 8 * 8 * 24;
+/// An 8 by 8 surface: four samples, the coverage mask and two buffers of four bytes a pixel.
+const SURFACE_8_BYTES: u64 = 8 * 8 * 32;
 const ONE_DRAWN: Drawn = Drawn {
     drawn: 1,
     empty: 0,
@@ -369,7 +369,7 @@ fn each_present_counts_once_on_a_swap_chain_of_two_buffers() {
 }
 
 #[test]
-fn a_surface_charges_24_bytes_a_pixel_and_a_clean_release_gives_them_back() {
+fn a_surface_charges_32_bytes_a_pixel_and_a_clean_release_gives_them_back() {
     let _one_at_a_time = shared();
     let mut gpu = software(OPEN_BYTES + SURFACE_8_BYTES + SQUARE_BYTES);
     let visual = visual();

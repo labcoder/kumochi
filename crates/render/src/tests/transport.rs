@@ -154,6 +154,7 @@ fn answer(inbox: &Inbox) -> (Report, Event) {
         outcomes: [None; PICTURES],
         taken: frame.input.as_ref().map(|_| 0),
         tick: None,
+        line: None,
     };
     (report, Event::frame(inbox, report, frame.buf, frame.input))
 }
@@ -241,6 +242,7 @@ fn another_renderers_lease_is_never_pooled() {
         outcomes: [None; PICTURES],
         taken: None,
         tick: None,
+        line: None,
     };
     one.settle(Event::frame(&inbox, report, stray, None));
     let theirs = other.buffer().expect("its buffer");
@@ -740,6 +742,7 @@ fn a_frame_and_its_batch_come_back_cleared_and_wiped() {
         outcomes: [None; PICTURES],
         taken: Some(1),
         tick: None,
+        line: None,
     };
     renderer.settle(Event::frame(&inbox, report, frame.buf, frame.input));
     assert_eq!(emptied(&mut renderer), (0, None, true), "settled");
@@ -765,6 +768,7 @@ fn one_tick_is_outstanding_until_a_report_carries_it() {
         outcomes: [None; PICTURES],
         taken: None,
         tick: Some(tick()),
+        line: None,
     };
     renderer.settle(Event::report(&inbox, riding));
     renderer.want_tick();

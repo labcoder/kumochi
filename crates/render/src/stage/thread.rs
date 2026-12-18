@@ -12,9 +12,9 @@ use kumochi_protocol::message::{LeaseGeneration, SceneId};
 
 use super::{
     BuildInput, Built, Control, Cursor, Event, EventSink, Failure, FrameBuf, GeometryId, Gpu,
-    GpuFailure, HostEnd, HostFailure, HostId, Inbox, Mesh, Open, OpenFailure, Opened, Outcome,
-    Page, Part, Raster, Report, RequestId, Shape, Sheet, Show, Stack, Submission, Surface, Swap,
-    Tick, View, Visibility, extent,
+    GpuFailure, HostEnd, HostFailure, HostId, Inbox, LineAck, Mesh, Open, OpenFailure, Opened,
+    Outcome, Page, Part, Raster, Report, RequestId, Shape, Sheet, Show, Stack, Submission, Surface,
+    Swap, Tick, View, Visibility, extent,
     platform::{Signal, Timer, Window, Woke, dispatch, refresh, wait},
     ring,
     show::Geometry,
@@ -132,8 +132,6 @@ pub(crate) struct Stage {
     open: fn(u64) -> Result<Gpu, GpuFailure>,
     show: Show,
     mesh: Mesh,
-    /// The revision of the hold's line the device's slot holds, cleared or built.
-    line: Option<u64>,
     sheet: Sheet,
     raster: Labels,
     /// The family labels are shaped in, the measure's.
@@ -192,7 +190,6 @@ impl Stage {
             open: Gpu::open,
             show: Show::new(),
             mesh: Mesh::new(),
-            line: None,
             sheet: Sheet::new(),
             raster: Labels::Unmade,
             family,
@@ -671,9 +668,8 @@ impl Stage {
         self.show.clear();
         self.cancel_build();
         self.release_unneeded();
-        self.line = None;
         if let Some(gpu) = self.gpu.as_mut() {
-            gpu.clear_line();
+            gpu.forget_line();
         }
     }
 
@@ -950,6 +946,16 @@ impl Stage {
         self.release_unneeded();
         let at = clock();
         let tick = self.due(at);
+        // A presented frame always answers for the line: what the slot drew, or a blank named
+        // by the frame's revision when the slot held none. No present answers nothing.
+        let line = (drawn == Presented::Shown).then(|| {
+            self.gpu
+                .as_ref()
+                .and_then(Gpu::line_ack)
+                .unwrap_or(LineAck::Blank {
+                    revision: buf.line().revision(),
+                })
+        });
         let report = Report::Frame {
             host,
             submission: id,
@@ -957,6 +963,7 @@ impl Stage {
             outcomes,
             taken,
             tick,
+            line,
         };
         let event = Event::frame(&self.inbox, report, buf, input);
         self.deliver(event);
@@ -968,24 +975,38 @@ impl Stage {
 
     /// Builds the hold's line `buf` carries into the device's slot once its revision moved, or
     /// clears the slot for none. It waits while the mesh holds an unfinished geometry, whose
-    /// next batch comes with the next frame.
+    /// next batch comes with the next frame, but a clear needs no tessellation and goes at once.
     fn build_line(&mut self, buf: &FrameBuf) {
         let line = buf.line();
         let Some(gpu) = self.gpu.as_mut() else {
             return;
         };
-        if self.line == Some(line.revision()) || self.mesh.building() {
+        if line.get().is_none() {
+            // Keep the revision the slot held: a presented blank frame is told apart from no
+            // presentation, so a release after the trail cleared carries nothing.
+            gpu.clear_line();
             return;
         }
-        self.line = Some(line.revision());
+        if gpu.line_revision() == Some(line.revision()) {
+            // The same geometry at a newer clock: the record moves, the buffers don't.
+            gpu.set_line_clock(line.now());
+            return;
+        }
+        if self.mesh.building() {
+            // The slot keeps its line, and the clock it draws at, until the mesh is free.
+            return;
+        }
         #[cfg(test)]
         step(Step::Line);
         // A line refused leaves the slot empty; a loss fails the present after it.
-        let written = line.get().is_some_and(|(points, width)| {
-            self.mesh.hold_line(points, width).is_ok() && gpu.write_line(&self.mesh).is_ok()
+        let written = line.get().is_some_and(|(points, born, _, width, _)| {
+            self.mesh.hold_line(points, born, width).is_ok()
+                && gpu.write_line(&self.mesh, line).is_ok()
         });
         if !written {
-            gpu.clear_line();
+            // Nothing draws, and no revision is claimed: the acknowledgment says none, and the
+            // next frame tries the line again.
+            gpu.forget_line();
         }
     }
 
@@ -1094,6 +1115,7 @@ impl Stage {
             outcomes,
             taken,
             tick,
+            line: None,
         };
         let event = Event::frame(&self.inbox, report, buf, input);
         self.deliver(event);

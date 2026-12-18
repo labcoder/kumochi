@@ -1311,6 +1311,14 @@ that is under 100% or not a number counts as 100%.
   drawn on, so nothing reaches the picture that wasn't shown. A sample anywhere else changes
   nothing, and the path joins up in a straight line when the pointer comes back.
 
+A kept point is stamped with when it was kept, and thinning drops its stamp with it. A
+point's alpha falls linearly to nothing over `FADE` (1,500 ms) of the line's clock, rounded up,
+so it shows until it has fully faded. NativeShell drops a point at nothing from the line as it
+draws it, and forgets it from the recorder, so a long hold thins only its live part. Its
+release carries the line the stage last presented, each point at the alpha it was drawn at: a
+picture made from it carries no stroke the user no longer saw, and none they never saw. The GPUI shell draws its line whole and opaque, so its release is the whole path, ending at
+the pointer read with the release.
+
 `sample` returns true when the path changed. A pointer that never leaves the first 24 pixels
 finishes as an empty path. The shell's sampler feeds it once a frame while a screen hold's keys
 are down ([presence](presence.md#a-screen-holds-pointer-line)).

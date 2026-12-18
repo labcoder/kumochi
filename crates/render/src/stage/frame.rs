@@ -74,15 +74,33 @@ pub struct Swap {
 pub struct Line<'a> {
     /// Its points in target pixels, at most [`ROUND_POINTS`].
     pub points: &'a [[f32; 2]],
+    /// When each point is, in whole milliseconds from the line's start, in step with `points`:
+    /// the shader fades each against `now`.
+    pub born: &'a [u32],
+    /// The clock the fade is drawn at, in whole milliseconds from the line's start.
+    pub now: u32,
     /// Its edge's width, at most [`ROUND_WIDTH`]; its core is three fifths of that.
     pub width: f32,
+    /// How long a point takes to fade out, in milliseconds: the shell's one fade constant.
+    pub fade: u32,
 }
 
-/// A hold's line in a buffer reserved once, and the revision each change moves.
+/// A hold line as a buffer keeps it: its points, when they are, its clock and its width.
+pub(crate) type LineView<'a> = (&'a [[f32; 2]], &'a [u32], u32, f32, u32);
+
+/// A hold's line in a buffer reserved once, and the revision each reshaping moves.
 pub(crate) struct LineBuf {
     points: Vec<[f32; 2]>,
+    /// When each point is, in step with `points`.
+    born: Vec<u32>,
+    /// The clock the fade is drawn at.
+    now: u32,
+    /// How long a point takes to fade out, in milliseconds.
+    fade: u32,
     /// None while there is no line.
     width: Option<f32>,
+    /// Moves when the points, their times or the width do, so a clock-only change reuses
+    /// the tessellation.
     revision: u64,
 }
 
@@ -99,43 +117,93 @@ impl LineBuf {
     pub(crate) fn with_capacity(points: usize) -> Self {
         Self {
             points: Vec::with_capacity(points),
+            born: Vec::with_capacity(points),
+            now: 0,
+            fade: 0,
             width: None,
             revision: 0,
         }
     }
 
     /// Takes `line`, or no line for one past a round line's caps or with a point not finite;
-    /// whether that changed it.
+    /// whether that changed it. Its revision moves when the points, their times or the width
+    /// do, and not for the clock alone.
     pub(crate) fn set(&mut self, line: Option<Line<'_>>) -> bool {
         let line = line.filter(|line| {
             line.points.len() <= ROUND_POINTS
+                && line.born.len() == line.points.len()
                 && (0.0..=ROUND_WIDTH).contains(&line.width)
                 && line.points.iter().flatten().all(|at| at.is_finite())
         });
-        if self.get() == line.map(|line| (line.points, line.width)) {
+        let (points, born, now, width, fade) =
+            line.map_or((&[][..], &[][..], 0, None, 0), |line| {
+                (
+                    line.points,
+                    line.born,
+                    line.now,
+                    Some(line.width),
+                    line.fade,
+                )
+            });
+        let reshaped = self.points[..] != *points || self.born[..] != *born || self.width != width;
+        if !reshaped && self.now == now && self.fade == fade {
             return false;
         }
         self.points.clear();
-        self.points
-            .extend_from_slice(line.map_or(&[][..], |line| line.points));
-        self.width = line.map(|line| line.width);
-        self.revision += 1;
+        self.points.extend_from_slice(points);
+        self.born.clear();
+        self.born.extend_from_slice(born);
+        self.now = now;
+        self.fade = fade;
+        self.width = width;
+        if reshaped {
+            self.revision += 1;
+        }
         true
     }
 
-    /// The line's points and width; none without one.
-    pub(crate) fn get(&self) -> Option<(&[[f32; 2]], f32)> {
-        self.width.map(|width| (&self.points[..], width))
+    /// Carries `line`'s points, their times, its clock, width and revision, in the room
+    /// reserved for them.
+    pub(crate) fn copy_from(&mut self, line: &LineBuf) {
+        self.points.clear();
+        self.points.extend_from_slice(&line.points);
+        self.born.clear();
+        self.born.extend_from_slice(&line.born);
+        self.now = line.now;
+        self.fade = line.fade;
+        self.width = line.width;
+        self.revision = line.revision;
+    }
+
+    /// The line's points, when they are, its clock and its width; none without one.
+    pub(crate) fn get(&self) -> Option<LineView<'_>> {
+        self.width
+            .map(|width| (&self.points[..], &self.born[..], self.now, width, self.fade))
+    }
+
+    /// Draws it at `now` from now on.
+    pub(crate) fn set_clock(&mut self, now: u32) {
+        self.now = now;
+    }
+
+    /// How long a point takes to fade out, in milliseconds.
+    pub(crate) fn fade(&self) -> u32 {
+        self.fade
     }
 
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }
 
-    /// The bytes its points really reserve.
+    /// The clock the fade is drawn at.
+    pub(crate) fn now(&self) -> u32 {
+        self.now
+    }
+
+    /// The bytes its points and their times really reserve.
     #[cfg(test)]
     pub(crate) fn reserved(&self) -> usize {
-        self.points.capacity() * size_of::<[f32; 2]>()
+        self.points.capacity() * size_of::<[f32; 2]>() + self.born.capacity() * size_of::<u32>()
     }
 }
 
@@ -163,7 +231,7 @@ impl FrameBuf {
     pub const BYTES: usize = size_of::<Self>()
         + PICTURES * size_of::<Picture>()
         + RECORDS * size_of::<Record>()
-        + ROUND_POINTS * size_of::<[f32; 2]>();
+        + ROUND_POINTS * (size_of::<[f32; 2]>() + size_of::<u32>());
     /// Bytes one of the stage's lists reserves.
     pub(crate) const STAGE_BYTES: usize =
         size_of::<Self>() + UPLOADED * size_of::<Picture>() + STAGE_RECORDS * size_of::<Record>();
@@ -203,10 +271,7 @@ impl FrameBuf {
 
     /// Carries `line`, its revision included, in the room this buffer reserved.
     pub(crate) fn set_line(&mut self, line: &LineBuf) {
-        self.line.points.clear();
-        self.line.points.extend_from_slice(&line.points);
-        self.line.width = line.width;
-        self.line.revision = line.revision;
+        self.line.copy_from(line);
     }
 
     /// The pictures listed so far, in the order they were written.
@@ -369,6 +434,7 @@ impl FrameBuf {
             + self.pictures.capacity() * size_of::<Picture>()
             + self.records.capacity() * size_of::<Record>()
             + self.line.points.capacity() * size_of::<[f32; 2]>()
+            + self.line.born.capacity() * size_of::<u32>()
     }
 }
 

@@ -508,13 +508,19 @@ monitor that covers those bounds now (`MonitorFromRect`) and requires the same b
 rescaled or vanished monitor refuses `DisplayChanged`. A display has no later identity to lose,
 so that is the whole check.
 
-`ink` is the pointer's path over the hold, at most 2,048 points in physical desktop pixels; a
-longer one refuses `Invalid` and still spends the ticket. It's held with the frame, and the seal
+`ink` is the pointer's path over the hold, at most 2,048 points in physical desktop pixels,
+each with the alpha it was drawn at; a longer one refuses `Invalid` and still spends the
+ticket. It's held with the frame, and the seal
 paints it (`screen/ink.rs`) on the scaled RGB image before the JPEG encode, so the line is the
 same width on any monitor. Each segment maps both ends per axis without refusing points off the
 image, in 64-bit floats, and colours only pixels inside it, so a segment that leaves the image
 is painted up to the edge. The line is 3 pixels of pink with a 1-pixel white edge on each side
-[guess]. A path of fewer than two points paints nothing. `ScreenContext` carries the painted
+[guess]. A segment's alpha is interpolated between its ends, as the overlay interpolates its
+fade. Each pixel blends once: it takes the strongest alpha of the segments covering it in the
+pink core, or else in the white edge, so a bend or a faded line leaves the picture as faint as
+it was on screen, and a segment touching a vanished point leaves nothing. The overlay selects
+once too, at each sample: the strongest core if any covers it, otherwise the strongest rim, so
+a bend or a crossing takes one ink, as this paints one. A path of fewer than two points paints nothing. `ScreenContext` carries the painted
 pixels' bounding rectangle in image pixels, left out of its `Debug`, as `InkBounds`, whose
 `Debug` prints no numbers. `InkBounds` also holds `focus`, the pixel where the path's points
 are densest: the points inside the image are counted in 48-pixel cells [guess], and the focus is

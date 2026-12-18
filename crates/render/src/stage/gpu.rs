@@ -39,14 +39,15 @@ pub(crate) use shader::{assert_lost_shader_allocations, shader_device};
 pub use surface::{Released, Surface};
 
 use super::{
-    GeometryId, Layer, Mesh, Piece, Record, Vertex,
+    GeometryId, Layer, LineAck, LineBuf, Mesh, Piece, Record, Vertex,
     mesh::{range, span},
     platform::{self, Watch},
 };
 use crate::limits::{
-    ABANDONED, INPUT_OBJECTS, INPUT_PRIMS, LINE_INDICES, LINE_PIECES, LINE_VERTICES, MAX_LABELS,
-    STAGE_RECORDS, UPLOADED,
+    ABANDONED, IMAGE_BUDGET, INPUT_OBJECTS, INPUT_PRIMS, LINE_INDICES, LINE_PIECES, LINE_VERTICES,
+    MAX_LABELS, STAGE_RECORDS, UPLOADED,
 };
+use draw::VERTEX_WORDS;
 
 /// The image format drawing needs, as GPUI's Windows renderer draws paths.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
@@ -98,7 +99,96 @@ pub enum GpuFailure {
     Poisoned,
 }
 
+/// Bytes a coverage mask texel costs: RG8, four samples.
+const MASK_BYTES: u32 = 2 * SAMPLES;
+
+/// Bytes a pixel of a band costs the 4x colour, the mask and the one resolve: four samples of
+/// four bytes, four of the two-channel mask, and the resolve.
+#[expect(
+    clippy::as_conversions,
+    reason = "From isn't const; a sample count is small"
+)]
+const BAND_PIXEL_BYTES: u64 = 4 * (SAMPLES as u64 + 1) + MASK_BYTES as u64;
+
+/// How an image's draws are laid out: one set at the image's size, or two bands of half height
+/// whose one reusable resolve is copied into a full-size output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Layout {
+    /// Bands a frame draws in: one, or two for an image past the envelope.
+    bands: u32,
+    /// The height of the 4x colour, the mask and the band resolve: the image's, or half of it
+    /// rounded up.
+    rows: u32,
+    /// What the layout charges.
+    bytes: u64,
+}
+
+impl Layout {
+    /// The layout of an image of `size`: the full one while its 4x colour, resolve and mask fit
+    /// [`IMAGE_BUDGET`], the two-band one otherwise or when `force` asks. A surface adds its two
+    /// swap-chain buffers at the image's size; a target, its full-size readback image.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the test flag forces the band layout; production passes false"
+    )]
+    fn of(size: [u32; 2], surface: bool, force: bool) -> Self {
+        let [width, height] = size;
+        let pixels = u64::from(width) * u64::from(height);
+        let full = pixels * if surface { 32 } else { 28 };
+        let half = height.div_ceil(2);
+        let two = band_bytes(width, half) + pixels * if surface { 8 } else { 4 };
+        if force || full > IMAGE_BUDGET {
+            Self {
+                bands: 2,
+                rows: half,
+                bytes: two,
+            }
+        } else {
+            Self {
+                bands: 1,
+                rows: height,
+                bytes: full,
+            }
+        }
+    }
+}
+
+/// What one band of `width` by `rows` pixels costs: its 4x colour, its 4x mask and its resolve.
+fn band_bytes(width: u32, rows: u32) -> u64 {
+    u64::from(width) * u64::from(rows) * BAND_PIXEL_BYTES
+}
+
+/// Whether the adapter can draw what the stage asks: 4x multisampled images of the target's
+/// format that resolve, sample-rate shading, vertex-stage storage, and a 4x RG8 coverage mask
+/// that blends and binds as a multisampled texture.
+fn supported(adapter: &wgpu::Adapter) -> bool {
+    let format = adapter.get_texture_format_features(FORMAT);
+    let coverage = adapter.get_texture_format_features(wgpu::TextureFormat::Rg8Unorm);
+    let needs = wgpu::DownlevelFlags::MULTISAMPLED_SHADING | wgpu::DownlevelFlags::VERTEX_STORAGE;
+    let samples = wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4
+        | wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE;
+    adapter.get_downlevel_capabilities().flags.contains(needs)
+        && format.flags.contains(samples)
+        && format
+            .allowed_usages
+            .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+        && coverage.flags.contains(
+            wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4
+                | wgpu::TextureFormatFeatureFlags::BLENDABLE,
+        )
+        && coverage
+            .allowed_usages
+            .contains(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING)
+}
+
 /// One device and what every draw on it shares.
+#[cfg_attr(
+    all(test, windows),
+    expect(
+        clippy::struct_excessive_bools,
+        reason = "each is one fact the device tests switch: a CPU adapter, a refused texture, forced bands"
+    )
+)]
 pub struct Gpu {
     id: u64,
     /// The device's marker watch and its wake, taken only by the drop. It drops before the device
@@ -133,12 +223,22 @@ pub struct Gpu {
     records: wgpu::Buffer,
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
+    /// Draws the hold line into its coverage mask: the core in R, the rim in G, max-blended.
+    mask: wgpu::RenderPipeline,
+    /// The composite's bind group layout: the mask alone.
+    cover: wgpu::BindGroupLayout,
+    /// Resolves the mask once a sample into the target: the strongest core, else the strongest
+    /// rim.
+    composite: wgpu::RenderPipeline,
     labels: label::Labels,
     line: LineSlot,
     #[cfg(all(test, windows))]
     on_cpu: bool,
     #[cfg(all(test, windows))]
     refuse_second: bool,
+    /// Draws the two-band layout on a small image too, for the device tests.
+    #[cfg(all(test, windows))]
+    force_bands: bool,
 }
 
 impl Gpu {
@@ -172,17 +272,7 @@ impl Gpu {
         let line_sizes = LineSlot::sizes()?;
         budget.reserve(line_sizes.iter().sum::<u64>() + records_bytes)?;
         let (instance, adapter, independent) = adapter(options)?;
-        let format = adapter.get_texture_format_features(FORMAT);
-        let needs =
-            wgpu::DownlevelFlags::MULTISAMPLED_SHADING | wgpu::DownlevelFlags::VERTEX_STORAGE;
-        let samples = wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4
-            | wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE;
-        if !adapter.get_downlevel_capabilities().flags.contains(needs)
-            || !format.flags.contains(samples)
-            || !format
-                .allowed_usages
-                .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
-        {
+        if !supported(&adapter) {
             return Err(GpuFailure::NoDevice);
         }
         // wgpu's default hint reserves a 128 MiB and a 64 MiB block at the first allocation.
@@ -211,12 +301,21 @@ impl Gpu {
         let latch = Arc::clone(&lost);
         device.on_uncaptured_error(Arc::new(move |_| latch.store(true, Ordering::Release)));
         let watch = Watch::new(&device, &queue).ok_or(GpuFailure::NoDevice)?;
-        let ((records, layout, pipeline, labels), line) = scoped(&device, || {
+        let (made, line) = scoped(&device, || {
             let made = draw::pipeline(&device, records_bytes);
-            let line = LineSlot::new(&device, &made.1, &made.0, line_sizes);
+            let line = LineSlot::new(&device, &made.layout, &made.records, line_sizes);
             (made, line)
         })
         .map_err(|_| GpuFailure::NoDevice)?;
+        let draw::Pipelines {
+            records,
+            layout,
+            ink,
+            mask,
+            cover,
+            composite,
+            labels,
+        } = made;
         // A pipeline that fails to link reports outside both scopes, to the handler.
         if lost.load(Ordering::Acquire) {
             return Err(GpuFailure::NoDevice);
@@ -229,6 +328,8 @@ impl Gpu {
             on_cpu: adapter.get_info().device_type == wgpu::DeviceType::Cpu,
             #[cfg(all(test, windows))]
             refuse_second: false,
+            #[cfg(all(test, windows))]
+            force_bands: false,
             pin: surface::Pin::new(&device, &queue),
             watch: Some(watch),
             independent,
@@ -246,73 +347,124 @@ impl Gpu {
             tables,
             records,
             layout,
-            pipeline,
+            pipeline: ink,
+            mask,
+            cover,
+            composite,
             labels,
             line,
         })
     }
 
-    /// An image of `width` by `height` pixels to draw into, charged its multisampled and its
-    /// resolved texture.
+    /// The hold line's coverage for an image of `image` pixels, drawn one band `size` tall: the
+    /// whole band. The composite's bind holds only it; its colours are the pipeline's constants.
+    fn mask(&self, size: [u32; 2], image: [u32; 2]) -> Mask {
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: SAMPLES,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rg8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let cover = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.cover,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            }],
+        });
+        Mask {
+            view,
+            size,
+            image,
+            cover,
+        }
+    }
+
+    /// An image of `width` by `height` pixels to draw into, charged the layout its size gets:
+    /// one full set while it fits the envelope, else two bands with one reusable resolve and a
+    /// full-size readback image.
     ///
     /// # Errors
     /// [`GpuFailure::Size`] for a zero side or one past the device's limit,
-    /// [`GpuFailure::Budget`] past the budget, [`GpuFailure::Refused`] when the GPU refuses
-    /// either texture, and [`GpuFailure::Lost`]; nothing is charged then. A reservation that
-    /// waits for a release can answer `Budget` and a later one succeed, as [`Gpu::upload`]'s does.
+    /// [`GpuFailure::Budget`] past the budget, [`GpuFailure::Refused`] when the GPU refuses a
+    /// texture or the mask's bind group, and [`GpuFailure::Lost`]; nothing is charged then. A
+    /// reservation that waits for a release can answer `Budget` and a later one succeed, as
+    /// [`Gpu::upload`]'s does.
     pub fn target(&mut self, width: u32, height: u32) -> Result<Target, GpuFailure> {
         self.usable()?;
         let most = self.device.limits().max_texture_dimension_2d;
         if width == 0 || height == 0 || width > most || height > most {
             return Err(GpuFailure::Size);
         }
-        let bytes = u64::from(width)
-            .checked_mul(u64::from(height))
-            .and_then(|pixels| pixels.checked_mul(4 * u64::from(SAMPLES + 1)))
-            .ok_or(GpuFailure::Budget)?;
-        self.reserve(bytes)?;
-        let size = wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        };
-        let image = |sample_count, usage| {
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: None,
-                size,
-                mip_level_count: 1,
-                sample_count,
-                dimension: wgpu::TextureDimension::D2,
-                format: FORMAT,
-                usage,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            (texture, view)
-        };
-        let resolved = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        let size = [width, height];
         #[cfg(all(test, windows))]
-        let resolved = if self.refuse_second {
-            wgpu::TextureUsages::empty()
-        } else {
-            resolved
-        };
+        let force = self.force_bands;
+        #[cfg(not(all(test, windows)))]
+        let force = false;
+        let layout = Layout::of(size, false, force);
+        self.reserve(layout.bytes)?;
         let made = scoped(&self.device, || {
-            [
-                image(SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT),
-                image(1, resolved),
-            ]
+            let image = |sample_count, usage, height| {
+                let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: FORMAT,
+                    usage,
+                    view_formats: &[],
+                });
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                (texture, view)
+            };
+            let samples = image(SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT, layout.rows).1;
+            let mask = self.mask([width, layout.rows], size);
+            let resolved = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+            #[cfg(all(test, windows))]
+            let resolved = if self.refuse_second {
+                wgpu::TextureUsages::empty()
+            } else {
+                resolved
+            };
+            if layout.bands == 2 {
+                let resolve = image(1, resolved, layout.rows);
+                let output = image(
+                    1,
+                    wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+                    height,
+                );
+                (samples, output, Some(resolve), mask)
+            } else {
+                (samples, image(1, resolved, height), None, mask)
+            }
         });
-        let [(_, samples), (image, view)] = self
+        let (samples, (image, view), band, mask) = self
             .live()
             .and(made)
-            .inspect_err(|_| self.budget.refund(bytes))?;
+            .inspect_err(|_| self.budget.refund(layout.bytes))?;
         Ok(Target {
             device: self.id,
             samples,
             image,
             view,
-            held: Held::new(bytes, 0),
+            band,
+            mask,
+            held: Held::new(layout.bytes, 0),
         })
     }
 
@@ -424,19 +576,25 @@ impl Gpu {
         Err(failure)
     }
 
-    /// Writes the line `mesh` holds into the hold line's slot, drawn over every picture from the
-    /// next submission on. Nothing is created or charged: the slot was, at open.
+    /// Writes the line `mesh` holds into the hold line's slot as `revision`, drawn at `now`,
+    /// over every picture from the next submission on. Nothing is created or charged: the slot
+    /// was, at open.
     ///
     /// # Errors
     /// [`GpuFailure::Budget`] for a line past the slot; [`GpuFailure::Refused`] and
     /// [`GpuFailure::Lost`] as an upload's writes answer them. The slot draws nothing then.
-    pub(crate) fn write_line(&mut self, mesh: &Mesh) -> Result<(), GpuFailure> {
+    pub(crate) fn write_line(&mut self, mesh: &Mesh, line: &LineBuf) -> Result<(), GpuFailure> {
         self.line.len = 0;
+        self.line.revision = Some(line.revision());
+        self.line.now = line.now();
+        self.line.fade = line.fade();
         self.usable()?;
         if mesh.vertices().len() > LINE_VERTICES
             || mesh.indices().len() > LINE_INDICES
             || mesh.pieces().len() > LINE_PIECES
         {
+            // Nothing is drawn and no revision is claimed: the next line is written at once.
+            self.forget_line();
             return Err(GpuFailure::Budget);
         }
         let len = u32::try_from(mesh.indices().len()).map_err(|_| GpuFailure::Budget)?;
@@ -446,6 +604,12 @@ impl Gpu {
         });
         self.staged(staged)?;
         self.line.len = len;
+        let [mut low, mut high] = [[f32::INFINITY; 2], [f32::NEG_INFINITY; 2]];
+        for vertex in mesh.vertices() {
+            low = [low[0].min(vertex.at[0]), low[1].min(vertex.at[1])];
+            high = [high[0].max(vertex.at[0]), high[1].max(vertex.at[1])];
+        }
+        self.line.span = [low[0], low[1], high[0], high[1]];
         Ok(())
     }
 
@@ -462,9 +626,51 @@ impl Gpu {
         }
     }
 
-    /// The hold line's slot draws nothing from the next submission on.
+    /// The line revision the slot holds, cleared or built: none until its first line.
+    pub(crate) fn line_revision(&self) -> Option<u64> {
+        self.line.revision
+    }
+
+    /// Draws the slot's line at `now`: a clock-only change writes no buffer.
+    pub(crate) fn set_line_clock(&mut self, now: u32) {
+        if self.line.revision.is_some() {
+            self.line.now = now;
+        }
+    }
+
+    /// The slot holds no line and names none: the stage gave up its host, or a write failed, so
+    /// the next frame tries the line again.
+    pub(crate) fn forget_line(&mut self) {
+        self.line.len = 0;
+        self.line.revision = None;
+        self.line.now = 0;
+        self.line.fade = 0;
+        self.line.span = [0.0; 4];
+    }
+
+    /// The slot draws nothing from the next submission on, keeping the revision it held, so a
+    /// presented blank frame is told apart from no presentation: a release after the trail
+    /// cleared carries no ink.
     pub(crate) fn clear_line(&mut self) {
         self.line.len = 0;
+        self.line.now = 0;
+        self.line.fade = 0;
+        self.line.span = [0.0; 4];
+    }
+
+    /// The line the slot last presented, for the owner's acknowledgment: its revision and the
+    /// clock it was drawn at, or blank when it drew nothing. None only before its first line,
+    /// so a presented blank frame is told apart from no presentation.
+    pub(crate) fn line_ack(&self) -> Option<LineAck> {
+        let revision = self.line.revision?;
+        Some(if self.line.len == 0 {
+            LineAck::Blank { revision }
+        } else {
+            LineAck::Drawn {
+                revision,
+                now: self.line.now,
+            }
+        })
     }
 
     /// Gives back `built`'s geometry slot at once, and its charge once the last submission that
@@ -657,11 +863,29 @@ impl fmt::Debug for Gpu {
 /// not confirmed on the GPU, and a draw of a frame with no records stages no write that could
 /// notice a loss. Hand it back with [`Gpu::release_target`]: one dropped instead keeps its
 /// charge for the device's life.
+/// The hold line's coverage mask: a 4x RG8 image the line draws into, the box it covers, and
+/// what the composite reads it through.
+pub(crate) struct Mask {
+    pub view: wgpu::TextureView,
+    /// The texels it covers: the image, or one band of it.
+    pub size: [u32; 2],
+    /// The image it covers, which can be taller.
+    pub image: [u32; 2],
+    pub cover: wgpu::BindGroup,
+}
+
+/// An image to draw into, resolved from its samples into its view, with the hold line's
+/// coverage mask.
 pub struct Target {
     device: u64,
     samples: wgpu::TextureView,
     image: wgpu::Texture,
     view: wgpu::TextureView,
+    /// The two-band layout's one reusable half-height resolve: the colour pass resolves into it
+    /// and each band is copied from it into `image`.
+    band: Option<(wgpu::Texture, wgpu::TextureView)>,
+    /// The hold line's coverage.
+    mask: Mask,
     held: Held,
 }
 
@@ -774,6 +998,14 @@ struct LineSlot {
     /// The shared records and its pieces.
     bind: wgpu::BindGroup,
     len: u32,
+    /// The line revision the slot holds, cleared or built: none until the first line.
+    revision: Option<u64>,
+    /// The clock that revision draws at.
+    now: u32,
+    /// How long a point takes to fade out, in milliseconds.
+    fade: u32,
+    /// The line's ink extent in target pixels, from its vertices: x and y low, x and y high.
+    span: [f32; 4],
 }
 
 impl LineSlot {
@@ -807,6 +1039,10 @@ impl LineSlot {
             bind: draw::bind(device, layout, records, &pieces),
             pieces,
             len: 0,
+            revision: None,
+            now: 0,
+            fade: 0,
+            span: [0.0; 4],
         }
     }
 }
@@ -899,8 +1135,6 @@ impl Budget {
     }
 }
 
-/// Words per encoded vertex: position, along, skip, reveal, weight and piece.
-const VERTEX_WORDS: usize = 7;
 /// Words per encoded piece: colour, opacity, length, flags and two of padding.
 const PIECE_WORDS: usize = 8;
 /// Piece flags, as drawing reads them.
@@ -908,6 +1142,7 @@ const DASHED: u32 = 1;
 const REVEALED: u32 = 2;
 const RETRACE: u32 = 4;
 const HALO: u32 = 8;
+const UNDER: u32 = 16;
 
 /// A vertex as drawing reads it, field by field.
 fn vertex_words(vertex: &Vertex) -> [u32; VERTEX_WORDS] {
@@ -921,17 +1156,27 @@ fn vertex_words(vertex: &Vertex) -> [u32; VERTEX_WORDS] {
         vertex.weight,
     ]
     .map(f32::to_bits);
-    [x, y, along, skip, reveal, weight, vertex.piece]
+    [
+        x,
+        y,
+        along,
+        skip,
+        reveal,
+        weight,
+        vertex.piece,
+        vertex.born.to_bits(),
+    ]
 }
 
 /// A piece as drawing reads it: its paint's channels from 0 to 1, opacity, length, flags.
 fn piece_words(piece: &Piece) -> [u32; PIECE_WORDS] {
     let [red, green, blue] = channels(piece.color.rgb).map(f32::to_bits);
     let flags = [
-        (piece.dashed, DASHED),
-        (piece.revealed, REVEALED),
-        (piece.retrace, RETRACE),
-        (piece.layer == Layer::Halo, HALO),
+        (piece.dashed(), DASHED),
+        (piece.revealed(), REVEALED),
+        (piece.retrace(), RETRACE),
+        (piece.layer() == Layer::Halo, HALO),
+        (piece.under_core(), UNDER),
     ]
     .into_iter()
     .filter_map(|(set, flag)| set.then_some(flag))
@@ -1109,6 +1354,12 @@ impl Gpu {
         self.refuse_second = true;
     }
 
+    /// Draws every later image in two bands, however small, so a device test can read the band
+    /// path's pixels against the full one's.
+    pub(crate) fn force_bands(&mut self) {
+        self.force_bands = true;
+    }
+
     /// Whether the loss flag is set, without polling.
     pub(crate) fn flagged(&self) -> bool {
         self.lost.load(Ordering::Acquire)
@@ -1248,7 +1499,27 @@ impl Target {
 
 #[cfg(test)]
 mod tests {
-    use super::{Budget, GpuFailure, WAITING, instance_descriptor};
+    use super::{Budget, GpuFailure, Layout, WAITING, instance_descriptor};
+
+    /// The review's arithmetic: a surface keeps the full layout through the envelope's last
+    /// pixel and bands past it, and 8K costs the worked numbers.
+    #[test]
+    fn an_image_keeps_the_full_layout_through_the_envelope_and_bands_past_it() {
+        let edge = [7_680, 3_240];
+        let layout = Layout::of(edge, true, false);
+        assert_eq!((layout.bands, layout.rows), (1, 3_240));
+        assert_eq!(layout.bytes, 32 * 7_680 * 3_240, "the envelope exactly");
+        let layout = Layout::of([7_680, 3_241], true, false);
+        assert_eq!((layout.bands, layout.rows), (2, 1_621));
+        assert_eq!(layout.bytes, 28 * 7_680 * 1_621 + 8 * 7_680 * 3_241);
+        assert_eq!(Layout::of([7_680, 4_320], true, false).bytes, 729_907_200);
+        assert_eq!(Layout::of([7_680, 4_320], false, false).bytes, 597_196_800);
+        assert_eq!(
+            Layout::of([8, 5], false, true).bands,
+            2,
+            "a test can force the band layout"
+        );
+    }
 
     #[test]
     fn devices_compile_with_fxc_whatever_the_dll_search_path_holds() {

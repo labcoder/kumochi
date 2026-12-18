@@ -10,6 +10,7 @@ const DASHED: u32 = 1u;
 const REVEALED: u32 = 2u;
 const RETRACE: u32 = 4u;
 const HALO: u32 = 8u;
+const UNDER: u32 = 16u;
 
 // pose: a, b, c, d to clip space; place: e, f, opacity, draw; dash: phase, override, the
 // target's width and height; over: the override's red, green, blue and opacity.
@@ -37,6 +38,8 @@ struct Corner {
     @location(3) reveal: f32,
     @location(4) weight: f32,
     @location(5) piece: u32,
+    // Milliseconds from the hold line's start, -1 off it.
+    @location(6) born: f32,
 }
 
 struct Sample {
@@ -47,6 +50,21 @@ struct Sample {
     @location(3) @interpolate(flat, first) skip: f32,
     @location(4) @interpolate(flat, first) piece: u32,
     @location(5) @interpolate(flat, first) record: u32,
+    @location(6) @interpolate(linear, sample) fade: f32,
+}
+
+// The hold line's fade at a point born `born` milliseconds into it, `now` milliseconds in, over
+// `fade` milliseconds: the same whole-millisecond formula shell-core's alpha repeats, so the
+// picture and the release agree. Every vertex off the line is born at -1 and draws whole.
+fn faded(born: f32, now: f32, fade: u32) -> f32 {
+    if born < 0.0 {
+        return 1.0;
+    }
+    let began = u32(born);
+    let at = u32(now);
+    let age = min(select(0u, at - began, at >= began), fade);
+    let left = fade - age;
+    return f32((left * 255u + fade - 1u) / fade) / 255.0;
 }
 
 @vertex
@@ -64,6 +82,7 @@ fn vertex(corner: Corner, @builtin(instance_index) record: u32) -> Sample {
         corner.skip,
         corner.piece,
         record,
+        faded(corner.born, r.over.w, u32(r.over.z)),
     );
 }
 
@@ -103,8 +122,48 @@ fn fragment(s: Sample) -> @location(0) vec4<f32> {
         let over = select(r.over.xyz, piece.color.xyz, (piece.flags & HALO) != 0u);
         color = vec4(over, r.over.w * piece.color.w);
     }
-    let alpha = clamp(color.w * r.place.z, 0.0, 1.0);
+    let alpha = clamp(color.w * r.place.z * s.fade, 0.0, 1.0);
     return vec4(color.xyz * alpha, alpha);
+}
+
+// The hold line's coverage, for the mask: the core's ink in R and the rim's in G, max-blended,
+// so any number of fragments at a sample leave the strongest of each. Nothing is discarded:
+// the whole rim footprint is kept, and a fragment that draws nothing carries zero.
+@fragment
+fn mask(s: Sample) -> @location(0) vec2<f32> {
+    let r = records[s.record];
+    let piece = pieces[s.piece];
+    let alpha = clamp(piece.color.w * r.place.z * s.fade, 0.0, 1.0);
+    if (piece.flags & UNDER) != 0u {
+        return vec2(0.0, alpha);
+    }
+    return vec2(alpha, 0.0);
+}
+
+// The composite's two colours, packed RGBA, from the shell's one owner of them.
+override CORE: u32;
+override RIM: u32;
+
+@group(0) @binding(0) var coverage: texture_multisampled_2d<f32>;
+
+// One triangle over the screen: the scissor bounds its ink.
+@vertex
+fn cover_vertex(@builtin(vertex_index) at: u32) -> @builtin(position) vec4<f32> {
+    return vec4(f32(at & 1u) * 4.0 - 1.0, f32(at >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+
+// One composite a sample: the strongest core if the core covers it, otherwise the strongest
+// rim, so two partial layers never add up. The pass's resolve averages the samples after.
+@fragment
+fn cover_fragment(
+    @builtin(position) at: vec4<f32>,
+    @builtin(sample_index) sample: u32,
+) -> @location(0) vec4<f32> {
+    let ink = textureLoad(coverage, vec2<i32>(at.xy), sample);
+    if ink.r > 0.0 {
+        return unpack4x8unorm(CORE) * ink.r;
+    }
+    return unpack4x8unorm(RIM) * ink.g;
 }
 
 // cell: x and y, then width and height, as u16 pairs; anchor: the first baseline's leftmost ink

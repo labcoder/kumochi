@@ -8,7 +8,7 @@ use kumochi_protocol::Secret;
 use kumochi_protocol::constants::{
     CREDENTIAL_SERVICE, DATA_DIR, DEFAULT_ASSISTANT_NAME, DISPLAY_NAME,
 };
-use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
+use kumochi_protocol::geometry::{PathPoint, PhysicalPoint, PhysicalRect};
 use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, ModelSlug};
 use kumochi_scene::Record;
 use kumochi_scene::record::HighlightStyle;
@@ -111,8 +111,8 @@ fn prepare() -> Option<Vec<Trial>> {
                     size: DISPLAY.size,
                 },
                 &[
-                    PhysicalPoint([x - 16, y + 12]),
-                    PhysicalPoint([x + 16, y + 12]),
+                    PathPoint::opaque(PhysicalPoint([x - 16, y + 12])),
+                    PathPoint::opaque(PhysicalPoint([x + 16, y + 12])),
                 ],
             )?)
         } else {

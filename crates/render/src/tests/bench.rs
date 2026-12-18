@@ -329,6 +329,7 @@ fn presented(inbox: &Inbox) -> (Event, bool) {
         outcomes,
         taken: rode.map(|parts| u32::try_from(parts).expect("four parts")),
         tick: None,
+        line: None,
     };
     (
         Event::frame(inbox, report, frame.buf, frame.input),
