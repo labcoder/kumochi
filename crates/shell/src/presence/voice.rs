@@ -481,9 +481,10 @@ impl Presence {
         if holds {
             self.marks_released(watch.gesture, input.held(), cx);
         }
+        let inputs = self.screen_inputs(cx);
         let live = live!(self, input);
         let (mut owner, mut ctx) = owner!(self);
-        let steps = owner.watched(&mut ctx, watch, holds, &live);
+        let steps = owner.watched(&mut ctx, watch, holds, &live, inputs);
         self.apply_voice(steps, cx);
     }
 

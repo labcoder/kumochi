@@ -4,7 +4,7 @@
 //! its line says why (voice.md).
 
 use kumochi_protocol::geometry::{PhysicalPoint, PointerPath};
-use kumochi_protocol::message::{ControlToBrain, GestureId, LeaseGeneration};
+use kumochi_protocol::message::{GestureId, LeaseGeneration};
 
 use super::line::Sampler;
 use super::owner::{Ctx, Owner, Step, Steps};
@@ -44,9 +44,8 @@ pub struct Cover {
 #[must_use]
 pub struct Watch {
     pub gesture: GestureId,
-    lease: LeaseGeneration,
     session: Session,
-    message: ControlToBrain,
+    release: HoldRelease,
 }
 
 impl Owner<'_> {
@@ -202,23 +201,22 @@ impl Owner<'_> {
             t_qpc: qpc,
             excluded_qpc,
         };
-        let Some(message) = cx.runs.screen_release(gesture, target, release) else {
+        if !cx.runs.releases_screen(gesture, target) {
             steps.push(release_failed(gesture, lease));
             self.settled(gesture, &mut steps);
             return (steps, None);
-        };
+        }
         let watch = Watch {
             gesture,
-            lease,
             session,
-            message,
+            release,
         };
         (steps, Some(watch))
     }
 
     /// Whether `watch`'s release may still go; the host starts the screen watch only if so.
     pub fn holds(&self, cx: &Ctx<'_>, watch: &Watch, live: &impl Live) -> bool {
-        self.permits(cx, watch.gesture, Some(watch.lease), live)
+        self.permits(cx, watch.gesture, Some(watch.release.lease), live)
     }
 
     /// The host started the screen watch when `started`. The watch starts before the message is
@@ -234,15 +232,21 @@ impl Owner<'_> {
         watch: Watch,
         started: bool,
         live: &impl Live,
+        target: ScreenTarget<'_>,
     ) -> Steps {
         let mut steps = Steps::default();
-        if started
-            && self.holds(cx, &watch, live)
-            && cx.link.send_control(&watch.session, watch.message)
+        let permitted = started && self.holds(cx, &watch, live);
+        let lease = watch.release.lease;
+        let message = cx.runs.screen_release(watch.gesture, target, watch.release);
+        if permitted
+            && let Some(original) = self.state.pending.as_ref().and_then(super::Hold::offer)
+            && self.gates.offer_now() == Some(original)
+            && let Some(message) = message
+            && cx.link.send_control(&watch.session, message)
         {
-            steps.push(Step::Leased(watch.lease));
+            steps.push(Step::Leased(lease));
         } else {
-            steps.push(release_failed(watch.gesture, watch.lease));
+            steps.push(release_failed(watch.gesture, lease));
         }
         self.settled(watch.gesture, &mut steps);
         steps

@@ -254,6 +254,25 @@ fn screen_hold_messages_cross_the_real_control_pipe_with_reader_generation() {
         };
         assert_eq!(generation, session.generation());
         assert_eq!(received, state);
+        frame::write(
+            &mut &link.control,
+            &ControlToShell::ScreenOfferAnswered(state.clone()),
+            Pipe::Control,
+        )
+        .expect("answer written");
+        let answer = next(&events);
+        assert!(!answer.stale(Some(session.generation())));
+        assert!(answer.stale(None));
+        assert!(answer.stale(Some(session.generation() + 1)));
+        let LinkEvent::ScreenOfferAnswered {
+            generation,
+            state: received,
+        } = answer
+        else {
+            panic!("not an offer answer");
+        };
+        assert_eq!(generation, session.generation());
+        assert_eq!(received, state);
     }
     for outcome in [
         HeldScreen::Attached,

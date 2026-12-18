@@ -3067,8 +3067,9 @@ a refused request, or a watch that left the wait as it was asked, refuses the re
 Each ticket lives in one `WatchPhase`: `Covering` holds the cover, `Starting` the watch, and
 `Listening` none. `advance_watch` waits while the cover is acquired, then reads the release
 counter (`Watch::RELEASE_COUNTER`), after the last exclude, through `covered`, and starts the
-screen watch if `holds` passes; `WatchStarted` answers `watched`, which sends the one
-`ScreenRelease` and publishes its lease. The watch's one exit, once it isn't current or its
+screen watch if `holds` passes; `WatchStarted` answers `watched`, which checks the current target
+and the hold's still-live offer before sending the one `ScreenRelease` and publishing its lease.
+A lost offer returns the lease instead. The watch's one exit, once it isn't current or its
 hold's gesture is over, answers the phase's ticket (which refuses the release), stops a started
 watch and gives back a granted lease, or a cover still acquiring for a hold that ended. The
 hold's words wait for that answer (voice.md), and the lease's own lifetime bounds it. The link's

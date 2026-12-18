@@ -1086,9 +1086,12 @@ impl Shell {
     )]
     pub(super) fn hold_watched(&mut self, ticket: HoldWatch, started: bool, now: Instant) {
         let HoldWatch { watch, keys } = ticket;
-        let steps = self.owner_live(watch.gesture, keys, now, |mut owner, mut cx, live, _| {
-            owner.watched(&mut cx, watch, started, live)
-        });
+        let steps = self.owner_live(
+            watch.gesture,
+            keys,
+            now,
+            |mut owner, mut cx, live, target| owner.watched(&mut cx, watch, started, live, target),
+        );
         self.apply_hold(steps, now);
     }
 

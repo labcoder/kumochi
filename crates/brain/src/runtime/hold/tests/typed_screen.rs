@@ -800,8 +800,8 @@ async fn a_typed_screen_turn_under_an_asked_offer_passes_a_blind_default() {
     assert!(desk.brain.hold_control(&asked, &mut link).unwrap());
     drop(link);
     assert!(matches!(
-        gates(&mut desk.output).as_slice(),
-        [ScreenHolds::On { slug, .. }] if *slug == sol().model
+        controls(&mut desk.output).as_slice(),
+        [ControlToShell::ScreenOfferAnswered(ScreenHolds::On { slug, .. })] if *slug == sol().model
     ));
     desk.capturing(1);
     let (_, request) = desk.rig.next().await;

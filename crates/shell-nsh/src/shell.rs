@@ -2746,6 +2746,7 @@ impl Shell {
             | LinkEvent::Focus { .. }
             | LinkEvent::DrawingNotice { .. }
             // The rest answer flows this shell never starts: holds, queued audio, requests.
+            | LinkEvent::ScreenOfferAnswered { .. }
             | LinkEvent::NarrationReady(_)
             | LinkEvent::HoldScreen { .. }
             | LinkEvent::VoicePreview { .. }

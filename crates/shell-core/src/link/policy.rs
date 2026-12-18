@@ -33,6 +33,7 @@ impl LinkEvent {
             | Self::VoiceHold { generation, .. }
             | Self::CaptureDone { generation, .. }
             | Self::ScreenHolds { generation, .. }
+            | Self::ScreenOfferAnswered { generation, .. }
             | Self::HoldScreen { generation, .. }
             | Self::DrawingNotice { generation, .. }
             | Self::ModelChoice { generation, .. }

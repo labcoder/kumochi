@@ -252,6 +252,7 @@ impl Presence {
                     }
                 }
                 LinkEvent::MainChatCleared { .. }
+                | LinkEvent::ScreenOfferAnswered { .. }
                 | LinkEvent::HistoryCleanupPending { .. }
                 | LinkEvent::LinkPreview { .. }
                 | LinkEvent::VoicePreview { .. }

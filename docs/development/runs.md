@@ -880,7 +880,9 @@ clears connection-local cancellation but retains the lifetime gesture high-water
 A hold that shows the screen when it's released begins with `begin_screen_hold`, under the same
 admission. It reads the standing notice itself, for the `ScreenTarget` its caller reads from
 `screen_target`: the chat's committed answer about its model and the newest default
-([ipc](ipc.md#screen-holds)). While the notice is `On` it sends `ScreenHoldRecognized`, which carries no lease and no pointer,
+([ipc](ipc.md#screen-holds)). A different model can't use the standing offer: a hold reads
+`OwnModel` without searching the catalog. While the notice is `On` the shell sends
+`ScreenHoldRecognized`, which carries no lease and no pointer,
 and otherwise the hold is a voice hold. `screen_release` builds that hold's one `ScreenRelease`
 from what the shell took at release, and only while the hold is still the current one and the
 notice, read again, is still `On`. A voice hold, another gesture, a second
@@ -900,3 +902,30 @@ and `releases_screen` puts the notice's reason on it, with its own line for a se
 off during the hold. A hold that shows the screen at release says "too large" and "changed" in
 that flow's words; a stored turn doesn't say which flow it came from, so history reads both
 in words that are true of either.
+
+### Screen offers
+
+No product shell sends [an offer request](ipc.md#screen-holds) yet. Without one the default
+uses the standing `ScreenHolds` as before. A shell asking for per-chat offers uses
+`screen_request_target` for observations, asks and replies. Unlike the standing hold path, it
+looks up a different model by route and slug even for the first ask. Call `observe_screen_target`
+on every target change, even between sends in one batch. `screen_ask` also observes the target,
+then queues a request only if owed. An own model asks by route and
+slug; returning to the default asks with `None`. That request reads the brain's saved default,
+so while a default pick is saving, a correlated default target is unsettled. It drains any
+superseded answer and asks again only after the last save succeeds or is refused. A shell that
+never asks still follows its newest queued default. Unsettled, unavailable and unlisted choices
+send nothing. Neither a display name nor an effort identifies a recipient.
+
+An accepted request owns the next `ScreenOfferAnswered` on that pair. `screen_answered`
+checks the pair, current target and deadline, and for `On`, its route and slug. A refused
+queue entry can retry after `MODEL_READ_RETRY`; a request that reached `MODEL_READ_TIME` or
+lost its target must drain before another can go. `screen_ask_due` supplies the wake for
+either timer. Reconnecting clears both the outstanding request and the answer.
+
+Until answered the notice is `NotReady`, except that unsupported capture stays hidden and
+the user's switch stays authoritative. An anonymous `ScreenHolds` can't settle a request.
+Once answered, a changed offer withdraws that answer and makes another ask due. Losing the
+target or the offer ends the current hold's screen release immediately, even if the same
+model returns before dispatch, including while the screen watch starts. A label change alone
+keeps the revision and the hold.

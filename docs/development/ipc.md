@@ -274,12 +274,21 @@ The appended `ScreenOfferFor(Option<ScreenRecipient>)` (control tag 45, shell to
 brain to make `ScreenHolds` speak for one model, the shown chat's own committed choice, by route
 and slug at any effort; `None` asks for the default again. The brain keeps one offer per
 connection, for the model last asked about, else the default, and forgets the ask when a
-connection opens. Every ask is answered by exactly one `ScreenHolds`, even when nothing changed;
+connection opens. Every ask is answered by one `ScreenOfferAnswered(ScreenHolds)` (control tag 49,
+brain to shell), even when nothing changed. Plain `ScreenHolds` never answers an ask;
 after that the offer follows that model's route: its sign-in, its catalog or Claude Code's
 generation. The ask authorizes nothing: a picture goes only to the offered model when the hold's
 own thread reads as that model ([notice revision](#notice-revision)). It fits the shell's 64-byte
 control slot, and the tap records its op and length only. The GPUI shell never sends it, so it
-gets the default's offer as before; until NativeShell sends it, every shell does.
+gets the default's offer as before; until NativeShell sends it, every shell does. The answer's
+payload is also redacted.
+
+The authenticated control stream has one writer in each direction. Each queued ask is read
+once and answered synchronously in order, or the pair ends, including on failure to encode or
+queue the answer. An answer crosses the shell link as one event with the pair's generation.
+There is no replay, coalescing or retransmission. This lets [the shell](runs.md#screen-offers)
+keep at most one outstanding ask without an echoed request id. Even after a timeout its slot
+can't be reused until its answer drains or the connection ends.
 
 A debug brain using the fixture engine sends the fieldless `FixtureEngineActive` control frame
 once after the pair opens. It doesn't change the handshake. A debug shell shows the Chat marker
@@ -294,13 +303,12 @@ things hold at recognition, and a hold's line and the conversation's screen note
 reach:
 
 1. the stored state is `On { connection, slug, model }`;
-2. the target runs on the default (`ScreenTarget::Default`) by the brain's committed answer about
-   its choice, read by id (`Runs::model_choice`): a New chat, a chat that inherits, or one whose
-   saved choice is the default's route and slug at any effort, Kumo's main chat included. A chat
-   on another model, or with a saved choice this build can't run, is `OwnModel`. A chat with no
-   answer on this connection, an unanswered write, a missing chat or no default yet is
-   `Unsettled`: the notice is `NotReady` and names no model. Either way the hold is voice only,
-   and the thread list's rows are never read for it;
+2. the target runs on the default (`ScreenTarget::Model` with `own: false`) by the brain's
+   committed answer about its choice, read by id (`Runs::model_choice`): a New chat, a chat that
+   inherits, or one whose saved choice is the default's route and slug at any effort, Kumo's main
+   chat included. Under the standing offer a different choice is `OwnModel`, listed or not.
+   A chat with no answer on this connection, an unanswered write, a missing chat or no default
+   yet is `Unsettled`. Both are voice only. The thread list's rows are never read for them;
 3. the `On`'s connection and slug are the shell's own newest default, queued before saved; the
    notice names the brain's `model`, and display names are never compared. Between a default
    change the shell sent and the brain's next `ScreenHolds`, the stored `On` still names the old
@@ -334,7 +342,7 @@ was seen under. The user's show-screen setting is the choice; `notice` binds a g
 offer that choice was under, not to anything drawn. The shell publishes its current offer for the
 native callback whenever a link event, a target change or the show-screen box changes it: the
 stored `On`'s revision, only while it names exactly the default model's route and slug, the box
-is on, and the target runs on that default by its committed answer (`ScreenTarget::Default`;
+is on, and the target runs on that default by its committed answer (`Model` with `own: false`;
 [screen holds](#screen-holds)). No answer on this connection, a row read on an earlier one or the
 thread list's row is no proof either way. Turning the box off ends the published
 offer at once, before the save is sent, so a save that can't be queued or is refused never gives
@@ -1654,6 +1662,7 @@ or above the primary display. `WindowRef(u64)` is an opaque HWND on Windows or C
 | Shell to brain | `ExclusionLapsed` | `lease` |
 | Shell to brain | `CancelPictured` | `through`: the highest typed turn stopped before its run was named |
 | Shell to brain | `ScreenOfferFor` | optional `ScreenRecipient { connection, slug }`: the model the screen offer speaks for ([screen holds](#screen-holds)) |
+| Brain to shell | `ScreenOfferAnswered` | the requested `ScreenHolds`, distinct from the initial state and unsolicited changes |
 | Brain to shell | `CaptureDone` | `capture_for`: `Gesture(GestureId)` or `Turn(u32)` |
 | Brain to shell | `CaptureFailed` | `capture_for`, `reason`: `ExclusionUnavailable`, `Cancelled` or `Unavailable` |
 

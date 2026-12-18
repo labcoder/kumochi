@@ -20,6 +20,7 @@ pub use choice::{Choice, MODEL_READ_RETRY, MODEL_READ_TIME, MODEL_WRITE_TIME};
 pub use clear::ClearChatUpdate;
 pub use erase::{EraseStatus, EraseUpdate, Maintenance, Models, NotSent, Notice, Refusal};
 mod hold;
+mod offer;
 pub mod pacing;
 mod repeat;
 mod reply_mood;
@@ -362,8 +363,9 @@ pub struct Runs {
     hold: Option<Hold>,
     hold_high: u32,
     hold_cancel: Option<GestureId>,
-    /// What the brain last said of screen holds on this connection.
+    /// The standing or correlated state usable on this connection.
     screen_holds: Option<kumochi_protocol::message::ScreenHolds>,
+    screen_offer: offer::Offer,
     turns_sent: u32,
     /// The newest named run while its output may still arrive.
     live: Option<Live>,
@@ -1506,7 +1508,7 @@ impl Runs {
         self.connection = Some(generation);
         self.clear.connected(generation);
         self.erase.connected(generation);
-        self.screen_holds = None;
+        self.reset_screen_offer();
         self.turns_sent = 0;
         self.drawing.connected(generation);
     }
@@ -1525,7 +1527,7 @@ impl Runs {
         }
         self.clear.disconnected();
         self.erase.disconnected();
-        self.screen_holds = None;
+        self.reset_screen_offer();
         self.detach_preview();
         self.fence = self.fence.max(self.answered);
         if let Some(shown) = &mut self.shown {

@@ -681,8 +681,9 @@ pub enum ControlToBrain {
         through: u32,
     },
     /// Asks the brain to make its [`ControlToShell::ScreenHolds`] speak for this model, the shown
-    /// chat's own committed choice; none for the default. Answered by exactly one `ScreenHolds`.
-    /// It authorizes nothing. Appended.
+    /// chat's own committed choice; none for the default. Answered by exactly one
+    /// [`ControlToShell::ScreenOfferAnswered`], or the pair is lost. It authorizes nothing.
+    /// Appended.
     ScreenOfferFor(Option<ScreenRecipient>),
     /// The user asked to load a preview of one link, by clicking "Load preview" on it. The brain
     /// fetches only the page's Open Graph title and description. Answered by one
@@ -1071,6 +1072,9 @@ pub enum ControlToShell {
         /// The page's Open Graph text, or why it wasn't loaded.
         result: Result<crate::preview::PreviewText, crate::preview::PreviewFailure>,
     },
+    /// The one ordered answer to [`ControlToBrain::ScreenOfferFor`], distinct from an
+    /// unsolicited [`Self::ScreenHolds`] even when the gate hasn't changed. Appended.
+    ScreenOfferAnswered(ScreenHolds),
 }
 
 /// What a screen hold carried into its turn. A picture (`Attached`, `Screen`) is told only once a
