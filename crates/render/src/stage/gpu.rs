@@ -44,8 +44,8 @@ use super::{
     platform::{self, Watch},
 };
 use crate::limits::{
-    ABANDONED, INPUT_OBJECTS, INPUT_PRIMS, LINE_INDICES, LINE_PIECES, LINE_VERTICES, MAX_LABELS,
-    STAGE_RECORDS, UPLOADED,
+    ABANDONED, IMAGE_BUDGET, INPUT_OBJECTS, INPUT_PRIMS, LINE_INDICES, LINE_PIECES, LINE_VERTICES,
+    MAX_LABELS, STAGE_RECORDS, UPLOADED,
 };
 use draw::VERTEX_WORDS;
 
@@ -102,14 +102,61 @@ pub enum GpuFailure {
 /// Bytes a coverage mask texel costs: RG8, four samples.
 const MASK_BYTES: u32 = 2 * SAMPLES;
 
-/// What a target's coverage mask leaves for the uploads that can arrive while it lives: five
-/// cap-sized ones, the largest each of a geometry's vertices, indices, GPU pieces, atlas and
-/// labels, so none waits on the mask. At UHD the mask still covers the whole target; at 8K it
-/// is a band, which the ruled two-band path replaces.
-const UPLOAD_RESERVE: u64 = 5 * 11_099_968;
+/// Bytes a pixel of a band costs the 4x colour, the mask and the one resolve: four samples of
+/// four bytes, four of the two-channel mask, and the resolve.
+#[expect(
+    clippy::as_conversions,
+    reason = "From isn't const; a sample count is small"
+)]
+const BAND_PIXEL_BYTES: u64 = 4 * (SAMPLES as u64 + 1) + MASK_BYTES as u64;
 
-/// Bytes the composite's uniform holds: the mask's box, the core's colour and the rim's.
-const COVER_BYTES: u64 = 3 * 4 * 4;
+/// How an image's draws are laid out: one set at the image's size, or two bands of half height
+/// whose one reusable resolve is copied into a full-size output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Layout {
+    /// Bands a frame draws in: one, or two for an image past the envelope.
+    bands: u32,
+    /// The height of the 4x colour, the mask and the band resolve: the image's, or half of it
+    /// rounded up.
+    rows: u32,
+    /// What the layout charges.
+    bytes: u64,
+}
+
+impl Layout {
+    /// The layout of an image of `size`: the full one while its 4x colour, resolve and mask fit
+    /// [`IMAGE_BUDGET`], the two-band one otherwise or when `force` asks. A surface adds its two
+    /// swap-chain buffers at the image's size; a target, its full-size readback image.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the test flag forces the band layout; production passes false"
+    )]
+    fn of(size: [u32; 2], surface: bool, force: bool) -> Self {
+        let [width, height] = size;
+        let pixels = u64::from(width) * u64::from(height);
+        let full = pixels * if surface { 32 } else { 28 };
+        let half = height.div_ceil(2);
+        let two = band_bytes(width, half) + pixels * if surface { 8 } else { 4 };
+        if force || full > IMAGE_BUDGET {
+            Self {
+                bands: 2,
+                rows: half,
+                bytes: two,
+            }
+        } else {
+            Self {
+                bands: 1,
+                rows: height,
+                bytes: full,
+            }
+        }
+    }
+}
+
+/// What one band of `width` by `rows` pixels costs: its 4x colour, its 4x mask and its resolve.
+fn band_bytes(width: u32, rows: u32) -> u64 {
+    u64::from(width) * u64::from(rows) * BAND_PIXEL_BYTES
+}
 
 /// Whether the adapter can draw what the stage asks: 4x multisampled images of the target's
 /// format that resolve, sample-rate shading, vertex-stage storage, and a 4x RG8 coverage mask
@@ -135,6 +182,13 @@ fn supported(adapter: &wgpu::Adapter) -> bool {
 }
 
 /// One device and what every draw on it shares.
+#[cfg_attr(
+    all(test, windows),
+    expect(
+        clippy::struct_excessive_bools,
+        reason = "each is one fact the device tests switch: a CPU adapter, a refused texture, forced bands"
+    )
+)]
 pub struct Gpu {
     id: u64,
     /// The device's marker watch and its wake, taken only by the drop. It drops before the device
@@ -171,7 +225,7 @@ pub struct Gpu {
     pipeline: wgpu::RenderPipeline,
     /// Draws the hold line into its coverage mask: the core in R, the rim in G, max-blended.
     mask: wgpu::RenderPipeline,
-    /// The composite's bind group layout: the mask and its box.
+    /// The composite's bind group layout: the mask alone.
     cover: wgpu::BindGroupLayout,
     /// Resolves the mask once a sample into the target: the strongest core, else the strongest
     /// rim.
@@ -182,6 +236,9 @@ pub struct Gpu {
     on_cpu: bool,
     #[cfg(all(test, windows))]
     refuse_second: bool,
+    /// Draws the two-band layout on a small image too, for the device tests.
+    #[cfg(all(test, windows))]
+    force_bands: bool,
 }
 
 impl Gpu {
@@ -271,6 +328,8 @@ impl Gpu {
             on_cpu: adapter.get_info().device_type == wgpu::DeviceType::Cpu,
             #[cfg(all(test, windows))]
             refuse_second: false,
+            #[cfg(all(test, windows))]
+            force_bands: false,
             pin: surface::Pin::new(&device, &queue),
             watch: Some(watch),
             independent,
@@ -297,26 +356,9 @@ impl Gpu {
         })
     }
 
-    /// A coverage mask for an image of `image` pixels: as much of it as the budget leaves once
-    /// the uploads that may arrive are set aside, never more than the image, charged, with the
-    /// box and the composite's bind group. At 8K that is a band; the ruled two-band path
-    /// replaces it.
-    fn mask(&mut self, image: [u32; 2]) -> Result<(Mask, u64), GpuFailure> {
-        let [width, height] = image;
-        let spare = self.budget.limit.saturating_sub(self.budget.charged);
-        let room = spare.saturating_sub(UPLOAD_RESERVE) / u64::from(MASK_BYTES);
-        let rows = u32::try_from(room / u64::from(width))
-            .unwrap_or(u32::MAX)
-            .min(height);
-        if rows == 0 {
-            return Err(GpuFailure::Budget);
-        }
-        let size = [width, rows];
-        let bytes = u64::from(size[0])
-            .checked_mul(u64::from(size[1]))
-            .and_then(|pixels| pixels.checked_mul(u64::from(MASK_BYTES)))
-            .ok_or(GpuFailure::Budget)?;
-        self.reserve(bytes)?;
+    /// The hold line's coverage for an image of `image` pixels, drawn one band `size` tall: the
+    /// whole band. The composite's bind holds only it; its colours are the pipeline's constants.
+    fn mask(&self, size: [u32; 2], image: [u32; 2]) -> Mask {
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
@@ -332,111 +374,97 @@ impl Gpu {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let box_words = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: COVER_BYTES,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let cover = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.cover,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: box_words.as_entire_binding(),
-                },
-            ],
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            }],
         });
-        Ok((
-            Mask {
-                view,
-                size,
-                image,
-                box_words,
-                cover,
-            },
-            bytes,
-        ))
+        Mask {
+            view,
+            size,
+            image,
+            cover,
+        }
     }
 
-    /// An image of `width` by `height` pixels to draw into, charged its multisampled and its
-    /// resolved texture.
+    /// An image of `width` by `height` pixels to draw into, charged the layout its size gets:
+    /// one full set while it fits the envelope, else two bands with one reusable resolve and a
+    /// full-size readback image.
     ///
     /// # Errors
     /// [`GpuFailure::Size`] for a zero side or one past the device's limit,
-    /// [`GpuFailure::Budget`] past the budget, [`GpuFailure::Refused`] when the GPU refuses
-    /// either texture, and [`GpuFailure::Lost`]; nothing is charged then. A reservation that
-    /// waits for a release can answer `Budget` and a later one succeed, as [`Gpu::upload`]'s does.
+    /// [`GpuFailure::Budget`] past the budget, [`GpuFailure::Refused`] when the GPU refuses a
+    /// texture or the mask's bind group, and [`GpuFailure::Lost`]; nothing is charged then. A
+    /// reservation that waits for a release can answer `Budget` and a later one succeed, as
+    /// [`Gpu::upload`]'s does.
     pub fn target(&mut self, width: u32, height: u32) -> Result<Target, GpuFailure> {
         self.usable()?;
         let most = self.device.limits().max_texture_dimension_2d;
         if width == 0 || height == 0 || width > most || height > most {
             return Err(GpuFailure::Size);
         }
-        let bytes = u64::from(width)
-            .checked_mul(u64::from(height))
-            .and_then(|pixels| pixels.checked_mul(4 * u64::from(SAMPLES + 1)))
-            .ok_or(GpuFailure::Budget)?;
-        self.reserve(bytes)?;
-        // The coverage mask takes what the budget leaves once the target is charged and a
-        // conservative wait for the uploads that may arrive is set aside, and never more than
-        // the target: a small target gets complete coverage.
-        let (mask, mask_bytes) = match self.mask([width, height]) {
-            Ok(made) => made,
-            Err(failure) => {
-                self.budget.refund(bytes);
-                return Err(failure);
-            }
-        };
-        let size = wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        };
-        let image = |sample_count, usage| {
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: None,
-                size,
-                mip_level_count: 1,
-                sample_count,
-                dimension: wgpu::TextureDimension::D2,
-                format: FORMAT,
-                usage,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            (texture, view)
-        };
-        let resolved = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        let size = [width, height];
         #[cfg(all(test, windows))]
-        let resolved = if self.refuse_second {
-            wgpu::TextureUsages::empty()
-        } else {
-            resolved
-        };
+        let force = self.force_bands;
+        #[cfg(not(all(test, windows)))]
+        let force = false;
+        let layout = Layout::of(size, false, force);
+        self.reserve(layout.bytes)?;
         let made = scoped(&self.device, || {
-            [
-                image(SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT),
-                image(1, resolved),
-            ]
+            let image = |sample_count, usage, height| {
+                let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: FORMAT,
+                    usage,
+                    view_formats: &[],
+                });
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                (texture, view)
+            };
+            let samples = image(SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT, layout.rows).1;
+            let mask = self.mask([width, layout.rows], size);
+            let resolved = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+            #[cfg(all(test, windows))]
+            let resolved = if self.refuse_second {
+                wgpu::TextureUsages::empty()
+            } else {
+                resolved
+            };
+            if layout.bands == 2 {
+                let resolve = image(1, resolved, layout.rows);
+                let output = image(
+                    1,
+                    wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+                    height,
+                );
+                (samples, output, Some(resolve), mask)
+            } else {
+                (samples, image(1, resolved, height), None, mask)
+            }
         });
-        let ([(_, samples), (image, view)], mask) = self
+        let (samples, (image, view), band, mask) = self
             .live()
             .and(made)
-            .map(|colors| (colors, mask))
-            .inspect_err(|_| self.budget.refund(bytes + mask_bytes))?;
+            .inspect_err(|_| self.budget.refund(layout.bytes))?;
         Ok(Target {
             device: self.id,
             samples,
             image,
             view,
+            band,
             mask,
-            held: Held::new(bytes + mask_bytes, 0),
+            held: Held::new(layout.bytes, 0),
         })
     }
 
@@ -839,11 +867,10 @@ impl fmt::Debug for Gpu {
 /// what the composite reads it through.
 pub(crate) struct Mask {
     pub view: wgpu::TextureView,
-    /// The mask's own size.
+    /// The texels it covers: the image, or one band of it.
     pub size: [u32; 2],
-    /// The image it covers, which can be larger.
+    /// The image it covers, which can be taller.
     pub image: [u32; 2],
-    pub box_words: wgpu::Buffer,
     pub cover: wgpu::BindGroup,
 }
 
@@ -854,6 +881,9 @@ pub struct Target {
     samples: wgpu::TextureView,
     image: wgpu::Texture,
     view: wgpu::TextureView,
+    /// The two-band layout's one reusable half-height resolve: the colour pass resolves into it
+    /// and each band is copied from it into `image`.
+    band: Option<(wgpu::Texture, wgpu::TextureView)>,
     /// The hold line's coverage.
     mask: Mask,
     held: Held,
@@ -1324,6 +1354,12 @@ impl Gpu {
         self.refuse_second = true;
     }
 
+    /// Draws every later image in two bands, however small, so a device test can read the band
+    /// path's pixels against the full one's.
+    pub(crate) fn force_bands(&mut self) {
+        self.force_bands = true;
+    }
+
     /// Whether the loss flag is set, without polling.
     pub(crate) fn flagged(&self) -> bool {
         self.lost.load(Ordering::Acquire)
@@ -1463,7 +1499,27 @@ impl Target {
 
 #[cfg(test)]
 mod tests {
-    use super::{Budget, GpuFailure, WAITING, instance_descriptor};
+    use super::{Budget, GpuFailure, Layout, WAITING, instance_descriptor};
+
+    /// The review's arithmetic: a surface keeps the full layout through the envelope's last
+    /// pixel and bands past it, and 8K costs the worked numbers.
+    #[test]
+    fn an_image_keeps_the_full_layout_through_the_envelope_and_bands_past_it() {
+        let edge = [7_680, 3_240];
+        let layout = Layout::of(edge, true, false);
+        assert_eq!((layout.bands, layout.rows), (1, 3_240));
+        assert_eq!(layout.bytes, 32 * 7_680 * 3_240, "the envelope exactly");
+        let layout = Layout::of([7_680, 3_241], true, false);
+        assert_eq!((layout.bands, layout.rows), (2, 1_621));
+        assert_eq!(layout.bytes, 28 * 7_680 * 1_621 + 8 * 7_680 * 3_241);
+        assert_eq!(Layout::of([7_680, 4_320], true, false).bytes, 729_907_200);
+        assert_eq!(Layout::of([7_680, 4_320], false, false).bytes, 597_196_800);
+        assert_eq!(
+            Layout::of([8, 5], false, true).bands,
+            2,
+            "a test can force the band layout"
+        );
+    }
 
     #[test]
     fn devices_compile_with_fxc_whatever_the_dll_search_path_holds() {

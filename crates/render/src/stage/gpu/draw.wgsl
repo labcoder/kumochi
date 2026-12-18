@@ -116,12 +116,6 @@ fn fragment(s: Sample) -> @location(0) vec4<f32> {
     if (piece.flags & RETRACE) != 0u && draw >= 1.0 && !dashed {
         discard;
     }
-    // The hold line's edge leaves every sample its core covers, so one sample blends one ink:
-    // its `reveal` is its distance from the path over the core's half width, and the core draws
-    // first.
-    if (piece.flags & UNDER) != 0u && abs(s.reveal) <= 1.0 {
-        discard;
-    }
     var color = piece.color;
     // A colour track recolours the ink and only fades its halo.
     if r.dash.y > 0.0 {
@@ -146,17 +140,13 @@ fn mask(s: Sample) -> @location(0) vec2<f32> {
     return vec2(alpha, 0.0);
 }
 
-// The mask's box in target pixels, then the core's colour and the rim's, premultiplied.
-struct Cover {
-    box: vec4<f32>,
-    core: vec4<f32>,
-    rim: vec4<f32>,
-}
+// The composite's two colours, packed RGBA, from the shell's one owner of them.
+override CORE: u32;
+override RIM: u32;
 
 @group(0) @binding(0) var coverage: texture_multisampled_2d<f32>;
-@group(0) @binding(1) var<uniform> cover: Cover;
 
-// One triangle over the screen: the mask's box is the scissor.
+// One triangle over the screen: the scissor bounds its ink.
 @vertex
 fn cover_vertex(@builtin(vertex_index) at: u32) -> @builtin(position) vec4<f32> {
     return vec4(f32(at & 1u) * 4.0 - 1.0, f32(at >> 1u) * 4.0 - 1.0, 0.0, 1.0);
@@ -169,12 +159,11 @@ fn cover_fragment(
     @builtin(position) at: vec4<f32>,
     @builtin(sample_index) sample: u32,
 ) -> @location(0) vec4<f32> {
-    let pixel = vec2<i32>(at.xy) - vec2<i32>(cover.box.xy);
-    let ink = textureLoad(coverage, pixel, sample);
+    let ink = textureLoad(coverage, vec2<i32>(at.xy), sample);
     if ink.r > 0.0 {
-        return cover.core * ink.r;
+        return unpack4x8unorm(CORE) * ink.r;
     }
-    return cover.rim * ink.g;
+    return unpack4x8unorm(RIM) * ink.g;
 }
 
 // cell: x and y, then width and height, as u16 pairs; anchor: the first baseline's leftmost ink

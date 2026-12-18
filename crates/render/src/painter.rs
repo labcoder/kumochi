@@ -601,8 +601,9 @@ impl Painter {
                 None => {}
             }
         }
-        if self.pending == Some(flight.line)
-            || line.is_some_and(|line| self.pending == Some(line.revision()))
+        // Only a receipt frees the line: a frame that presented nothing proves nothing.
+        if let Some(line) = line
+            && (self.pending == Some(flight.line) || self.pending == Some(line.revision()))
         {
             self.pending = None;
         }

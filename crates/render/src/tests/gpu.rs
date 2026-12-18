@@ -32,10 +32,10 @@ const BUDGET: u64 = 64 * 1024 * 1024;
 /// of 64 bytes, and the line's slot: 77,824 vertices of 32 bytes, 245,760 indices of 4 and 2
 /// pieces of 32.
 const OPEN_BYTES: u64 = 6_001 * 64 + 77_824 * 32 + 245_760 * 4 + 2 * 32;
-/// An 8 by 8 target: four samples and the resolved pixel, four bytes each.
-const TARGET_8_BYTES: u64 = 8 * 8 * 4 * 5;
+/// An 8 by 8 target: four samples, the resolved pixel and the coverage mask.
+const TARGET_8_BYTES: u64 = 8 * 8 * 28;
 /// A 1 by 1 target.
-const PIXEL_BYTES: u64 = 4 * 5;
+const PIXEL_BYTES: u64 = 28;
 /// A filled square's upload: lyon fills it with 4 vertices of 32 bytes and 2 triangles of
 /// 4-byte indices, and it paints 1 piece of 32 bytes.
 const SQUARE_BYTES: u64 = 4 * 32 + 6 * 4 + 32;

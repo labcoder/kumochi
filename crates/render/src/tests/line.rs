@@ -12,7 +12,7 @@ use kumochi_shell_core::voice::line::{CORE, EDGE, PINK, WHITE};
 
 use super::painter::{presenter_of, shown_host};
 use crate::{
-    Event, FrameBuf, Line, LineAck, Mesh, Painter, Piece, Renderer, Report,
+    Event, FrameBuf, Line, LineAck, Mesh, Painter, Renderer, Report,
     limits::{FRAME_BUFFERS, PICTURES, ROUND_POINTS, ROUND_WIDTH},
     stage::{HOLD_LINE, LineBuf, Submission},
 };
@@ -195,9 +195,10 @@ fn every_frame_carries_the_line_and_only_a_change_moves_it_and_owes_a_frame() {
     );
 }
 
-/// The shown line follows only a receipt from a frame that still stands, and a blank or empty
-/// one clears or frees it: a release carries what the user saw, never ink a stale, refused,
-/// deferred or retired frame named, and a refused line goes out again.
+/// The shown line follows only a receipt from a frame that still stands, and a blank one
+/// clears it: a release carries what the user saw, never ink a stale, refused, deferred or
+/// retired frame named, and a refused line goes out again. A frame that presented nothing
+/// frees no line.
 /// Mutation: acknowledge before the fence, keep the line on a blank frame, or keep it once the
 /// host is lost.
 #[test]
@@ -258,7 +259,7 @@ fn a_line_receipt_counts_only_from_a_frame_that_still_stands() {
             |_, _| {},
             |_| None,
             None,
-            true,
+            false,
         ),
     ];
     for (what, before, ack, want, next) in cases {
@@ -528,133 +529,6 @@ fn no_debug_output_carries_the_line_s_points() {
     }
 }
 
-/// Along a straight run the edge keeps exactly the samples the core does not cover: its mask
-/// is signed across the path, so the interpolation crosses zero on it and reads within one
-/// exactly under the core. A cap's fan and a join's miter carry every vertex at a radius, which
-/// no linear mask can name the core's shape with: those wait on the attachment ruling.
-/// Mutation: drop the side's sign, so every vertex of the edge reads positive.
-#[test]
-fn the_edge_keeps_exactly_the_samples_the_core_does_not_cover() {
-    let paths = [vec![[1.0, 4.0], [8.0, 4.0]]];
-    let width = 4.0;
-    let core_half = width * CORE / EDGE / 2.0;
-    let edge_half = width / 2.0;
-    for path in paths {
-        let born = vec![0; path.len()];
-        let mut mesh = Mesh::new();
-        mesh.hold_line(&path, &born, width)
-            .expect("the line builds");
-        let edge = u32::try_from(
-            mesh.pieces()
-                .iter()
-                .position(Piece::under_core)
-                .expect("the edge is the piece drawn under the core"),
-        )
-        .expect("a piece index");
-        // The path's own span: its caps are where the edge's fan cannot be masked, which the
-        // attachment ruling covers.
-        let (low, high) = path.iter().fold(
-            ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]),
-            |(lo, hi), at| {
-                (
-                    [lo[0].min(at[0]), lo[1].min(at[1])],
-                    [hi[0].max(at[0]), hi[1].max(at[1])],
-                )
-            },
-        );
-        let mut checked = 0;
-        let mut y = low[1] - edge_half;
-        while y <= high[1] + edge_half {
-            let mut x = low[0];
-            while x <= high[0] {
-                let at = [x, y];
-                let away = distance(at, &path);
-                let end = |point: [f32; 2]| (at[0] - point[0]).hypot(at[1] - point[1]);
-                let near_end = path.iter().any(|point| end(*point) < edge_half);
-                // The edge's cap fans carry every vertex at the edge's radius, so no linear
-                // mask can name the core's disc there: the attachment ruling covers them.
-                if !near_end && (away - core_half).abs() > 0.05 {
-                    for mask in masks(&mesh, edge, at) {
-                        assert_eq!(
-                            mask.abs() <= 1.0,
-                            away <= core_half,
-                            "{at:?} is {away} from the path, masked {mask}"
-                        );
-                        checked += 1;
-                    }
-                }
-                x += 0.25;
-            }
-            y += 0.25;
-        }
-        assert!(checked > 40, "enough samples were covered: {checked}");
-        assert!(edge_half > core_half);
-    }
-}
-
-/// The edge's masks at `at`: one for each triangle of piece `edge` covering it, interpolated
-/// as the shader interpolates them.
-fn masks(mesh: &Mesh, edge: u32, at: [f32; 2]) -> Vec<f32> {
-    mesh.indices()
-        .chunks(3)
-        .filter_map(|triangle| {
-            let [a, b, c] = <[u32; 3]>::try_from(triangle)
-                .ok()?
-                .map(|corner| &mesh.vertices()[usize::try_from(corner).expect("an index")]);
-            if [a, b, c].iter().any(|vertex| vertex.piece != edge) {
-                return None;
-            }
-            interpolate(
-                [a, b, c].map(|vertex| vertex.at),
-                [a, b, c].map(|vertex| vertex.reveal),
-                at,
-            )
-        })
-        .collect()
-}
-
-/// `values` at the corners `corners` of the triangle, linearly at `at`; none outside it.
-fn interpolate(corners: [[f32; 2]; 3], values: [f32; 3], at: [f32; 2]) -> Option<f32> {
-    let [first, second, third] = corners;
-    let [to_second, to_third, to_at] = [
-        [second[0] - first[0], second[1] - first[1]],
-        [third[0] - first[0], third[1] - first[1]],
-        [at[0] - first[0], at[1] - first[1]],
-    ];
-    let area = to_second[0] * to_third[1] - to_third[0] * to_second[1];
-    if area == 0.0 {
-        return None;
-    }
-    let second_share = (to_at[0] * to_third[1] - to_third[0] * to_at[1]) / area;
-    let third_share = (to_second[0] * to_at[1] - to_at[0] * to_second[1]) / area;
-    let first_share = 1.0 - second_share - third_share;
-    let shares = [first_share, second_share, third_share];
-    shares.iter().all(|share| *share >= 0.0).then(|| {
-        shares
-            .iter()
-            .zip(values)
-            .map(|(share, value)| share * value)
-            .sum()
-    })
-}
-
-/// How far `at` is from `path`, its ends round.
-fn distance(at: [f32; 2], path: &[[f32; 2]]) -> f32 {
-    path.windows(2)
-        .map(|pair| {
-            let [a, b] = [pair[0], pair[1]];
-            let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
-            let length = dx * dx + dy * dy;
-            let t = if length == 0.0 {
-                0.0
-            } else {
-                (((at[0] - a[0]) * dx + (at[1] - a[1]) * dy) / length).clamp(0.0, 1.0)
-            };
-            (at[0] - (a[0] + dx * t)).hypot(at[1] - (a[1] + dy * t))
-        })
-        .fold(f32::INFINITY, f32::min)
-}
-
 #[cfg(windows)]
 mod device {
     use kumochi_protocol::message::SceneId;
@@ -761,7 +635,13 @@ mod device {
         // The frame carries no line of its own: the clock the shader reads is the slot's.
         gpu.set_line_clock(100 + 1_500);
         let faded = draw(&mut gpu);
+        let revision = gpu.line_ack().map(|ack| ack.revision());
         gpu.clear_line();
+        assert_eq!(
+            gpu.line_ack(),
+            revision.map(|revision| LineAck::Blank { revision }),
+            "a cleared slot presents a blank, not no line"
+        );
         let cleared = draw(&mut gpu);
         assert_eq!(
             lined,
@@ -879,16 +759,16 @@ mod device {
         );
     }
 
-    /// A crossing keeps the strongest ink, not the first drawn: a fresh leg crosses an old one
-    /// and the pixel is the old, stronger leg's, equal to a stretch of it alone. First-hit would
-    /// keep the fresh one, drawn first.
+    /// A crossing keeps the strongest ink, not the first drawn: an old leg crosses a fresh one
+    /// and the pixel is the fresh, stronger leg's, equal to a stretch of it alone. First-hit
+    /// would keep the old one, drawn first.
     /// Mutation: keep the first fragment at a sample, as a stencil does.
     #[test]
     fn a_crossing_keeps_the_strongest_ink_of_its_two_legs() {
         let _one_at_a_time = shared();
         let mut gpu = software(BUDGET);
         let mut mesh = Mesh::new();
-        // An X: the first leg is fresh and the second old, and they cross in the middle.
+        // An X: the first leg is old and the second fresh, and they cross in the middle.
         let points = [[1.0, 4.0], [7.0, 7.0], [1.0, 7.0], [7.0, 4.0]];
         // 1,400 ms into the hold: the first leg is 1,400 ms old, the second 200.
         let born = [0, 0, 1_200, 1_200];
@@ -921,11 +801,83 @@ mod device {
         let pixels = gpu.read(&target);
         // The crossing at (4, 5.5), and one pixel on each leg alone.
         let crossing = pixels[5 * 8 + 4];
-        let old = pixels[6 * 8 + 2];
-        let fresh = pixels[4 * 8 + 2];
-        assert_eq!(crossing, old, "the crossing is the stronger leg's ink");
-        assert_ne!(crossing, fresh, "not the leg drawn first");
+        let fresh = pixels[6 * 8 + 2];
+        let old = pixels[4 * 8 + 2];
+        assert_eq!(crossing, fresh, "the crossing is the stronger leg's ink");
+        assert_ne!(crossing, old, "not the leg drawn first");
         gpu.release_target(target).expect("its own target");
+    }
+
+    /// The two-band layout draws the same image as the full one: an odd height, a picture
+    /// under a line that crosses the seam, and then a frame with no ink at all, each pixel
+    /// equal. The last band is short, so its copy takes only the rows that exist.
+    /// Mutation: copy a whole band, skip the band's viewport shift, or drop the composite.
+    #[test]
+    fn the_two_band_layout_draws_the_same_image_as_the_full_one() {
+        let _one_at_a_time = shared();
+        let mut gpu = software(BUDGET);
+        let mut mesh = Mesh::new();
+        square(&mut mesh, 61, 0x00_00_FF);
+        let built = gpu.upload(&mesh, None).expect("it uploads");
+        let mut buf = FrameBuf::new();
+        let listed = buf.picture(SceneId(1), built.geometry(), None, |list| {
+            list.push(filler(0, 0, 1))
+        });
+        assert_eq!(listed, Ok(true));
+        // A line slanting down across the seam of a 5-row image, whose bands are 3 and 2.
+        let points = [[2.0, 1.0], [6.0, 4.0]];
+        let born = [0, 0];
+        mesh.hold_line(&points, &born, 4.0)
+            .expect("the line builds");
+        let mut line = LineBuf::with_capacity(ROUND_POINTS);
+        line.set(Some(Line {
+            points: &points,
+            born: &born,
+            now: 0,
+            width: 4.0,
+            fade: super::fade(),
+        }));
+        gpu.write_line(&mesh, &line).expect("the line is written");
+        buf.set_line(&line);
+        let view = View {
+            origin: [0.0, 0.0],
+            scale: 1.0,
+        };
+        let full = gpu.target(8, 5).expect("a target");
+        gpu.force_bands();
+        let banded = gpu.target(8, 5).expect("a banded target");
+        let one = Drawn {
+            drawn: 1,
+            empty: 0,
+            unbuilt: 0,
+        };
+        for target in [&full, &banded] {
+            assert_eq!(
+                gpu.draw(target, &buf, None, &[&built], view),
+                Ok(one),
+                "the picture is drawn once, not once a band"
+            );
+        }
+        assert_eq!(
+            gpu.read(&banded),
+            gpu.read(&full),
+            "the bands draw the same image"
+        );
+        let bare = FrameBuf::new();
+        for target in [&full, &banded] {
+            assert_eq!(
+                gpu.draw(target, &bare, None, &[], view),
+                Ok(Drawn::default())
+            );
+        }
+        assert_eq!(
+            gpu.read(&banded),
+            gpu.read(&full),
+            "a frame with no ink is the same too"
+        );
+        gpu.release_target(banded).expect("its own target");
+        gpu.release_target(full).expect("its own target");
+        gpu.release_built(built).expect("its own geometry");
     }
 
     #[test]

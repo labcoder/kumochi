@@ -10,8 +10,8 @@ use lyon::{
     path::{ControlPointId, EndpointId, IdEvent, PositionStore},
     tessellation::{
         FillGeometryBuilder, FillTessellator, FillVertex, GeometryBuilder, GeometryBuilderError,
-        LineCap, LineJoin, Side, StrokeGeometryBuilder, StrokeOptions, StrokeTessellator,
-        StrokeVertex, TessellationResult, VertexId, VertexSource,
+        LineCap, LineJoin, StrokeGeometryBuilder, StrokeOptions, StrokeTessellator, StrokeVertex,
+        TessellationResult, VertexId, VertexSource,
     },
 };
 
@@ -333,27 +333,20 @@ impl Mesh {
             closed: false,
         };
         let [core, edge] = HOLD_LINE;
-        let core_half = width * core.1 / 2.0;
         let paint = |rgb| stroke(Color { rgb, opacity: 1.0 }, Layer::Ink);
         self.line(
             line,
             width * core.1,
             Ends::Round,
             paint(core.0),
-            Fading {
-                born: Some(born),
-                across: None,
-            },
+            Fading { born: Some(born) },
         )?;
         self.line(
             line,
             width * edge.1,
             Ends::Round,
             paint(edge.0).under(),
-            Fading {
-                born: Some(born),
-                across: Some(core_half),
-            },
+            Fading { born: Some(born) },
         )
     }
 
@@ -1013,25 +1006,10 @@ pub(crate) fn earliest([a, b, c]: [f32; 3]) -> usize {
     }
 }
 
-/// Writes lyon's output straight into the mesh's reserved buffers, refusing what wouldn't fit.
-/// The hold line edge's mask at a vertex `offset` from the path, on `side`: its distance over
-/// the core's half width, positive on one side of the path and negative on the other, so the
-/// interpolation across the stroke crosses zero on the path and every sample under the core
-/// reads within one of it.
-fn across(offset: [f32; 2], side: Side, core_half: f32) -> f32 {
-    let sign = match side {
-        Side::Positive => 1.0,
-        Side::Negative => -1.0,
-    };
-    sign * offset[0].hypot(offset[1]) / core_half
-}
-
-/// What a hold line's vertices carry besides the path: when each was born, and the core half
-/// width their across distance is measured against.
+/// What a hold line's vertices carry besides the path: when each was born.
 #[derive(Clone, Copy, Default)]
 struct Fading<'a> {
     born: Option<&'a [u32]>,
-    across: Option<f32>,
 }
 
 struct Sink<'a, 'w> {
@@ -1043,9 +1021,6 @@ struct Sink<'a, 'w> {
     /// When each of the hold line's points is, in milliseconds from the line's start; none
     /// for any other stroke.
     born: Option<&'a [u32]>,
-    /// The hold line's core half width, when this stroke's across distance is measured against
-    /// it: the line's edge leaves what the core covers.
-    across: Option<f32>,
     mark: [usize; 2],
     full: bool,
     /// A closed line's first closing vertex and first opening vertex, once emitted. lyon
@@ -1071,7 +1046,6 @@ impl<'a, 'w> Sink<'a, 'w> {
             piece,
             walk,
             born: fading.born,
-            across: fading.across,
             mark,
             full: false,
             seam: [None; 2],
@@ -1191,16 +1165,7 @@ impl StrokeGeometryBuilder for Sink<'_, '_> {
             let at = id.to_usize().min(born.len().saturating_sub(1));
             millis(born[at])
         });
-        let across = self.across.map(|core_half| {
-            let offset = vertex.position() - vertex.position_on_path();
-            across([offset.x, offset.y], vertex.side(), core_half)
-        });
         let made = self.vertex(vertex.position().to_array(), distance, born)?;
-        if let Some(across) = across
-            && let Some(last) = self.vertices.last_mut()
-        {
-            last.reveal = across;
-        }
         let side = match seam {
             Seam::Away => return Ok(made),
             Seam::Closing => 0,

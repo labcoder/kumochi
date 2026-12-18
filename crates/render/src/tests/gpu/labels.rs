@@ -132,6 +132,37 @@ fn a_label_lands_whole_from_its_anchor_rounded_with_its_texels_exact_and_nothing
     gpu.release_built(built).expect("its own geometry");
 }
 
+/// The two-band layout draws a label at the same pixels as the full one, across the seam of
+/// an odd height: labels keep full-image coordinates through the band's shifted viewport.
+/// Mutation: forget the band's viewport shift for the label pass.
+#[test]
+fn a_label_lands_the_same_in_the_two_band_layout() {
+    let _one_at_a_time = shared();
+    let mut gpu = software(super::BUDGET);
+    let mut mesh = Mesh::new();
+    let pixels = page(&[[LEFT, REST]]);
+    let placed = [sprite(0, 0, [2.3, 8.7])];
+    let built = labelled(
+        &mut gpu,
+        &mut mesh,
+        (42, 1, &[label("a")]),
+        &placed,
+        &pixels,
+    );
+    let records = [posed(0, 0, 1, [0.0, 0.0])];
+    // 13 rows: bands of 7 and 6, and the label's ink crosses row 7.
+    let (_, full) = draw(&mut gpu, &built, &records, [16, 13]);
+    gpu.force_bands();
+    let (_, banded) = draw(&mut gpu, &built, &records, [16, 13]);
+    assert_eq!(banded, full, "the bands draw the label the same");
+    assert_eq!(
+        inked(&banded, 16),
+        block([2, 6]),
+        "the label is whole, on both sides of the seam"
+    );
+    gpu.release_built(built).expect("its own geometry");
+}
+
 #[test]
 fn an_anchor_halfway_between_pixels_rounds_up() {
     let mut gpu = shared();

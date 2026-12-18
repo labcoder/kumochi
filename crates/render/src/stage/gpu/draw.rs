@@ -72,13 +72,25 @@ pub struct View {
     pub scale: f32,
 }
 
-/// What a pass draws into: the target's samples, the view they resolve into, and the hold
-/// line's coverage mask.
+/// What a pass draws into: the target's samples, the view they resolve into, the hold line's
+/// coverage mask, and, in the two-band layout, the full-size image the bands are copied into.
 #[derive(Clone, Copy)]
 pub(super) struct Attached<'a> {
     pub samples: &'a wgpu::TextureView,
     pub resolve: &'a wgpu::TextureView,
     pub mask: &'a Mask,
+    /// The two-band layout: the full-size image each band is copied into and the one reusable
+    /// half-height texture it resolves through first.
+    pub bands: Option<Bands<'a>>,
+}
+
+/// The two-band layout's shared pieces.
+#[derive(Clone, Copy)]
+pub(super) struct Bands<'a> {
+    /// The full-size 1x image the bands are copied into.
+    pub output: &'a wgpu::Texture,
+    /// The one reusable half-height 1x texture.
+    pub resolve: &'a wgpu::Texture,
 }
 
 /// Where the drawing is looked at from is the drawing's: nothing.
@@ -139,8 +151,12 @@ impl Gpu {
         let done = self.submitted + 1;
         let attached = Attached {
             samples: &target.samples,
-            resolve: &target.view,
+            resolve: target.band.as_ref().map_or(&target.view, |(_, view)| view),
             mask: &target.mask,
+            bands: target.band.as_ref().map(|(texture, _)| Bands {
+                output: &target.image,
+                resolve: texture,
+            }),
         };
         let (encoder, drawn) = self.encode(attached, frame, pictures, built, done);
         target.held.last.set(done);
@@ -186,10 +202,13 @@ impl Gpu {
         Ok(pictures)
     }
 
-    /// The mask pass, when the line draws, then one pass that clears the target and resolves
-    /// into its view: each record of `pictures` draws its range from the one of `built` of its
-    /// picture's geometry, marked read by submission `done`, and the line's coverage composites
-    /// over them last.
+    /// The mask pass, when the line draws, then one colour pass a band that clears the target,
+    /// draws the pictures and the line's coverage over them, and resolves; in the two-band
+    /// layout each band's resolve is copied into its rows of the full-size output.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one encoder: a band's mask, colour pass and copy read in the order they run"
+    )]
     pub(super) fn encode(
         &self,
         attached: Attached<'_>,
@@ -202,9 +221,12 @@ impl Gpu {
             samples,
             resolve,
             mask,
+            bands,
         } = attached;
-        let boxed = self.line_box(mask);
-        let draws_line = self.line.len > 0 && boxed[2] > 0 && boxed[3] > 0;
+        let [width, height] = mask.image;
+        let rows = mask.size[1];
+        let ink = self.ink_box(mask.image);
+        let draws_line = self.line.len > 0 && ink[0] < ink[2] && ink[1] < ink[3];
         let of = |picture: &Picture| {
             built
                 .iter()
@@ -214,77 +236,128 @@ impl Gpu {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        if draws_line {
-            self.stage_cover(mask, boxed);
-            self.cover_mask(&mut encoder, mask, boxed);
-        }
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: samples,
-                    depth_slice: None,
-                    resolve_target: Some(resolve),
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Discard,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.pipeline);
-            for picture in pictures {
-                let Some(built) = of(picture) else {
-                    drawn.unbuilt += 1;
-                    continue;
-                };
-                built.held.last.set(done);
-                pass.set_bind_group(0, &built.bind, &[]);
-                pass.set_vertex_buffer(0, built.vertices.slice(..));
-                pass.set_index_buffer(built.indices.slice(..), wgpu::IndexFormat::Uint32);
-                let mut any = false;
-                for (at, record) in (picture.first..).zip(frame.records(picture)) {
-                    let shown = record.opacity.is_finite()
-                        && record.opacity > 0.0
-                        && record.draw.is_finite();
-                    if !shown {
+        let count = bands.map_or(1, |_| 2);
+        for band in 0..count {
+            let top = band * rows;
+            let band_rows = rows.min(height.saturating_sub(top));
+            if band_rows == 0 {
+                break;
+            }
+            let shifted = bands.is_some();
+            let local = band_rect(ink, top, band_rows);
+            if draws_line && let Some([x, y, across, down]) = local {
+                self.cover_mask(
+                    &mut encoder,
+                    mask,
+                    shifted.then_some(top),
+                    [x, y, across, down],
+                );
+            }
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: samples,
+                        depth_slice: None,
+                        resolve_target: Some(resolve),
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Discard,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                // A band draws the image's own coordinates, shifted up by its rows; the
+                // ordinary layout is the first band of the whole image.
+                if shifted {
+                    pass.set_viewport(0.0, -side(top), side(width), side(height), 0.0, 1.0);
+                }
+                pass.set_pipeline(&self.pipeline);
+                for picture in pictures {
+                    let Some(built) = of(picture) else {
+                        if band == 0 {
+                            drawn.unbuilt += 1;
+                        }
                         continue;
+                    };
+                    built.held.last.set(done);
+                    pass.set_bind_group(0, &built.bind, &[]);
+                    pass.set_vertex_buffer(0, built.vertices.slice(..));
+                    pass.set_index_buffer(built.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    let mut any = false;
+                    for (at, record) in (picture.first..).zip(frame.records(picture)) {
+                        let shown = record.opacity.is_finite()
+                            && record.opacity > 0.0
+                            && record.draw.is_finite();
+                        if !shown {
+                            continue;
+                        }
+                        let range = built.range(record).unwrap_or_default();
+                        if !range.is_empty() {
+                            pass.draw_indexed(range, 0, at..at + 1);
+                            any = true;
+                        }
+                        if let Some((atlas, vertices)) = built.labels(record) {
+                            pass.set_pipeline(&self.labels.pipeline);
+                            pass.set_bind_group(1, atlas, &[]);
+                            pass.draw(vertices, at..at + 1);
+                            pass.set_pipeline(&self.pipeline);
+                            any = true;
+                        }
                     }
-                    let range = built.range(record).unwrap_or_default();
-                    if !range.is_empty() {
-                        pass.draw_indexed(range, 0, at..at + 1);
-                        any = true;
-                    }
-                    if let Some((atlas, vertices)) = built.labels(record) {
-                        pass.set_pipeline(&self.labels.pipeline);
-                        pass.set_bind_group(1, atlas, &[]);
-                        pass.draw(vertices, at..at + 1);
-                        pass.set_pipeline(&self.pipeline);
-                        any = true;
+                    if band == 0 {
+                        if any {
+                            drawn.drawn += 1;
+                        } else {
+                            drawn.empty += 1;
+                        }
                     }
                 }
-                if any {
-                    drawn.drawn += 1;
-                } else {
-                    drawn.empty += 1;
+                if draws_line && let Some([x, y, across, down]) = local {
+                    pass.set_pipeline(&self.composite);
+                    pass.set_bind_group(0, &mask.cover, &[]);
+                    // The composite reads the mask in its own pixels: the band's, not the
+                    // shifted image's.
+                    if shifted {
+                        pass.set_viewport(0.0, 0.0, side(width), side(rows), 0.0, 1.0);
+                    }
+                    pass.set_scissor_rect(x, y, across, down);
+                    pass.draw(0..3, 0..1);
                 }
             }
-            if draws_line {
-                pass.set_pipeline(&self.composite);
-                pass.set_bind_group(0, &mask.cover, &[]);
-                pass.set_scissor_rect(boxed[0], boxed[1], boxed[2], boxed[3]);
-                pass.draw(0..3, 0..1);
+            if let Some(bands) = bands {
+                encoder.copy_texture_to_texture(
+                    bands.resolve.as_image_copy(),
+                    wgpu::TexelCopyTextureInfo {
+                        texture: bands.output,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x: 0, y: top, z: 0 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::Extent3d {
+                        width,
+                        height: band_rows,
+                        depth_or_array_layers: 1,
+                    },
+                );
             }
         }
         (encoder, drawn)
     }
 
-    /// One mask pass: the line's mesh into `mask`, the core in R and the rim in G, scissored to
-    /// the box, keeping the strongest of each.
-    fn cover_mask(&self, encoder: &mut wgpu::CommandEncoder, mask: &Mask, boxed: [u32; 4]) {
+    /// One mask pass, for a band `top` rows down: the line's mesh into `mask`, the core in R
+    /// and the rim in G, scissored to the band's ink, keeping the strongest of each. A band's
+    /// viewport is shifted so the mesh keeps its full-image coordinates.
+    fn cover_mask(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        mask: &Mask,
+        shift: Option<u32>,
+        [x, y, width, height]: [u32; 4],
+    ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -305,44 +378,27 @@ impl Gpu {
         pass.set_bind_group(0, &self.line.bind, &[]);
         pass.set_vertex_buffer(0, self.line.vertices.slice(..));
         pass.set_index_buffer(self.line.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.set_scissor_rect(boxed[0], boxed[1], boxed[2], boxed[3]);
+        if let Some(top) = shift {
+            let [across, down] = mask.image;
+            pass.set_viewport(0.0, -side(top), side(across), side(down), 0.0, 1.0);
+        }
+        pass.set_scissor_rect(x, y, width, height);
         pass.draw_indexed(0..self.line.len, 0, LINE_AT..LINE_AT + 1);
     }
 
-    /// The mask's box in target pixels: the line's ink extent, the mask's size wide, kept
-    /// inside the target.
-    fn line_box(&self, mask: &Mask) -> [u32; 4] {
-        let [width, height] = mask.image;
-        let [mask_width, mask_height] = mask.size;
+    /// The line's ink extent in image pixels, whole and inside `image`: x low, y low, x high,
+    /// y high.
+    fn ink_box(&self, image: [u32; 2]) -> [u32; 4] {
+        let [width, height] = image;
         let [x0, y0, x1, y1] = self.line.span;
-        let origin = [
-            x0.floor()
-                .clamp(0.0, side(width.saturating_sub(mask_width))),
-            y0.floor()
-                .clamp(0.0, side(height.saturating_sub(mask_height))),
-        ];
-        let size = [
-            (x1.ceil() - origin[0]).clamp(0.0, side(mask_width)),
-            (y1.ceil() - origin[1]).clamp(0.0, side(mask_height)),
-        ];
-        [origin[0], origin[1], size[0], size[1]].map(pixel)
-    }
-
-    /// Stages the composite's uniform: the mask's box, the core's colour and the rim's.
-    fn stage_cover(&self, mask: &Mask, boxed: [u32; 4]) {
-        let [x, y, width, height] = boxed.map(side);
-        let [core, rim] = HOLD_LINE.map(|(rgb, _)| {
-            let [red, green, blue] = channels(rgb);
-            [red, green, blue, 1.0]
-        });
-        let words = [
-            x, y, width, height, core[0], core[1], core[2], core[3], rim[0], rim[1], rim[2], rim[3],
-        ];
-        let mut bytes = [0u8; COVER_WORDS * 4];
-        for (slot, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
-            slot.copy_from_slice(&word.to_le_bytes());
-        }
-        self.queue.write_buffer(&mask.box_words, 0, &bytes);
+        let low = [x0, y0].map(|at| pixel(at.floor().max(0.0)));
+        let high = [x1, y1].map(|at| pixel(at.ceil().max(0.0)));
+        [
+            low[0].min(width),
+            low[1].min(height),
+            high[0].min(width),
+            high[1].min(height),
+        ]
     }
 
     /// Stages the hold line's record for an image of `image` pixels while the line draws. Its
@@ -398,6 +454,13 @@ impl Gpu {
     }
 }
 
+/// A colour packed as the composite's shader unpacks it: red in the low byte, then green, blue
+/// and opaque.
+fn packed(rgb: u32) -> u32 {
+    let [_, red, green, blue] = rgb.to_be_bytes();
+    u32::from_le_bytes([red, green, blue, 0xFF])
+}
+
 /// A whole-millisecond count as the bit-cast `f32` the shader reads: the clock it reads as
 /// `now`, and the fade's length it reads as `FADE`. Exact for any hold (under 2^24 ms, four
 /// and a half hours).
@@ -409,9 +472,6 @@ impl Gpu {
 fn whole(millis: u32) -> u32 {
     (millis as f32).to_bits()
 }
-
-/// Words the composite's uniform holds: the mask's box, the core's colour, the rim's.
-const COVER_WORDS: usize = 12;
 
 #[expect(
     clippy::as_conversions,
@@ -430,6 +490,15 @@ fn side(pixels: u32) -> f32 {
 )]
 fn pixel(at: f32) -> u32 {
     at as u32
+}
+
+/// `ink`'s part in the band `top` rows down, in the band's own coordinates: x, y, width and
+/// height; none when either side is empty.
+fn band_rect(ink: [u32; 4], top: u32, rows: u32) -> Option<[u32; 4]> {
+    let [x0, y0, x1, y1] = ink;
+    let low = y0.max(top);
+    let high = y1.min(top.saturating_add(rows));
+    (x0 < x1 && low < high).then(|| [x0, low - top, x1 - x0, high - low])
 }
 
 /// A record as the shader reads it: its pose taken to clip space through `view` and the
@@ -517,10 +586,15 @@ pub(super) fn pipeline(device: &wgpu::Device, records_bytes: u64) -> Pipelines {
         bind_group_layouts: &[Some(&layout)],
         immediate_size: 0,
     });
+    let [core, rim] = HOLD_LINE.map(|(rgb, _)| f64::from(packed(rgb)));
+    // Every pipeline gets them all: an entry point that ignores one costs nothing, and a
+    // module-level override is never left without a value.
     let constants = [
         ("ON", f64::from(DASH[0])),
         ("PERIOD", f64::from(DASH[0] + DASH[1])),
         ("GROW", f64::from(HALO)),
+        ("CORE", core),
+        ("RIM", rim),
     ];
     let options = || wgpu::PipelineCompilationOptions {
         constants: &constants,
@@ -644,28 +718,16 @@ fn coverage(
     });
     let cover = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None,
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: true,
-                },
-                count: None,
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: true,
             },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-        ],
+            count: None,
+        }],
     });
     let composite = composited(device, shader, &cover, constants);
     (mask, cover, composite)
@@ -677,10 +739,10 @@ fn composited(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     cover: &wgpu::BindGroupLayout,
-    constants: &[(&str, f64)],
+    colours: &[(&str, f64)],
 ) -> wgpu::RenderPipeline {
     let options = || wgpu::PipelineCompilationOptions {
-        constants,
+        constants: colours,
         zero_initialize_workgroup_memory: false,
     };
     let cover_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -749,7 +811,17 @@ pub(super) fn bind(
 
 #[cfg(test)]
 mod tests {
-    use super::CORNERS;
+    use super::{CORNERS, band_rect};
+
+    /// A band keeps only its own rows of the ink, in the band's coordinates, and has none where
+    /// the ink misses it.
+    #[test]
+    fn a_band_keeps_only_its_rows_of_the_ink() {
+        assert_eq!(band_rect([2, 1, 6, 4], 0, 3), Some([2, 1, 4, 2]));
+        assert_eq!(band_rect([2, 1, 6, 4], 3, 2), Some([2, 0, 4, 1]));
+        assert_eq!(band_rect([2, 4, 6, 6], 0, 3), None);
+        assert_eq!(band_rect([2, 0, 6, 3], 3, 2), None, "an empty height");
+    }
 
     /// What the shader reads at a corner's location, as its WGSL type names it.
     fn kind(format: wgpu::VertexFormat) -> &'static str {

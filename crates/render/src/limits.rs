@@ -40,9 +40,12 @@ pub const SINK_EVENTS: usize = FRAME_BUFFERS + CONTROL_SLOTS + 4;
 pub const UPLOADED: usize = PICTURES + 1;
 
 /// The bytes each renderer's device may charge [proposal; RB-4c fixes it]: 64 MiB for geometry,
-/// the record buffer and the hold line's slot (3,473,472 bytes), and one surface at 24 bytes a pixel on the largest display accepted,
-/// 7680 by 4320.
-pub const GPU_BUDGET: u64 = 64 * 1024 * 1024 + 24 * 7680 * 4320;
+/// the record buffer and the hold line's slot (3,473,472 bytes), and the image envelope, 24
+/// bytes a pixel on the largest display accepted, 7680 by 4320.
+pub const GPU_BUDGET: u64 = 64 * 1024 * 1024 + IMAGE_BUDGET;
+/// The image envelope of [`GPU_BUDGET`]: one surface at 24 bytes a pixel on the largest display
+/// accepted. An image whose full layout passes it is drawn in two bands.
+pub const IMAGE_BUDGET: u64 = 24 * 7680 * 4320;
 /// How long a warm stage holds its device and label raster with no host, from the last warm or
 /// the last host, whichever is later: the brain's default run wall clock (120 s), so a run that
 /// woke the stage at its start seldom draws its first step after the warm has gone. One can: a
@@ -263,8 +266,8 @@ const _: () = assert!(
 /// reserved buffers, the stage's two lists for its one host, the label sheet, page and copy, the
 /// uploaded geometries' range tables, the painter's hold line and lyon's allowance.
 pub const FIXED_BYTES: usize = FRAME_BUFFERS * FrameBuf::BYTES
-    // The painter's line and the shown snapshot a release reads.
-    + 2 * ROUND_POINTS * (size_of::<[f32; 2]>() + size_of::<u32>())
+    // The painter's line, the line last sent and the shown snapshot a release reads.
+    + 3 * ROUND_POINTS * (size_of::<[f32; 2]>() + size_of::<u32>())
     + Show::BYTES
     + BuildInput::BYTES
     + Mesh::BYTES
