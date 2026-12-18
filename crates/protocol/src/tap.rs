@@ -200,6 +200,7 @@ impl Tapped for ControlToShell {
             Self::VoiceHoldStatus { .. } => "VoiceHoldStatus",
             Self::VoiceHoldStopAccepted { .. } => "VoiceHoldStopAccepted",
             Self::ScreenHolds(_) => "ScreenHolds",
+            Self::ScreenOfferAnswered(_) => "ScreenOfferAnswered",
             Self::HoldScreen { .. } => "HoldScreen",
             Self::FixtureEngineActive => "FixtureEngineActive",
             Self::ShellTuning { .. } => "ShellTuning",

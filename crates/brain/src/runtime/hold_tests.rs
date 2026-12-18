@@ -1290,7 +1290,7 @@ async fn a_screen_hold_on_a_seeing_task_asked_about_under_a_blind_default_sends_
                 .await
                 .expect("in time")
                 .expect("readable");
-            if let Some(ControlToShell::ScreenHolds(state)) = next {
+            if let Some(ControlToShell::ScreenOfferAnswered(state)) = next {
                 break state;
             }
         };

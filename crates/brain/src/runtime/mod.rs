@@ -2772,7 +2772,11 @@ impl<'a, 't> Link<'a, 't> {
             }
             Err(error) => {
                 tracing::error!(%error, "a control message didn't encode");
-                if matches!(message, ControlToShell::QueuedAudioRegistered(_)) {
+                if matches!(
+                    message,
+                    ControlToShell::QueuedAudioRegistered(_)
+                        | ControlToShell::ScreenOfferAnswered(_)
+                ) {
                     Err(Full)
                 } else {
                     Ok(())

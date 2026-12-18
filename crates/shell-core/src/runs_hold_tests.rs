@@ -3,6 +3,9 @@ use kumochi_protocol::message::{GestureId, ModelName, ScreenChoice, ScreenClass}
 use super::*;
 use crate::strings::Text;
 
+#[path = "runs/offer_tests.rs"]
+mod offer_tests;
+
 fn ready() -> Runs {
     let mut runs = Runs::default();
     runs.met(Incarnation(1));
@@ -935,9 +938,11 @@ fn the_standing_notice_gives_way_in_order_and_names_only_the_newest_default() {
         // The same slug on another route is another model.
         (
             on(&luna, &LUNA),
-            ScreenTarget::Default {
-                choice: &KEYED,
+            ScreenTarget::Model {
+                connection: KEYED.connection,
+                slug: &KEYED.model,
                 name: Some(&luna),
+                own: false,
             },
             ScreenNotice::NotReady,
         ),
@@ -959,9 +964,11 @@ fn the_standing_notice_gives_way_in_order_and_names_only_the_newest_default() {
         ),
         (
             off(ScreenOff::ModelCantSee),
-            ScreenTarget::Default {
-                choice: &LUNA,
+            ScreenTarget::Model {
+                connection: LUNA.connection,
+                slug: &LUNA.model,
                 name: None,
+                own: false,
             },
             ScreenNotice::NotReady,
         ),
@@ -977,6 +984,37 @@ fn the_standing_notice_gives_way_in_order_and_names_only_the_newest_default() {
         }
         assert_eq!(runs.screen_notice(target), notice, "{stored:?} {target:?}");
     }
+}
+
+/// A listed own model can't borrow a standing offer, even one for the same route and slug
+/// left over from when it was the default. An unnamed refusal can't be attributed to it either.
+#[test]
+fn an_own_model_needs_its_own_offer() {
+    use kumochi_protocol::message::{ScreenHolds, ScreenOff};
+
+    let mut runs = ready();
+    let luna = shown_to_luna(&mut runs);
+    let own = ScreenTarget::Model {
+        connection: LUNA.connection,
+        slug: &LUNA.model,
+        name: Some(&luna),
+        own: true,
+    };
+    assert_eq!(runs.screen_notice(own), ScreenNotice::NotReady);
+    assert_eq!(
+        runs.begin_screen_hold(GestureId(1), 1, own, seen(&runs)),
+        Ok(ControlToBrain::VoiceHoldRecognized {
+            gesture: GestureId(1),
+            thread: Some(ThreadId(1)),
+            selection: 1,
+        })
+    );
+    runs.set_screen_holds(ScreenHolds::Off(ScreenOff::ModelCantSee));
+    assert_eq!(runs.screen_notice(own), ScreenNotice::NotReady);
+    runs.set_screen_holds(ScreenHolds::Off(ScreenOff::TurnedOff));
+    assert_eq!(runs.screen_notice(own), ScreenNotice::TurnedOff);
+    runs.set_screen_holds(ScreenHolds::Off(ScreenOff::Unsupported));
+    assert_eq!(runs.screen_notice(own), ScreenNotice::Hidden);
 }
 
 /// A hold carries only the offer its caller says its first input was seen under: none is voice
@@ -1279,6 +1317,16 @@ fn a_release_the_notice_refuses_is_refused_for_good() {
     let not_ready = Some(ScreenLine::NotIncluded(ScreenClass::NotReady));
     for (now, target, line) in [
         (None, ScreenTarget::OwnModel, not_ready),
+        (
+            None,
+            ScreenTarget::Model {
+                connection: LUNA.connection,
+                slug: &LUNA.model,
+                name: Some(&luna),
+                own: true,
+            },
+            not_ready,
+        ),
         // The default just changed, so the stored `On` names the model before it.
         (None, on_sol(&sol), not_ready),
         (None, ScreenTarget::Unsettled, not_ready),
@@ -1476,17 +1524,21 @@ static KEYED: std::sync::LazyLock<ModelChoice> = std::sync::LazyLock::new(|| Mod
 
 /// A target on the default [`LUNA`], named `name` in the shell's catalog.
 fn on_luna(name: &ModelName) -> ScreenTarget<'_> {
-    ScreenTarget::Default {
-        choice: &LUNA,
+    ScreenTarget::Model {
+        connection: LUNA.connection,
+        slug: &LUNA.model,
         name: Some(name),
+        own: false,
     }
 }
 
 /// A target on the default [`SOL`], named `name` in the shell's catalog.
 fn on_sol(name: &ModelName) -> ScreenTarget<'_> {
-    ScreenTarget::Default {
-        choice: &SOL,
+    ScreenTarget::Model {
+        connection: SOL.connection,
+        slug: &SOL.model,
         name: Some(name),
+        own: false,
     }
 }
 
@@ -1507,9 +1559,11 @@ fn an_on_for_another_slug_with_the_default_s_name_is_not_ready() {
         slug: ModelSlug::new("terra-1").expect("valid"),
         revision: kumochi_protocol::message::NoticeRevision::FIRST.next(),
     });
-    let target = ScreenTarget::Default {
-        choice: &terra_2,
+    let target = ScreenTarget::Model {
+        connection: terra_2.connection,
+        slug: &terra_2.model,
         name: Some(&terra),
+        own: false,
     };
     assert_eq!(runs.screen_notice(target), ScreenNotice::NotReady);
     assert_eq!(
@@ -1528,9 +1582,11 @@ fn an_on_for_another_slug_with_the_default_s_name_is_not_ready() {
 fn an_on_for_the_default_s_route_and_slug_names_the_brain_s_model_without_a_catalog_name() {
     let mut runs = ready();
     let luna = shown_to_luna(&mut runs);
-    let target = ScreenTarget::Default {
-        choice: &LUNA,
+    let target = ScreenTarget::Model {
+        connection: LUNA.connection,
+        slug: &LUNA.model,
         name: None,
+        own: false,
     };
     assert_eq!(runs.screen_notice(target), ScreenNotice::On(&luna));
 }

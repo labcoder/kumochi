@@ -23,7 +23,7 @@ use kumochi_shell_core::input::{Edge, Event, TalkHeld};
 use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
 use kumochi_shell_core::link::{LinkEvent, LinkState};
 use kumochi_shell_core::platform::microphone::Finalization;
-use kumochi_shell_core::runs::ScreenNotice;
+use kumochi_shell_core::runs::{ScreenNotice, ScreenTarget};
 use kumochi_shell_core::voice::barge::RECHECK;
 
 use super::super::capture_tests::connected_on;
@@ -788,6 +788,38 @@ fn kumo_answered_on_another_model_takes_a_hold_voice_only_and_keeps_its_choice()
     assert!(!sent.iter().any(wrong), "{sent:?}");
 }
 
+#[test]
+fn a_listed_own_model_does_not_make_the_shell_ask_for_an_offer() {
+    let now = Instant::now();
+    let (mut shell, _stage, heard) = unread(now);
+    let own = ModelChoice {
+        model: twin().slug,
+        ..sol()
+    };
+    answer_choice(&mut shell, &heard, SavedChoice::Chosen(own), now);
+    shell.chat_settle(now);
+    assert_eq!(shell.current_offer(), None);
+    assert_eq!(shell.hold.gates.offer_now(), None);
+    warm(&mut shell, G1, now);
+    recognize(&mut shell, G1, Some(ReleasePointer(ORIGIN)), now);
+    let controls: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok()).collect();
+    assert_eq!(
+        controls,
+        [
+            ControlToBrain::KeyDown {
+                gesture: G1,
+                t_qpc: 1,
+            },
+            ControlToBrain::VoiceHoldRecognized {
+                gesture: G1,
+                thread: Some(ThreadId(1)),
+                selection: 1,
+            },
+        ]
+    );
+    assert!(notice_is(&shell, ScreenNotice::OwnModel));
+}
+
 /// Kumo's row in the thread list, read on this connection with `choice`.
 fn listed(shell: &mut Shell, choice: Option<ModelChoice>) {
     shell.chat.fixture_update(|threads, _| {
@@ -1026,6 +1058,228 @@ fn a_model_change_while_starting_refuses_the_release() {
     watch_started(&mut shell, lease, now);
     assert!(given_back(&shell));
     assert_eq!(counts(&told(&heard)), (0, 1));
+}
+
+fn standing_change_while_starting(updates: impl IntoIterator<Item = ScreenHolds>) {
+    let now = Instant::now();
+    let (mut shell, heard, join, lease) = starting(now);
+    for state in updates {
+        let event = LinkEvent::ScreenHolds {
+            generation: 1,
+            state,
+        };
+        batch(&mut shell, [event]);
+    }
+    assert!(notice_is(&shell, ScreenNotice::On(&luna().display_name)));
+    receipt(&mut shell, join, now);
+    watch_started(&mut shell, lease, now);
+    assert_eq!(counts(&told(&heard)), (0, 1));
+    assert!(!shell.capture.has_published_capture(now));
+    assert!(given_back(&shell));
+    settled(&mut shell);
+}
+
+#[test]
+fn a_new_standing_revision_while_starting_refuses_the_release() {
+    standing_change_while_starting([ScreenHolds::On {
+        model: luna().display_name,
+        connection: ConnectionKind::ChatGpt,
+        slug: luna().slug,
+        revision: NoticeRevision::FIRST.next(),
+    }]);
+}
+
+#[test]
+fn a_standing_offer_restored_while_starting_cannot_revive_the_release() {
+    standing_change_while_starting([ScreenHolds::Off(ScreenOff::NotReady), on()]);
+}
+
+#[test]
+fn a_standing_label_change_while_starting_keeps_the_release() {
+    let now = Instant::now();
+    let (mut shell, heard, join, lease) = starting(now);
+    let name = ModelName::new("Luna renamed").unwrap();
+    let state = ScreenHolds::On {
+        model: name.clone(),
+        connection: ConnectionKind::ChatGpt,
+        slug: luna().slug,
+        revision: NoticeRevision::FIRST,
+    };
+    let event = LinkEvent::ScreenHolds {
+        generation: 1,
+        state,
+    };
+    batch(&mut shell, [event]);
+    assert!(notice_is(&shell, ScreenNotice::On(&name)));
+    receipt(&mut shell, join, now);
+    watch_started(&mut shell, lease, now);
+    let sent = told(&heard);
+    let [
+        ControlToBrain::ScreenRelease {
+            gesture: G1,
+            lease: held,
+            notice,
+            ..
+        },
+        ControlToBrain::KeyUp { gesture: G1, .. },
+    ] = sent.as_slice()
+    else {
+        panic!("one release, then key-up: {sent:?}");
+    };
+    assert_eq!((*held, *notice), (lease, Some(NoticeRevision::FIRST)));
+    assert!(shell.capture.has_published_capture(now));
+}
+
+/// A covered hold still needs its offer when the watch answers, even if a new ask has
+/// restored the very same model and revision. The voice release goes on either way.
+#[test]
+fn a_correlated_offer_lost_while_starting_never_dispatches_the_release() {
+    use kumochi_protocol::message::ScreenRecipient;
+
+    for (lost, restored) in [(false, false), (true, false), (true, true)] {
+        let now = Instant::now();
+        let (mut shell, stage, heard) = unread(now);
+        let model = twin();
+        let choice = ModelChoice {
+            model: model.slug.clone(),
+            ..sol()
+        };
+        answer_choice(&mut shell, &heard, SavedChoice::Chosen(choice), now);
+        let revision = NoticeRevision::FIRST.next();
+        let answer = |shell: &mut Shell| {
+            let target = shell.chat.runs().screen_request_target(&shell.prefs);
+            let mut runs = shell.chat.runs_mut();
+            runs.screen_ask(target, now, |ask| {
+                assert_eq!(
+                    ask,
+                    ControlToBrain::ScreenOfferFor(Some(ScreenRecipient {
+                        connection: ConnectionKind::ChatGpt,
+                        slug: model.slug.clone(),
+                    }))
+                );
+                true
+            });
+            let reply = ScreenHolds::On {
+                model: model.display_name.clone(),
+                connection: ConnectionKind::ChatGpt,
+                slug: model.slug.clone(),
+                revision,
+            };
+            runs.screen_answered(1, target, reply, now);
+            drop(runs);
+            shell.hold_screen_changed();
+            assert_eq!(
+                shell.current_offer().map(|offer| offer.revision),
+                Some(revision)
+            );
+        };
+        answer(&mut shell);
+        let (join, _) = screen_hold(&mut shell, &stage, now);
+        release(&mut shell, ACROSS, now);
+        let excludes = snapshots(&mut shell, now);
+        land(&mut shell, excludes, now);
+        let exclude = drawing_exclude(&stage);
+        drawing_excluded(&mut shell, &stage, exclude, now);
+        let lease = start(&mut shell).expect("watch starting");
+        assert_eq!(counts(&told(&heard)), (0, 0));
+        if lost {
+            batch(
+                &mut shell,
+                [LinkEvent::ScreenHolds {
+                    generation: 1,
+                    state: ScreenHolds::Off(ScreenOff::NotReady),
+                }],
+            );
+            assert_eq!(shell.current_offer(), None);
+        }
+        if restored {
+            answer(&mut shell);
+        }
+        receipt(&mut shell, join, now);
+        watch_started(&mut shell, lease, now);
+        let sent = told(&heard);
+        assert_eq!(counts(&sent), (usize::from(!lost), 1), "{lost} {restored}");
+        assert_eq!(given_back(&shell), lost);
+        if !lost {
+            assert!(matches!(
+                sent.as_slice(),
+                [ControlToBrain::ScreenRelease { gesture: G1, lease: held, notice: Some(seen), .. },
+                 ControlToBrain::KeyUp { gesture: G1, .. }] if *held == lease && *seen == revision
+            ));
+        }
+    }
+}
+
+/// An offer invalidated while starting and then re-answered with the same model and revision,
+/// with no gate publication in between: the final `Runs::screen_release` check still refuses
+/// it. The gate holds the offer it held at the start, so a release kept from then and checked
+/// only against `offer_now()` would go. Mutation: retain the prebuilt release.
+#[test]
+fn a_target_unsettled_while_starting_refuses_the_release_even_reanswered() {
+    use kumochi_protocol::message::ScreenRecipient;
+
+    let now = Instant::now();
+    let (mut shell, stage, heard) = unread(now);
+    let model = twin();
+    let choice = ModelChoice {
+        model: model.slug.clone(),
+        ..sol()
+    };
+    answer_choice(&mut shell, &heard, SavedChoice::Chosen(choice), now);
+    let revision = NoticeRevision::FIRST.next();
+    let answer = |shell: &mut Shell, publish: bool| {
+        let target = shell.chat.runs().screen_request_target(&shell.prefs);
+        let mut runs = shell.chat.runs_mut();
+        runs.screen_ask(target, now, |ask| {
+            assert_eq!(
+                ask,
+                ControlToBrain::ScreenOfferFor(Some(ScreenRecipient {
+                    connection: ConnectionKind::ChatGpt,
+                    slug: model.slug.clone(),
+                }))
+            );
+            true
+        });
+        let reply = ScreenHolds::On {
+            model: model.display_name.clone(),
+            connection: ConnectionKind::ChatGpt,
+            slug: model.slug.clone(),
+            revision,
+        };
+        runs.screen_answered(1, target, reply, now);
+        drop(runs);
+        if publish {
+            shell.hold_screen_changed();
+            assert_eq!(
+                shell.current_offer().map(|offer| offer.revision),
+                Some(revision)
+            );
+        }
+    };
+    answer(&mut shell, true);
+    let (join, _) = screen_hold(&mut shell, &stage, now);
+    release(&mut shell, ACROSS, now);
+    let excludes = snapshots(&mut shell, now);
+    land(&mut shell, excludes, now);
+    let exclude = drawing_exclude(&stage);
+    drawing_excluded(&mut shell, &stage, exclude, now);
+    let lease = start(&mut shell).expect("watch starting");
+    assert_eq!(counts(&told(&heard)), (0, 0));
+    shell
+        .chat
+        .runs_mut()
+        .observe_screen_target(ScreenTarget::Unsettled);
+    answer(&mut shell, false);
+    let target = shell.chat.runs().screen_target(&shell.prefs);
+    assert!(
+        matches!(shell.chat.runs().screen_notice(target), ScreenNotice::On(_)),
+        "the re-answer reads On again"
+    );
+    receipt(&mut shell, join, now);
+    watch_started(&mut shell, lease, now);
+    assert_eq!(counts(&told(&heard)), (0, 1), "no release, one key-up");
+    assert!(!shell.capture.has_published_capture(now));
+    assert!(given_back(&shell));
 }
 
 /// M3c and M3d. A quit while covering, and while starting: no watch starts, nothing is sent and

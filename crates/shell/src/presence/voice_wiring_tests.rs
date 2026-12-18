@@ -513,9 +513,11 @@ fn screen_hold_events_are_stored_from_this_connection_only_and_change_no_hold(
             effort: kumochi_protocol::message::Effort::Low,
             connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
         };
-        let target = crate::runs::ScreenTarget::Default {
-            choice: &choice,
+        let target = crate::runs::ScreenTarget::Model {
+            connection: choice.connection,
+            slug: &choice.model,
             name: Some(&model),
+            own: false,
         };
         let offer = Some(kumochi_protocol::message::NoticeRevision::FIRST);
         let begun = owner.runs.begin_screen_hold(GestureId(2), 5, target, offer);

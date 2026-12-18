@@ -323,10 +323,14 @@ fn screen_hold_states_append_a_redacted_control_tag() {
         (super::ScreenHolds::Off(super::ScreenOff::Unsupported), 3),
         (super::ScreenHolds::Off(super::ScreenOff::TurnedOff), 3),
     ] {
-        let message = ControlToShell::ScreenHolds(state);
+        let message = ControlToShell::ScreenHolds(state.clone());
         assert_eq!(postcard::to_allocvec(&message).expect("encodes")[0], 31);
         round_trip(&message, Pipe::Control, size);
         redacted(&message, Direction::ToShell, "ScreenHolds", size);
+        let reply = ControlToShell::ScreenOfferAnswered(state);
+        assert_eq!(postcard::to_allocvec(&reply).expect("encodes")[0], 49);
+        round_trip(&reply, Pipe::Control, size);
+        redacted(&reply, Direction::ToShell, "ScreenOfferAnswered", size);
     }
     assert_eq!(
         postcard::to_allocvec(&super::ScreenHolds::Off(super::ScreenOff::TurnedOff))

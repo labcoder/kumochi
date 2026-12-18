@@ -132,6 +132,11 @@ pub enum LinkEvent {
         generation: u64,
         state: kumochi_protocol::message::ScreenHolds,
     },
+    /// The answer to one screen offer request, never a broadcast.
+    ScreenOfferAnswered {
+        generation: u64,
+        state: kumochi_protocol::message::ScreenHolds,
+    },
     /// What a screen hold carried into its turn, from the control pipe.
     HoldScreen {
         generation: u64,
@@ -4011,6 +4016,14 @@ fn watch<const SCOPED: bool>(
             Ok(Some(ControlToShell::ScreenHolds(state))) => {
                 if events
                     .send_blocking(LinkEvent::ScreenHolds { generation, state })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(Some(ControlToShell::ScreenOfferAnswered(state))) => {
+                if events
+                    .send_blocking(LinkEvent::ScreenOfferAnswered { generation, state })
                     .is_err()
                 {
                     return;

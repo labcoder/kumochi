@@ -604,8 +604,6 @@ impl Brain {
                 self.screen_release(key(*gesture), message, link)?;
             }
             ControlToBrain::ScreenOfferFor(asked) => {
-                // shortcut: an Off answer names no model, so a stale Off can briefly read as the new
-                // ask's; give Off the recipient's identity if a shell ever needs that.
                 self.holds.asked.clone_from(asked);
                 self.send_screen_holds(OfferUpdate::Requested, link)?;
             }
@@ -1245,7 +1243,10 @@ impl Brain {
         if let ScreenHolds::On { revision, .. } = &mut stamped {
             *revision = notice;
         }
-        link.control(&ControlToShell::ScreenHolds(stamped))?;
+        link.control(&match update {
+            OfferUpdate::Changed => ControlToShell::ScreenHolds(stamped),
+            OfferUpdate::Requested => ControlToShell::ScreenOfferAnswered(stamped),
+        })?;
         self.holds.screen_sent = Some((state, tag));
         Ok(())
     }

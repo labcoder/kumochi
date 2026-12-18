@@ -1631,8 +1631,12 @@ takes the hold over. Session loss ends it through the cancel that follows `lose`
 
 A release goes through the owner's `released` (`voice/release.rs`). A hold that still shows the
 screen comes back as a `Cover`: the shell stops the line and covers presence, and `covered` reads
-the input counter after the cover, then returns a `Watch`. The shell starts the screen watch only
-if `holds` still passes, and `watched` rechecks and sends the one `ScreenRelease`. Both rechecks
+the input counter after the cover, then returns a `Watch` with the stamped release facts, not
+an authorized message. The shell starts the screen watch only if `holds` still passes.
+`watched` reads the target again. Before sending the one `ScreenRelease` it compares the pending
+hold's original offer with the offer now published by `Gates`, including the brain's revision and
+the shell's publication epoch. A change of label alone keeps both. Losing the offer during watch
+startup is final even if the same revision returns under a new epoch. Both rechecks
 read a `Live` the shell passes by reference: the input's continuity, Esc trust and the lease.
 NativeShell reads its Esc trust once, as the keys come up, so trust lost later isn't seen by a
 release already in flight (shell-nsh.md). A `Cover` answered after its hold ended only gives its

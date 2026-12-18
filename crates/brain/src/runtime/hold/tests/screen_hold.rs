@@ -1388,8 +1388,11 @@ fn ask(
             .hold_control(&ControlToBrain::ScreenOfferFor(asked), link)
             .unwrap()
     );
-    let [answer]: [ScreenHolds; 1] = gates(output).try_into().expect("exactly one answer");
-    answer
+    let messages = controls(output);
+    let [ControlToShell::ScreenOfferAnswered(answer)] = messages.as_slice() else {
+        panic!("expected exactly one requested offer: {messages:?}");
+    };
+    answer.clone()
 }
 
 /// `choice` offered as `name` at `revision`.
