@@ -4170,6 +4170,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumochi-attach-seal"
+version = "0.1.2"
+dependencies = [
+ "image",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "kumochi-audio"
 version = "0.1.2"
 dependencies = [
@@ -4351,8 +4360,8 @@ dependencies = [
  "cc",
  "cpal",
  "fluent-bundle",
- "image",
  "keyring",
+ "kumochi-attach-seal",
  "kumochi-audio",
  "kumochi-brain",
  "kumochi-logging",
