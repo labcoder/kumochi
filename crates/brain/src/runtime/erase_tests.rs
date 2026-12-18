@@ -1,12 +1,10 @@
 //! Delete everything's live phase: one request per connection, Failed outside the folders a start
 //! erases, `TooOld` for a v5 profile, Busy while a key paste is under way, the store's refusal letting the fence go, local
 //! writes going on while it holds, the marker made before Restarting and one that may be made
-//! answering Restarting too, serving ending either way and for good, the remote sign-outs
-//! recorded only when they're confirmed, and a finished erase's report.
+//! answering Restarting too, serving ending either way and for good, and a finished erase's report.
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use kumochi_protocol::message::{
     AccountView, ConnectionOp, ControlToBrain, ControlToShell, EraseState, KeyStageId,
@@ -142,13 +140,8 @@ async fn a_recorded_erase_answers_restarting_after_its_marker_and_stops_serving(
         Some(refused()),
         "nothing reopens it for work"
     );
-    let profile = Arc::clone(&brain.profile);
     brain.quit(deadline).await;
     assert_eq!(owed(&local), Some(Models::Remove));
-    assert!(
-        !crate::erase::remote_confirmed(&profile),
-        "with no Claude Code lane to sign out with, a sign-in may be left"
-    );
 }
 
 #[cfg(windows)]
@@ -179,12 +172,7 @@ async fn a_marker_that_may_be_made_answers_restarting_keeps_the_fence_and_stops_
         panic!("serving ended as {ended:?}, not through Quit");
     };
     assert_eq!(brain.handle(turn()), Some(refused()), "the fence stays");
-    let profile = Arc::clone(&brain.profile);
     brain.quit(deadline).await;
-    assert!(
-        !crate::erase::remote_confirmed(&profile),
-        "nothing signed out"
-    );
 }
 
 /// Fences an erase on `brain` and returns the key the store would admit.
@@ -431,8 +419,8 @@ async fn accept(brain: &mut Brain) {
 
 #[cfg(windows)]
 #[tokio::test]
-async fn an_offline_chatgpt_revoke_still_exits_and_leaves_the_sign_out_unconfirmed() {
-    let scratch = Scratch::trusted("erase-offline-revoke");
+async fn an_erase_with_offline_accounts_stops_and_stays_owed() {
+    let scratch = Scratch::trusted("erase-offline-accounts");
     let local = scratch.dir().to_owned();
     let store = FakeStore::default();
     let offline: super::super::account::HttpFactory = Arc::new(|| Err(HttpError::Configuration));
@@ -443,14 +431,10 @@ async fn an_offline_chatgpt_revoke_still_exits_and_leaves_the_sign_out_unconfirm
     assert!(matches!(brain.account.view(), AccountView::SignedIn { .. }));
     accept(&mut brain).await;
     assert_eq!(owed(&local), Some(Models::Keep));
-    let quitting = Instant::now();
-    let profile = Arc::clone(&brain.profile);
-    brain.quit(quitting + PATIENCE).await;
-    assert!(
-        quitting.elapsed() < Duration::from_secs(15),
-        "the sign-out settled before its cap"
-    );
-    assert!(!crate::erase::remote_confirmed(&profile));
+    timeout(PATIENCE, brain.quit(Instant::now() + PATIENCE))
+        .await
+        .expect("offline shutdown settles in time");
+    assert_eq!(owed(&local), Some(Models::Keep));
 }
 
 #[cfg(windows)]

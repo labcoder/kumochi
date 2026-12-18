@@ -548,9 +548,7 @@ enum Checkpoint {
     Helpers,
 }
 
-/// Each erase attempt maintenance runs, off the runtime, with Try again's models choice: its
-/// result as the shell is told it, with the remote sign-outs confirmed as the accepting brain
-/// recorded them.
+/// Each erase attempt maintenance runs, off the runtime, with Try again's models choice.
 fn attempts(
     profile: &Arc<SessionLock>,
     erase_profile: impl Fn(
@@ -562,13 +560,11 @@ fn attempts(
     + Send
     + 'static,
 ) -> impl FnMut(erase::Models) -> tokio::task::JoinHandle<EraseState> {
-    let remote_confirmed = Arc::new(std::sync::OnceLock::new());
     let finalization = Arc::new(std::sync::Mutex::new(erase::Finalization::default()));
     let lock = Arc::clone(profile);
     move |models| {
         let lock = Arc::clone(&lock);
         let erase_profile = erase_profile.clone();
-        let remote_confirmed = Arc::clone(&remote_confirmed);
         let finalization = Arc::clone(&finalization);
         tokio::task::spawn_blocking(move || {
             if lock.custody().is_some_and(|custody| !custody.intact()) {
@@ -576,13 +572,12 @@ fn attempts(
                 remaining.add(Category::Other);
                 return EraseState::Incomplete { remaining };
             }
-            let remote_confirmed = *remote_confirmed.get_or_init(|| erase::remote_confirmed(&lock));
             let mut finalization = finalization
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match erase_profile(&lock, models, &mut finalization) {
                 Ok(others) => EraseState::Complete {
-                    remote_confirmed,
+                    remote_confirmed: false,
                     others,
                 },
                 Err(remaining) => EraseState::Incomplete { remaining },

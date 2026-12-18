@@ -1457,7 +1457,6 @@ mod ordinary {
         let profile = custody.lend().expect("its profile");
         let local = profile.data_dir();
         erase::mark_profile(&profile, Models::Keep).expect("record consent in the held profile");
-        erase::confirm_remote(&profile).expect("confirm for the held profile");
         assert!(
             matches!(erase::owed_profile(&profile), Ok(Some(owed)) if owed.models == Models::Keep)
         );
@@ -1471,7 +1470,6 @@ mod ordinary {
         std::fs::write(local.join("sentinel"), b"replacement").expect("replacement only");
 
         assert!(erase::mark_profile(&profile, Models::Remove).is_err());
-        assert!(erase::confirm_remote(&profile).is_err());
         assert!(erase::owed_profile(&profile).is_err());
         assert_eq!(
             std::fs::read_dir(local)

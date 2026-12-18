@@ -351,11 +351,7 @@ stateDiagram-v2
   files holding its sign-in, under the exemption above: Kumochi never reads them, and Disconnect
   and the erase delete them with the folder. Kumochi doesn't control where a given version keeps
   a sign-in, though: Claude Code can also keep one in Windows Credential Manager, under a name
-  keyed to `CLAUDE_CONFIG_DIR`, which Disconnect doesn't remove. Before `auth login` starts,
-  and before a Status that finds a sign-in is used, the lane makes the `claude-code.sign-in`
-  marker beside Kumochi's Claude Code folder; if it can't, the call fails as a folder failure
-  and nothing starts or is used. Disconnect leaves the marker and only Delete everything removes
-  it. If a Known Folder can't be read, nothing starts
+  keyed to `CLAUDE_CONFIG_DIR`, which Disconnect doesn't remove. If a Known Folder can't be read, nothing starts
   and the call fails as a spawn failure. So during sign-in Claude Code may leave its own logs or
   cache in the user's folders (for example under `%LOCALAPPDATA%`), and Disconnect removes only
   Kumochi's Claude Code folder, not those. The Accounts screen shows the managed-policy notice and manual paste-code guidance
@@ -381,19 +377,10 @@ stateDiagram-v2
   marker can't be made or taken, nothing is deleted. The wire view is `Disconnecting` while
   cleanup runs, and `CleanupPending` if it can't finish. A second Disconnect while one is
   pending is ignored; one the lane can't queue marks nothing and may be asked again.
-  Delete everything uses the same local cleanup. Neither route invokes `auth logout`: a copied
-  config can be signed in, and neither a trusted folder nor the CLI's status proves custody of
-  the provider session. Before deleting, the lane checks, from metadata alone, whether the
-  `claude-code.sign-in` marker exists, so this profile asked for a sign-in however that ended
-  or used one a Status found, and whether a copied config left `.credentials.json` in `config` or a `credentials` or
-  `configs` folder in the pinned profile store. The deletion's result carries that. The erase's
-  deletion runs with Claude Code turned off too, so a profile that never used it still gets the
-  check. An erase reports its Claude Code sign-out confirmed only when that deletion finished
-  and found none of them: the profile never asked for or used a Claude Code sign-in and holds
-  none Kumochi can see. Any sign-in, wherever Claude Code kept it, a deletion that failed or never
-  ran (no lane), or a check that couldn't rule a path out leaves it unconfirmed. Profiles that
-  signed in before the marker existed get it at their first Status that finds a sign-in; one whose
-  sign-in no Status finds any more (its file already removed, or Claude Code off) can't be detected.
+  Delete everything removes Kumochi's whole Claude Code folder during maintenance while holding
+  the Claude Code lock, even when the feature is off. Neither route invokes `auth logout`: a
+  copied config can be signed in, and neither a trusted folder nor the CLI's status proves
+  custody of the provider session.
 - **While `claude-code.deleting` stands,** every call that would start `claude` first tries the deletion, and
   if it can't finish, starts nothing and answers `CleanupPending`. A marker is taken only through
   the same checks Disconnect uses, with the chain held, and removed through that handle; anything

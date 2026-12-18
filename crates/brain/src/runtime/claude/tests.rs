@@ -275,6 +275,85 @@ async fn under_the_undecided_gate_connect_has_no_effect() {
     assert_eq!(brain.connections_frame(), before);
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn a_recorded_erase_cancels_queued_claude_login_before_quit() {
+    use kumochi_protocol::message::EraseState;
+    use tokio::sync::oneshot;
+
+    use crate::coordinator::{Effect as CoreEffect, EraseKey};
+    use crate::engines::claude_code::lane::tests::result_or_stop;
+    use crate::erase::Models;
+
+    let scratch = Scratch::trusted("erase-queued-claude-login");
+    let mut brain = test_support::brain(&scratch, "");
+    let base = Base::new("erase-queued-login");
+    let (host, _switches) = host(&base, "out");
+    brain.attach_claude(Claude::start(Lane::start(host).expect("lane"), SIGN_IN));
+    settle(&mut brain.claude).await;
+    assert_eq!(
+        brain.claude.view(),
+        ClaudeCodeView::SignedOut { version: V }
+    );
+
+    let wait = Duration::from_secs(10);
+    let (paused, entered) = oneshot::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    let leftover = base.owned().join("config").join("sessions").join("held");
+    std::fs::create_dir_all(&leftover).expect("a leftover session");
+    crate::platform::pause_after_check(
+        leftover,
+        Box::new(move || {
+            paused.send(()).expect("the test is waiting for the worker");
+            held.recv_timeout(wait)
+                .expect("the test releases the worker");
+        }),
+    );
+    let lane = brain.claude.lane.as_ref().expect("lane");
+    assert!(
+        lane.submit(brain.claude.generation, Work::Status),
+        "the queued status will hold the worker at its sweep"
+    );
+    timeout(wait, entered)
+        .await
+        .expect("worker reached sweep")
+        .unwrap();
+    brain
+        .claude_op(ConnectionOp::ConnectClaudeCode, None)
+        .expect("no link");
+    assert_eq!(brain.claude.view(), ClaudeCodeView::SigningIn);
+
+    assert!(
+        brain.account.fence_issuing(),
+        "a queued login has no permit"
+    );
+    assert_eq!(
+        brain.record_erase_by(
+            EraseKey {
+                epoch: 0,
+                request: 1,
+                models: Models::Remove,
+            },
+            crate::erase::mark_profile,
+        ),
+        [CoreEffect::Control(ControlToShell::ProfileErase {
+            request: Some(1),
+            state: EraseState::Restarting,
+        })]
+    );
+    release.send(()).expect("the queue is held");
+    let lane = brain.claude.lane.as_mut().expect("lane");
+    assert!(
+        timeout(wait, result_or_stop(lane))
+            .await
+            .expect("the lane should stop before Quit")
+            .is_none(),
+        "the queued login must never run"
+    );
+    assert_eq!(base.calls(), ["--version", "auth status --json"]);
+    assert_eq!(brain.close().await.claude, crate::runtime::Stage::Confirmed);
+}
+
 /// Claude Code is reported when it's attached, before any shell connects, so a turn never meets
 /// the coordinator's start placeholder: with no lane it reads not found at once.
 #[test]
@@ -391,7 +470,8 @@ async fn signed_out(base: &Base, mode: &str) -> Claude {
 const FOUND: [&str; 2] = ["--version", "auth status --json"];
 
 #[cfg(windows)]
-async fn disconnect_copied_claude(disconnect: impl FnOnce(&mut Claude)) {
+#[tokio::test]
+async fn copied_claude_disconnect_is_local_only() {
     let source = Base::new("claude-source");
     let mut claude = signed_out(&source, "out").await;
     claude.op(ConnectionOp::ConnectClaudeCode);
@@ -412,7 +492,7 @@ async fn disconnect_copied_claude(disconnect: impl FnOnce(&mut Claude)) {
     let mut claude = Claude::start(Lane::start(host).unwrap(), SignInStore::FileWithDacl);
     settle(&mut claude).await;
     assert_eq!(claude.view(), READY);
-    disconnect(&mut claude);
+    claude.op(ConnectionOp::DisconnectClaudeCode);
     settle(&mut claude).await;
     assert!(!config.join(".credentials.json").exists());
     assert_eq!(
@@ -421,58 +501,28 @@ async fn disconnect_copied_claude(disconnect: impl FnOnce(&mut Claude)) {
         "the copy never calls the provider logout"
     );
     assert!(credential.exists());
-    assert_eq!(claude.erase_signed_out(), Some(false));
     assert!(claude.close(soon()).await);
 }
 
+/// A refused deletion marker keeps cleanup pending even after an earlier Disconnect.
 #[cfg(windows)]
 #[tokio::test]
-async fn copied_claude_disconnect_is_local_only() {
-    disconnect_copied_claude(|claude| claude.op(ConnectionOp::DisconnectClaudeCode)).await;
-}
-
-#[cfg(windows)]
-#[tokio::test]
-async fn copied_claude_erase_is_local_only() {
-    disconnect_copied_claude(|claude| assert!(claude.disconnect_for_erase())).await;
-}
-
-/// A profile that never signed in has no provider sign-out to make, so its erase confirms one.
-#[cfg(windows)]
-#[tokio::test]
-async fn an_erase_without_a_sign_in_file_is_confirmed() {
-    let base = Base::new("erase-never-signed-in");
-    let mut claude = signed_out(&base, "out").await;
-    assert!(claude.disconnect_for_erase());
-    settle(&mut claude).await;
-    assert_eq!(base.calls(), [FOUND[0], FOUND[1], FOUND[0], FOUND[1]]);
-    assert_eq!(claude.erase_signed_out(), Some(true));
-    assert!(claude.close(soon()).await);
-}
-
-/// An erase whose deletion fails stays unconfirmed, even after an earlier Disconnect found no
-/// sign-in file.
-#[cfg(windows)]
-#[tokio::test]
-async fn an_erase_whose_deletion_fails_is_unconfirmed() {
+async fn a_disconnect_with_an_invalid_deletion_marker_stays_pending() {
     let base = Base::new("erase-deletion-fails");
     let mut claude = signed_out(&base, "out").await;
     claude.op(ConnectionOp::DisconnectClaudeCode);
     settle(&mut claude).await;
-    assert_eq!(claude.erase_signed_out(), Some(true));
     std::fs::create_dir(base.marker()).expect("a folder where the marker goes");
-    assert!(claude.disconnect_for_erase());
+    claude.op(ConnectionOp::DisconnectClaudeCode);
     settle(&mut claude).await;
     assert_eq!(claude.view(), ClaudeCodeView::CleanupPending);
-    assert_eq!(claude.erase_signed_out(), Some(false));
     assert!(claude.close(soon()).await);
 }
 
-/// A Console sign-in without an API key keeps only an Anthropic profile, which the pinned store
-/// holds in Kumochi's folder: the erase deletes it and stays unconfirmed.
+/// Disconnect deletes an Anthropic profile held in Kumochi's pinned store.
 #[cfg(windows)]
 #[tokio::test]
-async fn an_erase_after_a_profile_only_sign_in_is_unconfirmed() {
+async fn disconnect_removes_a_profile_only_sign_in() {
     let base = Base::new("erase-profile-sign-in");
     let mut claude = signed_out(&base, "profile").await;
     claude.op(ConnectionOp::ConnectClaudeCode);
@@ -487,99 +537,33 @@ async fn an_erase_after_a_profile_only_sign_in_is_unconfirmed() {
             .join(".credentials.json")
             .exists()
     );
-    assert!(claude.disconnect_for_erase());
+    claude.op(ConnectionOp::DisconnectClaudeCode);
     settle(&mut claude).await;
     assert!(!store.exists());
-    assert_eq!(claude.erase_signed_out(), Some(false));
     assert!(claude.close(soon()).await);
 }
 
-/// An erase that stops a running sign-in can't know whether it made a session yet.
+/// Disconnect also removes a sign-in Claude Code kept only in the pinned `.claude.json`.
 #[cfg(windows)]
 #[tokio::test]
-async fn an_erase_that_stops_a_sign_in_is_unconfirmed() {
-    let base = Base::new("erase-during-sign-in");
-    let mut claude = signed_out(&base, "loginhang").await;
-    claude.op(ConnectionOp::ConnectClaudeCode);
-    started(&base, "auth login").await;
-    assert!(claude.disconnect_for_erase());
-    settle(&mut claude).await;
-    assert!(!base.marker().exists());
-    assert_eq!(claude.erase_signed_out(), Some(false));
-    assert!(claude.close(soon()).await);
-}
-
-/// A sign-in kept only in `.claude.json`, as the legacy Console API key is, which the file check
-/// doesn't name, still leaves the erase unconfirmed: the profile asked for one.
-#[cfg(windows)]
-#[tokio::test]
-async fn an_erase_after_a_sign_in_kumochi_cant_see_is_unconfirmed() {
+async fn disconnect_removes_the_owned_claude_json() {
     let base = Base::new("erase-hidden-sign-in");
     let mut claude = signed_out(&base, "hidden").await;
     claude.op(ConnectionOp::ConnectClaudeCode);
     settle(&mut claude).await;
     assert_eq!(claude.view(), READY);
-    assert!(claude.disconnect_for_erase());
-    settle(&mut claude).await;
-    assert_eq!(claude.erase_signed_out(), Some(false));
-    assert!(claude.close(soon()).await);
-}
-
-/// Disconnect deletes the folder but not the record that a sign-in was asked for.
-#[cfg(windows)]
-#[tokio::test]
-async fn a_sign_in_request_outlives_a_disconnect() {
-    let base = Base::new("sign-in-outlives-disconnect");
-    let mut claude = signed_out(&base, "hidden").await;
-    claude.op(ConnectionOp::ConnectClaudeCode);
-    settle(&mut claude).await;
-    assert_eq!(claude.view(), READY);
+    let sign_in = base.owned().join("config/.claude.json");
+    assert!(sign_in.exists());
     claude.op(ConnectionOp::DisconnectClaudeCode);
     settle(&mut claude).await;
-    assert_eq!(claude.view(), ClaudeCodeView::SignedOut { version: V });
-    assert!(claude.disconnect_for_erase());
-    settle(&mut claude).await;
-    assert_eq!(claude.erase_signed_out(), Some(false));
+    assert!(!sign_in.exists());
     assert!(claude.close(soon()).await);
 }
 
-/// A sign-in that Cancel ended before Claude Code saved anything still counts as asked for.
+/// Disconnect does not end a sign-in outside the local folder. The fake always reports signed in.
 #[cfg(windows)]
 #[tokio::test]
-async fn an_erase_after_a_cancelled_sign_in_is_unconfirmed() {
-    let base = Base::new("erase-after-cancel");
-    let mut claude = signed_out(&base, "loginhang").await;
-    claude.op(ConnectionOp::ConnectClaudeCode);
-    started(&base, "auth login").await;
-    claude.op(ConnectionOp::CancelClaudeSignIn);
-    settle(&mut claude).await;
-    assert_eq!(claude.view(), ClaudeCodeView::SignedOut { version: V });
-    assert!(claude.disconnect_for_erase());
-    settle(&mut claude).await;
-    assert_eq!(claude.erase_signed_out(), Some(false));
-    assert!(claude.close(soon()).await);
-}
-
-/// When the sign-in can't be recorded, `auth login` never runs.
-#[cfg(windows)]
-#[tokio::test]
-async fn a_sign_in_that_cant_be_recorded_never_runs() {
-    let base = Base::new("sign-in-unrecorded");
-    let mut claude = signed_out(&base, "hidden").await;
-    std::fs::create_dir(base.0.join("claude-code.sign-in")).expect("a folder at the record");
-    claude.op(ConnectionOp::ConnectClaudeCode);
-    settle(&mut claude).await;
-    assert_eq!(claude.view(), ClaudeCodeView::Failed);
-    assert_eq!(base.calls(), FOUND);
-    assert!(claude.close(soon()).await);
-}
-
-/// A sign-in Status finds without this profile's own Connect, as one Credential Manager kept from
-/// an earlier profile at the same path would, is recorded too: it outlives Disconnect, and the
-/// erase stays unconfirmed. The `in` fake is signed in whatever the folder holds.
-#[cfg(windows)]
-#[tokio::test]
-async fn an_erase_after_a_sign_in_found_without_connect_is_unconfirmed() {
+async fn disconnect_does_not_end_an_external_sign_in() {
     let base = Base::new("erase-found-sign-in");
     let (host, _switches) = host(&base, "in");
     let mut claude = Claude::start(Lane::start(host).expect("lane"), SignInStore::FileWithDacl);
@@ -588,30 +572,14 @@ async fn an_erase_after_a_sign_in_found_without_connect_is_unconfirmed() {
     claude.op(ConnectionOp::DisconnectClaudeCode);
     settle(&mut claude).await;
     assert_eq!(claude.view(), READY);
-    assert!(claude.disconnect_for_erase());
-    settle(&mut claude).await;
-    assert_eq!(claude.erase_signed_out(), Some(false));
+    assert_eq!(base.calls(), [FOUND[0], FOUND[1], FOUND[0], FOUND[1]]);
     assert!(claude.close(soon()).await);
 }
 
-/// A sign-in Status finds is never used when it can't be recorded.
+/// Disconnect removes a copied profile store even if this profile never asked to sign in.
 #[cfg(windows)]
 #[tokio::test]
-async fn a_found_sign_in_that_cant_be_recorded_is_not_used() {
-    let base = Base::new("found-sign-in-unrecorded");
-    std::fs::create_dir(base.0.join("claude-code.sign-in")).expect("a folder at the record");
-    let (host, _switches) = host(&base, "in");
-    let mut claude = Claude::start(Lane::start(host).expect("lane"), SignInStore::FileWithDacl);
-    settle(&mut claude).await;
-    assert_eq!(claude.view(), ClaudeCodeView::Failed);
-    assert!(claude.close(soon()).await);
-}
-
-/// A profile store a copied config left, with no sign-in ever asked for, still leaves the erase
-/// unconfirmed.
-#[cfg(windows)]
-#[tokio::test]
-async fn an_erase_with_a_copied_profile_store_is_unconfirmed() {
+async fn disconnect_removes_a_copied_profile_store() {
     let base = Base::new("erase-copied-profile-store");
     {
         let _base = crate::platform::hold_chain(base.0.path()).unwrap();
@@ -625,26 +593,24 @@ async fn an_erase_with_a_copied_profile_store_is_unconfirmed() {
         .join("credentials");
     std::fs::create_dir_all(&credentials).expect("a copied profile store");
     let mut claude = signed_out(&base, "out").await;
-    assert!(claude.disconnect_for_erase());
+    claude.op(ConnectionOp::DisconnectClaudeCode);
     settle(&mut claude).await;
     assert!(!credentials.exists());
-    assert_eq!(claude.erase_signed_out(), Some(false));
     assert!(claude.close(soon()).await);
 }
 
-/// What a Disconnect found says nothing about a sign-in asked for after it.
+/// A user can sign in again after a local Disconnect.
 #[cfg(windows)]
 #[tokio::test]
-async fn a_sign_in_after_a_disconnect_clears_what_it_found() {
+async fn a_sign_in_after_disconnect_is_ready() {
     let base = Base::new("sign-in-after-disconnect");
     let mut claude = signed_out(&base, "out").await;
     claude.op(ConnectionOp::DisconnectClaudeCode);
     settle(&mut claude).await;
-    assert_eq!(claude.erase_signed_out(), Some(true));
+    assert_eq!(claude.view(), ClaudeCodeView::SignedOut { version: V });
     claude.op(ConnectionOp::ConnectClaudeCode);
     settle(&mut claude).await;
     assert_eq!(claude.view(), READY);
-    assert_eq!(claude.erase_signed_out(), Some(false));
     assert!(claude.close(soon()).await);
 }
 
@@ -802,42 +768,6 @@ async fn with_the_off_switch_only_a_marked_deletion_runs() {
     assert!(!left.exists());
     assert!(!base.marker().exists());
     assert_eq!(base.calls(), Vec::<String>::new());
-}
-
-/// An erase with Claude Code off still checks Kumochi's folder: no sign-in file confirms it.
-#[cfg(windows)]
-#[tokio::test]
-async fn an_erase_with_claude_code_off_and_no_sign_in_file_is_confirmed() {
-    let base = Base::new("erase-off-never-signed-in");
-    let (host, _switches) = host(&base, "out");
-    let mut claude = Claude::turned_off(Some(Lane::start(host).expect("lane")));
-    settle(&mut claude).await;
-    assert!(claude.disconnect_for_erase());
-    settle(&mut claude).await;
-    assert_eq!(claude.view(), ClaudeCodeView::TurnedOff);
-    assert_eq!(claude.erase_signed_out(), Some(true));
-    assert_eq!(base.calls(), Vec::<String>::new());
-    assert!(claude.close(soon()).await);
-}
-
-/// With Claude Code off, a sign-in file in Kumochi's folder is deleted and stays unconfirmed.
-#[cfg(windows)]
-#[tokio::test]
-async fn an_erase_with_claude_code_off_and_a_sign_in_file_is_unconfirmed() {
-    let base = Base::new("erase-off-signed-in");
-    let config = base.owned().join("config");
-    std::fs::create_dir_all(&config).expect("the folder");
-    let credential = config.join(".credentials.json");
-    std::fs::write(&credential, b"").expect("a sign-in file");
-    let (host, _switches) = host(&base, "in");
-    let mut claude = Claude::turned_off(Some(Lane::start(host).expect("lane")));
-    settle(&mut claude).await;
-    assert!(claude.disconnect_for_erase());
-    settle(&mut claude).await;
-    assert!(!credential.exists());
-    assert_eq!(claude.erase_signed_out(), Some(false));
-    assert_eq!(base.calls(), Vec::<String>::new());
-    assert!(claude.close(soon()).await);
 }
 
 #[cfg(windows)]

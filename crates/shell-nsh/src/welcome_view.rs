@@ -321,7 +321,7 @@ fn navigation(
                 });
             })
             .element_ref(&next)
-            .accessibility_hint(notice.map(|notice| strings.get(receipt_text(notice)).into()))
+            .accessibility_hint(notice.map(|_| strings.get(Text::EraseComplete).into()))
             .on_layout(move |_: &Bounds<Points>| {
                 if step.field().is_none() && !focused.get_untracked() {
                     focused.set(true);
@@ -365,14 +365,6 @@ fn progress_dots(
     )
 }
 
-fn receipt_text(notice: Notice) -> Text {
-    if notice.remote_confirmed {
-        Text::EraseComplete
-    } else {
-        Text::EraseCompleteUnconfirmed
-    }
-}
-
 fn language(strings: &Strings, notice: Option<Notice>, open: Rc<Cell<bool>>) -> impl IntoElement {
     let label = strings.get(Text::OnboardingLanguage);
     let english = strings.get(Text::OnboardingEnglish);
@@ -380,7 +372,7 @@ fn language(strings: &Strings, notice: Option<Notice>, open: Rc<Cell<bool>>) -> 
         view()
             .accessibility_live_region(|| LiveRegion::Polite)
             .gap(px(8.0))
-            .child(body(strings.get(receipt_text(notice))))
+            .child(body(strings.get(Text::EraseComplete)))
             .children((notice.others > 0).then(|| muted(strings.erase_others_left(notice.others))))
     });
     view()

@@ -700,6 +700,8 @@ texts! {
     GrantCheckAgain => "grant-check-again",
     GrantAskMacos => "grant-ask-macos",
     GrantHelperList => "grant-helper-list",
+    GrantHelperTile => "grant-helper-tile",
+    GrantDragApp => "grant-drag-app",
     GrantHelperSwitch => "grant-helper-switch",
     GrantHelperPassword => "grant-helper-password",
     // Delete everything
@@ -749,7 +751,6 @@ texts! {
     EraseMaintBusy => "erase-maint-busy",
     EraseOpening => "erase-opening",
     EraseComplete => "erase-complete",
-    EraseCompleteUnconfirmed => "erase-complete-unconfirmed",
     ClearChatTitle => "clear-chat-title",
     ClearChatOpen => "clear-chat-open",
     ClearChatHelp => "clear-chat-help",

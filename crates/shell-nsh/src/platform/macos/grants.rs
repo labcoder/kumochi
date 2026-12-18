@@ -18,7 +18,7 @@ use nsh_core::element::run_on_main_thread;
 use nsh_platform_macos::objc2::MainThreadMarker;
 use nsh_platform_macos::objc2::rc::autoreleasepool;
 
-use super::Mac;
+use super::{Mac, grant_tile};
 use crate::platform::{GrantReport, Grants, note_failure};
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -99,9 +99,14 @@ impl Grants for Mac {
         ATTEMPTS.serve(id, grant);
         let report = tell.clone();
         let job: Job = Box::new(move || {
+            let guide = if grant_tile::prepare() {
+                Guide::Tile
+            } else {
+                Guide::Switch
+            };
             let asked = carry_out(
                 &ATTEMPTS,
-                (id, grant, how),
+                (id, grant, how, guide),
                 keys::listen_access,
                 keys::request_listen,
                 privacy::open_input_monitoring,
@@ -588,7 +593,7 @@ fn seen(listen: ListenAccess) -> Seen {
 /// before the system call. None when the attempt was retired first: nothing is asked or told.
 fn carry_out(
     attempts: &Attempts,
-    (id, grant, how): (AttemptId, Grant, How),
+    (id, grant, how, guide): (AttemptId, Grant, How, Guide),
     read: impl FnOnce() -> ListenAccess,
     request: impl FnOnce(),
     open: impl FnOnce() -> bool,
@@ -602,7 +607,7 @@ fn carry_out(
     let listen = read();
     attempts
         .claim(id)
-        .then(|| keys_route(how, listen, request, open))
+        .then(|| keys_route(how, listen, guide, request, open))
 }
 
 /// Opens the attempt's link again, once for every Show pressed since the last reopen; whether it
@@ -618,23 +623,24 @@ fn reopen(attempts: &Attempts, id: AttemptId, open: impl FnOnce() -> bool) -> bo
     opened
 }
 
-/// macOS's alert while it can still show it, for the main button or Ask macOS instead; else
-/// Input Monitoring's list, where only the person can add or turn on Kumochi.
+/// Opens the list first with a tile. Ask macOS instead, or the main button without a tile, uses
+/// the alert while macOS can still show it.
 fn keys_route(
     how: How,
     listen: ListenAccess,
+    guide: Guide,
     request: impl FnOnce(),
     open: impl FnOnce() -> bool,
 ) -> Result<Route, Refused> {
+    if listen.unanswered && (how == How::Request || (how == How::Main && guide != Guide::Tile)) {
+        request();
+        return Ok(Route::Handed);
+    }
     match how {
-        How::Main | How::Request if listen.unanswered => {
-            request();
-            Ok(Route::Handed)
-        }
         How::Request => Err(Refused::Spent),
         How::Main | How::Settings => {
             if open() {
-                Ok(Route::Settings(Guide::List))
+                Ok(Route::Settings(guide))
             } else {
                 Err(Refused::Unopened)
             }
@@ -671,12 +677,14 @@ mod tests {
     fn route(
         how: How,
         listen: ListenAccess,
+        guide: Guide,
         opens: fn() -> bool,
     ) -> (Result<Route, Refused>, bool, bool) {
         let (requested, opened) = (Cell::new(false), Cell::new(false));
         let route = keys_route(
             how,
             listen,
+            guide,
             || requested.set(true),
             || {
                 opened.set(true);
@@ -692,22 +700,34 @@ mod tests {
     fn only_an_unanswered_grant_shows_the_alert_and_any_other_opens_the_list() {
         let list = (Ok(Route::Settings(Guide::List)), false, true);
         assert_eq!(
-            route(How::Main, UNANSWERED, || true),
+            route(How::Main, UNANSWERED, Guide::List, || true),
             (Ok(Route::Handed), true, false)
         );
-        assert_eq!(route(How::Main, ANSWERED, || true), list);
-        assert_eq!(route(How::Settings, UNANSWERED, || true), list);
+        assert_eq!(route(How::Main, ANSWERED, Guide::List, || true), list);
+        assert_eq!(route(How::Settings, UNANSWERED, Guide::List, || true), list);
+    }
+
+    #[test]
+    fn the_main_button_opens_settings_first_when_a_tile_is_available() {
+        assert_eq!(
+            route(How::Main, UNANSWERED, Guide::Tile, || true),
+            (Ok(Route::Settings(Guide::Tile)), false, true)
+        );
+        assert_eq!(
+            route(How::Settings, ANSWERED, Guide::Switch, || true),
+            (Ok(Route::Settings(Guide::Switch)), false, true)
+        );
     }
 
     /// Mutation: open the list for Ask macOS instead once macOS won't ask.
     #[test]
     fn ask_macos_instead_shows_the_alert_or_refuses_as_spent() {
         assert_eq!(
-            route(How::Request, UNANSWERED, || true),
+            route(How::Request, UNANSWERED, Guide::Tile, || true),
             (Ok(Route::Handed), true, false)
         );
         assert_eq!(
-            route(How::Request, ANSWERED, || true),
+            route(How::Request, ANSWERED, Guide::Tile, || true),
             (Err(Refused::Spent), false, false)
         );
     }
@@ -716,7 +736,7 @@ mod tests {
     #[test]
     fn a_link_that_did_not_open_is_refused() {
         assert_eq!(
-            route(How::Settings, ANSWERED, || false),
+            route(How::Settings, ANSWERED, Guide::Tile, || false),
             (Err(Refused::Unopened), false, true)
         );
     }
@@ -995,7 +1015,7 @@ mod tests {
         let calls = RefCell::new(Calls::default());
         let asked = carry_out(
             attempts,
-            (id, Grant::Keys, How::Main),
+            (id, Grant::Keys, How::Main, Guide::Switch),
             || {
                 calls.borrow_mut().read = true;
                 during_read();

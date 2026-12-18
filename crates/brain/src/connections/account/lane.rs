@@ -22,8 +22,6 @@ use crate::connections::vault::SaveResult;
 #[derive(Debug)]
 pub(super) enum Lane {
     Free,
-    /// An erase is revoking a held set without another save.
-    RevokingHeld,
     /// The pending flag is being written; the code isn't sent yet.
     Starting {
         attempt: u64,
@@ -367,10 +365,6 @@ impl AccountState {
     pub(super) fn pump(&mut self, effects: &mut Vec<Effect>) {
         if let Lane::Owning { held, .. } = &mut self.lane
             && held.is_some_and(|at| at != self.attempt)
-            && !self
-                .leaving
-                .as_ref()
-                .is_some_and(super::sign_out::Leaving::taking_held)
         {
             *held = None;
             self.jobs.push_back(Queued::Save);
@@ -427,7 +421,7 @@ impl AccountState {
                 }
             }
         }
-        self.settle(effects);
+        self.settle();
         self.dispatch(effects);
     }
 
@@ -546,9 +540,18 @@ impl AccountState {
         matches!(self.lane, Lane::Owning { held: Some(_), .. })
     }
 
+    /// A recorded erase invalidates pending sign-in and drops an unsaved set in memory rather
+    /// than saving or revoking it.
+    pub(crate) fn retire_sign_in_after_erase(&mut self) {
+        if self.held() {
+            self.lane = Lane::Free;
+        }
+        self.cancel_attempt();
+    }
+
     pub(super) fn lane_attempt(&self) -> Option<u64> {
         match &self.lane {
-            Lane::Free | Lane::RevokingHeld | Lane::Refreshing { .. } => None,
+            Lane::Free | Lane::Refreshing { .. } => None,
             Lane::Starting { attempt, .. }
             | Lane::Outstanding { attempt, .. }
             | Lane::Owning { attempt, .. } => Some(*attempt),
