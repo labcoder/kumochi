@@ -185,7 +185,9 @@ The [optional Dev speech fixture](mac-dev-bundle.md#dormant-speech-leaf-check) w
 actual driver, takes the one commit claim and consumes it into a fresh `LeafLaunch`. It uses
 the same helpers gate and job restricted to its own image, but only takes a new lock file
 under a private, held scratch folder. It never opens the profile, inherited shell pair or
-credential store. The executable takes fd 3 only; the platform retains the seat while serving
+credential store. The fixture refuses any further job launch before starting the supervisor
+loop, and pins the unload to the original generation; shipping supervisors still recover as
+before. The executable takes fd 3 only; the platform retains the seat while serving
 the single framed reply, and the inherited lock stays on fd 4. Success requires both a typed
 reply and a confirmed reap after the gate stops. The real-pair test separately compares the
 greeting's reserved incarnation to the launch returned by the normal root.

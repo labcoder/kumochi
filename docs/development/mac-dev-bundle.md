@@ -42,8 +42,12 @@ cargo test --locked --offline -p kumochi-brain --features speech-leaf-fixture --
   --ignored --exact speech_fixture_signed_nested_brain_round_trip --nocapture
 ```
 
-The test starts the brain headless with an empty environment, waits at most 15 seconds and
-requires `Unloaded; reaped; start-to-admitted-us=<micros>`. The interval starts just before
+The test starts the brain headless with an empty environment in a private process group. It
+requires a zero exit and `Unloaded; reaped; start-to-admitted-us=<micros>` before 15 seconds.
+On failure it stops the owned group before reaping its leader; cleanup has a further two
+seconds. The nested leaf stays in that group, so a stopped leaf is covered by that fallback
+even when its own parent watch cannot run.
+The interval starts just before
 the shared supervisor spawns and ends when admission and supervisor start return. Record
 the first run of that signed artifact before warm repeats: this bounds the signing check
 from above, but is not a measurement of `SecCodeCheckValidity` alone. Compare it with the

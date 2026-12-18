@@ -1,6 +1,9 @@
 //! The unsupported executable modes must refuse before reaching app data.
 #![cfg(not(windows))]
 
+#[cfg(speech_leaf_fixture)]
+#[path = "../../../tests/support/mac_group.rs"]
+mod mac_group;
 #[path = "../../../tests/support/scratch.rs"]
 #[expect(
     clippy::print_stderr,
@@ -110,12 +113,8 @@ fn native_executable_modes_refuse_without_touching_app_data() {
         69
     };
     let dir = scratch::dir("unsupported-entry");
-    let (speech, extra) =
-        if cfg!(speech_leaf_fixture) && ProductIdentity::ACTIVE == ProductIdentity::DEV {
-            (76, 64)
-        } else {
-            (69, 69)
-        };
+    let speech = if cfg!(speech_leaf_fixture) { bare } else { 69 };
+    let extra = if cfg!(speech_leaf_fixture) { 64 } else { 69 };
     for (args, code) in [
         (&[][..], 69),
         (&[MCP_BRIDGE, "0123456789abcdef0123456789abcdef"], 69),
@@ -173,13 +172,22 @@ fn speech_fixture_refuses_the_real_leaf_under_a_foreign_parent() {
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
 
+    use kumochi_protocol::constants::ProductIdentity;
+
     let scratch = scratch::dir("speech-fixture-refusal");
     std::fs::set_permissions(scratch.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    kumochi_brain::platform::speech_fixture::check_foreign_parent(
+    let checked = kumochi_brain::platform::speech_fixture::check_foreign_parent(
         Path::new(env!("CARGO_BIN_EXE_kumochid")),
         &scratch.canonicalize().unwrap(),
-    )
-    .expect("the leaf challenged, received its grant, refused with no ACK or framing, and reaped with 76");
+    );
+    if ProductIdentity::ACTIVE == ProductIdentity::DEV {
+        checked.expect("the leaf challenged, received its grant, refused with no ACK or framing, and reaped with 76");
+    } else {
+        assert_eq!(
+            checked.expect_err("the fixture requires Dev").kind(),
+            std::io::ErrorKind::Unsupported,
+        );
+    }
 }
 
 #[cfg(speech_leaf_fixture)]
@@ -188,6 +196,7 @@ fn speech_fixture_refuses_the_real_leaf_under_a_foreign_parent() {
 fn speech_fixture_signed_nested_brain_round_trip() {
     use std::path::PathBuf;
     use std::process::Stdio;
+    use std::time::{Duration, Instant};
 
     use kumochi_brain::platform::speech_fixture::CHECK_ARG;
     use kumochi_protocol::constants::BRAIN_HELPER;
@@ -198,35 +207,112 @@ fn speech_fixture_signed_nested_brain_round_trip() {
         PathBuf::from(std::env::var_os("SIGNED_SPEECH_FIXTURE_SCRATCH").expect("private scratch"));
     assert!(brain.is_absolute());
     assert!(brain.ends_with(PathBuf::from("Contents").join(BRAIN_HELPER)));
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "runs only the commissioned headless signed fixture"
-    )]
-    let mut child = Command::new(brain)
+    let mut command = Command::new(brain);
+    command
         .arg(CHECK_ARG)
         .arg(&scratch)
         .current_dir(&scratch)
         .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start the signed fixture");
-    assert_eq!(
-        wait_for_fixture(&mut child, std::time::Duration::from_secs(15)).code(),
-        Some(0)
+        .stderr(Stdio::piped());
+    let by = Instant::now() + Duration::from_secs(15);
+    let (mut group, stdout, stderr) =
+        mac_group::Group::spawn(&mut command).expect("start the signed fixture");
+    let micros = group
+        .finish(by, || {
+            signed_receipt(stdout.expect("stdout"), stderr.expect("stderr"))
+        })
+        .expect("timely fixture receipt and owned-group cleanup");
+    println!("Unloaded; reaped; start-to-admitted-us={micros}");
+}
+
+#[cfg(speech_leaf_fixture)]
+#[test]
+fn speech_fixture_deadline_stops_and_reaps_the_live_driver() {
+    use std::time::Instant;
+
+    use rustix::io::Errno;
+    use rustix::process::{WaitId, WaitIdOptions, waitid};
+
+    let (mut group, _, _) = mac_group::Group::spawn(Command::new("/bin/sleep").arg("30"))
+        .expect("unsigned driver stand-in");
+    let id = group.id();
+    let deadline = group
+        .finish(Instant::now(), || Ok(()))
+        .expect_err("the deadline has already passed");
+    assert_eq!(deadline.kind(), std::io::ErrorKind::TimedOut);
+    assert!(
+        matches!(
+            waitid(
+                WaitId::Pid(id),
+                WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG
+            ),
+            Err(Errno::CHILD)
+        ),
+        "the test's own leader has been reaped"
     );
-    let output = child
-        .wait_with_output()
-        .expect("read the fixture's receipt");
-    assert_eq!(output.stderr.len(), 0, "fixture wrote to stderr");
-    let receipt = std::str::from_utf8(&output.stdout).expect("fixture receipt");
-    let micros: u128 = receipt
-        .strip_prefix("Unloaded; reaped; start-to-admitted-us=")
+}
+
+#[cfg(speech_leaf_fixture)]
+#[test]
+fn speech_fixture_accepts_a_timely_zero_only_with_its_receipt() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    for (script, expected) in [
+        (
+            "printf 'Unloaded; reaped; start-to-admitted-us=42\\n'",
+            Ok(42),
+        ),
+        ("exit 0", Err(std::io::ErrorKind::InvalidData)),
+    ] {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", script])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let (mut group, stdout, stderr) = mac_group::Group::spawn(&mut command).unwrap();
+        let by = Instant::now() + Duration::from_secs(5);
+        let micros = group.finish(by, || signed_receipt(stdout.unwrap(), stderr.unwrap()));
+        assert_eq!(micros.map_err(|error| error.kind()), expected);
+    }
+}
+
+#[cfg(speech_leaf_fixture)]
+fn signed_receipt(
+    stdout: std::process::ChildStdout,
+    stderr: std::process::ChildStderr,
+) -> std::io::Result<u128> {
+    use std::io::ErrorKind::InvalidData;
+
+    if !receipt_bytes(stderr)?.is_empty() {
+        return Err(InvalidData.into());
+    }
+    let output = receipt_bytes(stdout)?;
+    std::str::from_utf8(&output)
+        .ok()
+        .and_then(|receipt| receipt.strip_prefix("Unloaded; reaped; start-to-admitted-us="))
         .and_then(|receipt| receipt.strip_suffix('\n'))
-        .expect("typed unload and confirmed reap")
-        .parse()
-        .expect("admission interval in microseconds");
-    assert!(micros > 0);
-    print!("{receipt}");
+        .and_then(|number| number.parse().ok())
+        .filter(|number| *number > 0)
+        .ok_or_else(|| InvalidData.into())
+}
+
+#[cfg(speech_leaf_fixture)]
+fn receipt_bytes(pipe: impl std::io::Read + std::os::fd::AsFd) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+
+    const CAP: u64 = 128;
+    let flags = fcntl_getfl(&pipe)?;
+    fcntl_setfl(&pipe, flags | OFlags::NONBLOCK)?;
+    let mut bytes = Vec::new();
+    let mut pipe = pipe.take(CAP);
+    pipe.read_to_end(&mut bytes)?;
+    if pipe.limit() == 0 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(bytes)
 }

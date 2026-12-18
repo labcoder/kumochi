@@ -64,6 +64,14 @@ impl SpeechSupervisor {
         Self::with_deadlines(exe, jobs, DEADLINES)
     }
 
+    #[cfg(speech_leaf_fixture)]
+    pub(crate) fn start_once(exe: PathBuf, job: Arc<Job>) -> io::Result<SpeechHandle> {
+        Ok(SpeechHandle {
+            inner: supervise::start_once::<Speech>(exe, job)?,
+            deadlines: DEADLINES,
+        })
+    }
+
     /// Starts with injected budgets so fixtures don't race the product's.
     ///
     /// # Errors

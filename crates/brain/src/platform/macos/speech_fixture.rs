@@ -64,7 +64,7 @@ pub fn check(scratch: &Path) -> Result<Duration, ParentBoundError> {
             let (send, started) = oneshot::channel();
             gate.when_open(Box::new(move |job| {
                 let before = Instant::now();
-                let speech = SpeechSupervisor::start(image, job);
+                let speech = SpeechSupervisor::start_once(image, job);
                 send.send(speech.map(|speech| (speech, before.elapsed())))
                     .ok();
             }));
@@ -75,9 +75,10 @@ pub fn check(scratch: &Path) -> Result<Duration, ParentBoundError> {
                     .map_err(|_| Incomplete)?
                     .map_err(|_| Incomplete)?
                     .map_err(|_| Incomplete)?;
-                if speech.unload_generation().await.map_err(|_| Incomplete)? != Generation(0) {
-                    return Err(Incomplete);
-                }
+                speech
+                    .unload_owned(Generation(0))
+                    .await
+                    .map_err(|_| Incomplete)?;
                 Ok(elapsed)
             };
             let mut loss = shell.loss();
@@ -108,6 +109,9 @@ pub fn check_foreign_parent(image: &Path, scratch: &Path) -> io::Result<()> {
     use crate::SPEECH_WORKER;
     use crate::platform::{Job, admit_helpers};
 
+    if !admits_parent_bound(ProductIdentity::ACTIVE) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
     let shell = ShellProcess::arm_parent().map_err(io::Error::other)?;
     let launch = claim(&shell).map_err(|_| io::ErrorKind::PermissionDenied)?;
     let job = admit_helpers(scratch_lock(scratch)?, image.to_owned(), launch)
