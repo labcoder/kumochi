@@ -195,10 +195,12 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
     let capable = "With screen sharing on, releasing the default talk shortcut can send one screenshot of the display under your pointer with your words to your selected model, if it supports screenshots. If you use Claude Code, its local process handles the image and may keep a copy. The image isn’t saved in chat history.";
     let save_only = "The shortcut can’t take or send screenshots in this session. The setting saves your choice, which may apply after a restart.";
     for (drawing, counter, expected) in [
-        (false, false, save_only),
-        (false, true, save_only),
-        (true, false, save_only),
-        (true, true, capable),
+        (false, Some(false), save_only),
+        (false, Some(true), save_only),
+        (true, Some(false), save_only),
+        (true, Some(true), capable),
+        #[cfg(target_os = "macos")]
+        (true, None, save_only),
     ] {
         let (link, heard) = recording();
         let mut shell = if drawing {
@@ -210,7 +212,11 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
         } else {
             Shell::new(link)
         };
-        shell.counter = counter.then_some::<fn() -> i64>(|| 0);
+        if let Some(counter) = counter {
+            shell.counter = counter.then_some::<fn() -> i64>(|| 0);
+        } else {
+            assert!(<crate::platform::Os as crate::platform::Watch>::INPUT_COUNTER.is_some());
+        }
         shell.show(Page::Welcome(Welcome::Shortcut));
         shell.erase_screen();
         SCREEN.set(Some(shell.screen));
@@ -234,7 +240,7 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
         assert_eq!(
             copy,
             [expected, expected],
-            "drawing={drawing}, counter={counter}"
+            "drawing={drawing}, counter={counter:?}"
         );
         assert!(texts.contains(&"You can turn screen sharing off in Settings → Privacy."));
         assert!(!texts.iter().any(|text| text.contains("Try it here")));
