@@ -208,3 +208,51 @@ fn a_successor_that_never_shows_a_mark_ends_the_watch() {
     assert!(watch.gone(FIRST));
     assert_eq!(watch.state, State::Idle);
 }
+
+#[test]
+fn a_click_invalidates_until_first_activation_then_keeps_shown_and_passing_marks() {
+    let now = Instant::now();
+    let mut watch = Watch::default();
+    watch.released(AFTER, now);
+    watch.named(HOLD, now);
+    assert!(watch.listening());
+    assert!(!watch.clicked());
+    assert!(!watch.listening());
+    assert!(!watch.marked(FIRST, HOLD));
+    assert_eq!(watch.skipped(), Some(HOLD));
+
+    // Unactivated Showing clears on click.
+    let mut watch = showing();
+    assert!(watch.clicked());
+    assert_eq!(watch.state, State::Idle);
+    assert!(!watch.listening());
+
+    // Activated Showing keeps marks across clicks.
+    let mut watch = showing();
+    watch.activate(FIRST);
+    assert!(!watch.clicked());
+    assert!(watch.shows(FIRST));
+    assert!(watch.listening());
+
+    // Unactivated Passing loses the watch on click.
+    let mut watch = passing();
+    assert!(!watch.clicked());
+    assert_eq!(watch.state, State::Idle);
+    assert!(!watch.listening());
+    assert!(!watch.marked(THIRD, HOLD));
+
+    // Activated Passing preserves first-activation state through handoff.
+    let mut watch = showing();
+    watch.activate(FIRST);
+    assert!(watch.replaced(&[FIRST], THIRD));
+    assert!(!watch.clicked());
+    assert!(watch.listening());
+    assert!(watch.marked(THIRD, HOLD));
+    assert!(watch.shows(THIRD));
+    assert!(!watch.clicked());
+    assert!(watch.shows(THIRD));
+
+    // A new arm resets first-activation state.
+    watch.released(HOLD, now);
+    assert!(!watch.activated());
+}

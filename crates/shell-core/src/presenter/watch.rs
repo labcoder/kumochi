@@ -43,6 +43,9 @@ enum State {
 #[derive(Debug, Default)]
 pub(super) struct Watch {
     state: State,
+    /// Whether any screen scene in this watch lifetime has committed its first activation.
+    /// Preserved across successor handoff (`Passing`) and reset on a new arm (`released`).
+    activated: bool,
     /// The run whose marks were skipped because the screen changed first, until the next
     /// release.
     skipped: Option<RunId>,
@@ -58,6 +61,7 @@ impl Watch {
             changed: false,
             until: now + UNNAMED_KEPT,
         };
+        self.activated = false;
         self.skipped = None;
     }
 
@@ -74,6 +78,7 @@ impl Watch {
         {
             if now >= until {
                 self.state = State::Idle;
+                self.activated = false;
             } else if named > after {
                 self.state = State::Expecting {
                     after,
@@ -89,6 +94,7 @@ impl Watch {
     pub(super) fn dropped(&mut self) {
         if matches!(self.state, State::Expecting { .. }) {
             self.state = State::Idle;
+            self.activated = false;
         }
     }
 
@@ -103,14 +109,39 @@ impl Watch {
             }
             State::Showing { .. } => {
                 self.state = State::Idle;
+                self.activated = false;
                 true
             }
             State::Passing { .. } => {
                 self.state = State::Idle;
+                self.activated = false;
                 false
             }
             State::Idle => false,
         }
+    }
+
+    /// A mouse button clicked in another window under `KeepShownMarksOnClick`: invalidates
+    /// the watch (including unactivated `Showing` and `Passing`) until the first activation
+    /// commits, then keeps activated marks and their successor handoff up across clicks.
+    pub(super) fn clicked(&mut self) -> bool {
+        if self.activated {
+            false
+        } else {
+            self.changed()
+        }
+    }
+
+    /// Records that `scene`'s first activation has committed in this watch lifetime.
+    pub(super) fn activate(&mut self, scene: SceneId) {
+        if self.shows(scene) {
+            self.activated = true;
+        }
+    }
+
+    /// Whether any screen scene in this watch lifetime has committed its first activation.
+    pub(super) fn activated(&self) -> bool {
+        self.activated
     }
 
     /// A screen scene's first mark, from `run`. True when it is shown, and every other screen
@@ -170,6 +201,9 @@ impl Watch {
             },
             state => state,
         };
+        if matches!(self.state, State::Idle) {
+            self.activated = false;
+        }
     }
 
     /// Ends a watch whose limit has passed: a shown scene's, or an unnamed release's. True when
@@ -191,6 +225,7 @@ impl Watch {
             return false;
         }
         self.state = State::Idle;
+        self.activated = false;
         shown
     }
 
@@ -217,6 +252,7 @@ impl Watch {
         let shown = self.shows(scene);
         if shown || matches!(self.state, State::Passing { successor, .. } if successor == scene) {
             self.state = State::Idle;
+            self.activated = false;
         }
         shown
     }

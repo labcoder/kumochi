@@ -220,7 +220,7 @@ impl Presenter {
         } else {
             None
         };
-        match self.consume_ready(id, index, now, time, 0) {
+        match self.consume_ready_into(id, index, now, time, 0, out) {
             Ok(consumed) => {
                 if let (Some(at), Some(observe)) = (onset, self.draw_timing.as_mut()) {
                     observe(DrawTiming::Onset { key, at });
@@ -265,7 +265,8 @@ impl Presenter {
                 }
                 out.effects.extend(effects);
             }
-            Err(ConsumeError::Busy) => {}
+            Err(ConsumeError::Busy | ConsumeError::Cleared) => {}
+            Err(ConsumeError::Broken(broken)) => return Err(broken),
             Err(ConsumeError::Residency) => {
                 self.fail(id, run, index, SceneFailure::Residency, now, out)?;
             }

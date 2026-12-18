@@ -6,7 +6,7 @@ use std::sync::Arc;
 use async_channel::Sender;
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use kumochi_shell_core::platform::presence;
-use kumochi_shell_core::platform::screen_watch::{Changed, ScreenSources, Sources};
+use kumochi_shell_core::platform::screen_watch::{Changed, MouseTriggers, ScreenSources, Sources};
 use windows::Win32::UI::WindowsAndMessaging::{WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY};
 
 use super::binding;
@@ -54,9 +54,12 @@ pub(super) fn prepare(route: &Sender<NativeEvent>) {
     SOURCES.with_borrow_mut(|sources| {
         sources.get_or_insert_with(|| {
             let route = route.clone();
-            ScreenSources::new(Arc::new(move || {
-                route.try_send(NativeEvent::ScreenWoke).ok();
-            }))
+            ScreenSources::with_triggers(
+                Arc::new(move || {
+                    route.try_send(NativeEvent::ScreenWoke).ok();
+                }),
+                MouseTriggers::KeepShownMarksOnClick,
+            )
         });
     });
 }
