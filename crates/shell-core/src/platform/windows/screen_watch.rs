@@ -1,7 +1,8 @@
 //! The screen watch's Windows sources: what may have changed the screen since a hold's
-//! release. Each sets the watch's one bit and wakes the UI for it: at most once from this
-//! thread's half while the watch listens, and at most once from the mouse thread for each
-//! arm. Which key it was, where the pointer was and which window came forward stay in this
+//! release. Each sets the watch's bit and wakes the UI for it: at most once from this
+//! thread's half while the watch listens, and at most once per trigger class (one in GPUI, or
+//! one click and one wheel under `KeepShownMarksOnClick`) from the mouse thread for each arm.
+//! Which key it was, where the pointer was and which window came forward stay in this
 //! module.
 //!
 //! Keys, the window in front, the session and the display are heard on the UI thread: by the

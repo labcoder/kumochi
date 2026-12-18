@@ -4,7 +4,7 @@
 //! shell".
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 #[cfg(windows)]
 pub use super::windows::screen_watch::{ScreenSources, changed, heard};
@@ -13,35 +13,58 @@ pub use super::windows::screen_watch::{ScreenSources, changed, heard};
 pub use super::windows::screen_watch::{arm, disarm};
 use crate::input::TalkHeld;
 
-/// The watch's one bit: something may have changed the screen. Which key went down, where the
-/// pointer was and which window came forward never reach it.
+const CHANGED_BIT: u8 = 1 << 0;
+const CLICKED_BIT: u8 = 1 << 1;
+
+/// The watch's change bits: something may have changed the screen, or a mouse button clicked
+/// while `NativeShell` keeps shown marks up. Which key went down, where the pointer was and which
+/// window came forward never reach it.
 #[derive(Clone, Debug, Default)]
-pub struct Changed(Arc<AtomicBool>);
+pub struct Changed(Arc<AtomicU8>);
 
 impl Changed {
     /// A source saw one of its events. True when this set the bit, so a source wakes the UI
     /// once for a change and not for every event after it. A fixed amount of work and no
     /// allocation, so an input handler may call it.
     pub fn set(&self) -> bool {
-        !self.0.swap(true, Ordering::AcqRel)
+        self.0.fetch_or(CHANGED_BIT, Ordering::AcqRel) & CHANGED_BIT == 0
     }
 
-    /// Whether this generation changed, without consuming the evidence.
+    /// A mouse button went down in another process's window under
+    /// `MouseTriggers::KeepShownMarksOnClick`. Invalidates pending capture and expecting watches,
+    /// without dismissing marks that are already shown.
+    #[cfg_attr(
+        not(any(windows, test)),
+        expect(dead_code, reason = "called by Windows mouse source and tests")
+    )]
+    pub(crate) fn set_click(&self) -> bool {
+        self.0.fetch_or(CLICKED_BIT, Ordering::AcqRel) & CLICKED_BIT == 0
+    }
+
+    /// Whether this generation changed (or saw a click), without consuming the evidence.
     pub fn is_set(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.load(Ordering::Acquire) != 0
     }
 
-    /// Reads the bit and clears it. A clear bit is only read, so the frame that finds nothing
-    /// changed writes nothing.
+    /// Reads the change bit and clears it without touching the click bit. A clear bit is only
+    /// read, so the frame that finds nothing changed writes nothing.
     pub(crate) fn take(&self) -> bool {
-        self.is_set() && self.0.swap(false, Ordering::AcqRel)
+        self.0.load(Ordering::Acquire) & CHANGED_BIT != 0
+            && self.0.fetch_and(!CHANGED_BIT, Ordering::AcqRel) & CHANGED_BIT != 0
     }
 
-    /// Clears the bit as the presenter's read does, so a source's tests can stand where the
+    /// Reads the click bit and clears it without touching the change bit.
+    pub(crate) fn take_click(&self) -> bool {
+        self.0.load(Ordering::Acquire) & CLICKED_BIT != 0
+            && self.0.fetch_and(!CLICKED_BIT, Ordering::AcqRel) & CLICKED_BIT != 0
+    }
+
+    /// Clears both bits as the presenter's read does, so a source's tests can stand where the
     /// presenter has read it.
     #[cfg(any(test, feature = "test-support"))]
     pub fn clear(&self) {
         self.take();
+        self.take_click();
     }
 }
 
@@ -51,12 +74,25 @@ impl Changed {
 /// while the watch's state is borrowed, so it must only queue and never call back into the watch.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
+/// How mouse button clicks in another process's window affect an armed screen watch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MouseTriggers {
+    /// Mouse button presses and wheel turns dismiss both pending capture and displayed marks.
+    #[default]
+    ButtonsAndWheel,
+    /// Mouse button clicks invalidate pending capture, while displayed marks stay up until a
+    /// wheel turn, key press, foreground or display change, Esc, next hold, or timeout.
+    KeepShownMarksOnClick,
+}
+
 /// The platform's event sources, held only while a watch listens. Between `start` and `stop`
 /// each of these sets the bit, and nothing else does:
 ///
 /// - a key going down while the foreground window belongs to another process;
-/// - a mouse button going down, or the wheel turning (never a pointer move: the user is likely
-///   moving towards the thing);
+/// - the wheel turning, or a mouse button going down (under
+///   `MouseTriggers::KeepShownMarksOnClick`, button clicks invalidate pending capture without
+///   dismissing displayed marks; never a pointer move: the user is likely moving towards the
+///   thing);
 /// - another process's window coming to the front;
 /// - the session locking, the desktop switching, or the computer suspending;
 /// - the display's resolution, scaling or arrangement changing.

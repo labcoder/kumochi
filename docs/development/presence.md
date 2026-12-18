@@ -1087,8 +1087,9 @@ Every source does one thing: it sets the watch's bit and calls the wake, which c
 The call allocates nothing; what the wake queues is the shell's, and the GPUI shell's queues a
 `PresenceEvent::ScreenWoke`, which may allocate. The keys, the window in front and the proxy's
 messages queue at most one wake while a watch listens, because the presenter's read of a set
-bit ends the watch. The mouse thread queues at most one for each arm, however often its bit is
-read and set again, and that one can arrive after the watch has stopped. The event loop
+bit ends the watch. The mouse thread queues at most one wake per arm in GPUI, or at most one click wake and one
+wheel wake per arm under NativeShell's `KeepShownMarksOnClick`, however often its bit is read
+and set again, and a queued wake can arrive after the watch has stopped. The event loop
 answers with `Presenter::source_woke`. Which key it was, where the pointer was and which
 window came forward stay inside the module and are never logged. An answer a source can't get
 counts as a change: a record that can't be read, a window that can't be named.
@@ -1099,7 +1100,7 @@ counts as a change: a record that can't be read, a window that can't be named.
 | Lock, desktop switch, suspend, lost keys | The same adapter's `Reset` | Always; inert unless armed | Always |
 | Display and scaling | `WM_DISPLAYCHANGE` on the proxy, `WM_DPICHANGED` on the overlay's subclass | Always; inert unless armed | Always |
 | Window in front | One `EVENT_SYSTEM_FOREGROUND` hook, out of context, so on the UI thread | `start` to `stop` | The window is another process's |
-| Mouse | Raw Input to a message-only window on the `screen-watch` thread | `start` to `stop` | A button goes down or the wheel turns while the window under the pointer is another process's. A move ends after one read and one mask |
+| Mouse | Raw Input to a message-only window on the `screen-watch` thread | `start` to `stop` | The wheel turns or a button goes down while the window under the pointer is another process's; under NativeShell's `MouseTriggers::KeepShownMarksOnClick`, button clicks still invalidate pending capture without dismissing marks that are already shown. A move ends after one read and one mask |
 
 - **The mouse thread** (`screen_watch/sources.rs`) is spawned once with the sources and lives
   as long as the process. A mouse can report thousands of times a second, and with its own

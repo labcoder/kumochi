@@ -352,6 +352,489 @@ fn the_stop_frontier_without_the_mark_keeps_the_other_scene_s_work() {
 }
 
 #[test]
+fn a_click_invalidates_pending_capture_while_keeping_shown_marks_until_wheel() {
+    let (mut presenter, now, log) = watched();
+    release(&mut presenter, AFTER, now);
+    presenter.screen_run(RUN, now);
+    assert!(presenter.screen_unchanged());
+
+    // A click while pending capture / expecting invalidates screen_unchanged immediately
+    // and skips the incoming marks.
+    let changed = log.borrow().bit.clone().expect("watch bit");
+    assert!(changed.set_click());
+    assert!(!presenter.screen_unchanged());
+    let effects = presenter.source_woke(now).expect("click wake");
+    assert!(effects.is_empty());
+    assert!(!presenter.screen_unchanged());
+    assert_eq!(counts(&log), (1, 1));
+    let effects = marked(&mut presenter, RUN, MARKS, now);
+    assert_eq!(controls(&effects), [&skipped(MARKS)]);
+    assert_eq!(presenter.marks_shown(), None);
+
+    // Once marks are activated and shown, a click keeps them up and keeps sources listening
+    // for wheel/key.
+    release(&mut presenter, RUN, now);
+    presenter.screen_run(OTHER, now);
+    let effects = marked(&mut presenter, OTHER, SECOND, now);
+    assert_eq!(controls(&effects).len(), 0);
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepared");
+    presenter.advance(GENERATION, now).expect("activation");
+    assert_eq!(presenter.marks_shown(), Some(OTHER));
+    let changed = log.borrow().bit.clone().expect("watch bit");
+    assert!(changed.set_click());
+    assert!(presenter.source_woke(now).expect("click wake").is_empty());
+    assert_eq!(presenter.marks_shown(), Some(OTHER));
+    assert_eq!(counts(&log), (2, 1), "sources still listen after click");
+
+    // A subsequent wheel / change clears the shown marks.
+    assert!(changed.set());
+    let effects = presenter.source_woke(now).expect("wheel wake");
+    assert_eq!(controls(&effects), [&cleared(&[SECOND])]);
+    assert_eq!(presenter.marks_shown(), None);
+    assert_eq!(counts(&log), (2, 2));
+}
+
+#[test]
+fn a_click_between_precheck_and_first_mark_judge_skips_the_mark() {
+    let (mut presenter, now, log) = watched();
+    release(&mut presenter, AFTER, now);
+    begin(&mut presenter, LIVE, now);
+    let canvas = DataToShell::SceneStepCommit {
+        run: AFTER,
+        scene: LIVE,
+        index: 0,
+        step: rect("a"),
+        speech: None,
+    };
+    let _busy = only_admission(arrive(&mut presenter, canvas, now).unwrap());
+    assert!(
+        arrive(&mut presenter, begin_frame(MARKS), now)
+            .unwrap()
+            .is_empty()
+    );
+    let mark = kumochi_scene::deferred::Deferred::new(mark_frame(RUN, MARKS), 0);
+    assert!(
+        presenter
+            .data_with_disposition(
+                GENERATION,
+                mark,
+                FRAME,
+                crate::runs::Registration::Unknown,
+                now
+            )
+            .unwrap()
+            .is_empty()
+    );
+    presenter.screen_run(RUN, now);
+
+    // Run the ordinary precheck while no click has arrived yet.
+    let mut out = super::super::Out::default();
+    presenter.check_marks(now, &mut out).expect("precheck");
+    assert!(out.finish().is_empty());
+
+    // A click arrives after precheck and before first-mark judgment while still Expecting.
+    let changed = log.borrow().bit.clone().expect("watch bit");
+    assert!(changed.set_click());
+
+    let mut out = super::super::Out::default();
+    presenter.judge(RUN, MARKS, crate::runs::RunDisposition::Live, &mut out);
+    let effects = out.finish();
+    assert_eq!(controls(&effects), [&skipped(MARKS)]);
+    assert_eq!(presenter.marks_owner(), None);
+    assert_eq!(presenter.marks_skipped(), Some(RUN));
+    assert_eq!(counts(&log), (1, 1));
+
+    // The queued click wake arrives afterwards and changes nothing.
+    assert!(presenter.source_woke(now).expect("late wake").is_empty());
+    assert_eq!(presenter.marks_owner(), None);
+    assert_eq!(counts(&log), (1, 1));
+}
+
+#[test]
+fn a_click_after_judge_before_step_0_activation_clears_unshown_mark() {
+    let (mut presenter, now, log) = watched();
+    release(&mut presenter, AFTER, now);
+    presenter.screen_run(RUN, now);
+    assert_eq!(
+        controls(&data(&mut presenter, begin_frame(MARKS), now).expect("begin")).len(),
+        0
+    );
+    let effects = data(
+        &mut presenter,
+        DataToShell::SceneStepCommit {
+            run: RUN,
+            scene: MARKS,
+            index: 0,
+            step: mark(),
+            speech: None,
+        },
+        now,
+    )
+    .expect("step 0 enters admission");
+    assert_eq!(controls(&effects).len(), 0);
+    assert_eq!(presenter.marks_owner(), Some((RUN, MARKS)));
+
+    // Step 0 is still in admission (`activated() == 0`), so it has not been presented yet.
+    // A click now must clear the unshown mark before it can ever activate.
+    let changed = log.borrow().bit.clone().expect("watch bit");
+    assert!(changed.set_click());
+    let effects = presenter.source_woke(now).expect("click while unshown");
+    assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+    assert_eq!(presenter.marks_owner(), None);
+    assert_eq!(counts(&log), (1, 1));
+}
+
+#[test]
+fn a_click_before_consumption_ready_retry_clears_unshown_mark() {
+    let (mut presenter, now, log) = watched();
+    release(&mut presenter, AFTER, now);
+    presenter.screen_run(RUN, now);
+    let step_0 = only_job(marked(&mut presenter, RUN, MARKS, now));
+    assert!(
+        presenter
+            .completed(step_0.run(&mut Shaper), now)
+            .expect("step 0 prepared")
+            .is_empty()
+    );
+    let step_1 = only_admission(arrive(&mut presenter, second_mark(MARKS), now).expect("step 1"));
+    assert!(
+        presenter
+            .advance(GENERATION, now)
+            .expect("busy on step 1")
+            .is_empty()
+    );
+    assert_eq!(presenter.scenes[&MARKS].pending_consumption, Some(0));
+    let effects = presenter
+        .completed(step_1.run(), now)
+        .expect("step 1 admitted");
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        super::super::Effect::ConsumptionReady {
+            scene: MARKS,
+            index: 0
+        }
+    )));
+
+    let changed = log.borrow().bit.clone().expect("watch bit");
+    assert!(changed.set_click());
+    let effects = presenter
+        .consumption_ready(GENERATION, MARKS, 0, now)
+        .expect("retry after click");
+    assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+    assert_eq!(presenter.marks_owner(), None);
+    assert_eq!(scene_ids(&presenter), []);
+    assert_eq!(counts(&log), (1, 1));
+    assert!(presenter.source_woke(now).expect("queued wake").is_empty());
+}
+
+#[test]
+fn a_canceled_first_activation_under_residency_pressure_preserves_frozen_retirement() {
+    use super::super::fixture::Charged;
+    use kumochi_scene::limits::MAX_RESIDENT_BYTES;
+
+    let (mut presenter, now, log) = watched();
+    begin(&mut presenter, LIVE, now);
+    let live_admission = only_admission(
+        arrive(
+            &mut presenter,
+            DataToShell::SceneStepCommit {
+                run: AFTER,
+                scene: LIVE,
+                index: 0,
+                step: rect("live"),
+                speech: None,
+            },
+            now,
+        )
+        .expect("live step"),
+    );
+    let live_job = only_job(
+        presenter
+            .completed(live_admission.run(), now)
+            .expect("live admitted"),
+    );
+    assert!(
+        presenter
+            .completed(live_job.run(&mut Shaper), now)
+            .expect("live prepared")
+            .is_empty()
+    );
+    assert!(
+        presenter
+            .advance(GENERATION, now)
+            .expect("live activated")
+            .is_empty()
+    );
+    assert!(presenter.sample_at(now).is_ok());
+    assert!(
+        data(
+            &mut presenter,
+            DataToShell::ScenesReplaced {
+                scenes: vec![LIVE],
+                successor: SceneId(32),
+            },
+            now,
+        )
+        .is_ok()
+    );
+    let frozen = presenter.frames.borrow().retirement_bytes();
+    assert_ne!(frozen, 0);
+    assert!(presenter.frames.borrow().retirement.is_some());
+
+    release(&mut presenter, AFTER, now);
+    presenter.screen_run(RUN, now);
+    let step_0 = only_job(marked(&mut presenter, RUN, MARKS, now));
+    assert!(
+        presenter
+            .completed(step_0.run(&mut Shaper), now)
+            .expect("step 0 prepared")
+            .is_empty()
+    );
+    let step_1 = only_admission(arrive(&mut presenter, second_mark(MARKS), now).expect("step 1"));
+    assert!(
+        presenter
+            .advance(GENERATION, now)
+            .expect("busy on step 1")
+            .is_empty()
+    );
+    assert_eq!(presenter.scenes[&MARKS].pending_consumption, Some(0));
+    let effects = presenter
+        .completed(step_1.run(), now)
+        .expect("step 1 admitted");
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        super::super::Effect::ConsumptionReady {
+            scene: MARKS,
+            index: 0
+        }
+    )));
+
+    // Charge enough so total > MAX_RESIDENT_BYTES while total - frozen <= MAX_RESIDENT_BYTES.
+    let head_charge = presenter.residency() + 1;
+    presenter.stage = Box::new(Charged(MAX_RESIDENT_BYTES - head_charge + frozen / 2));
+
+    let changed = log.borrow().bit.clone().expect("watch bit");
+    assert!(changed.set_click());
+    let effects = presenter
+        .consumption_ready(GENERATION, MARKS, 0, now)
+        .expect("canceled by click");
+    assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+    assert_eq!(presenter.marks_owner(), None);
+    assert_eq!(
+        presenter.frames.borrow().retirement_bytes(),
+        frozen,
+        "canceled first activation must not drop unrelated frozen retirement"
+    );
+    assert!(presenter.frames.borrow().retirement.is_some());
+}
+
+#[test]
+fn a_click_after_never_activated_scene_replacement_skips_successor() {
+    let (mut presenter, now, log) = watched();
+    release(&mut presenter, AFTER, now);
+    presenter.screen_run(RUN, now);
+    let _step_0 = only_job(marked(&mut presenter, RUN, MARKS, now));
+    let effects =
+        data(&mut presenter, replaced_by(SECOND), now).expect("replace before activation");
+    assert_eq!(controls(&effects).len(), 0);
+    assert_eq!(counts(&log), (1, 0));
+
+    let changed = log.borrow().bit.clone().expect("watch bit");
+    assert!(changed.set_click());
+    assert!(presenter.source_woke(now).expect("click wake").is_empty());
+    assert_eq!(counts(&log), (1, 1));
+
+    let effects = marked(&mut presenter, RUN, SECOND, now);
+    assert_eq!(controls(&effects), [&skipped(SECOND)]);
+    assert_eq!(presenter.marks_owner(), None);
+    assert_eq!(scene_ids(&presenter), []);
+}
+
+#[test]
+fn a_click_after_activated_scene_replacement_keeps_successor() {
+    let (mut presenter, now, log, effects) = shown();
+    assert!(
+        presenter
+            .completed(only_job(effects).run(&mut Shaper), now)
+            .expect("step 0 prepared")
+            .is_empty()
+    );
+    assert!(
+        presenter
+            .advance(GENERATION, now)
+            .expect("activate step 0")
+            .is_empty()
+    );
+    let effects = data(&mut presenter, replaced_by(SECOND), now).expect("replace after activation");
+    assert_eq!(controls(&effects).len(), 0);
+    assert_eq!(counts(&log), (1, 0));
+
+    let changed = log.borrow().bit.clone().expect("watch bit");
+    assert!(changed.set_click());
+    assert!(presenter.source_woke(now).expect("click wake").is_empty());
+    assert_eq!(counts(&log), (1, 0));
+
+    let effects = marked(&mut presenter, RUN, SECOND, now);
+    assert_eq!(controls(&effects).len(), 0);
+    assert_eq!(presenter.marks_owner(), Some((RUN, SECOND)));
+    assert_eq!(scene_ids(&presenter), [SECOND]);
+}
+
+#[test]
+fn an_over_budget_first_activation_with_pending_click_clears_without_residency_failure() {
+    use super::super::fixture::Charged;
+    use kumochi_protocol::message::SceneFailure;
+    use kumochi_scene::limits::MAX_RESIDENT_BYTES;
+
+    for click in [true, false] {
+        let (mut presenter, now, log, effects) = shown();
+        assert!(
+            presenter
+                .completed(only_job(effects).run(&mut Shaper), now)
+                .expect("step 0 prepared")
+                .is_empty()
+        );
+        let step_1 =
+            only_admission(arrive(&mut presenter, second_mark(MARKS), now).expect("step 1"));
+        assert!(
+            presenter
+                .advance(GENERATION, now)
+                .expect("busy on step 1")
+                .is_empty()
+        );
+        assert!(
+            presenter
+                .completed(step_1.run(), now)
+                .expect("step 1 admitted")
+                .iter()
+                .any(|effect| matches!(
+                    effect,
+                    super::super::Effect::ConsumptionReady {
+                        scene: MARKS,
+                        index: 0
+                    }
+                ))
+        );
+        presenter.stage = Box::new(Charged(MAX_RESIDENT_BYTES));
+
+        let changed = log.borrow().bit.clone().expect("watch bit");
+        if click {
+            assert!(changed.set_click());
+            let effects = presenter
+                .consumption_ready(GENERATION, MARKS, 0, now)
+                .expect("retry with pending click");
+            assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+            assert_eq!(presenter.marks_owner(), None);
+            assert_eq!(counts(&log), (1, 1));
+        } else {
+            assert!(changed.set());
+            let effects = presenter
+                .consumption_ready(GENERATION, MARKS, 0, now)
+                .expect("retry with ordinary change keeps baseline residency failure");
+            assert_eq!(
+                controls(&effects),
+                [&ControlToBrain::StepFailed {
+                    run: RUN,
+                    scene: MARKS,
+                    index: 0,
+                    reason: SceneFailure::Residency,
+                    cut: kumochi_scene::StopCut {
+                        activated: 0,
+                        revealed: kumochi_scene::text::Bounded::default(),
+                    },
+                }]
+            );
+            let effects = presenter.source_woke(now).expect("ordinary wake");
+            assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+            assert_eq!(counts(&log), (1, 1));
+        }
+    }
+}
+
+#[test]
+fn a_click_during_judge_skips_second_mark_without_reentering_drain() {
+    let (mut presenter, now, log, _) = shown();
+    assert_eq!(presenter.marks_owner(), Some((RUN, MARKS)));
+    assert_eq!(
+        controls(&data(&mut presenter, begin_frame(SECOND), now).expect("begin second")).len(),
+        0
+    );
+    let mark = kumochi_scene::deferred::Deferred::new(mark_frame(RUN, SECOND), 0);
+    assert!(
+        presenter
+            .data_with_disposition(
+                GENERATION,
+                mark,
+                FRAME,
+                crate::runs::Registration::Unknown,
+                now
+            )
+            .unwrap()
+            .is_empty()
+    );
+
+    // Precheck sees no change; then CLICKED_BIT is set right before judge(SECOND) while M1 is unactivated.
+    let mut out = super::super::Out::default();
+    presenter.check_marks(now, &mut out).expect("precheck");
+    assert!(out.finish().is_empty());
+    let changed = log.borrow().bit.clone().expect("watch bit");
+    assert!(changed.set_click());
+
+    let mut out = super::super::Out::default();
+    presenter.judge(RUN, SECOND, crate::runs::RunDisposition::Live, &mut out);
+    let effects = out.finish();
+    assert_eq!(
+        controls(&effects),
+        [&skipped(SECOND), &cleared(&[MARKS])],
+        "unsettled M2 must emit SceneSkipped, not ClearScene, while unactivated M1 clears"
+    );
+    assert_eq!(presenter.marks_owner(), None);
+    assert_eq!(counts(&log), (1, 1));
+}
+
+#[test]
+fn an_ordinary_change_during_judge_preserves_baseline_clear_drawing_on_wake() {
+    let (mut presenter, now, log) = watched();
+    release(&mut presenter, AFTER, now);
+    assert_eq!(
+        controls(&data(&mut presenter, begin_frame(MARKS), now).expect("begin")).len(),
+        0
+    );
+    let mark = kumochi_scene::deferred::Deferred::new(mark_frame(RUN, MARKS), 0);
+    assert!(
+        presenter
+            .data_with_disposition(
+                GENERATION,
+                mark,
+                FRAME,
+                crate::runs::Registration::Unknown,
+                now
+            )
+            .unwrap()
+            .is_empty()
+    );
+    presenter.screen_run(RUN, now);
+
+    // Precheck sees no change; then ordinary CHANGED_BIT is set before judge(MARKS).
+    let mut out = super::super::Out::default();
+    presenter.check_marks(now, &mut out).expect("precheck");
+    assert!(out.finish().is_empty());
+    set(&log);
+
+    let mut out = super::super::Out::default();
+    presenter.judge(RUN, MARKS, crate::runs::RunDisposition::Live, &mut out);
+    assert_eq!(controls(&out.finish()).len(), 0);
+    assert_eq!(presenter.marks_owner(), Some((RUN, MARKS)));
+
+    let effects = presenter.source_woke(now).expect("queued wake");
+    assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+    assert_eq!(presenter.marks_owner(), None);
+    assert_eq!(counts(&log), (1, 1));
+}
+
+#[test]
 fn a_change_before_the_first_mark_skips_the_scene_and_names_its_run() {
     let (mut presenter, now, log) = watched();
     release(&mut presenter, AFTER, now);

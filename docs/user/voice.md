@@ -145,9 +145,11 @@ recorded how the send ended.
 On Windows, Kumochi can point at things in that picture with marks and short labels over
 your desktop as it answers, when you ask it to show or mark something or its answer can't be
 followed without them. Asked only what you are pointing at, it names the thing where your line
-gathers most, without marking it. The marks do not take clicks: a click reaches the app underneath
-and clears them. A click, wheel scroll or key in another app, switching apps, another hold,
-turning screen sharing off, locking the session or losing the connection clears the marks.
+gathers most, without marking it. The marks do not take clicks: a click reaches the app underneath.
+In NativeShell, shown marks stay up on same-window clicks (a click before marks arrive still
+skips them); in the legacy GPUI shell, a click clears them. A wheel scroll or key in another
+app, switching apps, another hold, turning screen sharing off, locking the session or losing the
+connection clears the marks.
 They also expire 60 seconds after the answer ends. That deadline applies only to desktop
 annotations, not contained drawings. Esc takes the marks; if their answer is still running,
 the same press stops it too. Marks are the model's reading of the picture and can be wrong,

@@ -4,8 +4,10 @@ Kumochi can draw diagrams and other 2D visuals over your windows. When a turn sh
 of your screen with a model that can see pictures, Claude Code included, it can also mark a spot
 in that picture.
 
-Those marks go as soon as your screen may have changed: a click, a key in another app, the wheel,
-switching windows, locking, a display change, your next hold or Esc. Otherwise they stay for a
+Those marks go as soon as your screen may have changed: a key in another app, the wheel,
+switching windows, locking, a display change, your next hold or Esc (and in the legacy GPUI
+shell, a click; NativeShell keeps shown marks up on clicks unless the click switches windows,
+though a click before marks arrive still skips them). Otherwise they stay for a
 minute after the answer ends. If your screen changed before they arrived, the peek says **Marks
 skipped: your screen changed**. Turning off **Kumo can see what you see** in Settings → Privacy
 clears them once Kumochi confirms the change.

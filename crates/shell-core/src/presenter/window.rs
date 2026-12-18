@@ -38,6 +38,10 @@ pub(crate) enum ConsumeError {
     /// it once the admission is in; the scene admits nothing more until it is served, halts, or a
     /// wake that can no longer serve it drops it.
     Busy,
+    /// A pending screen invalidation cleared the scene before its first activation committed.
+    Cleared,
+    /// Clearing a pending screen invalidation failed to mirror a held frame.
+    Broken(Broken),
 }
 
 /// A consumed step, charged against the prepared allowance until its owner drops it.
@@ -91,10 +95,7 @@ impl Presenter {
     /// segment's end and its last entrance's.
     /// # Errors
     /// [`ConsumeError`], with nothing changed.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one charged activation stages and commits its owners together"
-    )]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn consume_ready(
         &mut self,
         id: SceneId,
@@ -102,6 +103,23 @@ impl Presenter {
         now: Instant,
         scene_time: u64,
         segment_ms: u64,
+    ) -> Result<Consumed, ConsumeError> {
+        let mut out = Out::default();
+        self.consume_ready_into(id, expected_index, now, scene_time, segment_ms, &mut out)
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one charged activation stages and commits its owners together"
+    )]
+    pub(super) fn consume_ready_into(
+        &mut self,
+        id: SceneId,
+        expected_index: u32,
+        now: Instant,
+        scene_time: u64,
+        segment_ms: u64,
+        out: &mut Out,
     ) -> Result<Consumed, ConsumeError> {
         let busy = self.lane.as_ref().is_some_and(|lane| lane.scene == id);
         let total = self.residency();
@@ -155,6 +173,18 @@ impl Presenter {
             .saturating_add(view_bytes)
             .saturating_add(cache_bytes)
             .saturating_add(bytes);
+        if self.watch.shows(id)
+            && !self.watch.activated()
+            && self.listening
+            && self.take_watch_click()
+        {
+            let res = self.clear_screens("changed", now, out);
+            drop(Deferred::new(cache, cache_bytes));
+            return match res {
+                Ok(()) => Err(ConsumeError::Cleared),
+                Err(broken) => Err(ConsumeError::Broken(broken)),
+            };
+        }
         if after > MAX_RESIDENT_BYTES {
             let mut frames = self.frames.borrow_mut();
             if after.saturating_sub(frames.retirement_bytes()) > MAX_RESIDENT_BYTES {
@@ -193,6 +223,7 @@ impl Presenter {
             scene_time,
             segment_ms.max(entrance_ms),
         );
+        self.watch.activate(id);
         if let Some(observe) = self.draw_timing.as_mut() {
             observe(DrawTiming::Active {
                 key: DrawKey {

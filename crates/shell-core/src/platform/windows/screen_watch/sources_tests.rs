@@ -16,7 +16,7 @@ use super::{
     Armed, Ending, MOUSE_WATCH, Mouse, Native, Registration, ScreenSources, Shared, Win32, window,
 };
 use crate::input::{Edge, Event, Key, TalkHeld};
-use crate::platform::screen_watch::{Changed, Sources};
+use crate::platform::screen_watch::{Changed, MouseTriggers, Sources};
 
 /// Windows, scripted: every call is logged, and a call named in `fail` fails once. A failed
 /// `registration` is one that couldn't be read.
@@ -421,6 +421,7 @@ fn watching(bit: &Changed, at: u32) -> Armed {
         changed: bit.clone(),
         at,
         woke: false,
+        woke_click: false,
     }
 }
 
@@ -487,6 +488,73 @@ fn a_move_ends_at_the_mask_and_a_press_counts_only_over_another_process() {
             "{flags:#x} over another process"
         );
         assert!(!mouse.record(101, flags, || true), "{flags:#x} wakes once");
+    }
+}
+
+#[test]
+fn keep_shown_marks_on_click_splits_button_clicks_from_wheel_and_button_plus_wheel() {
+    let armed_keep = |at| {
+        let bit = Changed::default();
+        let mouse = Mouse {
+            armed: Some(watching(&bit, at)),
+            triggers: MouseTriggers::KeepShownMarksOnClick,
+            ..Mouse::default()
+        };
+        (mouse, bit)
+    };
+    for flags in [
+        LEFT_DOWN,
+        RI_MOUSE_RIGHT_BUTTON_DOWN,
+        RI_MOUSE_MIDDLE_BUTTON_DOWN,
+        RI_MOUSE_BUTTON_4_DOWN,
+        RI_MOUSE_BUTTON_5_DOWN,
+    ] {
+        let (mut mouse, bit) = armed_keep(100);
+        assert!(
+            !mouse.record(100, flags, || false),
+            "{flags:#x} over Kumochi"
+        );
+        assert!(
+            !bit.is_set(),
+            "{flags:#x} over Kumochi leaves both bits clear"
+        );
+        assert!(mouse.record(100, flags, || true), "{flags:#x} wakes once");
+        assert!(bit.is_set(), "{flags:#x} invalidates pending capture");
+        assert!(bit.set(), "{flags:#x} leaves the change bit clear");
+        bit.clear();
+        assert!(!mouse.record(101, flags, || true), "{flags:#x} wakes once");
+        // A click never spends the wheel wake.
+        assert!(
+            mouse.record(102, WHEEL, || true),
+            "wheel still wakes after {flags:#x}"
+        );
+        assert!(!bit.set(), "wheel sets the change bit");
+    }
+    for flags in [
+        WHEEL,
+        RI_MOUSE_HWHEEL,
+        LEFT_DOWN | WHEEL,
+        RI_MOUSE_RIGHT_BUTTON_DOWN | RI_MOUSE_HWHEEL,
+    ] {
+        let (mut mouse, bit) = armed_keep(100);
+        let own_wake = mouse.record(100, flags, || false);
+        assert_eq!(
+            (own_wake, !bit.set()),
+            (false, false),
+            "{flags:#x} over Kumochi"
+        );
+        bit.clear();
+        let foreign_wake = mouse.record(100, flags, || true);
+        assert_eq!(
+            (foreign_wake, !bit.set()),
+            (true, true),
+            "{flags:#x} over another process"
+        );
+        assert!(!mouse.record(101, flags, || true), "{flags:#x} wakes once");
+        assert!(
+            !mouse.record(102, LEFT_DOWN, || true),
+            "click after {flags:#x} does not queue a redundant wake"
+        );
     }
 }
 

@@ -206,13 +206,28 @@ impl Presenter {
         Ok(())
     }
 
-    /// Applies the bit, if it is set.
-    pub(super) fn heed(&mut self, now: Instant, out: &mut Out) -> Result<(), Broken> {
-        if self.changed.take() {
-            if self.watch.changed() {
-                self.clear_screens("changed", now, out)?;
-            }
+    /// Consumes the `NativeShell` click bit into `self.watch` and hushes stopped sources.
+    /// True when a shown screen scene must be cleared.
+    pub(super) fn take_watch_click(&mut self) -> bool {
+        if self.changed.take_click() {
+            let clear = self.watch.clicked();
             self.hush();
+            clear
+        } else {
+            false
+        }
+    }
+
+    /// Applies the change and click bits, if either is set.
+    pub(super) fn heed(&mut self, now: Instant, out: &mut Out) -> Result<(), Broken> {
+        let mut clear = false;
+        if self.changed.take() {
+            clear |= self.watch.changed();
+            self.hush();
+        }
+        clear |= self.take_watch_click();
+        if clear {
+            self.clear_screens("changed", now, out)?;
         }
         Ok(())
     }
@@ -257,9 +272,8 @@ impl Presenter {
         run: RunId,
         scene: SceneId,
         disposition: RunDisposition,
-        now: Instant,
         out: &mut Out,
-    ) -> Result<(), Broken> {
+    ) {
         // The scene's header, if it is a screen scene: mirrored, or begun by a frame still held.
         let begin = match self.scenes.get(&scene) {
             Some(mirrored) => mirrored.screen.then(|| mirrored.state.view().header()),
@@ -272,7 +286,7 @@ impl Presenter {
             }),
         };
         let Some(begin) = begin else {
-            return Ok(());
+            return;
         };
         let placed = placeable(begin, self.display);
         let cut = self.scenes.get(&scene).map_or(Cut::Open, |state| state.cut);
@@ -281,15 +295,21 @@ impl Presenter {
             || cut == Cut::Outstanding
             || self.stopped_begins.contains(&Some(scene))
         {
-            return Ok(());
+            return;
         }
         if disposition == RunDisposition::Stopped || self.fenced.is_some_and(|fence| run <= fence) {
             if cut == Cut::Open {
                 self.retire(scene, out);
                 self.forget_skipped(scene, out);
             }
-            return Ok(());
+            return;
         }
+        // Consume any NativeShell click that arrived after the turn's precheck before first-mark
+        // acceptance can transition `Expecting` to `Showing`. Ordinary `CHANGED_BIT` stays on the
+        // existing wake/precheck path so wheel and GPUI semantics are unchanged. Do not clear
+        // screens before `scene` settles so an unaccepted `scene` emits `SceneSkipped` rather than
+        // `ClearScene`, and `drain()` is not re-entered.
+        let invalidated = self.listening && self.take_watch_click();
         // A scene that can't be placed counts as a changed screen. The marks that were up go
         // only once its own skip is settled: cleared first, it would be remembered as cleared
         // and the brain would hear no `SceneSkipped` for it.
@@ -314,10 +334,15 @@ impl Presenter {
             self.retire(scene, out);
             self.forget_skipped(scene, out);
         }
-        if unplaced {
-            self.clear_screens("display", now, out)?;
+        if invalidated || unplaced {
+            let reason = if invalidated { "changed" } else { "display" };
+            let screens = self.scenes_on(Surface::Screen, |_| true);
+            if !screens.is_empty() {
+                tracing::info!(reason, "screen marks cleared");
+                self.forget_scenes(screens, out);
+            }
+            self.hush();
         }
-        Ok(())
     }
 
     /// A switch while an overlay is shown clears the overlay batch, never the run or screen marks.
@@ -347,7 +372,7 @@ impl Presenter {
 
     /// Clears every screen scene as the shell's own clear, and lets the frames held behind one
     /// go on.
-    fn clear_screens(
+    pub(super) fn clear_screens(
         &mut self,
         reason: &'static str,
         now: Instant,
@@ -370,13 +395,17 @@ impl Presenter {
         if scenes.is_empty() {
             return Ok(());
         }
+        self.forget_scenes(scenes, out);
+        self.drain(now, out)
+    }
+
+    fn forget_scenes(&mut self, scenes: Vec<SceneId>, out: &mut Out) {
         for scene in scenes {
             // A scene goes under its caller's reason, not as one that left by another road.
             self.watch.gone(scene);
             self.retire(scene, out);
             self.forget(scene, out);
         }
-        self.drain(now, out)
     }
 
     /// Drops a whole scene, its own admission with it: the admission is cancelled, its

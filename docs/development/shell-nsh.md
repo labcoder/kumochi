@@ -3625,8 +3625,10 @@ machine stretches them.
   hidden windows of their own.
 - `ANSWER` is a budget, not a measurement: no UI-thread round trip has been measured.
 - Screen marks are unproved in the app: the tests drive the presenter's watch through the pump with
-  a fake stage and the UI thread's answers written by hand. Each clear by hand (a click, a key in
-  another app, the wheel, Alt+Tab, Win+L, the next hold, Esc), the marks by eye over a light and a
+  a fake stage and the UI thread's answers written by hand. Same-window clicks keeping shown
+  marks up (while clicks before first presentation still skip/clear them), each clear by hand (a
+  key in another app, the wheel, Alt+Tab, Win+L, the next hold, Esc), the marks by eye over a
+  light and a
   dark desktop and at 100% and 150% display scale, and the next hold's picture holding no marks
   are native rows, as are the 60-second limit by stopwatch and the "Marks skipped" line on the
   peek. The tests drive the limit through the pump's due timer with written times.
