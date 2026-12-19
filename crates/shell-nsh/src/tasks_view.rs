@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use kumochi_protocol::message::{Phase, ThreadId};
-use kumochi_shell_core::custody::{Offer, SlotKey};
+use kumochi_shell_core::custody::SlotKey;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{Ago, Group, List, Open, Pending, Sleeping, Tally, ago};
 use nsh_base::{button, theme};
@@ -873,9 +873,9 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                             state.unsay(thread);
                             // The question asked about the words as they were, so an edit takes it back.
                             if cards.with_untracked(|c| {
-                                c.asking.as_ref().is_some_and(|(on, _)| *on == thread)
+                                c.asking.as_ref().is_some_and(|q| q.thread == thread)
                             }) {
-                                editor.not_now(shown_offer(cards));
+                                editor.not_now(None);
                             }
                         })
                         .on_submit(move |_: &str| {
@@ -926,7 +926,7 @@ fn question(
     field: ElementRef,
 ) -> impl IntoElement {
     let asked =
-        computed(move || cards.with(|c| c.asking.as_ref().is_some_and(|(on, _)| *on == thread)));
+        computed(move || cards.with(|c| c.asking.as_ref().is_some_and(|q| q.thread == thread)));
     let not_now = element_ref();
     let was = stored(false);
     effect(move || {
@@ -939,27 +939,16 @@ fn question(
     let row = element_ref();
     keep_focus(row, move || asked.get(), move || field.focus());
     when(asked, move || {
-        cleanup(move || editor.not_now(shown_offer(cards)));
+        cleanup(move || editor.not_now(None));
         replace_question(
-            move || {
-                cards.with(|c| {
-                    c.asking
-                        .as_ref()
-                        .and_then(|(_, asking)| asking.task.clone())
-                })
-            },
+            move || cards.with(|c| c.asking.as_ref().and_then(|q| q.working.clone())),
             || false,
             not_now,
-            move || editor.not_now(shown_offer(cards)),
-            move || editor.confirm(shown_offer(cards)),
+            move || editor.not_now(None),
+            move || editor.confirm(None),
         )
         .element_ref(&row)
     })
-}
-
-/// The offer of the card question shown now: its buttons answer that one.
-fn shown_offer(cards: Signal<Cards>) -> Option<Offer> {
-    cards.with_untracked(|cards| cards.asking.as_ref().and_then(|(_, asking)| asking.offer))
 }
 
 /// A card's line: a working task's phase, or the first line of its last message; empty for none.

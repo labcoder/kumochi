@@ -20,8 +20,7 @@ use nsh_core::{
 use super::tests::{frame_of, parent_of, pressable, text_with, texts};
 use super::*;
 use crate::platform::TextEngine;
-use crate::platform::shell::chat::compose::Asking;
-use crate::platform::shell::chat::tasks::{Pager, Turned};
+use crate::platform::shell::chat::tasks::{CardQuestion, Pager, Turned};
 use crate::ui::theme as palette;
 
 const SHOWN_MS: i64 = 1_800_000_000_000;
@@ -1040,13 +1039,10 @@ fn an_editor_keeps_the_view_instead_of_turning_it() {
         );
     }
     let asking = Cards {
-        asking: Some((
-            ThreadId(2),
-            Asking {
-                task: Some("trip".into()),
-                offer: None,
-            },
-        )),
+        asking: Some(CardQuestion {
+            thread: ThreadId(2),
+            working: Some("trip".into()),
+        }),
         ..paged(Open::Overview, paging)
     };
     let (mut core, items) = mounted(asking, 920.0, Part::Overview);

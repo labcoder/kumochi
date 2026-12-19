@@ -12,7 +12,7 @@ use super::edits_tests::{field, focused, press, settled};
 use super::tests::{CardDesk, pressable, shown};
 use super::*;
 use crate::platform::TextEngine;
-use crate::platform::shell::chat::compose::Asking;
+use crate::platform::shell::chat::tasks::CardQuestion;
 use crate::ui::focus::Home;
 use crate::ui::theme as palette;
 
@@ -225,13 +225,10 @@ impl Component for Withdrawn {
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let state = TasksState::fixture();
         state.cards.set(Cards {
-            asking: Some((
-                ThreadId(2),
-                Asking {
-                    task: Some("Pricing notes".into()),
-                    offer: None,
-                },
-            )),
+            asking: Some(CardQuestion {
+                thread: ThreadId(2),
+                working: Some("Pricing notes".into()),
+            }),
             ..shown()
         });
         state.toggle(ThreadId(2));
