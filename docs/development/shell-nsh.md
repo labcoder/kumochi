@@ -1900,8 +1900,10 @@ search field takes it as the picker opens. The picker writes the default, whose 
 change the brain notes only in Kumo's conversation, so only Kumo's card offers it
 (`CardFacts::picks`) and a task's card has Manage usage alone. Manage usage opens ChatGPT's usage
 page in the browser, once until that open answers, and says "Couldn't open the link." if it
-couldn't. Each move is admitted on the list's visit and spends nothing. The card is a polite live
-region. The box stays, so you can write ahead.
+couldn't. The link needs a Settings host and no unanswered ChatGPT account request. Its disabled
+state and its press both read the current Connections projection, so a press before repaint can't
+bypass the wait. This doesn't disable Pick another model. Each move is admitted on the list's
+visit and spends nothing. The card is a polite live region. The box stays, so you can write ahead.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
 catalog arrives, since local chat has no Connections state; add one if it's seen.

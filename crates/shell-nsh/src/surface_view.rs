@@ -367,6 +367,7 @@ impl ChatMount {
         self,
         header: Header,
         field: ElementRef,
+        settings: Option<Settings>,
         connections: impl Fn() + 'static,
     ) -> impl IntoElement {
         let Self {
@@ -398,6 +399,7 @@ impl ChatMount {
                     drop(natives.try_send(NativeEvent::Chat(visit, input)));
                 },
                 connections,
+                manage_usage(settings),
             ))
     }
 }
@@ -556,6 +558,10 @@ fn visits(
         visit.set(next);
     });
     visit
+}
+
+pub(super) fn manage_usage(settings: Option<Settings>) -> Memo<bool> {
+    computed(move || settings.is_some_and(|s| s.connections.with(|p| p.can_manage_usage)))
 }
 
 fn body(inactive: impl Fn() -> bool + Copy + 'static) -> View {
@@ -734,6 +740,11 @@ impl Mount {
         provide_context(focus::Escape(Rc::clone(&dismiss)));
         let stays = Owner::current();
         let carry = overview.clone();
+        let open_connections = move || {
+            header.navigate(Some(field), state, |n| {
+                n.settings(Some(SettingsTarget::Section(Section::Connections)))
+            });
+        };
         let settings_panel = settings.map(|settings| {
             let (save, delete, connect) = (press.clone(), press.clone(), press);
             let accepts = move || admitted.get() && !inactive(Tab::Settings);
@@ -809,15 +820,12 @@ impl Mount {
                                             view()
                                                 .size_full()
                                                 .children(chat.map(|mount| {
-                                                    mount.content(header, field, move || {
-                                                        header.navigate(Some(field), state, |n| {
-                                                            n.settings(Some(
-                                                                SettingsTarget::Section(
-                                                                    Section::Connections,
-                                                                ),
-                                                            ))
-                                                        });
-                                                    })
+                                                    mount.content(
+                                                        header,
+                                                        field,
+                                                        settings,
+                                                        open_connections,
+                                                    )
                                                 }))
                                                 .child(when(
                                                     move || fresh.is_some_and(|fresh| fresh.get()),
