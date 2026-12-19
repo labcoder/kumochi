@@ -232,9 +232,10 @@ never cross the pipe**. Only the hold's seal exports one image (below).
   (`clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)`), so native and Rosetta processes do not exchange
   architecture-dependent ticks. Only the reading is native: stamps, time left, ages, tick spans
   and frame units come from one set of counter arithmetic (`platform/counter.rs`) at the
-  backend's frequency, 10^9 on macOS. A suspend spends the grant. This supports only the ticket clock;
-  macOS doesn't capture yet and doesn't read shell input age. Verify suspend and resume
-  before enabling capture. The producer passes the original stamp and its reader with the local
+  backend's frequency, 10^9 on macOS. A suspend spends the grant. The Mac brain can measure
+  shell stamp age on that same clock. A failed read, zero stamp or future stamp gives no age.
+  Screen release and capture remain disabled on macOS. Verify suspend and resume before enabling
+  capture. The producer passes the original stamp and its reader with the local
   bound to both adapter methods. Windows uses the conservative projection on its QPC-backed
   `Instant` for the start and wait checks, without changing the draw/exclusion clock. Each retry
   sleeps for 1 ms and may wake later due to scheduling. An expired wake does not issue another

@@ -288,7 +288,7 @@ pub(crate) use macos::capture::{display_at, screen_capturer};
 #[cfg(target_os = "macos")]
 pub(crate) use macos::claude_install::locate as locate_claude;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::clock::{qpc_at, qpc_left};
+pub(crate) use macos::clock::{qpc_age, qpc_at, qpc_left};
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn locate_claude(
@@ -667,11 +667,8 @@ pub(crate) use windows::{profile_dir, user_folders};
 #[cfg(not(windows))]
 pub(crate) const DISPLAY_CAPTURE: bool = false;
 
-/// How long ago a shell's input stamp was taken. Only Windows stamps input with a clock the brain
-/// reads, so elsewhere no age is known.
-// shortcut: off Windows a screen hold always goes voice only; read macOS's clock here once its
-// shell sends screen holds.
-#[cfg(not(windows))]
+/// No shared clock for shell input stamps is implemented here.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn qpc_age(_t_qpc: u64) -> Option<std::time::Duration> {
     None
 }
