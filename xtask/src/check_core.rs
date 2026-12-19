@@ -2,8 +2,9 @@
 //! when the core depends on a crate that is not on its list, when a UI framework enters its
 //! tree, when its test support reaches a binary that ships, or when a test gate in the core is
 //! written in a form the shell's tests could miss: they build the core without `cfg(test)`.
-//! It holds `kumochi-render` too. On every target: only listed direct dependencies (normal,
-//! build and dev edges) and no UI framework in its tree. On `x86_64-pc-windows-msvc`'s normal
+//! It holds `kumochi-render` too, and the attachment seal's direct dependencies. On every
+//! target: only listed direct dependencies (normal, build and dev edges) and no UI framework
+//! in its tree. On `x86_64-pc-windows-msvc`'s normal
 //! edges: none of the GPU crate names ash, d3d12, glow, khronos-egl or metal. On those,
 //! `x86_64-unknown-linux-gnu`'s and `aarch64-apple-darwin`'s: exactly the wgpu features listed
 //! here for each. In its
@@ -25,8 +26,8 @@ const DEPENDENCIES: [&str; 32] = [
     "cc",
     "cpal",
     "fluent-bundle",
-    "image",
     "keyring",
+    "kumochi-attach-seal",
     "kumochi-audio",
     "kumochi-brain",
     "kumochi-logging",
@@ -52,6 +53,11 @@ const DEPENDENCIES: [&str; 32] = [
     "windows",
     "zeroize",
 ];
+
+/// The crates the attachment seal may depend on directly, dev-dependencies included. It is the
+/// pure image boundary the shell and a future minimal child share, so a new dependency is a
+/// reviewed line.
+const ATTACH_SEAL_DEPENDENCIES: [&str; 3] = ["image", "thiserror", "zeroize"];
 
 /// Crate-name prefixes of the UI frameworks a front end may sit on. The whole tree is searched
 /// for them, because a listed dependency could bring one in.
@@ -175,6 +181,30 @@ pub(crate) fn run() -> Result<()> {
          xtask/src/check_core.rs: {}",
         unlisted.join(", ")
     );
+    let seal_direct = tree(
+        root,
+        "all",
+        &[
+            "--package",
+            "kumochi-attach-seal",
+            "--depth",
+            "1",
+            "--edges",
+            "normal,build,dev",
+        ],
+    )?;
+    let seal_unlisted: Vec<&str> = seal_direct
+        .lines()
+        .skip(1)
+        .filter_map(crate_name)
+        .filter(|name| !ATTACH_SEAL_DEPENDENCIES.contains(name))
+        .collect();
+    ensure!(
+        seal_unlisted.is_empty(),
+        "kumochi-attach-seal depends on crates that are not on the list in \
+         xtask/src/check_core.rs: {}",
+        seal_unlisted.join(", ")
+    );
     let whole = tree(root, "all", &["--package", "kumochi-shell-core"])?;
     let found: Vec<&str> = whole
         .lines()
@@ -214,6 +244,7 @@ pub(crate) fn run() -> Result<()> {
         "kumochi-shell-core: only listed dependencies, no UI framework or GPU crate in its tree, \
          no test support in a shipped binary, and no test gate the shell's tests could miss"
     );
+    println!("kumochi-attach-seal: only listed direct dependencies");
     render(root)
 }
 

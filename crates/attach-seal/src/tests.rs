@@ -174,6 +174,39 @@ fn fits_the_claude_code_seed_rectangle() {
 }
 
 #[test]
+fn claude_seed_bounds_apply_after_orientation() {
+    let pixels = RgbImage::from_fn(1200, 600, |x, y| {
+        let channel = |value: u32| u8::try_from(value % 256).expect("a wrapped byte");
+        Rgb([channel(x), channel(y), channel(x + y)])
+    });
+    let mut bytes = Vec::new();
+    let mut encoder = JpegEncoder::new_with_quality(&mut bytes, 85);
+    encoder
+        .set_exif_metadata(b"II\x2a\0\x08\0\0\0\x02\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\x25\x88\x04\0\x01\0\0\0\x26\0\0\0\0\0\0\0".to_vec())
+        .unwrap();
+    encoder
+        .set_icc_profile(b"private synthetic profile".to_vec())
+        .unwrap();
+    encoder.encode_image(&pixels).unwrap();
+    assert!(bytes.windows(6).any(|part| part == b"Exif\0\0"));
+    assert!(bytes.windows(11).any(|part| part == b"ICC_PROFILE"));
+
+    let ordinary = seal(&bytes).unwrap();
+    assert_eq!(ordinary.size(), [600, 1200]);
+    assert_eq!(decoded(&ordinary).dimensions(), (600, 1200));
+
+    let claude = seal_for_claude_code(&bytes).unwrap();
+    assert_eq!(claude.size(), [360, 720]);
+    assert_eq!(decoded(&claude).dimensions(), (360, 720));
+
+    for sealed in [&ordinary, &claude] {
+        assert!(sealed.jpeg().len() <= 2 * 1024 * 1024);
+        assert!(!sealed.jpeg().windows(6).any(|part| part == b"Exif\0\0"));
+        assert!(!sealed.jpeg().windows(11).any(|part| part == b"ICC_PROFILE"));
+    }
+}
+
+#[test]
 fn retries_an_over_limit_jpeg_at_lower_quality() {
     let mut state = 1_u32;
     let pixels = RgbImage::from_fn(1250, 1250, |_, _| {
@@ -208,6 +241,32 @@ fn sealed_debug_prints_dimensions_and_length_not_user_bytes() {
         size: [16, 9],
     };
     assert_eq!(format!("{sealed:?}"), "Sealed { bytes: 13, size: [16, 9] }");
+}
+
+#[test]
+fn refusals_keep_their_exact_messages() {
+    for (refusal, message) in [
+        (
+            Refusal::InputTooLarge,
+            "attachment input exceeds the byte limit",
+        ),
+        (
+            Refusal::UnsupportedFormat,
+            "attachment format is unsupported",
+        ),
+        (
+            Refusal::Dimensions,
+            "attachment dimensions are outside the limits",
+        ),
+        (Refusal::Decode, "attachment could not be decoded"),
+        (Refusal::Encode, "attachment could not be encoded"),
+        (
+            Refusal::OutputTooLarge,
+            "attachment JPEG exceeds the byte limit",
+        ),
+    ] {
+        assert_eq!(refusal.to_string(), message);
+    }
 }
 
 const KEYFRAME: [u8; 22] = [

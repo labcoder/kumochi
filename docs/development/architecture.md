@@ -406,8 +406,10 @@ GPUI; the shell is the crate that does. `cargo xtask check-core` holds that in C
 direct dependencies are a list in `xtask/src/check_core.rs`, so a new one is a reviewed line,
 and the whole tree is searched for a framework's name.
 
-`shell-core::attach` is the file-to-JPEG boundary for chat attachments. It takes bytes, not
-paths, and belongs on a worker, never the UI thread. It admits PNG, JPEG, GIF and WebP by
+`kumochi-attach-seal` is the file-to-JPEG boundary for chat attachments, and
+`shell-core::attach` re-exports it. It has no shell runtime, accounts or UI, so the shell and a
+future minimal shell-owned child can share it. It takes bytes, not paths, and belongs on a
+worker, never the UI thread. It admits PNG, JPEG, GIF and WebP by
 content, checks the 25 MiB input limit, then the 8192-pixel side limit and the 16-million-pixel
 area limit on the canvas the header declares, before decoding pixels, and takes only the first
 frame. It composites transparency onto white, applies orientation and fits within 1568 pixels

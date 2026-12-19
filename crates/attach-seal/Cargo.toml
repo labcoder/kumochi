@@ -1,0 +1,16 @@
+[package]
+name = "kumochi-attach-seal"
+description = "Seals untrusted attachment bytes to a bounded JPEG, apart from any shell runtime."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+thiserror.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true
