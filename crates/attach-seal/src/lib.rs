@@ -95,8 +95,8 @@ pub fn seal_for_claude_code(bytes: &[u8]) -> Result<Sealed, Refusal> {
 }
 
 // shortcut: decoding runs in the caller's process, and the WebP lossless decoder ignores our
-// allocation limit. Sealing must run in a memory-capped, killable worker before OSC-857 part 4
-// (activation) turns it on.
+// allocation limit. Sealing must run in a memory-capped, killable worker before attachment
+// input is enabled.
 fn seal_to_fit(bytes: &[u8], [max_width, max_height]: [u32; 2]) -> Result<Sealed, Refusal> {
     if bytes.len() > INPUT_CAP {
         return Err(Refusal::InputTooLarge);
