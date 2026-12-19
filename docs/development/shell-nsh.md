@@ -2403,8 +2403,9 @@ card's task (`BoxTold::Unsent`, never `Kept`, which is the box's) and shown unde
 only when its resume goes. Only a reply custody lets go or asks about lends input's target to the
 card's task (`Model::card_lend`, below); one whose task can't be targeted is `TurnBusy`. A reply that would stop another task's run asks the box's question
 under its field (`typing::replace_question`): the pump keeps custody's `Offer` and the one-use
-`TaskReplacement` (`Overview::ask`), the card's task stays the target, and `Cards::asking` shows
-the question on that card, whose Not now takes the focus and gives it back to the field on
+`TaskReplacement` (`Overview::ask`), and the card's task stays the target. `Cards::asking` carries
+only the card's thread and the working task's optional title; `Overview::answer` matches the visit
+and editor, not a view-supplied offer. Not now takes the focus and gives it back to the field on
 closing only if it was there. Not now, an edit while it shows, and the field closing or leaving on
 it close it with `Custody::decline`, stopping and sending nothing; another card's reply closes a
 question no field shows before it goes. Send and stop it is `Custody::confirm` from the source it

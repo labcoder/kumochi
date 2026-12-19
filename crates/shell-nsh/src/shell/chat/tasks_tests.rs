@@ -17,7 +17,7 @@ use super::*;
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose::{self, Told};
 use crate::platform::shell::chat::tasks::{
-    Card, CardLine, Cards, Opened, Pager, SEARCH_DELAY, Stopped, StoppedBy, Turned,
+    Card, CardLine, CardQuestion, Cards, Opened, Pager, SEARCH_DELAY, Stopped, StoppedBy, Turned,
 };
 use crate::platform::shell::chat::{self, Host, TasksInput, Visit};
 use crate::words::catalog;
@@ -422,6 +422,10 @@ fn the_overview_and_a_search_carry_no_words_into_debug() {
             }],
         )],
         searched: Some(MARK.into()),
+        asking: Some(CardQuestion {
+            thread: ThreadId(2),
+            working: Some(MARK.into()),
+        }),
         open: Opened::Task {
             id: ThreadId(2),
             title: MARK.into(),
@@ -853,7 +857,7 @@ fn a_blank_reply_never_moves_the_target() {
 }
 
 /// The card whose reply asks the one-task question, with what it asks.
-type Question = Option<(ThreadId, compose::Asking)>;
+type Question = Option<CardQuestion>;
 
 thread_local! {
     /// The card reply fields a test mounted, by task: the source custody knows each at, and its
@@ -1126,13 +1130,13 @@ impl Shell {
 #[test]
 fn a_reply_while_another_task_works_asks_first_and_not_now_sends_nothing() {
     let (mut shell, visit, sent) = answerable_over_task_4();
-    let asking = compose::Asking {
-        task: Some("task 4".into()),
-        offer: None,
+    let asking = CardQuestion {
+        thread: ThreadId(3),
+        working: Some("task 4".into()),
     };
     assert_eq!(
         card_told(&mut shell, &visit, Does::Press(3, "21 to 25")),
-        (vec![], Some(Some((ThreadId(3), asking))))
+        (vec![], Some(Some(asking)))
     );
     assert_eq!(target(&shell), Target::Task(ThreadId(3)));
     assert_eq!(
@@ -1149,14 +1153,14 @@ fn a_reply_while_another_task_works_asks_first_and_not_now_sends_nothing() {
 #[test]
 fn another_cards_reply_closes_a_question_its_field_left() {
     let (mut shell, visit, sent) = answerable_over_task_4();
-    let asking = || compose::Asking {
-        task: Some("task 4".into()),
-        offer: None,
+    let asking = CardQuestion {
+        thread: ThreadId(5),
+        working: Some("task 4".into()),
     };
     drop(card_told(&mut shell, &visit, Does::Press(3, "21 to 25")));
     assert_eq!(
         card_told(&mut shell, &visit, Does::Press(5, "yes")),
-        (vec![], Some(Some((ThreadId(5), asking()))))
+        (vec![], Some(Some(asking)))
     );
     assert_eq!(target(&shell), Target::Task(ThreadId(5)));
     assert_eq!(
@@ -1236,13 +1240,13 @@ fn a_cards_send_and_stop_it_replaces_the_working_task_once() {
 #[test]
 fn a_cards_question_closes_once_the_working_task_ends() {
     let (mut shell, visit, sent) = answerable_over_task_4();
-    let asking = compose::Asking {
-        task: Some("task 4".into()),
-        offer: None,
+    let asking = CardQuestion {
+        thread: ThreadId(3),
+        working: Some("task 4".into()),
     };
     assert_eq!(
         card_told(&mut shell, &visit, Does::Press(3, "21 to 25")),
-        (vec![], Some(Some((ThreadId(3), asking))))
+        (vec![], Some(Some(asking)))
     );
     let _ = shell.apply(LinkEvent::RunState {
         generation: 1,
@@ -1310,13 +1314,13 @@ fn only_a_needs_you_card_on_the_shown_tab_answers_in_place() {
     for card in [4, 3] {
         drop(card_field(&mut shell, &visit, ThreadId(card)).expect("the card writes"));
     }
-    let asking = compose::Asking {
-        task: Some("task 4".into()),
-        offer: None,
+    let asking = CardQuestion {
+        thread: ThreadId(3),
+        working: Some("task 4".into()),
     };
     assert_eq!(
         card_told(&mut shell, &visit, Does::Press(3, "21 to 25")),
-        (vec![], Some(Some((ThreadId(3), asking))))
+        (vec![], Some(Some(asking)))
     );
     let selected = revision(&shell);
     assert_eq!(
@@ -1900,13 +1904,13 @@ fn a_hidden_card_reply_cannot_take_another_cards_question() {
     let (mut shell, visit, sent) = answerable_over_task_4();
     // Card 5's field took its slot while the overview showed, so its later press is posted.
     drop(card_field(&mut shell, &visit, ThreadId(5)).expect("card 5 writes"));
-    let question = compose::Asking {
-        task: Some("task 4".into()),
-        offer: None,
+    let question = CardQuestion {
+        thread: ThreadId(3),
+        working: Some("task 4".into()),
     };
     assert_eq!(
         card_told(&mut shell, &visit, Does::Press(3, "21 to 25")),
-        (vec![], Some(Some((ThreadId(3), question))))
+        (vec![], Some(Some(question)))
     );
     let selected = revision(&shell);
     let opened = intend(
@@ -3193,13 +3197,13 @@ fn a_card_reply_reads_the_working_task_beside_its_own_task() {
     let (mut shell, visit, sent) = answerable_over_task_4();
     drop(card_field(&mut shell, &visit, ThreadId(3)).expect("the card writes"));
     assert!(shell.chat.runs_mut().select_thread(Some(ThreadId(4))));
-    let asking = compose::Asking {
-        task: Some("task 4".into()),
-        offer: None,
+    let asking = CardQuestion {
+        thread: ThreadId(3),
+        working: Some("task 4".into()),
     };
     assert_eq!(
         card_told(&mut shell, &visit, Does::Press(3, "21 to 25")),
-        (vec![], Some(Some((ThreadId(3), asking))))
+        (vec![], Some(Some(asking)))
     );
     assert_eq!(target(&shell), Target::Task(ThreadId(3)));
     assert_eq!(typed(&sent), []);
