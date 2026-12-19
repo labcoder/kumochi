@@ -1166,6 +1166,34 @@ fn a_name_refusal_ahead_of_a_frame_rate_stays_on_the_name() {
 }
 
 #[test]
+fn a_late_renewal_cannot_take_a_refused_settings_save_off_its_row() {
+    use super::{AppearanceChange, Source};
+    use kumochi_protocol::message::{Action, Look, UserError};
+
+    let mut settings = connected();
+    let mut saved = settings.view().unwrap().clone();
+    let choice = AppearanceChange::Look(Look::Day);
+    assert!(settings.send_appearance(choice, |_| true));
+    settings.link_error(&ErrorKey::SettingsRefused.into(), Source::Account);
+    settings.set_view(saved.clone(), Update::Answer);
+    assert!(settings.appearance_not_saved().look);
+
+    let renewal =
+        UserError::new(ErrorKey::RenewalUnconfirmed, vec![], vec![Action::SignIn]).unwrap();
+    settings.link_error(&renewal, Source::Account);
+    assert_eq!(settings.accounts.error.as_ref(), Some(&renewal));
+    assert!(settings.appearance_not_saved().look);
+    assert_eq!(settings.dock_notice(), Some(Text::DockError));
+    assert!(!settings.clear_renewal_notice());
+
+    assert!(settings.send_appearance(choice, |_| true));
+    saved.appearance.look = Look::Day;
+    settings.set_view(saved, Update::Answer);
+    assert!(!settings.appearance_not_saved().look);
+    assert_eq!(settings.dock_notice(), None);
+}
+
+#[test]
 fn only_an_unconfirmed_renewal_notice_goes_when_the_account_recovers() {
     let mut settings = Settings::default();
     settings.error(ErrorKey::AccountRefused.into());

@@ -1017,6 +1017,9 @@ impl Settings {
     }
 
     pub fn error(&mut self, error: UserError) -> Option<Field> {
+        if self.notice_slot.is_some() && error.key() == ErrorKey::RenewalUnconfirmed {
+            return None;
+        }
         // A step that isn't remembered only shows again next launch, so it raises no notice.
         if settings_error(error.key())
             && let Some(pending) = self
