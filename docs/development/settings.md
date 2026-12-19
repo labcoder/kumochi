@@ -757,6 +757,9 @@ Connected or Failed. There is no OpenAI API key row: no engine uses one. `needs_
 for a failure or a GitHub device flow waiting for the user, even while Settings is closed;
 not setting up an optional connection does not light the dot.
 
+`Connections::can_manage_usage` follows the ChatGPT request, not the row's Checking status.
+The next account snapshot on this connection releases the wait even if sign-in is still running.
+
 Each row also carries its notes and, when Failed, a notice. The Anthropic key row's notes are
 `KeyPaste::NOTES` (what the key is, that Anthropic checks it, who bills), as on the GPUI row,
 plus the replace note whenever the row offers Paste, so Welcome and Settings warn before a

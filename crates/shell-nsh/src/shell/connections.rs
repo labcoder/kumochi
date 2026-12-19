@@ -146,6 +146,7 @@ pub(crate) struct Projection {
     pub(crate) inline: Option<Inline>,
     pub(crate) admission: Option<Admission>,
     pub(crate) needs_you: bool,
+    pub(crate) can_manage_usage: bool,
     pub(crate) repo_choices: Option<RepoChoices>,
     pub(crate) challenge: Option<Challenge>,
 }
@@ -163,6 +164,7 @@ impl Projection {
             inline: None,
             admission: None,
             needs_you: model.needs_you(now),
+            can_manage_usage: model.can_manage_usage(),
             repo_choices: model.repo_choices(),
             challenge: model
                 .device_challenge(now)

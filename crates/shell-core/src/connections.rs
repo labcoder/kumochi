@@ -440,6 +440,11 @@ impl Connections {
         &self.key
     }
 
+    /// The public link waits for the next account snapshot, not for sign-in to finish.
+    pub fn can_manage_usage(&self) -> bool {
+        self.chatgpt.waiting.is_none()
+    }
+
     /// Whether every engine's state has arrived and none is set up, being checked or failing:
     /// nothing is connected that could answer.
     pub fn no_engine(&self, now: Instant) -> bool {

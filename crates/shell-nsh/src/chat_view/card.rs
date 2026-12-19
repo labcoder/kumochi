@@ -6,7 +6,8 @@ use kumochi_shell_core::threads::chat::Card;
 use nsh_base::theme;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    Accessible, FontWeight, ParentElement, Styled, View, open_url, px, signal, spawn, view, when,
+    Accessible, FontWeight, Memo, ParentElement, Styled, View, open_url, px, signal, spawn, view,
+    when,
 };
 
 use super::row::caption;
@@ -16,7 +17,7 @@ use crate::ui::text::{body, muted};
 
 /// Open Connections goes to Settings; Pick another model opens the box's own picker, whose pick
 /// lands as this chat's model change; Manage usage opens one browser tab until it answers.
-pub(super) fn card(list: List, card: Card) -> View {
+pub(super) fn card(list: List, card: Card, manage_usage: Memo<bool>) -> View {
     let strings = list
         .conversation
         .strings
@@ -42,9 +43,13 @@ pub(super) fn card(list: List, card: Card) -> View {
             ],
         ),
         Card::PlanUsedUp { pick } => {
-            let usage = compact(strings.get(Text::AccountManageUsage), Kind::Link, inactive)
+            let blocked = move || inactive() || !manage_usage.get();
+            let usage = compact(strings.get(Text::AccountManageUsage), Kind::Link, blocked)
                 .on_press(move || {
-                    if list.accepts(visit) && !opening.get_untracked() {
+                    if list.accepts(visit)
+                        && manage_usage.get_untracked()
+                        && !opening.get_untracked()
+                    {
                         opening.set(true);
                         failed.set(false);
                         let opened = open_url(MANAGE_USAGE_URL);
