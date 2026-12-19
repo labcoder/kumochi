@@ -724,6 +724,7 @@ fn mounted_general(
     let (send, screens) = async_channel::unbounded();
     SCREEN.set(Some((shell.screen.clone(), screens, window)));
     let mut core = Core::new(ApproxTextEngine, Size::new(Points(520.0), Points(600.0)));
+    core.set_content_culling(false);
     core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
     core.set_environment(Environment {
         os: nsh_core::platform::Os::MacOs,
