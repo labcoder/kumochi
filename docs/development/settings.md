@@ -192,7 +192,9 @@ FIFO. Only `answer: true` consumes its head and clears that field's saving state
 settings error (`SettingsRefused`, `ConfigUnreadable` or `VoiceUnavailable`) belongs to that head; any other
 `UserError` is a general brain notice and never fails a pending save. `answer: false` updates
 saved values but never completes an operation. Errors remain after the refused answer. An answer to another field cannot erase
-them. A successful retry of the field that produced the dock notice clears that notice and
+them. An unconfirmed renewal still reaches the account row, but cannot take the notice
+from a refused save: its setting owns both the row warning and **Check settings**.
+A successful retry of the field that produced the dock notice clears that notice and
 its full typing-panel explanation; an unsolicited view or reconnect does not. The status panel shows
 only **Check settings**, not recovery prose, until the dock's peek returns. The full explanation remains
 beside the field and in the typing panel. A new turn also clears the retained typing/dock notice.
