@@ -464,7 +464,8 @@ fn a_connection_the_link_left_is_forgotten_disarmed_with_a_cut_and_not_ended() {
         (
             Some(Watchdog {
                 deadline,
-                generation: Some(1)
+                generation: Some(1),
+                kind: WakeKind::Ordinary,
             }),
             None
         )
@@ -609,6 +610,7 @@ fn rest_stamps_follow_the_counted_step_and_its_activation_not_the_last_wake() {
     rig.drawings.watchdog = Some(Watchdog {
         deadline: tick,
         generation: Some(0),
+        kind: WakeKind::Ordinary,
     });
     rig.driver().due(tick);
     assert_eq!(rig.driver().armed(), Some(tick));

@@ -1148,6 +1148,11 @@ flowchart LR
   due or the scale wait's. A due already asked about is left out, so a stuck one never wakes the pump again but can't
   hide the watchdog, and a closed painter has none while the watchdog still stands. `due` fires
   the watchdog if its deadline is past and asks after an overdue host if a painter due is.
+  When the pump's next timer ends an authored rest on the shown drawing host, that wait holds
+  the platform's fine-timer guard (1 ms on Windows, no change on macOS). The guard is dropped
+  before dispatching the wake, when the wait is replaced or cancelled, or on pump shutdown or
+  host hide. Earlier painter, scale, or panel deadlines and ordinary watchdog deadlines keep
+  normal precision; drawing-free idle doesn't acquire a drawing guard.
 - **Placement.** Each `DockPlaced` with a geometry gives the drawings their stage through
   shell-core's shared policy (`presence::stage::machine::settle`, the GPUI shell's too), then
   `Presenter::set_stage`, and a changed stage redraws. The dock's footprint is the pill's corridor
