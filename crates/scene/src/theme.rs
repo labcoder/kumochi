@@ -5,7 +5,7 @@ use crate::{
 };
 
 /// How opaque the palette's surface is in the halo under ink with no backing: the least that keeps
-/// every ink at AA over a black or a white desktop in both palettes.
+/// the palette's text inks at AA over a black or a white desktop in both palettes.
 pub(crate) const HALO_OPACITY: f32 = 0.9;
 
 /// The host-selected scene palette and default text size: [`Theme::default`] is the dark one, for
@@ -119,6 +119,66 @@ impl Theme {
     }
 }
 
+/// For opted-in static text only, switch a failing full halo to the other built-in
+/// surface if it passes on both grounds. Allow a byte each on the ink and
+/// premultiplied ring channels, plus the ring's alpha contribution over white.
+pub fn text_halo_rgb(ink: u32, surface: u32, opacity: f32) -> u32 {
+    let dark = Theme::default().surface;
+    let light = Theme::light().surface;
+    let (current, other, margin) = if surface == dark.get() {
+        (dark, light, -1.0)
+    } else if surface == light.get() {
+        (light, dark, 1.0)
+    } else {
+        return surface;
+    };
+    let Ok(ink) = Rgb::try_from(ink) else {
+        return surface;
+    };
+    let passes = |ring, margin: f64| {
+        let ink = channels(ink).map(|c| (c - margin).clamp(0.0, 255.0));
+        [(0.0, margin), (255.0, 2.0 * margin)]
+            .into_iter()
+            .all(|(ground, error)| {
+                let backing = over(channels(ring), f64::from(opacity), [ground; 3]);
+                contrast(ink, backing.map(|c| (c + error).clamp(0.0, 255.0))) >= 4.5
+            })
+    };
+    if opacity.to_bits() == HALO_OPACITY.to_bits() && !passes(current, 0.0) && passes(other, margin)
+    {
+        other.get()
+    } else {
+        surface
+    }
+}
+
+/// A color's 8-bit sRGB channels.
+fn channels(color: Rgb) -> [f64; 3] {
+    [16, 8, 0].map(|shift| f64::from((color.get() >> shift) & 0xff))
+}
+
+/// `top` painted at `alpha` over `bottom`, as the painter blends in sRGB.
+fn over(top: [f64; 3], alpha: f64, bottom: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|i| top[i] * alpha + bottom[i] * (1.0 - alpha))
+}
+
+/// WCAG 2's contrast ratio of two sRGB colors.
+fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let luminance = |color: [f64; 3]| {
+        let [r, g, b] = color.map(|channel| {
+            let v = channel / 255.0;
+            if v <= 0.040_45 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    };
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,33 +198,6 @@ mod tests {
             0x00ab_cdef
         );
         assert_eq!(theme.series(9).get(), 0x005f_d39a);
-    }
-
-    /// A color's 8-bit sRGB channels.
-    fn channels(color: Rgb) -> [f64; 3] {
-        [16, 8, 0].map(|shift| f64::from((color.get() >> shift) & 0xff))
-    }
-
-    /// `top` painted at `alpha` over `bottom`, as the painter blends in sRGB.
-    fn over(top: [f64; 3], alpha: f64, bottom: [f64; 3]) -> [f64; 3] {
-        [0, 1, 2].map(|i| top[i] * alpha + bottom[i] * (1.0 - alpha))
-    }
-
-    /// WCAG 2's contrast ratio of two sRGB colors.
-    fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
-        let luminance = |color: [f64; 3]| {
-            let [r, g, b] = color.map(|channel| {
-                let v = channel / 255.0;
-                if v <= 0.040_45 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
-            });
-            0.2126 * r + 0.7152 * g + 0.0722 * b
-        };
-        let (x, y) = (luminance(a), luminance(b));
-        (x.max(y) + 0.05) / (x.min(y) + 0.05)
     }
 
     #[test]

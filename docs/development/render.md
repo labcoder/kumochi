@@ -117,7 +117,7 @@ triangle, and reads `skip` flat from the triangle's first index:
   fill, a node's border. A colour track fades a halo
   piece but never recolours it. Round lines take none. The scene charges a haloed line's
   segments and a haloed border's outline points twice, so the mesh's reservation, derived from
-  its caps, holds both. A haloed item's text takes the same paint (see "Label halo" below).
+  its caps, holds both. A haloed item's text normally takes the same paint (see "Label halo" below).
 
 Known differences from main's painter:
 
@@ -1535,6 +1535,13 @@ has its own, below; on any other system there is no raster, so every label fails
   ink instead. The page's lock is therefore a mutable lend, and a haloed cell takes up to four
   more pixels in each direction, so free text packs less densely on the page; the scene's
   `fit_label_page` charges the same cells. D1 shows no text halo (GPUI is frozen).
+  For explicitly colored, static free text on a built-in overlay, the scene opts the label
+  into `LabelHalo::Contrast`. Only a recolourable label can switch: at upload, if the full
+  ring fails 4.5:1 against opaque ink on black or white, use the other built-in surface
+  only if it clears both. The model allows one byte of rounding per ink and premultiplied
+  ring channel, including ring alpha. Only the label's ring RGB changes. Supplied page
+  paint, color glyphs and live or resting color overrides keep their usual treatment.
+  This does not guarantee contrast for midtones, partial coverage, fades or overlaps.
 - **Wipe.** After each upload attempt, on cancellation and at the start of a build, the stage
   discards placements and tries to clear any dirty page. `Sheet::wipe` overwrites entries
   still in the list, not those `Sheet::cancel` already removed. The upload reads the page

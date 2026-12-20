@@ -11,7 +11,7 @@ use kumochi_scene::{
     display::{MeasureError, PaintWork, TextMeasure, TextStyle},
     layout::{LayoutState, PrepareInput, SurfaceGeometry, prepare},
     motion::synthetic_duration_ms,
-    parse_record,
+    parse_draw_record, parse_record,
     theme::Theme,
 };
 
@@ -45,35 +45,95 @@ pub(crate) fn measured(
     measure: &mut impl TextMeasure,
 ) -> SceneView {
     let begin = format!(r#"{{"begin":{{"v":1,"scene":"{name}","surface":"overlay","alt":""}}}}"#);
-    let Ok(Record::Begin(begin)) = parse_record(begin.as_bytes()) else {
+    prepared(
+        parse_record(begin.as_bytes()).expect("header"),
+        steps
+            .iter()
+            .map(|body| parse_record(format!(r#"{{"step":{body}}}"#).as_bytes()).expect("step")),
+        budget,
+        measure,
+        SurfaceGeometry::default(),
+        Theme::default(),
+    )
+}
+
+pub(super) fn overlay(theme: Theme, steps: &[&str]) -> SceneView {
+    measured_overlay(theme, steps, [480.0, 180.0], &mut Measure)
+}
+
+pub(super) fn measured_overlay(
+    theme: Theme,
+    steps: &[&str],
+    default_canvas: [f32; 2],
+    measure: &mut impl TextMeasure,
+) -> SceneView {
+    prepared(
+        overlay_header(),
+        steps
+            .iter()
+            .map(|step| parse_draw_record(step.as_bytes()).expect("draw step")),
+        &mut GlobalBudget::default(),
+        measure,
+        SurfaceGeometry::Overlay { default_canvas },
+        theme,
+    )
+}
+
+pub(super) fn overlay_header() -> Record {
+    parse_draw_record(br#"{"begin":{"v":1,"scene":"tones","surface":"overlay","alt":"Samples"}}"#)
+        .expect("header")
+}
+
+fn prepared(
+    begin: Record,
+    steps: impl Iterator<Item = Record>,
+    budget: &mut GlobalBudget,
+    measure: &mut impl TextMeasure,
+    surface: SurfaceGeometry,
+    theme: Theme,
+) -> SceneView {
+    let Record::Begin(begin) = begin else {
         panic!("begin fixture");
     };
+    let theme = Arc::new(theme);
     let mut scene = SceneState::begin(begin).expect("fixture scene");
     let mut view = SceneView::new(&LayoutState::new(&scene), 0);
-    for body in steps {
-        let Ok(Record::Step(step)) = parse_record(format!(r#"{{"step":{body}}}"#).as_bytes())
-        else {
-            panic!("step fixture");
-        };
-        let Admission::New(candidate) = scene.admit(&step, budget).expect("admitted fixture")
-        else {
-            panic!("new fixture step");
-        };
-        let committed = scene.commit(candidate, budget).expect("committed fixture");
-        let input = PrepareInput::new(
-            committed.preparation,
-            view.layout().clone(),
-            SurfaceGeometry::default(),
-            Arc::new(Theme::default()),
-        )
-        .expect("consecutive preparation")
-        .with_paint_cap(Some(PaintWork::LIMITS));
-        let prepared = prepare(input, measure, &AtomicBool::new(false)).expect("prepared");
-        let segment = synthetic_duration_ms(prepared.step().say.as_ref());
-        view.activate(prepared, 0, segment, &mut Frame::new())
-            .expect("fresh activation");
+    for record in steps {
+        activate(
+            &mut scene, budget, &mut view, record, measure, surface, &theme,
+        );
     }
     view
+}
+
+pub(super) fn activate(
+    scene: &mut SceneState,
+    budget: &mut GlobalBudget,
+    view: &mut SceneView,
+    record: Record,
+    measure: &mut impl TextMeasure,
+    surface: SurfaceGeometry,
+    theme: &Arc<Theme>,
+) {
+    let Record::Step(step) = record else {
+        panic!("step fixture");
+    };
+    let Admission::New(candidate) = scene.admit(&step, budget).expect("admitted fixture") else {
+        panic!("new fixture step");
+    };
+    let committed = scene.commit(candidate, budget).expect("committed fixture");
+    let input = PrepareInput::new(
+        committed.preparation,
+        view.layout().clone(),
+        surface,
+        Arc::clone(theme),
+    )
+    .expect("consecutive preparation")
+    .with_paint_cap(Some(PaintWork::LIMITS));
+    let prepared = prepare(input, measure, &AtomicBool::new(false)).expect("prepared");
+    let segment = synthetic_duration_ms(prepared.step().say.as_ref());
+    view.activate(prepared, 0, segment, &mut Frame::new())
+        .expect("fresh activation");
 }
 
 /// `view` sampled once it has settled.
