@@ -55,6 +55,7 @@ mod mac_switcher {
                     facts: computed(|| shell::Told::UNLINKED),
                     spoken: VoiceLevel::default(),
                 },
+                Rc::default(),
             );
             let show = app_shower(root, natives, settings, Rc::clone(&popout));
             show(Screen {
