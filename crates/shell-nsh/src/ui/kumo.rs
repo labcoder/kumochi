@@ -16,7 +16,7 @@ use kumochi_shell_core::presence::kumo::{
 use kumochi_shell_core::voice::level::VoiceLevel;
 
 use crate::platform::shell::{DockGeometry, Told};
-use crate::ui::motion::between;
+use crate::ui::motion::{KumoTravel, between};
 use crate::ui::theme::{Backdrop, Look, Size};
 
 #[cfg(all(test, windows))]
@@ -169,9 +169,12 @@ impl Place {
 pub(crate) fn place(
     geometry: DockGeometry,
     width: Option<f32>,
-    travel: f32,
-    header: f32,
+    journey: KumoTravel,
 ) -> Option<Place> {
+    let KumoTravel {
+        glass: (travel, header),
+        body: (body_travel, body_header),
+    } = journey;
     let local = |rect| geometry.local_shape(RoundedRect { rect, radius: 0.0 });
     let [square_left, _, square_width, ..] = local(geometry.shapes.kumo());
     let width = width.unwrap_or(square_width);
@@ -190,8 +193,8 @@ pub(crate) fn place(
     let peek_x = square_left + square_width / 2.0;
     let peek_y = (top + SINK * peek_unit).max(HEAD * peek_unit);
     let (perch_x, perch_y) = (
-        between(peek_x, header_x, header),
-        between(peek_y, header_y, header),
+        between(peek_x, header_x, body_header),
+        between(peek_y, header_y, body_header),
     );
     // A work area too small for the card can leave a window too small for Kumo: its word alone
     // then, not a cut cloud.
@@ -205,10 +208,10 @@ pub(crate) fn place(
     }
     let bar = [bar_left + bar_width / 2.0, bar_top + bar_height / 2.0];
     let unit = between(peek_unit * 0.35, settled_unit, travel);
-    let x = between(bar[0], perch_x, travel);
-    let y = between(bar[1], perch_y, travel);
+    let x = between(bar[0], perch_x, body_travel);
+    let y = between(bar[1], perch_y, body_travel);
     let reach = (BOX[1] * unit).min(y);
-    let surface = between(bar[1], between(top, header_y, header), travel);
+    let surface = between(bar[1], between(top, header_y, body_header), body_travel);
     let near = if bar[1] < top {
         [peek_x, peek_y - 1.014 * peek_unit]
     } else if bar[1] > top + card_height {

@@ -21,6 +21,8 @@ pub(crate) const LIGHT_MS: f32 = 120.0;
 const SURFACE_MS: f32 = 150.0;
 const GROW_EASING: Easing = Easing::EaseOut;
 const SHRINK_EASING: Easing = Easing::EaseIn;
+const PANEL_COPY_START: f32 = 0.5;
+const KUMO_PILL_CONTACT: f32 = 0.25;
 const WELCOME_ARRIVAL_MS: f32 = 240.0;
 const WELCOME_ARRIVAL_SCALE: f32 = 0.9;
 
@@ -124,7 +126,7 @@ impl Picture {
             panel
         } else if target == Target::Panel {
             // A reopen can start partway through a closing fade.
-            let onset = self.panel.max(0.5);
+            let onset = self.panel.max(PANEL_COPY_START);
             let gain = ((panel - onset) / (1.0 - onset).max(f32::EPSILON)).clamp(0.0, 1.0);
             between(self.content, 1.0, gain)
         } else {
@@ -234,6 +236,12 @@ pub(crate) struct ComposerFrame {
     pub(crate) glass: [f32; 5],
     pub(crate) panel: [f32; 5],
     pub(crate) opacity: f32,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct KumoTravel {
+    pub(crate) glass: (f32, f32),
+    pub(crate) body: (f32, f32),
 }
 
 /// The bounds, Kumo and both surfaces' copy read the same reversible journey.
@@ -348,7 +356,13 @@ impl Reveal {
     }
 
     pub(crate) fn panel_content(self) -> f32 {
-        self.picture.get().content
+        let p = self.picture.get();
+        if self.reduced() {
+            p.content
+        } else {
+            p.content
+                .min(((p.panel - PANEL_COPY_START) / (1.0 - PANEL_COPY_START)).max(0.0))
+        }
     }
 
     pub(crate) fn composer_frame(self) -> Option<ComposerFrame> {
@@ -365,8 +379,24 @@ impl Reveal {
         self.picture.get().visible
     }
 
-    pub(crate) fn travel(self) -> (f32, f32) {
-        layout(self.picture.get(), self.target.get(), self.motion.get())
+    /// The body is in its header slot while the tabs can show, and meets the pill before the
+    /// overlay retires it. Both fractions follow the current picture through interruptions.
+    pub(crate) fn kumo_travel(self) -> KumoTravel {
+        let p = self.picture.get();
+        let motion = self.motion.get();
+        let (travel, header) = layout(p, self.target.get(), motion);
+        let body = if motion == Motion::Reduced || header <= 0.0 {
+            (travel, header)
+        } else {
+            let from_pill = ((travel - KUMO_PILL_CONTACT) / (PANEL_COPY_START - KUMO_PILL_CONTACT))
+                .clamp(0.0, 1.0);
+            let at_header = (p.panel / PANEL_COPY_START).max(header).min(1.0);
+            (between(travel, from_pill, header), at_header)
+        };
+        KumoTravel {
+            glass: (travel, header),
+            body,
+        }
     }
 
     pub(crate) fn words(self) -> f32 {

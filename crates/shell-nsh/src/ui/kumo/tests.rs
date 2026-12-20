@@ -16,7 +16,7 @@ use kumochi_shell_core::presence::kumo::{
 use kumochi_shell_core::presence::role::Report;
 use kumochi_shell_core::voice::level::VoiceLevel;
 
-use super::{Input, Place, Preset, SPREAD, Stage, Words, place, words};
+use super::{Input, KumoTravel, Place, Preset, SPREAD, Stage, Words, words};
 use crate::platform::shell::{DockGeometry, Told};
 use crate::ui::theme::{Backdrop, Look, Size};
 use crate::words::catalog;
@@ -35,6 +35,23 @@ const STATES: [(&str, Mood); 10] = [
 ];
 
 const AREA: [i32; 4] = [0, 0, 1600, 900];
+
+pub(super) fn place(
+    geometry: DockGeometry,
+    width: Option<f32>,
+    travel: f32,
+    header: f32,
+) -> Option<Place> {
+    let at = (travel, header);
+    super::place(
+        geometry,
+        width,
+        KumoTravel {
+            glass: at,
+            body: at,
+        },
+    )
+}
 
 fn live(facts: Facts) -> Input {
     Input::new(None, Told::only(facts), false, true)

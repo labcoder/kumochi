@@ -471,8 +471,13 @@ flowchart LR
   Each mounted view copies the root's level into its stage when
   it changes, and a frame reads it with one atomic load.
 - **Panel.** The same overlay carries Kumo from the peek's 64-point perch to the
-  40-point header pose. Its three puffs stay between the bar and the panel.
-  A direct open travels from the bar without displaying the peek copy.
+  40-point header pose. `Reveal` seats Kumo before the panel copy can show, so he travels
+  through empty space rather than across a visible tab label. On dismissal the copy
+  clears before Kumo leaves the header; he reaches the pill while the overlay is still
+  visible, then fades out and leaves only the resting pill. This advances the body's position
+  without changing how its size, material, or three puffs follow the glass. A direct open
+  travels from the bar without displaying the peek copy.
+  Reversals use the current reveal picture, and reduced motion still only fades the art.
 - **Rate.** Kumo steps on every refresh in focus; Balanced steps it every second refresh or
   fewer, near 30 a second, ambient (including the docked panel), and Uncapped on every refresh
   ([frame-rate.md](frame-rate.md#kumos-rate)).
@@ -527,18 +532,19 @@ flowchart LR
   (release Gate builds of 132455a4 and 44339d1e, eleven launches held open on Working, 15
   December 2026), so the chord's head start no longer covers it all. A
   peek opened by the pointer has no earlier intent, since entering the bar opens it at once, so
-  Kumo's body waits for the shader view's first frame (`on_ready`) while the 150 ms reveal
-  runs; the card and word don't. Only if that frame takes longer than 500 ms
-  (`FIRST_FRAME_WITHIN`, about 100 ms over the slowest of those launches) does
-  the plain Kumo stand in under the cloud until it comes, so a first frame in time shows no
-  switch of style (OSC-1729). Once no view has held or taken the device
+  Kumo's shader view stays empty until it has a shaded frame while the 150 ms reveal
+  runs; the card and word don't wait. Elapsed time alone never mounts the plain body
+  on the dock: it remains the fallback for unavailable shaders, a source that cannot
+  compile, or a refused pipeline. Fixed shader art keeps its existing 500 ms fallback.
+  Once no view has held or taken the device
   across two of the surface's 60-second checks, it is released, so the next peek opens it again.
 - **Mounted tests.** `ui/kumo/mounted_tests.rs` mounts the peek on NativeShell's `Core` with
   no window and no GPU, on a clock that moves a display frame at a time. It shows one new layer
   for the renderer a step while Kumo moves (in focus, one on every 144 Hz refresh at either rate;
   ambient, frame asks that follow a live rate change), nothing mounted beside the peek once it settles, the
-  plain Kumo standing in only past the first frame's bound, a refused pipeline turning it plain, the
-  chord's warm-up point for one second, a
+  shader waiting without mounting a temporary plain body, a refused pipeline turning it plain,
+  the body seated while panel copy is visible and reaching the pill before close completes,
+  the chord's warm-up point for one second, a
   still Done turning Ready on its timer, no frame and no timer left once Kumo settles or the
   peek closes, the placement's words at the offsets in the uploaded buffer, and a listening
   Kumo's light following the level the root holds. The test build's
