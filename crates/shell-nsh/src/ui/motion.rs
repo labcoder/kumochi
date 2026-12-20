@@ -7,7 +7,8 @@ use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::kumo::Motion;
 use nsh_core::animation::{AnimationOp, Driver, Easing, Finished, Graph};
 use nsh_core::element::{
-    Memo, Signal, Spring, computed, effect, next_frame, reduce_motion, signal, spawn,
+    AnimatedNode, AnimatedValue, Memo, Signal, Spring, animated_value, computed, effect,
+    next_frame, reduce_motion, signal, spawn, untracked,
 };
 use nsh_core::time::now;
 
@@ -20,10 +21,52 @@ pub(crate) const LIGHT_MS: f32 = 120.0;
 const SURFACE_MS: f32 = 150.0;
 const GROW_EASING: Easing = Easing::EaseOut;
 const SHRINK_EASING: Easing = Easing::EaseIn;
+const WELCOME_ARRIVAL_MS: f32 = 240.0;
+const WELCOME_ARRIVAL_SCALE: f32 = 0.9;
 
 /// The window: 0.44 s, 0.84.
 pub(crate) fn window() -> Spring {
     Spring::new(440.0).damping_ratio(0.84)
+}
+
+/// The art alone settles once, when it first has something to show on this Welcome visit.
+pub(super) fn welcome_arrival(displayable: impl Fn() -> bool + 'static) -> AnimatedValue {
+    let scale = animated_value(if untracked(reduce_motion) {
+        1.0
+    } else {
+        WELCOME_ARRIVAL_SCALE
+    });
+    let arrived = Cell::new(false);
+    effect(move || {
+        let ready = displayable();
+        if reduce_motion() {
+            scale.set(1.0);
+        } else if !arrived.get() {
+            scale.set(WELCOME_ARRIVAL_SCALE);
+            if ready {
+                drop(scale.timing(1.0, WELCOME_ARRIVAL_MS, GROW_EASING));
+            }
+        }
+        if ready {
+            arrived.set(true);
+        }
+    });
+    scale
+}
+
+/// The Greeting's eyes lift and settle on the existing arrival driver.
+pub(super) fn greeting_expression(arrival: &AnimatedValue) -> AnimatedNode {
+    arrival.interpolate(
+        &[WELCOME_ARRIVAL_SCALE, 0.936, 0.980, 1.0],
+        &[0.0, 1.0, 1.0, 0.0],
+    )
+}
+
+pub(super) fn welcome_blink(arrival: &AnimatedValue) -> AnimatedNode {
+    arrival.interpolate(
+        &[WELCOME_ARRIVAL_SCALE, 0.914, 0.948, 0.980, 1.0],
+        &[1.0, 1.0, 0.47, 1.0, 1.0],
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

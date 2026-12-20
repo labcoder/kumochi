@@ -1010,6 +1010,17 @@ fn only_a_listening_kumo_follows_what_it_hears() {
     }
 }
 
+#[test]
+fn welcome_kumo_without_a_microphone_check_has_no_idle_wake() {
+    let now = Instant::now();
+    let input = super::view::welcome_input(false, false, true);
+    let mut stage = listening_stage(input.told.at(now), now, &QUIET);
+    let shown = stage.step(input, now);
+    assert_eq!(shown.state, Mood::Ready);
+    assert_eq!(shown.wake, Wake::None);
+    assert_eq!(stage.step(input, now + Duration::from_secs(10)), shown);
+}
+
 /// Welcome's face follows the check's level on the frames the pace admits, a store between two
 /// frames showing at the next one; under reduced motion it holds the still Listening pose at every
 /// level and asks for no frame. Mutation: the welcome input ignores reduced motion.

@@ -463,9 +463,12 @@ flowchart LR
   `Next::Heard` with a clone of `Hold::level` once as a hold becomes pending, or of Welcome's
   microphone check's level as it opens, and a fresh silent level once neither holds the gate, so
   one that ended leaves the light at 0 even before its own level clears. Welcome's Voice page
-  mounts its own 64-point Kumo (`listening_face`) on the same stage and cloud as the peek, with
-  its own shader compile: Ready, or Listening while the check listens; reduced motion holds the
-  still Listening pose. Each mounted view copies the root's level into its stage when
+  mounts an 80-by-64-point Kumo (`listening_face`) on the same stage and cloud as the peek, with
+  its own shader compile: still at Ready once settled, or Listening while the check listens.
+  Its page-arrival cue waits for the first shaded frame or the existing plain fallback, without
+  adding a timer or replaying when the fallback is replaced.
+  Reduced motion holds the still pose for each state. See [Welcome's page motion](onboarding.md#welcome-motion).
+  Each mounted view copies the root's level into its stage when
   it changes, and a frame reads it with one atomic load.
 - **Panel.** The same overlay carries Kumo from the peek's 64-point perch to the
   40-point header pose. Its three puffs stay between the bar and the panel.
@@ -477,6 +480,22 @@ flowchart LR
   with the facts that follow it and when (`Told`), and the presenter reads the facts for the
   instant it presents, starting what follows at the hop's end. The pump arms no wake for Kumo. The bar and tray keep the same deadline while
   the peek is closed; the word never passes through Ready on its way to a standing notice.
+- **Plain Greeting.** The first Welcome cloud uses the same four rounded pieces. Each samples
+  the same upper-left to lower-right material, keeping the lavender crown distinct from the
+  Day ground and shading the sky foot toward Kumo's shadow tone. The shared material stays
+  fixed. One soft radial paint sits entirely inside the crown, behind the eyes. Its opacity
+  follows the same expression as the two strokes per eye: the scale, arch and light share
+  the same 240 ms arrival, which starts only once the owning Welcome window reports visible
+  and not minimized. The light clears when the eyes return to their pills. Restore does not
+  replay or extend the cue, and reduced motion leaves the light off even when it interrupts
+  the arrival. It adds no driver, shader or presenter state.
+- **Small plain Welcome art.** The four existing rounded pieces share Greeting's fixed
+  upper-left to lower-right body paint, without its radial light, in the same 80 × 64-point
+  slot. In Dusk only, the small guide keeps the sky tone at the foot instead of shading it
+  toward shadow, so the lower rim stays clearer against the dark ground.
+  The existing arrival briefly compresses the eyes vertically, then restores them.
+  They keep their centers, width and ink. Reduced motion snaps the arrival to the open pose
+  without replay. Voice, About and general fallback art do not use this blink or body paint.
 - **Without the shader.** Reduced motion shows each state's still pose, and only Done's end
   wakes it. When `shaders_available()` is false, the program doesn't compile (the shell logs
   `Kumo's shader didn't compile; drawing the plain Kumo`), or the device refuses its pipeline

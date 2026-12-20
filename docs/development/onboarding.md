@@ -23,6 +23,25 @@ the device observation or privacy launch that page started; a later visit can't 
 check ([voice.md](voice.md#welcomes-microphone-check)) opens only on a press of **Check
 microphone**, and Kumo above the Voice page listens with it, its light following the level.
 
+### Welcome motion
+
+Starting at Greeting, Kumo uses more of the existing 64-point-tall art row without taking
+height from the heading, scroll area, or navigation. Greeting has the largest cloud. Language
+keeps the existing introduction order: the cloud first appears in “Hi, I’m Kumo.”
+
+| Change | Motion | Reduced motion |
+| --- | --- | --- |
+| A page with Kumo arrives (including Back or resume) | Only the cloud settles from 90% to full size in 240 ms, ease-out, once per keyed page visit. On Voice the first shaded frame or the first plain fallback starts the cue; replacing the fallback does not replay it. | Full size when the art appears; switching on reduced motion finishes an in-flight settle. |
+| Kumo greets on “Hi, I’m Kumo” | The same one-shot arrival lifts both eyes into soft arches and returns them to open, attentive eyes. The cloud stays in its 104 × 64-point slot and stops when the arrival finishes. | The open eyes and full-size cloud appear immediately. |
+| The smaller plain Kumo arrives | Both eyes make one soft blink on the same arrival value, without closing fully. The 80 × 64-point slot stays put; there is no idle blink. | Both eyes stay open. Switching to reduced motion finishes a running blink, and switching back does not replay it. |
+| The microphone check starts or stops | The existing Kumo presenter shows Listening or Ready. Listening follows the check’s level; Ready has no repeating idle blink here. | Still Listening or Ready pose, without level animation. |
+| Controls, progress dots, copy, popups, scroll and window lifetime | Existing feedback, selection, content, layout, placement and dismissal; no new animation. There is no drag or throw. | Unchanged. |
+
+Both sizes of plain Welcome art hold their opening pose until NativeShell reports that
+their own Welcome window is shown and not minimized; focus is not required. If the window
+is already shown, a new visit starts immediately. Restoring the same visit neither restarts
+nor retimes it. Non-desktop and terminal mounts without a window report still arrive on mount.
+
 [Permissions](permissions.md#the-rows) shows the available grants and their current state without
 asking on arrival. Continue doesn't require any grant. Windows keeps microphone privacy in Voice
 and has no separate Permissions page. `WelcomePages` drives forward, back, resume and the dots:
