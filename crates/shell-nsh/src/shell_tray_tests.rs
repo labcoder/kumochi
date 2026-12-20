@@ -833,7 +833,9 @@ fn press_taskbar_switch(
 
 #[test]
 fn a_restarted_general_mount_uses_the_saved_taskbar_choice() {
+    use super::DockGeometry;
     use super::erase_tests::sent;
+    use kumochi_shell_core::presence::geometry::{Position, peek::Visibility};
     use kumochi_shell_core::settings::TaskbarChoice;
     use nsh_core::Checked;
 
@@ -852,35 +854,34 @@ fn a_restarted_general_mount_uses_the_saved_taskbar_choice() {
             .any(|owed| matches!(owed, Owed::Next(Next::Taskbar(..))))
     );
 
-    let [ControlToBrain::Settings(SettingsOp::SetTaskbar(true))] = sent(&heard)[..] else {
+    let [ControlToBrain::Settings(SettingsOp::SetTaskbar(shown))] = sent(&heard)[..] else {
         panic!("the mounted switch sends one save for Shown");
     };
+    assert!(shown);
     let LinkEvent::Settings { mut view, .. } = settings_at(1, DockPosition::Center) else {
         unreachable!("settings view");
     };
-    view.show_in_taskbar = true;
+    view.show_in_taskbar = shown;
     shell.apply(LinkEvent::Settings {
         generation: 1,
-        view: view.clone(),
+        view,
         answer: true,
     });
     assert_eq!(
         shell.prefs.saved_taskbar_choice(),
         Some(TaskbarChoice::Shown)
     );
+    let saved = shell.prefs.view().expect("accepted settings").clone();
     drop(core);
     drop(shell);
 
-    let (mut restarted, heard) = active_panel(now);
+    let (mut restarted, heard) = connected(now);
     restarted.taskbar.available = true;
     restarted.apply(LinkEvent::Settings {
         generation: 1,
-        view,
+        view: saved,
         answer: false,
     });
-    let (mut core, _screens) = mounted_general(&mut restarted);
-    let initial = core.commit().expect("General remounts after restart");
-    assert_eq!(taskbar_switch(&initial.items).1, Checked::True);
     assert_eq!(
         restarted
             .owed
@@ -892,8 +893,32 @@ fn a_restarted_general_mount_uses_the_saved_taskbar_choice() {
             .collect::<Vec<_>>(),
         [TaskbarChoice::Shown]
     );
+    let geometry = DockGeometry::new(
+        Position::Center,
+        [0, 0, 1440, 900],
+        1.0,
+        Some(Visibility::Rest),
+    )
+    .expect("desktop fits");
+    for event in [
+        NativeEvent::DockPlaced(Some(geometry)),
+        NativeEvent::OpenTyping,
+        NativeEvent::Typing(TypingEvent::Shown(1)),
+        NativeEvent::Typing(TypingEvent::Activated(1)),
+    ] {
+        restarted.native(event, now);
+    }
+    let (mut core, _screens) = mounted_general(&mut restarted);
+    let initial = core.commit().expect("General remounts after restart");
+    assert_eq!(taskbar_switch(&initial.items).1, Checked::True);
     assert_eq!(
-        sent(&heard),
+        sent(&heard)
+            .into_iter()
+            .filter(|message| matches!(
+                message,
+                ControlToBrain::Settings(SettingsOp::SetTaskbar(_))
+            ))
+            .collect::<Vec<_>>(),
         [],
         "restarting does not save the choice again"
     );

@@ -465,9 +465,10 @@ Open and Quit requests, so the pump decides whether to restore Chat or ask befor
 The app queues a final removal on quit or restart, outside the optional retire barrier.
 A surviving popup handles Explorer's restart notice. The adapter reports the actual refresh
 failure or recovery under the show that owns that popup; General accepts it only for the matching
-attempt and confirmed choice on the current connection. If there was no popup to receive the
-notice, the next confirmed change or new settings connection retries. Window visibility alone
-doesn't prove that Explorer shows a button.
+attempt and confirmed choice on the current connection. An unconfirmed apply retries on the
+next accepted Settings snapshot, not immediately. A native refusal without a popup retries on
+the next confirmed change or new settings connection. Window visibility alone doesn't prove
+that Explorer shows a button.
 
 **Version resource.** `build.rs` also writes the executable's version resource: its
 `FileDescription` and `ProductName` are the edition's display name from the protocol's
