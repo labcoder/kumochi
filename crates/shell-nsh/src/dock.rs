@@ -91,7 +91,6 @@ pub(super) fn content(
                 .map_or(0.0, |g| g.local_shape(g.shapes.pill())[4]);
             s.rounded(px(radius))
         })
-        .bg(|| theme().background)
         .border_1()
         .style_with(move |s| {
             let mood = mood.get();
@@ -120,6 +119,7 @@ pub(super) fn content(
         });
     let pill = view()
         .absolute()
+        .bg(|| theme().background)
         .style_with(move |s| {
             let Some(g) = geometry.get().filter(|g| g.visibility.is_some()) else {
                 return s.hidden();
@@ -165,11 +165,100 @@ pub(super) fn content(
 #[cfg(test)]
 mod tests {
     use crate::words::catalog;
-    use std::time::Duration;
+    use std::time::{Duration, SystemTime};
 
+    use kumochi_shell_core::presence::geometry::Position;
+    use kumochi_shell_core::presence::geometry::peek::Visibility;
     use kumochi_shell_core::presence::kumo::{Facts, Run};
+    use nsh_core::element::{
+        Component, IntoElement, NoEvent, Root, Scope, SignalEquals, computed, native,
+        set_color_scheme, signal_with, timer,
+    };
+    use nsh_core::platform::Appearance;
+    use nsh_core::time::Clock;
+    use nsh_core::{ApproxTextEngine, Core, MountItem, Points, Size};
 
     use super::*;
+
+    struct RestingDock;
+
+    impl Component for RestingDock {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            set_color_scheme(Appearance::Dark);
+            let geometry = signal(None);
+            spawn(async move {
+                timer(Duration::from_millis(100)).await;
+                set_color_scheme(Appearance::Light);
+                geometry.set(DockGeometry::new(
+                    Position::TopCenter,
+                    [0, 0, 1600, 900],
+                    1.0,
+                    Some(Visibility::Rest),
+                ));
+            });
+            content(
+                native("marker"),
+                geometry,
+                computed(|| Told::only(Facts::READY)),
+                None,
+                signal(Mood::Ready),
+                signal(PeekCopy::default()),
+                motion::Reveal::new(geometry, None),
+                (
+                    computed(|| Backdrop::Solid),
+                    signal(AppearanceSettings::default()),
+                ),
+                (
+                    signal_with(VoiceLevel::default(), SignalEquals::Never),
+                    VoiceLevel::default(),
+                ),
+                signal(0),
+            )
+        }
+    }
+
+    #[test]
+    fn the_first_visible_day_pill_does_not_paint_the_previous_dark_fill() {
+        let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+        clock.advance_to(clock.now() + Duration::from_secs(3600));
+        let _time = clock.enter();
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+        core.set_tokens(crate::ui::theme::tokens().expect("the theme reads"));
+        core.mount_root(&Root::new::<RestingDock>(|| ()));
+        let first = core.commit().expect("the overlay mounts").items;
+        core.run_component_tasks();
+        clock.advance_to(clock.now() + Duration::from_millis(100));
+        core.run_component_tasks();
+        let placed = core.commit().expect("the pill is placed").items;
+        let (fill, mut style) = placed
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewStyle { id, style }
+                    if !style.hidden
+                        && style.border_radius.0 > 0.0
+                        && style.background_color.0 == 0xFAF9_FFFF =>
+                {
+                    Some((*id, style.clone()))
+                }
+                _ => None,
+            })
+            .expect("the pill is placed in Day");
+        let old = first
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == fill => Some(style),
+                _ => None,
+            })
+            .expect("the hidden overlay already has the dark fill");
+        assert_eq!(old.background_color.0, 0x1413_1CFF);
+        drop(nsh_core::transition::restyle(old, &mut style, false));
+        assert_eq!(style.background_color.0, 0xFAF9_FFFF);
+    }
 
     #[test]
     fn the_tooltip_shows_only_the_product_and_localized_state() {

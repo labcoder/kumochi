@@ -26,7 +26,7 @@ use nsh_core::geometry::{deg, percentage};
 use nsh_core::shader::{Shader, UniformValue};
 use nsh_core::time::now;
 
-use super::{Input, Place, Preset, Shown, Stage, Words};
+use super::{DockPlacement, Input, Place, Preset, Shown, Stage, Words};
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::platform::{Os, Timers};
 use crate::ui::card;
@@ -151,18 +151,22 @@ pub(crate) fn on_peek(
     (heard, spoken): (Signal<VoiceLevel>, VoiceLevel),
     chords: Signal<u64>,
 ) -> [AnyElement; 2] {
-    let place = computed(move || {
+    let placement = computed(move || {
         let geometry = geometry.get()?;
-        if geometry.preview.is_some()
-            || !reveal.open() && !reveal.panel_requested() && reveal.visible() <= 0.0
-        {
+        if geometry.preview.is_some() {
             return None;
         }
         let width = match preset {
             Some(preset) => Some(theme().number(preset.width.token())?),
             None => None,
         };
-        super::place(geometry, width, reveal.kumo_travel())
+        DockPlacement::new(geometry, width)
+    });
+    let place = computed(move || {
+        if !reveal.open() && !reveal.panel_requested() && reveal.visible() <= 0.0 {
+            return None;
+        }
+        Some(placement.get()?.at(reveal.kumo_travel()))
     });
     // Compiled once, by the warm-up or the first peek, whichever comes first.
     let compiled = Rc::new(OnceCell::new());
@@ -280,6 +284,7 @@ fn mounted(
     let card = computed(move || place.get().map(|p| p.card));
     let cloud = view()
         .absolute()
+        .pointer_events(nsh_core::PointerEvents::None)
         .accessibility_elements_hidden(true)
         .opacity(move || reveal.visible())
         .style_with(move |style| {

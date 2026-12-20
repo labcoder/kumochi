@@ -16,7 +16,7 @@ use kumochi_shell_core::presence::kumo::{
 use kumochi_shell_core::presence::role::Report;
 use kumochi_shell_core::voice::level::VoiceLevel;
 
-use super::{Input, KumoTravel, Place, Preset, SPREAD, Stage, Words, words};
+use super::{DockPlacement, Input, KumoTravel, Place, Preset, SPREAD, Stage, Words, words};
 use crate::platform::shell::{DockGeometry, Told};
 use crate::ui::theme::{Backdrop, Look, Size};
 use crate::words::catalog;
@@ -43,14 +43,10 @@ pub(super) fn place(
     header: f32,
 ) -> Option<Place> {
     let at = (travel, header);
-    super::place(
-        geometry,
-        width,
-        KumoTravel {
-            glass: at,
-            body: at,
-        },
-    )
+    Some(DockPlacement::new(geometry, width)?.at(KumoTravel {
+        glass: at,
+        body: at,
+    }))
 }
 
 fn live(facts: Facts) -> Input {
@@ -714,7 +710,7 @@ fn kumo_perches_on_the_middle_of_the_card_s_top_edge_six_points_in() {
     let at = place(open(Position::TopCenter, 1.0), Some(64.0), 1.0, 0.0).expect("an open peek");
     let unit = 64.0 / 1.82;
     assert_eq!(at.card, [122.0, 64.0, 340.0]);
-    let [left, top, width, height] = at.frame;
+    let [left, top, ..] = at.frame;
     let [x, y, per_unit, perch] = at.k;
     assert_eq!((left + x, per_unit), (292.0, unit));
     assert!(
@@ -725,7 +721,7 @@ fn kumo_perches_on_the_middle_of_the_card_s_top_edge_six_points_in() {
     // Under the top edge the box stops at the window's top, and the light fades before it.
     assert_eq!(top, 0.0);
     assert!((at.reach * unit - (top + y)).abs() < 1e-3);
-    assert!(left >= 90.0 && left + width <= 494.0 && top + height <= 188.0);
+    assert_eq!(at.frame, [0.0, 0.0, 366.0, 109.0]);
     // The trail climbs from the crown to where the bar was, 8 points under the edge.
     let ys = at.puffs.map(|[_, y, ..]| y);
     assert!(ys[0] > ys[1] && ys[1] > ys[2] && ys[2] > 8.0 && ys[0] < top + y - unit);

@@ -1734,6 +1734,39 @@ fn the_closing_cloud_reaches_the_pill_before_unmounting() {
 }
 
 #[test]
+fn the_return_does_not_resize_a_live_shader_bitmap() {
+    let dock = open();
+    let panel = DockGeometry {
+        panel: Some(11),
+        ..dock
+    };
+    let rest = DockGeometry {
+        visibility: Some(Visibility::Rest),
+        ..dock
+    };
+    let (mut mounted, first) = mount_placed("quiet", vec![(0, Some(panel)), (100, Some(rest))]);
+    let (shader, _) = cloud_layer(&first);
+    let size = first
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Frame { id, frame } if *id == shader => Some(frame.size),
+            _ => None,
+        })
+        .expect("the mounted shader can draw a bitmap");
+    assert!(size.width.0 > 0.0 && size.height.0 > 0.0);
+    for _ in 0..200 {
+        for item in mounted.step_by(Duration::from_millis(2)) {
+            match item {
+                MountItem::Frame { id, frame } if id == shader => assert_eq!(frame.size, size),
+                MountItem::Delete { id } if id == shader => return,
+                _ => {}
+            }
+        }
+    }
+    panic!("the shader must unmount at the pill");
+}
+
+#[test]
 fn a_display_change_lands_on_the_new_panel_and_a_reduced_close_keeps_it_still() {
     let dock = open();
     let other = DockGeometry::new(Position::MiddleRight, [0, 0, 800, 900], 2.0, None)

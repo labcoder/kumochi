@@ -1349,8 +1349,9 @@ from the first placement. Hovering, opening Chat and withdrawing never move or r
 window; a previously presented peek stays at the same screen coordinates while the next frame
 is drawn. The view converts rectangles and radii to points relative to the overlay, not the proxy.
 
-The resting pill takes the theme's background. Its soft state light follows Kumo's mood;
-Ready has none. Needs you adds a ring in Day. A standing task notice changes the light
+The resting pill takes the theme's background immediately, including its first visible
+frame. Only its separate state light and ring ease with a mood change. Ready has no light.
+Needs you adds a ring in Day. A standing task notice changes the light
 and the tray's status word without opening the peek. A new failure opens it briefly.
 
 At rest, only the 96 × 24 band against the edge takes input. Hover opens the peek; its

@@ -441,11 +441,13 @@ flowchart LR
   each binding still costs requests, so one binding is cheaper than eleven: before 0.9 a warmed
   Working step in the headless test went from 202 to 65 requests for memory with it, and at 0.9
   it measures 61.
-- **Placement.** `place` stands Kumo on the dock's square for it (`Shapes::kumo`,
+- **Placement.** `DockPlacement` stands Kumo on the dock's square for it (`Shapes::kumo`,
   [presence.md](presence.md#dock-shapes)): as wide as the square, on its middle, with its floor
   6 points under the square's foot, in the card, and three still puffs from its crown,
-  or from the card's side nearest the bar, to where the bar was. The program draws in one box
-  around them, clipped to the overlay window, which keeps 78 points above the card for it
+  or from the card's side nearest the bar, to where the bar was. One shader box covers the
+  pill, peek and header journey and the trail, clipped to the overlay window. The body and
+  puffs move inside that box without resizing it: the renderer may still have the previous
+  bitmap when the next pose is due. The overlay keeps 78 points above the card for Kumo
   ([shell-nsh.md](shell-nsh.md#the-dock)). Where the work area leaves less (a top dock, or a side
   dock at its upper end), Kumo sits deeper in the card and its light fades before the window's
   edge, so nothing is cut. A window too small to hold the body at its widest and lowest pose
