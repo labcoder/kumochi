@@ -346,10 +346,12 @@ impl Drawings {
     /// The draw-timing fixture stamps each step's accepted paint on the input counter, the brain's
     /// clock, beside the brain's receipt; a platform without that counter stamps nothing.
     pub(crate) fn stamp_paints(&mut self) {
-        let Some((counter, out)) = Os::INPUT_COUNTER.zip(paint_stamps::open()) else {
+        let Some(counter) = Os::INPUT_COUNTER else {
             return;
         };
-        let presented = paint_stamps::Presented::default();
+        let Some((out, presented)) = paint_stamps::open() else {
+            return;
+        };
         paint_stamps::observe(&mut self.presenter, counter, out, Rc::clone(&presented));
         self.presented = Some(presented);
     }
@@ -639,11 +641,11 @@ impl Driver<'_> {
         if taken.failed || taken.counted {
             let presented = self.drawings.presented.as_ref().map(Rc::clone);
             if let (Some(presented), Some(Report::Frame { at, .. })) = (&presented, taken.report) {
-                presented.set(taken.counted.then_some(at));
+                presented.answer.set(taken.counted.then_some(at));
             }
             let Ok(()) = owner::ack_paint(self, taken.failed);
             if let Some(presented) = presented {
-                presented.set(None);
+                presented.answer.set(None);
             }
         }
         match taken.report {
@@ -667,8 +669,17 @@ impl Driver<'_> {
     /// that is past refuses the drawings, again each wait while the scales still disagree.
     pub(crate) fn due(&mut self, now: Instant) {
         if let Some(watchdog) = self.drawings.watchdog.filter(|w| w.deadline <= now) {
+            if let Some(stamps) = &self.drawings.presented
+                && self.generation() == watchdog.generation
+            {
+                stamps.watchdog.set(Some((watchdog.deadline, now)));
+                stamps.via.set(paint_stamps::Via::Watchdog);
+            }
             let Ok(()) =
                 owner::watchdog_fired_at(self, watchdog.deadline, watchdog.generation, now);
+            if let Some(stamps) = &self.drawings.presented {
+                stamps.via.set(paint_stamps::Via::Other);
+            }
         }
         if let Some(due) = self.drawings.painter.next_due().filter(|due| *due <= now) {
             self.drawings.asked = Some(due);
@@ -955,7 +966,14 @@ impl Driver<'_> {
     /// tick while the line runs or the drawing moves.
     fn frame(&mut self, at: Instant, refresh: Option<Duration>) {
         let line = self.drawings.follow_line(at);
-        let wanted = owner::frame_at(self, Instant::now(), refresh);
+        let now = Instant::now();
+        if let Some(stamps) = &self.drawings.presented {
+            stamps.via.set(paint_stamps::Via::Frame(at, now));
+        }
+        let wanted = owner::frame_at(self, now, refresh);
+        if let Some(stamps) = &self.drawings.presented {
+            stamps.via.set(paint_stamps::Via::Other);
+        }
         if !(line || matches!(wanted, Ok(true))) || !self.arm_frame() {
             self.drawings.frames.idle();
         }

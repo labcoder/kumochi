@@ -486,6 +486,99 @@ const PAINTS: &str = concat!(
     "paint 42 9 11 3 185 3000\n",
 );
 
+const REST: &str = concat!(
+    "rest 42 9 11 0 155 156 other 0 0 0 0 0\n",
+    "rest 42 9 11 1 160 161 frame 1 800 300 500 100\n",
+    "rest 42 9 11 2 170 170 frame 0 0 0 0 0\n",
+    "rest 42 9 11 3 180 182 watchdog 1 1200 0 0 0\n",
+);
+
+#[test]
+fn a_bad_rest_sidecar_cannot_publish_a_painted_trial() {
+    let input = scratch::dir("rest-input");
+    let output = scratch::dir("rest-output");
+    let source = input.join("source.stamps");
+    let painted = input.join(DRAW_PAINT_STAMPS_FILE);
+    let rest = input.join("draw-rest.stamps");
+    fs::write(&source, RECEIPT).unwrap();
+    fs::write(&painted, PAINTS).unwrap();
+    let shell = Shell::Stamped {
+        paints: &painted,
+        pid: 42,
+        frequency: 1000,
+    };
+    let run = || report(&output, &source, 17, shell, None);
+    fs::write(&rest, REST.replace("9 11 0", "9 12 0")).unwrap();
+    assert_eq!(
+        run().unwrap_err().to_string(),
+        "shell rest stamp names another shell or step"
+    );
+    let (first, tail) = REST.split_once('\n').unwrap();
+    for invalid in [
+        format!("{tail}{first}\n"),
+        tail.to_owned(),
+        REST.replace("42 9 11 1", "43 9 11 1"),
+        REST.replace("9 11 2", "8 11 2"),
+        REST.replace("11 3", "11 2"),
+        REST.replace("155 156", "154 156"),
+        REST.replace("160 161", "162 161"),
+        REST.replace("180 182", "180 183"),
+        REST.replace("other 0 0", "other 0 1"),
+        REST.replace("watchdog 1 1200", "watchdog 0 0"),
+        REST.replace("1200 0 0 0", "1200 0 1 0"),
+        REST.replace("800 300", "200 300"),
+        REST.replace("500 100", "50 100"),
+        REST.replace("frame 1", "frame 2"),
+        REST.replace("rest 42", "paint 42"),
+        REST.replace("other", "unknown"),
+        REST.replace("800", "+800"),
+        REST.replace("1200 0 0 0", "1200 0 0"),
+        REST.trim_end().to_owned(),
+        format!("{REST}\n"),
+        String::new(),
+    ] {
+        fs::write(&rest, &invalid).unwrap();
+        assert!(run().is_err(), "{invalid}");
+        assert!(!output.join("draw-rest.stamps").exists());
+        assert!(!output.join("draw-timing.txt").exists());
+    }
+    fs::write(&rest, REST).unwrap();
+    fs::create_dir(output.join("draw-rest.stamps")).unwrap();
+    assert!(run().is_err());
+    assert!(!output.join(DRAW_PAINT_STAMPS_FILE).exists());
+    assert!(!output.join("draw-timing.txt").exists());
+}
+
+#[test]
+fn rest_uses_the_reconstructed_answer_and_allows_overlapping_preparation() {
+    let input = scratch::dir("rest-clocks");
+    let output = scratch::dir("rest-rounded");
+    let source = input.join("source.stamps");
+    let painted = input.join(DRAW_PAINT_STAMPS_FILE);
+    let rest = input.join("draw-rest.stamps");
+    fs::write(&source, RECEIPT.replace("170 175", "160 175")).unwrap();
+    fs::write(&painted, PAINTS.replace("3000", "3999")).unwrap();
+    let shell = Shell::Stamped {
+        paints: &painted,
+        pid: 42,
+        frequency: 1000,
+    };
+    let rows = REST.replace("160 161", "161 162");
+    for reversed in ["160 170", "161 161"] {
+        fs::write(&rest, rows.replace("170 170", reversed)).unwrap();
+        assert_eq!(
+            report(&output, &source, 17, shell, None)
+                .unwrap_err()
+                .to_string(),
+            "invalid shell rest clock order"
+        );
+    }
+    fs::write(&rest, rows.replace("170 170", "161 170")).unwrap();
+    report(&output, &source, 17, shell, None).unwrap();
+    let report = fs::read_to_string(output.join("draw-timing.txt")).unwrap();
+    assert!(report.contains("accepted_paint_qpc=182 present_to_accept_us=3999"));
+}
+
 #[test]
 fn shell_paint_stamps_join_each_step_between_its_pipe_queue_and_shown() {
     let (steps, ..) = parse(RECEIPT, 17).unwrap();
@@ -547,14 +640,20 @@ fn a_nativeshell_trial_is_timed_to_each_step_shown_and_its_accepted_paint() {
     let dir = scratch::dir("draw-stamped");
     let source = dir.join("source.stamps");
     fs::write(&source, RECEIPT).unwrap();
-    let painted = dir.join("paint.stamps");
+    let input = scratch::dir("draw-stamped-input");
+    let painted = input.join("paint.stamps");
     fs::write(&painted, PAINTS).unwrap();
+    fs::write(input.join("draw-rest.stamps"), REST).unwrap();
     let shell = Shell::Stamped {
         paints: &painted,
         pid: 42,
         frequency: 1000,
     };
     report(&dir, &source, 17, shell, None).unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.join("draw-rest.stamps")).unwrap(),
+        format!("frequency 1000\n{REST}")
+    );
     assert_eq!(
         fs::read_to_string(dir.join(LIVE_CHATGPT_TEXT_STAMPS_FILE)).unwrap(),
         RECEIPT

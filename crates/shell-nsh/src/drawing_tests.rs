@@ -530,6 +530,117 @@ fn the_draw_timing_fixture_stamps_a_step_once_on_the_counted_paint_that_showed_i
     assert!(rows.borrow().is_empty(), "a step is stamped once");
 }
 
+#[path = "../../../tests/support/scratch.rs"]
+mod scratch;
+
+#[test]
+fn rest_stamps_follow_the_counted_step_and_its_activation_not_the_last_wake() {
+    use std::fs::{self, File};
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    use kumochi_shell_core::presenter::fixture::{activated, begin, commit, only_job};
+
+    static CLOCK: AtomicI64 = AtomicI64::new(100);
+    let dir = scratch::dir("draw-rest");
+    let rest = dir.join("rest");
+    let paint = dir.join("paint");
+    let mut rig = Rig::new();
+    rig.show();
+    let stamps = paint_stamps::Stamps::recording(File::create_new(&rest).unwrap());
+    paint_stamps::observe(
+        &mut rig.drawings.presenter,
+        || CLOCK.fetch_add(10, Ordering::Relaxed),
+        File::create_new(&paint).unwrap(),
+        Rc::clone(&stamps),
+    );
+    rig.drawings.presented = Some(stamps);
+    let prepare = |rig: &mut Rig, scene, index, step, now| {
+        let p = &mut rig.drawings.presenter;
+        if index == 0 {
+            begin(p, scene, now);
+        }
+        let job = only_job(commit(p, scene, index, step, now).unwrap());
+        assert!(p.completed(job.run(&mut Shaper), now).unwrap().is_empty());
+    };
+    let start = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+    prepare(&mut rig, A, 0, still("a"), start);
+    owner::draw_changed_at(&mut rig.driver(), start);
+    let frames = rig.drawings.presenter.frames();
+    frames.borrow_mut().shown = true;
+    assert!(!frames.borrow().paint(|_, _| Ok::<_, ()>(())));
+    assert!(rig.drawings.presenter.begin_painted(start));
+    rig.driver().settle();
+    assert_eq!(rig.answer(Outcome::Presented), 1);
+    assert_eq!(rig.heard(), [shown(A, 0)]);
+
+    let delayed = step(
+        r#"{"step":{"id":"b","start":{"after":"a","ms":200},"put":[{"shape":{"id":"b","kind":"rect","box":[10,0,10,10],"enter":"none"}}]}}"#,
+    );
+    prepare(&mut rig, A, 1, delayed, start);
+    owner::draw_changed_at(&mut rig.driver(), start);
+    let due = start + Duration::from_millis(200);
+    assert_eq!(rig.driver().armed(), Some(due));
+    assert_eq!(activated(&rig.drawings.presenter, A), 1);
+    rig.driver().due(due + Duration::from_micros(12_500));
+    assert_eq!(activated(&rig.drawings.presenter, A), 2);
+    assert_eq!(rig.heard(), []);
+    assert_eq!(fs::read_to_string(&paint).unwrap().lines().count(), 1);
+    rig.driver().settle();
+    assert_eq!(rig.answer(Outcome::Presented), 1);
+    assert_eq!(rig.heard(), [shown(A, 1)]);
+
+    let tick = Instant::now();
+    rig.driver().arm(tick.checked_sub(Duration::from_millis(3)));
+    rig.driver().due(tick);
+    prepare(&mut rig, A, 2, still("c"), Instant::now());
+    let scheduled = tick.checked_sub(Duration::from_millis(1)).unwrap();
+    rig.driver().frame(scheduled, None);
+    rig.driver().settle();
+    assert_eq!(rig.answer(Outcome::Presented), 1);
+    assert_eq!(rig.heard(), [shown(A, 2)]);
+    rig.drawings.watchdog = Some(Watchdog {
+        deadline: tick,
+        generation: Some(0),
+    });
+    rig.driver().due(tick);
+    assert_eq!(rig.driver().armed(), Some(tick));
+    prepare(&mut rig, A, 3, still("d"), Instant::now());
+    owner::draw_changed(&mut rig.driver());
+    rig.driver().settle();
+    assert_eq!(fs::read_to_string(&rest).unwrap(), "");
+    let answer = rig.stage().answer(Outcome::Presented, None).unwrap();
+    prepare(&mut rig, B, 0, still("extra"), Instant::now());
+    owner::draw_changed(&mut rig.driver());
+    rig.driver().stage(answer);
+    assert_eq!(rig.heard(), [shown(A, 3)]);
+    let pid = std::process::id();
+    let text = fs::read_to_string(rest).unwrap();
+    assert!(text.ends_with('\n'));
+    let rows: Vec<_> = text.lines().collect();
+    assert_eq!(rows.len(), 4);
+    let ages = |i: usize, prefix: &str| {
+        let fields = rows[i].strip_prefix(prefix).unwrap();
+        let mut values = fields.split(' ').map(|v| v.parse::<u64>().unwrap());
+        let ages: [u64; 4] = std::array::from_fn(|_| values.next().unwrap());
+        assert_eq!(values.next(), None);
+        ages
+    };
+    let [d, w, t, f] = ages(1, &format!("rest {pid} 5 1 1 130 140 watchdog 1 "));
+    assert_eq!((d - w, t, f), (12_500, 0, 0));
+    let [d, w, t, f] = ages(2, &format!("rest {pid} 5 1 2 160 170 frame 1 "));
+    assert_eq!(d - w, 3000);
+    assert!(t > f);
+    assert_eq!(rows[3], format!("rest {pid} 5 1 3 190 200 other 0 0 0 0 0"));
+    assert_eq!(rows[0], format!("rest {pid} 5 1 0 100 110 other 0 0 0 0 0"));
+    let text = fs::read_to_string(paint).unwrap();
+    let mut paints = text.lines();
+    for (i, qpc) in [120, 150, 180, 230].into_iter().enumerate() {
+        let (row, _) = paints.next().unwrap().rsplit_once(' ').unwrap();
+        assert_eq!(row, format!("paint {pid} 5 1 {i} {qpc}"));
+    }
+    assert_eq!(paints.next(), None);
+}
+
 #[test]
 fn a_change_synced_before_an_unchanged_sample_is_still_painted() {
     let mut rig = Rig::new();

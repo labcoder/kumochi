@@ -11,9 +11,12 @@ use anyhow::{Context as _, Result, ensure};
 use kumochi_protocol::constants::{DRAW_PAINT_STAMPS_FILE, LIVE_CHATGPT_TEXT_STAMPS_FILE};
 
 use super::skew::{self, Display, SPOKEN_STEPS, Spoken};
-use crate::gate::observation::{Active, DRAW_STEPS, DrawKey, DrawStep, Observation, milliseconds};
+use crate::gate::observation::{
+    Active, DRAW_STEPS, DrawKey, DrawStep, Observation, milliseconds, number,
+};
 
 const RECEIPT_CAP: u64 = 2048;
+const REST_FILE: &str = "draw-rest.stamps";
 
 #[derive(Debug, PartialEq, Eq)]
 struct BrainStep {
@@ -210,6 +213,73 @@ fn paints(text: &str, pid: u32, steps: &[BrainStep], frequency: i64) -> Result<V
     Ok(paints)
 }
 
+fn validate_rest(text: &str, pid: u32, steps: &[BrainStep], joined: &[(i64, u64)]) -> Result<()> {
+    ensure!(text.ends_with('\n'), "truncated shell rest stamps");
+    ensure!(steps.len() == joined.len(), "unmatched shell paint stamps");
+    let mut lines = text.lines();
+    let (mut last_ready, mut last_active) = (0, 0);
+    for (step, &(answer, _)) in steps.iter().zip(joined) {
+        let mut row = lines.next().context("missing shell rest stamp")?.split(' ');
+        let [
+            kind,
+            owner,
+            run,
+            scene,
+            index,
+            ready,
+            active,
+            route,
+            woke,
+            due,
+            pump,
+            tick,
+            frame,
+        ] = std::array::from_fn(|_| row.next().unwrap_or_default());
+        ensure!(
+            kind == "rest" && row.next().is_none(),
+            "invalid shell rest row"
+        );
+        let key = DrawKey {
+            run: number(run)?,
+            scene: number(scene)?,
+            index: number(index)?,
+        };
+        ensure!(
+            number::<u32>(owner)? == pid && key == step.key,
+            "shell rest stamp names another shell or step"
+        );
+        let (ready, active) = (number::<i64>(ready)?, number::<i64>(active)?);
+        ensure!(
+            last_ready <= ready
+                && last_active <= active
+                && [step.pipe, ready, active, answer].is_sorted(),
+            "invalid shell rest clock order"
+        );
+        (last_ready, last_active) = (ready, active);
+        let (due, pump) = (number::<u64>(due)?, number::<u64>(pump)?);
+        let (tick, frame) = (number::<u64>(tick)?, number::<u64>(frame)?);
+        ensure!(
+            match woke {
+                "0" => due == 0 && pump == 0,
+                "1" => due >= pump,
+                _ => false,
+            },
+            "invalid shell watchdog ages"
+        );
+        ensure!(
+            match route {
+                "watchdog" => woke == "1" && tick == 0 && frame == 0,
+                "frame" => tick >= frame,
+                "other" => tick == 0 && frame == 0,
+                _ => false,
+            },
+            "invalid shell rest route or frame ages"
+        );
+    }
+    ensure!(lines.next().is_none(), "extra shell rest stamps");
+    Ok(())
+}
+
 /// What the trial saw of the shell.
 #[derive(Clone, Copy)]
 pub(super) enum Shell<'a> {
@@ -224,12 +294,14 @@ pub(super) enum Shell<'a> {
     },
 }
 
-/// The trial's observation, or its paint stamps' text and joins to `samples`, and its clock.
-type Clocked<'a> = (
-    Option<&'a Observation>,
-    Option<(String, Vec<(i64, u64)>)>,
-    i64,
-);
+struct Stamps {
+    paints: String,
+    rest: String,
+    joined: Vec<(i64, u64)>,
+}
+
+/// The trial's observation, or its stamps and joins to `samples`, and its clock.
+type Clocked<'a> = (Option<&'a Observation>, Option<Stamps>, i64);
 
 impl<'a> Shell<'a> {
     fn clock(self, samples: &[BrainStep]) -> Result<Clocked<'a>> {
@@ -245,7 +317,17 @@ impl<'a> Shell<'a> {
             } => {
                 let text = read(File::open(path).context("missing shell paint stamps")?)?;
                 let joined = paints(&text, pid, samples, frequency)?;
-                Ok((None, Some((text, joined)), frequency))
+                let rest = read(
+                    File::open(path.with_file_name(REST_FILE))
+                        .context("missing shell rest stamps")?,
+                )?;
+                validate_rest(&rest, pid, samples, &joined)?;
+                let stamps = Stamps {
+                    paints: text,
+                    rest,
+                    joined,
+                };
+                Ok((None, Some(stamps), frequency))
             }
         }
     }
@@ -353,8 +435,8 @@ pub(super) fn report(
             )?;
             previous = Some(joined);
         }
-        if let Some((_, paints)) = &stamped {
-            stamped_joins(&mut report, brain, paints[at], frequency)?;
+        if let Some(stamps) = &stamped {
+            stamped_joins(&mut report, brain, stamps.joined[at], frequency)?;
         }
         writeln!(report)?;
     }
@@ -368,10 +450,14 @@ pub(super) fn report(
         let (call, steps) = (samples[0].call, &observed.draw_steps);
         report += &skew::trial(output, call, steps, &spoken, frequency, display)?;
     }
-    fs::write(output.join(LIVE_CHATGPT_TEXT_STAMPS_FILE), text)?;
-    if let Some((paints, _)) = stamped {
-        fs::write(output.join(DRAW_PAINT_STAMPS_FILE), paints)?;
+    if let Some(stamps) = stamped {
+        fs::write(
+            output.join(REST_FILE),
+            format!("frequency {frequency}\n{}", stamps.rest),
+        )?;
+        fs::write(output.join(DRAW_PAINT_STAMPS_FILE), stamps.paints)?;
     }
+    fs::write(output.join(LIVE_CHATGPT_TEXT_STAMPS_FILE), text)?;
     fs::write(output.join("draw-timing.txt"), &report)?;
     print!("{report}");
     Ok(())

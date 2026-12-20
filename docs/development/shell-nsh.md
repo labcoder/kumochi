@@ -1239,8 +1239,11 @@ flowchart LR
   does but with no box to answer ([offline drawing timing](input.md#offline-drawing-timing)).
   On the input counter, `drawing/paint_stamps.rs` stamps each step the presenter accepts as
   shown into `draw-paint.stamps` beside the brain's receipt. Each stamp comes with the wait
-  since the stage answered the presented frame that counted the step. No other launch opens
-  the file.
+  since the stage answered the presented frame that counted the step. The same observer
+  records readiness, activation, the activation route, and watchdog and frame ages in
+  `draw-rest.stamps`. A watchdog wake from a stale generation is not recorded, and a step's
+  timing is retained only when its matching paint counts as shown. No other launch opens
+  these files.
 
 ### A stored drawing from history
 
