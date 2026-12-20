@@ -22,11 +22,13 @@ The renderer works on two threads that share no scene memory.
   `add` returns where the next batch starts. One batch can hold parts of several views. Each
   frame, `record` writes the frame's paint items into a `FrameBuf` as records, under the
   picture's hold, and `FrameBuf::set_swap` names the swap the frame waits on.
-- **The stage side** (`src/stage`) is what the stage thread will hold. `Mesh::begin` starts
-  one geometry, `Mesh::extend` builds each of its batches in order, and `Mesh::finish` ends it.
-  A batch out of order or for another geometry is refused as `Failure::Order`, and any refused
-  batch leaves the mesh as it was before it. A `Record` names an object, a range of its
-  primitives and the sampled pose, and `Mesh::range` resolves it to indices inside that object.
+- **The stage side** (`src/stage`) builds one geometry from `Mesh::begin` to `Mesh::finish`.
+  `Mesh::extend` selects that geometry's part from a batch. The stage thread already has
+  the current part, so it passes it directly to `Mesh::extend_part` and uses the same part
+  for labels. A wrong geometry or cursor returns `Failure::Order` without changing the
+  mesh or sheet, even if the expected part comes later in the batch.
+  A `Record` names an object, a range of its primitives and the sampled pose, and
+  `Mesh::range` resolves it to indices inside that object.
 
 A `Mesh` builds one geometry at a time, and `Mesh::begin` discards whatever it held. So all of
 one geometry's batches must arrive before another geometry begins on the same mesh, or the
@@ -670,10 +672,9 @@ nothing settles.
   or never made, without reporting again. The warm also starts the
   thread, so a replacement is warmed only after the old thread's `Shutdown::is_finished`, as it
   is opened. The wish is a flag the stage takes at the top of each turn, not a control, so it
-  takes no control slot; once a warm from cold has made the device and the raster, or left one
-  it couldn't make to the next open, the stage reports `Warmed`, so an owner can hold work that
-  shouldn't wait on them until then. A device the warm can't make, or one lost
-  later, is left to the next open, which makes a new one or reports why.
+  takes no control slot. A warm from cold reports `Warmed` after trying the device and raster,
+  so an owner can hold work that shouldn't wait on them until then. A device the warm can't make,
+  or one lost later, is left to the next open, which makes a new one or reports why.
 - **Closed.** `closed()` says the queues are gone for good, so a none from `open` isn't read as
   waiting for a retire: after a failed start, a settled `Stopped`, a send that found a queue
   full or gone, and from `new` without a wake.
@@ -1286,9 +1287,9 @@ in.
 - **A frame.** For the host it can draw to, the shown list is cut to what the frame lists (the
   swap's frozen pictures stay until its deadline), and when something left and a batch rides, the
   cut is presented first, so a cleared picture never waits for a build. The batch's parts are
-  built in order and the build stops at the first it can't take: a continuation the mesh isn't
-  building, one with no free slot of `limits::UPLOADED`, or a part that fails, which cancels its
-  build. `taken` is that exact prefix; a part of a geometry already built counts and is skipped.
+  built in order and the build stops at the first it can't take. An out-of-order continuation
+  or no free slot in `limits::UPLOADED` leaves the open build intact; a build failure cancels
+  it. `taken` is the exact prefix; a part of a geometry already built counts and is skipped.
   The candidate is composed with a fresh clock reading, so a hold that ran out during the build is
   left out, and presented with exactly the geometries it draws from. Only then is it adopted and
   `Presented` let stand.
@@ -1466,17 +1467,16 @@ the list's reservation, not the usual capacity: the page fills first. A 14 px la
 cell of about 100 by 19 pixels, so the page holds on the order of 300.
 
 Each `Placed` keeps its primitive's number, its cell with its margins, its ink's column and
-baseline's row in the cell, whether the halo rings it, its anchor and colour, and whether a record's colour override
-recolours it. The anchor is where the leftmost ink, at the first line's baseline, sits in
+baseline's row in the cell, whether the halo rings it, its anchor and colour, whether a record's
+colour override recolours it, and the scale its cell was rastered at. The anchor is where the leftmost ink, at the first line's baseline, sits in
 primitive space, unrounded: the shape's origin moved by its alignment in the wrapping width
 and down by its ascent. A consumer rounds it and subtracts the baseline row to find where the
 cell's top goes.
 `Debug` on the sheet and on `Placed` prints no place and no colour.
 
 A page WIC won't lock for the upload fails the picture with `Label` too, with nothing uploaded.
-The painter takes `Failed(Label)` as it takes every failure but a stale `Budget`: the picture
-fails and isn't retried, since labels are shaped at their logical size and a new pose fails the
-same way.
+The painter treats a reported `Failed(Label)` as final for that picture. Any redraw at 1×
+happens inside the stage before it reports the outcome.
 
 ## The label raster
 
@@ -1490,15 +1490,24 @@ has its own, below; on any other system there is no raster, so every label fails
 - **COM.** The raster joins the thread's single-threaded apartment, as a thread that owns a
   window should, and gives its count back when it goes. A thread already in the multithreaded
   apartment keeps it; the raster owns no count there and still draws.
-- **A part.** The labels of each part the mesh took are drawn in one Direct2D pass, which is
-  closed however the part ends; a pass Direct2D won't close fails the picture with `Label`.
+- **Initial clear (Windows).** The raster isn't ready until Direct2D completes its first clear.
+  If `EndDraw` fails, the page is dropped and the raster stays unmade. The current labeled build,
+  if any, fails with `Label`; a later labeled build or a warm from cold can make a fresh page.
+- **A part.** Each attempt opens one Direct2D pass at the part's first label and calls
+  `EndDraw` even on failure. A refused close fails the pass, not necessarily the picture:
+  on a ready page, a `Label` failure above 1× lets the stage clear the page and redraw the whole
+  geometry's labels once at 1×. If the clear or redraw fails, the build fails.
   Each label is copied through `stage::units` into the raster's UTF-16 copy, shaped by
   `Shaper::shaped`, placed and drawn, and the copy is zeroed on every path.
-- **A cell.** The measure's size rounded up, with a pixel of margin on every side (`label_cell`),
+- **A cell.** The raster scales the font size and requested wrap width together. Rounding
+  and native shaping can still change line breaks. The scale is capped at `MAX_LABEL_SCALE`;
+  a haloed label stays at 1× since its ring is a fixed number of texels.
+  The measure's size is rounded up, with a pixel of margin on every side (`label_cell`),
   and a haloed label's up to `LABEL_HALO` more, as much as the page leaves; the baseline row is
   the rounded ascent plus the top margin. The layout is drawn so its leftmost ink starts a
-  margin in and its first baseline falls on that row, clipped to the cell. A label the shaper, the page
-  or the sheet refuses answers `Label`.
+  margin in and its first baseline falls on that row, clipped to the cell. The anchor and the
+  record's scale are in the label's own units, so drawing divides the cell by the scale. A
+  label the shaper, the page or the sheet refuses answers `Label`.
 - **Colour.** Text is drawn in its own colour at full alpha; the record's opacity is the
   consumer's. On a premultiplied target Direct2D draws text in grey coverage, never ClearType,
   so a recolour can scale the colour by alpha alone; a test pins it. A label holding a
@@ -1509,7 +1518,8 @@ has its own, below; on any other system there is no raster, so every label fails
   so a record's override misses them.
 - **Label halo.** A text shape of an item that takes the layout's halo and paints no fill of
   its own (`backs_its_labels`: a `Fill`, or a `Rect` with a fill) is haloed, the same rule on
-  both sides of the page fit. Once every label is drawn, and before the upload,
+  both sides of the page fit, and a haloed label is rastered at 1 so its ring keeps its exact
+  width. Once every label is drawn, and before the upload,
   `label::ring` rings each haloed cell in place: the halo is the disc of `LABEL_HALO` (2)
   pixels around the ink's alpha, kept to its cell. A label an override recolours becomes
   coverage, its ink alpha as drawn and the halo under the ink in red; the label pass paints the
@@ -1518,13 +1528,15 @@ has its own, below; on any other system there is no raster, so every label fails
   ink instead. The page's lock is therefore a mutable lend, and a haloed cell takes up to four
   more pixels in each direction, so free text packs less densely on the page; the scene's
   `fit_label_page` charges the same cells. D1 shows no text halo (GPUI is frozen).
-- **Wipe.** The sheet's placements are overwritten and forgotten, and the page is cleared if
-  anything was drawn on it since its last clear: after every upload, success or failure, when a
-  build is cancelled (a host's end, a barrier, a failed part) and when a build begins. So the
-  page is clear whenever a build starts, and a build a frame stopped listing keeps its ink only
-  until the next one begins. The upload reads the page in place, under a WIC read lock held for
-  that one call, before the wipe that follows it.
-  Dropping the raster clears the page once more.
+- **Wipe.** After each upload attempt, on cancellation and at the start of a build, the stage
+  discards placements and tries to clear any dirty page. `Sheet::wipe` overwrites entries
+  still in the list, not those `Sheet::cancel` already removed. The upload reads the page
+  in place, under a WIC read lock held for that one call. If cleanup
+  fails, the stage drops the raster; drop tries the clear once more. This doesn't undo an
+  upload or block geometry without text. The next label needs a freshly cleared page.
+  A replacement starts both mesh and sheet even after failed cleanup, so the discarded
+  geometry's tail can't finish without its earlier labels. A failed clear before a 1×
+  retry still fails that build rather than drawing over ink.
 
 The Mac's raster, `stage/platform/macos/raster.rs`, draws the same page with Core Graphics and
 Core Text and keeps every rule above but COM and the pass, which Core Graphics doesn't have.
@@ -1565,9 +1577,15 @@ vertices a label:
   2.5 and 9.5. A turn or a mirror moves the label without turning or flipping it, and the
   pose's area scales it, `sqrt(|det|)`. Words 10 and 11 of each record carry the target's
   size for this.
-- **Scale.** The atlas is rastered at 96 dpi, so at any other zoom, a display scale included,
-  it is stretched bilinearly until that stretch is judged against GPUI's text at the same scale,
-  marked `shortcut:` in the shader.
+- **Scale.** A geometry's labels raster at the scale its picture draws its text at: the square
+  root of the record pose's area times the window's scale, the same number the shader gets from
+  the clip pose and the target's size, kept to `MAX_LABEL_SCALE` (4). Only records of objects
+  with text count, so a shape at another pose doesn't make the labels beside it bigger, and a
+  screen scene is floored by its stable placement, since an entrance scales its first frames
+  down (Grow starts at a tenth of it). Split geometries stay at 1×. At a larger scale, a
+  full page or a page limit on wrapping or height triggers the 1× retry described above.
+  Drawing divides each cell and its ink's origin by the stored scale. At matching zoom a
+  texel covers one pixel. Later poses resample the cached atlas without shaping text again.
 - **Colour.** The texel is premultiplied, so the label's and the record's opacity scale it once,
   clamped to 1, and blending is premultiplied. An override replaces the colour of a label
   without colour glyphs, `override × coverage`, and fades every label by its opacity.

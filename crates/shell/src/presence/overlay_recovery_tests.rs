@@ -846,13 +846,15 @@ fn episode(outer: &mut gpui_kit::TestAppContext, case: Case) {
     // They also include the screen unit each step's preparation carries (8 bytes, never retained),
     // and each held LayoutState's halo paint (16 bytes, no allocation).
     // SceneView's inline card placement adds 104 bytes to the existing deferred release.
+    // Each held motion Frame's stable screen scale adds 8 bytes (no allocation): one Frame in
+    // A, C and E, five in B and D.
     #[cfg(windows)]
     let bound = match case {
         // No case opens a host: a closed one is replaced only by the next show.
-        Case::A => [150, 46_340, 21, 8_568],
-        Case::B => [159, 46_436, 30, 8_672],
-        Case::C | Case::E => [149, 46_308, 65, 19_530],
-        Case::D => [162, 47_500, 33, 9_736],
+        Case::A => [150, 46_348, 21, 8_576],
+        Case::B => [159, 46_476, 30, 8_712],
+        Case::C | Case::E => [149, 46_316, 65, 19_538],
+        Case::D => [162, 47_540, 33, 9_776],
     };
     #[cfg(windows)]
     assert!(

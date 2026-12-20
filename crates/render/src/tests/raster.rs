@@ -22,7 +22,7 @@ use crate::stage::{join, leave};
 use crate::{
     BuildInput, Cursor, Failure, Measure, Sheet,
     limits::{PAGE, label_cell},
-    stage::Raster,
+    stage::{LabelPage, Raster, labels_again},
 };
 
 /// A family the system ships.
@@ -95,17 +95,22 @@ fn raster() -> Raster {
     Raster::new(FAMILY).expect("the system ships its family and its raster")
 }
 
-/// Rasters `prims`, one geometry's first part, on a fresh sheet.
-fn rastered(page: &mut Raster, prims: &[Prim]) -> (Sheet, Result<(), Failure>) {
+/// Rasters `prims`, one geometry's first part, on a fresh sheet, at `scale`.
+fn rastered_at(page: &mut Raster, prims: &[Prim], scale: f32) -> (Sheet, Result<(), Failure>) {
     let labels = cache(1, 1, prims);
     let mut input = BuildInput::new();
     input.add(&labels, Cursor::START).expect("the part copies");
     let part = input.part(labels.id()).expect("its part");
     let mut sheet = Sheet::new();
     sheet.begin(labels.id());
-    let drawn = page.extend(&mut sheet, &input, part);
+    let drawn = page.extend(&mut sheet, &input, part, scale);
     input.wipe();
     (sheet, drawn)
+}
+
+/// Rasters `prims`, one geometry's first part, on a fresh sheet.
+fn rastered(page: &mut Raster, prims: &[Prim]) -> (Sheet, Result<(), Failure>) {
+    rastered_at(page, prims, 1.0)
 }
 
 /// The page's pixels in `cell`, row by row, each as B, G, R, A.
@@ -163,6 +168,42 @@ fn a_cell_is_the_public_measure_and_a_one_pixel_margin() {
         (f32::from(cell[2]) - margined[0]).abs() < 1e-3
             && (f32::from(cell[3]) - margined[1]).abs() < 1e-3,
         "{cell:?} for {margined:?}"
+    );
+}
+
+#[test]
+fn a_label_rastered_at_twice_its_size_keeps_its_anchor_and_stores_the_scale() {
+    let prim = text("Kumochi", None, Align::Left);
+    let mut page = raster();
+    let (small, drawn) = rastered(&mut page, std::slice::from_ref(&prim));
+    assert_eq!(drawn, Ok(()));
+    page.wipe();
+    let (large, drawn) = rastered_at(&mut page, &[prim], 2.0);
+    assert_eq!(drawn, Ok(()));
+    let (small, large) = (small.placed()[0], large.placed()[0]);
+    assert_eq!((small.label.scale, large.label.scale), (256, 512));
+    // The margins stay a pixel, so all but them doubles.
+    let [_, _, wide, high] = large.cell.map(i32::from);
+    let [_, _, small_wide, small_high] = small.cell.map(i32::from);
+    assert!(
+        (wide - (2 * small_wide - 2)).abs() <= 2,
+        "{wide} for {small_wide}"
+    );
+    assert!(
+        (high - (2 * small_high - 2)).abs() <= 2,
+        "{high} for {small_high}"
+    );
+    // The anchor is in the label's own units, so it stays where the text was put.
+    let moved = [0, 1].map(|at| (large.label.anchor[at] - small.label.anchor[at]).abs());
+    assert!(
+        moved[0] < 1.0 && moved[1] < 1.0,
+        "the anchor moved by {moved:?}"
+    );
+    let pixels = pixels(&page.read().expect("the page"), large.cell);
+    assert!(ring_empty(&pixels), "nothing on the margin ring");
+    assert!(
+        pixels.iter().flatten().any(|pixel| pixel[3] > 0),
+        "the label is drawn"
     );
 }
 
@@ -389,6 +430,112 @@ fn every_refusal_zeroes_the_label_copy_and_closes_the_pass() {
         assert_eq!(drawn, Ok(()), "a refused end opens no pass");
         assert_eq!(sheet.placed().len(), 1);
     }
+}
+
+#[test]
+fn a_wipe_answers_whether_the_page_is_clear() {
+    let mut page = raster();
+    assert!(page.wipe(), "a fresh page is clear");
+    let (_, drawn) = rastered(&mut page, &[text("a", None, Align::Left)]);
+    assert_eq!(drawn, Ok(()));
+    assert!(page.wipe(), "and one it cleared");
+    #[cfg(windows)]
+    {
+        let (_, drawn) = rastered(&mut page, &[text("a", None, Align::Left)]);
+        assert_eq!(drawn, Ok(()));
+        page.refuse_end();
+        assert!(!page.wipe(), "a close Direct2D refuses leaves the ink");
+        assert!(page.wipe(), "the next clear takes");
+    }
+}
+
+#[test]
+fn a_real_page_that_fills_at_twice_the_scale_draws_the_whole_part_again_at_its_own() {
+    // Five hundred and twelve labels of 400 characters at 1 px: about 202 by 4 pixels each
+    // with their margin. The repo already draws 700 of them at 1 on this page, so they fit at
+    // their own size; at 2 and 4 the cell is about 402 by 6 and 802 by 10, so the page holds
+    // roughly 265 and 64 and the first attempt fills it well before the last label.
+    let prims: Vec<Prim> = (0..512)
+        .map(|_| sized(&"x".repeat(400), 1.0, None, Align::Left))
+        .collect();
+    let labels = cache(1, 1, &prims);
+    let mut input = BuildInput::new();
+    assert_eq!(input.add(&labels, Cursor::START), Ok(None));
+    let part = input.part(labels.id()).expect("its part");
+    // The oracle: a first draw at the part's own size, whose page has ink.
+    let mut clean = raster();
+    let mut clean_sheet = Sheet::new();
+    clean_sheet.begin(labels.id());
+    assert_eq!(
+        clean.extend(&mut clean_sheet, &input, part, 1.0),
+        Ok(()),
+        "the whole part fits at its own size"
+    );
+    let own = clean.read().expect("the page");
+    assert!(
+        own.iter().any(|byte| *byte != 0),
+        "the 1x page is not blank"
+    );
+    let clean_placed = clean_sheet.placed().to_vec();
+    drop(clean);
+    for scale in [2.0, 4.0] {
+        // The refusal at the scale, on its own clean sheet and page, through the page seam.
+        let mut probe = raster();
+        let mut probe_sheet = Sheet::new();
+        probe_sheet.begin(labels.id());
+        assert_eq!(
+            LabelPage::extend(&mut probe, &mut probe_sheet, &input, part, scale),
+            Err(Failure::Label),
+            "the page fills at {scale}"
+        );
+        assert!(
+            probe_sheet.placed().len() > 1,
+            "it drew before refusing at {scale}, it wasn't refused at the first label"
+        );
+        #[cfg(windows)]
+        {
+            // The seam's wipe answers the page's own clear: a close Direct2D refuses answers
+            // false, and the next clear takes.
+            probe.refuse_end();
+            assert!(!LabelPage::wipe(&mut probe), "a refused close is not clear");
+            assert!(LabelPage::wipe(&mut probe), "the next clear takes");
+        }
+        drop(probe);
+        // From a fresh sheet and page, the retry: it wipes this real page, scaled ink
+        // included, and draws the whole part again at 1.
+        let mut page = raster();
+        let mut sheet = Sheet::new();
+        sheet.begin(labels.id());
+        assert_eq!(
+            labels_again(&mut page, &mut sheet, labels.id(), &input, part, scale),
+            Ok(()),
+            "the retry at its own takes every label at {scale}"
+        );
+        assert_eq!(
+            sheet.placed(),
+            clean_placed,
+            "the retry packs and rasters as a first draw at 1 at {scale}"
+        );
+        assert!(
+            page.read().expect("the page") == own,
+            "the retry's page is a first draw at 1: no ink of the {scale} attempt is left"
+        );
+    }
+    input.wipe();
+}
+
+#[test]
+fn a_single_line_taller_than_the_page_rasteres_at_its_own_size_only() {
+    let mut page = raster();
+    // 160 px is 213 px of line in Segoe UI and 186 in Helvetica Neue, inside the page's 318;
+    // at twice the size it is past it, so that raster would be clipped and is refused.
+    let tall = sized(&"x".repeat(10), 160.0, None, Align::Left);
+    assert_eq!(
+        rastered_at(&mut page, std::slice::from_ref(&tall), 2.0).1,
+        Err(Failure::Label),
+        "a line taller than the page at twice its size"
+    );
+    assert_eq!(rastered(&mut page, &[tall]).1, Ok(()), "its own size fits");
 }
 
 /// `HRESULT`s a join answers.
@@ -786,7 +933,7 @@ fn ringed(prim: &Prim, item: super::label::Item) -> (Vec<Vec<[u8; 4]>>, [u16; 4]
     let mut page = raster();
     let mut sheet = Sheet::new();
     sheet.begin(labels.id());
-    assert_eq!(page.extend(&mut sheet, &input, part), Ok(()));
+    assert_eq!(page.extend(&mut sheet, &input, part, 1.0), Ok(()));
     let cell = only(&sheet);
     let placed = sheet.placed().to_vec();
     page.page(cell[1] + cell[3], |bytes, stride| {

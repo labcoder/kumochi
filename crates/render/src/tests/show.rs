@@ -27,7 +27,7 @@ fn marked(scene: u64, geometry: u64, at: usize) -> Record {
 fn frame(listings: &[Listing], swap: Option<Swap>) -> FrameBuf {
     let mut buf = FrameBuf::new();
     for &(scene, geometry, hold, records) in listings {
-        let listed = buf.picture(SceneId(scene), GeometryId(geometry), hold, |list| {
+        let listed = buf.picture(SceneId(scene), GeometryId(geometry), hold, None, |list| {
             (0..records).try_for_each(|at| list.push(marked(scene, geometry, at)))
         });
         assert_eq!(listed, Ok(true), "the listing fits");
@@ -646,8 +646,10 @@ fn show_debug_prints_counts_and_no_pose() {
         transform: [1_234.5, 0.0, 0.0, 678.25, 0.0, 0.0],
         ..filler(0, 0, 1)
     };
-    buf.picture(SceneId(1), GeometryId(1), None, |list| list.push(planted))
-        .expect("it fits");
+    buf.picture(SceneId(1), GeometryId(1), None, None, |list| {
+        list.push(planted)
+    })
+    .expect("it fits");
     let mut show = Show::new();
     show.compose(&buf, now, holds(&[1], &[]));
     let printed = format!("{show:?} {show:#?}");

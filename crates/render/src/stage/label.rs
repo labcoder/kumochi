@@ -25,6 +25,9 @@ pub struct Label {
     pub recolour: bool,
     /// Whether the sheet's halo rings its glyphs.
     pub halo: bool,
+    /// Texels per primitive unit of its raster, 8.8 fixed: the shader divides its cell and
+    /// origin by it, so the label draws at its own size however large it was rastered.
+    pub scale: u16,
 }
 
 /// Where a label goes and its colour are drawing content: nothing.
@@ -66,6 +69,7 @@ const WIPED: Placed = Placed {
         },
         recolour: false,
         halo: false,
+        scale: 256,
     },
 };
 
@@ -103,6 +107,29 @@ pub(crate) fn extent(placed: &[Placed]) -> [u16; 2] {
             height.max(y.saturating_add(h)),
         ]
     })
+}
+
+/// A raster scale as a label stores it, 8.8 fixed: 1 is 256 and [`MAX_LABEL_SCALE`] is 1,024.
+/// Kept between the two, so a label always divides by a real scale.
+///
+/// [`MAX_LABEL_SCALE`]: crate::limits::MAX_LABEL_SCALE
+#[cfg(any(windows, target_os = "macos", test))]
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "rounded and clamped to a u16's range first"
+)]
+pub(crate) fn fixed(scale: f32) -> u16 {
+    let scale = if scale.is_finite() { scale } else { 1.0 };
+    (scale.clamp(1.0, crate::limits::MAX_LABEL_SCALE) * 256.0).round() as u16
+}
+
+/// The scale a stored 8.8 fixed value is, exactly as the label shader decodes it: a raster
+/// shapes at this, not at the scale before storing, so the cell and the draw agree.
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) fn unfixed(value: u16) -> f32 {
+    f32::from(value) / 256.0
 }
 
 /// Rings each haloed label of `placed` in `halo`, in place on the page's `pixels`, `stride` bytes a

@@ -22,22 +22,27 @@ use std::{
 };
 
 use kumochi_protocol::message::SceneId;
+use kumochi_scene::display::Prim;
 #[cfg(windows)]
-use kumochi_scene::{display::Prim, geom::Vec2};
+use kumochi_scene::geom::Vec2;
 #[cfg(windows)]
 use windows::Win32::Foundation::HWND;
 
 use super::{FAMILY, filler};
 use crate::{
-    BatchLease, Cursor, Event, EventSink, Exit, FrameLease, GeometryId, HostId, Open, Opened,
-    Outcome, Refusal, RenderCache, Renderer, Report, RequestId, Shutdown, SubmissionId, Tick,
+    BatchLease, BuildInput, Color, Cursor, Event, EventSink, Exit, Failure, FrameLease, GeometryId,
+    HostId, Label, Open, Opened, Outcome, Part, Refusal, RenderCache, Renderer, Report, RequestId,
+    Sheet, Shutdown, SubmissionId, Tick,
     handle::REFUSE_SPAWN,
     limits::PICTURES,
-    stage::{Control, Signal, Stage, Submission, Timer, Turn, fresh, queues},
+    stage::{
+        Control, LabelPage, Signal, Stage, Submission, Timer, Turn, fixed, fresh, labels_again,
+        queues,
+    },
 };
 #[cfg(windows)]
 use crate::{
-    BuildInput, Drawn, Failure, FrameBuf, Gpu, HostEnd, Mesh, Sheet, Swap, View,
+    Drawn, FrameBuf, Gpu, HostEnd, Mesh, Swap, View,
     limits::{GPU_BUDGET, MAX_IN_FLIGHT, UPLOADED},
     stage::{Raster, Sight, Step, TRACE, Woke, dispatch, probe},
 };
@@ -163,7 +168,7 @@ impl Rig {
     /// Queues a frame listing one picture for `host`.
     fn submit(&self, host: HostId, input: Option<BatchLease>) -> SubmissionId {
         let mut buf = FrameLease::new(self.renderer);
-        let listed = buf.picture(SceneId(1), GeometryId(1), None, |list| {
+        let listed = buf.picture(SceneId(1), GeometryId(1), None, None, |list| {
             list.push(filler(0, 0, 3))
         });
         assert_eq!(listed, Ok(true));
@@ -179,7 +184,7 @@ impl Rig {
     ) -> SubmissionId {
         let mut buf = FrameLease::new(self.renderer);
         for &(scene, view, hold) in pictures {
-            let listed = buf.picture(SceneId(scene), view.id(), hold, |list| {
+            let listed = buf.picture(SceneId(scene), view.id(), hold, None, |list| {
                 list.push(super::filler_for(view, 0))
             });
             assert_eq!(listed, Ok(true));
@@ -1805,7 +1810,7 @@ fn a_build_a_frame_stops_listing_is_wiped_when_the_next_geometry_begins() {
     let mut sheet = Sheet::new();
     sheet.begin(b.id());
     let part = input.part(b.id()).expect("its part");
-    assert_eq!(alone.extend(&mut sheet, &input, part), Ok(()));
+    assert_eq!(alone.extend(&mut sheet, &input, part, 1.0), Ok(()));
     input.wipe();
     let (staged, page) = rig.stage.label_page();
     assert_eq!(staged.placed(), sheet.placed(), "only b's label");
@@ -1832,6 +1837,267 @@ fn a_label_the_page_cannot_hold_fails_its_picture_and_its_restart_the_same_way()
         answers(&rig.reports()),
         [(earned(&[Outcome::Failed(Failure::Label)]), Some(0)); 2]
     );
+}
+
+/// A page for the retry: the real sheet packing, one cell size a label, and the scales its
+/// page holds, cleared only by a wipe that answers the page is clear.
+struct Fake {
+    ink: Vec<u16>,
+    results: Vec<Result<(), Failure>>,
+    clear: bool,
+    wipes: u32,
+}
+
+impl Fake {
+    fn new() -> Self {
+        Self {
+            ink: Vec::new(),
+            results: Vec::new(),
+            clear: true,
+            wipes: 0,
+        }
+    }
+
+    /// Places every label of `part` at `scale`'s cell size, recording what the page took.
+    fn draw(
+        &mut self,
+        sheet: &mut Sheet,
+        batch: &BuildInput,
+        part: Part<'_>,
+        scale: f32,
+    ) -> Result<(), Failure> {
+        let stored = fixed(scale);
+        let size = if scale > 1.0 { [200, 38] } else { [100, 19] };
+        let ink = &mut self.ink;
+        let result = sheet.extend(batch, part, |sheet, prim, _| {
+            sheet.place(prim, size, ink_label(stored))?;
+            ink.push(stored);
+            Ok(())
+        });
+        self.results.push(result);
+        result
+    }
+}
+
+impl LabelPage for Fake {
+    fn extend(
+        &mut self,
+        sheet: &mut Sheet,
+        batch: &BuildInput,
+        part: Part<'_>,
+        scale: f32,
+    ) -> Result<(), Failure> {
+        self.draw(sheet, batch, part, scale)
+    }
+
+    fn wipe(&mut self) -> bool {
+        if self.ink.is_empty() {
+            return true;
+        }
+        self.wipes += 1;
+        if self.clear {
+            self.ink.clear();
+        }
+        self.clear
+    }
+}
+
+/// A label of `scale`, with the fields the page reads.
+fn ink_label(scale: u16) -> Label {
+    Label {
+        baseline: 0,
+        left: 1,
+        anchor: [0.0; 2],
+        color: Color {
+            rgb: 0x33_66_99,
+            opacity: 1.0,
+        },
+        recolour: true,
+        halo: false,
+        scale,
+    }
+}
+
+#[test]
+fn a_page_that_fills_at_twice_the_scale_draws_the_whole_geometry_again_at_its_own() {
+    // A hundred 14 px labels: the page holds 80 at twice their size and all of them at their
+    // own.
+    let labels: Vec<Prim> = (0..100).map(|_| super::label("a")).collect();
+    let view = super::cache(1, 1, &labels);
+    let mut input = BuildInput::new();
+    assert_eq!(input.add(&view, Cursor::START), Ok(None));
+    let mut sheet = Sheet::new();
+    sheet.begin(view.id());
+    let mut page = Fake::new();
+    let part = input.part(view.id()).expect("its part");
+    assert_eq!(
+        labels_again(&mut page, &mut sheet, view.id(), &input, part, 2.0),
+        Ok(()),
+        "the retry at its own draws the whole geometry"
+    );
+    assert_eq!(
+        page.results,
+        [Err(Failure::Label), Ok(())],
+        "the page filled at twice the scale, then took every label once"
+    );
+    assert_eq!(page.wipes, 1, "the page was cleared once, before the retry");
+    assert!(
+        page.ink.iter().all(|scale| *scale == 256),
+        "nothing of the first attempt stays on the page"
+    );
+    // The retry packs exactly as a first draw at 1 does.
+    let mut clean_sheet = Sheet::new();
+    clean_sheet.begin(view.id());
+    let mut clean = Fake::new();
+    let part = input.part(view.id()).expect("its part");
+    assert_eq!(clean.draw(&mut clean_sheet, &input, part, 1.0), Ok(()));
+    let cells = |sheet: &Sheet| -> Vec<(u32, [u16; 4], u16)> {
+        sheet
+            .placed()
+            .iter()
+            .map(|label| (label.prim, label.cell, label.label.scale))
+            .collect()
+    };
+    assert_eq!(cells(&sheet), cells(&clean_sheet));
+    assert_eq!(page.ink, clean.ink);
+}
+
+#[test]
+#[cfg(not(any(windows, target_os = "macos")))]
+fn a_failed_page_cleanup_does_not_block_the_next_shape_or_allow_old_ink() {
+    let mut rig = rig();
+    let text = super::cache(1, 1, &[super::label("a")]);
+    let labelled = rig.batch(&[&text]);
+    let plain = rig.batch(&[&shape(2)]);
+    let page = || Fake {
+        clear: false,
+        ..Fake::new()
+    };
+    let upload = (0, None, true);
+    rig.stage.set_page(page());
+    assert_eq!(rig.stage.build_without_device(&labelled), upload);
+    assert_eq!(rig.stage.build_without_device(&plain), upload);
+    rig.stage.set_page(page());
+    assert_eq!(rig.stage.build_without_device(&labelled), upload);
+    assert_eq!(
+        rig.stage.build_without_device(&labelled),
+        (0, Some((text.id(), Failure::Label)), false)
+    );
+}
+
+#[test]
+#[cfg(not(any(windows, target_os = "macos")))]
+fn a_failed_page_cleanup_at_replacement_cannot_resume_the_discarded_prefix() {
+    let text = "🙂".repeat(400);
+    let split = |id| {
+        super::cache(
+            id,
+            super::BATCH_TEXT_BYTES / text.len() + 1,
+            &[super::label(&text)],
+        )
+    };
+    let (a, b) = (split(2), split(1));
+    let mut first = BuildInput::new();
+    let next = first
+        .add(&a, Cursor::START)
+        .expect("a copies")
+        .expect("two batches");
+    let mut tail = BuildInput::new();
+    assert_eq!(tail.add(&a, next), Ok(None));
+    let mut replacement = BuildInput::new();
+    assert_eq!(replacement.add(&b, Cursor::START), Ok(Some(next)));
+
+    let mut interrupted = rig();
+    interrupted.stage.set_page(Fake {
+        clear: false,
+        ..Fake::new()
+    });
+    assert_eq!(
+        interrupted.stage.build_without_device(&first),
+        (1, None, false)
+    );
+    assert_eq!(
+        interrupted.stage.build_without_device(&replacement),
+        (0, Some((b.id(), Failure::Label)), false)
+    );
+    assert_eq!(
+        interrupted.stage.build_without_device(&tail),
+        (0, None, false),
+        "a's tail cannot upload without its prefix"
+    );
+
+    let mut uninterrupted = rig();
+    uninterrupted.stage.set_page(Fake::new());
+    assert_eq!(
+        uninterrupted.stage.build_without_device(&first),
+        (1, None, false)
+    );
+    assert_eq!(
+        uninterrupted.stage.build_without_device(&tail),
+        (0, None, true)
+    );
+}
+
+#[test]
+#[cfg(not(any(windows, target_os = "macos")))]
+fn a_stale_tail_cannot_borrow_the_current_tail_later_in_the_same_batch() {
+    let split = |id, word| {
+        let mut labels =
+            vec![super::label(&"🙂".repeat(400)); super::BATCH_TEXT_BYTES / 1600 + 1];
+        labels.push(super::label(word));
+        super::cache(id, 1, &labels)
+    };
+    let (a, b) = (split(2, "east"), split(1, "west"));
+    let mut rig = rig();
+    rig.stage.set_page(Fake::new());
+    let mut batch = BuildInput::new();
+    let next = batch
+        .add(&a, Cursor::START)
+        .expect("a copies")
+        .expect("a splits");
+    assert_eq!(rig.stage.build_without_device(&batch), (1, None, false));
+    batch.wipe();
+    assert_eq!(batch.add(&b, Cursor::START), Ok(Some(next)));
+    assert_eq!(rig.stage.build_without_device(&batch), (1, None, false));
+
+    batch.wipe();
+    assert_eq!(batch.add(&a, next), Ok(None));
+    assert_eq!(batch.add(&b, next), Ok(None));
+    assert_eq!(rig.stage.build_without_device(&batch), (0, None, false));
+    batch.wipe();
+    assert_eq!(batch.add(&b, next), Ok(None));
+    assert_eq!(rig.stage.build_without_device(&batch), (0, None, true));
+}
+
+#[test]
+fn a_page_that_cannot_be_cleared_is_not_drawn_over() {
+    let labels: Vec<Prim> = (0..100).map(|_| super::label("a")).collect();
+    let view = super::cache(1, 1, &labels);
+    let mut input = BuildInput::new();
+    assert_eq!(input.add(&view, Cursor::START), Ok(None));
+    let mut sheet = Sheet::new();
+    sheet.begin(view.id());
+    let mut page = Fake {
+        clear: false,
+        ..Fake::new()
+    };
+    let part = input.part(view.id()).expect("its part");
+    assert_eq!(
+        labels_again(&mut page, &mut sheet, view.id(), &input, part, 2.0),
+        Err(Failure::Label)
+    );
+    assert_eq!(
+        page.results,
+        [Err(Failure::Label)],
+        "nothing is drawn again over a page that isn't clear"
+    );
+    assert_eq!(page.wipes, 1);
+    assert_eq!(
+        page.ink.len(),
+        80,
+        "the first attempt's ink is still on the page"
+    );
+    assert!(sheet.placed().is_empty(), "the sheet was wiped");
 }
 
 #[cfg(windows)]

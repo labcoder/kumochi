@@ -217,6 +217,11 @@ pub const LABEL_HEIGHT: f32 = MAX_LABEL_HEIGHT;
 /// The tallest line a label may have, in logical pixels: the scene's largest coordinate. A label
 /// of a taller line is refused, as the brain refuses it.
 pub const LABEL_LINE: f32 = MAX_COORD;
+/// The most a label's atlas is rastered past its own size: the scale its picture draws it at,
+/// kept here so the page still holds a geometry's labels. A part that is its whole geometry
+/// rastering past 1 is drawn again at 1 when the page can't hold them, so the page's admission
+/// at a label's own size is never lost to a larger raster.
+pub const MAX_LABEL_SCALE: f32 = 4.0;
 #[expect(
     clippy::as_conversions,
     reason = "`From` isn't const; a u16 is exact in f32"

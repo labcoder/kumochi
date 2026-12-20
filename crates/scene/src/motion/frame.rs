@@ -24,6 +24,7 @@ impl SceneView {
         }
         out.items.clear();
         out.world.clear();
+        out.screen = self.placement.screen_scale();
         let settled = now >= self.deadline;
         for node in &self.nodes {
             let parent = node.parent.map(|parent| out.world[parent]);
