@@ -123,10 +123,17 @@ without closing Settings; the panel follows its new anchor. The choice is saved 
 launch. If a save is refused, the last saved position returns unless a newer choice is pending.
 While disconnected, a pick still moves the dock and the latest choice is saved after reconnect.
 
-The taskbar checkbox saves whether Kumochi should also have a Windows taskbar button. Its
+In the classic shell, the taskbar checkbox saves whether Kumochi should also have a Windows taskbar button. Its
 button opens the status panel; **Close window** requests Quit. If Windows refuses the change,
 General reports it without changing the saved preference. While enabled, Alt-Tab has a blank
 preview.
+
+In NativeShell on Windows, **Show in the taskbar** is a switch in **General**. The tray icon
+is independent. The saved choice applies on the next start; the switch is unavailable until
+Settings loads and while disconnected. A refused save returns it to the saved choice. A problem
+applying that choice in Windows is shown under the switch without changing the saved value.
+The taskbar button opens Chat or restores its open window; **Close window** uses the tray's
+quit path, including its working-task confirmation.
 
 **Version and build** identifies the running app. Its copy button copies that complete value.
 In NativeShell, **About** shows the version, with links to Help and the source code. In an
