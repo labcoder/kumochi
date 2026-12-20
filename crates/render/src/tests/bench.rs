@@ -70,7 +70,7 @@ fn write(
     for (scene, (frame, cache)) in frames.iter().zip(caches).enumerate() {
         let last = hold.filter(|_| scene == 3);
         let scene = SceneId(u64::try_from(scene).expect("four scenes"));
-        record(buf, scene, last, frame, &mut **cache).expect("the frame records");
+        record(buf, scene, last, None, None, frame, &mut **cache).expect("the frame records");
     }
 }
 
@@ -377,8 +377,16 @@ fn the_painter_against_recording_alone() {
                         allocation::activity(|| {
                             buf.clear();
                             frames.borrow().paint_with(|ticket, frame, cache| {
-                                record(&mut buf, ticket.scene, ticket.hold_until, frame, cache)
-                                    .map(|_| presenter::Drawn::Later)
+                                record(
+                                    &mut buf,
+                                    ticket.scene,
+                                    ticket.hold_until,
+                                    None,
+                                    None,
+                                    frame,
+                                    cache,
+                                )
+                                .map(|_| presenter::Drawn::Later)
                             })
                         })
                     });

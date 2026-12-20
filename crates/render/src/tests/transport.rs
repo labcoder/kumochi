@@ -696,9 +696,14 @@ fn a_frame_and_its_batch_come_back_cleared_and_wiped() {
     let fill = |renderer: &mut Renderer| {
         let mut buf = renderer.buffer().expect("a buffer");
         for scene in [1, 2] {
-            buf.picture(SceneId(scene), GeometryId(scene), None, None, |list| {
-                list.push(filler(0, 0, 1))
-            })
+            buf.picture(
+                SceneId(scene),
+                GeometryId(scene),
+                None,
+                None,
+                None,
+                |list| list.push(filler(0, 0, 1)),
+            )
             .expect("it fits");
         }
         buf.set_swap(Some(cut));
@@ -839,7 +844,7 @@ fn a_refusal_and_a_renderer_print_kinds_and_counts_and_no_label() {
         transform: [-1_234.5, 0.0, 0.0, -678.25, 0.0, 0.0],
         ..filler(0, 0, 1)
     };
-    buf.picture(SceneId(1), GeometryId(1), None, None, |list| {
+    buf.picture(SceneId(1), GeometryId(1), None, None, None, |list| {
         list.push(planted)
     })
     .expect("it fits");

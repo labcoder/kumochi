@@ -204,8 +204,8 @@ pub struct Preparation {
     pub(crate) extras: Arc<BTreeMap<usize, mermaid::Extra>>,
     pub(crate) path_scales: BTreeMap<Handle, f32>,
     pub(crate) canvas_size: Option<[f32; 2]>,
-    /// Canvas units per logical pixel on the screen surface, which sizes its chrome.
-    pub(crate) screen: Option<f32>,
+    /// Canvas units per logical pixel and DPI on the screen surface.
+    pub(crate) screen: Option<(f32, std::num::NonZeroU16)>,
     /// Views this step changes; only preparation reads them.
     pub(crate) views: Vec<ViewUpdate>,
     retained_bytes: usize,

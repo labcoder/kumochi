@@ -15,10 +15,13 @@ use lyon::{
     },
 };
 
-use super::{BuildInput, Color, Cursor, Failure, GeometryId, Part, Record, Shape, index, push};
+use super::{
+    BuildInput, Card, Color, Cursor, Failure, GeometryId, Part, Record, Shape, index, push,
+};
 use crate::limits::{
-    HALO, INPUT_OBJECTS, INPUT_PRIMS, MESH_INDICES, MESH_PIECES, MESH_VERTICES, MITER_LIMIT,
-    ROUND_POINTS, ROUND_WIDTH, STROKE_CAP, STROKE_JOIN, TOLERANCE, rounded_point, tessellate_fill,
+    BACKING_INDICES, BACKING_PIECES, BACKING_VERTICES, HALO, INPUT_OBJECTS, INPUT_PRIMS,
+    MESH_INDICES, MESH_PIECES, MESH_VERTICES, MITER_LIMIT, ROUND_POINTS, ROUND_WIDTH, STROKE_CAP,
+    STROKE_JOIN, TOLERANCE, rounded_point, tessellate_fill,
 };
 
 /// A hold's line, as the shell's sampler and the brain paint it: its white edge at its width,
@@ -90,6 +93,35 @@ enum Ends {
     Round,
 }
 
+/// The caps one mesh reserves and refuses past: a picture's whole geometry, or the backing
+/// cards' few small fills.
+#[derive(Clone, Copy)]
+struct Caps {
+    vertices: usize,
+    indices: usize,
+    pieces: usize,
+    /// Primitive headers; the range tables reserve one more for the end.
+    prims: usize,
+    objects: usize,
+}
+
+impl Caps {
+    const PICTURE: Self = Self {
+        vertices: MESH_VERTICES,
+        indices: MESH_INDICES,
+        pieces: MESH_PIECES,
+        prims: INPUT_PRIMS,
+        objects: INPUT_OBJECTS,
+    };
+    const CARDS: Self = Self {
+        vertices: BACKING_VERTICES,
+        indices: BACKING_INDICES,
+        pieces: BACKING_PIECES,
+        prims: 0,
+        objects: 0,
+    };
+}
+
 /// One geometry's mesh, built into buffers reserved once and reused for the next geometry.
 pub struct Mesh {
     vertices: Vec<Vertex>,
@@ -99,40 +131,67 @@ pub struct Mesh {
     starts: Vec<u32>,
     /// The first primitive of each object.
     objects: Vec<u32>,
+    /// How many indices from each primitive's first index are its halo; 0 when it has none.
+    /// An object's halos are built under its first primitive of the part.
+    halos: Vec<u32>,
     /// The geometry being built and where its next batch starts; none once its last is in.
     building: Option<(GeometryId, Option<Cursor>)>,
     /// The geometry its last finished build holds.
     built: Option<GeometryId>,
+    /// What this mesh reserves and refuses past.
+    caps: Caps,
     fill: FillTessellator,
     stroke: StrokeTessellator,
 }
 
 impl Mesh {
-    /// Bytes its buffers reserve, boxed; lyon's own working memory is `TESSELLATOR_BYTES`.
-    pub const BYTES: usize = size_of::<Self>()
-        + MESH_VERTICES * size_of::<Vertex>()
-        + MESH_INDICES * size_of::<u32>()
-        + MESH_PIECES * size_of::<Piece>()
-        + (INPUT_PRIMS + 1) * size_of::<u32>()
-        + INPUT_OBJECTS * size_of::<u32>();
+    /// Bytes a picture mesh's buffers reserve, boxed; lyon's own working memory is
+    /// `TESSELLATOR_BYTES`.
+    pub const BYTES: usize = Self::bytes(Caps::PICTURE);
 
-    /// Reserves every buffer at its cap.
+    /// Bytes the backing cards' mesh reserves: one card set, no range tables.
+    pub const CARDS_BYTES: usize = Self::bytes(Caps::CARDS);
+
+    const fn bytes(caps: Caps) -> usize {
+        size_of::<Self>()
+            + caps.vertices * size_of::<Vertex>()
+            + caps.indices * size_of::<u32>()
+            + caps.pieces * size_of::<Piece>()
+            + if caps.prims > 0 {
+                (caps.prims + 1) * size_of::<u32>() + caps.prims * size_of::<u32>()
+            } else {
+                0
+            }
+            + caps.objects * size_of::<u32>()
+    }
+
+    /// Reserves every buffer at a picture's cap.
     pub fn new() -> Self {
-        let mut mesh = Self::released();
+        let mut mesh = Self::caps(Caps::PICTURE);
+        mesh.reserve();
+        mesh
+    }
+
+    /// Reserves only the backing cards' cap: what `hold_backing` builds, and nothing of a
+    /// picture's geometry or range tables.
+    pub(crate) fn cards() -> Self {
+        let mut mesh = Self::caps(Caps::CARDS);
         mesh.reserve();
         mesh
     }
 
     /// A mesh holding nothing, not even its reservations or lyon's working memory.
-    fn released() -> Self {
+    fn caps(caps: Caps) -> Self {
         Self {
             vertices: Vec::new(),
             indices: Vec::new(),
             pieces: Vec::new(),
             starts: Vec::new(),
             objects: Vec::new(),
+            halos: Vec::new(),
             building: None,
             built: None,
+            caps,
             fill: FillTessellator::new(),
             stroke: StrokeTessellator::new(),
         }
@@ -144,16 +203,19 @@ impl Mesh {
         fn at_cap<T>(buffer: &mut Vec<T>, cap: usize) {
             buffer.reserve_exact(cap.saturating_sub(buffer.len()));
         }
-        at_cap(&mut self.vertices, MESH_VERTICES);
-        at_cap(&mut self.indices, MESH_INDICES);
-        at_cap(&mut self.pieces, MESH_PIECES);
-        at_cap(&mut self.starts, INPUT_PRIMS + 1);
-        at_cap(&mut self.objects, INPUT_OBJECTS);
+        at_cap(&mut self.vertices, self.caps.vertices);
+        at_cap(&mut self.indices, self.caps.indices);
+        at_cap(&mut self.pieces, self.caps.pieces);
+        if self.caps.prims > 0 {
+            at_cap(&mut self.starts, self.caps.prims + 1);
+            at_cap(&mut self.halos, self.caps.prims);
+        }
+        at_cap(&mut self.objects, self.caps.objects);
     }
 
     /// Gives back every buffer, its build and lyon's working memory, for a stage with no host.
     pub fn release(&mut self) {
-        *self = Self::released();
+        *self = Self::caps(self.caps);
     }
 
     /// Starts building the geometry `id` in place of whatever this mesh held.
@@ -163,6 +225,7 @@ impl Mesh {
         self.pieces.clear();
         self.starts.clear();
         self.objects.clear();
+        self.halos.clear();
         self.building = Some((id, Some(Cursor::START)));
         self.built = None;
     }
@@ -194,6 +257,7 @@ impl Mesh {
             self.pieces.len(),
             self.starts.len(),
             self.objects.len(),
+            self.halos.len(),
         ];
         let built = self.part(input, part);
         if built.is_err() {
@@ -202,6 +266,7 @@ impl Mesh {
             self.pieces.truncate(mark[2]);
             self.starts.truncate(mark[3]);
             self.objects.truncate(mark[4]);
+            self.halos.truncate(mark[5]);
             return built;
         }
         self.building = Some((id, part.to));
@@ -219,7 +284,7 @@ impl Mesh {
         };
         push(
             &mut self.starts,
-            INPUT_PRIMS + 1,
+            self.caps.prims + 1,
             index(self.indices.len())?,
         )?;
         self.building = None;
@@ -242,6 +307,48 @@ impl Mesh {
     /// Whether a build is open, its next batch still to come.
     pub(crate) fn building(&self) -> bool {
         self.building.is_some()
+    }
+
+    /// Builds the backing cards over `cards` in place of whatever this mesh held, for the
+    /// backing's own slot: no geometry is finished, so none uploads. Answers each card's index
+    /// range, in order, for a draw a card.
+    ///
+    /// # Errors
+    /// [`Failure::Build`] past the mesh's caps.
+    pub(crate) fn hold_backing(
+        &mut self,
+        cards: impl Iterator<Item = Card>,
+    ) -> Result<[Option<(u32, u32)>; BACKING_PIECES], Failure> {
+        self.begin(GeometryId(u64::MAX));
+        self.cancel();
+        let mut ranges = [None; BACKING_PIECES];
+        for (card, range) in cards.zip(ranges.iter_mut()) {
+            let [x, y, width, height] = card.rect;
+            if ![x, y, width, height, card.radius]
+                .iter()
+                .all(|value| value.is_finite())
+            {
+                continue;
+            }
+            let (width, height) = (width.max(0.0), height.max(0.0));
+            let radius = card.radius.max(0.0).min(width.min(height) * 0.5);
+            // The card carries the scene's count for its radius; the clamp can only need fewer,
+            // and the reserved set bounds what one card may take: four cards of four corners,
+            // sixteen points a corner, fit the reserved vertices.
+            let segments = card
+                .segments
+                .min(u32::try_from(BACKING_VERTICES / 16).unwrap_or(u32::MAX) - 1);
+            let rounded = Rounded {
+                rect: [x, y, width, height],
+                radius,
+                segments,
+            };
+            let first = index(self.indices.len())?;
+            self.fill(rounded.points(), card.color)?;
+            let count = index(self.indices.len())? - first;
+            *range = Some((first, count));
+        }
+        Ok(ranges)
     }
 
     /// Builds a hold's line over `points` at `width` in place of whatever this mesh held, for
@@ -282,27 +389,39 @@ impl Mesh {
         range(&self.starts, &self.objects, record)
     }
 
-    /// Each primitive's first index then the end, and each object's first primitive.
-    pub(super) fn tables(&self) -> [&[u32]; 2] {
-        [&self.starts, &self.objects]
+    /// Each primitive's first index then the end, each object's first primitive, and how many
+    /// indices from each primitive's first are its halo.
+    pub(super) fn tables(&self) -> (&[u32], &[u32], &[u32]) {
+        (&self.starts, &self.objects, &self.halos)
     }
 
     fn part(&mut self, input: &BuildInput, part: Part<'_>) -> Result<(), Failure> {
         for (n, object) in part.objects.iter().enumerate() {
             if n > 0 || part.from.prim == 0 {
-                push(&mut self.objects, INPUT_OBJECTS, index(self.starts.len())?)?;
+                push(
+                    &mut self.objects,
+                    self.caps.objects,
+                    index(self.starts.len())?,
+                )?;
             }
             let shapes = input.shapes(object).ok_or(Failure::Build)?;
             for (at, shape) in shapes.iter().enumerate() {
-                push(&mut self.starts, INPUT_PRIMS, index(self.indices.len())?)?;
+                push(
+                    &mut self.starts,
+                    self.caps.prims,
+                    index(self.indices.len())?,
+                )?;
                 // An object's halos all go under its first primitive, so none covers its ink.
-                // shortcut: an object split across batches builds its later halos over the ink
-                // its first batch drew; build halos per view when an object that large matters.
+                // The draw issues every halo before any ink, so a later object's halo stays
+                // under an earlier object's ink too, across batches as well.
+                let first = index(self.indices.len())?;
                 if let Some(halo) = part.halo.filter(|_| at == 0) {
                     for shape in shapes {
                         self.halo(input, *shape, halo)?;
                     }
                 }
+                let count = index(self.indices.len())? - first;
+                push(&mut self.halos, self.caps.prims, count)?;
                 self.shape(input, *shape)?;
             }
         }
@@ -490,7 +609,13 @@ impl Mesh {
         piece: u32,
         walk: &mut Walk<'_>,
     ) -> Result<(), Failure> {
-        let mut sink = Sink::new(&mut self.vertices, &mut self.indices, piece, Some(walk));
+        let mut sink = Sink::new(
+            &mut self.vertices,
+            &mut self.indices,
+            self.caps,
+            piece,
+            Some(walk),
+        );
         let result = self
             .stroke
             .tessellate_with_ids(events, &line, None, options, &mut sink);
@@ -526,7 +651,13 @@ impl Mesh {
                 close: false,
             },
         ];
-        let mut sink = Sink::new(&mut self.vertices, &mut self.indices, piece, None);
+        let mut sink = Sink::new(
+            &mut self.vertices,
+            &mut self.indices,
+            self.caps,
+            piece,
+            None,
+        );
         let result = self
             .stroke
             .tessellate_with_ids(events, &line, None, options, &mut sink);
@@ -535,7 +666,7 @@ impl Mesh {
 
     fn piece(&mut self, piece: Piece) -> Result<u32, Failure> {
         let id = index(self.pieces.len())?;
-        push(&mut self.pieces, MESH_PIECES, piece)?;
+        push(&mut self.pieces, self.caps.pieces, piece)?;
         Ok(id)
     }
 
@@ -553,7 +684,13 @@ impl Mesh {
             retrace: false,
             layer: Layer::Ink,
         })?;
-        let mut sink = Sink::new(&mut self.vertices, &mut self.indices, piece, None);
+        let mut sink = Sink::new(
+            &mut self.vertices,
+            &mut self.indices,
+            self.caps,
+            piece,
+            None,
+        );
         let result = tessellate_fill(&mut self.fill, points, &mut sink);
         finished(&result, &sink)
     }
@@ -580,8 +717,8 @@ impl Mesh {
             layer,
         })?;
         let points = outer.len();
-        if self.vertices.len() + 4 * points > MESH_VERTICES
-            || self.indices.len() + 6 * points > MESH_INDICES
+        if self.vertices.len() + 4 * points > self.caps.vertices
+            || self.indices.len() + 6 * points > self.caps.indices
         {
             return Err(Failure::Build);
         }
@@ -623,6 +760,25 @@ impl Mesh {
         Ok(())
     }
 
+    /// Primitive `prim`'s halo indices, empty when it has none.
+    #[cfg(test)]
+    pub(crate) fn halo_range(&self, prim: u32) -> Range<u32> {
+        let at = usize::try_from(prim).ok();
+        let start = at.and_then(|at| self.starts.get(at)).copied();
+        let count = at.and_then(|at| self.halos.get(at)).copied();
+        match (start, count) {
+            (Some(start), Some(count)) => start..start + count,
+            _ => 0..0,
+        }
+    }
+
+    /// The ink ranges a record draws, its primitives' halo prefixes left out.
+    #[cfg(test)]
+    pub(crate) fn ink_ranges(&self, record: &Record) -> Option<Vec<Range<u32>>> {
+        let span = span(&self.starts, &self.objects, record)?;
+        Some(self::ink_ranges(&self.starts, &self.halos, span).collect())
+    }
+
     /// The bytes its buffers really reserve.
     #[cfg(test)]
     pub(crate) fn reserved(&self) -> usize {
@@ -632,6 +788,7 @@ impl Mesh {
             + self.pieces.capacity() * size_of::<Piece>()
             + self.starts.capacity() * size_of::<u32>()
             + self.objects.capacity() * size_of::<u32>()
+            + self.halos.capacity() * size_of::<u32>()
     }
 }
 
@@ -672,6 +829,36 @@ pub(super) fn span(starts: &[u32], objects: &[u32], record: &Record) -> Option<R
         None => index(starts.len().checked_sub(1)?).ok()?,
     };
     (end <= next).then_some(first..end)
+}
+
+/// The ink index ranges of `span`, skipping each primitive's halo prefix and coalescing
+/// neighbouring primitives with no halo between them.
+pub(crate) fn ink_ranges<'a>(
+    starts: &'a [u32],
+    halos: &'a [u32],
+    span: Range<u32>,
+) -> impl Iterator<Item = Range<u32>> + 'a {
+    let mut next = span.start;
+    std::iter::from_fn(move || {
+        while next < span.end {
+            let first = usize::try_from(next).ok()?;
+            next += 1;
+            let start = starts.get(first)?.checked_add(*halos.get(first)?)?;
+            let mut end = *starts.get(first + 1)?;
+            while next < span.end {
+                let at = usize::try_from(next).ok()?;
+                if *halos.get(at)? != 0 {
+                    break;
+                }
+                end = *starts.get(at + 1)?;
+                next += 1;
+            }
+            if start < end {
+                return Some(start..end);
+            }
+        }
+        None
+    })
 }
 
 fn finished(result: &TessellationResult, sink: &Sink<'_, '_>) -> Result<(), Failure> {
@@ -928,6 +1115,7 @@ pub(crate) fn earliest([a, b, c]: [f32; 3]) -> usize {
 struct Sink<'a, 'w> {
     vertices: &'a mut Vec<Vertex>,
     indices: &'a mut Vec<u32>,
+    caps: Caps,
     piece: u32,
     /// A stroke's distances; none for a fill.
     walk: Option<&'a mut Walk<'w>>,
@@ -945,6 +1133,7 @@ impl<'a, 'w> Sink<'a, 'w> {
     fn new(
         vertices: &'a mut Vec<Vertex>,
         indices: &'a mut Vec<u32>,
+        caps: Caps,
         piece: u32,
         walk: Option<&'a mut Walk<'w>>,
     ) -> Self {
@@ -952,6 +1141,7 @@ impl<'a, 'w> Sink<'a, 'w> {
         Self {
             vertices,
             indices,
+            caps,
             piece,
             walk,
             mark,
@@ -966,7 +1156,7 @@ impl<'a, 'w> Sink<'a, 'w> {
         at: [f32; 2],
         [along, skip]: [f64; 2],
     ) -> Result<VertexId, GeometryBuilderError> {
-        if self.vertices.len() >= MESH_VERTICES {
+        if self.vertices.len() >= self.caps.vertices {
             return Err(GeometryBuilderError::TooManyVertices);
         }
         let id = u32::try_from(self.vertices.len())
@@ -1019,7 +1209,7 @@ impl GeometryBuilder for Sink<'_, '_> {
     }
 
     fn add_triangle(&mut self, a: VertexId, b: VertexId, c: VertexId) {
-        if self.indices.len() + 3 > MESH_INDICES {
+        if self.indices.len() + 3 > self.caps.indices {
             self.full = true;
             return;
         }

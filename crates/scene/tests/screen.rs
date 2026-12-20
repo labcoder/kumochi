@@ -73,12 +73,15 @@ fn refusal(put: &Value) -> (String, ErrorCode) {
         .expect_err("refused");
     (error.path.as_str().to_owned(), error.code)
 }
+fn prepared(steps: &[Value]) -> Result<PreparedStep, PrepareError> {
+    prepared_on(header(), steps)
+}
 #[expect(
     clippy::panic_in_result_fn,
     reason = "fixture steps always parse and admit; only preparation's result is under test"
 )]
-fn prepared(steps: &[Value]) -> Result<PreparedStep, PrepareError> {
-    let mut scene = SceneState::begin(header()).expect("scene");
+fn prepared_on(begin: Begin, steps: &[Value]) -> Result<PreparedStep, PrepareError> {
+    let mut scene = SceneState::begin(begin).expect("scene");
     let mut budget = GlobalBudget::default();
     let mut layout = LayoutState::new(&scene);
     let mut last = None;
@@ -1684,16 +1687,38 @@ fn a_callout_leads_from_its_label_to_its_target_s_padded_edge() {
         on_edge(rect([98.0, 98.0, 44.0, 24.0]), to),
         "{to:?} ends on the target's padded edge"
     );
-    // The label sits above, so the leader is the vertical gap between them.
+    // The label sits above, so the leader is the vertical gap between them. Its one-logical-pixel
+    // stroke is centred on a logical pixel: 120.25 canvas units is 240.5 logical pixels.
     assert!(
         near(
             Rect {
                 origin: from,
                 size: to - from
             },
-            [120.0, 93.0, 0.0, 5.0]
+            [120.25, 93.0, 0.0, 5.0]
         ),
         "{from:?}..{to:?}"
+    );
+}
+
+#[test]
+fn a_vertical_leader_centres_its_stroke_on_a_logical_pixel() {
+    let result = prepared(&[json!([
+        {"callout":{"id":"c","target":{"box":[160,160,120,60]},"text":"Screen note","side":"top"}}
+    ])])
+    .expect("prepared");
+    let (points, width, ..) = leader(&item(&result, "c"));
+    assert_eq!(width, 0.5, "one logical pixel");
+    let [from, to] = [points[0], points[1]];
+    assert_eq!(from.x, to.x, "the leader is vertical");
+    // The stamped display puts two logical pixels in a canvas unit, so a stroke centred on a
+    // logical pixel centre lands on one target pixel centre instead of two half-covered columns.
+    assert_eq!(from.x * 2.0, 440.5, "centred on a target pixel");
+    assert_eq!(to.x * 2.0, 440.5, "centred on a target pixel");
+    assert_eq!(
+        (from.y, to.y),
+        (153.0, 158.0),
+        "the chip's bottom to the target's padded top"
     );
 }
 
@@ -2035,6 +2060,76 @@ fn a_mark_shortens_its_padding_rather_than_cross_another_mark() {
     .expect("prepared");
     let (a, b) = (item(&result, "a").bounds, item(&result, "b").bounds);
     assert!(!a.intersects(b), "{a:?} meets {b:?}");
+}
+
+#[test]
+fn adjacent_fields_leave_page_between_their_white_edges_at_each_display_scale() {
+    use kumochi_scene::{
+        display::{rect_corners, rounded_outline},
+        limits::MAX_SCREEN_SCALE,
+    };
+
+    let fields = json!([
+        {"highlight":{"id":"a","target":{"box":[456,300,120,18]},"style":"box"}},
+        {"highlight":{"id":"b","target":{"box":[456,324,120,18]},"style":"box"}}
+    ]);
+    let page = rect([456.0, 320.5, 120.0, 1.0]);
+    for (dpi, stroke, width) in [(96, 2.0, 4.0), (120, 2.5, 5.0), (144, 3.0, 5.0)] {
+        let mut begin = model_header();
+        screen::stamp(&mut begin, PICTURE, ScreenDisplay { dpi, ..DISPLAY }).expect("stamped");
+        let result = prepared_on(begin, std::slice::from_ref(&fields)).expect("prepared");
+        for (name, y) in [("a", 300.0), ("b", 324.0)] {
+            let drawn = rects(&item(&result, name));
+            let rim = outline(&drawn, screen::MARK_EDGE_RGB);
+            let ink = outline(&drawn, MARK_RGB);
+            let field = rect([456.0, y, 120.0, 18.0]);
+            assert!(clears(field, rim) && clears(field, ink), "{name} at {dpi}");
+            assert_eq!(ink.3.expect("stroke").1 * 2.0, stroke);
+            let band = rim.3.expect("edge").1;
+            assert_eq!(band * 2.0, width);
+            assert!(inside(ink.0, rim.0));
+            assert!(!rim.0.intersects(page), "{name} at {dpi}: {:?}", rim.0);
+            let hole = Rect::centered(rim.0.center(), rim.0.size - Vec2::new(band, band) * 2.0);
+            let (radius, pieces) = rect_corners(rim.0, rim.1, MAX_SCREEN_SCALE);
+            assert!(
+                rounded_outline(hole, radius - band, u32::try_from(pieces).expect("pieces"))
+                    .any(|[x, y]| x + y <= field.origin.x + field.origin.y),
+                "{name} at {dpi}: the flattened rim clips the top-left corner"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_tiny_pad_keeps_the_flattened_corner_off_the_field() {
+    use kumochi_scene::{
+        display::{rect_corners, rounded_outline},
+        limits::MAX_SCREEN_SCALE,
+    };
+
+    let display = ScreenDisplay {
+        size: [2560, 1600],
+        ..DISPLAY
+    };
+    let mut begin = model_header();
+    screen::stamp(&mut begin, [1152, 720], display).expect("stamped");
+    let fields = json!([
+        {"highlight":{"id":"a","target":{"box":[465,329,120,18]},"style":"box","pad":0.01}},
+        {"highlight":{"id":"b","target":{"box":[465,356,120,18]},"style":"box","pad":0.01}}
+    ]);
+    let result = prepared_on(begin, &[fields]).expect("prepared");
+    let (outer, radius, _, border) = outline(&rects(&item(&result, "a")), screen::MARK_EDGE_RGB);
+    let band = border.expect("edge").1;
+    let hole = Rect {
+        origin: outer.origin + Vec2::new(band, band),
+        size: outer.size - Vec2::new(band, band) * 2.0,
+    };
+    let (radius, pieces) = rect_corners(outer, radius, MAX_SCREEN_SCALE);
+    assert!(
+        rounded_outline(hole, radius - band, u32::try_from(pieces).expect("pieces"))
+            .any(|[x, y]| x + y <= 465.0 + 329.0),
+        "the flattened white rim clips the field's top-left corner"
+    );
 }
 
 /// Nine 60x18 cells on a 64x22 pitch: four canvas units between neighbours on every side.

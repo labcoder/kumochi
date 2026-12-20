@@ -8,10 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kumochi_protocol::message::{LeaseGeneration, SceneId};
+use kumochi_protocol::message::{LeaseGeneration, MAX_VISIBLE_SCENES, SceneId};
 
 use super::{
-    BuildInput, Built, Control, Cursor, Event, EventSink, Failure, FrameBuf, GeometryId, Gpu,
+    BuildInput, Built, Card, Control, Cursor, Event, EventSink, Failure, FrameBuf, GeometryId, Gpu,
     GpuFailure, HostEnd, HostFailure, HostId, Inbox, Mesh, Open, OpenFailure, Opened, Outcome,
     Page, Part, Raster, Record, Report, RequestId, Shape, Sheet, Show, Stack, Submission, Surface,
     Swap, Tick, View, Visibility, extent,
@@ -163,8 +163,13 @@ pub(crate) struct Stage {
     open: fn(u64) -> Result<Gpu, GpuFailure>,
     show: Show,
     mesh: Mesh,
+    /// The mesh for the backing cards, apart from the pictures' so a card never waits on an
+    /// unfinished geometry, reserved only for one card set.
+    plates: Mesh,
     /// The revision of the hold's line the device's slot holds, cleared or built.
     line: Option<u64>,
+    /// The backing cards the device's slot holds.
+    backings: [Option<Card>; MAX_VISIBLE_SCENES],
     sheet: Sheet,
     raster: Labels,
     /// The family labels are shaped in, the measure's.
@@ -223,7 +228,9 @@ impl Stage {
             open: Gpu::open,
             show: Show::new(),
             mesh: Mesh::new(),
+            plates: Mesh::cards(),
             line: None,
+            backings: [None; MAX_VISIBLE_SCENES],
             sheet: Sheet::new(),
             raster: Labels::Unmade,
             family,
@@ -439,6 +446,7 @@ impl Stage {
     /// nothing was drawn to it.
     fn make(&mut self, id: HostId, open: Open) -> Result<Opened, OpenFailure> {
         self.mesh.reserve();
+        self.plates.reserve();
         let window = Window::open()?;
         let mut opened = window.opened();
         let Ok(surface) = self.surface(&window, opened.size) else {
@@ -522,6 +530,7 @@ impl Stage {
             .take_if(|gpu| gpu.spent() || (unheld && gpu.unused()) || (bare && gpu.stranded()));
         if unheld {
             self.mesh.release();
+            self.plates.release();
             if let Labels::Ready(_) = self.raster {
                 self.raster = Labels::Unmade;
             }
@@ -706,8 +715,10 @@ impl Stage {
         self.cancel_build();
         self.release_unneeded();
         self.line = None;
+        self.backings = [None; MAX_VISIBLE_SCENES];
         if let Some(gpu) = self.gpu.as_mut() {
             gpu.clear_line();
+            gpu.clear_backing();
         }
     }
 
@@ -823,6 +834,8 @@ impl Stage {
             live,
             slots,
             gpu,
+            plates,
+            backings,
             show,
             ..
         } = self;
@@ -842,6 +855,25 @@ impl Stage {
             return answered(Some(GpuFailure::NoImage), &live.window);
         }
         let list = pick(show);
+        // The slot holds exactly the cards of the list about to draw: never one of a picture
+        // that left, and none of a candidate that wasn't adopted.
+        let wanted = list.backings();
+        if *backings != wanted {
+            if wanted.iter().all(Option::is_none) {
+                gpu.clear_backing();
+                *backings = wanted;
+            } else if let Ok(ranges) = plates.hold_backing(wanted.iter().flatten().copied())
+                && gpu.write_backing(plates, &ranges).is_ok()
+            {
+                *backings = wanted;
+            } else {
+                // A card the device can't take fails this present rather than drawing without
+                // it: nothing silently loses its backing.
+                gpu.clear_backing();
+                *backings = [None; MAX_VISIBLE_SCENES];
+                return Presented::Failed;
+            }
+        }
         let view = View {
             origin: [0.0; 2],
             scale: live.window.opened().scale,
@@ -1213,6 +1245,19 @@ fn dropped(buf: &FrameBuf) -> [Option<Outcome>; PICTURES] {
     outcomes
 }
 
+#[cfg(test)]
+impl Stage {
+    /// The bytes the mesh reserves.
+    pub(crate) fn mesh_reserved(&self) -> usize {
+        self.mesh.reserved()
+    }
+
+    /// The bytes the backing cards' mesh reserves.
+    pub(crate) fn plates_reserved(&self) -> usize {
+        self.plates.reserved()
+    }
+}
+
 #[cfg(all(test, windows))]
 impl Stage {
     /// Puts in the device the stage opens hosts on, before its first open. A stage lent the
@@ -1238,11 +1283,6 @@ impl Stage {
         if let Labels::Ready(raster) = &mut self.raster {
             raster.refuse_lock();
         }
-    }
-
-    /// The bytes the mesh reserves.
-    pub(crate) fn mesh_reserved(&self) -> usize {
-        self.mesh.reserved()
     }
 
     /// The device, while the stage keeps one.

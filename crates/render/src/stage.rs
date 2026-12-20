@@ -20,6 +20,10 @@ pub use event::{
 };
 pub(crate) use event::{Control, Inbox, Sight, Submission, Visibility, fresh, queues};
 pub(crate) use frame::LineBuf;
+/// The stage's overlap test, re-exported so a test can pin it to the scene's own.
+#[cfg(test)]
+pub(crate) use frame::overlaps;
+pub(crate) use frame::{Card, Carded};
 pub use frame::{FrameBuf, Line, Picture, Record, Swap};
 pub use gpu::{Built, Drawn, Gpu, GpuFailure, Page, Released, Surface, Target, View};
 #[cfg(all(test, windows))]
@@ -30,7 +34,7 @@ pub use label::{Label, Placed, Sheet};
 pub(crate) use label::{colour_glyphs, fixed, unfixed};
 pub(crate) use label::{extent, ring};
 #[cfg(test)]
-pub(crate) use mesh::{HOLD_LINE, earliest};
+pub(crate) use mesh::{HOLD_LINE, earliest, ink_ranges};
 pub use mesh::{Layer, Mesh, Piece, Vertex};
 #[cfg(test)]
 pub(crate) use platform::Timer;

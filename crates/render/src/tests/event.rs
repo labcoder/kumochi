@@ -45,7 +45,7 @@ fn posed(owner: u64) -> FrameLease {
         transform: [-1_234.5, 0.0, 0.0, -678.25, 0.0, 0.0],
         ..filler(0, 0, 1)
     };
-    buf.picture(SceneId(1), GeometryId(1), None, None, |list| {
+    buf.picture(SceneId(1), GeometryId(1), None, None, None, |list| {
         list.push(planted)
     })
     .expect("it fits");

@@ -4,15 +4,19 @@
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::SceneId;
-use kumochi_scene::GlobalBudget;
+use kumochi_scene::{
+    GlobalBudget,
+    geom::{Rect, Vec2},
+    layout::CardRect,
+};
 use kumochi_shell_core::presenter::Stage;
 
 use super::{filler, fixture, labelled};
 use crate::{
-    Failure, FrameBuf, GeometryId, Outcome, Picture, Record, Stager, Swap,
+    Color, Failure, FrameBuf, GeometryId, Outcome, Picture, Record, Stager, Swap,
     limits::{PICTURES, STAGE_RECORDS},
     record,
-    stage::{Geometry, Show},
+    stage::{Card, Carded, Geometry, Show},
 };
 
 /// One listing: scene, geometry, hold and how many records.
@@ -27,12 +31,72 @@ fn marked(scene: u64, geometry: u64, at: usize) -> Record {
 fn frame(listings: &[Listing], swap: Option<Swap>) -> FrameBuf {
     let mut buf = FrameBuf::new();
     for &(scene, geometry, hold, records) in listings {
-        let listed = buf.picture(SceneId(scene), GeometryId(geometry), hold, None, |list| {
-            (0..records).try_for_each(|at| list.push(marked(scene, geometry, at)))
-        });
+        let listed = buf.picture(
+            SceneId(scene),
+            GeometryId(geometry),
+            hold,
+            None,
+            None,
+            |list| (0..records).try_for_each(|at| list.push(marked(scene, geometry, at))),
+        );
         assert_eq!(listed, Ok(true), "the listing fits");
     }
     buf.set_swap(swap);
+    buf
+}
+
+/// Corner segments at `radius`, as the scene's tolerance counts them.
+fn segments(radius: f32) -> u32 {
+    u32::try_from(kumochi_scene::display::corner_segments(f64::from(radius))).unwrap_or(u32::MAX)
+}
+
+/// The plate a card draws: its rect, a radius and a faint colour.
+fn plate(card: CardRect) -> Card {
+    Card {
+        rect: [
+            card.0.origin.x,
+            card.0.origin.y,
+            card.0.size.x,
+            card.0.size.y,
+        ],
+        radius: 12.0,
+        segments: segments(12.0),
+        color: Color {
+            rgb: 0x00_FF_FF,
+            opacity: 0.92,
+        },
+    }
+}
+
+/// A listing with a card: scene, the card's rect, and whether it carries a plate, one record each.
+fn carded(listings: &[(u64, Option<[f32; 4]>, bool)]) -> FrameBuf {
+    let mut buf = FrameBuf::new();
+    for &(scene, card, backed) in listings {
+        let card = card.map(|[x, y, w, h]| {
+            CardRect(Rect {
+                origin: Vec2::new(x, y),
+                size: Vec2::new(w, h),
+            })
+        });
+        let card = card.map(|card| Carded {
+            card: [
+                card.0.origin.x,
+                card.0.origin.y,
+                card.0.size.x,
+                card.0.size.y,
+            ],
+            backing: backed.then(|| plate(card)),
+        });
+        let listed = buf.picture(
+            SceneId(scene),
+            GeometryId(scene),
+            None,
+            card,
+            None,
+            |list| list.push(marked(scene, scene, 1)),
+        );
+        assert_eq!(listed, Ok(true), "the listing fits");
+    }
     buf
 }
 
@@ -247,6 +311,84 @@ fn a_frozen_picture_waits_for_its_successor_and_leaves_when_it_is_drawn() {
     let answers = show.compose(&handoff, now, holds(&[2, 3], &[]));
     assert_eq!(answers[..2], [Some(Outcome::Presented); 2]);
     assert_eq!(scenes(show.candidate()), [2, 3], "S drawn: A leaves");
+}
+
+#[test]
+fn a_plate_is_left_out_while_it_would_cover_a_retained_picture() {
+    let now = Instant::now();
+    let until = ms(now, 10);
+    let mut show = Show::new();
+    show.compose(
+        &carded(&[
+            (1, Some([0.0, 0.0, 100.0, 100.0]), true),
+            (2, Some([50.0, 50.0, 100.0, 100.0]), true),
+        ]),
+        now,
+        holds(&[1, 2], &[]),
+    );
+    show.adopt();
+    assert!(
+        show.shown().plate_draws(&entry(show.shown(), 1)),
+        "the older plate draws"
+    );
+    assert!(
+        !show.shown().plate_draws(&entry(show.shown(), 2)),
+        "B's card covers A"
+    );
+
+    // A is swapped for S, whose geometry is absent, so A stays listed: the presenter may have
+    // dropped its frozen slot already, but the plate rule reads the list that draws.
+    let handoff = {
+        let mut buf = carded(&[
+            (2, Some([50.0, 50.0, 100.0, 100.0]), true),
+            (3, Some([300.0, 300.0, 10.0, 10.0]), true),
+        ]);
+        buf.set_swap(Some(swap(3, &[1], until)));
+        buf
+    };
+    show.compose(&handoff, now, holds(&[2], &[]));
+    assert_eq!(scenes(show.candidate()), [1, 2], "S absent: A stays");
+    assert!(
+        !show.candidate().plate_draws(&entry(show.candidate(), 2)),
+        "B still may not cover A"
+    );
+
+    show.compose(&handoff, now, holds(&[2, 3], &[]));
+    assert_eq!(scenes(show.candidate()), [2, 3], "S drawn: A leaves");
+    assert!(
+        show.candidate().plate_draws(&entry(show.candidate(), 2)),
+        "nothing older is under B any more"
+    );
+}
+
+#[test]
+fn an_unbacked_pictures_card_still_blocks_a_later_plate() {
+    let mut buf = carded(&[(1, Some([0.0, 0.0, 100.0, 100.0]), false)]);
+    let card = CardRect(Rect {
+        origin: Vec2::new(50.0, 50.0),
+        size: Vec2::new(100.0, 100.0),
+    });
+    let listed = buf.picture(
+        SceneId(2),
+        GeometryId(2),
+        None,
+        Some(Carded {
+            card: [
+                card.0.origin.x,
+                card.0.origin.y,
+                card.0.size.x,
+                card.0.size.y,
+            ],
+            backing: Some(plate(card)),
+        }),
+        None,
+        |list| list.push(marked(2, 2, 1)),
+    );
+    assert_eq!(listed, Ok(true), "the listing fits");
+    assert!(
+        !buf.plate_draws(&entry(&buf, 2)),
+        "a drawing with no plate of its own still keeps its ink"
+    );
 }
 
 #[test]
@@ -629,7 +771,15 @@ fn record_writes_its_hold_into_the_header_and_a_swap_lasts_until_clear() {
     buf.set_swap(Some(waiting));
     let sample = fixture::sample(&view);
     assert_eq!(
-        record(&mut buf, SceneId(7), Some(until), &sample, &mut *boxed),
+        record(
+            &mut buf,
+            SceneId(7),
+            Some(until),
+            None,
+            None,
+            &sample,
+            &mut *boxed
+        ),
         Ok(true)
     );
     assert_eq!(buf.pictures()[0].hold, Some(until));
@@ -646,7 +796,7 @@ fn show_debug_prints_counts_and_no_pose() {
         transform: [1_234.5, 0.0, 0.0, 678.25, 0.0, 0.0],
         ..filler(0, 0, 1)
     };
-    buf.picture(SceneId(1), GeometryId(1), None, None, |list| {
+    buf.picture(SceneId(1), GeometryId(1), None, None, None, |list| {
         list.push(planted)
     })
     .expect("it fits");

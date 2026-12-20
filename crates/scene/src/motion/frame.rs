@@ -120,6 +120,7 @@ impl SceneView {
                 color: world.color,
                 flow: world.flow,
                 paint_scale: node.paint_scale,
+                diagram: node.diagram,
             });
         }
         Ok(())

@@ -24,6 +24,27 @@ use crate::{
     stage::{LineBuf, Visibility},
 };
 
+/// Lists `ticket`'s picture in `buf`, with the backing its scene paints under it.
+fn list(
+    buf: &mut FrameLease,
+    frames: &Frames,
+    ticket: PaintTicket,
+    frame: &Frame,
+    cache: &mut dyn SceneCache,
+) -> Result<bool, Failure> {
+    let backing = frames.backing(ticket.scene);
+    let card = frames.card(ticket.scene);
+    record(
+        buf,
+        ticket.scene,
+        ticket.hold_until,
+        backing,
+        card,
+        frame,
+        cache,
+    )
+}
+
 /// What the host holds of one geometry, as far as the owner knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Held {
@@ -302,9 +323,7 @@ impl Painter {
         };
         let swap = frames.swap();
         buf.set_swap(swap.map(swap_of));
-        if buf.line().revision() != self.line.revision() {
-            buf.set_line(&self.line);
-        }
+        self.hand_over(&mut buf);
         let mut batch = self.renderer.input();
         let (mut tickets, mut parts) = ([None; PICTURES], [None; PICTURES]);
         let mut failed = false;
@@ -321,7 +340,7 @@ impl Painter {
             if let Some(batch) = batch.as_mut() {
                 self.copy(batch, ticket.scene, frame, cache, &mut parts)?;
             }
-            if !record(&mut buf, ticket.scene, ticket.hold_until, frame, cache)? {
+            if !list(&mut buf, frames, ticket, frame, cache)? {
                 return Ok(Drawn::Now);
             }
             let place = tickets.iter_mut().find(|place| place.is_none());
@@ -374,6 +393,13 @@ impl Painter {
                     failed,
                 }
             }
+        }
+    }
+
+    /// Hands the frame buffer the line it lacks.
+    fn hand_over(&self, buf: &mut FrameLease) {
+        if buf.line().revision() != self.line.revision() {
+            buf.set_line(&self.line);
         }
     }
 

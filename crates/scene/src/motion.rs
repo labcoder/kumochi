@@ -393,6 +393,9 @@ struct Node {
     owners: [Option<usize>; 10],
     /// The prepared `set.behind` link, to a live object or a held dropped anchor.
     behind: Option<Handle>,
+    /// Paints in the standalone diagram: the root diagram's subtree, or a root node or edge
+    /// of a container-less one.
+    diagram: bool,
 }
 
 fn slot(track: Track) -> usize {
@@ -436,13 +439,22 @@ fn build_nodes(layout: &LayoutState, timing: impl Fn(&Item) -> Timing) -> Vec<No
         .enumerate()
         .map(|(index, (_, handle))| (*handle, index))
         .collect();
+    let source = |handle: Handle| layout.source(handle);
+    let roots = layout.root_members();
+    let mut diagram: Vec<bool> = Vec::with_capacity(order.len());
     order
         .iter()
         .map(|(_, handle)| {
             let (item, rest, inherited, label_start, paint_scale, behind) = items[handle];
+            let parent = item.parent.and_then(|parent| index.get(&parent).copied());
+            let own = parent.is_none() && matches!(source(*handle), Some(Op::Diagram(_)));
+            let loose =
+                parent.is_none() && matches!(source(*handle), Some(Op::Node(_) | Op::Edge(_)));
+            let in_diagram = own || parent.is_some_and(|parent| diagram[parent]);
+            diagram.push(in_diagram || (loose && roots >= 2));
             Node {
                 handle: *handle,
-                parent: item.parent.and_then(|parent| index.get(&parent).copied()),
+                parent,
                 primitives: Arc::clone(&item.primitives),
                 label_start,
                 transform: item.transform,
@@ -456,6 +468,7 @@ fn build_nodes(layout: &LayoutState, timing: impl Fn(&Item) -> Timing) -> Vec<No
                 fresh: false,
                 owners: [None; 10],
                 behind,
+                diagram: *diagram.last().expect("just pushed"),
             }
         })
         .collect()
@@ -482,6 +495,10 @@ pub struct FrameItem {
     /// Composed scale its rect fallbacks were charged at; a pose that needs more corner pieces
     /// than that scale is refused.
     pub paint_scale: f32,
+    /// Paints in the standalone diagram this picture may back: the root diagram's subtree, or
+    /// a root node or edge of a container-less one. A backing fades with this ink alone, not
+    /// with unrelated art listed beside it.
+    pub diagram: bool,
 }
 impl fmt::Debug for FrameItem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

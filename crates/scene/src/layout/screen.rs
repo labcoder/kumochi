@@ -11,7 +11,7 @@ use crate::{
     ErrorCode, FieldPath, Handle, Op, StepError, WireId,
     display::{Item, Paint, Prim, TextStyle},
     geom::{Affine, Rect, Vec2},
-    limits::{MAX_MARKER_OPACITY, MAX_SPOTLIGHT_DIM},
+    limits::{MAX_MARKER_OPACITY, MAX_SCREEN_SCALE, MAX_SPOTLIGHT_DIM},
     record::{Align, Anchor, Callout, Highlight, HighlightStyle, Rgb, Side, Target},
     screen::{
         ARROW_HEAD, ARROW_LENGTH, LABEL_GAP, LABEL_PAD, LEADER_STROKE, MARK_EDGE, MARK_EDGE_RGB,
@@ -31,6 +31,8 @@ pub(super) struct Screen {
     pub step: WireId,
     /// Canvas units per logical pixel, which sizes the chrome.
     pub unit: f32,
+    /// Canvas units per physical pixel on the less magnified axis.
+    pub pixel: f32,
     /// The boxes the step's marks point at, so a label laid out before a later mark of the same
     /// step still keeps off its target.
     pub marked: Vec<Rect>,
@@ -58,7 +60,7 @@ fn grow(rect: Rect, by: f32) -> Rect {
     }
 }
 
-/// Lays out a highlight on the screen surface, where `unit` is canvas units per logical pixel.
+/// Lays out a highlight on the screen surface.
 /// Its box, ring, spotlight, underline and arrow lie wholly outside the target's padded box: a
 /// rounded outline's inner edge is grown by `r(1 - 1/√2)` so its corner arc of radius `r` clears
 /// the padded corner. A marker's wash is the one mark over its thing.
@@ -69,8 +71,9 @@ pub(super) fn highlight(
     state: &LayoutState,
     parent: Option<Handle>,
     cached: Option<&Placed>,
-    unit: f32,
+    screen: &Screen,
 ) -> Result<Geometry, PrepareError> {
+    let unit = screen.unit;
     let target = match cached {
         Some(old) => Rect {
             origin: old.anchors[0],
@@ -87,8 +90,6 @@ pub(super) fn highlight(
         _ => MARK_PAD,
     };
     let pad = highlight.pad.map_or(pad * unit, crate::Finite::get);
-    let (stroke, edge) = (MARK_STROKE * unit, MARK_EDGE * unit);
-    let outline = stroke + edge * 2.0;
     let color = paint(MARK_RGB);
     let padded = grow(target, pad);
     let (long, short) = (
@@ -103,16 +104,10 @@ pub(super) fn highlight(
         _ if long >= short * 3.0 => looped,
         _ => MARK_RADIUS * unit,
     };
-    let (pad, radius) = capped_chrome(
-        build,
-        state,
-        handle,
-        target,
-        highlight.style,
-        pad,
-        radius,
-        outline,
-    );
+    let (pad, radius, edge) =
+        capped_chrome(screen, state, handle, target, highlight.style, pad, radius);
+    let stroke = MARK_STROKE * unit;
+    let outline = stroke + edge * 2.0;
     let padded = grow(target, pad);
     let outer = grow(grow(padded, radius * (1.0 - FRAC_1_SQRT_2)), outline);
     let mut primitives = Vec::with_capacity(6);
@@ -604,8 +599,60 @@ fn leader_for(rect: Rect, end: &Border, unit: f32) -> ((Vec2, Vec2), bool) {
     let to = rounded(end.rect, end.radius, from);
     match end.field {
         Some(field) if meets(from, to, field) => ((from, nearest_point(field, from)), true),
-        _ => ((from, to), false),
+        // shortcut: a snap can move a leader that only grazed its field into it; re-check
+        // `meets` after snapping if that case matters.
+        _ => (centred_on_a_logical_pixel(from, to, rect, end, unit), false),
     }
+}
+
+/// The straight part of a rect's horizontal edges, between its corner arcs.
+fn straight_x(rect: Rect, radius: f32) -> (f32, f32) {
+    let radius = radius.max(0.0).min(rect.size.x.min(rect.size.y) * 0.5);
+    (rect.origin.x + radius, rect.max().x - radius)
+}
+
+/// The straight part of a rect's vertical edges, between its corner arcs.
+fn straight_y(rect: Rect, radius: f32) -> (f32, f32) {
+    let radius = radius.max(0.0).min(rect.size.x.min(rect.size.y) * 0.5);
+    (rect.origin.y + radius, rect.max().y - radius)
+}
+
+/// A leader one logical pixel wide is centred on a logical pixel centre when it runs squarely
+/// between straight border edges: a centre on a pixel boundary would cover two pixels by half.
+/// Diagonal leaders, corner arcs and a leader stopped at its field keep their points.
+#[expect(
+    clippy::float_cmp,
+    reason = "a square leader shares its coordinate exactly"
+)]
+fn centred_on_a_logical_pixel(
+    from: Vec2,
+    to: Vec2,
+    rect: Rect,
+    end: &Border,
+    unit: f32,
+) -> (Vec2, Vec2) {
+    if from == to || !(unit > 0.0 && unit.is_finite()) {
+        return (from, to);
+    }
+    let centre = |at: f32| ((at / unit - 0.5).round() + 0.5) * unit;
+    if from.x == to.x {
+        let (label_low, label_high) = straight_x(rect, MARK_RADIUS * unit);
+        let (end_low, end_high) = straight_x(end.rect, end.radius);
+        let (low, high) = (label_low.max(end_low), label_high.min(end_high));
+        if low <= high && (low..=high).contains(&from.x) {
+            let x = centre(from.x).clamp(low, high);
+            return (Vec2::new(x, from.y), Vec2::new(x, to.y));
+        }
+    } else if from.y == to.y {
+        let (label_low, label_high) = straight_y(rect, MARK_RADIUS * unit);
+        let (end_low, end_high) = straight_y(end.rect, end.radius);
+        let (low, high) = (label_low.max(end_low), label_high.min(end_high));
+        if low <= high && (low..=high).contains(&from.y) {
+            let y = centre(from.y).clamp(low, high);
+            return (Vec2::new(from.x, y), Vec2::new(to.x, y));
+        }
+    }
+    (from, to)
 }
 
 /// The point of `rect` nearest `point`.
@@ -662,34 +709,27 @@ fn rounded(rect: Rect, radius: f32, toward: Vec2) -> Vec2 {
     core + toward * (radius / length)
 }
 
-/// The mark's padding and corner radius, shortened so its outline stays within half the gap to
-/// the nearest other marked box: the padding first, then the corner growth. The two-tone stroke
-/// is the floor, so marks nearer than it still meet. Only an outlined style shrinks.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one mark's geometry, each part named at the call"
-)]
+/// Leave a physical pixel of page each side of the midpoint. As space runs out, keep up to half
+/// a pixel of corner growth beyond a 1× outline, so tight corners shrink smoothly. The coloured
+/// stroke and one physical pixel of each white edge take priority over the gap. Allow a third
+/// of the inner radius for the corner: even a three-piece arc's middle chord clears the field.
 fn capped_chrome(
-    build: &Build<'_>,
+    screen: &Screen,
     state: &LayoutState,
     handle: Handle,
     target: Rect,
     style: HighlightStyle,
     pad: f32,
     radius: f32,
-    outline: f32,
-) -> (f32, f32) {
+) -> (f32, f32, f32) {
+    let edge = MARK_EDGE * screen.unit;
     if !matches!(
         style,
         HighlightStyle::Box | HighlightStyle::Ring | HighlightStyle::Spotlight
     ) {
-        return (pad, radius);
+        return (pad, radius, edge);
     }
-    let step = build
-        .screen
-        .as_ref()
-        .map_or(&[][..], |screen| screen.marked.as_slice());
-    let others = step.iter().copied().chain(
+    let others = screen.marked.iter().copied().chain(
         state
             .objects
             .values()
@@ -701,17 +741,23 @@ fn capped_chrome(
         .fold(f32::INFINITY, |nearest, other| {
             nearest.min(separation(target, other))
         });
-    let budget = (nearest * 0.5 - outline).max(0.0);
+    let half = nearest * 0.5;
+    let pixel = screen.pixel;
+    let compact = (MARK_STROKE + 2.0 * MARK_EDGE + 0.5) * pixel;
+    let reach = (half - pixel).max(compact.min(half));
+    let stroke = MARK_STROKE * screen.unit;
+    let edge = edge.min(((reach - stroke) * 0.5).max(pixel));
+    let budget = (reach - (stroke + edge * 2.0)).max(0.0);
+    let radius = radius.min(3.0 * budget);
     let growth = radius * (1.0 - FRAC_1_SQRT_2);
-    if pad + growth <= budget {
-        return (pad, radius);
-    }
-    if growth <= budget {
-        return ((budget - growth).min(pad), radius);
-    }
-    // No room for the corner's growth: the padding is already gone, so the corner keeps the
-    // rest. Never give the padding back as the gap shrinks.
-    (0.0, (budget / (1.0 - FRAC_1_SQRT_2)).min(radius))
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "the quarter-pixel flattening tolerance is exact in f32"
+    )]
+    let flatness = crate::path::TOLERANCE as f32 / MAX_SCREEN_SCALE;
+    let pad = pad.max(flatness).min((budget - growth).max(0.0));
+    (pad, radius, edge)
 }
 
 /// The label's box: the cached place if it still fits, then each side in turn, preferring one
@@ -819,7 +865,7 @@ fn beside(keep_out: Rect, label: Vec2, side: Side) -> Rect {
 
 #[cfg(test)]
 mod tests {
-    use super::{covers, meets, nearest, separation};
+    use super::{Border, centred_on_a_logical_pixel, covers, meets, nearest, separation};
     use crate::geom::{Rect, Vec2};
 
     fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
@@ -844,6 +890,47 @@ mod tests {
             nearest(a, rect(20.0, 20.0, 10.0, 10.0)),
             (Vec2::new(10.0, 10.0), Vec2::new(20.0, 20.0))
         );
+    }
+
+    #[test]
+    fn a_horizontal_leader_centres_on_a_logical_pixel() {
+        let label = rect(0.0, 0.0, 20.0, 10.0);
+        let end = Border {
+            rect: rect(30.0, -5.0, 10.0, 30.0),
+            radius: 0.0,
+            field: None,
+        };
+        let (from, to) = centred_on_a_logical_pixel(
+            Vec2::new(20.0, 5.0),
+            Vec2::new(30.0, 5.0),
+            label,
+            &end,
+            0.5,
+        );
+        assert_eq!((from.x, to.x), (20.0, 30.0), "the ends stay put");
+        assert_eq!(from.y * 2.0, 10.5, "centred on a target pixel");
+        assert_eq!(to.y * 2.0, 10.5, "centred on a target pixel");
+    }
+
+    #[test]
+    fn a_leader_centres_within_a_narrow_straight_edge() {
+        let label = rect(0.0, 0.0, 20.0, 10.0);
+        let end = Border {
+            rect: rect(10.1, 20.0, 0.1, 10.0),
+            radius: 0.0,
+            field: None,
+        };
+        let (from, to) = centred_on_a_logical_pixel(
+            Vec2::new(10.15, 10.0),
+            Vec2::new(10.15, 20.0),
+            label,
+            &end,
+            0.5,
+        );
+        let clamped = end.rect.max().x;
+        assert!(clamped < 10.25, "the pixel centre is past the narrow edge");
+        assert_eq!((from.x, to.x), (clamped, clamped), "clamped to the edge");
+        assert_eq!((from.y, to.y), (10.0, 20.0), "the ends stay put");
     }
 
     #[test]

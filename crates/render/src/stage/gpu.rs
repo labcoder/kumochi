@@ -40,12 +40,12 @@ pub use surface::{Released, Surface};
 
 use super::{
     GeometryId, Layer, Mesh, Piece, Record, Vertex,
-    mesh::{range, span},
+    mesh::{ink_ranges, range, span},
     platform::{self, Watch},
 };
 use crate::limits::{
-    ABANDONED, INPUT_OBJECTS, INPUT_PRIMS, LINE_INDICES, LINE_PIECES, LINE_VERTICES, MAX_LABELS,
-    STAGE_RECORDS, UPLOADED,
+    ABANDONED, BACKING_INDICES, BACKING_PIECES, BACKING_VERTICES, INPUT_OBJECTS, INPUT_PRIMS,
+    LINE_INDICES, LINE_PIECES, LINE_VERTICES, MAX_LABELS, STAGE_RECORDS, UPLOADED,
 };
 
 /// The image format drawing needs, as GPUI's Windows renderer draws paths.
@@ -134,7 +134,10 @@ pub struct Gpu {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     labels: label::Labels,
-    line: LineSlot,
+    line: StageSlot,
+    backing: StageSlot,
+    /// Each backing card's index range in the slot, in the order the list draws them.
+    plates: [Option<(u32, u32)>; BACKING_PIECES],
     #[cfg(all(test, windows))]
     on_cpu: bool,
     #[cfg(all(test, windows))]
@@ -168,9 +171,20 @@ impl Gpu {
             return Err(GpuFailure::NoAdapter);
         }
         let mut budget = Budget::new(budget);
-        let records_bytes = bytes(STAGE_RECORDS + 1, draw::RECORD_BYTES)?;
-        let line_sizes = LineSlot::sizes()?;
-        budget.reserve(line_sizes.iter().sum::<u64>() + records_bytes)?;
+        let records_bytes = bytes(STAGE_RECORDS + 2, draw::RECORD_BYTES)?;
+        let line_sizes = [
+            bytes(LINE_VERTICES, VERTEX_WORDS * 4)?,
+            bytes(LINE_INDICES, 4)?,
+            bytes(LINE_PIECES, PIECE_WORDS * 4)?,
+        ];
+        let backing_sizes = [
+            bytes(BACKING_VERTICES, VERTEX_WORDS * 4)?,
+            bytes(BACKING_INDICES, 4)?,
+            bytes(BACKING_PIECES, PIECE_WORDS * 4)?,
+        ];
+        budget.reserve(
+            line_sizes.iter().sum::<u64>() + backing_sizes.iter().sum::<u64>() + records_bytes,
+        )?;
         let (instance, adapter, independent) = adapter(options)?;
         let format = adapter.get_texture_format_features(FORMAT);
         let needs =
@@ -211,10 +225,11 @@ impl Gpu {
         let latch = Arc::clone(&lost);
         device.on_uncaptured_error(Arc::new(move |_| latch.store(true, Ordering::Release)));
         let watch = Watch::new(&device, &queue).ok_or(GpuFailure::NoDevice)?;
-        let ((records, layout, pipeline, labels), line) = scoped(&device, || {
+        let ((records, layout, pipeline, labels), line, backing) = scoped(&device, || {
             let made = draw::pipeline(&device, records_bytes);
-            let line = LineSlot::new(&device, &made.1, &made.0, line_sizes);
-            (made, line)
+            let line = StageSlot::new(&device, &made.1, &made.0, line_sizes);
+            let backing = StageSlot::new(&device, &made.1, &made.0, backing_sizes);
+            (made, line, backing)
         })
         .map_err(|_| GpuFailure::NoDevice)?;
         // A pipeline that fails to link reports outside both scopes, to the handler.
@@ -249,6 +264,8 @@ impl Gpu {
             pipeline,
             labels,
             line,
+            backing,
+            plates: [None; BACKING_PIECES],
         })
     }
 
@@ -389,9 +406,10 @@ impl Gpu {
         let failure = match made {
             Ok(([vertices, indices, _], bind, Some(atlas))) => match self.live() {
                 Ok(()) => {
-                    let [starts, objects] = mesh.tables();
+                    let (starts, objects, halos) = mesh.tables();
                     tables.starts.extend_from_slice(starts);
                     tables.objects.extend_from_slice(objects);
+                    tables.halos.extend_from_slice(halos);
                     let placed = labels.map_or(&[][..], |page| page.placed);
                     tables.prims.extend(placed.iter().map(|label| label.prim));
                     return Ok(Built {
@@ -467,6 +485,47 @@ impl Gpu {
         self.line.len = 0;
     }
 
+    /// Writes the backing `mesh` holds into the backing's slot, drawn under every picture from
+    /// the next submission on. Nothing is created or charged: the slot was, at open.
+    ///
+    /// # Errors
+    /// [`GpuFailure::Budget`] for a backing past the slot; [`GpuFailure::Refused`] and
+    /// [`GpuFailure::Lost`] as an upload's writes answer them. The slot draws nothing then.
+    pub(crate) fn write_backing(
+        &mut self,
+        mesh: &Mesh,
+        plates: &[Option<(u32, u32)>; BACKING_PIECES],
+    ) -> Result<(), GpuFailure> {
+        self.backing.len = 0;
+        self.plates = [None; BACKING_PIECES];
+        self.usable()?;
+        if mesh.vertices().len() > BACKING_VERTICES
+            || mesh.indices().len() > BACKING_INDICES
+            || mesh.pieces().len() > BACKING_PIECES
+        {
+            return Err(GpuFailure::Budget);
+        }
+        let len = u32::try_from(mesh.indices().len()).map_err(|_| GpuFailure::Budget)?;
+        let buffers = [
+            &self.backing.vertices,
+            &self.backing.indices,
+            &self.backing.pieces,
+        ];
+        let staged = scoped(&self.device, || {
+            stage_mesh(&self.queue, buffers, mesh, &mut false)
+        });
+        self.staged(staged)?;
+        self.backing.len = len;
+        self.plates = *plates;
+        Ok(())
+    }
+
+    /// The backing's slot draws nothing from the next submission on.
+    pub(crate) fn clear_backing(&mut self) {
+        self.backing.len = 0;
+        self.plates = [None; BACKING_PIECES];
+    }
+
     /// Gives back `built`'s geometry slot at once, and its charge once the last submission that
     /// reads it has retired, or the one that carries its writes when no draw read it: wgpu holds
     /// its buffers until then.
@@ -485,6 +544,7 @@ impl Gpu {
         tables.starts.clear();
         tables.objects.clear();
         tables.prims.clear();
+        tables.halos.clear();
         self.tables.push(tables);
         self.release(built.held.bytes, built.held.last.get());
         Ok(())
@@ -703,25 +763,50 @@ pub struct Built {
 
 impl Built {
     /// Bytes one geometry slot's range tables reserve.
-    pub const TABLE_BYTES: usize =
-        size_of::<Tables>() + (INPUT_PRIMS + 1 + INPUT_OBJECTS + MAX_LABELS) * size_of::<u32>();
+    pub const TABLE_BYTES: usize = size_of::<Tables>()
+        + (INPUT_PRIMS + 1 + INPUT_OBJECTS + MAX_LABELS) * size_of::<u32>()
+        + INPUT_PRIMS * size_of::<u32>();
 
     /// The geometry it holds.
     pub fn geometry(&self) -> GeometryId {
         self.geometry
     }
 
-    /// The indices a record draws from this geometry, if it names primitives of one of its
-    /// objects: [`Mesh::range`] as it was when this geometry was uploaded.
+    /// The indices a record's primitives span from this geometry, halos included, if it names
+    /// primitives of one of its objects: [`Mesh::range`] as it was when this geometry was
+    /// uploaded. Drawing uses [`Self::ink_ranges`] and the halo ranges, so no halo draws twice.
     pub fn range(&self, record: &Record) -> Option<Range<u32>> {
         range(&self.tables.starts, &self.tables.objects, record)
+    }
+
+    /// The ink ranges a record draws, its primitives' halo prefixes left out and neighbouring
+    /// ink coalesced.
+    fn ink_ranges(&self, record: &Record) -> Option<impl Iterator<Item = Range<u32>> + '_> {
+        let span = self.span(record)?;
+        Some(ink_ranges(&self.tables.starts, &self.tables.halos, span))
+    }
+
+    /// The primitives `record` names, numbered across the geometry.
+    fn span(&self, record: &Record) -> Option<Range<u32>> {
+        span(&self.tables.starts, &self.tables.objects, record)
+    }
+
+    /// The halo indices primitive `prim` draws, empty when it has none.
+    fn halo(&self, prim: u32) -> Range<u32> {
+        let at = usize::try_from(prim).ok();
+        let start = at.and_then(|at| self.tables.starts.get(at)).copied();
+        let count = at.and_then(|at| self.tables.halos.get(at)).copied();
+        match (start, count) {
+            (Some(start), Some(count)) => start..start + count,
+            _ => 0..0,
+        }
     }
 
     /// Its labels' bind group and the vertices that draw the labels of the primitives `record`
     /// names, six a label; none without any.
     fn labels(&self, record: &Record) -> Option<(&wgpu::BindGroup, Range<u32>)> {
         let atlas = self.atlas.as_ref()?;
-        let span = span(&self.tables.starts, &self.tables.objects, record)?;
+        let span = self.span(record)?;
         let [first, end] = [span.start, span.end]
             .map(|prim| u32::try_from(self.tables.prims.partition_point(|at| *at < prim) * 6));
         let vertices = first.ok()?..end.ok()?;
@@ -735,6 +820,7 @@ impl Built {
         size_of::<Tables>()
             + (tables.starts.capacity() + tables.objects.capacity() + tables.prims.capacity())
                 * size_of::<u32>()
+            + tables.halos.capacity() * size_of::<u32>()
     }
 }
 
@@ -748,12 +834,13 @@ impl fmt::Debug for Built {
     }
 }
 
-/// A geometry's range tables, as its mesh's: each primitive's first index then the end, and
-/// each object's first primitive; and each label's primitive, in order.
+/// A geometry's range tables, as its mesh's: each primitive's first index then the end, each
+/// object's first primitive, each primitive's halo indices, and each label's primitive in order.
 struct Tables {
     starts: Vec<u32>,
     objects: Vec<u32>,
     prims: Vec<u32>,
+    halos: Vec<u32>,
 }
 
 impl Tables {
@@ -762,12 +849,15 @@ impl Tables {
             starts: Vec::with_capacity(INPUT_PRIMS + 1),
             objects: Vec::with_capacity(INPUT_OBJECTS),
             prims: Vec::with_capacity(MAX_LABELS),
+            halos: Vec::with_capacity(INPUT_PRIMS),
         }
     }
 }
 
-/// The hold line's buffers, made and charged once at open, and the indices it draws: none at 0.
-struct LineSlot {
+/// One stage-level geometry's buffers, made and charged once at open, and the indices it
+/// draws: none at 0. The hold line's, drawn over every picture, and the backing cards', drawn
+/// under them.
+struct StageSlot {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     pieces: wgpu::Buffer,
@@ -776,16 +866,7 @@ struct LineSlot {
     len: u32,
 }
 
-impl LineSlot {
-    /// Bytes of its vertex, index and piece buffers.
-    fn sizes() -> Result<[u64; 3], GpuFailure> {
-        Ok([
-            bytes(LINE_VERTICES, VERTEX_WORDS * 4)?,
-            bytes(LINE_INDICES, 4)?,
-            bytes(LINE_PIECES, PIECE_WORDS * 4)?,
-        ])
-    }
-
+impl StageSlot {
     fn new(
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
