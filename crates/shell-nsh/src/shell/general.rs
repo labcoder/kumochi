@@ -36,6 +36,7 @@ impl Taskbar {
 enum Admitted {
     Waiting(TaskbarAttempt),
     Settled(TaskbarAttempt),
+    Unconfirmed(TaskbarAttempt),
     Unreconciled,
 }
 
@@ -202,7 +203,7 @@ impl Shell {
 
     pub(super) fn taskbar_refreshed(&mut self, attempt: TaskbarAttempt, refresh: TaskbarRefresh) {
         if attempt.choice != TaskbarChoice::Shown
-            || !matches!(self.taskbar.admitted, Some(Admitted::Waiting(current) | Admitted::Settled(current)) if current == attempt)
+            || !matches!(self.taskbar.admitted, Some(Admitted::Waiting(current) | Admitted::Settled(current) | Admitted::Unconfirmed(current)) if current == attempt)
         {
             return;
         }
@@ -215,8 +216,12 @@ impl Shell {
 
     fn settle_taskbar(&mut self, attempt: TaskbarAttempt, result: TaskbarApplication) {
         if self.owns_taskbar_attempt(attempt) {
-            self.taskbar.admitted = Some(Admitted::Settled(attempt));
             self.prefs.taskbar_applied(attempt.choice, result);
+            if result == TaskbarApplication::Unconfirmed {
+                self.taskbar.admitted = Some(Admitted::Unconfirmed(attempt));
+                return;
+            }
+            self.taskbar.admitted = Some(Admitted::Settled(attempt));
         } else {
             self.taskbar.admitted = Some(Admitted::Unreconciled);
         }

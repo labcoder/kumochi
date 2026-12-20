@@ -129,9 +129,10 @@ General reports it without changing the saved preference. While enabled, Alt-Tab
 preview.
 
 In NativeShell on Windows, **Show in the taskbar** is a switch in **General**. The tray icon
-is independent. The saved choice applies on the next start; the switch is unavailable until
-Settings loads and while disconnected. A refused save returns it to the saved choice. A problem
-applying that choice in Windows is shown under the switch without changing the saved value.
+is independent. The choice applies after the save is confirmed and is restored on the next start.
+The switch is unavailable until Settings loads and while disconnected. A refused save returns it
+to the saved choice. A problem applying that choice in Windows is shown under the switch without
+changing the saved value.
 The taskbar button opens Chat or restores its open window; **Close window** uses the tray's
 quit path, including its working-task confirmation.
 

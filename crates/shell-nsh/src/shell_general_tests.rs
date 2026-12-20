@@ -747,6 +747,42 @@ fn a_native_taskbar_refusal_keeps_the_saved_choice_and_does_not_retry_on_snapsho
 }
 
 #[test]
+fn an_unconfirmed_taskbar_change_retries_on_the_next_settings_snapshot() {
+    use TaskbarChoice::Shown;
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    shell.taskbar.available = true;
+    taskbar_view(&mut shell, 1, Shown, Update::Unsolicited);
+    let [first] = taskbar_asks(&mut shell).try_into().expect("one apply");
+    shell.native(
+        NativeEvent::Taskbar(first, TaskbarApplication::Unconfirmed),
+        now,
+    );
+    assert_eq!(
+        taskbar_notice(&shell).as_deref(),
+        Some("Couldn't confirm the taskbar change.")
+    );
+    assert_eq!(taskbar_asks(&mut shell), []);
+
+    taskbar_view(&mut shell, 1, Shown, Update::Unsolicited);
+    let [retry] = taskbar_asks(&mut shell).try_into().expect("one retry");
+    assert_ne!(retry, first);
+    assert_eq!(retry.choice, Shown);
+    shell.native(
+        NativeEvent::Taskbar(first, TaskbarApplication::Refused),
+        now,
+    );
+    shell.native(
+        NativeEvent::Taskbar(retry, TaskbarApplication::Applied),
+        now,
+    );
+    taskbar_view(&mut shell, 1, Shown, Update::Unsolicited);
+    assert_eq!(taskbar_asks(&mut shell), []);
+    assert_eq!(taskbar_notice(&shell), None);
+    assert_eq!(sent(&heard), []);
+}
+
+#[test]
 fn taskbar_coalesces_a_new_pair_and_ignores_late_receipts_and_quit() {
     use TaskbarChoice::{Hidden, Shown};
     let now = Instant::now();

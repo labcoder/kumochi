@@ -3150,7 +3150,7 @@ fn supported_general_has_a_named_taskbar_switch_between_position_and_rate() {
     let described_by = described_by.expect("the switch is described by its notes");
     assert!(!disabled, "a resolved choice is editable");
     let label = items_text(&items, "Show in the taskbar");
-    let hint = items_text(&items, "The tray icon is always there");
+    let hint = items_text(&items, "This setting doesn’t change the tray icon");
     assert!(path_from_root(&items, hint).contains(&described_by));
     assert!(top(&items, items_text(&items, "Bar position")) < top(&items, label));
     assert!(top(&items, label) < top(&items, items_text(&items, "Kumo’s frame rate")));
