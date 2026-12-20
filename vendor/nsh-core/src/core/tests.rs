@@ -26234,10 +26234,11 @@ mod components {
             assert!(ticket.start(&backend, || panic!()).is_none());
         }
 
+        type Picked = Poll<Result<Option<std::path::PathBuf>, String>>;
+
         thread_local! {
             static HELD: std::cell::RefCell<Option<OwnedPath>> = const { std::cell::RefCell::new(None) };
-            static SEEN: std::cell::RefCell<Option<Poll<Result<Option<std::path::PathBuf>, String>>>> =
-                const { std::cell::RefCell::new(None) };
+            static SEEN: std::cell::RefCell<Option<Picked>> = const { std::cell::RefCell::new(None) };
         }
 
         #[component]
