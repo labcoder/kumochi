@@ -112,6 +112,8 @@ stateDiagram-v2
   start another send until then. A lost pair releases its permits as refused, and a later `sent` or
   `unsent` for one changes nothing.
 - After erase or a delete, mount again: those vetoes forget every editor on what they cleared.
+- Show every applied write in the field once, even when its words are empty or equal what the field
+  shows: an editor that took over must not leave a late edit it refused on screen under its own draft.
 - Apply a conditional write only while the field is still at its source. A box's clear also lands on a
   field typed on since the press: one emptied after that source and retyped keeps the new draft whole;
   otherwise, while it still begins with the sent words, the clear takes those off and keeps the rest.

@@ -7117,6 +7117,56 @@ fn input_values_from_js_and_native_edits() {
     assert!(c.commit().is_none());
 }
 
+/// Each new stamp sends its text once, even when it equals the input's last report or is empty;
+/// the same stamp again, or a native edit, sends nothing. Mutation: dirty the value only when the
+/// text differs.
+#[test]
+fn a_stamped_value_reaches_the_platform_once_per_write() {
+    let values = |c: &mut Core<FakeEngine>| -> Vec<(String, u32)> {
+        c.commit().map_or_else(Vec::new, |batch| {
+            (batch.items.iter())
+                .filter_map(|i| match i {
+                    MountItem::InputValue { id: 2, text, count } => Some((text.clone(), *count)),
+                    _ => None,
+                })
+                .collect()
+        })
+    };
+    let write = |c: &mut Core<FakeEngine>, text: &str, stamp| {
+        c.apply(Op::SetProp {
+            id: 2,
+            prop: Prop::StampedValue(crate::StampedValue {
+                text: text.into(),
+                stamp,
+            }),
+        })
+        .unwrap();
+    };
+    let mut c = input_core();
+    c.commit();
+    write(&mut c, "", 1);
+    assert_eq!(values(&mut c), [(String::new(), 0)], "an empty first write");
+    c.input_changed(2, "x", 1);
+    write(&mut c, "", 2);
+    assert_eq!(
+        values(&mut c),
+        [(String::new(), 1)],
+        "replaces a reported edit"
+    );
+    c.input_changed(2, "ab", 2);
+    write(&mut c, "ab", 2);
+    assert_eq!(
+        values(&mut c),
+        [],
+        "the same write follows the text as a value does"
+    );
+    write(&mut c, "ab", 3);
+    assert_eq!(values(&mut c), [("ab".into(), 2)], "an equal new write");
+    write(&mut c, "ab", 3);
+    c.input_changed(2, "abc", 3);
+    assert_eq!(values(&mut c), [], "a native edit is no write");
+}
+
 /// An input with `style`, in a row with `flex: 1` when `flex`, or alone, in a
 /// view its content sizes.
 fn hugged_input(style: &[(&str, StyleValue<'_>)], flex: bool) -> Core<FakeEngine> {

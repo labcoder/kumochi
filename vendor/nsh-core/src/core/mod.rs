@@ -512,6 +512,8 @@ struct InputState {
     value: String,
     /// JS set `value` (or `defaultValue`) at least once.
     value_set: bool,
+    /// The stamp of the last [`crate::StampedValue`] write.
+    stamp: Option<u64>,
     /// Edits reported by the platform.
     count: u32,
     /// What the input shows while an input method composes in it: its
@@ -8719,6 +8721,22 @@ impl<M: TextEngine> Core<M> {
                     input.value_set = true;
                     if input.value != value {
                         input.value = value;
+                        flags |= dirty::INPUT_VALUE;
+                        self.measure_input(key);
+                    }
+                }
+            }
+            Prop::StampedValue(crate::StampedValue { text, stamp }) => {
+                if let Some(input) = node.input.as_mut()
+                    && !input.config.sensitive
+                {
+                    input.value_set = true;
+                    // A new write reaches the platform even when the text equals its last report.
+                    if input.stamp.replace(stamp) != Some(stamp) {
+                        flags |= dirty::INPUT_VALUE;
+                    }
+                    if input.value != text {
+                        input.value = text;
                         flags |= dirty::INPUT_VALUE;
                         self.measure_input(key);
                     }
