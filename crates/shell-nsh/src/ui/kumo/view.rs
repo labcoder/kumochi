@@ -79,6 +79,42 @@ const PALETTE: [Tone; 5] = [
     Tone::KumoShadow,
 ];
 
+/// The five tones as the theme has them.
+fn shared_palette() -> [AdaptiveColor; 5] {
+    PALETTE.map(tint)
+}
+
+/// `shared` on the peek, the header's cut at the header pose, and the two mixed between: the
+/// dock's Kumo keeps one material as it rises into the panel's header.
+pub(crate) fn mixed(
+    shared: [AdaptiveColor; 5],
+    header: [AdaptiveColor; 5],
+    at: f32,
+) -> [AdaptiveColor; 5] {
+    if at <= 0.0 {
+        return shared;
+    }
+    if at >= 1.0 {
+        return header;
+    }
+    // Oklab, so white to lavender keeps its hue instead of passing through pink.
+    std::array::from_fn(|i| {
+        AdaptiveColor::new(
+            shared[i].light.mix_oklab(header[i].light, 1.0 - at),
+            shared[i].dark.mix_oklab(header[i].dark, 1.0 - at),
+        )
+    })
+}
+
+/// Tint the Day crown off the card and shade its lavender mid so the dome stays lit.
+fn header_palette(
+    [mut top, mut mid, floor, eye, shadow]: [AdaptiveColor; 5],
+) -> [AdaptiveColor; 5] {
+    top.light = top.light.mix_oklab(mid.light, 0.25);
+    mid.light = mid.light.mix_oklab(shadow.light, 0.92);
+    [top, mid, floor, eye, shadow]
+}
+
 /// The body's base and three lobes as the shader joins them, each a centre and half size in body
 /// units, for the plain Kumo.
 const SILHOUETTE: [[f32; 4]; 4] = [
@@ -310,6 +346,12 @@ fn cloud(
     words: Signal<Words>,
     (drawn, refused): (Memo<bool>, Signal<bool>),
 ) -> impl IntoElement {
+    // Per theme change, not per frame: the two ends of the palette, mixed by the placement's
+    // header. A memo keeps a runtime token change rerunning the binding with both new.
+    let palettes = computed(move || {
+        let shared = shared_palette();
+        [shared, header_palette(shared)]
+    });
     when(
         move || drawn.get(),
         move || {
@@ -329,8 +371,13 @@ fn cloud(
                 .uniform("w", move || {
                     let placed = place.get().unwrap_or_default();
                     let pose = words.get();
-                    let numbers = pose.packed().into_iter().chain(placed.packed());
-                    let palette = PALETTE.map(|tone| color(tint(tone)).into());
+                    let numbers = pose
+                        .packed(placed.peek_share)
+                        .into_iter()
+                        .chain(placed.packed());
+                    let [shared, header] = palettes.get();
+                    let palette =
+                        mixed(shared, header, placed.header).map(|tone| color(tone).into());
                     let ground = color(theme().background).into();
                     UniformValue::List(
                         numbers
@@ -389,6 +436,7 @@ pub(crate) fn listening_face(
         move |shader| welcome_input(listening(), reduce_motion(), shader),
         appearance,
         (heard, VoiceLevel::default()),
+        0.0,
     )
 }
 
@@ -417,6 +465,7 @@ pub(crate) fn header_face(
         },
         appearance,
         (heard, kumo.spoken),
+        1.0,
     )
 }
 
@@ -429,8 +478,9 @@ fn live_face(
     input: impl Fn(bool) -> Input + Copy + 'static,
     appearance: Signal<AppearanceSettings>,
     voices: (Signal<VoiceLevel>, VoiceLevel),
+    header: f32,
 ) -> View {
-    let place = computed(move || Some(quiet_place(size)));
+    let place = computed(move || Some(quiet_place(size, header)));
     // Its own compile, beside the peek's: the cost of a second pipeline, measured at the desk.
     let program = Shader::compile(&shader_source()).ok();
     let compiles = program.is_some();
@@ -460,12 +510,13 @@ pub(crate) fn welcome_input(listening: bool, reduced: bool, shader: bool) -> Inp
 }
 
 /// A still Kumo `size` points square, its floor's centre and unit as Welcome and About draw it.
-fn quiet_place(size: f32) -> Place {
+fn quiet_place(size: f32, header: f32) -> Place {
     let k = [size * 0.5, size * (49.0 / 64.0), size * (28.0 / 64.0), 0.0];
     Place {
         frame: [0.0, 0.0, size, size],
         k,
         reach: k[1] / k[2],
+        header,
         ..Place::default()
     }
 }
@@ -475,7 +526,7 @@ pub(crate) fn about_face() -> View {
 }
 
 fn quiet_face(size: f32) -> View {
-    let place = computed(move || Some(quiet_place(size)));
+    let place = computed(move || Some(quiet_place(size, 0.0)));
     let words = signal(super::words(&super::FrameState::IDLE));
     view()
         .items_center()

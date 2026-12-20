@@ -15,6 +15,8 @@ pub struct Eye {
     pub lid: f32,
     /// Lid slope; positive lowers the outer corner (sad). Mirrored per eye.
     pub droop: f32,
+    /// Lid bend at its center, in cloud units: positive down, negative up.
+    pub lid_bend: f32,
     /// Which side is outward: -1 for the left eye, 1 for the right.
     pub side: f32,
     pub sparkle: f32,
@@ -79,6 +81,7 @@ impl FrameState {
             smile: 0.0,
             lid: 0.0,
             droop: 0.0,
+            lid_bend: 0.0,
             side,
             sparkle: 0.0,
         }

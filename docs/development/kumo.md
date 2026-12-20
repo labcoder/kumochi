@@ -392,6 +392,21 @@ Kumo's state, its word, its pose and when it next moves all come from `Presenter
 projects the ten states onto the pose table and frame math the GPUI shell drives through
 `Animator::tick`; `ui/kumo.rs` holds what sits between the presenter and the program.
 
+The presenter's resting Quiet accent bows each closed lid down at its center. An Excited reply
+over Quiet reverses the bend into a closed upward arch: the eyes respond without opening into
+Ready or losing Quiet's dimness. Other replies use their usual eyes, and Offline and ordinary
+blinks target an unbent pill. The existing accent ease carries the signed bend and, separately,
+the endpoint bend magnitudes into and out of the reply. Near a reversal, the peek's shader
+packing adds just the missing eye half-height up to half the eased magnitude's stroke
+contribution. This keeps the eyes near their usual weight as the curve passes through flat,
+without changing their lateral shape or the shader. Packing scales the support by
+`travel × (1 − header)` from the current placement. In full motion, `travel` is the published
+visibility and `header` is the panel's share of that visibility (zero before travel starts).
+A retarget continues from the last published picture, not the requested destination. The bar, either
+settled header, direct bar-to-panel travel and the plain fallback get no support. The blend
+does not step the presenter, and support does not drive settling. Reduced motion takes the
+same held expression without a hop.
+
 ```mermaid
 flowchart LR
     P["the pump: Told<br/>facts, and what follows a hop"] --> S["Stage<br/>Presenter"]
@@ -410,9 +425,15 @@ flowchart LR
   settled Kumo writes no uniform. Blush and sparkle have no word: the presenter
   never sets them. The light's strength passes 1 in Needs you's pulse and with a voice; the
   program keeps it whole and clamps only what it covers. The five colours are the theme's
-  `kumo-top`, `kumo-mid`, `kumo-floor`, `kumo-eye` and `kumo-shadow`, with Day's own mid,
-  floor and shadow. The inner light's colour is the presenter's for the state, the same in both
-  looks. After them comes the ground, the theme's background, which a dimmed state fades toward.
+  `kumo-top`, `kumo-mid`, `kumo-floor`, `kumo-eye` and `kumo-shadow`, each look resolving its own.
+  At header size in Day, the material mixes a little of the white top into the lavender for the
+  crown, and a little of the shadow into the lavender mid. This separates the crown from the
+  card while keeping the dome lighter than the body, without drawing an edge. The sky floor,
+  eye, shadow and all of Dusk keep their theme tones. Both header routes use this same material.
+  The same binding mixes toward it in Oklab using `header` from that placement, not the
+  complement of the eye support factor. The peek keeps its theme tones. The inner light's colour
+  is the presenter's for the state, the same in both looks.
+  After them comes the ground, the theme's background, which a dimmed state fades toward.
 - **One uniform.** Every word goes to the program in one uniform, `w`, an array of 19: the
   pose's eight in `Words::packed`'s order, the placement's five in `Place::packed`'s, the
   palette's five and the ground. Each bound uniform is a binding the core resolves again when it changes. Since
