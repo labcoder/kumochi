@@ -3856,6 +3856,14 @@ since the last frame is copied, and a program that reads no clock (`Shader::anim
 only a direct `nsh.time` read) sees `nsh.time` as 0, so Kumo's built-ins are copied only when its
 size or scale changes.
 
+The Windows compositor still supplies ticks via `DwmFlush`. When only the animation
+graph needs a frame and all its drivers request a frame rate, the surface samples the graph
+at the highest requested rate instead of stepping and writing it on every compositor tick.
+It samples on the first tick at or after each due time; late ticks do not trigger catch-up
+frames. Uncapped drivers, native frame clients, explicit frame requests and FPS diagnostics
+still take every tick. Engine batches and the deadline timer bypass this gate. A 24 Hz float
+can therefore skip work without changing the duration of a faster eye animation.
+
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these
 five packages are

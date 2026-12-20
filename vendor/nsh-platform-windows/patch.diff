@@ -6315,11 +6315,11 @@ index f0545e4..7f6e66a 100644
  
  /// Whether `state` draws its children through its shader now
 diff --git a/src/surface.rs b/src/surface.rs
-index ad903ef..1ec68a4 100644
+index ad903ef..c9046a9 100644
 --- a/src/surface.rs
 +++ b/src/surface.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: Windows shader recovery, idle device release, reader scroll samples and partial frames of composing windows; sensitive inputs (docs/development/shell-nsh.md).
++// Modified for Kumochi: Windows shader recovery, idle device release, reader scroll samples, partial frames, animation cadence, and sensitive inputs (docs/development/shell-nsh.md).
  //! One surface: an engine thread and the views it mounts on the window's
  //! (main) thread.
  //!
@@ -6378,7 +6378,16 @@ index ad903ef..1ec68a4 100644
      pending: RefCell<Arc<AtomicBool>>,
      /// The queue is being drained ([`Surface::drain`]).
      draining: Cell<bool>,
-@@ -285,11 +303,19 @@ pub(crate) struct Surface {
+@@ -275,6 +293,8 @@ pub(crate) struct Surface {
+     /// The time of the current (last) frame (seconds since the surface was
+     /// made).
+     now: Cell<f64>,
++    /// The capped graph's rate and next sample time on the surface clock.
++    graph_frame: Cell<Option<(f32, f64)>>,
+     /// The last key's time ([`Surface::event_time`]): keys never go back.
+     key_time: Cell<f64>,
+     epoch: std::time::Instant,
+@@ -285,11 +305,19 @@ pub(crate) struct Surface {
      shader_device: RefCell<ShaderDevice>,
      /// A one-shot retry of a published open that found a busy view.
      shader_retry: Cell<bool>,
@@ -6398,7 +6407,7 @@ index ad903ef..1ec68a4 100644
      /// Where `asset:/` image URIs resolve ([`crate::image::set_asset_base`]).
      pub(crate) asset_base: RefCell<Option<crate::image::AssetBase>>,
      /// The engine's sounds and players ([`crate::audio`]).
-@@ -347,12 +373,15 @@ pub(crate) struct Surface {
+@@ -347,12 +375,15 @@ pub(crate) struct Surface {
  impl Surface {
      /// A surface with no app and no window yet.
      pub(crate) fn new(environment: Environment) -> Rc<Surface> {
@@ -6415,7 +6424,7 @@ index ad903ef..1ec68a4 100644
              root: root.clone(),
              views: mounter.views.clone(),
              mounter: RefCell::new(mounter),
-@@ -367,6 +396,7 @@ impl Surface {
+@@ -367,6 +398,7 @@ impl Surface {
              recorded_events: RefCell::new(None),
              launch_links: RefCell::new(Vec::new()),
              rx: RefCell::new(None),
@@ -6423,7 +6432,12 @@ index ad903ef..1ec68a4 100644
              pending: RefCell::new(Arc::new(AtomicBool::new(false))),
              draining: Cell::new(false),
              drain_deferred: Cell::new(false),
-@@ -403,9 +433,16 @@ impl Surface {
+@@ -399,13 +431,21 @@ impl Surface {
+             #[cfg(feature = "dev")]
+             held_by: Cell::new(0.0),
+             now: Cell::new(0.0),
++            graph_frame: Cell::new(None),
+             key_time: Cell::new(f64::MIN),
              epoch: std::time::Instant::now(),
              on_error: RefCell::new(None),
              on_hot_update_failed: RefCell::new(None),
@@ -6441,7 +6455,7 @@ index ad903ef..1ec68a4 100644
              asset_base: RefCell::new(None),
              audio: Default::default(),
              image_cache: RefCell::new(None),
-@@ -449,10 +486,18 @@ impl Surface {
+@@ -449,10 +489,18 @@ impl Surface {
      /// shader's current layer is started when the device arrives; navigation
      /// never replays a transition.
      pub(crate) fn shader_renderer(&self) -> Option<Rc<Renderer>> {
@@ -6462,7 +6476,7 @@ index ad903ef..1ec68a4 100644
              ShaderDevice::Unopened => {}
          }
          let (tx, result) = crossbeam_channel::bounded(1);
-@@ -475,12 +520,23 @@ impl Surface {
+@@ -475,12 +523,23 @@ impl Surface {
          None
      }
  
@@ -6487,7 +6501,7 @@ index ad903ef..1ec68a4 100644
              return;
          };
          if !published.load(Ordering::Acquire) || self.shader_retry.get() {
-@@ -508,9 +564,21 @@ impl Surface {
+@@ -508,9 +567,21 @@ impl Surface {
      }
  
      fn install_shader_renderer(&self, renderer: Option<Renderer>, views: Vec<NshView>) {
@@ -6510,7 +6524,7 @@ index ad903ef..1ec68a4 100644
              for view in views {
                  crate::shader::renderer_opened(self, &view, &renderer);
              }
-@@ -519,6 +587,57 @@ impl Surface {
+@@ -519,6 +590,57 @@ impl Surface {
          }
      }
  
@@ -6568,7 +6582,7 @@ index ad903ef..1ec68a4 100644
      /// A worker wake never changes the engine's wake flag. A nested message
      /// during a batch or resize drain leaves delivery to its outer drain.
      pub(crate) fn shader_ready(&self) {
-@@ -527,6 +646,82 @@ impl Surface {
+@@ -527,6 +649,82 @@ impl Surface {
          }
      }
  
@@ -6651,7 +6665,7 @@ index ad903ef..1ec68a4 100644
      /// Settles [`Surface::shader_renderer`] as opened without a device, as
      /// on a machine with none (tests open no GPU device).
      #[cfg(test)]
-@@ -534,6 +729,13 @@ impl Surface {
+@@ -534,6 +732,13 @@ impl Surface {
          *self.shader_device.borrow_mut() = ShaderDevice::Open(None);
      }
  
@@ -6665,7 +6679,7 @@ index ad903ef..1ec68a4 100644
      /// A drawing fixture without a running message loop needs the settled
      /// device, not the fallback used during startup.
      #[cfg(test)]
-@@ -541,9 +743,11 @@ impl Surface {
+@@ -541,9 +746,11 @@ impl Surface {
          let _ = self.shader_renderer();
          let renderer = match &*self.shader_device.borrow() {
              ShaderDevice::Open(renderer) => return renderer.is_some(),
@@ -6680,7 +6694,7 @@ index ad903ef..1ec68a4 100644
              ShaderDevice::Unopened => panic!("device open did not start"),
          };
          let available = renderer.is_some();
-@@ -574,6 +778,19 @@ impl Surface {
+@@ -574,6 +781,19 @@ impl Surface {
          self.key
      }
  
@@ -6700,7 +6714,7 @@ index ad903ef..1ec68a4 100644
      /// The window it draws into (invalid before it has one).
      pub(crate) fn hwnd(&self) -> HWND {
          HWND(self.hwnd.load(Ordering::Acquire) as *mut _)
-@@ -704,6 +921,7 @@ impl Surface {
+@@ -704,6 +924,7 @@ impl Surface {
      /// Starts `config`'s app, replacing what ran.
      pub(crate) fn start(self: &Rc<Self>, mut config: EngineConfig) {
          self.stop();
@@ -6708,7 +6722,7 @@ index ad903ef..1ec68a4 100644
          // The main window's state and the displays are known from the
          // first frame on (an embedded surface's window is the host's).
          let top_level = crate::window_state::top_level(self.hwnd());
-@@ -713,7 +931,7 @@ impl Surface {
+@@ -713,7 +934,7 @@ impl Surface {
          let displays = top_level.then(crate::window_state::displays);
          let env = self.environment.get();
          config.viewport = env.window;
@@ -6717,7 +6731,7 @@ index ad903ef..1ec68a4 100644
          // A test session's app: the test's storage, network and trace.
          #[cfg(feature = "dev")]
          if let Some(model) = &*self.test_model.borrow() {
-@@ -726,6 +944,7 @@ impl Surface {
+@@ -726,6 +947,7 @@ impl Surface {
              tx,
              pending: pending.clone(),
          };
@@ -6725,7 +6739,7 @@ index ad903ef..1ec68a4 100644
          *self.rx.borrow_mut() = Some(rx);
          *self.pending.borrow_mut() = pending;
          let family = crate::text::ui_family();
-@@ -735,6 +954,9 @@ impl Surface {
+@@ -735,6 +957,9 @@ impl Surface {
          let tokens = self.host_tokens.borrow().clone();
          let launch = self.launch_links.take();
          let setup = |control: &EngineControl| {
@@ -6735,7 +6749,7 @@ index ad903ef..1ec68a4 100644
              if tokens.is_some() {
                  control.set_tokens(tokens);
              }
-@@ -784,14 +1006,20 @@ impl Surface {
+@@ -784,14 +1009,20 @@ impl Surface {
              return;
          }
          self.stop_deferred.set(false);
@@ -6758,7 +6772,7 @@ index ad903ef..1ec68a4 100644
          self.mounter.borrow_mut().clear();
          self.native.clear();
          crate::system::clear(self);
-@@ -842,6 +1070,21 @@ impl Surface {
+@@ -842,6 +1073,21 @@ impl Surface {
          self.control(|c| c.dispatch_event(id, kind, payload));
      }
  
@@ -6780,7 +6794,7 @@ index ad903ef..1ec68a4 100644
      /// A queue as an engine's ([`Surface::start`]'s sink) for a test
      /// without one: what it is sent wakes the window and is drained there.
      #[cfg(test)]
-@@ -895,12 +1138,30 @@ impl Surface {
+@@ -895,12 +1141,30 @@ impl Surface {
      pub(crate) fn set_environment(&self, mut environment: Environment) {
          // The embedding app's settings over the system's.
          self.host_environment.get().apply(&mut environment);
@@ -6813,7 +6827,7 @@ index ad903ef..1ec68a4 100644
      /// Tells the engine the window size and scale the app sees
      /// (`windowSize()`, `pixelRatio()`, the size classes): its primary
      /// window's, the first of its own windows still open
-@@ -924,7 +1185,7 @@ impl Surface {
+@@ -924,7 +1188,7 @@ impl Surface {
          // (`set_environment` applies it again), which a live resize would
          // otherwise do on every step.
          self.environment.set(env);
@@ -6822,7 +6836,7 @@ index ad903ef..1ec68a4 100644
      }
  
      /// The window's client area is `pixels` big at `scale` pixels per point.
-@@ -1137,6 +1398,7 @@ impl Surface {
+@@ -1137,6 +1401,7 @@ impl Surface {
              self.request_paint();
          }
          crate::app_window::sync_visibility(self);
@@ -6830,7 +6844,7 @@ index ad903ef..1ec68a4 100644
          crate::text_input::update_blink();
          // Re-evaluate hidden shaders whenever visibility, uncloak, session, or
          // display state changes — a shell-uncloaked window still holds its
-@@ -1193,6 +1455,7 @@ impl Surface {
+@@ -1193,6 +1458,7 @@ impl Surface {
                  self.0.set(false);
              }
          }
@@ -6838,7 +6852,7 @@ index ad903ef..1ec68a4 100644
          self.invalid.set(false);
          let deferred = {
              self.painting.set(true);
-@@ -1290,14 +1553,28 @@ impl Surface {
+@@ -1290,14 +1556,28 @@ impl Surface {
  
      /// The composed items the frame just shown drew, where they go, and
      /// the layers it drew (how many items are below each): tells them, and
@@ -6870,7 +6884,7 @@ index ad903ef..1ec68a4 100644
      }
  
      /// Applies what the engine sent (`WM_NSH_WAKE`).
-@@ -1339,6 +1616,7 @@ impl Surface {
+@@ -1339,6 +1619,7 @@ impl Surface {
              .as_ref()
              .map(|_| std::time::Instant::now());
          self.pending.borrow().store(false, Ordering::Release);
@@ -6878,7 +6892,7 @@ index ad903ef..1ec68a4 100644
          let messages: Vec<Message> = match &*self.rx.borrow() {
              Some(rx) => rx.try_iter().collect(),
              None => return,
-@@ -1367,6 +1645,9 @@ impl Surface {
+@@ -1367,6 +1648,9 @@ impl Surface {
      /// Handles what the engine sent; true when it applied a batch.
      fn handle(self: &Rc<Self>, message: Message) -> bool {
          match message {
@@ -6888,7 +6902,7 @@ index ad903ef..1ec68a4 100644
              Message::Batch(batch) => {
                  self.apply(&batch);
                  return true;
-@@ -1390,12 +1671,16 @@ impl Surface {
+@@ -1390,12 +1674,16 @@ impl Surface {
              Message::Resized(..) => self.resize_late.set(false),
              // A module's main-thread function: this surface is current
              // while it runs (`crate::element_bounds`, `crate::presenting_window`).
@@ -6906,15 +6920,66 @@ index ad903ef..1ec68a4 100644
          crate::access::prepare(batch);
          // The toasts' and the badge's COM calls to the shell may pump the
          // thread's messages (a tick, a deadline's timer, which write the
-@@ -1699,6 +1984,7 @@ impl Surface {
+@@ -1699,6 +1987,14 @@ impl Surface {
          if self.mounter.try_borrow_mut().is_err() {
              return;
          }
 +        self.refresh_shader();
++        self.advance_frame(drawn, self.clock());
++    }
++
++    fn advance_frame(self: &Rc<Self>, drawn: bool, now: f64) {
++        if drawn && !self.compositor_frame_due(now) {
++            return;
++        }
          let started = self
              .fps
              .borrow()
-@@ -1809,20 +2095,25 @@ pub(crate) fn items_placed(
+@@ -1707,7 +2003,6 @@ impl Surface {
+         let moved = self.anim.borrow().animating()
+             || self.js_frame.get()
+             || !self.frame_clients.borrow().is_empty();
+-        let now = self.clock();
+         self.now.set(now);
+         if self.anim.borrow().animating() {
+             if drawn {
+@@ -1737,6 +2032,35 @@ impl Surface {
+             fps.ticked(started.elapsed(), moved);
+         }
+     }
++
++    fn compositor_frame_due(&self, now: f64) -> bool {
++        let rate = if self.js_frame.get()
++            || !self.frame_clients.borrow().is_empty()
++            || self.fps.borrow().is_some()
++            || self.testing()
++        {
++            None
++        } else {
++            self.anim.borrow().frame_rate()
++        };
++        let Some(hz) = rate else {
++            self.graph_frame.set(None);
++            return true;
++        };
++        let due = self
++            .graph_frame
++            .get()
++            .filter(|(rate, _)| rate.to_bits() == hz.to_bits())
++            .map_or(now, |(_, at)| at);
++        if now < due {
++            return false;
++        }
++        let interval = f64::from(hz).recip();
++        let next = due + interval;
++        self.graph_frame
++            .set(Some((hz, if next > now { next } else { now + interval })));
++        true
++    }
+ }
+
+ impl Drop for Surface {
+@@ -1809,20 +2133,25 @@ pub(crate) fn items_placed(
  /// The composed items a window's frame drew (`last`: what its last frame
  /// drew), where they go, and its layers: tells them, and the ones no
  /// longer drawn, and stacks them in `composition`
@@ -6943,7 +7008,7 @@ index ad903ef..1ec68a4 100644
      }
      for item in &old {
          if !composed.iter().any(|c| Rc::ptr_eq(&c.item, item)) {
-@@ -1836,7 +2127,11 @@ pub(crate) fn composed_placed(
+@@ -1836,7 +2165,11 @@ pub(crate) fn composed_placed(
      }
      if let Some(composition) = composition {
          composition.arrange(&visuals, layers);
@@ -6955,7 +7020,7 @@ index ad903ef..1ec68a4 100644
  }
  
  /// What changed in a window since its last frame: the main window's
-@@ -2195,6 +2490,66 @@ mod tests {
+@@ -2195,6 +2528,66 @@ mod tests {
          assert!(!surface.wants_frames());
      }
  
@@ -7022,7 +7087,7 @@ index ad903ef..1ec68a4 100644
      #[test]
      fn a_sent_shader_wake_returns_to_the_loop_before_installing() {
          let surface = Surface::new(Environment::default());
-@@ -2288,6 +2643,18 @@ mod tests {
+@@ -2288,6 +2681,18 @@ mod tests {
              *surface.shader_device.borrow(),
              ShaderDevice::Unopened
          ));
@@ -7041,7 +7106,7 @@ index ad903ef..1ec68a4 100644
      }
  
      #[test]
-@@ -2653,6 +3020,78 @@ mod tests {
+@@ -2653,6 +3058,78 @@ mod tests {
          nsh_core::prelude::view()
      }
  
@@ -7120,6 +7185,71 @@ index ad903ef..1ec68a4 100644
      /// While a resize waits for the engine's layout (`await_layout`, an
      /// engine running), a wake-up a handler there pumps waits on the drain
      /// alone, the mounter free, and is asked for again after it: the
+@@ -2957,6 +3434,64 @@ mod tests {
+         assert_eq!(animated_opacity(&surface, 2), Some(1.0));
+     }
+
++    #[test]
++    fn compositor_samples_capped_graphs_at_their_rate_until_uncapped_work_arrives() {
++        use nsh_core::animation::{AnimationOp, Driver, Easing};
++
++        let surface = Surface::new(Environment::default());
++        let start = |node, frame_rate| {
++            surface.apply(&MountBatch {
++                items: vec![
++                    MountItem::Animation(AnimationOp::CreateValue { node, value: 0.0 }),
++                    MountItem::Animation(AnimationOp::Start {
++                        node,
++                        animation: node,
++                        driver: Driver::Timing {
++                            to: 1.0,
++                            duration_ms: 1000.0,
++                            easing: Easing::Linear,
++                            delay_ms: 0.0,
++                            frame_rate,
++                        },
++                    }),
++                ],
++            });
++        };
++        let sample = || surface.anim.borrow().value(2);
++        start(2, Some(24.0));
++        surface.advance_frame(true, 0.0);
++        surface.advance_frame(true, 0.041);
++        assert_eq!(sample(), 0.0, "41 ms is too soon at 24 Hz");
++        surface.advance_frame(true, 0.042);
++        assert_eq!(sample(), 0.042, "the first tick after 1/24 s runs");
++        surface.advance_frame(true, 0.083);
++        assert_eq!(sample(), 0.042);
++        surface.advance_frame(true, 0.084);
++        assert_eq!(sample(), 0.084);
++
++        start(3, None);
++        surface.advance_frame(true, 0.090);
++        assert_eq!(sample(), 0.090, "an uncapped driver takes the next tick");
++        surface
++            .anim
++            .borrow_mut()
++            .apply(&MountItem::Animation(AnimationOp::Stop { node: 3 }));
++        surface.advance_frame(true, 0.100);
++        surface
++            .frame_clients
++            .borrow_mut()
++            .push((Box::new(|_, _| Next::Done), None));
++        surface.advance_frame(true, 0.110);
++        assert_eq!(sample(), 0.110, "a native client takes the next tick too");
++        surface.advance_frame(true, 0.995);
++        surface.advance_frame(false, 1.001);
++        assert_eq!(
++            sample(),
++            1.0,
++            "a deadline can finish between compositor ticks"
++        );
++    }
++
+     thread_local! {
+         /// The root a test window's `WM_SIZE` looks under, and the opacity
+         /// its view 2 had at each one ([`observe_sizes`]).
 diff --git a/src/system.rs b/src/system.rs
 index 0d6d907..b9da3a1 100644
 --- a/src/system.rs

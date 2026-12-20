@@ -1,4 +1,4 @@
-// Modified for Kumochi: Windows shader recovery, idle device release, reader scroll samples and partial frames of composing windows; sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: Windows shader recovery, idle device release, reader scroll samples, partial frames, animation cadence, and sensitive inputs (docs/development/shell-nsh.md).
 //! One surface: an engine thread and the views it mounts on the window's
 //! (main) thread.
 //!
@@ -293,6 +293,8 @@ pub(crate) struct Surface {
     /// The time of the current (last) frame (seconds since the surface was
     /// made).
     now: Cell<f64>,
+    /// The capped graph's rate and next sample time on the surface clock.
+    graph_frame: Cell<Option<(f32, f64)>>,
     /// The last key's time ([`Surface::event_time`]): keys never go back.
     key_time: Cell<f64>,
     epoch: std::time::Instant,
@@ -429,6 +431,7 @@ impl Surface {
             #[cfg(feature = "dev")]
             held_by: Cell::new(0.0),
             now: Cell::new(0.0),
+            graph_frame: Cell::new(None),
             key_time: Cell::new(f64::MIN),
             epoch: std::time::Instant::now(),
             on_error: RefCell::new(None),
@@ -1985,6 +1988,13 @@ impl Surface {
             return;
         }
         self.refresh_shader();
+        self.advance_frame(drawn, self.clock());
+    }
+
+    fn advance_frame(self: &Rc<Self>, drawn: bool, now: f64) {
+        if drawn && !self.compositor_frame_due(now) {
+            return;
+        }
         let started = self
             .fps
             .borrow()
@@ -1993,7 +2003,6 @@ impl Surface {
         let moved = self.anim.borrow().animating()
             || self.js_frame.get()
             || !self.frame_clients.borrow().is_empty();
-        let now = self.clock();
         self.now.set(now);
         if self.anim.borrow().animating() {
             if drawn {
@@ -2022,6 +2031,35 @@ impl Surface {
         if let (Some(started), Some(fps)) = (started, self.fps()) {
             fps.ticked(started.elapsed(), moved);
         }
+    }
+
+    fn compositor_frame_due(&self, now: f64) -> bool {
+        let rate = if self.js_frame.get()
+            || !self.frame_clients.borrow().is_empty()
+            || self.fps.borrow().is_some()
+            || self.testing()
+        {
+            None
+        } else {
+            self.anim.borrow().frame_rate()
+        };
+        let Some(hz) = rate else {
+            self.graph_frame.set(None);
+            return true;
+        };
+        let due = self
+            .graph_frame
+            .get()
+            .filter(|(rate, _)| rate.to_bits() == hz.to_bits())
+            .map_or(now, |(_, at)| at);
+        if now < due {
+            return false;
+        }
+        let interval = f64::from(hz).recip();
+        let next = due + interval;
+        self.graph_frame
+            .set(Some((hz, if next > now { next } else { now + interval })));
+        true
     }
 }
 
@@ -3394,6 +3432,64 @@ mod tests {
         assert_eq!(animated_opacity(&surface, 2), Some(0.5));
         surface.write_animations();
         assert_eq!(animated_opacity(&surface, 2), Some(1.0));
+    }
+
+    #[test]
+    fn compositor_samples_capped_graphs_at_their_rate_until_uncapped_work_arrives() {
+        use nsh_core::animation::{AnimationOp, Driver, Easing};
+
+        let surface = Surface::new(Environment::default());
+        let start = |node, frame_rate| {
+            surface.apply(&MountBatch {
+                items: vec![
+                    MountItem::Animation(AnimationOp::CreateValue { node, value: 0.0 }),
+                    MountItem::Animation(AnimationOp::Start {
+                        node,
+                        animation: node,
+                        driver: Driver::Timing {
+                            to: 1.0,
+                            duration_ms: 1000.0,
+                            easing: Easing::Linear,
+                            delay_ms: 0.0,
+                            frame_rate,
+                        },
+                    }),
+                ],
+            });
+        };
+        let sample = || surface.anim.borrow().value(2);
+        start(2, Some(24.0));
+        surface.advance_frame(true, 0.0);
+        surface.advance_frame(true, 0.041);
+        assert_eq!(sample(), 0.0, "41 ms is too soon at 24 Hz");
+        surface.advance_frame(true, 0.042);
+        assert_eq!(sample(), 0.042, "the first tick after 1/24 s runs");
+        surface.advance_frame(true, 0.083);
+        assert_eq!(sample(), 0.042);
+        surface.advance_frame(true, 0.084);
+        assert_eq!(sample(), 0.084);
+
+        start(3, None);
+        surface.advance_frame(true, 0.090);
+        assert_eq!(sample(), 0.090, "an uncapped driver takes the next tick");
+        surface
+            .anim
+            .borrow_mut()
+            .apply(&MountItem::Animation(AnimationOp::Stop { node: 3 }));
+        surface.advance_frame(true, 0.100);
+        surface
+            .frame_clients
+            .borrow_mut()
+            .push((Box::new(|_, _| Next::Done), None));
+        surface.advance_frame(true, 0.110);
+        assert_eq!(sample(), 0.110, "a native client takes the next tick too");
+        surface.advance_frame(true, 0.995);
+        surface.advance_frame(false, 1.001);
+        assert_eq!(
+            sample(),
+            1.0,
+            "a deadline can finish between compositor ticks"
+        );
     }
 
     thread_local! {
