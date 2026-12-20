@@ -786,7 +786,7 @@ index ae5519b..12c67e7 100644
      fn bottom_aligned_list_preserves_native_bottom_bounce() {
          let mut l = list(20, 50.0, 400.0);
 diff --git a/src/core/mod.rs b/src/core/mod.rs
-index 6c63e63..a256d21 100644
+index 6c63e63..4f2ac62 100644
 --- a/src/core/mod.rs
 +++ b/src/core/mod.rs
 @@ -1,3 +1,5 @@
@@ -965,7 +965,7 @@ index 6c63e63..a256d21 100644
                      input.value_set = true;
                      if input.value != value {
                          input.value = value;
-@@ -8659,9 +8726,26 @@ impl<M: TextEngine> Core<M> {
+@@ -8659,9 +8726,27 @@ impl<M: TextEngine> Core<M> {
                      }
                  }
              }
@@ -974,8 +974,9 @@ index 6c63e63..a256d21 100644
 +                    && !input.config.sensitive
 +                {
 +                    input.value_set = true;
-+                    // A new write reaches the platform even when the text equals its last report.
-+                    if input.stamp.replace(stamp) != Some(stamp) {
++                    // A later write reaches the platform even when the text equals its last
++                    // report; the first is the input's text as it is made.
++                    if input.stamp.replace(stamp).is_some_and(|last| last != stamp) {
 +                        flags |= dirty::INPUT_VALUE;
 +                    }
 +                    if input.value != text {
@@ -992,7 +993,7 @@ index 6c63e63..a256d21 100644
                  {
                      input.value_set = true;
                      input.value = value;
-@@ -8669,6 +8753,22 @@ impl<M: TextEngine> Core<M> {
+@@ -8669,6 +8754,22 @@ impl<M: TextEngine> Core<M> {
                      self.measure_input(key);
                  }
              }
@@ -1015,7 +1016,7 @@ index 6c63e63..a256d21 100644
              prop => {
                  let Some(input) = node.input.as_mut() else {
                      return Ok(());
-@@ -8689,6 +8789,8 @@ impl<M: TextEngine> Core<M> {
+@@ -8689,6 +8790,8 @@ impl<M: TextEngine> Core<M> {
                          c.placeholder_color = color;
                          false
                      }
@@ -1024,7 +1025,7 @@ index 6c63e63..a256d21 100644
                      Prop::Secure(secure) => {
                          c.secure = secure;
                          false
-@@ -11367,8 +11469,13 @@ impl<M: TextEngine> Core<M> {
+@@ -11367,8 +11470,13 @@ impl<M: TextEngine> Core<M> {
              };
              let mut flags = std::mem::take(&mut node.dirty);
              node.queued = false;
@@ -1040,7 +1041,7 @@ index 6c63e63..a256d21 100644
                      flags |= dirty::TEXT_MOUNT;
                  }
                  // Whether it shows characters (`terminal_layout::Role`).
-@@ -12165,7 +12272,28 @@ impl<M: TextEngine> Core<M> {
+@@ -12165,7 +12273,28 @@ impl<M: TextEngine> Core<M> {
              .layout
              .expect("text block has layout");
          let colors_at_draw = self.text_engine.draws_colors_from_text();
@@ -1069,7 +1070,7 @@ index 6c63e63..a256d21 100644
          cx.deferred = deferred;
          cx.spacers = spacers;
          let pretty_changed = cx.pretty.is_some() != pretty;
-@@ -12173,14 +12301,15 @@ impl<M: TextEngine> Core<M> {
+@@ -12173,14 +12302,15 @@ impl<M: TextEngine> Core<M> {
              cx.pretty = pretty.then(|| Box::new(Pretty::new()));
              cx.laid_out = None;
          }
@@ -1087,7 +1088,7 @@ index 6c63e63..a256d21 100644
              && !inserted
              && cx.alignments == alignments
              && cx.options == options
-@@ -12194,7 +12323,8 @@ impl<M: TextEngine> Core<M> {
+@@ -12194,7 +12324,8 @@ impl<M: TextEngine> Core<M> {
          // from the text: its typesetting, measurements and final layout all
          // stand; the new text is mounted with the layout drawn (a fitted
          // text has a layout of its own text, made again).
@@ -1097,7 +1098,7 @@ index 6c63e63..a256d21 100644
              && cx.alignments == alignments
              && cx.options == options
              && colors_at_draw
-@@ -12213,11 +12343,16 @@ impl<M: TextEngine> Core<M> {
+@@ -12213,11 +12344,16 @@ impl<M: TextEngine> Core<M> {
              return true;
          }
          cx.metadata_changed = false;
@@ -1116,7 +1117,7 @@ index 6c63e63..a256d21 100644
          // Platform typesetting state embeds colors too (unless it draws
          // them from the text, above): rebuild it.
          cx.prepared = None;
-@@ -12227,7 +12362,9 @@ impl<M: TextEngine> Core<M> {
+@@ -12227,7 +12363,9 @@ impl<M: TextEngine> Core<M> {
              p.reset();
          }
          if !same_layout {
@@ -1127,7 +1128,7 @@ index 6c63e63..a256d21 100644
              cx.cache = None;
              cx.baseline = None;
              cx.same_lines = None;
-@@ -13684,9 +13821,7 @@ impl<M: TextEngine> Core<M> {
+@@ -13684,9 +13822,7 @@ impl<M: TextEngine> Core<M> {
                      // a window's resize does to most text, typeset for nothing.
                      Some(l) if keeps_lines(cx, l, size) => (l.layout.clone(), false),
                      _ => {
@@ -1138,7 +1139,7 @@ index 6c63e63..a256d21 100644
                          let layout =
                              engine.layout(prepared, Size::new(typeset(size.width), size.height));
                          (layout, true)
-@@ -13712,8 +13847,9 @@ impl<M: TextEngine> Core<M> {
+@@ -13712,8 +13848,9 @@ impl<M: TextEngine> Core<M> {
              // Release the platform typesetting state (CTFramesetter, PangoLayout,
              // IDWriteTextLayout) once final layout is produced. Live window
              // resizes keep it until `set_resizing(false)` to avoid re-preparing
@@ -1150,7 +1151,7 @@ index 6c63e63..a256d21 100644
                  cx.prepared = None;
              }
          }
-@@ -13726,7 +13862,9 @@ impl<M: TextEngine> Core<M> {
+@@ -13726,7 +13863,9 @@ impl<M: TextEngine> Core<M> {
          {
              let mut prepared = std::mem::take(&mut self.measure_cache.prepared_layouts);
              for layout in prepared.drain(..) {
@@ -1161,7 +1162,7 @@ index 6c63e63..a256d21 100644
                      cx.prepared = None;
                  }
              }
-@@ -15447,9 +15585,7 @@ fn lines_in_box<M: TextEngine>(
+@@ -15447,9 +15586,7 @@ fn lines_in_box<M: TextEngine>(
      if measured.height.0 <= height.0 + SLACK {
          return None;
      }
@@ -1172,7 +1173,7 @@ index 6c63e63..a256d21 100644
      let layout = engine.layout(prepared, Size::new(width, measured.height));
      let lines = engine.lines(&layout);
      let (fit, total) = match lines.as_slice() {
-@@ -15812,9 +15948,7 @@ fn text_baseline<M: TextEngine>(
+@@ -15812,9 +15949,7 @@ fn text_baseline<M: TextEngine>(
      {
          return baseline;
      }
@@ -1183,7 +1184,7 @@ index 6c63e63..a256d21 100644
      let baseline = engine.first_baseline(prepared, Points(width));
      cx.baseline = Some((width, baseline));
      baseline
-@@ -16023,10 +16157,11 @@ fn measure_text<M: TextEngine>(
+@@ -16023,10 +16158,11 @@ fn measure_text<M: TextEngine>(
          return size;
      }
      let typed = max_width.map(Points);
@@ -1196,7 +1197,7 @@ index 6c63e63..a256d21 100644
              Some(size) => size,
              None => {
                  cx.estimated = true;
-@@ -16045,7 +16180,7 @@ fn measure_text<M: TextEngine>(
+@@ -16045,7 +16181,7 @@ fn measure_text<M: TextEngine>(
      }
      // A limit on lines cuts the last one to the width.
      let greedy = engine.breaks_lines_greedily() && cx.text.max_lines == 0;
@@ -1205,7 +1206,7 @@ index 6c63e63..a256d21 100644
          Some(size) => size,
          None => {
              // Far from the screen during a resize: it keeps its height for
-@@ -16059,9 +16194,10 @@ fn measure_text<M: TextEngine>(
+@@ -16059,9 +16195,10 @@ fn measure_text<M: TextEngine>(
                      last.height,
                  );
              }
@@ -1219,7 +1220,7 @@ index 6c63e63..a256d21 100644
              // Round the width up to a device pixel so the text is never
              // laid out narrower than it measured (and wraps).
              let ratio = cache.pixel_ratio();
-@@ -16099,7 +16235,9 @@ fn measure_text<M: TextEngine>(
+@@ -16099,7 +16236,9 @@ fn measure_text<M: TextEngine>(
                  }
              };
              cache.measures += measures;
@@ -1231,7 +1232,7 @@ index 6c63e63..a256d21 100644
                  cx.same_lines = Some(SameLines {
                      narrowest: size.width.0,
 diff --git a/src/core/tests.rs b/src/core/tests.rs
-index f7b1e56..c24a87d 100644
+index f7b1e56..896d6f1 100644
 --- a/src/core/tests.rs
 +++ b/src/core/tests.rs
 @@ -1,3 +1,4 @@
@@ -1310,13 +1311,13 @@ index f7b1e56..c24a87d 100644
  #[test]
  fn follow_end_animated_animates_a_large_step_of_the_end() {
      // A chart appears in the last row: 300 pt at once.
-@@ -7067,6 +7117,56 @@ fn input_values_from_js_and_native_edits() {
+@@ -7067,6 +7117,57 @@ fn input_values_from_js_and_native_edits() {
      assert!(c.commit().is_none());
  }
  
-+/// Each new stamp sends its text once, even when it equals the input's last report or is empty;
-+/// the same stamp again, or a native edit, sends nothing. Mutation: dirty the value only when the
-+/// text differs.
++/// After the first, each new stamp sends its text once, even when it equals the input's last
++/// report or is empty; the first, the same stamp again, or a native edit sends nothing. Mutation:
++/// dirty the value only when the text differs.
 +#[test]
 +fn a_stamped_value_reaches_the_platform_once_per_write() {
 +    let values = |c: &mut Core<FakeEngine>| -> Vec<(String, u32)> {
@@ -1340,26 +1341,27 @@ index f7b1e56..c24a87d 100644
 +        .unwrap();
 +    };
 +    let mut c = input_core();
-+    c.commit();
 +    write(&mut c, "", 1);
-+    assert_eq!(values(&mut c), [(String::new(), 0)], "an empty first write");
-+    c.input_changed(2, "x", 1);
++    assert_eq!(values(&mut c), [], "the first is the text it is made with");
 +    write(&mut c, "", 2);
++    assert_eq!(values(&mut c), [(String::new(), 0)], "an empty write");
++    c.input_changed(2, "x", 1);
++    write(&mut c, "", 3);
 +    assert_eq!(
 +        values(&mut c),
 +        [(String::new(), 1)],
 +        "replaces a reported edit"
 +    );
 +    c.input_changed(2, "ab", 2);
-+    write(&mut c, "ab", 2);
++    write(&mut c, "ab", 3);
 +    assert_eq!(
 +        values(&mut c),
 +        [],
 +        "the same write follows the text as a value does"
 +    );
-+    write(&mut c, "ab", 3);
++    write(&mut c, "ab", 4);
 +    assert_eq!(values(&mut c), [("ab".into(), 2)], "an equal new write");
-+    write(&mut c, "ab", 3);
++    write(&mut c, "ab", 4);
 +    c.input_changed(2, "abc", 3);
 +    assert_eq!(values(&mut c), [], "a native edit is no write");
 +}
@@ -1367,7 +1369,7 @@ index f7b1e56..c24a87d 100644
  /// An input with `style`, in a row with `flex: 1` when `flex`, or alone, in a
  /// view its content sizes.
  fn hugged_input(style: &[(&str, StyleValue<'_>)], flex: bool) -> Core<FakeEngine> {
-@@ -15165,15 +15265,20 @@ fn a_part_projected_focused_follows_a_press_moving_the_focus() {
+@@ -15165,15 +15266,20 @@ fn a_part_projected_focused_follows_a_press_moving_the_focus() {
  }
  
  #[test]
@@ -1391,7 +1393,7 @@ index f7b1e56..c24a87d 100644
  }
  
  #[test]
-@@ -15208,6 +15313,9 @@ fn an_input_that_edits_shows_its_focus_whatever_gave_it() {
+@@ -15208,6 +15314,9 @@ fn an_input_that_edits_shows_its_focus_whatever_gave_it() {
          ],
      );
      c.commit();
@@ -1401,7 +1403,7 @@ index f7b1e56..c24a87d 100644
      c.set_input_modality(InputModality::Pointer);
      c.set_states(2, FOCUSED);
      c.commit();
-@@ -35533,6 +35641,222 @@ mod rust_windows {
+@@ -35533,6 +35642,222 @@ mod rust_windows {
          ));
      }
  
@@ -1624,7 +1626,7 @@ index f7b1e56..c24a87d 100644
      #[component]
      fn SetsOwnTitle() -> impl IntoElement {
          view().child(window().id("settings").title("Static title").content(|| {
-@@ -43503,11 +43827,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
+@@ -43503,11 +43828,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
  }
  
  #[test]
@@ -1640,7 +1642,7 @@ index f7b1e56..c24a87d 100644
      for os in [crate::platform::Os::Windows, crate::platform::Os::Linux] {
          let mut c = core_on(os);
          add(
-@@ -43521,11 +43846,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
+@@ -43521,11 +43847,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
          c.commit();
          c.set_states(2, FOCUSED);
          c.commit();
@@ -1689,7 +1691,7 @@ index f7b1e56..c24a87d 100644
  #[test]
  fn the_keyboard_focus_shows_no_tooltip_on_macos_and_ios() {
      use StyleValue::Number;
-@@ -76545,3 +76906,309 @@ fn canvas_current_color_paints_with_the_text_color() {
+@@ -76545,3 +76907,309 @@ fn canvas_current_color_paints_with_the_text_color() {
          CanvasOp::FillStyle(Paint::Color(Color(0xff00_00ff)))
      );
  }

@@ -4202,10 +4202,11 @@ limit doesn't truncate a draft or block deletions. CI runs
 `text_input::sensitive` and focused ordinary RichEdit checks with the pinned gallery fonts.
 
 The `nsh-core` patch adds `Input::stamped_value` (`Prop::StampedValue`, `nsh_core::StampedValue`),
-for the message box's writes. It follows the text as `value` does, and a stamp the input has not
-had also marks its value to go out at the next flush, as the ordinary `MountItem::InputValue`
-with the input's current edit count, even when the text equals the core's copy of the native text
-or is empty. So no backend changes, and each takes an equal value as a no-op. A sensitive input
+for the message box's writes. It follows the text as `value` does. The input's first stamp is
+the text it is made with; each later new stamp also marks its value to go out at the next flush,
+as the ordinary `MountItem::InputValue` with the input's current edit count, even when the text
+equals the core's copy of the native text or is empty. So no backend changes, and each takes an
+equal value as a no-op. A sensitive input
 refuses it like `value`, and its Debug prints only the length and stamp. `cargo test -p nsh-core
 --features nsh-core/shader --lib stamped_value` checks it.
 

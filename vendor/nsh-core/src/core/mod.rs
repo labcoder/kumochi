@@ -8731,8 +8731,9 @@ impl<M: TextEngine> Core<M> {
                     && !input.config.sensitive
                 {
                     input.value_set = true;
-                    // A new write reaches the platform even when the text equals its last report.
-                    if input.stamp.replace(stamp) != Some(stamp) {
+                    // A later write reaches the platform even when the text equals its last
+                    // report; the first is the input's text as it is made.
+                    if input.stamp.replace(stamp).is_some_and(|last| last != stamp) {
                         flags |= dirty::INPUT_VALUE;
                     }
                     if input.value != text {
