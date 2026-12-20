@@ -8,6 +8,7 @@ use super::{Effect, Run, admission::BuildKey};
 mod reply_openings;
 
 const OPENING_BYTES: usize = 256;
+const QUESTION_MARKS: [char; 3] = ['?', '‽', '？'];
 
 #[derive(Default)]
 pub(super) enum Opening {
@@ -110,10 +111,11 @@ fn has_complement(tail: &str) -> bool {
         .strip_suffix('.')
         .unwrap_or_else(|| tail.trim_end_matches('!'))
         .trim_end();
-    if body.ends_with([',', ';', ':', '-', '–', '—', '(', '.', '…'])
-        || body
-            .trim_end_matches(|ch: char| !ch.is_alphanumeric() && ch != '?')
-            .ends_with('?')
+    if body.ends_with([
+        ',', ';', ':', '-', '–', '—', '(', '[', '{', '“', '‘', '«', '‹', '&', '+', '.', '…',
+    ]) || body
+        .trim_end_matches(|ch: char| !ch.is_alphanumeric() && !QUESTION_MARKS.contains(&ch))
+        .ends_with(QUESTION_MARKS)
     {
         return false;
     }
@@ -144,7 +146,7 @@ fn has_complement(tail: &str) -> bool {
 
 fn classify(text: &str) -> ReplyMood {
     let text = text.trim();
-    if text.ends_with('?') {
+    if text.ends_with(QUESTION_MARKS) {
         return ReplyMood::Neutral;
     }
     if ["congratulations", "that's wonderful news"]
@@ -309,6 +311,10 @@ mod tests {
             ("I'm glad to hear what?🎉", Neutral),
             ("I'm glad to hear that...", Neutral),
             ("I'm glad to hear the following:", Neutral),
+            ("I'm glad to hear that [", Neutral),
+            ("Congratulations on the launch &", Neutral),
+            ("I'm glad to hear what‽", Neutral),
+            ("I'm glad to hear what？", Neutral),
             ("I’m sorry to hear about", Neutral),
         ] {
             assert_eq!(classify(text), expected, "{text:?}");
