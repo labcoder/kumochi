@@ -1360,10 +1360,11 @@ impl Graph {
         let mut new = Running::new(animation, driver, *value, *velocity);
         // Replacing one in motion, it goes on from that one's last frame,
         // where `value` and `velocity` were taken: started on the next
-        // frame instead, a value retargeted on every frame (one following
-        // the pointer) would never move.
-        if let Some(start) = start.or_else(|| running.as_ref().and_then(Running::last_step)) {
+        // frame instead, a value retargeted between samples would never move.
+        if let Some(start) = start {
             new = new.starting_at(start);
+        } else if let Some(sample) = running.as_ref().and_then(Running::last_step) {
+            new = new.retargeted_at(sample);
         }
         if let Some(old) = running.replace(new) {
             finished.push(Finished {
@@ -2860,6 +2861,38 @@ mod tests {
                 (a - b).abs() < 0.5,
                 "frame {frame}: {steady:?} vs {retargeted:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_timing_retargeted_twice_between_samples_keeps_moving() {
+        let mut g = Graph::default();
+        let mut finished = Vec::new();
+        values(&mut g, &mut finished, &[1]);
+        let driver = Driver::Timing {
+            to: 1.0,
+            duration_ms: 1000.0,
+            easing: Easing::Linear,
+            delay_ms: 0.0,
+            frame_rate: Some(24.0),
+        };
+        let begin = |g: &mut Graph, finished: &mut Vec<Finished>, animation| {
+            g.apply(
+                AnimationOp::Start {
+                    node: 1,
+                    animation,
+                    driver,
+                },
+                finished,
+            );
+        };
+        begin(&mut g, &mut finished, 1);
+        g.tick_frame(0.0, &mut finished);
+        for (first, at, want) in [(2, 0.050, 0.05), (4, 0.100, 0.0975)] {
+            begin(&mut g, &mut finished, first);
+            begin(&mut g, &mut finished, first + 1);
+            g.tick_frame(at, &mut finished);
+            assert_eq!(g.value(1), Some(want), "progress at {at} s");
         }
     }
 

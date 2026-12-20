@@ -243,7 +243,7 @@ jobs:
             text_input::tests::a_scale_change_reaches_explicitly_formatted_text \
             richedit::tests::try_selection_and_try_set_selection keymap::tests:: \
             render::tests::backdrop_placements_reuse \
-            surface::tests::compositor_samples_capped_graphs_at_their_rate_until_uncapped_work_arrives
+            surface::tests::compositor_
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}

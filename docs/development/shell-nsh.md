@@ -3859,10 +3859,16 @@ size or scale changes.
 The Windows compositor still supplies ticks via `DwmFlush`. When only the animation
 graph needs a frame and all its drivers request a frame rate, the surface samples the graph
 at the highest requested rate instead of stepping and writing it on every compositor tick.
-It samples on the first tick at or after each due time; late ticks do not trigger catch-up
-frames. Uncapped drivers, native frame clients, explicit frame requests and FPS diagnostics
-still take every tick. Engine batches and the deadline timer bypass this gate. A 24 Hz float
-can therefore skip work without changing the duration of a faster eye animation.
+A tick can sample slightly early (up to half the observed tick spacing, capped at 3 ms)
+so dispatch jitter does not turn a 24 Hz float on a 144 Hz display into alternating
+short and long gaps. Late ticks do not trigger catch-up frames and pausing clears the phase.
+Uncapped drivers, native frame clients, explicit frame requests, FPS diagnostics and the
+test agent still take every tick; engine batches and deadline timers bypass the gate.
+Windows treats every native frame client as uncapped. The macOS display link can also honor
+rate requests from keyframe frame callbacks and treats queued batches as uncapped.
+A compositor tick still takes a graph deadline that is due rather than making completion
+wait for the next sample or the late fallback timer. The shared graph carries the previous
+sample time through retargets, so repeated starts between samples do not stall a value.
 
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` are carried under
 `vendor/`. Their published 0.9.0 packages identify source revision `82eb033`, whose sources of these
