@@ -62,8 +62,14 @@ pub(crate) fn displayed_facts(
 /// How long the warm-up's point stays after a chord's key-down: past the 300 ms recognition and
 /// the 180 ms a device and pipeline take (docs/development/kumo.md).
 const WARM_FOR: Duration = Duration::from_secs(1);
-/// How long fixed art waits for shading before showing the plain Kumo.
+/// The first shaded frame took 331–392 ms on a cold device; allow about 100 ms more.
 const FIRST_FRAME_WITHIN: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Copy)]
+enum LateFrame {
+    KeepPlain,
+    Underlay,
+}
 
 fn shader_source() -> String {
     let [r, g, b] = COOL_GREY;
@@ -241,7 +247,7 @@ fn mounted(
 ) -> [AnyElement; 2] {
     let start = now();
     let compiles = program.is_some();
-    let refused = signal(false);
+    let plain_only = signal(false);
     // A memo, so a place that moves and still holds the cloud doesn't step the presenter.
     let fits = computed(move || place.with(|place| place.is_some_and(Place::drawn)));
     // Read after the mount too: the platform learns it has no GPU when its first shader mounts.
@@ -250,7 +256,7 @@ fn mounted(
             preset,
             facts.get(),
             reduce_motion(),
-            compiles && !refused.get() && shaders_available() && fits.get(),
+            compiles && !plain_only.get() && shaders_available() && fits.get(),
         );
         if reveal.panel_requested() {
             input.focus = Focus::Ambient;
@@ -259,7 +265,14 @@ fn mounted(
     };
     let (words, mood) = staged(read, start, appearance, (heard, spoken));
     let drawn = computed(move || read().shader);
-    let cloud = cloud(program, place, words, (drawn, refused), None, || {});
+    let cloud = cloud(
+        program,
+        place,
+        words,
+        (drawn, plain_only),
+        LateFrame::KeepPlain,
+        || {},
+    );
     let lines = computed(move || match preset {
         Some(_) => PeekCopy::preset(mood.get()),
         None => copy.get(),
@@ -340,14 +353,13 @@ fn staged(
     (words, mood)
 }
 
-/// The cloud where shaders draw and `drawn` holds, else the plain Kumo. A pipeline the device
-/// refuses sets `refused`, which `drawn` reads.
+/// The cloud where shaders draw and `drawn` holds, else the plain Kumo.
 fn cloud(
     program: Option<Shader>,
     place: Memo<Option<Place>>,
     words: Signal<Words>,
-    (drawn, refused): (Memo<bool>, Signal<bool>),
-    plain_after: Option<Duration>,
+    (drawn, plain_only): (Memo<bool>, Signal<bool>),
+    late_frame: LateFrame,
     art_ready: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     // Per theme change, not per frame: the two ends of the palette, mixed by the placement's
@@ -371,7 +383,7 @@ fn cloud(
             let cloud = shader()
                 .source(program)
                 .size_full()
-                .on_error(move |_: &ShaderErrorEvent| refused.set(true))
+                .on_error(move |_: &ShaderErrorEvent| plain_only.set(true))
                 .uniform("w", move || {
                     let placed = place.get().unwrap_or_default();
                     let pose = words.get();
@@ -391,9 +403,6 @@ fn cloud(
                             .collect(),
                     )
                 });
-            let Some(plain_after) = plain_after else {
-                return view().size_full().child(cloud).into_element();
-            };
             let ready = signal(false);
             view()
                 .size_full()
@@ -403,8 +412,11 @@ fn cloud(
                         let late = signal(false);
                         // Ends with the wait, at the first frame or when the mount goes.
                         spawn(async move {
-                            timer(plain_after).await;
-                            late.set(true);
+                            timer(FIRST_FRAME_WITHIN).await;
+                            match late_frame {
+                                LateFrame::KeepPlain => plain_only.set(true),
+                                LateFrame::Underlay => late.set(true),
+                            }
                         });
                         when(move || late.get(), move || fallback().absolute())
                     },
@@ -681,7 +693,7 @@ fn live_art(
         place,
         words,
         (drawn, refused),
-        Some(FIRST_FRAME_WITHIN),
+        LateFrame::Underlay,
         art_ready,
     )
 }

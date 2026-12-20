@@ -1508,8 +1508,8 @@ wording; only an offered link Retry is actionable. Task titles and model names a
 
 One 150 ms path moves the card between the pill and its settled bounds. Growth uses
 NativeShell's `EaseOut`; shrinking uses `EaseIn`. Kumo follows the card, and his light touches
-the edge on the way out and back. For the docked panel, `Reveal` seats Kumo before the tabs
-can show and lets him reach the pill before the close finishes. The text fades in at full size.
+the edge on the way out and back. For the docked panel, `Reveal` gives Kumo about 100 ms to
+travel. The tabs fade in at full size once he is seated and clear before he returns to the pill.
 Reduced motion keeps the geometry still and fades the card linearly over 120 ms. Neither mode
 uploads a new hit mask on an animation frame.
 

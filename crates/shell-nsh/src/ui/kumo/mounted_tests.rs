@@ -418,6 +418,20 @@ impl CloudFloor {
     }
 }
 
+fn mounted_floor(cloud: &mut Option<CloudFloor>, items: &[MountItem]) -> Option<[u32; 2]> {
+    if cloud.is_none()
+        && items
+            .iter()
+            .any(|i| matches!(i, MountItem::Shader { layer: Some(_), .. }))
+    {
+        *cloud = Some(CloudFloor::new(items));
+    }
+    cloud
+        .as_mut()?
+        .update(items)
+        .map(|point| point.map(f32::to_bits))
+}
+
 impl Mounted {
     /// A display frame's time passes: the frame comes if the view asked for one, due timers
     /// fire, and what that committed comes back.
@@ -771,8 +785,13 @@ fn a_cold_peek_never_mounts_plain_art_while_awaiting_its_first_shaded_frame() {
             shader = Some(cloud_layer(&items));
         }
     }
-    let (id, _) = shader.expect("opening mounted the shader");
-    for _ in 0..24 {
+    let (id, revision) = shader.expect("opening mounted the shader");
+    let payload = peek
+        .core
+        .shader_first_frame(id, revision)
+        .expect("first shaded frame");
+    assert!(peek.core.component_event(id, EventKind::Ready, &payload));
+    for _ in 0..40 {
         let items = peek.step();
         assert!(
             !items.iter().any(|i| matches!(i, MountItem::Create { .. })),
@@ -784,6 +803,36 @@ fn a_cold_peek_never_mounts_plain_art_while_awaiting_its_first_shaded_frame() {
                 .any(|i| matches!(i, MountItem::Delete { id: gone } if *gone == id))
         );
     }
+    assert_eq!(peek.core.next_task_timer(), None);
+    assert!(!peek.core.wants_frame());
+}
+
+#[test]
+fn a_dock_shader_that_never_answers_chooses_plain_art_once() {
+    DRAWS.set(false);
+    let (mut peek, first) = mount("quiet", &[]);
+    let (id, revision) = cloud_layer(&first);
+    peek.step_by(Duration::ZERO);
+    assert!(peek.step_by(Duration::from_millis(499)).is_empty());
+    let fallback = peek.step_by(Duration::from_millis(1));
+    assert!(
+        fallback
+            .iter()
+            .any(|i| matches!(i, MountItem::Delete { id: gone } if *gone == id))
+    );
+    assert_eq!(
+        fallback
+            .iter()
+            .filter(|i| matches!(i, MountItem::ViewStyle { style, .. } if style.background_color.0 & 0xff != 0))
+            .count(),
+        6,
+        "the four solid body pieces and both eyes show"
+    );
+    assert!(
+        peek.core.shader_first_frame(id, revision).is_none(),
+        "a late frame cannot swap the art back"
+    );
+    assert!(peek.step_by(Duration::from_secs(1)).is_empty());
     assert_eq!(peek.core.next_task_timer(), None);
     assert!(!peek.core.wants_frame());
 }
@@ -1580,6 +1629,69 @@ fn the_cloud_is_in_its_header_slot_before_the_tabs_show() {
 }
 
 #[test]
+fn a_panel_interrupting_the_peek_seats_the_cloud_before_copy_shows() {
+    let dock = open();
+    let panel = DockGeometry {
+        panel: Some(11),
+        ..dock
+    };
+    let rest = DockGeometry {
+        visibility: Some(Visibility::Rest),
+        ..dock
+    };
+    WATCH_PANEL.set(true);
+    let (mut mounted, _) = mount_placed(
+        "quiet",
+        vec![(0, Some(rest)), (100, Some(dock)), (144, Some(panel))],
+    );
+    let mut cloud = None;
+    let [x, y, ..] = dock.local_shape(dock.shapes.panel());
+    let header = [x + 40.0, y + 41.0].map(f32::to_bits);
+    let mut visible = 0;
+    for _ in 0..200 {
+        let floor = mounted_floor(&mut cloud, &mounted.step_by(Duration::from_millis(2)));
+        if PANEL_OPACITY.get() > 0.0 {
+            visible += 1;
+            assert_eq!(floor, Some(header));
+        }
+    }
+    assert!(visible > 25, "the interrupted opening showed its copy");
+}
+
+#[test]
+fn the_direct_open_gives_the_cloud_time_to_travel() {
+    let dock = open();
+    let panel = DockGeometry {
+        panel: Some(11),
+        ..dock
+    };
+    let rest = DockGeometry {
+        visibility: Some(Visibility::Rest),
+        ..dock
+    };
+    let (mut mounted, _) = mount_placed("quiet", vec![(0, Some(rest)), (100, Some(panel))]);
+    let [x, y, w, h, _] = dock.local_shape(dock.shapes.pill());
+    let pill = [x + w / 2.0, y + h / 2.0].map(f32::to_bits);
+    let [x, y, ..] = dock.local_shape(dock.shapes.panel());
+    let header = [x + 40.0, y + 41.0].map(f32::to_bits);
+    let mut cloud = None;
+    let mut departed = None;
+    for _ in 0..170 {
+        if let Some(floor) = mounted_floor(&mut cloud, &mounted.step_by(Duration::from_millis(2)))
+            && floor != pill
+        {
+            let began = *departed.get_or_insert(mounted.at);
+            if floor == header {
+                let travelled = mounted.at - began;
+                assert!(travelled >= Duration::from_millis(100), "{travelled:?}");
+                return;
+            }
+        }
+    }
+    panic!("the direct opening never reached the header");
+}
+
+#[test]
 fn the_closing_cloud_reaches_the_pill_before_unmounting() {
     let dock = open();
     let panel = DockGeometry {
@@ -1592,17 +1704,29 @@ fn the_closing_cloud_reaches_the_pill_before_unmounting() {
     };
     let (mut mounted, first) = mount_placed("quiet", vec![(0, Some(panel)), (100, Some(rest))]);
     let mut cloud = CloudFloor::new(&first);
+    let header = cloud
+        .update(&first)
+        .expect("the cloud starts in the header");
     let [x, y, w, h, _] = dock.local_shape(dock.shapes.pill());
     let pill = [x + w / 2.0, y + h / 2.0].map(f32::to_bits);
-    let mut landed = false;
+    let mut departed = None;
+    let mut travelled = None;
     let mut last = None;
-    for _ in 0..24 {
-        last = cloud.update(&mounted.step());
-        landed |= last.is_some_and(|floor| floor.map(f32::to_bits) == pill);
+    for _ in 0..200 {
+        last = cloud.update(&mounted.step_by(Duration::from_millis(2)));
+        if let Some(floor) = last.map(|p| p.map(f32::to_bits))
+            && floor != header.map(f32::to_bits)
+        {
+            let began = *departed.get_or_insert(mounted.at);
+            if floor == pill {
+                travelled.get_or_insert(mounted.at - began);
+            }
+        }
     }
+    let travelled = travelled.expect("the body reached the pill before it went away");
     assert!(
-        landed,
-        "the body never reached the pill before it went away"
+        travelled >= Duration::from_millis(100),
+        "the return lasted only {travelled:?}"
     );
     assert_eq!(last, None, "no body remains on the resting pill");
     assert!(!mounted.core.wants_frame());

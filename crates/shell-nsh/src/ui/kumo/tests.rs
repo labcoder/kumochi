@@ -1107,7 +1107,7 @@ fn both_header_paths_send_the_header_palette() {
         computed, signal, signal_with, spawn, timer_until, view,
     };
     use nsh_core::time::Clock;
-    use nsh_core::{ApproxTextEngine, Core, MountItem, Points, Size};
+    use nsh_core::{ApproxTextEngine, Core, EventKind, MountItem, Points, Size};
 
     use super::view::{HeaderKumo, displayed_facts, header_face, listening_face, on_peek};
     use crate::platform::shell::PeekCopy;
@@ -1230,11 +1230,15 @@ fn both_header_paths_send_the_header_palette() {
             }
             for item in core.commit().into_iter().flat_map(|batch| batch.items) {
                 if let MountItem::Shader {
-                    layer: Some(layer), ..
+                    id,
+                    layer: Some(layer),
                 } = item
                 {
                     let packed: [u32; 76] = layer.uniforms.as_ref().try_into().expect("19 vec4s");
                     words = Some(packed.map(f32::from_bits));
+                    if let Some(payload) = core.shader_first_frame(id, layer.source_revision) {
+                        assert!(core.component_event(id, EventKind::Ready, &payload));
+                    }
                 }
             }
         }

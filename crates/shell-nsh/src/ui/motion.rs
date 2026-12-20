@@ -21,8 +21,8 @@ pub(crate) const LIGHT_MS: f32 = 120.0;
 const SURFACE_MS: f32 = 150.0;
 const GROW_EASING: Easing = Easing::EaseOut;
 const SHRINK_EASING: Easing = Easing::EaseIn;
-const PANEL_COPY_START: f32 = 0.5;
-const KUMO_PILL_CONTACT: f32 = 0.25;
+const PANEL_COPY_START: f32 = 0.9375;
+const KUMO_PILL_CONTACT: f32 = 0.1875;
 const WELCOME_ARRIVAL_MS: f32 = 240.0;
 const WELCOME_ARRIVAL_SCALE: f32 = 0.9;
 
@@ -86,7 +86,6 @@ struct Picture {
     visible: f32,
     panel: f32,
     words: f32,
-    content: f32,
 }
 
 impl Target {
@@ -109,7 +108,6 @@ impl Target {
             visible: f32::from(peek || panel),
             panel: f32::from(panel),
             words: f32::from(peek),
-            content: f32::from(panel),
         }
     }
 }
@@ -122,16 +120,6 @@ impl Picture {
         } else {
             (2.0 * visible - 1.0).min(1.0 - panel / 0.4).max(0.0)
         };
-        let content = if motion == Motion::Reduced {
-            panel
-        } else if target == Target::Panel {
-            // A reopen can start partway through a closing fade.
-            let onset = self.panel.max(PANEL_COPY_START);
-            let gain = ((panel - onset) / (1.0 - onset).max(f32::EPSILON)).clamp(0.0, 1.0);
-            between(self.content, 1.0, gain)
-        } else {
-            (self.content - (self.panel - panel).max(0.0) / 0.4).max(0.0)
-        };
         Self {
             visible,
             panel,
@@ -140,7 +128,14 @@ impl Picture {
             } else {
                 words.min(self.words)
             },
-            content,
+        }
+    }
+
+    fn panel_content(self, motion: Motion) -> f32 {
+        if motion == Motion::Reduced {
+            self.panel
+        } else {
+            fraction(self.panel, PANEL_COPY_START, 1.0)
         }
     }
 }
@@ -356,13 +351,7 @@ impl Reveal {
     }
 
     pub(crate) fn panel_content(self) -> f32 {
-        let p = self.picture.get();
-        if self.reduced() {
-            p.content
-        } else {
-            p.content
-                .min(((p.panel - PANEL_COPY_START) / (1.0 - PANEL_COPY_START)).max(0.0))
-        }
+        self.picture.get().panel_content(self.motion.get())
     }
 
     pub(crate) fn composer_frame(self) -> Option<ComposerFrame> {
@@ -388,10 +377,13 @@ impl Reveal {
         let body = if motion == Motion::Reduced || header <= 0.0 {
             (travel, header)
         } else {
-            let from_pill = ((travel - KUMO_PILL_CONTACT) / (PANEL_COPY_START - KUMO_PILL_CONTACT))
-                .clamp(0.0, 1.0);
+            let from_pill = fraction(travel, KUMO_PILL_CONTACT, PANEL_COPY_START);
+            let along_panel = fraction(p.panel, KUMO_PILL_CONTACT, PANEL_COPY_START);
             let at_header = (p.panel / PANEL_COPY_START).max(header).min(1.0);
-            (between(travel, from_pill, header), at_header)
+            (
+                between(travel, from_pill, header).max(along_panel),
+                at_header,
+            )
         };
         KumoTravel {
             glass: (travel, header),
@@ -402,6 +394,10 @@ impl Reveal {
     pub(crate) fn words(self) -> f32 {
         self.picture.get().words
     }
+}
+
+fn fraction(value: f32, from: f32, to: f32) -> f32 {
+    ((value - from) / (to - from)).clamp(0.0, 1.0)
 }
 
 fn surface_bounds(g: DockGeometry, (travel, header): (f32, f32)) -> [f32; 5] {
@@ -491,7 +487,7 @@ mod tests {
         assert!(motion.step(shown, panel, Motion::Full, 0.083) == shown);
         let next = motion.step(shown, panel, Motion::Full, 0.099);
         assert!(next.panel > shown.panel && next.panel < 1.0);
-        assert!(next.content >= shown.content);
+        assert!(next.panel_content(Motion::Full) >= shown.panel_content(Motion::Full));
         assert!(motion.step(shown, panel, Motion::Full, 0.232) != panel.picture());
         assert!(motion.step(shown, panel, Motion::Full, 0.233) == panel.picture());
     }
@@ -502,9 +498,9 @@ mod tests {
         let panel = Target::Panel;
         let mut timing = SurfaceTiming::new();
         timing.aim(rest, panel, Motion::Full, 0.0, dock());
-        let mut halfway = false;
-        let mut late = false;
-        for ms in (10..=500).step_by(10) {
+        let mut before_seating = false;
+        let mut fading_in = false;
+        for ms in (5..=150).step_by(5) {
             let p = timing.step(rest, panel, Motion::Full, f64::from(ms) / 1000.0);
             assert_eq!(p.words.to_bits(), 0);
             assert_eq!(
@@ -512,24 +508,33 @@ mod tests {
                 p.panel.to_bits(),
                 "never visits the peek"
             );
-            if (0.0..=0.5).contains(&p.visible) {
-                assert_eq!(p.content.to_bits(), 0);
-                halfway = true;
+            let opacity = p.panel_content(Motion::Full);
+            if p.visible <= 0.9375 {
+                assert_eq!(opacity.to_bits(), 0);
+                before_seating = true;
             } else if p.visible < 1.0 {
-                assert!(p.content > 0.0 && p.content < 1.0);
-                late = true;
+                assert!(opacity > 0.0 && opacity < 1.0);
+                fading_in = true;
             }
         }
-        assert!(halfway && late);
-        let closing = panel.picture().at(0.75, 0.75, Target::Rest, Motion::Full);
-        assert_eq!(closing.content.to_bits(), 0.375_f32.to_bits());
-        let reversed = closing.at(0.75, 0.75, panel, Motion::Full);
-        assert_eq!(reversed.content.to_bits(), closing.content.to_bits());
+        assert!(before_seating && fading_in);
+        let closing = panel
+            .picture()
+            .at(0.96875, 0.96875, Target::Rest, Motion::Full);
+        assert_eq!(
+            closing.panel_content(Motion::Full).to_bits(),
+            0.5_f32.to_bits()
+        );
+        let reversed = closing.at(0.96875, 0.96875, panel, Motion::Full);
+        assert_eq!(
+            reversed.panel_content(Motion::Full).to_bits(),
+            closing.panel_content(Motion::Full).to_bits()
+        );
         assert_eq!(
             panel
                 .picture()
-                .at(0.55, 0.55, Target::Rest, Motion::Full)
-                .content
+                .at(0.9375, 0.9375, Target::Rest, Motion::Full)
+                .panel_content(Motion::Full)
                 .to_bits(),
             0
         );
