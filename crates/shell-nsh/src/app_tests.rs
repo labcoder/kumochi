@@ -1007,13 +1007,15 @@ fn welcome_kumo_grows_with_available_height_and_preserves_the_compact_row() {
 
     for (width, height, font_scale) in [
         (360.0, 320.0, 1.0),
+        (360.0, 400.0, 1.0),
+        (360.0, 410.0, 1.0),
         (360.0, 620.0, 1.0),
         (440.0, 620.0, 1.0),
         (360.0, 320.0, 1.5),
         (360.0, 320.0, 2.25),
         (440.0, 620.0, 2.25),
     ] {
-        let tall = height > 320.0 && font_scale <= 1.0;
+        let tall = height >= 620.0 && font_scale <= 1.0;
         let hero_width = if tall { 176.0 } else { 116.0 };
         let guide_width = if tall { 112.0 } else { 96.0 };
         let size = Size::new(Points(width), Points(height));
@@ -1046,15 +1048,21 @@ fn welcome_kumo_grows_with_available_height_and_preserves_the_compact_row() {
             let body = items
                 .iter()
                 .find_map(|item| match item {
-                    MountItem::ScrollContent { id, .. } => {
-                        Some(welcome_frame_in_window(&items, *id))
+                    MountItem::ScrollContent { id, size } => {
+                        Some((welcome_frame_in_window(&items, *id), size.height))
                     }
                     _ => None,
                 })
                 .expect("the page's scroll viewport");
             if font_scale <= 1.0 {
-                assert!(body.size.height > Points(0.0));
-                assert_welcome_footer(&items, step, size, body.bottom());
+                assert!(body.0.size.height > Points(0.0));
+                assert_welcome_footer(&items, step, size, body.0.bottom());
+                if step == Welcome::Greeting && size.height == Points(410.0) {
+                    assert!(
+                        body.1 <= body.0.size.height,
+                        "Greeting fits without scrolling"
+                    );
+                }
             }
             assert_eq!(
                 art.map(|bounds| (bounds.origin.x, bounds.size.width)),
@@ -1063,7 +1071,7 @@ fn welcome_kumo_grows_with_available_height_and_preserves_the_compact_row() {
             );
             if let Some(art) = art {
                 assert_eq!(art.origin.y, Points(54.0));
-                assert!(art.bottom() < body.origin.y);
+                assert!(art.bottom() < body.0.origin.y);
                 assert_eq!(
                     art.size.height,
                     Points(if tall && step == Welcome::Greeting {
@@ -1363,8 +1371,10 @@ fn welcome_greeting_lifts_both_eyes_then_returns_to_attention() {
             core.set_environment(Environment::default());
             items.extend(welcome_commit(&mut core, &mut animator));
         } else {
-            assert_greeting_glance(&items, &mut animator, &open);
-            animator.tick(0.37);
+            assert!(animator.tick(0.22));
+            let fading = welcome_greeting_light(&items, &mut animator);
+            assert!(fading > 0.0 && fading < 0.60);
+            animator.tick(0.25);
         }
         settled(&mut animator, "after settling or interruption");
         assert_eq!(light(&items, &mut animator), 0.0_f32.to_bits());
@@ -1375,20 +1385,6 @@ fn welcome_greeting_lifts_both_eyes_then_returns_to_attention() {
             "the quiet eyes are the same after settling or interruption"
         );
     }
-}
-
-fn assert_greeting_glance(items: &[MountItem], animator: &mut Animator, open: &[[u64; 2]]) {
-    assert!(animator.tick(0.22));
-    let glance = welcome_greeting_strokes(items, animator);
-    assert_eq!(glance.len(), 4);
-    assert!(
-        glance.iter().enumerate().all(|(index, (center, _, _))| {
-            center[1] > f64::from_bits(open[index / 2][1]) + 2.0
-        }),
-        "Greeting looks toward the field after the arch"
-    );
-    let fading = welcome_greeting_light(items, animator);
-    assert!(fading > 0.0 && fading < 0.60);
 }
 
 struct WelcomeWindowArt;
@@ -1714,8 +1710,8 @@ fn assert_small_welcome_arrival(
     animator.tick(1.1);
     assert_eq!(
         plain_welcome_eye_offsets(animator, eyes),
-        [[0.0, 3.0, 1.0]; 2],
-        "both eyes look down toward the name field"
+        open,
+        "settle before looking"
     );
     restore(animator);
     assert_welcome_idle(
@@ -1889,12 +1885,18 @@ fn assert_small_welcome_slot(items: &[MountItem]) -> nsh_core::NodeId {
 
 #[test]
 fn welcome_plain_art_looks_toward_continue_without_blinking_on_arrival() {
+    use std::time::SystemTime;
+
     use nsh_core::element::Environment;
+    use nsh_core::time::Clock;
 
     for (look, (reduced, interrupt)) in [theme::Look::Day, theme::Look::Dusk]
         .into_iter()
         .flat_map(|look| [(false, false), (false, true), (true, false)].map(|pair| (look, pair)))
     {
+        let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+        let _time = clock.enter();
+        let start = clock.now();
         let mut core = Core::new(
             nsh_core::ApproxTextEngine,
             Size::new(Points(160.0), Points(64.0)),
@@ -1921,8 +1923,7 @@ fn welcome_plain_art_looks_toward_continue_without_blinking_on_arrival() {
             );
         };
         let scale = |animator: &mut Animator| welcome_scale(animator, slot);
-        let assert_still = |animator: &mut Animator| {
-            assert!(!animator.animating(), "the arrival must be quiescent");
+        let assert_settled = |animator: &mut Animator| {
             assert_eq!(scale(animator).to_bits(), 1.0_f32.to_bits());
             assert_open(animator);
         };
@@ -1935,11 +1936,28 @@ fn welcome_plain_art_looks_toward_continue_without_blinking_on_arrival() {
         assert_eq!(animator.animating(), !reduced);
 
         if !reduced {
-            assert!(animator.tick(0.10));
+            animator.tick(0.25);
+            assert_settled(&mut animator);
+            assert!(
+                !animator.animating(),
+                "the art rests between settling and looking"
+            );
+            clock.advance_to(start + Duration::from_millis(280));
+            core.run_component_tasks();
+            welcome_commit(&mut core, &mut animator);
+            animator.tick(0.28);
+            animator.tick(0.45);
             assert_eq!(
                 plain_welcome_eye_offsets(&mut animator, &eyes),
                 [[2.5, 3.0, 1.0]; 2],
                 "only the eyes look down and right toward the primary button"
+            );
+            clock.advance_to(start + Duration::from_millis(950));
+            core.run_component_tasks();
+            assert!(!animator.tick(0.95));
+            assert_eq!(
+                plain_welcome_eye_offsets(&mut animator, &eyes),
+                [[2.5, 3.0, 1.0]; 2]
             );
             assert!(
                 !core.wants_frame() && core.commit().is_none(),
@@ -1949,19 +1967,19 @@ fn welcome_plain_art_looks_toward_continue_without_blinking_on_arrival() {
                 core.set_environment(environment(true));
                 welcome_commit(&mut core, &mut animator);
             } else {
-                animator.tick(0.25);
+                clock.advance_to(start + Duration::from_millis(1120));
+                core.run_component_tasks();
+                welcome_commit(&mut core, &mut animator);
+                animator.tick(1.12);
+                animator.tick(1.25);
             }
         }
 
-        assert_still(&mut animator);
+        assert_settled(&mut animator);
         core.set_environment(environment(false));
         welcome_commit(&mut core, &mut animator);
-        assert_still(&mut animator);
-        assert!(
-            !animator.tick(0.30),
-            "arrival does not keep a frame loop running"
-        );
-        assert_still(&mut animator);
+        animator.tick(1.30);
+        assert_settled(&mut animator);
     }
 }
 
@@ -2129,7 +2147,7 @@ fn welcome_kumo_idle_blinks_and_floats_only_while_visible_with_full_motion() {
             );
             assert_eq!(
                 welcome_idle_pose(&items, art, &mut animator),
-                (0.0, [1.0; 2])
+                (0.0, [1.0; 2], [0.0; 2])
             );
             clock.advance_to(clock.now() + Duration::from_secs(7));
             core.run_component_tasks();
@@ -2162,9 +2180,9 @@ fn observe_welcome_idle(
     clock: &nsh_core::time::Clock,
 ) {
     let start = clock.now();
-    let (mut previous_blink, mut blinks) = (0, 0);
+    let (mut previous_blink, mut blinks, mut previous_gap) = (0_u32, 0, 0);
     let (mut dipped, mut floated, mut slept) = (false, false, false);
-    for at in (0_u32..18_100).step_by(16) {
+    for at in (0_u32..19_100).step_by(16) {
         clock.advance_to(start + Duration::from_millis(u64::from(at)));
         core.run_component_tasks();
         welcome_commit(core, animator);
@@ -2174,20 +2192,41 @@ fn observe_welcome_idle(
             "idle uses native bindings, not component frames"
         );
 
-        let (rise, eyelids) = welcome_idle_pose(items, art, animator);
+        let (rise, eyelids, look) = welcome_idle_pose(items, art, animator);
+        if (520..=1050).contains(&at) {
+            assert_eq!(
+                look, [3.0; 2],
+                "both eyes hold a downward look after settling"
+            );
+        }
         assert!((-3.0..=0.0).contains(&rise), "a small upward float");
         floated |= rise < -2.0;
         slept |= at > 2000 && !animator.animating() && core.next_task_timer().is_some();
         let both_dipped = eyelids.into_iter().all(|scale| scale < 0.55);
         if both_dipped && !dipped {
-            assert!((3000..=6100).contains(&(at - previous_blink)));
+            let gap = at - previous_blink;
+            assert!((2950..=6100).contains(&gap));
+            if blinks > 0 {
+                assert!(gap.abs_diff(previous_gap) >= 250, "blink gaps must vary");
+            }
+            previous_gap = gap;
             previous_blink = at;
             blinks += 1;
-            if blinks == 3 {
+        }
+        dipped = both_dipped;
+        let since_blink = at - previous_blink;
+        if (1..=2).contains(&blinks) && (450..=900).contains(&since_blink) {
+            assert_eq!(
+                look, [0.0; 2],
+                "the first two idle cues only blink and float"
+            );
+        }
+        if blinks == 3 && (450..=850).contains(&since_blink) {
+            assert_eq!(look, [3.0; 2], "the third idle cue holds the glance");
+            if since_blink >= 830 {
                 break;
             }
         }
-        dipped = both_dipped;
     }
     assert_eq!(blinks, 3, "three distinct blinks");
     assert!(floated && slept, "float in bursts, not on a frame loop");
@@ -2197,11 +2236,12 @@ fn welcome_idle_pose(
     items: &[MountItem],
     art: nsh_core::NodeId,
     animator: &mut Animator,
-) -> (f32, [f32; 2]) {
+) -> (f32, [f32; 2], [f32; 2]) {
     use nsh_core::TransformKind;
 
     let mut rise = 0.0;
     let mut lids = [1.0_f32; 4];
+    let mut look = [0.0_f32; 4];
     let mut eyes = 0;
     animator.write(
         |node| {
@@ -2221,15 +2261,21 @@ fn welcome_idle_pose(
                 && animated.opacity.unwrap_or(style.opacity) > 0.0
             {
                 for (index, op) in style.transform.ops().iter().enumerate() {
-                    if op.kind == TransformKind::ScaleY {
-                        lids[eyes] = animated.transform[index].expect("the eyelid binding");
-                        eyes += 1;
+                    match op.kind {
+                        TransformKind::TranslateY => {
+                            look[eyes] = animated.transform[index].expect("the glance binding");
+                        }
+                        TransformKind::ScaleY => {
+                            lids[eyes] = animated.transform[index].expect("the eyelid binding");
+                            eyes += 1;
+                        }
+                        _ => {}
                     }
                 }
             }
         },
     );
-    (rise, [lids[0], lids[1]])
+    (rise, [lids[0], lids[1]], [look[0], look[1]])
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

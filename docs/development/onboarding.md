@@ -27,16 +27,17 @@ microphone**, and Kumo above the Voice page listens with it, its light following
 
 Language keeps the existing introduction order: Kumo first appears in “Hi, I’m Kumo.”
 Greeting has the largest cloud: its 176 × 96-point slot at the default size gives the
-painted cloud about 140 points of width, roughly 36% of the content. As the window gets
-shorter, the slot scales down to 116 × 64 points. Large text uses that same compact slot
+painted cloud about 140 points of width, roughly 37% of the content. At 416 points tall or
+less, the slot stays at 116 × 64 points so the art does not add scrolling near the compact
+layout. Large text uses that same compact slot
 so Kumo takes no more vertical space at minimum size or with large text than before. The
 plain guide grows from 96 to 112 points wide within the existing 64-point row.
 
 | Change | Motion | Reduced motion |
 | --- | --- | --- |
 | A page with Kumo arrives (including Back or resume) | Only the cloud settles from 90% to full size in 240 ms, ease-out, once per keyed page visit. On Voice the first shaded frame or the first plain fallback starts the cue; replacing the fallback does not replay it. | Full size when the art appears; switching on reduced motion finishes an in-flight settle. |
-| Kumo guides the next action | On Greeting the eyes arch, then glance down toward the name field. The smaller plain guide glances toward the name field or down and right toward the primary footer button. The glance moves only the eyes before they settle. | No glance or arch. |
-| The plain guide is idle | Kumo rises up to three points and eases back in short bursts. The eyes blink for 160 ms, at varied intervals of three to six seconds. One timer waits for the next cue; native animation bindings move the art without running the component each frame. The float requests 24 frames per second on backends that honor a rate hint. | No float or blink. |
+| Kumo guides the next action | After settling, Greeting holds a downward glance toward the name field, and the smaller plain guide looks toward the name field or down and right toward the primary footer button. Only the eyes move for the glance, holding for about 720 ms. Every third idle blink is followed by another glance. | No glance or arch. |
+| Greeting and the small plain guide are idle | Kumo rises up to three points and eases back in short bursts. The eyes blink for 160 ms, at varied intervals of three to six seconds. One timer waits for the next cue; native animation bindings move the art without running the component each frame. The float requests 24 frames per second on backends that honor a rate hint. | No float or blink. |
 | The microphone check starts or stops | The existing Kumo presenter shows Listening or Ready. Listening follows the check’s level; Ready has no repeating idle blink here. | Still Listening or Ready pose, without level animation. |
 | Controls, progress dots, copy, popups, scroll and window lifetime | Existing feedback, selection, content, layout, placement and dismissal; no new animation. There is no drag or throw. | Unchanged. |
 

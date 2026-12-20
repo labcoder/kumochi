@@ -485,14 +485,14 @@ flowchart LR
   Day ground and shading the sky foot toward Kumo's shadow tone. The shared material stays
   fixed. One soft radial paint sits entirely inside the crown, behind the eyes. Its opacity
   follows the same expression as the two strokes per eye: the scale, arch and light share
-  same 240 ms settle. As the arches clear, both eyes glance down toward the name field.
+  the 240 ms settle. After settling, both eyes hold a glance down toward the name field.
   The responsive slot reserves room for the figure and its float without increasing the
   row height at minimum size or with large text.
 - **Small plain Welcome art.** The four existing rounded pieces share Greeting's fixed
   upper-left to lower-right body paint in a wider slot, without the radial light.
   In Dusk only, the guide keeps the sky tone at the foot so the rim stays clearer.
-  The eyes glance toward the next action on arrival. Both plain placements share a
-  visibility-scoped timer and native transform drivers for bursts of idle float and blink.
+  The eyes glance toward the next action after settling. Greeting and the small guide share a
+  visibility-scoped timer and native transform drivers for idle floats, blinks and repeat glances.
   Hiding, minimizing or enabling reduced motion cancels the work; restoring restarts only
   the idle wait. Voice, About, and the other Kumo fallback art do not use this motion or paint.
   See [Welcome motion](onboarding.md#welcome-motion) for sizes and timing.

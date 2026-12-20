@@ -32,10 +32,7 @@ pub(crate) fn window() -> Spring {
 }
 
 /// The art alone settles once, when it first has something to show on this Welcome visit.
-pub(super) fn welcome_arrival(
-    displayable: impl Fn() -> bool + 'static,
-    greeting_look: Option<AnimatedValue>,
-) -> AnimatedValue {
+pub(super) fn welcome_arrival(displayable: impl Fn() -> bool + 'static) -> AnimatedValue {
     let scale = animated_value(if untracked(reduce_motion) {
         1.0
     } else {
@@ -46,23 +43,10 @@ pub(super) fn welcome_arrival(
         let ready = displayable();
         if reduce_motion() || (!ready && arrived.get()) {
             scale.set(1.0);
-            if let Some(look) = greeting_look {
-                look.set(1.0);
-            }
         } else if !arrived.get() {
             scale.set(WELCOME_ARRIVAL_SCALE);
             if ready {
                 drop(scale.timing(1.0, WELCOME_ARRIVAL_MS, GROW_EASING));
-                if let Some(look) = greeting_look {
-                    look.set(0.0);
-                    drop(look.timing_with(
-                        1.0,
-                        Timing {
-                            delay_ms: 160.0,
-                            ..Timing::new(200.0, Easing::Linear)
-                        },
-                    ));
-                }
             }
         }
         if ready {
@@ -80,24 +64,27 @@ pub(super) fn greeting_expression(arrival: &AnimatedValue) -> AnimatedNode {
     )
 }
 
-pub(super) fn welcome_look(arrival: &AnimatedValue) -> AnimatedNode {
-    arrival.interpolate(
-        &[WELCOME_ARRIVAL_SCALE, 0.918, 0.980, 1.0],
-        &[0.0, 1.0, 1.0, 0.0],
-    )
+async fn guide_glance(look: AnimatedValue) {
+    drop(look.timing(1.0, 120.0, Easing::EaseInOut));
+    timer_until(now() + Duration::from_millis(840)).await;
+    drop(look.timing(0.0, 120.0, Easing::EaseInOut));
 }
 
-pub(super) fn welcome_idle(visible: Memo<bool>) -> (AnimatedValue, AnimatedNode) {
+pub(super) fn welcome_idle(visible: Memo<bool>) -> (AnimatedValue, AnimatedNode, AnimatedValue) {
     const HALF_BREATH: Duration = Duration::from_millis(560);
     let float = animated_value(0.0);
     let blink = animated_value(1.0);
+    let look = animated_value(0.0);
+    let introduced = Cell::new(false);
     let jitter = RandomState::new();
     effect(move || {
         let visible = visible.get();
         let reduced = reduce_motion();
+        let first_show = visible && !introduced.replace(true);
         if !visible || reduced {
             float.set(0.0);
             blink.set(1.0);
+            look.set(0.0);
             return;
         }
         let jitter = jitter.clone();
@@ -106,13 +93,19 @@ pub(super) fn welcome_idle(visible: Memo<bool>) -> (AnimatedValue, AnimatedNode)
             let breathe = |to| {
                 drop(float.timing_with(to, Timing::new(560.0, Easing::EaseInOut).frame_rate(24.0)));
             };
+            if first_show {
+                timer_until(blink_at + Duration::from_millis(280)).await;
+                guide_glance(look).await;
+            }
             timer_until(blink_at + Duration::from_millis(480)).await;
             breathe(-3.0);
             timer_until(now() + HALF_BREATH).await;
             breathe(0.0);
             let mut beat = 0_u64;
+            let mut jitter_ms = 0;
             loop {
-                let gap = Duration::from_millis(3000 + jitter.hash_one(beat) % 3001);
+                jitter_ms = (jitter_ms + 375 + jitter.hash_one(beat) % 2251) % 3001;
+                let gap = Duration::from_millis(3000 + jitter_ms);
                 beat = beat.wrapping_add(1);
                 timer_until(blink_at + gap.saturating_sub(HALF_BREATH)).await;
                 breathe(-3.0);
@@ -121,12 +114,17 @@ pub(super) fn welcome_idle(visible: Memo<bool>) -> (AnimatedValue, AnimatedNode)
                 breathe(0.0);
                 blink.set(0.0);
                 drop(blink.timing_with(1.0, Timing::new(160.0, Easing::Linear).frame_rate(60.0)));
+                if beat.is_multiple_of(3) {
+                    timer_until(blink_at + Duration::from_millis(180)).await;
+                    guide_glance(look).await;
+                }
             }
         });
     });
     (
         float,
         blink.interpolate(&[0.0, 0.38, 1.0], &[1.0, 0.18, 1.0]),
+        look,
     )
 }
 
