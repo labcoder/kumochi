@@ -210,8 +210,9 @@ pub(super) fn upload(
 }
 
 /// A label as drawing reads it: its cell's corner and size, two `u16`s a word, then its
-/// anchor, its ink's column and baseline row as two `u16`s, opacity, recolour flag and colour,
-/// and the colour and opacity of `halo` when it rings the label, zero when it doesn't.
+/// anchor, its ink's column and baseline row as two `u16`s, opacity, its flags (the low bit
+/// recolourable, the high half its raster scale in 8.8 fixed), its colour, and the colour and
+/// opacity of `halo` when it rings the label, zero when it doesn't.
 fn words(placed: &Placed, halo: Option<Color>) -> [u32; LABEL_WORDS] {
     let [x, y, width, height] = placed.cell.map(u32::from);
     let label = &placed.label;
@@ -226,7 +227,7 @@ fn words(placed: &Placed, halo: Option<Color>) -> [u32; LABEL_WORDS] {
         label.anchor[1].to_bits(),
         u32::from(label.left) | (u32::from(label.baseline) << 16),
         label.color.opacity.to_bits(),
-        u32::from(label.recolour),
+        u32::from(label.recolour) | (u32::from(label.scale) << 16),
         label.color.rgb,
         halo.rgb,
         halo.opacity.to_bits(),

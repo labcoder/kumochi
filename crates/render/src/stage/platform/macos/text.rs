@@ -36,6 +36,9 @@ pub(crate) struct Shaped {
     pub(crate) left: f32,
     /// The face's ascent at this size: where each line's baseline sits below its top.
     pub(crate) ascent: f32,
+    /// Whether the page's width or height limited it: wrapped narrower than asked, cut, or
+    /// taller than it.
+    pub(crate) limited: bool,
 }
 
 /// One line of a label, as the wrap breaks it.
@@ -149,6 +152,7 @@ impl Shaper {
             broken(&typesetter, paragraph, fit.wrap, &mut rows);
         }
         let kept = fit.kept(u32::try_from(rows.len()).ok()?)?;
+        let limited = kept.cut || kept.capped || kept.clipped;
         let room = fit.wrap.unwrap_or(width);
         let flush = match align {
             Align::Left => 0.0,
@@ -200,6 +204,7 @@ impl Shaper {
             lines,
             size: kept.size,
             ascent,
+            limited,
         })
     }
 

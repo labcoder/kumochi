@@ -25,6 +25,9 @@ everything takes it down as soon as you confirm. A drawing that can't be shown a
 one on your screen's own windows or one from an older Kumochi, reads **Couldn't show that
 drawing.**
 
+A standalone diagram, nodes and arrows on their own or a grouped diagram, sits on a soft card
+so its labels stay readable over whatever is behind it.
+
 When Kumochi draws a 2D diagram, each step appears on screen once it is prepared, and its parts
 draw or fade in one after another unless the drawing times them itself. A newly saved step's
 narration goes to Chat if it isn't queued for speech. On Windows, a step timed to its narration

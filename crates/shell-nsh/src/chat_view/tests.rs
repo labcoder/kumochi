@@ -96,6 +96,7 @@ fn fixture_list(
             inputs.try_send(input).expect("mounted input receiver");
         },
         move || connections.set(connections.get() + 1),
+        nsh_core::element::computed(|| true),
     )
 }
 

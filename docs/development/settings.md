@@ -192,7 +192,9 @@ FIFO. Only `answer: true` consumes its head and clears that field's saving state
 settings error (`SettingsRefused`, `ConfigUnreadable` or `VoiceUnavailable`) belongs to that head; any other
 `UserError` is a general brain notice and never fails a pending save. `answer: false` updates
 saved values but never completes an operation. Errors remain after the refused answer. An answer to another field cannot erase
-them. A successful retry of the field that produced the dock notice clears that notice and
+them. An unconfirmed renewal still reaches the account row, but cannot take the notice
+from a refused save: its setting owns both the row warning and **Check settings**.
+A successful retry of the field that produced the dock notice clears that notice and
 its full typing-panel explanation; an unsolicited view or reconnect does not. The status panel shows
 only **Check settings**, not recovery prose, until the dock's peek returns. The full explanation remains
 beside the field and in the typing panel. A new turn also clears the retained typing/dock notice.
@@ -754,6 +756,9 @@ existing ChatGPT account, Claude Code, Anthropic key and GitHub owners as Empty,
 Connected or Failed. There is no OpenAI API key row: no engine uses one. `needs_you` is true
 for a failure or a GitHub device flow waiting for the user, even while Settings is closed;
 not setting up an optional connection does not light the dot.
+
+`Connections::can_manage_usage` follows the ChatGPT request, not the row's Checking status.
+The next account snapshot on this connection releases the wait even if sign-in is still running.
 
 Each row also carries its notes and, when Failed, a notice. The Anthropic key row's notes are
 `KeyPaste::NOTES` (what the key is, that Anthropic checks it, who bills), as on the GPUI row,

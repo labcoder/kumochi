@@ -21,7 +21,6 @@ use kumochi_shell_core::threads::{Paging, Turn};
 
 use super::super::{Next, Owed, Shell};
 use super::Visit;
-use super::compose::Asking;
 
 /// How long typing rests before a search is read.
 pub(crate) const SEARCH_DELAY: Duration = Duration::from_millis(150);
@@ -37,6 +36,22 @@ pub(super) struct Question {
     source: Source,
     offer: Offer,
     replacement: TaskReplacement,
+}
+
+/// What the card shows. The pump keeps the offer and matches answers by visit and editor.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct CardQuestion {
+    pub(crate) thread: ThreadId,
+    pub(crate) working: Option<String>,
+}
+
+impl fmt::Debug for CardQuestion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CardQuestion")
+            .field("thread", &self.thread)
+            .field("working_len", &self.working.as_ref().map(String::len))
+            .finish()
+    }
 }
 
 /// The page turns the tab offers, for the placement they were offered in: a press carries them
@@ -101,7 +116,7 @@ pub(crate) struct Cards {
     /// The assistant's name, for the Delete… question's note.
     pub(crate) assistant: String,
     /// The Needs you card whose reply asks first because another task works, and that task.
-    pub(crate) asking: Option<(ThreadId, Asking)>,
+    pub(crate) asking: Option<CardQuestion>,
     /// The pump's stamp for `open`, new each time it changes, so a detail entry names the pane
     /// it saw: Task A, the overview, then Task A again is another pane.
     pub(crate) pane: u64,
@@ -593,13 +608,12 @@ impl super::Model {
     }
 
     /// The card whose reply asks the one-task question, with the working task it would stop.
-    fn asking(&self) -> Option<(ThreadId, Asking)> {
+    fn asking(&self) -> Option<CardQuestion> {
         let (asked, thread) = self.overview.asked.as_ref().zip(self.lent)?;
-        let task = self
+        let working = self
             .working_name(asked.replacement.working())
             .map(str::to_owned);
-        // The card's answer is matched by its editor, not the offer, so its buttons carry none.
-        Some((thread, Asking { task, offer: None }))
+        Some(CardQuestion { thread, working })
     }
 
     /// The reply's question still shows on its visit, its draft is unspent, and Runs would send it.

@@ -11,10 +11,12 @@ use objc2_core_graphics::{
     CGContext, CGImageAlphaInfo, CGImageByteOrderInfo,
 };
 
-use super::text::Shaper;
+use super::{super::RasterInitError, text::Shaper};
 use crate::limits::{LABEL_HALO, LABEL_TEXT_UNITS, PAGE, label_cell};
 use crate::stage::platform::whole;
-use crate::stage::{BuildInput, Failure, Label, Part, Shape, Sheet, Weight, colour_glyphs, units};
+use crate::stage::{
+    BuildInput, Failure, Label, Part, Shape, Sheet, Weight, colour_glyphs, fixed, unfixed, units,
+};
 
 /// One geometry's labels on the page.
 pub(crate) struct Raster {
@@ -29,11 +31,11 @@ pub(crate) struct Raster {
 }
 
 impl Raster {
-    /// A raster shaping in `family`; none when the system lacks that family or Core Graphics
+    /// A raster shaping in `family`; unavailable when the system lacks that family or Core Graphics
     /// refuses the page.
-    pub(crate) fn new(family: &str) -> Option<Self> {
-        let shaper = Shaper::new(family)?;
-        let space = CGColorSpace::new_device_rgb()?;
+    pub(crate) fn new(family: &str) -> Result<Self, RasterInitError> {
+        let shaper = Shaper::new(family).ok_or(RasterInitError::Unavailable)?;
+        let space = CGColorSpace::new_device_rgb().ok_or(RasterInitError::Unavailable)?;
         // SAFETY: no data, so Core Graphics allocates the page and frees it with the context;
         // eight bits a channel, four channels a pixel, in the page's sizes.
         let page = unsafe {
@@ -46,7 +48,8 @@ impl Raster {
                 Some(&space),
                 CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0,
             )
-        }?;
+        }
+        .ok_or(RasterInitError::Unavailable)?;
         // The page is transparent, so text is grey coverage, never smoothed against a backdrop.
         CGContext::set_allows_font_smoothing(Some(&page), false);
         let mut raster = Self {
@@ -57,7 +60,7 @@ impl Raster {
         };
         // Core Graphics doesn't document what a new page holds, so it is cleared before any label.
         raster.wipe();
-        Some(raster)
+        Ok(raster)
     }
 
     /// Places and draws the labels of `part`, which the mesh has just taken.
@@ -70,17 +73,18 @@ impl Raster {
         sheet: &mut Sheet,
         input: &BuildInput,
         part: Part<'_>,
+        scale: f32,
     ) -> Result<(), Failure> {
         sheet.extend(input, part, |sheet, prim, shape| {
             self.dirty = true;
-            self.label(sheet, input, prim, shape)
+            self.label(sheet, input, prim, shape, scale)
         })
     }
 
-    /// Clears the page if anything may be on it.
-    pub(crate) fn wipe(&mut self) {
+    /// Clears the page if anything may be on it; always clear once it returns.
+    pub(crate) fn wipe(&mut self) -> bool {
         if !self.dirty {
-            return;
+            return true;
         }
         let whole = CGRect::new(
             CGPoint::ZERO,
@@ -88,6 +92,7 @@ impl Raster {
         );
         CGContext::clear_rect(Some(&self.page), whole);
         self.dirty = false;
+        true
     }
 
     /// Lends the page's top `rows` rows, in place, to `read`: their bytes, premultiplied BGRA,
@@ -117,6 +122,7 @@ impl Raster {
         input: &BuildInput,
         prim: u32,
         shape: Shape,
+        scale: f32,
     ) -> Result<(), Failure> {
         let Shape::Text { text, .. } = shape else {
             return Ok(());
@@ -126,19 +132,23 @@ impl Raster {
             .and_then(|bytes| str::from_utf8(bytes).ok())
             .ok_or(Failure::Build)?;
         units(text, &mut self.text16);
-        let drawn = self.draw(sheet, prim, shape, text);
+        let drawn = self.draw(sheet, prim, shape, text, scale);
         self.text16.fill(0);
         drawn
     }
 
     /// Shapes the copied label, `text`, places its cell and draws it there, clipped to the cell.
-    /// The shaped lines, which keep the text, go when it returns.
+    /// `scale` is how many texels one primitive unit draws at: the label is shaped, rastered and
+    /// stored at it, and a label the page would wrap or cut there is refused so the caller can
+    /// draw the whole part again at 1. The halo is a fixed ring of texels, so a haloed label
+    /// stays at 1 and keeps it exactly. The shaped lines, which keep the text, go when it returns.
     fn draw(
         &mut self,
         sheet: &mut Sheet,
         prim: u32,
         shape: Shape,
         text: &str,
+        scale: f32,
     ) -> Result<(), Failure> {
         let Shape::Text {
             origin,
@@ -154,11 +164,24 @@ impl Raster {
             return Ok(());
         };
         let weight = if bold { Weight::Bold } else { Weight::Regular };
+        let halo = halo && sheet.halo().is_some();
+        let scale = if halo { 1.0 } else { scale };
+        let stored = fixed(scale);
+        // The shader decodes the stored value, so the cell is drawn at exactly its size.
+        let scale = unfixed(stored);
         let shaped = self
             .shaper
-            .shaped(&self.text16, size, weight, max_width, align)
+            .shaped(
+                &self.text16,
+                size * scale,
+                weight,
+                max_width.map(|width| width * scale),
+                align,
+            )
             .ok_or(Failure::Label)?;
-        let halo = halo && sheet.halo().is_some();
+        if scale > 1.0 && shaped.limited {
+            return Err(Failure::Label);
+        }
         let cell =
             label_cell(shaped.size, if halo { LABEL_HALO } else { 0 }).ok_or(Failure::Label)?;
         let [left, top] = cell.inset;
@@ -166,10 +189,14 @@ impl Raster {
         let label = Label {
             baseline,
             left,
-            anchor: [origin[0] + shaped.left, origin[1] + shaped.ascent],
+            anchor: [
+                origin[0] + shaped.left / scale,
+                origin[1] + shaped.ascent / scale,
+            ],
             color,
             recolour: !colour_glyphs(text),
             halo,
+            scale: stored,
         };
         let [width, height] = cell.size;
         let [x, y] = sheet.place(prim, cell.size, label)?.map(f32::from);

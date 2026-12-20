@@ -684,7 +684,7 @@ fn mounted_general(
             });
             let mut navigation = Navigation::default();
             navigation.settings(Some(SettingsTarget::Section(Section::General)));
-            let header = Header::mounted(navigation);
+            let header = Header::mounted(navigation, None);
             header.admitted.set(true);
             Mount {
                 header,
@@ -724,6 +724,7 @@ fn mounted_general(
     let (send, screens) = async_channel::unbounded();
     SCREEN.set(Some((shell.screen.clone(), screens, window)));
     let mut core = Core::new(ApproxTextEngine, Size::new(Points(520.0), Points(600.0)));
+    core.set_content_culling(false);
     core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
     core.set_environment(Environment {
         os: nsh_core::platform::Os::MacOs,
@@ -1175,6 +1176,46 @@ fn a_tray_pick_gives_the_foreground_back_unless_it_opens_a_window() {
         (false, false),
         "Quit asks first"
     );
+}
+
+pub(in crate::platform) fn standalone_popout_pick(finish: super::WindowEvent) -> super::WindowAsk {
+    use kumochi_shell_core::presence::wanted::WindowReport;
+
+    let unconfirmed = matches!(finish, super::WindowEvent::HideUnconfirmed(_));
+    let now = Instant::now();
+    let (mut shell, _) = connected(now);
+    assert!(shell.apply(settings_at(1, DockPosition::Center)).is_none());
+    shell.native(NativeEvent::Picked(Pick::Window(Tab::Chat)), now);
+    let a = shell.popout().expect("A was requested").generation;
+    shell.window_event(super::WindowEvent::Report(a, WindowReport::Shown), now);
+    shell.window_event(super::WindowEvent::Close(a), now);
+    shell.window_event(finish, now);
+    assert_eq!(shell.popout(), None, "the old intent ended");
+    assert_eq!(shell.window_hiding(), unconfirmed);
+    shell.owed.clear();
+
+    shell.native(
+        NativeEvent::TrayMenu(crate::platform::test_tray_anchor([1900, 1030])),
+        now,
+    );
+    let [Ask::Menu(ticket, _, _)] = asks(&mut shell)[..] else {
+        panic!("the standalone tray menu opened");
+    };
+    let reply = Reply::MenuClosed(ticket, Some(Pick::Window(Tab::Chat)));
+    shell.native(NativeEvent::Tray(reply), now);
+    let windows: Vec<_> = shell
+        .owed
+        .drain(..)
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Window(ask)) => Some(ask),
+            Owed::Next(Next::TrayGiveBack) => panic!("the candidate takes the handoff to dispatch"),
+            _ => None,
+        })
+        .collect();
+    let [ask] = windows.try_into().expect("one candidate");
+    shell.native(NativeEvent::Tray(reply), now);
+    assert!(shell.owed.is_empty(), "a replayed menu ticket owes no work");
+    ask
 }
 
 #[test]

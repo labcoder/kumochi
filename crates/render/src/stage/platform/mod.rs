@@ -132,6 +132,8 @@ pub(crate) struct Fit {
     width: f32,
     /// Where the label wraps: as asked, or at [`LABEL_WIDTH`] when it is wider unwrapped.
     pub(crate) wrap: Option<f32>,
+    /// Whether the page's width, not the ask, set the wrap.
+    capped: bool,
 }
 
 /// What a label keeps of its laid lines, and the size the measure answers.
@@ -141,6 +143,11 @@ pub(crate) struct Kept {
     pub(crate) lines: f32,
     /// Whether lines past them are cut, so the last kept one ends in an ellipsis.
     pub(crate) cut: bool,
+    /// Whether the page's width set the wrap, narrower than the text or the ask.
+    pub(crate) capped: bool,
+    /// Whether the kept lines are taller than the page, so the last is clipped by it: a single
+    /// line taller than the page has no cut, as it has no line past it to mark.
+    pub(crate) clipped: bool,
     /// As wide as the text, but no wider than the wrap, and as tall as the kept lines.
     pub(crate) size: [f32; 2],
 }
@@ -154,12 +161,18 @@ impl Fit {
 
     /// A label of `line`-tall lines, `width` wide unwrapped, asked to wrap at `wrap`.
     pub(crate) fn new(line: f32, width: f32, wrap: Option<f32>) -> Self {
+        let capped = width > LABEL_WIDTH && wrap.is_none_or(|wrap| wrap >= LABEL_WIDTH);
         let wrap = if width > LABEL_WIDTH {
             Some(wrap.map_or(LABEL_WIDTH, |wrap| wrap.min(LABEL_WIDTH)))
         } else {
             wrap
         };
-        Self { line, width, wrap }
+        Self {
+            line,
+            width,
+            wrap,
+            capped,
+        }
     }
 
     /// What a label laid out in `lines` lines at the wrap keeps; none past `u16::MAX` lines.
@@ -169,6 +182,8 @@ impl Fit {
         Some(Kept {
             lines: kept,
             cut: kept < lines,
+            capped: self.capped,
+            clipped: self.line * kept > LABEL_HEIGHT,
             size: [
                 self.wrap.map_or(self.width, |wrap| wrap.min(self.width)),
                 (self.line * kept).min(LABEL_HEIGHT),
@@ -230,36 +245,68 @@ impl Shaper {
     }
 }
 
-/// Without Direct2D or Core Graphics there is no label raster: no value of this type is ever made,
-/// so the first label of every geometry answers `Label`.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RasterInitError {
+    #[error("label raster unavailable")]
+    Unavailable,
+    #[cfg(windows)]
+    #[error("initial label page clear refused")]
+    InitialClear,
+}
+
+impl RasterInitError {
+    pub(crate) fn retryable(&self) -> bool {
+        match self {
+            Self::Unavailable => false,
+            #[cfg(windows)]
+            Self::InitialClear => true,
+        }
+    }
+}
+
+/// Without Direct2D or Core Graphics only a test can lend a page to the stage.
 #[cfg(not(any(windows, target_os = "macos")))]
-pub(crate) enum Raster {}
+pub(crate) enum Raster {
+    #[cfg(test)]
+    Test(Box<dyn super::LabelPage>),
+}
 
 #[cfg(not(any(windows, target_os = "macos")))]
 impl Raster {
-    /// None: this system has no raster.
-    pub(crate) fn new(_: &str) -> Option<Self> {
-        None
+    /// This system has no raster.
+    pub(crate) fn new(_: &str) -> Result<Self, RasterInitError> {
+        Err(RasterInitError::Unavailable)
     }
 
-    /// Never reached: no raster exists.
+    #[cfg_attr(
+        not(test),
+        expect(unused_variables, reason = "only a test can supply a page")
+    )]
     pub(crate) fn extend(
         &mut self,
-        _: &mut super::Sheet,
-        _: &super::BuildInput,
-        _: super::Part<'_>,
+        sheet: &mut super::Sheet,
+        input: &super::BuildInput,
+        part: super::Part<'_>,
+        scale: f32,
     ) -> Result<(), super::Failure> {
-        match *self {}
+        match *self {
+            #[cfg(test)]
+            Self::Test(ref mut page) => page.extend(sheet, input, part, scale),
+        }
     }
 
-    /// Never reached: no raster exists.
-    pub(crate) fn wipe(&mut self) {
-        match *self {}
+    pub(crate) fn wipe(&mut self) -> bool {
+        match *self {
+            #[cfg(test)]
+            Self::Test(ref mut page) => page.wipe(),
+        }
     }
 
-    /// Never reached: no raster exists.
     pub(crate) fn page<T>(&mut self, _: u16, _: impl FnOnce(&mut [u8], u32) -> T) -> Option<T> {
-        match *self {}
+        match *self {
+            #[cfg(test)]
+            Self::Test(_) => panic!("no device to read the page"),
+        }
     }
 }
 

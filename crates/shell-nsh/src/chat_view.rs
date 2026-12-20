@@ -728,6 +728,7 @@ pub(crate) fn content(
     authority: Signal<Option<Visit>>,
     send: impl Fn(Visit, Input) + 'static,
     connections: impl Fn() + 'static,
+    manage_usage: Memo<bool>,
 ) -> impl IntoElement {
     let active = computed(active);
     let life = conversation.life;
@@ -789,7 +790,7 @@ pub(crate) fn content(
             conversation
                 .page
                 .with(|p| p.card)
-                .map(|shown| card::card(list, shown))
+                .map(|shown| card::card(list, shown, manage_usage))
         }))
         .child(dynamic(move || {
             question.get().map(|shown| issue_question(list, shown))

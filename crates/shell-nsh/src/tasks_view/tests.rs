@@ -13,8 +13,7 @@ use nsh_core::{Core, EventKind, EventPayload, LiveRegion, MountItem, Points, Siz
 use super::*;
 use crate::platform::TextEngine;
 use crate::platform::shell::chat::boxed::BoxInput;
-use crate::platform::shell::chat::compose::Asking;
-use crate::platform::shell::chat::tasks::{Stopped, StoppedBy};
+use crate::platform::shell::chat::tasks::{CardQuestion, Stopped, StoppedBy};
 use crate::ui::theme as palette;
 use crate::words::catalog;
 
@@ -842,13 +841,10 @@ impl Component for Questioned {
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let state = TasksState::fixture();
         state.cards.set(Cards {
-            asking: Some((
-                ThreadId(2),
-                Asking {
-                    task: Some("Pricing notes".into()),
-                    offer: None,
-                },
-            )),
+            asking: Some(CardQuestion {
+                thread: ThreadId(2),
+                working: Some("Pricing notes".into()),
+            }),
             ..shown()
         });
         let send =
@@ -1521,7 +1517,7 @@ mod detail {
             shell
                 .chat
                 .park_for_tests(kumochi_shell_core::custody::SlotKey::Kumo, "Kumo words");
-            let header = Header::mounted(state.selected(Landing::Tab(Tab::Tasks)));
+            let header = Header::mounted(state.selected(Landing::Tab(Tab::Tasks)), None);
             let tasks = state.tasks();
             tasks.toggle(CARD);
             let chat = header.chat_mount(
@@ -1637,7 +1633,7 @@ mod detail {
                 }
                 self.shell.card_panel_input(event, |next| {
                     if let Next::Tasks(cards) = &next {
-                        self.asking = cards.asking.as_ref().map(|(id, _)| *id);
+                        self.asking = cards.asking.as_ref().map(|q| q.thread);
                     }
                     self.posts.try_send(next).expect("mounted view");
                 });

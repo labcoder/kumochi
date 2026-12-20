@@ -356,6 +356,7 @@ impl Component for EmptyApp {
         let spoken = link
             .as_ref()
             .map_or_default(|link| link.output().spoken_level());
+        let owner = Rc::new(Quit::new(backstop.clone(), link.clone()));
         let popout = popout::Popout::new(
             root,
             natives.clone(),
@@ -366,10 +367,10 @@ impl Component for EmptyApp {
                 facts,
                 spoken: spoken.clone(),
             },
+            owner.asked(),
         );
         let quit_question = quit_question::QuitQuestion::new(root, natives.clone());
         let grant_helper = GrantHelper::new(root, natives.clone(), Os::helper_shown);
-        let owner = Rc::new(Quit::new(backstop.clone(), link.clone()));
         let asker = |owner: &Rc<Quit>| {
             let owner = Rc::clone(owner);
             let natives = natives.clone();

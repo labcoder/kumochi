@@ -980,6 +980,42 @@ fn sent(controls: &Receiver<ControlToBrain>) -> Vec<ControlToBrain> {
 }
 
 #[test]
+fn manage_usage_waits_for_the_current_chatgpt_reply_even_before_repaint() {
+    use crate::platform::surface_view::manage_usage;
+    use nsh_core::element::{Runtime, create_root};
+
+    let now = Instant::now();
+    let (mut shell, controls) = with_panel(now);
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (root, (settings, usage)) = create_root(|| {
+        let settings = Settings::new(crate::platform::shortcut_section);
+        assert!(!manage_usage(None).get(), "no live Settings owner");
+        (settings, manage_usage(Some(settings)))
+    });
+    shell.apply(chatgpt(SIGNED_OUT));
+    publish(&mut shell, settings, now);
+    assert!(usage.get());
+    press_chatgpt(&mut shell, PANEL, ActionKind::SignIn, now);
+    assert_eq!(
+        sent(&controls),
+        [ControlToBrain::AccountOp(AccountOp::SignIn)]
+    );
+    publish(&mut shell, settings, now);
+    assert!(!usage.get_untracked(), "a press from the previous paint");
+    shell.apply(LinkEvent::Account {
+        generation: 2,
+        view: AccountView::SigningIn,
+    });
+    publish(&mut shell, settings, now);
+    assert!(!usage.get());
+    shell.apply(chatgpt(AccountView::SigningIn));
+    publish(&mut shell, settings, now);
+    assert!(usage.get_untracked(), "the request was answered");
+    root.dispose();
+}
+
+#[test]
 fn connections_mount_presses_continue_with_chatgpt_and_cancel() {
     let (mut app, first) = Mounted::new();
     app.press(named(&first, AccessibilityRole::Tab, "Connections"));
