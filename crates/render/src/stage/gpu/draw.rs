@@ -21,6 +21,13 @@ const VERTEX_STRIDE: u64 = 28;
     reason = "the record slots fit u32, and From isn't const"
 )]
 const LINE_AT: u32 = STAGE_RECORDS as u32;
+/// The backing's record slot, past every slot a frame's pictures use and the hold line's.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "the record slots fit u32, and From isn't const"
+)]
+const BACKING_AT: u32 = STAGE_RECORDS as u32 + 1;
 /// The hold line's record: drawn whole and opaque, its points in target pixels.
 const LINE: Record = Record {
     object: 0,
@@ -33,6 +40,9 @@ const LINE: Record = Record {
     flow: 0.0,
     paint_scale: 1.0,
 };
+/// The backing's instance: drawn whole and opaque like the hold line's, in stage pixels the
+/// view scales.
+const BACKING: Record = LINE;
 /// A view in target pixels, as the hold line's points are.
 const PIXELS: View = View {
     origin: [0.0, 0.0],
@@ -53,6 +63,33 @@ impl fmt::Debug for View {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("View(..)")
     }
+}
+
+/// Draws every halo of `picture`'s records before any of their ink; whether any was drawn.
+fn draw_halos(
+    pass: &mut wgpu::RenderPass<'_>,
+    frame: &FrameBuf,
+    picture: &Picture,
+    built: &Built,
+) -> bool {
+    let mut any = false;
+    for (at, record) in (picture.first..).zip(frame.records(picture)) {
+        let shown = record.opacity.is_finite() && record.opacity > 0.0 && record.draw.is_finite();
+        if !shown {
+            continue;
+        }
+        let Some(span) = built.span(record) else {
+            continue;
+        };
+        for prim in span {
+            let range = built.halo(prim);
+            if !range.is_empty() {
+                pass.draw_indexed(range, 0, at..at + 1);
+                any = true;
+            }
+        }
+    }
+    any
 }
 
 /// What a draw issued for the pictures it was given: counts of commands, not of ink. It is
@@ -100,9 +137,7 @@ impl Gpu {
             return Err(GpuFailure::Mismatch);
         }
         let pictures = self.pictures(frame, picture, built)?;
-        let (first, records) = frame.span(pictures);
-        self.stage_records(first, records, view, target.size())?;
-        self.stage_line(target.size())?;
+        self.stage_frame(frame, pictures, view, target.size())?;
         let done = self.submitted + 1;
         let (encoder, drawn) =
             self.encode(&target.samples, &target.view, frame, pictures, built, done);
@@ -188,16 +223,46 @@ impl Gpu {
                 multiview_mask: None,
             });
             pass.set_pipeline(&self.pipeline);
+            // One plate a backed picture, drawn just under it unless it would cover an older
+            // picture's card: a fallback placement may overlap, but its card must not hide the
+            // ink it overlapped. `pictures` may be a slice of the frame's, so the first backed
+            // picture before it sets the place.
+            let first = pictures.first().map(|picture| picture.first);
+            let mut plate = frame
+                .pictures()
+                .iter()
+                .take_while(|listed| Some(listed.first) != first)
+                .filter(|listed| listed.backing.is_some())
+                .count();
             for picture in pictures {
+                let under = picture.backing.map(|_| {
+                    let at = plate;
+                    plate += 1;
+                    at
+                });
                 let Some(built) = of(picture) else {
                     drawn.unbuilt += 1;
                     continue;
                 };
+                if let Some((first, count)) = under
+                    .filter(|_| frame.plate_draws(picture))
+                    .and_then(|at| self.plates.get(at).copied().flatten())
+                {
+                    pass.set_bind_group(0, &self.backing.bind, &[]);
+                    pass.set_vertex_buffer(0, self.backing.vertices.slice(..));
+                    pass.set_index_buffer(
+                        self.backing.indices.slice(..),
+                        wgpu::IndexFormat::Uint32,
+                    );
+                    pass.draw_indexed(first..first + count, 0, BACKING_AT..BACKING_AT + 1);
+                }
                 built.held.last.set(done);
                 pass.set_bind_group(0, &built.bind, &[]);
                 pass.set_vertex_buffer(0, built.vertices.slice(..));
                 pass.set_index_buffer(built.indices.slice(..), wgpu::IndexFormat::Uint32);
-                let mut any = false;
+                // Every halo of the picture first: a later object's halo never paints over an
+                // earlier object's ink, including when the objects came in different batches.
+                let mut any = draw_halos(&mut pass, frame, picture, built);
                 for (at, record) in (picture.first..).zip(frame.records(picture)) {
                     let shown = record.opacity.is_finite()
                         && record.opacity > 0.0
@@ -205,10 +270,11 @@ impl Gpu {
                     if !shown {
                         continue;
                     }
-                    let range = built.range(record).unwrap_or_default();
-                    if !range.is_empty() {
-                        pass.draw_indexed(range, 0, at..at + 1);
-                        any = true;
+                    if let Some(ranges) = built.ink_ranges(record) {
+                        for range in ranges {
+                            pass.draw_indexed(range, 0, at..at + 1);
+                            any = true;
+                        }
                     }
                     if let Some((atlas, vertices)) = built.labels(record) {
                         pass.set_pipeline(&self.labels.pipeline);
@@ -234,12 +300,37 @@ impl Gpu {
         (encoder, drawn)
     }
 
+    /// Stages `pictures`' records, the hold line's record and the backing's for an image of
+    /// `image` pixels through `view`: the one path a draw and a present both take, before an
+    /// image is taken.
+    pub(super) fn stage_frame(
+        &self,
+        frame: &FrameBuf,
+        pictures: &[Picture],
+        view: View,
+        image: [u32; 2],
+    ) -> Result<(), GpuFailure> {
+        let (first, records) = frame.span(pictures);
+        self.stage_records(first, records, view, image)?;
+        self.stage_line(image)?;
+        self.stage_backing(image, view)
+    }
+
     /// Stages the hold line's record for an image of `image` pixels while the line draws.
     pub(super) fn stage_line(&self, image: [u32; 2]) -> Result<(), GpuFailure> {
         if self.line.len == 0 {
             return Ok(());
         }
         self.stage_records(LINE_AT, &[LINE], PIXELS, image)
+    }
+
+    /// Stages the backing's record for an image of `image` pixels while it draws, in stage
+    /// pixels through `view`.
+    pub(super) fn stage_backing(&self, image: [u32; 2], view: View) -> Result<(), GpuFailure> {
+        if self.backing.len == 0 {
+            return Ok(());
+        }
+        self.stage_records(BACKING_AT, &[BACKING], view, image)
     }
 
     /// Stages `records` for their slots from `first` on, as an upload stages its buffers.

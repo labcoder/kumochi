@@ -4,6 +4,7 @@ use crate::{
     deferred::Deferred,
     display::{Item, Paint, PaintWork},
     geom::{Affine, Rect, Vec2},
+    limits::MAX_OBJECT_DEPTH,
     mermaid::Extra,
     record::{Direction, KeyValue, Rgb, Track},
     theme::Theme,
@@ -247,6 +248,63 @@ impl LayoutState {
     /// Last prepared or fenced commit revision, including gaps after a cut.
     pub fn revision(&self) -> u32 {
         self.revision
+    }
+    /// Whether this picture shows a standalone diagram: a root diagram with a member that has
+    /// something to paint, or two or more root nodes and edges with no diagram container around
+    /// them. One loose object, an empty diagram and freeform art are not diagrams. The surface
+    /// is not read here: the shell's placement gives screen marks and inline views no card,
+    /// which is where mark exclusion lives.
+    pub fn standalone_diagram(&self) -> bool {
+        let mut roots = 0_usize;
+        for object in self.objects.values() {
+            let Some(parent) = object.item.parent else {
+                if matches!(&*object.source, Op::Node(_) | Op::Edge(_)) {
+                    roots += 1;
+                }
+                continue;
+            };
+            if !object.item.primitives.is_empty() && self.diagram_root(parent) {
+                return true;
+            }
+        }
+        roots >= 2
+    }
+
+    /// The source op of the object `handle` names, if it is placed.
+    pub(crate) fn source(&self, handle: Handle) -> Option<&Op> {
+        self.handles
+            .get(&handle)
+            .and_then(|id| self.objects.get(id))
+            .map(|placed| &*placed.source)
+    }
+
+    /// Root nodes and edges: the members of a container-less diagram.
+    pub(crate) fn root_members(&self) -> usize {
+        self.objects
+            .values()
+            .filter(|placed| {
+                placed.item.parent.is_none() && matches!(&*placed.source, Op::Node(_) | Op::Edge(_))
+            })
+            .count()
+    }
+
+    /// Whether `handle`'s topmost ancestor is a diagram, itself included: a member of a nested
+    /// diagram belongs to the root diagram, not only to its nearest container.
+    pub(crate) fn diagram_root(&self, mut handle: Handle) -> bool {
+        for _ in 0..MAX_OBJECT_DEPTH {
+            let Some(owner) = self
+                .handles
+                .get(&handle)
+                .and_then(|id| self.objects.get(id))
+            else {
+                return false;
+            };
+            let Some(parent) = owner.item.parent else {
+                return matches!(&*owner.source, Op::Diagram(_));
+            };
+            handle = parent;
+        }
+        false
     }
     /// Requested bytes this prefix retains, an allowance pinned to Rust 1.98's layouts rather
     /// than a heap bound: its own index, plus each shared primitive array, vertex array, chart
@@ -510,6 +568,117 @@ mod tests {
         )
         .expect("input");
         prepare(input, &mut Measure, &AtomicBool::new(false)).expect("picture")
+    }
+    #[test]
+    fn a_standalone_diagram_is_a_root_diagram_or_several_root_members() {
+        let shows = |source: &str| {
+            let Record::Begin(header) =
+                parse_record(br#"{"begin":{"v":1,"scene":"unit","surface":"overlay","alt":""}}"#)
+                    .expect("header")
+            else {
+                panic!("begin");
+            };
+            let mut scene = SceneState::begin(header).expect("scene");
+            let before = LayoutState::new(&scene);
+            picture(&mut scene, &mut GlobalBudget::default(), &before, source)
+                .after
+                .standalone_diagram()
+        };
+        assert!(
+            shows(
+                r#"{"step":{"id":"one","put":[{"diagram":{"id":"d"}},{"node":{"id":"a","in":"d","label":"A"}}]}}"#
+            ),
+            "a root diagram"
+        );
+        assert!(
+            shows(
+                r#"{"step":{"id":"one","put":[{"node":{"id":"a","label":"A"}},{"node":{"id":"b","label":"B"}}]}}"#
+            ),
+            "a container-less diagram of nodes"
+        );
+        assert!(
+            shows(
+                r#"{"step":{"id":"one","put":[{"edge":{"id":"e","from":"a","to":"b"}},{"node":{"id":"a","label":"A"}},{"node":{"id":"b","label":"B"}}]}}"#
+            ),
+            "an edge-first container-less diagram"
+        );
+        assert!(
+            !shows(r#"{"step":{"id":"one","put":[{"node":{"id":"a","label":"A"}}]}}"#),
+            "one loose object is not a diagram"
+        );
+        assert!(
+            !shows(
+                r#"{"step":{"id":"one","put":[{"shape":{"id":"s","kind":"rect","box":[0,0,10,10]}},{"text":{"id":"t","at":[0,20],"text":"hi"}},{"line":{"id":"l","from":[0,0],"to":[10,10]}}]}}"#
+            ),
+            "freeform art is not a diagram"
+        );
+        assert!(
+            !shows(
+                r#"{"step":{"id":"one","put":[{"diagram":{"id":"d"}},{"shape":{"id":"s","kind":"rect","box":[0,0,10,10]}}]}}"#
+            ),
+            "an empty diagram beside unrelated art is not a diagram"
+        );
+        assert!(
+            shows(
+                r#"{"step":{"id":"one","put":[{"diagram":{"id":"outer"}},{"diagram":{"id":"inner","in":"outer"}},{"node":{"id":"a","in":"inner","label":"A"}}]}}"#
+            ),
+            "a member of a nested diagram belongs to the root diagram"
+        );
+        assert!(
+            shows(
+                r#"{"step":{"id":"one","put":[{"diagram":{"id":"d"}},{"mermaid":{"in":"d","src":"flowchart LR; a-->b"}}]}}"#
+            ),
+            "a mermaid diagram's nodes sit under its untitled sub-diagram"
+        );
+    }
+    #[test]
+    fn a_stop_cut_leaving_one_member_keeps_an_authored_diagram_s_card_and_no_loose_one_s() {
+        let kept = |source: &str, keep: &[&str]| {
+            let Record::Begin(header) =
+                parse_record(br#"{"begin":{"v":1,"scene":"cut","surface":"overlay","alt":""}}"#)
+                    .expect("header")
+            else {
+                panic!("begin");
+            };
+            let mut scene = SceneState::begin(header).expect("scene");
+            let mut budget = GlobalBudget::default();
+            let before = LayoutState::new(&scene);
+            let step = picture(&mut scene, &mut budget, &before, source);
+            let revealed = Bounded::new(
+                keep.iter()
+                    .map(|id| {
+                        step.after
+                            .handle(&(*id).to_owned().try_into().expect("id"))
+                            .expect("handle")
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .expect("cut");
+            scene
+                .stop(
+                    &StopCut {
+                        activated: 1,
+                        revealed,
+                    },
+                    &mut budget,
+                )
+                .expect("stop");
+            step.after.cut(&scene).expect("cut").standalone_diagram()
+        };
+        assert!(
+            kept(
+                r#"{"step":{"id":"one","put":[{"diagram":{"id":"d"}},{"node":{"id":"a","in":"d","label":"A"}},{"node":{"id":"b","in":"d","label":"B"}}]}}"#,
+                &["d", "a"]
+            ),
+            "a root diagram with one member left is still a standalone diagram"
+        );
+        assert!(
+            !kept(
+                r#"{"step":{"id":"one","put":[{"node":{"id":"a","label":"A"}},{"node":{"id":"b","label":"B"}}]}}"#,
+                &["a"]
+            ),
+            "one loose node left of a container-less diagram is not a diagram"
+        );
     }
     #[test]
     fn recovery_preserves_the_hidden_state_used_by_the_next_glide() {

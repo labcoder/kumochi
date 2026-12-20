@@ -17,6 +17,7 @@ use kumochi_scene::{
     layout::{LayoutState, SceneRecovery},
     limits::MAX_RESIDENT_BYTES,
     record::Surface,
+    theme::Theme,
 };
 
 use super::{
@@ -38,6 +39,8 @@ pub enum PreviewRefused {
 pub(super) struct Preview {
     pub(super) request: u32,
     pub(super) scene: SceneId,
+    /// The palette its still is replayed and painted in, from the request.
+    pub(super) theme: Arc<Theme>,
     /// The replay out, until its answer.
     job: Option<(u64, Arc<AtomicBool>)>,
     pub(super) shown: Option<Shown>,
@@ -58,7 +61,7 @@ pub(super) fn restage_preview(preview: Option<&mut Preview>, stage: Rect, frames
         return;
     };
     shown.view.set_stage(stage);
-    frames.reposition(preview.scene, &shown.view);
+    frames.reposition(preview.scene, &shown.view, &preview.theme);
 }
 
 impl Presenter {
@@ -83,6 +86,7 @@ impl Presenter {
         self.preview = Some(Preview {
             request: stored.request,
             scene: stored.key.scene,
+            theme: Arc::clone(&self.theme),
             job: Some((id, Arc::clone(&cancel))),
             shown: None,
         });

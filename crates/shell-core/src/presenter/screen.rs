@@ -159,7 +159,7 @@ impl Presenter {
             let mut frames = self.frames.borrow_mut();
             for (id, scene) in self.scenes.iter_mut().filter(|(_, scene)| scene.screen) {
                 placed &= scene.view.set_screen(scene.state.view().header(), display);
-                frames.reposition(*id, &scene.view);
+                frames.reposition(*id, &scene.view, &scene.theme);
             }
         }
         if !placed {

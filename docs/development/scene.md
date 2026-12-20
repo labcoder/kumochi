@@ -136,6 +136,13 @@ staged, nonempty 2D view's card; screen scenes, inline views and 3D views have n
 A frozen picture hands its card over on the successor's first nonempty sample, not its
 paint receipt.
 
+A standalone diagram is backed by its card: `LayoutState::standalone_diagram` is true when a
+painted object's topmost ancestor is a diagram (so a member of a nested diagram, or of the
+untitled sub-diagram a Mermaid source compiles to, belongs to the root), or when at least two
+root objects are nodes or edges. Freeform artwork, one loose object, screen marks and inline
+views get no backing. The card fades with the diagram's own ink, never with unrelated art
+listed beside it.
+
 The remaining 64× composed-scale envelope can lower the scale cap. `SceneView` retains
 the placement independently of its animation clock;
 activation, step installation, Stop, recovery and stage changes all install it before
@@ -157,8 +164,9 @@ split, even when a drawn card's origin and width can't encode the exact edge. La
 compares edges in drawing coordinates and rounds the installed card inward where needed.
 The view keeps the unrounded edges, drawn card and transform together.
 If none fits, the drawing is centered on the whole stage and can
-overlap older cards. The presenter never shrinks the new drawing or moves an older one
-to make room. Recovery and stage changes place up to four drawings in scene order.
+overlap older cards; its backing is then left out when it would draw over an older
+picture's card, so a forced overlap never hides the older drawing. The presenter never
+shrinks the new drawing or moves an older one to make room. Recovery and stage changes place up to four drawings in scene order.
 An edit rechecks every newer kept drawing. Before painting, the presenter rechecks survivors
 if the set of cards selected to draw changes. A drawing with no ink yet, or a successor hidden
 by a replacement, reserves no space until it appears. An already selected card reserves
@@ -248,10 +256,18 @@ semantic admission still refuses them.
   a 1 px white edge each side, the same in both palettes) wholly outside the target's padded
   box: 4 px out for a box, with corners of 6, and for a ring, with corners of `RING_RADIUS` (12),
   and 6 px out with corners of 8 for a spotlight. When another marked box is nearer than
-  that, the padding shrinks first and then the corner radius, never the other way, so two
-  outlines meet at most: each stays within half the larger axis gap to the next mark. The
-  two-tone stroke, 4 px, is the floor: below 8 px apart, outlines can overlap. Its inner edge is grown by `r(1 − 1/√2)` for a corner radius `r`, so the corner
-  arc clears the padded corner. A ring round a small thing and a box round a wide, short one get
+  that, each outline reserves one physical pixel of page on its side of the midpoint of
+  the larger axis gap. Padding shrinks first, then the corners, then the white edges
+  down to one physical pixel each, never thinning the coloured stroke. The stamp's DPI
+  converts physical clearance to canvas units on the less magnified axis. The reserve
+  tapers away over the last pixel above a 1× outline plus half a pixel of corner growth.
+  If the strokes and edges alone fill the gap they can still meet or overlap; the targets
+  never move. The inner edge grows by `r(1 − 1/√2)` beyond the padding for a corner
+  radius `r`. Keep at least one flattening tolerance of padding at the charged screen
+  scale, even for a smaller explicit pad. Where less fits, use all the remaining room
+  and cap `r` at three times the space left inside the stroke: the middle chord of a
+  three-piece quarter turn needs `r(1 − cos(15°)/√2)` of clearance, slightly more than the
+  ideal arc. A ring round a small thing and a box round a wide, short one get
   round ends. An underline is the same two-tone bar 2 px below the thing, as wide as it. A
   marker is the one mark over its thing, by design: `#6B5CF0` at `MAX_MARKER_OPACITY` (28%)
   over the thing plus 2 px, corners 3, with no edge. A spotlight dims the rest with `#0B0B10` at
@@ -271,7 +287,11 @@ semantic admission still refuses them.
   A shown label runs a one-logical-pixel leader from its rounded border to the target's
   visible border, the bounds of the mark drawn on it or of the referenced object, and to its
   padded box only when nothing is drawn around it: a label-to-field pointer, not a link
-  between two fields. A label flush with what it names may draw no leader. A reference to a
+  between two fields. A square leader whose ends both lie on straight edges is centred on a
+  logical pixel centre, so it covers one pixel column or row instead of two half-covered ones;
+  diagonal, corner and field-stopped leaders keep their points. A leader that only grazes its
+  field before snapping is not re-checked against the field afterwards (`shortcut:` in
+  `leader_for`). A label flush with what it names may draw no leader. A reference to a
   mark that hangs off one side of its field, an underline or arrow, stops at the field's near
   edge when the line would cross it. For a matching pair, give both callouts the same short text rather
   than trying to draw between them. Labels are laid out after the other marks of their step,
@@ -1701,8 +1721,26 @@ crossing an intermediate sibling node bow over the chain, and parallel links bet
 the same node pair (including opposite directions) alternate on opposite sides when
 at least one has a label. The midpoint offset starts at half the node's perpendicular
 extent plus 12 pixels; further parallel lanes use multiples of that offset, in wire-id
-order. Endpoints stay anchored and arrowheads follow the bowed tangent. The former
-144-pixel skipped-link gap is unnecessary and removed; existing nodes still never reflow.
+order. Arrowheads follow the final sampled tangent. The former 144-pixel skipped-link
+gap is unnecessary and removed; existing nodes still never reflow.
+
+Two opposing bowed links can split their ports only if neither node has another
+incident link. The links and nodes must share a parent and have identity local
+transforms at rest. Their cached ports must still meet the centres of aligned,
+facing box sides at least one rank gap apart. Measure the gap between the actual
+faces; projection may round by one floating-point step along the flow axis.
+
+Both ends move toward their lane by a quarter of the shorter straight side
+(excluding corner radii), capped at 18 local pixels. Add the offset times
+`(1 − 2t)²` to each original sample. This reduces the bow by the offset and
+keeps the midpoint exact even at fractional coordinates. The end segments mirror
+one another, so one sampled tangent gives the head's reach along and across
+the flow. If the offset is less than 8 pixels, a wing would reach a frame
+border, or the head's bounds
+would overlap either measured midpoint chip, both links keep the original ports.
+Only the painted curve moves, never the cached anchors. Adding a delayed return
+can therefore change the existing stroke at activation, before the return appears.
+
 Self-links use a right-to-bottom quadratic outside their own node rather than a
 degenerate point under its text. The control point starts one node-size beyond
 its maximum corner and 24 pixels downward, widening further when needed to keep
@@ -1741,8 +1779,25 @@ the curve midpoint, then tries alternating earlier/later quarter-segment samples
 of its own curve until its world-space bounds avoid node bounds, group-title ink,
 the four border strips of titled frames and the chips already placed. Occupied
 rectangles grow by 4 world pixels, so adjacent chips have a visible gap. The frame
-interior is not an obstacle. This placement moves labels, not the underlying routes.
-This includes parent and resting model transforms, and runs again after updates
+interior is not an obstacle. A split edge's chip prefers a free sample that misses
+its filled head bounds, even if Stop froze the curve and removed an endpoint.
+For a live split, it also checks the opposite arrow in their shared local space.
+
+If no split sample clears the obstacles, earlier chips and both heads, try
+the original pair of arcs. A least-overlap sample or blocked midpoint is not
+a clear placement just because it misses the heads.
+
+Before committing a clear nudge for the first of two consecutive labels, check
+that its partner still has a clear sample with that nudge in place. If it
+doesn't, try both original arcs against the same obstacles. If another label
+ranks between the two, prefer the original ports for a clear first nudge
+rather than reserving the later chip's place. Every label still takes its turn
+in global priority order.
+
+Switch only for a free, head-clear placement without changing the pair's
+envelope with its nodes or moving an earlier chip. A chip still at its exact
+midpoint can keep that place on either route. No second layout pass is needed.
+Placement includes parent and resting model transforms, and runs again after updates
 or removals without retaining a second label cache. The quarter-segment table's
 array length is tied to its subdivision count at compile time, and the procedural
 piece count must be positive and even. When no sample clears everything, the chip

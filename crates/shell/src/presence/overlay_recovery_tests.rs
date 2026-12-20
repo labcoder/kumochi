@@ -848,13 +848,15 @@ fn episode(outer: &mut gpui_kit::TestAppContext, case: Case) {
     // SceneView's inline card placement adds 104 bytes to the existing deferred release.
     // Each held motion Frame's stable screen scale adds 8 bytes (no allocation): one Frame in
     // A, C and E, five in B and D.
+    // Each deferred Slot's inline backing and card fields add 48 bytes; FrameItem's buffer is
+    // allocated before measurement. One slot in A, C and E; control refusal adds four in B and D.
     #[cfg(windows)]
     let bound = match case {
         // No case opens a host: a closed one is replaced only by the next show.
-        Case::A => [150, 46_348, 21, 8_576],
-        Case::B => [159, 46_476, 30, 8_712],
-        Case::C | Case::E => [149, 46_316, 65, 19_538],
-        Case::D => [162, 47_540, 33, 9_776],
+        Case::A => [150, 46_396, 21, 8_624],
+        Case::B => [159, 46_716, 30, 8_952],
+        Case::C | Case::E => [149, 46_364, 65, 19_586],
+        Case::D => [162, 47_780, 33, 10_016],
     };
     #[cfg(windows)]
     assert!(

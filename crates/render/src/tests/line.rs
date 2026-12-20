@@ -159,10 +159,8 @@ mod device {
     };
 
     const BUDGET: u64 = 64 * 1024 * 1024;
-    /// A device's charge at open, worked by hand: 6,001 records of 64 bytes, and the line's slot
-    /// of an edge and a core, each 19 vertices of 28 bytes and 60 indices of 4 a point for 2,048
-    /// points, and 2 pieces of 32.
-    const OPEN: u64 = 6_001 * 64 + 2 * 19 * 2_048 * 28 + 2 * 60 * 2_048 * 4 + 2 * 32;
+    /// A device's charge at open, worked by hand once in `tests::gpu`.
+    const OPEN: u64 = super::super::gpu::OPEN_BYTES;
     const BLUE: [u8; 4] = [0xFF, 0x00, 0x00, 0xFF];
     /// The core's pink, 0xFF1493, as `[B, G, R, A]`.
     const PINK: [u8; 4] = [0x93, 0x14, 0xFF, 0xFF];
@@ -202,7 +200,7 @@ mod device {
         let blue = gpu.upload(&mesh, None).expect("it uploads");
         let mut buf = FrameBuf::new();
         for (scene, built) in [(1, &red), (2, &blue)] {
-            let listed = buf.picture(SceneId(scene), built.geometry(), None, None, |list| {
+            let listed = buf.picture(SceneId(scene), built.geometry(), None, None, None, |list| {
                 list.push(filler(0, 0, 1))
             });
             assert_eq!(listed, Ok(true));
@@ -283,7 +281,7 @@ mod device {
     ) {
         let mut buf = rig.lease();
         for (scene, view) in (1..).zip(views) {
-            let listed = buf.picture(SceneId(scene), view.id(), None, None, |list| {
+            let listed = buf.picture(SceneId(scene), view.id(), None, None, None, |list| {
                 list.push(filler_for(view, 0))
             });
             assert_eq!(listed, Ok(true));

@@ -4,7 +4,7 @@
 
 use std::{fmt, time::Instant};
 
-use kumochi_protocol::message::SceneId;
+use kumochi_protocol::message::{MAX_VISIBLE_SCENES, SceneId};
 
 use super::{Color, Failure, GeometryId, index, push};
 use crate::limits::{PICTURES, RECORDS, ROUND_POINTS, ROUND_WIDTH, STAGE_RECORDS, UPLOADED};
@@ -59,6 +59,11 @@ pub struct Picture {
     /// Its first record's place in the frame.
     pub(super) first: u32,
     count: u32,
+    /// The backing card drawn under it, with the opacity its visible ink earns.
+    pub(crate) backing: Option<Card>,
+    /// The card it was placed in, backed or not, as origin and size: a later plate must not
+    /// draw over it.
+    pub(crate) card: Option<[f32; 4]>,
 }
 
 /// A swap in waiting: the replaced pictures stay until the successor is drawn, or until the
@@ -153,6 +158,36 @@ impl fmt::Debug for LineBuf {
     }
 }
 
+/// A picture's card: the rect it was placed in, and the plate drawn under it when backed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Carded {
+    /// The card the picture was placed in, backed or not, as origin and size: a later plate
+    /// must not draw over it.
+    pub card: [f32; 4],
+    /// The plate under it, faded with the most visible ink its diagram has.
+    pub backing: Option<Card>,
+}
+
+/// One backing card, in stage logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Card {
+    /// Origin and size.
+    pub rect: [f32; 4],
+    /// Corner radius, clamped to half the shorter side as painted.
+    pub radius: f32,
+    /// Corner arc segments at `radius`, from the scene's tolerance. The clamp above can only
+    /// lower the radius, which lowers the count, so this never under-samples.
+    pub segments: u32,
+    /// Fill colour.
+    pub color: Color,
+}
+
+/// Whether two cards overlap, edges that only touch aside: the scene rects' own test, kept
+/// here because the stage names no scene.
+pub(crate) fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+}
+
 /// One frame's pictures and records, the swap it waits on and the hold's line, reserved once.
 pub struct FrameBuf {
     pictures: Vec<Picture>,
@@ -218,6 +253,45 @@ impl FrameBuf {
         &self.pictures
     }
 
+    /// The backing cards of these pictures, in their order: what the stage's slot must hold
+    /// while this list draws.
+    pub(crate) fn backings(&self) -> [Option<Card>; MAX_VISIBLE_SCENES] {
+        let mut cards = [None; MAX_VISIBLE_SCENES];
+        for (place, backing) in cards
+            .iter_mut()
+            .zip(self.pictures.iter().filter_map(|picture| picture.backing))
+        {
+            *place = Some(backing);
+        }
+        cards
+    }
+
+    /// Whether picture `at`'s plate draws: it has one, and no earlier picture that draws ink
+    /// has a card it would cover. A placement that could not make room overlaps an older
+    /// drawing, but the newer plate must not hide what it overlapped.
+    pub(crate) fn plate_draws(&self, picture: &Picture) -> bool {
+        let Some(at) = self
+            .pictures
+            .iter()
+            .position(|listed| listed.first == picture.first)
+        else {
+            return false;
+        };
+        if picture.backing.is_none() {
+            return false;
+        }
+        let Some(card) = picture.card else {
+            return false;
+        };
+        !self.pictures[..at].iter().any(|older| {
+            older.card.is_some_and(|older| overlaps(older, card))
+                && self
+                    .records(older)
+                    .iter()
+                    .any(|record| record.opacity > 0.0 && record.draw.is_finite())
+        })
+    }
+
     /// A listed picture's records, in paint order.
     pub fn records(&self, picture: &Picture) -> &[Record] {
         let start = usize::try_from(picture.first).unwrap_or(usize::MAX);
@@ -245,48 +319,42 @@ impl FrameBuf {
     }
 
     /// Appends a picture's records with `write`, and lists the picture under `hold` if it wrote
-    /// any. On an error, nothing `write` appended stays.
+    /// any. On an error, nothing `write` appended stays and no picture is listed.
     pub(crate) fn picture(
         &mut self,
         scene: SceneId,
         geometry: GeometryId,
         hold: Option<Instant>,
+        card: Option<Carded>,
         screen: Option<f32>,
         write: impl FnOnce(&mut Records<'_>) -> Result<(), Failure>,
     ) -> Result<bool, Failure> {
         let start = self.records.len();
-        let written = self.write_picture(scene, geometry, hold, screen, start, write);
-        if written.is_err() {
+        let [most_pictures, most_records] = self.most;
+        let listed = write(&mut Records(&mut self.records, most_records))
+            .map(|()| self.records.len() - start)
+            .and_then(|count| {
+                if count == 0 {
+                    return Ok(false);
+                }
+                let (backing, card) =
+                    card.map_or((None, None), |card| (card.backing, Some(card.card)));
+                let picture = Picture {
+                    scene,
+                    geometry,
+                    hold,
+                    screen,
+                    first: index(start)?,
+                    count: index(count)?,
+                    backing,
+                    card,
+                };
+                push(&mut self.pictures, most_pictures, picture).map(|()| true)
+            });
+        if listed.is_err() {
             self.records.truncate(start);
         }
-        written
-    }
-
-    fn write_picture(
-        &mut self,
-        scene: SceneId,
-        geometry: GeometryId,
-        hold: Option<Instant>,
-        screen: Option<f32>,
-        start: usize,
-        write: impl FnOnce(&mut Records<'_>) -> Result<(), Failure>,
-    ) -> Result<bool, Failure> {
-        let [most_pictures, most_records] = self.most;
-        write(&mut Records(&mut self.records, most_records))?;
-        let count = self.records.len() - start;
-        if count == 0 {
-            return Ok(false);
-        }
-        let picture = Picture {
-            scene,
-            geometry,
-            hold,
-            screen,
-            first: index(start)?,
-            count: index(count)?,
-        };
-        push(&mut self.pictures, most_pictures, picture)?;
-        Ok(true)
+        listed
     }
 }
 
@@ -361,6 +429,12 @@ impl FrameBuf {
             self.records.as_ptr().addr(),
             self.records.capacity(),
         ]
+    }
+
+    /// The records it holds, a refused picture's included if they were not rolled back.
+    #[cfg(test)]
+    pub(crate) fn record_count(&self) -> usize {
+        self.records.len()
     }
 
     /// Fills the records with copies of `record` up to `len`, as if earlier pictures held them.

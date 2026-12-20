@@ -78,6 +78,7 @@ use kumochi_scene::{
 use activation::Activation;
 use admit::{Held, Lane};
 pub use paint::{Drawn, Frames, PaintTicket, Sample, SceneCache, Stage};
+pub use placement::{BACKING_RADIUS, Backing};
 pub use prepare::{AdmitJob, Completion, PrepareJob, RecoveryJob};
 pub use preview::PreviewRefused;
 use recovery::Phase;

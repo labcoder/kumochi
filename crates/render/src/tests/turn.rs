@@ -168,7 +168,7 @@ impl Rig {
     /// Queues a frame listing one picture for `host`.
     fn submit(&self, host: HostId, input: Option<BatchLease>) -> SubmissionId {
         let mut buf = FrameLease::new(self.renderer);
-        let listed = buf.picture(SceneId(1), GeometryId(1), None, None, |list| {
+        let listed = buf.picture(SceneId(1), GeometryId(1), None, None, None, |list| {
             list.push(filler(0, 0, 3))
         });
         assert_eq!(listed, Ok(true));
@@ -184,7 +184,7 @@ impl Rig {
     ) -> SubmissionId {
         let mut buf = FrameLease::new(self.renderer);
         for &(scene, view, hold) in pictures {
-            let listed = buf.picture(SceneId(scene), view.id(), hold, None, |list| {
+            let listed = buf.picture(SceneId(scene), view.id(), hold, None, None, |list| {
                 list.push(super::filler_for(view, 0))
             });
             assert_eq!(listed, Ok(true));
@@ -1522,6 +1522,13 @@ fn the_last_host_s_retire_drops_its_device_and_the_next_open_draws_on_a_new_one(
     redraws(&mut rig);
 }
 
+#[test]
+fn a_new_stage_reserves_a_picture_mesh_and_a_bounded_card_mesh() {
+    let rig = rig();
+    assert_eq!(rig.stage.mesh_reserved(), crate::Mesh::BYTES);
+    assert_eq!(rig.stage.plates_reserved(), crate::Mesh::CARDS_BYTES);
+}
+
 #[cfg(windows)]
 #[test]
 fn the_last_host_s_retire_gives_back_the_mesh_and_the_label_raster_and_the_next_open_remakes_them()
@@ -1529,6 +1536,7 @@ fn the_last_host_s_retire_gives_back_the_mesh_and_the_label_raster_and_the_next_
     let holds = |rig: &mut Rig| {
         (
             rig.stage.mesh_reserved(),
+            rig.stage.plates_reserved(),
             rig.stage.label_page().1.is_some(),
         )
     };
@@ -1537,7 +1545,7 @@ fn the_last_host_s_retire_gives_back_the_mesh_and_the_label_raster_and_the_next_
     let labelled = super::cache(3, 1, &[super::label("a")]);
     rig.list(host, &[(3, &labelled, None)], Some(rig.batch(&[&labelled])));
     settle(&mut rig);
-    let held = (Mesh::BYTES, true);
+    let held = (Mesh::BYTES, Mesh::CARDS_BYTES, true);
     assert_eq!(
         (answers(&rig.reports()), holds(&mut rig)),
         (presented.clone(), held),
@@ -1556,7 +1564,7 @@ fn the_last_host_s_retire_gives_back_the_mesh_and_the_label_raster_and_the_next_
     };
     assert_eq!(
         (rig.reports(), holds(&mut rig)),
-        (vec![retired], (size_of::<Mesh>(), false)),
+        (vec![retired], (size_of::<Mesh>(), size_of::<Mesh>(), false)),
         "a stage with no host holds neither"
     );
     let (next, _) = open(&mut rig);

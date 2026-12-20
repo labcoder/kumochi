@@ -4,14 +4,46 @@ use std::ops::Bound::{Excluded, Unbounded};
 use kumochi_protocol::message::{MAX_VISIBLE_SCENES, SceneId};
 use kumochi_scene::{
     Begin, SceneView,
+    display::Paint,
     geom::Rect,
     layout::{CardBand, CardRect, LayoutState, SurfaceGeometry},
     record::{Others, ScreenDisplay, Surface},
+    theme::Theme,
 };
 
 use super::{Frames, Presenter, paint::Slot, preview::restage_preview};
 
 type Obstacle = (CardRect, CardBand);
+
+/// A drawing's backing: the card [`LayoutState::place_in_band`] fits for it, and the paint
+/// that fills it, in stage logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Backing {
+    /// The card rect, the placed extent plus [`kumochi_scene::layout::CARD_PAD`] each side.
+    pub card: CardRect,
+    /// Its fill: the drawing palette's surface at [`BACKING_OPACITY`].
+    pub paint: Paint,
+    /// Its corner radius.
+    pub radius: f32,
+}
+
+/// A backing card's corner radius, in stage logical pixels [designer's number].
+pub const BACKING_RADIUS: f32 = 12.0;
+/// The backing's fill opacity: the surface, light enough to read ink over any desktop.
+const BACKING_OPACITY: f32 = 0.92;
+
+impl Backing {
+    /// The backing of `view` in `theme`, or none when it isn't a standalone diagram. The card is
+    /// the one [`SceneView::card`] gives, so the backing and the ink share one fit.
+    pub(super) fn of(view: &SceneView, theme: &Theme) -> Option<Self> {
+        let card = view.card()?;
+        view.layout().standalone_diagram().then_some(Self {
+            card,
+            paint: Paint::from(theme.surface).faded(BACKING_OPACITY),
+            radius: BACKING_RADIUS,
+        })
+    }
+}
 
 /// A scene's view at rest, placed where its surface goes: an ordinary scene in the host's
 /// stage, a screen scene on the overlay's display. Whether a screen scene could be placed is
@@ -207,13 +239,14 @@ impl Presenter {
             else {
                 continue;
             };
+            let theme = std::sync::Arc::clone(&scene.theme);
             let view = &mut self
                 .scenes
                 .get_mut(&peer)
                 .expect("the peer was just read")
                 .view;
             if view.set_band(stage, band) {
-                self.frames.borrow_mut().reposition(peer, view);
+                self.frames.borrow_mut().reposition(peer, view, &theme);
             }
         }
     }
@@ -281,7 +314,7 @@ impl Presenter {
             }) {
                 older[index] = scene.view.card_geometry();
             }
-            frames.reposition(*id, &scene.view);
+            frames.reposition(*id, &scene.view, &scene.theme);
         }
         true
     }

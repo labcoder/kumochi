@@ -4,12 +4,15 @@ use super::{
     commit, controls, data, described, header, kept, live, ms, only_job, painted_rects, presenter,
     recovering, recovery, rect, snapshot, step,
 };
+use crate::presenter::BACKING_RADIUS;
 use kumochi_protocol::message::{ControlToBrain, DataToShell, MAX_VISIBLE_SCENES, SceneId};
 use kumochi_scene::{
     Frame, WireId,
+    display::Paint,
     geom::{Affine, Rect, Vec2},
     layout::CardRect,
     record::Others,
+    theme::Theme,
 };
 
 fn stage() -> Rect {
@@ -629,12 +632,90 @@ fn draw(
     activate_step(presenter, id, 0, picture, now);
 }
 
+/// Begins and activates a drawing with a declared canvas holding one diagram of two nodes.
+fn draw_diagram(presenter: &mut Presenter, id: SceneId, others: Others, now: std::time::Instant) {
+    let mut header = header();
+    header.begin.scene = WireId::try_from(format!("s{}", id.0)).expect("scene name");
+    header.begin.others = others;
+    header.begin.size = Some([520.0, 320.0].map(|axis| axis.try_into().expect("canvas axis")));
+    data(
+        presenter,
+        DataToShell::SceneBegin { scene: id, header },
+        now,
+    )
+    .expect("begin");
+    let picture = step(
+        r#"{"step":{"id":"d","put":[
+            {"diagram":{"id":"d"}},
+            {"node":{"id":"a","in":"d","label":"A"}},
+            {"node":{"id":"b","in":"d","label":"B"}},
+            {"edge":{"id":"e","in":"d","from":"a","to":"b"}}
+        ]}}"#,
+    );
+    activate_step(presenter, id, 0, picture, now);
+}
+
+/// Begins and activates a drawing holding one loose node.
+fn draw_node(presenter: &mut Presenter, id: SceneId, others: Others, now: std::time::Instant) {
+    let mut header = header();
+    header.begin.scene = WireId::try_from(format!("s{}", id.0)).expect("scene name");
+    header.begin.others = others;
+    data(
+        presenter,
+        DataToShell::SceneBegin { scene: id, header },
+        now,
+    )
+    .expect("begin");
+    let picture = step(r#"{"step":{"id":"n","put":[{"node":{"id":"a","label":"A"}}]}}"#);
+    activate_step(presenter, id, 0, picture, now);
+}
+
 fn shown_cards(presenter: &mut Presenter) -> [Option<CardRect>; MAX_VISIBLE_SCENES] {
     presenter.sample(60_000);
     presenter.frames.borrow_mut().shown = true;
     let mut cards = [Some(CardRect(at(0.0, 0.0, 1.0, 1.0))); MAX_VISIBLE_SCENES];
     presenter.cards(&mut cards);
     cards
+}
+
+#[test]
+fn backings_back_a_standalone_diagram_and_nothing_else() {
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 1000.0, 400.0));
+    draw_diagram(&mut presenter, LIVE, Others::Clear, now);
+    draw(
+        &mut presenter,
+        SceneId(LIVE.0 + 1),
+        Others::Keep,
+        [200, 100],
+        now,
+    );
+    draw_node(&mut presenter, SceneId(LIVE.0 + 2), Others::Keep, now);
+    let cards = shown_cards(&mut presenter);
+    assert!(
+        cards[..3].iter().all(Option::is_some),
+        "every drawing reserves a card"
+    );
+    let frames = presenter.frames();
+    let frames = frames.borrow();
+    let backings = [LIVE, SceneId(LIVE.0 + 1), SceneId(LIVE.0 + 2)]
+        .map(|id| frames.backing(id).map(|backing| backing.card));
+    assert_eq!(
+        backings,
+        [cards[0], None, None],
+        "a diagram is backed; freeform art and one loose object are not"
+    );
+    let backing = frames.backing(LIVE).expect("the first diagram is backed");
+    assert_eq!(
+        backing.paint,
+        Paint::from(Theme::default().surface).faded(0.92)
+    );
+    assert_eq!(backing.radius, BACKING_RADIUS);
+    assert_eq!(
+        [LIVE, SceneId(LIVE.0 + 1), SceneId(LIVE.0 + 2)].map(|id| frames.card(id)),
+        [cards[0], cards[1], cards[2]],
+        "every placed picture hands its card to the stage, backed or not"
+    );
 }
 
 #[test]
@@ -938,6 +1019,32 @@ fn the_first_stage_places_an_already_shown_free_overlay_without_reactivation() {
         ]
     );
     assert_eq!(painted_rects(&presenter), [at(180.0, 70.0, 240.0, 160.0)]);
+}
+
+#[test]
+fn the_first_stage_backs_an_already_shown_diagram_without_reactivation() {
+    let (mut presenter, now) = live();
+    draw_diagram(&mut presenter, LIVE, Others::Clear, now);
+    presenter.sample(60_000);
+    assert_eq!(
+        presenter.frames.borrow().backing(LIVE),
+        None,
+        "a free overlay has no card to back"
+    );
+    presenter.set_stage(at(0.0, 0.0, 600.0, 300.0));
+    let backing = presenter
+        .frames
+        .borrow()
+        .backing(LIVE)
+        .expect("the first stage resolves the card the sample could not");
+    let mut cards = [None; MAX_VISIBLE_SCENES];
+    presenter.frames.borrow_mut().shown = true;
+    presenter.cards(&mut cards);
+    assert_eq!(
+        Some(backing.card),
+        cards[0],
+        "the card is the picture's own"
+    );
 }
 
 fn pending_keep(

@@ -56,9 +56,10 @@ pub fn prepare(
         measure,
         cancel,
         scales: &ticket.path_scales,
-        screen: ticket.screen.map(|unit| super::screen::Screen {
+        screen: ticket.screen.map(|(unit, dpi)| super::screen::Screen {
             step: ticket.run.id.clone(),
             unit,
+            pixel: unit * 96.0 / f32::from(dpi.get()),
             marked: ticket
                 .run
                 .put
@@ -360,9 +361,9 @@ pub fn prepare(
         }
     }
     after.hold_dropped_anchors(&before);
-    edges::route(&mut after, &build)?;
+    let labels = edges::route(&mut after, &build)?;
     update_group_bounds(&mut after);
-    edge_labels::separate(&mut after, &build)?;
+    edge_labels::separate(&mut after, &before, labels, &build)?;
     for ((id, property), motion) in motions {
         let object = after.objects.get_mut(&id).ok_or_else(invariant)?;
         Arc::make_mut(object.motion.get_or_insert_with(Arc::default)).insert(property, motion);

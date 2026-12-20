@@ -111,9 +111,10 @@ triangle, and reads `skip` flat from the triangle's first index:
   points: the stroke 2 units wider on each side, or the band grown 2 units each way, as a piece
   of `Layer::Halo` with the line's dash and reveal. A dashed halo's dash window reaches 2 units
   past each end of its ink's (the shader's `GROW`, from `limits::HALO`), so every dash end is
-  haloed, and at today's 6-on, 4-off dash the halo under a dashed line is unbroken (a const assert in `limits.rs` fails the build if a `DASH` change breaks that). All of an object's halos come first, ranged
-  with its first primitive, so no halo covers its own object's earlier ink: an arrow's head, a
-  shape's fill. A colour track fades a halo
+  haloed, and at today's 6-on, 4-off dash the halo under a dashed line is unbroken (a const assert in `limits.rs` fails the build if a `DASH` change breaks that). All of an object's halos are ranged
+  with its first primitive, and a draw issues every record's halo ranges before any record's
+  ink, so no halo covers its own object's or an earlier object's ink: an arrow's head, a shape's
+  fill, a node's border. A colour track fades a halo
   piece but never recolours it. Round lines take none. The scene charges a haloed line's
   segments and a haloed border's outline points twice, so the mesh's reservation, derived from
   its caps, holds both. A haloed item's text takes the same paint (see "Label halo" below).
@@ -178,10 +179,10 @@ platform module names (`platform::BACKEND`). Only the stage side names wgpu.
   release drops it when the device was at rest and otherwise forgets it and pins the device
   (below).
 - **Budget.** `Gpu` keeps a budget of requested resource bytes: the sizes its buffers and
-  textures ask wgpu for, not measured video memory. The record buffer, 6,001 records of 64
+  textures ask wgpu for, not measured video memory. The record buffer, 6,002 records of 64
   bytes, is the first charge: the most one of the stage's lists holds
-  (`limits::STAGE_RECORDS`), and the hold line's record. The line's slot comes with it,
-  3,162,176 bytes (below).
+  (`limits::STAGE_RECORDS`), the hold line's record and the backing's. The line's slot comes
+  with it, 3,162,176 bytes, and the backing's, 10,368 bytes (both below).
   An operation reserves its whole charge with checked arithmetic
   before it creates anything and creates inside validation and out-of-memory error scopes.
   wgpu holds a resource until the last submission that uses it, so a released charge waits for
@@ -226,7 +227,9 @@ platform module names (`platform::BACKEND`). Only the stage side names wgpu.
   slots (`limits::UPLOADED`): one per picture of a frame and one more for a geometry uploading
   in place of a shown one. So the mesh can build the next geometry while this one stays, and
   `Built::range` resolves a record as the mesh did when it was uploaded. A slot also keeps each
-  label's primitive, in order, so a record finds its labels. With every slot held,
+  primitive's halo index count, so the draw can issue every halo before any ink and leave the
+  halo prefixes out of the ink ranges, and each label's primitive, in order, so a record finds
+  its labels. With every slot held,
   an upload answers `Budget`. `Gpu::release_built` gives the slot back at once and the charge
   as above; one from another device is handed back unreleased, so its own device can still take
   it. A `Built` dropped instead keeps both for the device's life.
@@ -250,8 +253,12 @@ platform module names (`platform::BACKEND`). Only the stage side names wgpu.
   without labels, or opacity 0 or not finite) and pictures whose geometry wasn't given. A
   stroke-only picture at a reveal of 0 issues a draw and covers nothing. It is provisional, as a
   `Built` is: submitted with no error and no loss seen, not confirmed on the GPU, and never
-  presented. Text primitives keep their range boundaries and draw no triangles; their labels
-  are drawn as the next section says.
+  presented. Within a picture, every record's halo ranges are drawn first, then the records'
+  ink and labels, so a later object's halo stays under an earlier object's ink even when the
+  objects came in different batches. Each primitive's ink range starts after its own halo prefix,
+  so a halo is never drawn twice; neighbouring ink ranges with no halo between them coalesce.
+  Text primitives keep their range boundaries and draw no triangles; their labels are drawn as
+  the next section says.
 
 The fragment stage runs per sample. `along`, `reveal` and `weight` are interpolated at each of
 the four samples, so the end of a reveal or a dash inside a pixel covers part of it, as an edge
@@ -1619,8 +1626,54 @@ flowchart LR
   and a core, `LINE_VERTICES` and `LINE_INDICES` (2 × `ROUND_VERTICES`, 2 ×
   `ROUND_INDICES`) and 2 pieces, and charges them to the budget: 3,162,176 bytes. A
   `write_line` only queues writes of the used part, so nothing is created or charged per tick.
-  The line's record is the record buffer's last slot, an identity pose in target pixels, staged
-  with each present while the line draws. Points are in the target's pixels, not world units.
+  The line's record is the record buffer's second-to-last slot, an identity pose in target
+  pixels, staged with each present while the line draws. Points are in the target's pixels,
+  not world units.
+
+## The backing cards
+
+A standalone diagram's picture carries one card, drawn immediately under that picture, so its
+labels stay readable over whatever the overlay covers. It is no picture and no frame-wide
+overlay: it travels inside the picture's own entry.
+
+```mermaid
+flowchart LR
+  A["the sampled view + its scene's palette"] --> B["Slot backing"]
+  B --> C["record: Picture backing and card, faded with its visible ink"]
+  C --> D["Show carry / keep: with its picture, always"]
+  D --> E["present_list: the slot holds exactly the list's cards"]
+  E --> F["Mesh::hold_backing"]
+  F --> G["encode: a card's range before its picture, unless plate_draws keeps it out"]
+```
+
+- **Owner.** `LayoutState::standalone_diagram` (scene) is the only eligibility rule, and
+  `Backing::of` reads it with the view's own card and the palette of the scene the view
+  belongs to, so a look change never recolours a shown drawing's card. `Frames::sample`
+  resolves it into the picture's slot once a bound, from the live scene's palette, a frozen
+  picture's kept slot or the preview's request palette; `Frames::backing` is what the painter
+  reads, and `Frames::card` hands over the card every placed picture was given, backed or not.
+  `record` writes both into the `Picture` with the opacity the most visible diagram item
+  earns: none while every diagram item is still at zero, the backing's 0.92 as they come in,
+  and never more for unrelated art beside the diagram.
+- **Lifecycle.** `Show` carries, keeps, expires and drops a card exactly as it does its
+  picture's records: a cut, a swap deadline, a failed build or a hidden candidate cannot leave
+  an orphan card, because the card is part of what is retained or dropped.
+- **Stage.** `present_list` reconciles the device's slot with the exact list about to draw,
+  the shown list on a redraw or barrier included, before any image is taken: a changed set is
+  rebuilt in the mesh of its own, never the pictures', and an empty set only clears the
+  slot's length. A card the device can't take fails the present rather than drawing without it.
+  That mesh reserves only a card set (`Mesh::cards`, `BACKING_VERTICES`, `BACKING_INDICES`,
+  `BACKING_PIECES`, no range tables), and it is released with the picture mesh when the stage
+  goes cold and reserved again at the next open, so a host holds one bounded card scratch and
+  an idle stage holds none.
+- **GPU.** `Gpu::open` makes the slot's vertex, index and piece buffers at the caps of four
+  cards, `BACKING_VERTICES`, `BACKING_INDICES` and `BACKING_PIECES`, and charges them to the
+  budget: 10,368 bytes. `Gpu::stage_frame` stages the pictures' records, the line's record and
+  the backing's, the one path a draw and a present share, and `write_backing` keeps each card's
+  index range so `encode` draws a picture's card just under it. `FrameBuf::plate_draws` leaves a
+  card out when it would cover an earlier picture that draws ink: a placement that could not
+  make room overlaps it, and the newer plate must not hide what it overlapped. It reads the
+  composed list, so a picture the presenter kept for a swap still counts, carded or not.
 
 ## What is charged and what is fixed
 
@@ -1633,17 +1686,18 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 
 | Buffer | Sized for | Bytes |
 |---|---|---|
-| Three `FrameBuf`s | 4 pictures, 3,000 64-byte records (both passes of 1,500 objects) and a hold's line of 2,048 points | 3 × 208,736 |
+| Three `FrameBuf`s | 4 pictures, 3,000 64-byte records (both passes of 1,500 objects) and a hold's line of 2,048 points | 3 × 208,992 |
 | The painter's hold line | 2,048 points of 8 bytes | 16,384 |
-| The stage's two lists | 5 pictures and 6,000 records each, for its one host | 2 × 384,392 |
+| The stage's two lists | 5 pictures and 6,000 records each, for its one host | 2 × 384,712 |
 | One `BuildInput` batch | 4 views with their halo paint, 1,500 objects, 27,449 primitive headers, 42,048 points, 262,144 bytes of text | 2,038,188 |
-| One `Mesh` | 165,120 28-byte vertices, 376,896 indices, 47,602 16-byte pieces | 7,008,928 |
-| Five geometry slots' range tables | 27,450 primitive starts, 1,500 object starts and 4,096 label primitives each | 5 × 132,256 |
+| One `Mesh` | 165,120 28-byte vertices, 376,896 indices, 47,602 16-byte pieces, and its primitive, object and halo tables | 7,118,788 |
+| The backing cards' `Mesh` | 256 28-byte vertices, 768 indices, 4 16-byte pieces, no range tables | 10,920 |
+| Five geometry slots' range tables | 27,450 primitive starts, 1,500 object starts, 4,096 label primitives and 27,449 halo counts each | 5 × 242,076 |
 | lyon's working memory | an allowance, main's 2 MiB for the same tessellators | 2,097,152 |
 | One label `Sheet` | 4,096 36-byte placements | 147,544 |
 | The label page | 2,048 by 320 pixels, premultiplied BGRA | 2,621,440 |
 | The label raster's copy of one label | 1,600 UTF-16 units, its longest UTF-8 length | 3,200 |
-| Total | | 15,989,108 |
+| Total | | 16,660,396 |
 
 The range tables are reserved when a `Gpu` opens. The page and the label's copy are charged
 ahead of the label raster that reserves them. What the GPU's buffers and textures request is
@@ -1675,7 +1729,7 @@ lyon's tessellators grow their own working memory, which the mesh can't cap; the
 allowance.
 
 The whole is held under a 16 MiB ceiling (`limits::FIXED_CEILING_BYTES`, a proposal, checked
-when the crate compiles), which leaves 870,276 bytes. The label page is its largest single
+when the crate compiles), which leaves 116,820 bytes. The label page is its largest single
 term, and a second CPU copy of it doesn't fit, so the GPU upload reads the page where it is
 rastered. The label list's 4,096 is a reservation, not a capacity: the page fills first.
 
