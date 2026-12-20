@@ -1,3 +1,4 @@
+// Modified for Kumochi: preserve the last animation sample across retargets (docs/development/shell-nsh.md).
 use std::cell::Cell;
 
 use rustc_hash::FxHashMap;

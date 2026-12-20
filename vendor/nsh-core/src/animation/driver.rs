@@ -1,3 +1,4 @@
+// Modified for Kumochi: preserve the last animation sample across retargets (docs/development/shell-nsh.md).
 //! Animation drivers. All are closed-form functions of elapsed time, so the
 //! result does not depend on frame rate or dropped frames.
 
