@@ -251,7 +251,7 @@ impl Settings {
             .notice_slot
             .is_some_and(|slot| slot.same_setting(Slot::ShowScreen(on)))
         {
-            self.clear_notice();
+            self.clear_primary_notice();
         }
         self.show_screen_send_error =
             (!send(SettingsOp::SetShowScreen(on))).then_some(Text::SettingsUnavailable);

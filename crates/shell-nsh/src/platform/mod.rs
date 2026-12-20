@@ -177,6 +177,9 @@ use shell::{
 
 pub(crate) type NormalWindows = [Option<(WindowState, WindowRef)>; 2];
 
+pub(crate) type SetTaskbar =
+    fn(Option<shell::TaskbarAttempt>) -> kumochi_shell_core::settings::TaskbarApplication;
+
 /// The process's edges, which each system's backend answers: `main` starts, then the root runs.
 pub(crate) trait Host {
     /// The roles the pump may ask of this backend, one `Capability` per `Role`.
@@ -189,6 +192,10 @@ pub(crate) trait Host {
 
     const VOICE_MODELS: kumochi_shell_core::settings::VoiceModels =
         kumochi_shell_core::settings::VoiceModels::NONE;
+
+    /// The UI-thread setter, absent on hosts without an optional taskbar button.
+    /// With no attempt it removes the button at shutdown.
+    const SET_TASKBAR: Option<SetTaskbar> = None;
 
     /// What `start` admitted, which `main` holds for the process's life.
     type Held;
