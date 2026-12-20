@@ -3,7 +3,7 @@ use super::{
     Settings, SettingsOp, SettingsView, TaskbarChoice, Update, UserError, UserName,
 };
 use crate::strings::Text;
-use kumochi_protocol::message::ThreadId;
+use kumochi_protocol::message::{KumoRate, ThreadId};
 
 fn view() -> SettingsView {
     SettingsView {
@@ -204,6 +204,147 @@ fn taskbar_refusal_stays_failed_and_only_a_taskbar_success_clears_its_notice() {
     state.set_view(saved, Update::Answer);
     assert_eq!(state.taskbar_choice(), Some(TaskbarChoice::Shown));
     assert_eq!(state.notice(), None);
+}
+
+#[test]
+fn a_refused_taskbar_save_does_not_mark_the_dock_position_as_failed() {
+    let mut state = Settings::default();
+    state.set_view(view(), Update::Unsolicited);
+    assert_eq!(state.send_taskbar(TaskbarChoice::Shown, |_| true), Ok(true));
+    state.error(UserError::from(ErrorKey::SettingsRefused));
+    assert_eq!(state.dock_position_notice(), None);
+    assert_eq!(state.dock_notice(), Some(Text::DockError));
+    assert_eq!(state.taskbar_choice(), Some(TaskbarChoice::Hidden));
+}
+
+fn connected() -> Settings {
+    let mut state = Settings::default();
+    assert!(state.receive(Some(7), 7, view(), Update::Unsolicited));
+    state
+}
+
+fn refuse(state: &mut Settings, key: ErrorKey) {
+    state.error(key.into());
+    state.set_view(view(), Update::Answer);
+}
+
+#[test]
+fn a_refused_taskbar_save_keeps_the_global_dock_warning() {
+    let mut state = connected();
+    assert_eq!(state.send_taskbar(TaskbarChoice::Shown, |_| true), Ok(true));
+    refuse(&mut state, ErrorKey::SettingsRefused);
+    assert_eq!(state.dock_notice(), Some(Text::DockError));
+    assert_eq!(state.dock_position_notice(), None);
+    state.error(ErrorKey::RenewalUnconfirmed.into());
+    assert_eq!(state.dock_notice(), Some(Text::DockError));
+    state.clear_notice();
+    assert_eq!(state.taskbar_save_notice(), None);
+    assert_eq!(state.dock_notice(), None);
+    assert!(state.send_dock_position(DockPosition::BottomLeft, |_| true));
+    refuse(&mut state, ErrorKey::ConfigUnreadable);
+    assert_eq!(state.send_taskbar(TaskbarChoice::Shown, |_| true), Ok(true));
+    refuse(&mut state, ErrorKey::SettingsRefused);
+    assert_eq!(state.dock_position_notice(), Some(Text::DockError));
+    assert_eq!(
+        state.notice().map(UserError::key),
+        Some(ErrorKey::ConfigUnreadable)
+    );
+}
+
+#[test]
+fn a_taskbar_refusal_replaces_an_earlier_renewal_notice_but_not_the_account_reason() {
+    use super::Source;
+    use kumochi_protocol::message::Action;
+
+    let mut state = connected();
+    let renewal =
+        UserError::new(ErrorKey::RenewalUnconfirmed, vec![], vec![Action::SignIn]).unwrap();
+    state.link_error(&renewal, Source::Account);
+    assert_eq!(state.notice(), Some(&renewal));
+    assert_eq!(state.dock_notice(), Some(Text::DockBrainError));
+
+    assert_eq!(state.send_taskbar(TaskbarChoice::Shown, |_| true), Ok(true));
+    let refusal = UserError::from(ErrorKey::SettingsRefused);
+    state.link_error(&refusal, Source::Account);
+    state.set_view(view(), Update::Answer);
+    assert_eq!(state.accounts.error.as_ref(), Some(&renewal));
+    assert_eq!(state.taskbar_save_notice(), Some(&refusal));
+    assert_eq!(state.dock_position_notice(), None);
+    assert_eq!(
+        (state.notice(), state.dock_notice()),
+        (Some(&refusal), Some(Text::DockError))
+    );
+    assert!(!state.clear_renewal_notice());
+
+    assert_eq!(state.send_taskbar(TaskbarChoice::Shown, |_| true), Ok(true));
+    let mut saved = view();
+    saved.show_in_taskbar = true;
+    state.set_view(saved, Update::Answer);
+    assert_eq!(state.taskbar_save_notice(), None);
+    assert_eq!(state.notice(), None);
+    assert_eq!(state.dock_notice(), None);
+    assert_eq!(state.accounts.error.as_ref(), Some(&renewal));
+}
+
+#[test]
+fn a_rate_refusal_and_retry_leave_the_taskbar_reason_intact() {
+    let mut state = connected();
+    let rate = super::AppearanceChange::KumoRate(KumoRate::Uncapped);
+    assert_eq!(state.send_taskbar(TaskbarChoice::Shown, |_| true), Ok(true));
+    assert!(state.send_appearance(rate, |_| true));
+    refuse(&mut state, ErrorKey::ConfigUnreadable);
+    refuse(&mut state, ErrorKey::SettingsRefused);
+    let reason = UserError::from(ErrorKey::ConfigUnreadable);
+    assert_eq!(state.taskbar_save_notice(), Some(&reason));
+    assert!(state.appearance_not_saved().kumo_rate);
+    assert_eq!(state.dock_position_notice(), None);
+    assert!(state.send_appearance(rate, |_| true));
+    let mut saved = view();
+    saved.appearance.kumo_rate = KumoRate::Uncapped;
+    state.set_view(saved, Update::Answer);
+    assert!(!state.appearance_not_saved().kumo_rate);
+    assert_eq!(state.taskbar_save_notice(), Some(&reason));
+    assert_eq!(state.dock_notice(), Some(Text::DockError));
+}
+
+#[test]
+fn a_taskbar_refusal_and_retry_leave_the_rate_warning_intact() {
+    let mut state = connected();
+    let rate = super::AppearanceChange::KumoRate(KumoRate::Uncapped);
+    assert!(state.send_appearance(rate, |_| true));
+    assert_eq!(state.send_taskbar(TaskbarChoice::Shown, |_| true), Ok(true));
+    refuse(&mut state, ErrorKey::SettingsRefused);
+    refuse(&mut state, ErrorKey::ConfigUnreadable);
+    assert!(state.appearance_not_saved().kumo_rate);
+    assert_eq!(
+        state.taskbar_save_notice().map(UserError::key),
+        Some(ErrorKey::ConfigUnreadable)
+    );
+    assert_eq!(state.send_taskbar(TaskbarChoice::Shown, |_| true), Ok(true));
+    let mut saved = view();
+    saved.show_in_taskbar = true;
+    state.set_view(saved, Update::Answer);
+    assert_eq!(state.taskbar_save_notice(), None);
+    assert!(state.appearance_not_saved().kumo_rate);
+}
+
+#[test]
+fn a_refused_taskbar_save_keeps_the_show_screen_explanation() {
+    let mut state = connected();
+    assert!(state.send_show_screen(false, |_| true));
+    refuse(&mut state, ErrorKey::ConfigUnreadable);
+    assert_eq!(state.send_taskbar(TaskbarChoice::Shown, |_| true), Ok(true));
+    refuse(&mut state, ErrorKey::SettingsRefused);
+    assert_eq!(
+        state.show_screen_error().map(UserError::key),
+        Some(ErrorKey::ConfigUnreadable)
+    );
+    assert!(state.send_show_screen(false, |_| true));
+    assert_eq!(state.show_screen_error(), None);
+    assert_eq!(
+        state.taskbar_save_notice().map(UserError::key),
+        Some(ErrorKey::SettingsRefused)
+    );
 }
 
 #[test]

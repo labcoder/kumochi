@@ -453,16 +453,22 @@ under the same names. The Mac's app icon comes from its bundle (`CFBundleIconFil
 [mac-dev-bundle.md](mac-dev-bundle.md)), and its menu bar image is the tray's
 ([the tray](#the-tray)).
 
-**Optional taskbar button (not wired).** `platform/windows/taskbar.rs` owns a separate, unowned
+**Optional taskbar button.** `platform/windows/taskbar.rs` owns a separate, unowned
 zero-area popup with the app title and shared icon 1. NativeShell gives a zero-size declaration
 a normal window size. The adapter instead uses Win32 directly, without changing the dock, its
-proxy, the hidden host or the normal setup and pop-out windows. Nothing calls `set` yet.
+proxy, the hidden host or the normal setup and pop-out windows.
 
 Only the UI thread handles the popup. A show, Explorer restart or removal can deliver window
 messages before it returns. `WM_NCDESTROY` clears the matching handle without releasing the turn;
 failed removal retains a handle for cleanup, not for input. Activation and Close use the tray's
 Open and Quit requests, so the pump decides whether to restore Chat or ask before quitting.
-Window visibility alone doesn't prove that Explorer shows a button.
+The app queues a final removal on quit or restart, outside the optional retire barrier.
+A surviving popup handles Explorer's restart notice. The adapter reports the actual refresh
+failure or recovery under the show that owns that popup; General accepts it only for the matching
+attempt and confirmed choice on the current connection. An unconfirmed apply retries on the
+next accepted Settings snapshot, not immediately. A native refusal without a popup retries on
+the next confirmed change or new settings connection. Window visibility alone doesn't prove
+that Explorer shows a button.
 
 **Version resource.** `build.rs` also writes the executable's version resource: its
 `FileDescription` and `ProductName` are the edition's display name from the protocol's
@@ -655,7 +661,23 @@ tray's quit with its working-task question. The shared Settings picker projectio
 points. A custom point shows **Custom position** and describes its nearest preset without
 selecting it; only an explicit pick requests a save. The projection follows pending and refused
 saves through the existing Settings state. A `GeneralPress` carries a name's or the help box's
-text, so Settings presses aren't `Copy`, and its Debug prints only lengths. Show in the taskbar isn't drawn: NativeShell has no taskbar entry to show.
+text, so Settings presses aren't `Copy`, and its Debug prints only lengths.
+
+**Show in the taskbar** appears only on Windows, after Bar position.
+The switch displays the newest selection while saving, but the pump takes its native intent
+only from the current connection's confirmed setting. A UI-thread receipt settles only a still
+current attempt; a superseded receipt frees the slot for reconciliation, including a hide if the
+old show may have created a button. An Explorer refresh matching the waiting or settled show
+uses the same ownership check. A superseded show can't count as settled if the choice returns
+while erase blocks new work. On erase refusal the pump reconciles the confirmed choice; it
+doesn't retry an unchanged current refusal. A brain refusal belongs to that connection
+and confirmed choice. A change that could not be sent leaves the switch where it was and its
+warning stays with that displayed choice, even when an older save confirms it. An applicable save
+error and native failure can both show without rewriting preferences. General localizes these
+typed notices in the mounted row, not in the pump's screen projection. As for the quit warning,
+the switch's description keeps a polite caption mounted even when empty, so the first failure
+changes text the Windows backend already knows. The tray is independent.
+
 **Open when Windows starts**, **Open at login** on a Mac, is a switch over the system's own
 sign-in entry, its only record: nothing is saved beside it, so a choice the user made in Task
 Manager or System Settings is what the row reads. The row's label and its three lines are the

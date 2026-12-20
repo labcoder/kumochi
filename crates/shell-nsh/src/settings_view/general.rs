@@ -1,10 +1,10 @@
-//! Settings → General: the names, the language, the bar's position and Quit, as Paper lays them out.
+//! Settings → General: names, language, position, taskbar and Quit, as Paper lays them out.
 
 use std::fmt;
 
 use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
-use kumochi_protocol::message::{DockPosition, MAX_HELP_CHARS};
-use kumochi_shell_core::settings::{DockPositionPicker, Field, Settings as Prefs};
+use kumochi_protocol::message::{DockPosition, MAX_HELP_CHARS, UserError};
+use kumochi_shell_core::settings::{DockPositionPicker, Field, Settings as Prefs, TaskbarChoice};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
 use nsh_core::LiveRegion;
@@ -43,6 +43,38 @@ pub(crate) struct GeneralDisplay {
     pub(crate) quit_warning: Preference<bool>,
     pub(crate) quit_action: QuitAction,
     pub(crate) login: LoginDisplay,
+    pub(crate) taskbar: Option<TaskbarDisplay>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct TaskbarDisplay {
+    pub(crate) choice: Option<TaskbarChoice>,
+    pub(crate) notice: Option<Text>,
+    pub(crate) save_notice: Option<TaskbarSaveNotice>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum TaskbarSaveNotice {
+    Unsent(Text),
+    Refused(UserError),
+}
+
+impl TaskbarDisplay {
+    pub(crate) fn message(&self, strings: &Strings) -> Option<String> {
+        let notice = self.notice.map(|text| strings.get(text));
+        let save = self.save_notice.as_ref().map(|save| match save {
+            TaskbarSaveNotice::Unsent(text) => strings.get(*text),
+            TaskbarSaveNotice::Refused(error) => strings.error(error),
+        });
+        match (notice, save) {
+            (Some(mut notice), Some(save)) => {
+                notice.push('\n');
+                notice.push_str(&save);
+                Some(notice)
+            }
+            (notice, save) => notice.or(save),
+        }
+    }
 }
 
 /// The sign-in row: the system's entry as last read, the one read or change in flight, whether
@@ -124,7 +156,7 @@ impl GeneralDisplay {
             },
             position,
             nearest_position,
-            position_notice: prefs.dock_notice(),
+            position_notice: prefs.dock_position_notice(),
             quit_action,
             login: LoginDisplay::default(),
             quit_warning: Preference {
@@ -133,6 +165,7 @@ impl GeneralDisplay {
                 error: prefs.quit_warning_error().cloned(),
                 ..Preference::default()
             },
+            taskbar: None,
         }
     }
 
@@ -163,6 +196,7 @@ pub(crate) enum GeneralPress {
     Name(Field, NameInput),
     Help(HelpInput),
     Position(DockPosition),
+    Taskbar(TaskbarChoice),
     Quit,
     CancelQuit(Ticket),
     WarnOnWorkingQuit(bool),
@@ -207,6 +241,7 @@ impl fmt::Debug for GeneralPress {
             Self::Name(field, NameInput::Save) => write!(f, "Name({field:?}, Save)"),
             Self::Help(input) => write!(f, "Help({input:?})"),
             Self::Position(position) => write!(f, "Position({position:?})"),
+            Self::Taskbar(choice) => write!(f, "Taskbar({choice:?})"),
             Self::Quit => f.write_str("Quit"),
             Self::CancelQuit(_) => f.write_str("CancelQuit"),
             Self::WarnOnWorkingQuit(on) => write!(f, "WarnOnWorkingQuit({on})"),
@@ -241,6 +276,7 @@ pub(super) fn content(
     let quit = strings.with_app(Text::QuitApp);
     let cancel = strings.get(Text::SettingsCancelQuit);
     let offered = computed(move || screen.with(|s| s.general.quit_action));
+    let taskbar_press = press.clone();
     view()
         .child(title(strings.get(Text::General)))
         .child(name(screen, Field::Assistant, press.clone()))
@@ -248,6 +284,10 @@ pub(super) fn content(
         .child(help(screen, press.clone()))
         .child(language())
         .child(position(screen, press.clone()))
+        .child(when(
+            move || screen.with(|s| s.general.taskbar.is_some()),
+            move || taskbar(screen, taskbar_press.clone()),
+        ))
         .child(super::frame_rate(screen, appearance, save))
         .child(when(move || screen.with(|s| s.general.login.offered), {
             let press = press.clone();
@@ -467,6 +507,21 @@ fn open_at_login(
     })
 }
 
+fn live_status(message: impl Fn() -> Option<String> + 'static) -> impl IntoElement {
+    let status = computed(message);
+    view()
+        .accessibility_live_region(|| LiveRegion::Polite)
+        .overflow_hidden()
+        .h(move || {
+            if status.with(Option::is_some) {
+                Length::Auto
+            } else {
+                px(0.0).into()
+            }
+        })
+        .child(caption(move || status.get().unwrap_or_default()))
+}
+
 fn quit_warning(
     screen: Signal<Screen>,
     press: impl Fn(GeneralPress) + 'static,
@@ -476,22 +531,9 @@ fn quit_warning(
     let shown = computed(move || screen.with(|s| s.general.quit_warning.clone()));
     let unavailable =
         move || screen.with(|s| s.appearance_generation.is_none()) || shown.get().choice.is_none();
-    let status = computed(move || feedback(&shown.get()));
     let notes = view()
         .child(caption(strings.get(Text::SettingsWorkingQuitWarningHelp)))
-        .child(
-            view()
-                .accessibility_live_region(|| LiveRegion::Polite)
-                .overflow_hidden()
-                .h(move || {
-                    if status.with(Option::is_some) {
-                        Length::Auto
-                    } else {
-                        px(0.0).into()
-                    }
-                })
-                .child(caption(move || status.get().unwrap_or_default())),
-        );
+        .child(live_status(move || feedback(&shown.get())));
     row(label.clone(), notes, move |notes| {
         switch(
             label,
@@ -501,6 +543,33 @@ fn quit_warning(
                 if !unavailable() && !shown.get().pending {
                     press(GeneralPress::WarnOnWorkingQuit(on));
                 }
+            },
+        )
+        .accessibility_described_by(move || Option::<ElementTarget>::from(notes))
+    })
+}
+
+fn taskbar(screen: Signal<Screen>, press: impl Fn(GeneralPress) + 'static) -> impl IntoElement {
+    let strings = catalog();
+    let label = strings.get(Text::SettingsShowInTaskbar);
+    let display = computed(move || screen.with(|s| s.general.taskbar.clone()));
+    let choice = move || screen.with(|s| s.general.taskbar.as_ref().and_then(|state| state.choice));
+    let notes = view()
+        .child(caption(strings.get(Text::SettingsTaskbarHelp)))
+        .child(live_status(move || {
+            display.get().and_then(|state| state.message(&strings))
+        }));
+    row(label.clone(), notes, move |notes| {
+        switch(
+            label,
+            move || choice() == Some(TaskbarChoice::Shown),
+            move || choice().is_none(),
+            move |on| {
+                press(GeneralPress::Taskbar(if on {
+                    TaskbarChoice::Shown
+                } else {
+                    TaskbarChoice::Hidden
+                }));
             },
         )
         .accessibility_described_by(move || Option::<ElementTarget>::from(notes))
