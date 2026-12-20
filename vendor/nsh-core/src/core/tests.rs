@@ -26233,6 +26233,105 @@ mod components {
             assert!(pick.control().revoked() && pick.control().retired());
             assert!(ticket.start(&backend, || panic!()).is_none());
         }
+
+        thread_local! {
+            static HELD: std::cell::RefCell<Option<OwnedPath>> = const { std::cell::RefCell::new(None) };
+            static SEEN: std::cell::RefCell<Option<Poll<Result<Option<std::path::PathBuf>, String>>>> =
+                const { std::cell::RefCell::new(None) };
+        }
+
+        #[component]
+        fn PollingPickerWindow() -> impl IntoElement {
+            view().child(window().id("picker").content(|| {
+                WINDOW.set(Some(current_window()));
+                crate::element::cleanup(|| {
+                    if let Some(mut pick) = HELD.take() {
+                        SEEN.set(Some(poll_once(&mut pick)));
+                    }
+                });
+                text("Picker")
+            }))
+        }
+
+        #[test]
+        fn a_disposing_window_yields_no_choice_to_its_own_cleanup() {
+            let mut c = core();
+            c.set_environment(crate::element::Environment {
+                os: crate::platform::Os::MacOs,
+                file_requests: true,
+                ..Default::default()
+            });
+            c.mount_root(&Root::of::<PollingPickerWindow>());
+            c.commit().unwrap();
+            let window = WINDOW.take().unwrap();
+            let (backend, rx) = enable(&mut c);
+            let (pick, id, ticket) = ask(&mut c, &window);
+            let control = pick.control();
+            ticket
+                .start(&backend, || panic!())
+                .unwrap()
+                .finish(Ok(Some(note_path("secret.md"))));
+            deliver(&mut c, &rx, id);
+            HELD.set(Some(pick));
+            {
+                let _entered = c.components.runtime.enter();
+                window.close();
+            }
+            c.commit();
+            assert_eq!(SEEN.take(), Some(Poll::Ready(Ok(None))));
+            assert!(control.revoked() && control.retired());
+        }
+
+        #[test]
+        fn a_close_callback_cannot_start_a_sibling_pick() {
+            let (mut c, window) = mounted();
+            let (backend, _rx) = enable(&mut c);
+            let (_a, _, a) = ask(&mut c, &window);
+            let (_b, _, b) = ask(&mut c, &window);
+            let (tx, started) = mpsc::channel();
+            let sibling = backend.clone();
+            let _running = a
+                .start(&backend, move || {
+                    tx.send(b.start(&sibling, || ()).is_some()).unwrap();
+                })
+                .unwrap();
+            {
+                let _entered = c.components.runtime.enter();
+                window.close();
+            }
+            c.commit();
+            assert_eq!(started.try_iter().collect::<Vec<_>>(), [false]);
+        }
+
+        #[test]
+        fn an_unwinding_notifier_leaves_no_startable_request() {
+            let (mut c, window) = mounted();
+            let (_backend, _rx) = enable(&mut c);
+            let count = |c: &Core<FakeEngine>| {
+                let _entered = c.components.runtime.enter();
+                window.pick_observers()
+            };
+            let observers = count(&c);
+            let armed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let once = armed.clone();
+            c.set_task_notify(Arc::new(move || {
+                assert!(
+                    !once.swap(false, std::sync::atomic::Ordering::SeqCst),
+                    "notifier failed"
+                );
+            }));
+            {
+                let _entered = c.components.runtime.enter();
+                let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    drop(pick_path_for(&window));
+                }));
+                assert!(asked.is_err());
+            }
+            assert!(!armed.load(std::sync::atomic::Ordering::SeqCst));
+            c.apply_actions();
+            assert!(file_requests(c.commit().map(|b| b.items).unwrap_or_default()).is_empty());
+            assert_eq!(count(&c), observers);
+        }
     }
 
     #[test]

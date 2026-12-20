@@ -1038,7 +1038,8 @@ impl Future for OwnedPath {
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Self::Output> {
         std::task::ready!(std::pin::Pin::new(&mut self.wake).poll(cx));
-        if self.origin.is_some() && !self.unwatch() {
+        let origin = self.origin.take().and_then(|weak| weak.upgrade());
+        if !origin.is_some_and(|origin| origin.transfer(&self.control)) {
             self.control.cancel();
         }
         std::task::Poll::Ready(self.control.take())
@@ -1050,24 +1051,28 @@ impl Future for OwnedPath {
 pub fn pick_path_for(window: &super::desktop::WindowRef) -> OwnedPath {
     let control = PickControl::new();
     let (wake, slot) = Answer::new();
-    let origin = if let Some((node, picks)) = window.pick_origin() {
-        picks.watch(control.clone());
-        let origin = Rc::downgrade(&picks);
-        act(Action::FileRequest(
-            FileRequest::OwnedOpen(PickTicket::new(node, control.clone())),
-            FileAnswer::Owned(origin.clone(), control.clone(), slot),
-        ));
-        Some(origin)
-    } else {
+    let Some((node, picks)) = window.pick_origin() else {
         control.refuse("file selection needs a mounted window");
         slot.borrow_mut().deliver(());
-        None
+        return OwnedPath {
+            control,
+            wake,
+            origin: None,
+        };
     };
-    OwnedPath {
-        control,
+    picks.watch(control.clone());
+    let origin = Rc::downgrade(&picks);
+    // Armed before the host is notified, so an unwinding notifier still revokes the request.
+    let pick = OwnedPath {
+        control: control.clone(),
         wake,
-        origin,
-    }
+        origin: Some(origin.clone()),
+    };
+    act(Action::FileRequest(
+        FileRequest::OwnedOpen(PickTicket::new(node, control.clone())),
+        FileAnswer::Owned(origin, control, slot),
+    ));
+    pick
 }
 
 /// Shows the system's save dialog and gives the path the user chose to

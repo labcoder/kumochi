@@ -3848,7 +3848,11 @@ An empty root file event wakes the waiter. The path stays on the ticket until th
 future takes it or cancellation discards it, even after native retirement. The ticket keeps
 only fixed errors, never backend diagnostics. The mounted window tracks choices through
 transfer, independently of the wake slot. Detaching it or an ancestor, disposing the render
-owner or dropping the waiter revokes an unclaimed choice. Window records drop before the
+owner or dropping the waiter revokes an unclaimed choice. A choice transfers only while its
+origin is live, so the window's own cleanup cannot take one during disposal. Closing a window
+revokes every pending choice before it runs any close callback, so one callback cannot start
+a sibling. The waiter is armed before the host is notified, so an unwinding notifier still
+revokes the request. Window records drop before the
 reactive graph, so shutdown requests closure outside graph teardown. A caller must keep the same
 control through cleanup and result disposal or transfer: retirement alone does not prove
 disposal. No file is read and no attachment is authorized by this request.

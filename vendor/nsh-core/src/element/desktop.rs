@@ -907,10 +907,25 @@ impl WindowPicks {
         true
     }
 
+    /// Hands the choice over only from a live origin. Disposal runs inside the origin's graph,
+    /// so with none entered, a still-open list already proves the window is mounted.
+    pub(super) fn transfer(self: &Rc<Self>, control: &crate::file_dialog::PickControl) -> bool {
+        let live = super::try_global::<LiveWindows>().is_none_or(|live| {
+            live.with_untracked(|l| l.0.iter().any(|(_, picks)| Rc::ptr_eq(picks, self)))
+                && self.owner.is_live()
+        });
+        self.forget(control) && live
+    }
+
+    /// Revokes every start right before any close callback can run.
     fn close(&self) {
         let pending = self.pending.take().unwrap_or_default();
-        for control in pending {
-            control.cancel();
+        let revoked: Vec<_> = pending
+            .iter()
+            .map(crate::file_dialog::PickControl::revoke)
+            .collect();
+        for revoked in revoked {
+            revoked.run();
         }
     }
 }

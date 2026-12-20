@@ -72,30 +72,30 @@ impl PickControl {
 
     /// Forbid a later start or request closure, and discard any unclaimed selection.
     pub fn cancel(&self) {
+        self.revoke().run();
+    }
+
+    /// Revoke at once; the returned step requests closure and wakes outside every lock.
+    pub(crate) fn revoke(&self) -> Revoked {
         let mut state = self.state();
         if state.revoked {
-            return;
+            return Revoked(None, None);
         }
         state.revoked = true;
-        let (close, wake) = match &mut state.phase {
+        match &mut state.phase {
             Phase::Queued => {
                 state.phase = Phase::Retired;
                 state.reply = Some(Ok(None));
-                (None, state.wake.take())
+                Revoked(None, state.wake.take())
             }
-            Phase::Running(close) => (close.take(), None),
+            Phase::Running(close) => Revoked(close.take(), None),
             Phase::Retired | Phase::Lost => {
                 if matches!(state.reply, Some(Ok(Some(_)))) {
                     state.reply = Some(Ok(None));
                 }
-                return;
+                Revoked(None, None)
             }
-        };
-        drop(state);
-        if let Some(close) = close {
-            close();
         }
-        notify(wake);
     }
 
     pub(crate) fn refuse(&self, message: &'static str) {
@@ -121,6 +121,19 @@ impl PickControl {
             .take()
             .expect("one terminal wake per choice");
         reply.map_err(str::to_owned)
+    }
+}
+
+/// The callbacks a revocation still owes.
+#[must_use]
+pub(crate) struct Revoked(Option<Close>, Option<(PickBackend, u32)>);
+
+impl Revoked {
+    pub(crate) fn run(self) {
+        if let Some(close) = self.0 {
+            close();
+        }
+        notify(self.1);
     }
 }
 

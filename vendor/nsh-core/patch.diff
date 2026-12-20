@@ -1321,13 +1321,13 @@ index 6c63e63..1405e2c 100644
                  cx.same_lines = Some(SameLines {
                      narrowest: size.width.0,
 diff --git a/src/core/tests.rs b/src/core/tests.rs
-index f7b1e56..06327c6 100644
+index f7b1e56..dddfe37 100644
 --- a/src/core/tests.rs
 +++ b/src/core/tests.rs
 @@ -1,3 +1,4 @@
 +// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
  use std::cell::Cell;
- 
+
  use super::*;
 @@ -5594,13 +5595,20 @@ fn follow_end_keeps_its_place_while_the_last_row_reveals() {
  /// List 2 (follow_end 80 pt, `animated` as given) at its end with 100
@@ -1354,7 +1354,7 @@ index f7b1e56..06327c6 100644
 @@ -5658,6 +5666,48 @@ fn last_row_resized(
      (to, by)
  }
- 
+
 +#[test]
 +fn follow_end_turned_on_at_the_end_follows_a_row_growing_in_the_same_commit() {
 +    // Kumochi, OSC-1735: a reader arrives at the end as a streamed line
@@ -1402,7 +1402,7 @@ index f7b1e56..06327c6 100644
      // A chart appears in the last row: 300 pt at once.
 @@ -15165,15 +15215,20 @@ fn a_part_projected_focused_follows_a_press_moving_the_focus() {
  }
- 
+
  #[test]
 -fn focus_shows_before_any_input() {
 -    use crate::tailwind::state::FOCUSED;
@@ -1422,7 +1422,7 @@ index f7b1e56..06327c6 100644
      assert_eq!(view_style_of(&batch, 2).unwrap().opacity, 0.5);
 +    assert!(focus_visible(&c, 2));
  }
- 
+
  #[test]
 @@ -15208,6 +15263,9 @@ fn an_input_that_edits_shows_its_focus_whatever_gave_it() {
          ],
@@ -1434,7 +1434,7 @@ index f7b1e56..06327c6 100644
      c.set_input_modality(InputModality::Pointer);
      c.set_states(2, FOCUSED);
      c.commit();
-@@ -25598,6 +25656,585 @@ mod components {
+@@ -25598,6 +25656,684 @@ mod components {
              .collect()
      }
 
@@ -2015,14 +2015,113 @@ index f7b1e56..06327c6 100644
 +            assert!(pick.control().revoked() && pick.control().retired());
 +            assert!(ticket.start(&backend, || panic!()).is_none());
 +        }
++
++        thread_local! {
++            static HELD: std::cell::RefCell<Option<OwnedPath>> = const { std::cell::RefCell::new(None) };
++            static SEEN: std::cell::RefCell<Option<Poll<Result<Option<std::path::PathBuf>, String>>>> =
++                const { std::cell::RefCell::new(None) };
++        }
++
++        #[component]
++        fn PollingPickerWindow() -> impl IntoElement {
++            view().child(window().id("picker").content(|| {
++                WINDOW.set(Some(current_window()));
++                crate::element::cleanup(|| {
++                    if let Some(mut pick) = HELD.take() {
++                        SEEN.set(Some(poll_once(&mut pick)));
++                    }
++                });
++                text("Picker")
++            }))
++        }
++
++        #[test]
++        fn a_disposing_window_yields_no_choice_to_its_own_cleanup() {
++            let mut c = core();
++            c.set_environment(crate::element::Environment {
++                os: crate::platform::Os::MacOs,
++                file_requests: true,
++                ..Default::default()
++            });
++            c.mount_root(&Root::of::<PollingPickerWindow>());
++            c.commit().unwrap();
++            let window = WINDOW.take().unwrap();
++            let (backend, rx) = enable(&mut c);
++            let (pick, id, ticket) = ask(&mut c, &window);
++            let control = pick.control();
++            ticket
++                .start(&backend, || panic!())
++                .unwrap()
++                .finish(Ok(Some(note_path("secret.md"))));
++            deliver(&mut c, &rx, id);
++            HELD.set(Some(pick));
++            {
++                let _entered = c.components.runtime.enter();
++                window.close();
++            }
++            c.commit();
++            assert_eq!(SEEN.take(), Some(Poll::Ready(Ok(None))));
++            assert!(control.revoked() && control.retired());
++        }
++
++        #[test]
++        fn a_close_callback_cannot_start_a_sibling_pick() {
++            let (mut c, window) = mounted();
++            let (backend, _rx) = enable(&mut c);
++            let (_a, _, a) = ask(&mut c, &window);
++            let (_b, _, b) = ask(&mut c, &window);
++            let (tx, started) = mpsc::channel();
++            let sibling = backend.clone();
++            let _running = a
++                .start(&backend, move || {
++                    tx.send(b.start(&sibling, || ()).is_some()).unwrap();
++                })
++                .unwrap();
++            {
++                let _entered = c.components.runtime.enter();
++                window.close();
++            }
++            c.commit();
++            assert_eq!(started.try_iter().collect::<Vec<_>>(), [false]);
++        }
++
++        #[test]
++        fn an_unwinding_notifier_leaves_no_startable_request() {
++            let (mut c, window) = mounted();
++            let (_backend, _rx) = enable(&mut c);
++            let count = |c: &Core<FakeEngine>| {
++                let _entered = c.components.runtime.enter();
++                window.pick_observers()
++            };
++            let observers = count(&c);
++            let armed = Arc::new(std::sync::atomic::AtomicBool::new(true));
++            let once = armed.clone();
++            c.set_task_notify(Arc::new(move || {
++                assert!(
++                    !once.swap(false, std::sync::atomic::Ordering::SeqCst),
++                    "notifier failed"
++                );
++            }));
++            {
++                let _entered = c.components.runtime.enter();
++                let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++                    drop(pick_path_for(&window));
++                }));
++                assert!(asked.is_err());
++            }
++            assert!(!armed.load(std::sync::atomic::Ordering::SeqCst));
++            c.apply_actions();
++            assert!(file_requests(c.commit().map(|b| b.items).unwrap_or_default()).is_empty());
++            assert_eq!(count(&c), observers);
++        }
 +    }
 +
      #[test]
      fn the_platform_answers_file_requests() {
          use crate::file_dialog::{FileFilter, FileRequest, OpenDialog};
-@@ -43503,11 +44140,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
+@@ -43503,11 +44239,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
  }
- 
+
  #[test]
 -fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
 +fn a_focus_before_any_input_shows_neither_ring_nor_tooltip() {
@@ -2036,7 +2135,7 @@ index f7b1e56..06327c6 100644
      for os in [crate::platform::Os::Windows, crate::platform::Os::Linux] {
          let mut c = core_on(os);
          add(
-@@ -43521,11 +44159,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
+@@ -43521,11 +44258,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
          c.commit();
          c.set_states(2, FOCUSED);
          c.commit();
@@ -2045,7 +2144,7 @@ index f7b1e56..06327c6 100644
          assert!(!tooltip_shown(&c, 2), "{os:?}");
      }
  }
- 
+
 +#[test]
 +fn with_focus_cues_on_every_focus_shows_its_ring_but_only_the_keyboard_shows_a_tooltip() {
 +    use StyleValue::Number;
@@ -2085,7 +2184,7 @@ index f7b1e56..06327c6 100644
  #[test]
  fn the_keyboard_focus_shows_no_tooltip_on_macos_and_ios() {
      use StyleValue::Number;
-@@ -76545,3 +77219,309 @@ fn canvas_current_color_paints_with_the_text_color() {
+@@ -76545,3 +77318,309 @@ fn canvas_current_color_paints_with_the_text_color() {
          CanvasOp::FillStyle(Paint::Color(Color(0xff00_00ff)))
      );
  }
@@ -5987,7 +6086,7 @@ index b42a664..9c2ac53 100644
      pub tooltip: String,
      /// Text beside the icon, in runs each of its own color: what the app
 diff --git a/src/element/desktop.rs b/src/element/desktop.rs
-index 9ec4f2b..e0d0bde 100644
+index 9ec4f2b..81f4b45 100644
 --- a/src/element/desktop.rs
 +++ b/src/element/desktop.rs
 @@ -1,3 +1,4 @@
@@ -6034,7 +6133,7 @@ index 9ec4f2b..e0d0bde 100644
 @@ -342,6 +363,12 @@ impl WindowRef {
          self.command(DesktopCommand::Request(WindowRequest::Focus));
      }
- 
+
 +    /// Answers a Dock or Finder reopen while the app still has activation.
 +    #[cfg(target_os = "macos")]
 +    pub fn reopen(&self) {
@@ -6044,7 +6143,7 @@ index 9ec4f2b..e0d0bde 100644
      /// Closes it, whatever `close_on_press` says. A [`window`] reports it
      /// to [`Window::on_open_change`] with [`WindowCloseCause::Close`], so
      /// the app's `open` state follows. Only this window closes; the app's
-@@ -857,24 +884,79 @@ impl IntoElement for Window {
+@@ -857,24 +884,94 @@ impl IntoElement for Window {
  /// Every window of the app's own that is open now (the app root's ref
  /// aside), however it opened: a [`window`] in the tree or [`open_window`].
  #[derive(Default, Clone)]
@@ -6072,10 +6171,25 @@ index 9ec4f2b..e0d0bde 100644
 +        true
 +    }
 +
++    /// Hands the choice over only from a live origin. Disposal runs inside the origin's graph,
++    /// so with none entered, a still-open list already proves the window is mounted.
++    pub(super) fn transfer(self: &Rc<Self>, control: &crate::file_dialog::PickControl) -> bool {
++        let live = super::try_global::<LiveWindows>().is_none_or(|live| {
++            live.with_untracked(|l| l.0.iter().any(|(_, picks)| Rc::ptr_eq(picks, self)))
++                && self.owner.is_live()
++        });
++        self.forget(control) && live
++    }
++
++    /// Revokes every start right before any close callback can run.
 +    fn close(&self) {
 +        let pending = self.pending.take().unwrap_or_default();
-+        for control in pending {
-+            control.cancel();
++        let revoked: Vec<_> = pending
++            .iter()
++            .map(crate::file_dialog::PickControl::revoke)
++            .collect();
++        for revoked in revoked {
++            revoked.run();
 +        }
 +    }
 +}
@@ -6128,16 +6242,16 @@ index 9ec4f2b..e0d0bde 100644
      }
 
      fn count() -> usize {
-@@ -1730,7 +1812,7 @@ pub fn set_application_menu(items: impl Into<Option<Vec<MenuItem>>>) {
+@@ -1730,7 +1827,7 @@ pub fn set_application_menu(items: impl Into<Option<Vec<MenuItem>>>) {
  /// (at once off desktops), so a button that opened it can look pressed
  /// until then; it need not be awaited.
  pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
 -    popup(items, None)
 +    popup(items, |items| DesktopCommand::PopupMenu { items, at: None })
  }
- 
+
  /// As [`popup_menu`], with the menu's top left corner at `at` (the
-@@ -1738,10 +1820,31 @@ pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
+@@ -1738,10 +1835,31 @@ pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
  /// [`on_context_menu`](super::Interactive::on_context_menu)'s
  /// `page_position`; TS: `Menu.popup(items, at)`).
  pub fn popup_menu_at(items: Vec<MenuItem>, at: Point<Points>) -> Answer<()> {
@@ -6146,8 +6260,9 @@ index 9ec4f2b..e0d0bde 100644
 +        items,
 +        at: Some(at),
 +    })
-+}
-+
+ }
+
+-fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
 +/// As [`popup_menu`], but attached to the clicked status item
 +/// ([`TrayClickEvent::anchor`]). Dismissed if it is gone.
 +#[cfg(target_os = "macos")]
@@ -6161,9 +6276,8 @@ index 9ec4f2b..e0d0bde 100644
 +        items,
 +        anchor,
 +    })
- }
- 
--fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
++}
++
 +fn popup(
 +    items: Vec<MenuItem>,
 +    command: impl FnOnce(std::sync::Arc<[desktop::MenuItem]>) -> DesktopCommand,
@@ -6171,7 +6285,7 @@ index 9ec4f2b..e0d0bde 100644
      let (answer, slot) = Answer::new();
      if !desktop_os() {
          slot.borrow_mut().deliver(());
-@@ -1789,10 +1892,7 @@ fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
+@@ -1789,10 +1907,7 @@ fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
              }
          }
      });
@@ -6182,8 +6296,8 @@ index 9ec4f2b..e0d0bde 100644
 +    super::desktop_command(command(items.into()));
      answer
  }
- 
-@@ -1805,6 +1905,9 @@ pub struct TrayClickEvent {
+
+@@ -1805,6 +1920,9 @@ pub struct TrayClickEvent {
      /// beside it. `None` when the system does not say where the icon is
      /// (always on Linux).
      pub bounds: Option<Bounds<Points>>,
@@ -6191,9 +6305,9 @@ index 9ec4f2b..e0d0bde 100644
 +    #[cfg(target_os = "macos")]
 +    pub anchor: Option<desktop::TrayAnchor>,
  }
- 
+
  /// The app's icon in the system tray, for [`set_tray`] (TS:
-@@ -1813,7 +1916,7 @@ pub struct TrayClickEvent {
+@@ -1813,7 +1931,7 @@ pub struct TrayClickEvent {
  #[derive(Default)]
  #[must_use = "a tray shows nothing until given to set_tray"]
  pub struct Tray {
@@ -6202,10 +6316,10 @@ index 9ec4f2b..e0d0bde 100644
      tooltip: String,
      title: Vec<TrayTitleRun>,
      title_placement: TrayTitlePlacement,
-@@ -1821,7 +1924,12 @@ pub struct Tray {
+@@ -1821,7 +1939,12 @@ pub struct Tray {
      on_click: Option<TrayClick>,
  }
- 
+
 -type TrayClick = Rc<dyn Fn(&TrayClickEvent)>;
 +enum TrayIcon {
 +    Image(ImageSrc),
@@ -6213,10 +6327,10 @@ index 9ec4f2b..e0d0bde 100644
 +}
 +
 +pub(crate) type TrayClick = Rc<dyn Fn(&TrayClickEvent)>;
- 
+
  /// A tray icon to give to [`set_tray`]: the app's icon, its name as the
  /// tooltip, no menu.
-@@ -1835,7 +1943,14 @@ impl Tray {
+@@ -1835,7 +1958,14 @@ impl Tray {
      /// macOS, drawn in the menu bar's text color; elsewhere it keeps its
      /// colors. Without one, the app's icon where the system has one.
      pub fn icon(mut self, src: impl Into<ImageSrc>) -> Self {
@@ -6231,8 +6345,8 @@ index 9ec4f2b..e0d0bde 100644
 +        self.icon = Some(TrayIcon::Template(src));
          self
      }
- 
-@@ -1933,12 +2048,17 @@ pub fn set_tray(tray: impl Into<Option<Tray>>) {
+
+@@ -1933,12 +2063,17 @@ pub fn set_tray(tray: impl Into<Option<Tray>>) {
      let items = decode(tray.menu, super::os() == Os::MacOs, &owner, &mut handlers);
      let click = tray.on_click.map(|f| {
          let id = menus.borrow_mut().next_id();
@@ -6488,7 +6602,7 @@ index 37ec9a9..91dc2ae 100644
      fn filters_lose_dots_case_and_empty_extensions() {
          let filter = FileFilter::new("Markdown", [".MD", "*.markdown", "", "md", " txt "]);
 diff --git a/src/element/ambient.rs b/src/element/ambient.rs
-index f27865e..4baaf87 100644
+index f27865e..20e2d00 100644
 --- a/src/element/ambient.rs
 +++ b/src/element/ambient.rs
 @@ -1,3 +1,4 @@
@@ -6504,7 +6618,7 @@ index f27865e..4baaf87 100644
  use rustc_hash::FxHashMap;
 
  use super::{
-@@ -997,6 +999,77 @@ pub fn pick_paths(
+@@ -997,6 +999,82 @@ pub fn pick_paths(
      )
  }
 
@@ -6547,7 +6661,8 @@ index f27865e..4baaf87 100644
 +        cx: &mut std::task::Context<'_>,
 +    ) -> std::task::Poll<Self::Output> {
 +        std::task::ready!(std::pin::Pin::new(&mut self.wake).poll(cx));
-+        if self.origin.is_some() && !self.unwatch() {
++        let origin = self.origin.take().and_then(|weak| weak.upgrade());
++        if !origin.is_some_and(|origin| origin.transfer(&self.control)) {
 +            self.control.cancel();
 +        }
 +        std::task::Poll::Ready(self.control.take())
@@ -6559,24 +6674,28 @@ index f27865e..4baaf87 100644
 +pub fn pick_path_for(window: &super::desktop::WindowRef) -> OwnedPath {
 +    let control = PickControl::new();
 +    let (wake, slot) = Answer::new();
-+    let origin = if let Some((node, picks)) = window.pick_origin() {
-+        picks.watch(control.clone());
-+        let origin = Rc::downgrade(&picks);
-+        act(Action::FileRequest(
-+            FileRequest::OwnedOpen(PickTicket::new(node, control.clone())),
-+            FileAnswer::Owned(origin.clone(), control.clone(), slot),
-+        ));
-+        Some(origin)
-+    } else {
++    let Some((node, picks)) = window.pick_origin() else {
 +        control.refuse("file selection needs a mounted window");
 +        slot.borrow_mut().deliver(());
-+        None
++        return OwnedPath {
++            control,
++            wake,
++            origin: None,
++        };
 +    };
-+    OwnedPath {
-+        control,
++    picks.watch(control.clone());
++    let origin = Rc::downgrade(&picks);
++    // Armed before the host is notified, so an unwinding notifier still revokes the request.
++    let pick = OwnedPath {
++        control: control.clone(),
 +        wake,
-+        origin,
-+    }
++        origin: Some(origin.clone()),
++    };
++    act(Action::FileRequest(
++        FileRequest::OwnedOpen(PickTicket::new(node, control.clone())),
++        FileAnswer::Owned(origin, control, slot),
++    ));
++    pick
 +}
 +
  /// Shows the system's save dialog and gives the path the user chose to
@@ -6621,10 +6740,10 @@ index 49e4d2d..e619847 100644
                  None => Ok((!paths.is_empty()).then_some(paths)),
 diff --git a/src/file_dialog/owned.rs b/src/file_dialog/owned.rs
 new file mode 100644
-index 0000000..48298b8
+index 0000000..e57d4c0
 --- /dev/null
 +++ b/src/file_dialog/owned.rs
-@@ -0,0 +1,241 @@
+@@ -0,0 +1,254 @@
 +use std::{
 +    fmt,
 +    path::PathBuf,
@@ -6699,30 +6818,30 @@ index 0000000..48298b8
 +
 +    /// Forbid a later start or request closure, and discard any unclaimed selection.
 +    pub fn cancel(&self) {
++        self.revoke().run();
++    }
++
++    /// Revoke at once; the returned step requests closure and wakes outside every lock.
++    pub(crate) fn revoke(&self) -> Revoked {
 +        let mut state = self.state();
 +        if state.revoked {
-+            return;
++            return Revoked(None, None);
 +        }
 +        state.revoked = true;
-+        let (close, wake) = match &mut state.phase {
++        match &mut state.phase {
 +            Phase::Queued => {
 +                state.phase = Phase::Retired;
 +                state.reply = Some(Ok(None));
-+                (None, state.wake.take())
++                Revoked(None, state.wake.take())
 +            }
-+            Phase::Running(close) => (close.take(), None),
++            Phase::Running(close) => Revoked(close.take(), None),
 +            Phase::Retired | Phase::Lost => {
 +                if matches!(state.reply, Some(Ok(Some(_)))) {
 +                    state.reply = Some(Ok(None));
 +                }
-+                return;
++                Revoked(None, None)
 +            }
-+        };
-+        drop(state);
-+        if let Some(close) = close {
-+            close();
 +        }
-+        notify(wake);
 +    }
 +
 +    pub(crate) fn refuse(&self, message: &'static str) {
@@ -6748,6 +6867,19 @@ index 0000000..48298b8
 +            .take()
 +            .expect("one terminal wake per choice");
 +        reply.map_err(str::to_owned)
++    }
++}
++
++/// The callbacks a revocation still owes.
++#[must_use]
++pub(crate) struct Revoked(Option<Close>, Option<(PickBackend, u32)>);
++
++impl Revoked {
++    pub(crate) fn run(self) {
++        if let Some(close) = self.0 {
++            close();
++        }
++        notify(self.1);
 +    }
 +}
 +
