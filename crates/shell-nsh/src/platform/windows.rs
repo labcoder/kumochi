@@ -99,6 +99,14 @@ impl super::Host for Windows {
     const VOICE_MODELS: kumochi_shell_core::settings::VoiceModels =
         kumochi_shell_core::settings::VoiceModels::BOTH;
 
+    const SET_TASKBAR: Option<super::SetTaskbar> = Some(|attempt| {
+        use kumochi_shell_core::settings::TaskbarApplication::{Applied, Refused};
+        match taskbar::set(attempt) {
+            Ok(()) => Applied,
+            Err(_) => Refused,
+        }
+    });
+
     /// The brain erases Credential Manager's entries, Kumochi's folders and its Claude Code folder.
     const DELETE_EVERYTHING: bool = !constants::SCOPED_GATE;
 

@@ -68,6 +68,13 @@ pub enum TaskbarChoice {
     Shown,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskbarApplication {
+    Applied,
+    Refused,
+    Unconfirmed,
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Draft {
     Reset,
@@ -210,6 +217,12 @@ struct Pending {
     reset_draft: bool,
 }
 
+struct TaskbarRefusal {
+    generation: Option<u64>,
+    saved: TaskbarChoice,
+    error: UserError,
+}
+
 #[derive(Clone, Copy, Debug)]
 enum DockIntent {
     Unsent(DockPosition),
@@ -236,6 +249,7 @@ pub struct Settings {
     view_generation: Option<u64>,
     notice: Option<UserError>,
     notice_slot: Option<Slot>,
+    taskbar_refusal: Option<TaskbarRefusal>,
     assistant: FieldState,
     user: FieldState,
     /// The help box's draft, saved like a name but bounded as free text.
@@ -356,7 +370,7 @@ impl Settings {
             if self.notice_slot == Some(Slot::Voice(VoicePart::SpeechInput, VoiceAction::Reload))
                 && self.notice.as_ref().map(UserError::key) == Some(ErrorKey::HoldToTalkOff)
             {
-                self.clear_notice();
+                self.clear_primary_notice();
             }
         }
         self.talk_back_deferred =
@@ -384,10 +398,19 @@ impl Settings {
         }
         let suppress_warning = !view.warn_on_working_quit;
         self.view = Some(view);
+        if let Some(refusal) = &self.taskbar_refusal
+            && (refusal.generation != self.view_generation
+                || self.saved_taskbar_choice() != Some(refusal.saved))
+        {
+            self.taskbar_refusal = None;
+        }
         if update != Update::Answer {
             return None;
         }
         let pending = self.pending.pop_front()?;
+        if !pending.failed && matches!(pending.slot, Slot::Taskbar(_)) {
+            self.taskbar_refusal = None;
+        }
         if let Slot::QuitWarning(Some(request)) = pending.slot {
             let saved = !pending.failed && suppress_warning;
             self.quit_warning_answer = Some(QuitWarningAnswer { request, saved });
@@ -412,7 +435,7 @@ impl Settings {
                 .notice_slot
                 .is_some_and(|slot| slot.same_setting(pending.slot))
         {
-            self.clear_notice();
+            self.clear_primary_notice();
         }
         if self.settle_help(&pending) {
             return None;
@@ -457,7 +480,9 @@ impl Settings {
     }
 
     pub fn notice(&self) -> Option<&UserError> {
-        self.notice.as_ref()
+        self.notice
+            .as_ref()
+            .or_else(|| self.taskbar_refusal.as_ref().map(|refusal| &refusal.error))
     }
 
     /// The appearance choices whose save was refused, by the link or the brain.
@@ -516,7 +541,7 @@ impl Settings {
         {
             return Some(Text::SettingsNotSaved);
         }
-        self.notice.as_ref().map(|error| {
+        self.notice().map(|error| {
             if settings_error(error.key()) {
                 Text::DockError
             } else {
@@ -525,7 +550,16 @@ impl Settings {
         })
     }
 
+    pub fn dock_position_notice(&self) -> Option<Text> {
+        matches!(self.notice_slot, Some(Slot::Dock(_))).then_some(Text::DockError)
+    }
+
     pub fn clear_notice(&mut self) {
+        self.clear_primary_notice();
+        self.taskbar_refusal = None;
+    }
+
+    fn clear_primary_notice(&mut self) {
         self.notice = None;
         self.notice_slot = None;
     }
@@ -536,7 +570,7 @@ impl Settings {
         let renewal =
             self.notice.as_ref().map(UserError::key) == Some(ErrorKey::RenewalUnconfirmed);
         if renewal {
-            self.clear_notice();
+            self.clear_primary_notice();
         }
         renewal
     }
@@ -846,8 +880,18 @@ impl Settings {
         true
     }
 
+    pub fn saved_taskbar_choice(&self) -> Option<TaskbarChoice> {
+        self.view.as_ref().map(|view| {
+            if view.show_in_taskbar {
+                TaskbarChoice::Shown
+            } else {
+                TaskbarChoice::Hidden
+            }
+        })
+    }
+
     pub fn taskbar_choice(&self) -> Option<TaskbarChoice> {
-        let view = self.view.as_ref()?;
+        let saved = self.saved_taskbar_choice()?;
         self.pending
             .iter()
             .rev()
@@ -855,20 +899,35 @@ impl Settings {
                 (Slot::Taskbar(choice), false) => Some(choice),
                 _ => None,
             })
-            .or(Some(if view.show_in_taskbar {
-                TaskbarChoice::Shown
-            } else {
-                TaskbarChoice::Hidden
-            }))
+            .or(Some(saved))
+    }
+
+    pub fn taskbar_save_notice(&self) -> Option<&UserError> {
+        let refusal = self.taskbar_refusal.as_ref()?;
+        (refusal.generation == Some(self.view_generation?)
+            && self.taskbar_choice() == Some(refusal.saved))
+        .then_some(&refusal.error)
     }
 
     pub fn apply_taskbar(&mut self, apply: impl FnOnce(TaskbarChoice) -> bool) {
         if let Some(choice) = self.taskbar_choice() {
-            self.native_taskbar_notice = (!apply(choice)).then_some(match choice {
-                TaskbarChoice::Shown => Text::TaskbarAddFailed,
-                TaskbarChoice::Hidden => Text::TaskbarRemoveFailed,
-            });
+            let result = if apply(choice) {
+                TaskbarApplication::Applied
+            } else {
+                TaskbarApplication::Refused
+            };
+            self.taskbar_applied(choice, result);
         }
+    }
+
+    /// Records the native outcome after the host has matched it to its current attempt.
+    pub fn taskbar_applied(&mut self, choice: TaskbarChoice, result: TaskbarApplication) {
+        self.native_taskbar_notice = match (choice, result) {
+            (_, TaskbarApplication::Applied) => None,
+            (_, TaskbarApplication::Unconfirmed) => Some(Text::TaskbarUnconfirmed),
+            (TaskbarChoice::Shown, TaskbarApplication::Refused) => Some(Text::TaskbarAddFailed),
+            (TaskbarChoice::Hidden, TaskbarApplication::Refused) => Some(Text::TaskbarRemoveFailed),
+        };
     }
 
     pub fn send_taskbar(
@@ -1017,42 +1076,51 @@ impl Settings {
     }
 
     pub fn error(&mut self, error: UserError) -> Option<Field> {
-        if self.notice_slot.is_some() && error.key() == ErrorKey::RenewalUnconfirmed {
+        if error.key() == ErrorKey::RenewalUnconfirmed
+            && (self.notice_slot.is_some() || self.taskbar_refusal.is_some())
+        {
             return None;
         }
+        let failed = self
+            .pending
+            .front_mut()
+            .filter(|_| settings_error(error.key()))
+            .map(|pending| {
+                pending.failed = true;
+                pending.slot
+            });
         // A step that isn't remembered only shows again next launch, so it raises no notice.
-        if settings_error(error.key())
-            && let Some(pending) = self
-                .pending
-                .front_mut()
-                .filter(|pending| pending.slot == Slot::OnboardingStep)
-        {
-            pending.failed = true;
+        if failed == Some(Slot::OnboardingStep) {
+            return None;
+        }
+        if matches!(failed, Some(Slot::Taskbar(_))) {
+            self.taskbar_refusal = Some(TaskbarRefusal {
+                generation: self.view_generation,
+                saved: self.saved_taskbar_choice()?,
+                error,
+            });
+            if self.notice_slot.is_none() {
+                self.clear_primary_notice();
+            }
             return None;
         }
         self.notice = Some(error.clone());
-        self.notice_slot = self
-            .pending
-            .front()
-            .filter(|_| settings_error(error.key()))
-            .map(|pending| pending.slot);
-        self.notice_slot?;
-        let pending = self.pending.front_mut()?;
-        pending.failed = true;
-        if pending.slot == Slot::QuitWarning(None) {
+        self.notice_slot = failed;
+        let slot = failed?;
+        if slot == Slot::QuitWarning(None) {
             self.quit_warning_error = Some(error.clone());
         }
-        if matches!(pending.slot, Slot::SttUnload(_)) {
+        if matches!(slot, Slot::SttUnload(_)) {
             self.stt_error = Some(error.clone());
         }
-        if let Slot::Voice(part, _) = pending.slot {
+        if let Slot::Voice(part, _) = slot {
             self.voice_feedback[voice::part_index(part)].error = Some(error.clone());
         }
-        if pending.slot == Slot::Help {
+        if slot == Slot::Help {
             self.help.error = Some(Error::Brain(error));
             return None;
         }
-        let field = pending.slot.field()?;
+        let field = slot.field()?;
         self.field_mut(field).error = Some(Error::Brain(error));
         Some(field)
     }
@@ -1068,6 +1136,7 @@ impl Settings {
         }
         self.view = None;
         self.view_generation = None;
+        self.taskbar_refusal = None;
         self.shortcut.disconnected();
         self.voice = None;
         self.voice_feedback = Default::default();

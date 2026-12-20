@@ -25,6 +25,7 @@ use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
 use kumochi_shell_core::presence::wanted::PeekEvent;
+use kumochi_shell_core::settings::TaskbarApplication;
 use kumochi_shell_core::voice::gates::CutView;
 use nsh_core::access::{Capabilities, OpenUrlGrant, WindowsGrant};
 use nsh_core::desktop::{
@@ -402,6 +403,7 @@ impl Component for EmptyApp {
         let speech = Os::announce_start(link.clone(), root);
         playback_wakes(link.as_ref(), &natives, root);
         let quit_panel = Rc::clone(&panel);
+        let taskbar_quit = Rc::clone(&owner);
         let acts = move |act: Act| match act {
             Act::Opened => backstop.tell(Order::Connected(Instant::now())),
             Act::Reconnecting => backstop.tell(Order::Reconnecting(Instant::now())),
@@ -547,6 +549,31 @@ impl Component for EmptyApp {
                 Next::Check(ask) => root.run(|| check_source::run(ask, &poster)),
                 Next::Drawable(most) => appearance.drawable.set(most),
                 Next::Appearance(saved) => appearance.apply(saved, preset.and_then(|p| p.look)),
+                Next::Taskbar(attempt, session) => {
+                    if !taskbar_quit.begun() {
+                        let route = poster.clone();
+                        let due = Instant::now() + ANSWER;
+                        ask(
+                            move || {
+                                Some(
+                                    Os::SET_TASKBAR
+                                        .filter(|_| session.open() && Instant::now() < due)
+                                        .map_or(TaskbarApplication::Unconfirmed, |set| {
+                                            set(Some(attempt))
+                                        }),
+                                )
+                            },
+                            Some(due),
+                            root,
+                            move |answer| {
+                                drop(route.try_send(NativeEvent::Taskbar(
+                                    attempt,
+                                    answer.flatten().unwrap_or(TaskbarApplication::Unconfirmed),
+                                )));
+                            },
+                        );
+                    }
+                }
                 Next::Announce(said) => drop(speech.try_send((said, Instant::now() + ANSWER))),
                 Next::PeekCopy(lines) => copy.set(lines),
                 Next::Present(want) => drop(run_on_main_thread(move || Os::present(want))),
@@ -1000,7 +1027,15 @@ fn leave(
     };
     panel.end();
     // Here, not in the retire barrier: a binding that doesn't settle by `ANSWER` skips the barrier.
-    drop(run_on_main_thread(Os::backdrop_stop));
+    let taskbar = natives.clone();
+    drop(run_on_main_thread(move || {
+        Os::backdrop_stop();
+        if let Some(set) = Os::SET_TASKBAR
+            && set(None) != TaskbarApplication::Applied
+        {
+            drop(taskbar.try_send(NativeEvent::Noted("the taskbar button couldn't be removed")));
+        }
+    }));
     let asked = Instant::now();
     let (drawn, proved) = async_channel::bounded::<()>(1);
     let told = natives.try_send(NativeEvent::QuitBegun(drawn)).is_ok();
