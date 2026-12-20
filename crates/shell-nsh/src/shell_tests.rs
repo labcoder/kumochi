@@ -13,7 +13,7 @@ use kumochi_scene::text::Bounded;
 use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::role::Role;
-use kumochi_shell_core::presence::wanted::Landing;
+use kumochi_shell_core::presence::wanted::{Event, Landing};
 use kumochi_shell_core::presenter::fixture::{commit_frame, header, rect};
 use kumochi_shell_core::speaker::Command;
 
@@ -2074,6 +2074,61 @@ fn shown_window(shell: &mut Shell, tab: Tab, now: Instant) -> Generation {
     let generation = shell.popout().expect("asked").generation;
     shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
     generation
+}
+
+#[test]
+fn an_unconfirmed_popout_hide_does_not_settle_a_different_opening() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+    profile(&mut shell, 1);
+    shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).0)), now);
+    let a = shown_window(&mut shell, Tab::Chat, now);
+    shell.window_event(WindowEvent::Back(a, Tab::Tasks), now);
+    let panel = shell.panel().expect("Back asked for a panel").opening.id();
+    shell.surface(Event::OpenWindow(Tab::Settings), now);
+    shell.typed(TypingEvent::Shown(panel), now);
+    shell.typed(TypingEvent::Activated(panel), now);
+    let b = shell
+        .popout()
+        .expect("Settings waited for the panel")
+        .generation;
+    assert_ne!(a, b);
+    assert!(shell.window_hiding());
+
+    shell.window_event(WindowEvent::HideUnconfirmed(a), now);
+    assert_eq!(shell.popout().map(|w| w.generation), Some(b));
+    shell.window_event(WindowEvent::Report(b, WindowReport::Closed), now);
+    assert_eq!(shell.popout(), None);
+    assert!(
+        shell
+            .panel()
+            .is_some_and(|p| p.activated && p.opening.id() == panel)
+    );
+    assert!(shell.window_hiding(), "B cannot clear A's withdrawal");
+}
+
+#[test]
+fn an_unconfirmed_popout_hide_ends_the_current_intent_but_keeps_withdrawal() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+    profile(&mut shell, 1);
+    shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).0)), now);
+    let a = shown_window(&mut shell, Tab::Chat, now);
+    shell.window_event(WindowEvent::Close(a), now);
+    shell.window_event(WindowEvent::HideUnconfirmed(a), now);
+    assert_eq!(shell.popout(), None, "the pump no longer waits for A");
+    assert!(shell.window_hiding(), "withdrawal was not confirmed");
+    shell.surface(Event::OpenWindow(Tab::Settings), now);
+    let b = shell
+        .popout()
+        .expect("the new request was processed")
+        .generation;
+    assert_ne!(a, b);
+    shell.window_event(WindowEvent::Report(b, WindowReport::Closed), now);
+    assert_eq!(shell.popout(), None);
+    assert!(shell.window_hiding());
 }
 
 /// The window is kept once it arrives and until the user closes it or goes back to the dock,

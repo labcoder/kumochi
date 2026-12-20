@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::fmt;
 use std::future::{Future, Pending, poll_fn};
 use std::pin::{Pin, pin};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime};
@@ -552,14 +553,20 @@ pub(crate) enum WindowEvent {
     Back(Generation, Tab),
     Settings(Generation, SettingsPress),
     Escape(Generation),
-    /// The user pressed the window's close; its `Closed` report follows once the hide is proved.
+    /// The user pressed the window's close; the hide result follows separately.
     Close(Generation),
+    /// The generation's intent has ended, but withdrawal of its host is not proved.
+    HideUnconfirmed(Generation),
     Report(Generation, WindowReport),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum WindowAsk {
     Show {
+        generation: Generation,
+        landing: Landing,
+    },
+    ShowFromMenu {
         generation: Generation,
         landing: Landing,
     },
@@ -3336,7 +3343,7 @@ pub(crate) fn started(
 pub(crate) struct Quit {
     backstop: Backstop,
     link: Option<LinkHandle>,
-    asked: Cell<bool>,
+    asked: Rc<Cell<bool>>,
 }
 
 /// What a begun quit waits for before `NativeShell`'s `quit()`.
@@ -3356,8 +3363,12 @@ impl Quit {
         Self {
             backstop,
             link,
-            asked: Cell::new(false),
+            asked: Rc::default(),
         }
+    }
+
+    pub(super) fn asked(&self) -> Rc<Cell<bool>> {
+        Rc::clone(&self.asked)
     }
 
     /// The first ask arms the backstop's grace, then marks Quit on the link; later asks get
@@ -3403,7 +3414,7 @@ mod native_tests;
 
 #[cfg(test)]
 #[path = "shell_tray_tests.rs"]
-mod tray_tests;
+pub(super) mod tray_tests;
 
 #[cfg(test)]
 #[path = "shell_drawing_tests.rs"]

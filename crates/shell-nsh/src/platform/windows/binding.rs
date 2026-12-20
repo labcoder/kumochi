@@ -18,7 +18,7 @@ use async_channel::Sender;
 use kumochi_shell_core::platform::presence::{self, focus};
 use kumochi_shell_core::presence::surface::{Failure, Op, Outcome, Receipt, Request, SurfaceId};
 use nsh_core::{JsonValue, NodeId, ROOT_ID};
-use nsh_platform_windows::{Components, NativeComponent, element_bounds};
+use nsh_platform_windows::{ComponentContext, Components, NativeComponent, element_bounds};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -31,6 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
+use crate::platform::popout::visibility::{SAMPLE, Sight};
 use crate::platform::shell::NativeEvent;
 use crate::platform::{DOCK_MARKER, PANEL_MARKER, QUIT_MARKER, WINDOW_MARKER};
 
@@ -123,7 +124,16 @@ pub(super) fn register(components: &Components) {
         (WINDOW_MARKER, Kind::Window),
         (QUIT_MARKER, Kind::Quit),
     ] {
-        components.register(name, Rc::new(move |_| Box::new(Marker::new(kind))));
+        components.register(
+            name,
+            Rc::new(move |context| {
+                let mut marker = Marker::new(kind);
+                if matches!(kind, Kind::Window) && marker.0.is_some() {
+                    marker.2 = Some(context);
+                }
+                Box::new(marker)
+            }),
+        );
     }
 }
 
@@ -450,23 +460,23 @@ fn bind(surface: SurfaceId) -> Outcome {
 
 /// A marker of its kind: a disabled, untitled 0x0 window, made on the UI thread with nothing to
 /// draw.
-struct Marker(Option<HWND>, Kind);
+struct Marker(Option<HWND>, Kind, Option<ComponentContext>);
 
 impl Marker {
     /// A second marker while one's owner lives gets no window, so only one is ever bound; so does
     /// one whose class isn't this module's own.
     fn new(kind: Kind) -> Self {
         if life(kind).get().is_some() {
-            return Self(None, kind);
+            return Self(None, kind, None);
         }
         // SAFETY: a plain call naming this executable's module.
         let module = unsafe { GetModuleHandleW(PCWSTR::null()) };
         let Ok(module) = module else {
-            return Self(None, kind);
+            return Self(None, kind, None);
         };
         let module = HINSTANCE::from(module);
         let Some(atom) = *REGISTERED.get_or_init(|| class(module)) else {
-            return Self(None, kind);
+            return Self(None, kind, None);
         };
         // SAFETY: the class this process registered, named by its atom, and no parent, menu or
         // creation data.
@@ -496,7 +506,31 @@ impl Marker {
                 bound: None,
             }));
         }
-        Self(made, kind)
+        Self(made, kind, None)
+    }
+
+    fn popout_sight(&self) -> Option<Sight> {
+        let marker = self.0?;
+        if WINDOW.get()?.window != Some(marker) {
+            return None;
+        }
+        let (window, live) = witnessed(Kind::Window)?;
+        if live.get() {
+            return None;
+        }
+        // SAFETY: the checked marker is still attached to this UI thread's top-level window.
+        let minimized = unsafe { IsIconic(window) }.as_bool();
+        let sight = if minimized {
+            Sight::Minimized
+        } else if !presence::shown(window) {
+            Sight::Hidden
+        } else if focus::foreground() == window {
+            Sight::Focused
+        } else {
+            Sight::Visible
+        };
+        let (current, witness) = witnessed(Kind::Window)?;
+        (!live.get() && current == window && Rc::ptr_eq(&live, &witness)).then_some(sight)
     }
 }
 
@@ -518,6 +552,16 @@ fn class(module: HINSTANCE) -> Option<u16> {
 impl NativeComponent for Marker {
     fn window(&self) -> Option<HWND> {
         self.0
+    }
+
+    fn command(&mut self, name: &str, args: &JsonValue) {
+        if name == SAMPLE
+            && let Some(context) = &self.2
+            && let Some(serial) = args.as_u64()
+            && let Some(sight) = self.popout_sight()
+        {
+            context.emit(SAMPLE, sight.reply(serial));
+        }
     }
 
     /// The first `true` pins its parent then. The panel sets this once its window has a state.

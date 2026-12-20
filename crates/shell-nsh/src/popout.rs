@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_channel::Sender;
 use kumochi_shell_core::presence::kumo::Mood;
@@ -17,18 +17,26 @@ use nsh_core::element::desktop::{
     Window, WindowRef, current_window, displays, open_window, window,
 };
 use nsh_core::element::{
-    ElementRef, Interactive, IntoElement, Owner, ParentElement, Signal, Styled, effect,
-    element_ref, native, px, reduce_motion, signal, size, spawn, timer, view,
+    Element, ElementRef, Interactive, IntoElement, Owner, ParentElement, Signal, Spawned, Stored,
+    Styled, effect, element_ref, native, px, reduce_motion, run_on_main_thread, signal, size,
+    spawn, stored, timer_until, untracked, view,
 };
+use nsh_core::time;
 
 use crate::platform::app::{APP_SHOWN_BY, app_window_attributes, ask};
 use crate::platform::settings_view::Settings;
 use crate::platform::shell::connections::Host;
 use crate::platform::shell::{ANSWER, NativeEvent, WindowAsk, WindowEvent, chat};
 use crate::platform::shortcut::PairedLease;
-use crate::platform::surface_view::{Header, Mount, ViewPress, ViewState};
-use crate::platform::{ADOPTED, Os, Panels as _, WINDOW_MARKER};
+use crate::platform::surface_view::{FieldLanding, Header, Mount, ViewPress, ViewState};
+use crate::platform::{ADOPTED, Dock as _, Os, Panels as _, WINDOW_MARKER};
 use crate::ui::kumo::view::HeaderKumo;
+
+#[path = "popout/visibility.rs"]
+pub(super) mod visibility;
+use visibility::{SAMPLE, Sight};
+
+const RECHECK: Duration = Duration::from_millis(50);
 
 fn declaration() -> Window {
     let declared = window()
@@ -48,9 +56,12 @@ fn declaration() -> Window {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Opening,
+    Reusing(Instant),
     Shown,
     Minimized,
     Hiding,
+    Parked,
+    Retiring,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,18 +86,35 @@ impl ShortcutRestore {
 struct Mounted {
     header: Header,
     field: ElementRef,
+    marker: ElementRef,
+    reused: Cell<bool>,
     writer: Cell<Option<u64>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArrivalProbe {
+    Admission,
+    Recheck,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Show {
+    Fresh,
+    Repeat,
 }
 
 pub(super) struct Popout {
     root: Owner,
+    quitting: Rc<Cell<bool>>,
     natives: Sender<NativeEvent>,
     window: RefCell<Option<WindowRef>>,
     life: Signal<Option<Life>>,
-    /// Where the next focus lands, set with the window ask and cleared with it.
-    focus_landing: Cell<Option<Landing>>,
+    focus_landing: Stored<Option<FieldLanding>>,
     shortcut: RefCell<Option<ShortcutRestore>>,
     mounted: RefCell<Option<Rc<Mounted>>>,
+    serial: Cell<u64>,
+    arrival_probe: Cell<Option<ArrivalProbe>>,
+    probe_timer: RefCell<Option<Spawned<()>>>,
     view: ViewState,
     mood: Signal<Mood>,
     settings: Settings,
@@ -101,15 +129,20 @@ impl Popout {
         mood: Signal<Mood>,
         settings: Settings,
         kumo: HeaderKumo,
+        quitting: Rc<Cell<bool>>,
     ) -> Rc<Self> {
         Rc::new(Self {
             root,
+            quitting,
             natives,
             window: RefCell::default(),
             life: signal(None),
-            focus_landing: Cell::default(),
+            focus_landing: stored(None),
             shortcut: RefCell::default(),
             mounted: RefCell::default(),
+            serial: Cell::default(),
+            arrival_probe: Cell::default(),
+            probe_timer: RefCell::default(),
             view,
             mood,
             settings,
@@ -123,7 +156,11 @@ impl Popout {
                 let window = self.window.borrow().clone()?;
                 Some((window.state()?, window))
             }
-            Stage::Opening | Stage::Hiding => None,
+            Stage::Opening
+            | Stage::Reusing(_)
+            | Stage::Hiding
+            | Stage::Parked
+            | Stage::Retiring => None,
         }
     }
 
@@ -132,7 +169,16 @@ impl Popout {
             WindowAsk::Show {
                 generation,
                 landing,
-            } => self.show(generation, landing),
+            }
+            | WindowAsk::ShowFromMenu {
+                generation,
+                landing,
+            } => {
+                if !self.show(generation, landing) && matches!(ask, WindowAsk::ShowFromMenu { .. })
+                {
+                    drop(run_on_main_thread(Os::tray_give_back));
+                }
+            }
             WindowAsk::RestoreShortcut {
                 generation,
                 landing,
@@ -144,44 +190,63 @@ impl Popout {
         }
     }
 
-    fn show(self: &Rc<Self>, generation: Generation, landing: Landing) {
-        self.cancel_shortcut();
+    fn show(self: &Rc<Self>, generation: Generation, landing: Landing) -> bool {
         let current = self.life.get_untracked();
-        if current.is_some_and(|life| life.stage == Stage::Hiding) {
-            self.report(generation, WindowReport::Closed);
-            return;
+        if self.quitting.get()
+            && current.is_some_and(|life| matches!(life.stage, Stage::Parked | Stage::Reusing(_)))
+        {
+            return false;
         }
-        self.focus_landing.set(Some(landing));
-        let fresh = current.is_none_or(|life| life.generation != generation);
-        if fresh {
-            self.life.set(Some(Life {
-                generation,
-                stage: Stage::Opening,
-            }));
+        if let Some(life) = current {
+            match life.stage {
+                Stage::Hiding | Stage::Retiring => {
+                    if life.generation != generation {
+                        self.report(generation, WindowReport::Closed);
+                    }
+                    return false;
+                }
+                Stage::Parked if life.generation == generation => return false,
+                Stage::Reusing(due) if life.generation == generation && time::now() >= due => {
+                    self.hide(generation);
+                    return false;
+                }
+                _ => {}
+            }
         }
         let existing = self.window.borrow().clone();
+        self.cancel_shortcut();
+        self.focus_landing
+            .replace(Some(FieldLanding::OnFocus(landing)));
+        let show = if current.is_some_and(|life| life.generation == generation) {
+            Show::Repeat
+        } else {
+            Show::Fresh
+        };
+        let due = time::now() + APP_SHOWN_BY;
+        let stage = match current {
+            Some(life) if show == Show::Repeat => life.stage,
+            Some(life) if matches!(life.stage, Stage::Parked | Stage::Reusing(_)) => {
+                Stage::Reusing(due)
+            }
+            _ => Stage::Opening,
+        };
+        if show == Show::Fresh {
+            self.arrival_probe.set(None);
+            self.life.set(Some(Life { generation, stage }));
+        }
         if let Some(window) = existing {
-            if fresh && let Some(state) = window.state() {
-                window.set_placement(state.placement);
-            }
-            // The tab shows at once, though a refused focus (Windows' foreground lock) delays
-            // its field until the first real focus.
-            if let Some(mounted) = self.mounted.borrow().as_ref() {
-                if fresh {
-                    mounted.header.admitted.set(false);
-                }
-                mounted.header.navigation.set(self.view.selected(landing));
-            }
-            window.focus();
-            if !fresh {
-                self.report_state(window.state());
-            }
+            self.focus_existing(&window, stage, show, landing, due);
+        } else if matches!(stage, Stage::Reusing(_)) {
+            self.hide(generation);
+            return false;
         } else {
             let body = Rc::clone(self);
             let close = Rc::clone(self);
             let declared = declaration()
                 .on_close_press(move |_| {
-                    if let Some(life) = close.life.get_untracked() {
+                    if let Some(life) = close.life.get_untracked()
+                        && !matches!(life.stage, Stage::Parked | Stage::Retiring)
+                    {
                         close.send(WindowEvent::Close(life.generation));
                         close.hide(life.generation);
                     }
@@ -190,25 +255,188 @@ impl Popout {
             if let Some(window) = open_window(declared) {
                 self.window.replace(Some(window));
             } else {
-                self.closed(generation);
-                return;
+                self.life.set(None);
+                self.report(generation, WindowReport::Closed);
+                return false;
             }
         }
-        if fresh {
+        if show == Show::Fresh {
             let this = Rc::clone(self);
             self.root.run(|| {
                 spawn(async move {
-                    timer(APP_SHOWN_BY).await;
-                    if this.life.get_untracked()
-                        == Some(Life {
-                            generation,
-                            stage: Stage::Opening,
-                        })
+                    timer_until(due).await;
+                    if this.life.get_untracked() == Some(Life { generation, stage })
+                        && !(matches!(stage, Stage::Reusing(_)) && this.quitting.get())
                     {
                         this.hide(generation);
                     }
                 })
             });
+        }
+        true
+    }
+
+    fn focus_existing(
+        self: &Rc<Self>,
+        window: &WindowRef,
+        stage: Stage,
+        show: Show,
+        landing: Landing,
+        due: Instant,
+    ) {
+        if show == Show::Fresh
+            && let Some(state) = window.state()
+        {
+            window.set_placement(state.placement);
+        }
+        // The tab shows at once; a refused focus delays its field until the first real focus.
+        let mounted = self.mounted.borrow().clone();
+        if let Some(mounted) = &mounted {
+            if show == Show::Fresh {
+                mounted.header.admitted.set(false);
+            }
+            mounted.header.navigation.set(self.view.selected(landing));
+        }
+        window.focus();
+        match (stage, mounted) {
+            (Stage::Reusing(_), Some(mounted)) => {
+                mounted.reused.set(true);
+                self.sample_arrival(&mounted, ArrivalProbe::Admission);
+            }
+            (Stage::Reusing(_), None) => {}
+            (stage, Some(mounted)) if mounted.reused.get() => {
+                if stage == Stage::Shown {
+                    let waiting = self.request_sample(&mounted).map(|serial| {
+                        self.expire_landing(serial, due);
+                        FieldLanding::AwaitingSample {
+                            landing,
+                            serial,
+                            due,
+                        }
+                    });
+                    self.focus_landing.replace(waiting);
+                }
+            }
+            _ if show == Show::Repeat => self.report_state(window.state()),
+            _ => {}
+        }
+    }
+
+    fn sample_arrival(&self, mounted: &Mounted, probe: ArrivalProbe) {
+        self.arrival_probe
+            .set(self.request_sample(mounted).map(|_| probe));
+    }
+
+    fn request_sample(&self, mounted: &Mounted) -> Option<u64> {
+        self.arrival_probe.set(None);
+        self.cancel_probe_timer();
+        let serial = self.serial.get().checked_add(1)?;
+        self.serial.set(serial);
+        if self.quitting.get() || mounted.marker.node().is_none() {
+            return None;
+        }
+        mounted.marker.command(SAMPLE, serial.into());
+        Some(serial)
+    }
+
+    fn sampled(self: &Rc<Self>, mounted: &Rc<Mounted>, event: &nsh_core::element::NativeEvent) {
+        if event.name.as_ref() != SAMPLE
+            || self.quitting.get()
+            || !self.root.is_live()
+            || !self.current_mount(mounted)
+            || mounted.marker.node().is_none()
+        {
+            return;
+        }
+        let Some((serial, sight)) = Sight::read(&event.data) else {
+            return;
+        };
+        if serial != self.serial.get() {
+            return;
+        }
+        let Some(life) = self.life.get_untracked() else {
+            return;
+        };
+        let Stage::Reusing(due) = life.stage else {
+            if let Some(FieldLanding::AwaitingSample {
+                landing,
+                serial: waiting,
+                due,
+            }) = self.focus_landing.get()
+                && serial == waiting
+            {
+                self.cancel_probe_timer();
+                let ready = time::now() < due
+                    && matches!(life.stage, Stage::Shown | Stage::Minimized)
+                    && matches!(sight, Sight::Visible | Sight::Focused);
+                self.focus_landing
+                    .replace(ready.then_some(FieldLanding::OnFocus(landing)));
+                if ready && sight == Sight::Focused && life.stage == Stage::Shown {
+                    self.land(mounted);
+                }
+            }
+            return;
+        };
+        let Some(probe) = self.arrival_probe.take() else {
+            return;
+        };
+        if time::now() >= due || sight == Sight::Minimized {
+            self.hide(life.generation);
+        } else if sight == Sight::Hidden {
+            if probe == ArrivalProbe::Admission {
+                self.recheck(mounted, life, serial, due);
+            }
+        } else {
+            self.admit(life, mounted);
+            if sight == Sight::Focused {
+                self.land(mounted);
+            }
+        }
+    }
+
+    fn expire_landing(self: &Rc<Self>, serial: u64, due: Instant) {
+        let this = Rc::clone(self);
+        let task = self.root.run(|| {
+            spawn(async move {
+                timer_until(due).await;
+                drop(this.probe_timer.take());
+                this.focus_landing.with(|pending| {
+                    pending.take_if(|landing| {
+                        matches!(landing, FieldLanding::AwaitingSample { serial: waiting, .. }
+                            if *waiting == serial)
+                    });
+                });
+            })
+        });
+        self.probe_timer.replace(Some(task));
+    }
+
+    fn recheck(self: &Rc<Self>, mounted: &Rc<Mounted>, life: Life, serial: u64, due: Instant) {
+        let at = time::now() + RECHECK;
+        if at >= due {
+            return;
+        }
+        let this = Rc::clone(self);
+        let mounted = Rc::clone(mounted);
+        let task = self.root.run(|| {
+            spawn(async move {
+                timer_until(at).await;
+                drop(this.probe_timer.take());
+                if time::now() < due
+                    && this.life.get_untracked() == Some(life)
+                    && this.serial.get() == serial
+                    && this.current_mount(&mounted)
+                {
+                    this.sample_arrival(&mounted, ArrivalProbe::Recheck);
+                }
+            })
+        });
+        self.probe_timer.replace(Some(task));
+    }
+
+    fn cancel_probe_timer(&self) {
+        if let Some(task) = self.probe_timer.take() {
+            task.cancel();
         }
     }
 
@@ -227,7 +455,9 @@ impl Popout {
             return;
         }
         self.cancel_shortcut();
-        self.focus_landing.set(None);
+        self.arrival_probe.set(None);
+        self.cancel_probe_timer();
+        self.focus_landing.replace(None);
         let request = ShortcutRestore {
             lease,
             retired: Arc::default(),
@@ -282,18 +512,22 @@ impl Popout {
     }
 
     fn hide(self: &Rc<Self>, generation: Generation) {
-        if self
-            .life
-            .get_untracked()
-            .is_none_or(|life| life.generation != generation || life.stage == Stage::Hiding)
-        {
+        if !self.life.get_untracked().is_some_and(|life| {
+            life.generation == generation
+                && matches!(
+                    life.stage,
+                    Stage::Opening | Stage::Reusing(_) | Stage::Shown | Stage::Minimized
+                )
+        }) {
             return;
         }
+        self.arrival_probe.set(None);
+        self.cancel_probe_timer();
         self.life.set(Some(Life {
             generation,
             stage: Stage::Hiding,
         }));
-        self.focus_landing.set(None);
+        self.focus_landing.replace(None);
         self.cancel_shortcut();
         if let Some(mounted) = self.mounted.borrow().as_ref() {
             mounted.header.admitted.set(false);
@@ -304,7 +538,7 @@ impl Popout {
             let this = Rc::clone(self);
             ask(
                 || Os::popout_hidden().then_some(()),
-                Some(Instant::now() + ANSWER),
+                Some(time::now() + ANSWER),
                 self.root,
                 move |receipt| this.finish_hide(generation, receipt == Some(Some(()))),
             );
@@ -326,16 +560,24 @@ impl Popout {
         {
             return;
         }
-        if !hidden && let Some(window) = self.window.take() {
+        self.life.set(Some(Life {
+            generation,
+            stage: if hidden {
+                Stage::Parked
+            } else {
+                Stage::Retiring
+            },
+        }));
+        if hidden {
+            self.report(generation, WindowReport::Closed);
+        } else {
+            let window = self.window.take();
             self.mounted.take();
-            window.close();
+            if let Some(window) = window {
+                window.close();
+            }
+            self.send(WindowEvent::HideUnconfirmed(generation));
         }
-        self.closed(generation);
-    }
-
-    fn closed(&self, generation: Generation) {
-        self.life.set(None);
-        self.report(generation, WindowReport::Closed);
     }
 
     fn report(&self, generation: Generation, report: WindowReport) {
@@ -347,7 +589,7 @@ impl Popout {
     }
 
     fn admit(&self, life: Life, mounted: &Mounted) {
-        if life.stage == Stage::Opening {
+        if matches!(life.stage, Stage::Opening | Stage::Reusing(_)) {
             mounted.writer.set(Some(self.view.claim()));
         }
         self.life.set(Some(Life {
@@ -362,7 +604,7 @@ impl Popout {
         let Some(life) = self.life.get_untracked() else {
             return;
         };
-        if life.stage == Stage::Hiding {
+        if !matches!(life.stage, Stage::Opening | Stage::Shown | Stage::Minimized) {
             return;
         }
         let Some(state) = state else { return };
@@ -373,8 +615,9 @@ impl Popout {
         let Some(mounted) = self.mounted.borrow().clone() else {
             return;
         };
-        let Mounted { header, field, .. } = *mounted;
+        let header = mounted.header;
         if state.minimized && life.stage != Stage::Minimized {
+            self.take_ready_landing();
             header.admitted.set(false);
             self.life.set(Some(Life {
                 stage: Stage::Minimized,
@@ -386,14 +629,26 @@ impl Popout {
             if matches!(life.stage, Stage::Minimized | Stage::Opening) {
                 self.admit(life, &mounted);
             }
-            if state.focused
-                && let Some(landing) = self.focus_landing.take()
-            {
-                header.navigate(Some(field), self.view, |n| match landing {
+            if state.focused {
+                self.land(&mounted);
+            }
+        }
+    }
+
+    fn take_ready_landing(&self) -> Option<Landing> {
+        self.focus_landing
+            .with(|pending| pending.take_if(|landing| matches!(landing, FieldLanding::OnFocus(_))))
+            .map(FieldLanding::target)
+    }
+
+    fn land(&self, mounted: &Mounted) {
+        if let Some(landing) = self.take_ready_landing() {
+            mounted
+                .header
+                .navigate(Some(mounted.field), self.view, |n| match landing {
                     Landing::Settings(target) => n.settings(Some(target)),
                     Landing::Tab(tab) => n.choose(tab, Intent::Activated),
                 });
-            }
         }
     }
 
@@ -419,11 +674,17 @@ impl Popout {
     fn content(self: &Rc<Self>) -> impl IntoElement + use<> {
         let window = current_window();
         let field = element_ref();
-        let landing = self.focus_landing.get().unwrap_or(Landing::Tab(Tab::Chat));
-        let header = Header::mounted(self.view.selected(landing));
+        let marker = element_ref();
+        let landing = self
+            .focus_landing
+            .get()
+            .map_or(Landing::Tab(Tab::Chat), FieldLanding::target);
+        let header = Header::mounted(self.view.selected(landing), Some(self.focus_landing));
         let mounted = Rc::new(Mounted {
             header,
             field,
+            marker,
+            reused: Cell::default(),
             writer: Cell::default(),
         });
         self.mounted.replace(Some(Rc::clone(&mounted)));
@@ -432,11 +693,14 @@ impl Popout {
         let identity = Rc::clone(&mounted);
         effect(move || {
             let state = watched.state();
-            this.life.get();
-            if this.current_mount(&identity) {
-                this.report_state(state);
-            }
+            untracked(|| {
+                if this.current_mount(&identity) {
+                    this.report_state(state);
+                }
+            });
         });
+        let probe = Rc::clone(self);
+        let identity = Rc::clone(&mounted);
         let adopted = window.clone();
         let state = self.view;
         let chat = state.chat.map(|conversation| {
@@ -471,6 +735,10 @@ impl Popout {
             .on_key_down(move |event: &nsh_core::KeyEvent| keys.escape_sample(event))
             .child(
                 native(WINDOW_MARKER)
+                    .element_ref(&marker)
+                    .on_native_event(move |event: &nsh_core::element::NativeEvent| {
+                        probe.sampled(&identity, event);
+                    })
                     .prop(ADOPTED, move || JsonValue::Bool(adopted.state().is_some()))
                     .absolute()
                     .w(px(0.0))

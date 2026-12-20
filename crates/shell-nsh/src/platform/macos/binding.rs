@@ -13,11 +13,12 @@ use async_channel::Sender;
 use kumochi_shell_core::presence::surface::{Failure, Op, Outcome, Receipt, Request, SurfaceId};
 use nsh_core::{JsonValue, ROOT_ID};
 use nsh_platform_macos::objc2::MainThreadMarker;
-use nsh_platform_macos::objc2::rc::Retained;
-use nsh_platform_macos::objc2_app_kit::{NSView, NSWindow};
-use nsh_platform_macos::{Components, NativeComponent, native_view};
+use nsh_platform_macos::objc2::rc::{Retained, Weak};
+use nsh_platform_macos::objc2_app_kit::{NSApplication, NSView, NSWindow};
+use nsh_platform_macos::{ComponentContext, Components, NativeComponent, native_view};
 
 use super::dock;
+use crate::platform::popout::visibility::{SAMPLE, Sight};
 use crate::platform::shell::NativeEvent;
 use crate::platform::{DOCK_MARKER, PANEL_MARKER, WINDOW_MARKER};
 
@@ -82,15 +83,20 @@ struct Life {
     witness: Witness<Retained<NSWindow>>,
 }
 
+struct NamedView {
+    view: Retained<NSView>,
+    parked: Option<Weak<NSWindow>>,
+}
+
 /// Where a naming marker's view is kept, while its first owner lives.
-type Named = LocalKey<RefCell<Option<Retained<NSView>>>>;
+type Named = LocalKey<RefCell<Option<NamedView>>>;
 
 thread_local! {
     static DOCK: RefCell<Option<Life>> = const { RefCell::new(None) };
     /// The typing panel's marker view.
-    static PANEL: RefCell<Option<Retained<NSView>>> = const { RefCell::new(None) };
+    static PANEL: RefCell<Option<NamedView>> = const { RefCell::new(None) };
     /// The pop-out's marker view.
-    static POPOUT: RefCell<Option<Retained<NSView>>> = const { RefCell::new(None) };
+    static POPOUT: RefCell<Option<NamedView>> = const { RefCell::new(None) };
     /// Where the bound marker's end is told, once the root has handed it over.
     static NOTICES: OnceCell<Sender<NativeEvent>> = const { OnceCell::new() };
 }
@@ -102,27 +108,61 @@ pub(super) fn register(components: &Components, mtm: MainThreadMarker) {
     for (name, named) in [(PANEL_MARKER, &PANEL), (WINDOW_MARKER, &POPOUT)] {
         components.register(
             name,
-            Rc::new(move |_| Box::new(NamingMarker::new(mtm, named))),
+            Rc::new(move |context| {
+                Box::new(NamingMarker::new(
+                    mtm,
+                    named,
+                    (name == WINDOW_MARKER).then_some(context),
+                ))
+            }),
         );
     }
 }
 
 /// The typing panel's window: the one its marker sits in, unless that's the host's or the dock's.
 pub(super) fn panel(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
-    let window = PANEL.with_borrow(|view| view.as_ref()?.window());
+    let window = named_view(&PANEL).and_then(|view| view.window());
     let host = native_view(mtm, ROOT_ID).and_then(|root| root.window());
     let dock = DOCK.with_borrow(|life| life.as_ref()?.view.window());
     apart(window, [host.as_ref(), dock.as_ref()])
 }
 
-/// The pop-out's window: the one its marker sits in, unless that's the host's, the dock's or the
-/// typing panel's.
-pub(super) fn popout(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
-    let window = POPOUT.with_borrow(|view| view.as_ref()?.window());
-    let host = native_view(mtm, ROOT_ID).and_then(|root| root.window());
-    let dock = DOCK.with_borrow(|life| life.as_ref()?.view.window());
-    let panel = PANEL.with_borrow(|view| view.as_ref()?.window());
-    apart(window, [host.as_ref(), dock.as_ref(), panel.as_ref()])
+fn named_view(named: &'static Named) -> Option<Retained<NSView>> {
+    named.with_borrow(|held| Some(held.as_ref()?.view.clone()))
+}
+
+/// The hide readback can exclude the framework host while the Run's surface is current.
+pub(super) fn popout_hidden(mtm: MainThreadMarker) -> bool {
+    let Some(view) = named_view(&POPOUT) else {
+        return false;
+    };
+    let Some(host) = native_view(mtm, ROOT_ID).and_then(|root| root.window()) else {
+        return false;
+    };
+    let dock = DOCK.with_borrow(|life| Some(life.as_ref()?.view.clone()));
+    let dock = dock.and_then(|view| view.window());
+    let panel = named_view(&PANEL).and_then(|view| view.window());
+    let Some(window) = apart(view.window(), [Some(&host), dock.as_ref(), panel.as_ref()]) else {
+        return false;
+    };
+    if !hidden(window.isVisible(), window.isMiniaturized())
+        || !view
+            .window()
+            .is_some_and(|current| std::ptr::eq(&*current, &*window))
+    {
+        return false;
+    }
+    let parked = Weak::from_retained(&window);
+    POPOUT.with_borrow_mut(|held| {
+        let Some(held) = held
+            .as_mut()
+            .filter(|held| std::ptr::eq(&*held.view, &*view))
+        else {
+            return false;
+        };
+        held.parked = Some(parked);
+        true
+    })
 }
 
 /// Whether a window that is `visible` or `minimized` is hidden: only one that is neither, since
@@ -266,18 +306,61 @@ struct NamingMarker {
     view: Retained<NSView>,
     named: &'static Named,
     owner: bool,
+    context: Option<ComponentContext>,
 }
 
 impl NamingMarker {
-    fn new(mtm: MainThreadMarker, named: &'static Named) -> Self {
+    fn new(
+        mtm: MainThreadMarker,
+        named: &'static Named,
+        context: Option<ComponentContext>,
+    ) -> Self {
         let view = NSView::new(mtm);
-        let owner =
-            named.with_borrow_mut(|held| held.is_none().then(|| *held = Some(view.clone())));
+        let owner = named.with_borrow_mut(|held| {
+            held.is_none().then(|| {
+                *held = Some(NamedView {
+                    view: view.clone(),
+                    parked: None,
+                });
+            })
+        });
         Self {
             view,
             named,
             owner: owner.is_some(),
+            context,
         }
+    }
+
+    fn parked(&self) -> Option<Retained<NSWindow>> {
+        let parked = POPOUT.with_borrow(|held| {
+            let held = held.as_ref()?;
+            std::ptr::eq(&*held.view, &*self.view)
+                .then(|| held.parked.clone())
+                .flatten()
+        })?;
+        let window = parked.load()?;
+        self.view
+            .window()
+            .is_some_and(|parent| std::ptr::eq(&*parent, &*window))
+            .then_some(window)
+    }
+
+    fn popout_sight(&self, mtm: MainThreadMarker) -> Option<Sight> {
+        let window = self.parked()?;
+        let app = NSApplication::sharedApplication(mtm);
+        let sight = if window.isMiniaturized() {
+            Sight::Minimized
+        } else if app.isHidden() || !window.isVisible() {
+            Sight::Hidden
+        } else if app.isActive() && window.isKeyWindow() {
+            Sight::Focused
+        } else {
+            Sight::Visible
+        };
+        self.parked()
+            .is_some_and(|current| std::ptr::eq(&*current, &*window))
+            .then_some(sight)
     }
 }
 
@@ -288,6 +371,17 @@ impl NativeComponent for NamingMarker {
 
     /// Windows' `ADOPTED` pin has no Mac step: the window holds its marker from the start.
     fn set_prop(&mut self, _name: &str, _value: Option<&JsonValue>) {}
+
+    fn command(&mut self, name: &str, args: &JsonValue) {
+        if self.owner
+            && name == SAMPLE
+            && let Some(context) = &self.context
+            && let Some(serial) = args.as_u64()
+            && let Some(sight) = MainThreadMarker::new().and_then(|mtm| self.popout_sight(mtm))
+        {
+            context.emit(SAMPLE, sight.reply(serial));
+        }
+    }
 }
 
 impl Drop for NamingMarker {

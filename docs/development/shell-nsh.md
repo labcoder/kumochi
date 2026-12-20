@@ -1741,11 +1741,18 @@ custody's, so an older editor can't overwrite them after a handover.
 Open as window asks `presence::wanted::Surfaces` for a window generation. The native owner
 reports `Shown` and shows the contents once the new window is visible; the reducer then hides the
 old panel. On Windows a tray pick opens it in front: the menu's owner keeps the foreground the
-tray's click gave it until the window takes it, and the pump's `Next::TrayGiveBack` returns it at
-once for a pick that opens nothing (presence.md, the tray). Focus still never gates `Shown`:
-Windows can refuse it, for example with an elevated app in front, and the requested tab's field
-focus then waits for the first real focus. A tray open that
-reuses a shown window selects its tab at once, with the same wait for the field. Back to the dock asks for a panel on the current tab and keeps the window until
+tray's click gave it until the window takes it. The pump returns it at once if there is no
+window ask; the Popout returns it at dispatch if it refuses that menu's ask without opening
+or focusing a window. Later window reports do not return a menu handoff. Focus still never gates
+`Shown`: Windows can refuse it, for example with an elevated app in front, and the requested tab's
+field focus then waits for the first real focus. A tray open that reuses a shown window selects its
+tab at once. On a previously parked host, matching focus proof lands the field; a matching
+visible-only sample lets a later focused State land it instead. Before the sample, State can still
+report minimize and restore but cannot spend or cancel the field request. After proof, a later
+minimize cancels a field still waiting for focus. Missing or late proof at five seconds drops only
+the field request. Navigation in the admitted header supersedes a pending field request even if
+the user returns to the same tab.
+Back to the dock asks for a panel on the current tab and keeps the window until
 the panel reports `Activated`. A refused panel leaves the window open. Close hides the pop-out
 without quitting; close confirms the native window is hidden, not just minimized. Minimize leaves
 the dock at rest, and the shortcut, peek or tray open restores the existing window on the requested
@@ -1753,19 +1760,31 @@ tab. A shortcut restore rechecks the paired session and binding at the native fo
 Only confirmed native focus grants its tab request; a refusal leaves later manual focus alone.
 An OS restore keeps its current tab and shows its contents even without foreground focus.
 
-The pop-out (`popout.rs`) is shared code. It reaches the system only through `platform::Panels`.
-`popout_hidden` confirms a hide, and `popout_restore` confirms a shortcut restore that is shown and
-in front. On Windows both read the window that `WINDOW_MARKER` binds. On the Mac `popout_hidden`
-reads the window its `WINDOW_MARKER` sits in (`platform::macos::binding::popout`, never the
-host's, the dock's or the typing panel's): hidden is neither visible nor minimized, since AppKit
-calls a minimized window not visible. The Mac's `popout_restore` still answers `false`. Where no
-backend runs, both answer `false`. A hide that's never confirmed takes the close path, and a
-restore that's never confirmed grants no tab.
+The pop-out (`popout.rs`) owns the shared lifetime. `platform::Panels::popout_hidden` confirms
+a hide, and `popout_restore` confirms a shortcut restore that is shown and in front. On Windows
+both read the window that `WINDOW_MARKER` binds. On the Mac the hide readback excludes the host,
+dock and typing panel, then weakly pins the exact window in the marker when neither visible nor
+minimized. The Mac's shortcut restore still answers `false`. Where no backend runs, both
+answer `false`. A restore that's never confirmed grants no tab.
 
-A confirmed hide keeps the window and its mounted content, and the next Open as window shows that
-window again instead of opening a new one, so only the first open of a run mounts the content.
-The kept window is ordered out. It has no part in the Mac's switcher, Dock or Reopen, which read
-`Popout::switchable`: a pop-out that isn't `Shown` or `Minimized` isn't offered.
+A withdrawal reserves the pop-out slot for its generation. Repeats for that generation do nothing,
+and a different opening is refused under its own generation, without clearing the old withdrawal.
+A confirmed hide parks the same window and mounted content for reuse by a fresh generation.
+Reusing it sends a read-only command to its mounted marker after `Focus`. Both native bindings
+check the marker's exact parent and send a serial-matched reply on the same event queue as window
+reports. A visible, non-minimized reply admits that opening once, even if `WindowState` stayed
+equal; neither a cached state nor an earlier report (including one delivered late) can admit it.
+Visibility doesn't imply foreground or a key window. A separately observed focus can land the
+selected field; a repeat while opening replaces the sample, not the deadline. A read of a still
+hidden host permits one delayed recheck without another Focus. A minimized host, missing proof at
+five seconds, or a reply at or after the deadline takes the existing withdrawal path. Quit or
+removal disqualifies outstanding replies. This is a visibility sample, not proof of paint,
+activation, or settled AppKit presentation.
+
+If the hide is unconfirmed, the app requests Core close and ends the logical intent separately,
+keeping the withdrawal hold. Core removal is not native teardown: the slot stays reserved until
+app teardown, with no automatic replacement. Pending, parked, hiding and retiring windows
+aren't offered by `Popout::switchable` for the Mac's switcher, Dock or Reopen.
 
 The normal opaque window starts with a 920 × 720-point content area and a 520 × 480-point
 minimum. Under 720 points (`shell-core::tasks::wide`) it uses the panel's margins, 136-point Settings
@@ -3726,6 +3745,16 @@ patched under `vendor/` (below). The pin is written in three `[workspace.depende
 in the root `Cargo.toml`, `nsh-core`, the Windows backend `nsh-platform-windows` and `nsh-base`, for the theme, with the
 same revision; the backend's and `nsh-base`'s default features are off, and the update and
 network features are banned (above). `deny.toml` allows that one git source.
+
+The shared vendored Core tracks each Rust window opening separately from its public ID.
+`open_window` still focuses an existing opening with that ID. Closing retires only the
+opening that issued the ref, so a repeat close cannot remove its replacement. An imperative
+opening cancelled before its row is made releases its detached owner without mounting content;
+after the row is made, row cleanup releases that owner. A later opening can reuse the public
+ID without reusing that row or its queued requests. A close-press subscription belongs to the
+caller and stops receiving presses when the opening's signals are disposed. These are Core
+lifecycle guarantees on Windows and macOS, not proof that either native host has finished
+tearing down its window.
 
 A fourth entry, the macOS backend `nsh-platform-macos`, is at the same revision with its default
 features off and `shader` on. It's a macOS dependency: the Mac backend runs its `run_app`, and the
