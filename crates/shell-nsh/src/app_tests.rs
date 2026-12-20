@@ -988,8 +988,8 @@ impl Component for WelcomeArtPage {
 fn welcome_art(items: &[MountItem]) -> Option<nsh_core::NodeId> {
     items.iter().find_map(|item| match item {
         MountItem::Frame { id, frame }
-            if frame.size.height == Points(64.0)
-                && frame.size.width < Points(140.0)
+            if (Points(64.0)..=Points(96.0)).contains(&frame.size.height)
+                && frame.size.width <= Points(176.0)
                 && frame.origin.x > Points(0.0)
                 && frame.origin.y == Points(0.0) =>
         {
@@ -1000,28 +1000,43 @@ fn welcome_art(items: &[MountItem]) -> Option<nsh_core::NodeId> {
 }
 
 #[test]
-fn welcome_kumo_grows_across_existing_windows_without_taking_scroll_height() {
+fn welcome_kumo_grows_with_available_height_and_preserves_the_compact_row() {
+    use nsh_core::desktop::{WindowPlacement, WindowState};
     use nsh_core::element::Environment;
+    use nsh_core::platform::{Idiom, Os};
 
-    for (width, height) in [(360.0, 320.0), (360.0, 620.0), (440.0, 620.0)] {
+    for (width, height, font_scale) in [
+        (360.0, 320.0, 1.0),
+        (360.0, 620.0, 1.0),
+        (440.0, 620.0, 1.0),
+        (360.0, 320.0, 1.5),
+        (360.0, 320.0, 2.25),
+        (440.0, 620.0, 2.25),
+    ] {
+        let tall = height > 320.0 && font_scale <= 1.0;
+        let hero_width = if tall { 176.0 } else { 116.0 };
+        let guide_width = if tall { 112.0 } else { 96.0 };
+        let size = Size::new(Points(width), Points(height));
+        let bounds = nsh_core::Bounds::new(nsh_core::Point::default(), size);
         for (step, art_width) in [
             (Welcome::Language, None),
-            (Welcome::Greeting, Some(104.0)),
-            (Welcome::YourName, Some(80.0)),
-            (Welcome::Connect, Some(80.0)),
-            (Welcome::Permissions, Some(80.0)),
+            (Welcome::Greeting, Some(hero_width)),
+            (Welcome::YourName, Some(guide_width)),
+            (Welcome::Connect, Some(guide_width)),
+            (Welcome::Permissions, Some(guide_width)),
             (Welcome::Voice, Some(80.0)),
-            (Welcome::Shortcut, Some(80.0)),
-            (Welcome::Ready, Some(80.0)),
+            (Welcome::Shortcut, Some(guide_width)),
+            (Welcome::Ready, Some(guide_width)),
         ] {
-            let mut core = Core::new(
-                crate::platform::TextEngine::default(),
-                Size::new(Points(width), Points(height)),
-            );
+            let mut core = Core::new(crate::platform::TextEngine::default(), size);
             core.set_tokens(theme::tokens().expect("the product theme"));
             core.set_environment(Environment {
                 reduce_motion: true,
                 shaders: false,
+                font_scale,
+                os: Os::Windows,
+                idiom: Idiom::Desktop,
+                window_state: Some(WindowState::new(bounds, WindowPlacement::default())),
                 ..Environment::default()
             });
             WELCOME_ART_STEP.set(step);
@@ -1037,28 +1052,9 @@ fn welcome_kumo_grows_across_existing_windows_without_taking_scroll_height() {
                     _ => None,
                 })
                 .expect("the page's scroll viewport");
-            assert!(body.size.height > Points(0.0));
-            let next = if step == Welcome::Ready {
-                "Finish"
-            } else {
-                "Continue"
-            };
-            for label in ["Finish later", next]
-                .into_iter()
-                .chain((step != Welcome::Language).then_some("Back"))
-            {
-                let footer = items
-                    .iter()
-                    .find_map(|item| match item {
-                        MountItem::Text { id, text, .. } if text.text == label => {
-                            Some(welcome_frame_in_window(&items, *id))
-                        }
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| panic!("missing {label} at {step:?}"));
-                assert!(body.bottom() < footer.origin.y);
-                assert!(footer.origin.x >= Points(28.0) && footer.right() <= Points(width - 28.0));
-                assert!(footer.bottom() <= Points(height - 28.0));
+            if font_scale <= 1.0 {
+                assert!(body.size.height > Points(0.0));
+                assert_welcome_footer(&items, step, size, body.bottom());
             }
             assert_eq!(
                 art.map(|bounds| (bounds.origin.x, bounds.size.width)),
@@ -1068,9 +1064,82 @@ fn welcome_kumo_grows_across_existing_windows_without_taking_scroll_height() {
             if let Some(art) = art {
                 assert_eq!(art.origin.y, Points(54.0));
                 assert!(art.bottom() < body.origin.y);
+                assert_eq!(
+                    art.size.height,
+                    Points(if tall && step == Welcome::Greeting {
+                        96.0
+                    } else {
+                        64.0
+                    })
+                );
+                if step == Welcome::Greeting {
+                    assert_welcome_silhouette(&items, art, Points(if tall { 141.0 } else { 93.0 }));
+                }
             }
         }
     }
+}
+
+fn assert_welcome_footer(
+    items: &[MountItem],
+    step: Welcome,
+    size: Size<Points>,
+    above_footer: Points,
+) {
+    let next = if step == Welcome::Ready {
+        "Finish"
+    } else {
+        "Continue"
+    };
+    for label in ["Finish later", next]
+        .into_iter()
+        .chain((step != Welcome::Language).then_some("Back"))
+    {
+        let footer = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == label => {
+                    Some(welcome_frame_in_window(items, *id))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {label} at {step:?}"));
+        assert!(above_footer < footer.origin.y);
+        assert!(footer.origin.x >= Points(28.0) && footer.right() <= size.width - Points(28.0));
+        assert!(footer.bottom() <= size.height - Points(28.0));
+    }
+}
+
+fn assert_welcome_silhouette(
+    items: &[MountItem],
+    art: nsh_core::Bounds<Points>,
+    expected_width: Points,
+) {
+    let slot = welcome_art(items).expect("the Greeting slot");
+    let pieces = items.iter().filter_map(|item| match item {
+        MountItem::ViewStyle { id, style }
+            if welcome_art_contains(items, slot, *id)
+                && style.effects.as_ref().is_some_and(|effects| {
+                    effects
+                        .background_images
+                        .iter()
+                        .any(|image| matches!(image.kind, nsh_core::GradientKind::Linear { .. }))
+                }) =>
+        {
+            Some(welcome_frame_in_window(items, *id))
+        }
+        _ => None,
+    });
+    let (mut left, mut right, mut count) = (f32::INFINITY, f32::NEG_INFINITY, 0);
+    for piece in pieces {
+        count += 1;
+        assert!(piece.origin.y >= art.origin.y + Points(3.0));
+        assert!(piece.bottom() <= art.bottom());
+        left = left.min(piece.origin.x.0);
+        right = right.max(piece.right().0);
+    }
+    assert_eq!(count, 4);
+    assert_eq!(Points(right - left), expected_width);
 }
 
 #[test]
@@ -1107,12 +1176,12 @@ fn welcome_kumo_settles_once_per_visit_and_reduced_motion_finishes_it() {
     assert_eq!(scale(&mut animator, first).to_bits(), 0.9_f32.to_bits());
     assert!(animator.tick(0.12));
     assert!((0.9..1.0).contains(&scale(&mut animator, first)));
-    animator.tick(0.25);
+    animator.tick(0.37);
     assert!(!animator.animating());
     assert_eq!(scale(&mut animator, first).to_bits(), 1.0_f32.to_bits());
     assert!(
         !animator.tick(2.0),
-        "no ambient motion after Greeting settles"
+        "no continuous frames after Greeting settles"
     );
 
     pages.try_send(Welcome::YourName).expect("next page");
@@ -1252,7 +1321,7 @@ fn welcome_greeting_lifts_both_eyes_then_returns_to_attention() {
         assert_eq!(open.len(), 2, "two open eyes");
         assert_eq!(
             (f64::from_bits(open[1][0]) - f64::from_bits(open[0][0])).to_bits(),
-            18.0_f64.to_bits(),
+            21.0_f64.to_bits(),
             "two separated eyes"
         );
         if reduced {
@@ -1294,10 +1363,8 @@ fn welcome_greeting_lifts_both_eyes_then_returns_to_attention() {
             core.set_environment(Environment::default());
             items.extend(welcome_commit(&mut core, &mut animator));
         } else {
-            assert!(animator.tick(0.18));
-            let fading = welcome_greeting_light(&items, &mut animator);
-            assert!(fading > 0.0 && fading < 0.60);
-            animator.tick(0.24);
+            assert_greeting_glance(&items, &mut animator, &open);
+            animator.tick(0.37);
         }
         settled(&mut animator, "after settling or interruption");
         assert_eq!(light(&items, &mut animator), 0.0_f32.to_bits());
@@ -1308,6 +1375,20 @@ fn welcome_greeting_lifts_both_eyes_then_returns_to_attention() {
             "the quiet eyes are the same after settling or interruption"
         );
     }
+}
+
+fn assert_greeting_glance(items: &[MountItem], animator: &mut Animator, open: &[[u64; 2]]) {
+    assert!(animator.tick(0.22));
+    let glance = welcome_greeting_strokes(items, animator);
+    assert_eq!(glance.len(), 4);
+    assert!(
+        glance.iter().enumerate().all(|(index, (center, _, _))| {
+            center[1] > f64::from_bits(open[index / 2][1]) + 2.0
+        }),
+        "Greeting looks toward the field after the arch"
+    );
+    let fading = welcome_greeting_light(items, animator);
+    assert!(fading > 0.0 && fading < 0.60);
 }
 
 struct WelcomeWindowArt;
@@ -1435,7 +1516,7 @@ fn assert_plain_welcome_first_show(selected: Welcome) {
     );
     animator.tick(3.1);
     report(&mut core, &mut animator, hidden);
-    assert!(animator.animating(), "still running before interruption");
+    assert_welcome_idle(&mut animator, next, 1.0, "hiding ends the arrival");
     core.set_environment(environment(true));
     welcome_commit(&mut core, &mut animator);
     assert_welcome_idle(&mut animator, next, 1.0, "interrupted while hidden");
@@ -1476,7 +1557,7 @@ fn assert_plain_welcome_hidden_arrival(
     let size = welcome_frame_in_window(items, art).size;
     assert_eq!(
         size,
-        Size::new(Points(if greeting { 104.0 } else { 80.0 }), Points(64.0))
+        Size::new(Points(if greeting { 116.0 } else { 96.0 }), Points(64.0))
     );
     let small_eyes = (!greeting).then(|| plain_welcome_eyes(items, None));
     let waiting = |animator: &mut Animator| {
@@ -1523,8 +1604,8 @@ fn assert_plain_welcome_hidden_arrival(
         assert!(!changes.iter().any(|item| matches!(item, MountItem::Frame { id, frame } if *id == art && frame.size != size)));
         if let Some(eyes) = &small_eyes {
             assert_eq!(
-                plain_welcome_eye_heights(animator, eyes).map(f64::to_bits),
-                [7.0_f64.to_bits(); 2]
+                plain_welcome_eye_offsets(animator, eyes),
+                [[0.0, 0.0, 1.0]; 2]
             );
         }
     }
@@ -1585,21 +1666,14 @@ fn assert_greeting_arrival(
     assert_eq!(arch.len(), 4, "both arches have two strokes");
     assert!(
         arch.iter()
-            .all(|(center, _, _)| center[1].to_bits() == (attentive[0].0[1] - 4.0).to_bits())
+            .enumerate()
+            .all(|(i, (center, _, _))| center[1].to_bits()
+                == (attentive[i / 2].0[1] - 4.0).to_bits())
     );
     assert_eq!(
         light(animator).to_bits(),
         0.60_f32.to_bits(),
         "the light crests with both raised eyes"
-    );
-    let before_restore = welcome_scale(animator, art).to_bits();
-    restore(animator);
-    assert!(animator.animating(), "restore must not interrupt the cue");
-    assert_eq!(welcome_scale(animator, art).to_bits(), before_restore);
-    assert_eq!(
-        light(animator).to_bits(),
-        0.60_f32.to_bits(),
-        "restore must not reset the light"
     );
     animator.tick(1.239);
     assert!(animator.animating());
@@ -1608,12 +1682,12 @@ fn assert_greeting_arrival(
         fading > 0.0 && fading < 0.60,
         "the light is still fading just before the deadline"
     );
-    animator.tick(1.24);
+    restore(animator);
     assert_welcome_idle(
         animator,
         art,
         1.0,
-        "restore must keep the original deadline",
+        "hiding settles the cue, and restoring does not replay it",
     );
     assert_eq!(eyes(animator), attentive);
     assert_eq!(
@@ -1627,49 +1701,30 @@ fn assert_small_welcome_arrival(
     eyes: &[(nsh_core::NodeId, &nsh_core::ViewStyle); 2],
     animator: &mut Animator,
     art: nsh_core::NodeId,
-    mut restore: impl FnMut(&mut Animator),
+    restore: impl FnOnce(&mut Animator),
 ) {
-    let open = [7.0_f64.to_bits(); 2];
+    let open = [[0.0, 0.0, 1.0]; 2];
     animator.tick(1.0);
     assert_eq!(
         welcome_scale(animator, art).to_bits(),
         0.9_f32.to_bits(),
         "first visible small art must start at the beginning after a long hidden wait"
     );
+    assert_eq!(plain_welcome_eye_offsets(animator, eyes), open);
+    animator.tick(1.1);
     assert_eq!(
-        plain_welcome_eye_heights(animator, eyes).map(f64::to_bits),
-        open
+        plain_welcome_eye_offsets(animator, eyes),
+        [[0.0, 3.0, 1.0]; 2],
+        "both eyes look down toward the name field"
     );
-    let mut dips = 0;
-    let mut dipping = false;
-    for frame in 1..=14 {
-        animator.tick(1.0 + f64::from(frame) / 60.0);
-        let dipped = plain_welcome_eye_heights(animator, eyes)
-            .into_iter()
-            .all(|height| height <= 5.5);
-        dips += u32::from(dipped && !dipping);
-        dipping = dipped;
-        if frame == 6 {
-            let before = welcome_scale(animator, art).to_bits();
-            restore(animator);
-            assert!(animator.animating(), "restore must not interrupt the blink");
-            assert_eq!(welcome_scale(animator, art).to_bits(), before);
-        }
-    }
-    assert_eq!(dips, 1, "one visible blink after the window shows");
-    animator.tick(1.239);
-    assert!(animator.animating());
-    animator.tick(1.24);
+    restore(animator);
     assert_welcome_idle(
         animator,
         art,
         1.0,
-        "restore must keep the original deadline",
+        "hiding settles the cue, and restoring does not replay it",
     );
-    assert_eq!(
-        plain_welcome_eye_heights(animator, eyes).map(f64::to_bits),
-        open
-    );
+    assert_eq!(plain_welcome_eye_offsets(animator, eyes), open);
 }
 
 fn welcome_greeting_open_eyes(items: &[MountItem], animator: &mut Animator) -> Vec<[u64; 2]> {
@@ -1825,15 +1880,15 @@ fn assert_small_welcome_slot(items: &[MountItem]) -> nsh_core::NodeId {
     assert_eq!(
         welcome_frame_in_window(items, slot),
         nsh_core::Bounds::new(
-            nsh_core::Point::new(Points(40.0), Points(0.0)),
-            Size::new(Points(80.0), Points(64.0))
+            nsh_core::Point::new(Points(32.0), Points(0.0)),
+            Size::new(Points(96.0), Points(64.0))
         ),
     );
     slot
 }
 
 #[test]
-fn welcome_plain_art_blinks_once_without_changing_placement() {
+fn welcome_plain_art_looks_toward_continue_without_blinking_on_arrival() {
     use nsh_core::element::Environment;
 
     for (look, (reduced, interrupt)) in [theme::Look::Day, theme::Look::Dusk]
@@ -1853,7 +1908,7 @@ fn welcome_plain_art_blinks_once_without_changing_placement() {
             ..Environment::default()
         };
         core.set_environment(environment(reduced));
-        WELCOME_ART_STEP.set(Welcome::YourName);
+        WELCOME_ART_STEP.set(Welcome::Connect);
         core.mount_root(&Root::new::<PlainWelcomeArt>(|| ()));
         let mut animator = Animator::default();
         let items = welcome_commit(&mut core, &mut animator);
@@ -1861,8 +1916,8 @@ fn welcome_plain_art_blinks_once_without_changing_placement() {
         let eyes = plain_welcome_eyes(&items, Some(look));
         let assert_open = |animator: &mut Animator| {
             assert_eq!(
-                plain_welcome_eye_heights(animator, &eyes).map(f64::to_bits),
-                [7.0_f64.to_bits(); 2]
+                plain_welcome_eye_offsets(animator, &eyes),
+                [[0.0, 0.0, 1.0]; 2]
             );
         };
         let scale = |animator: &mut Animator| welcome_scale(animator, slot);
@@ -1880,46 +1935,21 @@ fn welcome_plain_art_blinks_once_without_changing_placement() {
         assert_eq!(animator.animating(), !reduced);
 
         if !reduced {
-            let mut visible_frames = 0;
-            let mut shortest = f64::INFINITY;
-            let mut dipping = false;
-            let last_frame = if interrupt { 5 } else { 15 };
-            for frame in 1..=last_frame {
-                animator.tick(f64::from(frame) / 60.0);
-                let slot_scale = scale(&mut animator);
-                assert!((0.9..=1.0).contains(&slot_scale));
-                let heights = plain_welcome_eye_heights(&mut animator, &eyes);
-                assert!(
-                    heights
-                        .into_iter()
-                        .all(|h| h * f64::from(slot_scale) >= 3.0),
-                    "neither eye disappears at 1×"
-                );
-                let taller = heights[0].max(heights[1]);
-                shortest = shortest.min(taller);
-                let dipped = taller <= 5.5;
-                if dipped {
-                    assert!(
-                        dipping || visible_frames == 0,
-                        "a second blink during one arrival at frame {frame}"
-                    );
-                    visible_frames += 1;
-                }
-                dipping = dipped;
-            }
+            assert!(animator.tick(0.10));
+            assert_eq!(
+                plain_welcome_eye_offsets(&mut animator, &eyes),
+                [[2.5, 3.0, 1.0]; 2],
+                "only the eyes look down and right toward the primary button"
+            );
             assert!(
                 !core.wants_frame() && core.commit().is_none(),
                 "no component frame work"
             );
             if interrupt {
-                assert!(dipping, "interrupt while both eyes are visibly dipped");
                 core.set_environment(environment(true));
                 welcome_commit(&mut core, &mut animator);
             } else {
-                assert!(
-                    shortest <= 4.25 && visible_frames >= 3,
-                    "no readable blink outside slot scale: {shortest} pt, {visible_frames} frames"
-                );
+                animator.tick(0.25);
             }
         }
 
@@ -1927,7 +1957,10 @@ fn welcome_plain_art_blinks_once_without_changing_placement() {
         core.set_environment(environment(false));
         welcome_commit(&mut core, &mut animator);
         assert_still(&mut animator);
-        assert!(!animator.tick(2.0), "no idle motion");
+        assert!(
+            !animator.tick(0.30),
+            "arrival does not keep a frame loop running"
+        );
         assert_still(&mut animator);
     }
 }
@@ -2004,23 +2037,21 @@ fn plain_welcome_eyes(
     let [left, right] = eyes.as_slice() else {
         panic!("two painted eyes");
     };
-    assert_eq!(
-        [left, right].map(|(_, _, frame)| frame.origin.x),
-        [Points(71.0), Points(85.0)]
-    );
+    assert!(left.2.right() < right.2.origin.x);
+    assert_eq!(left.2.origin.y, right.2.origin.y);
+    assert_eq!(left.2.size, right.2.size);
     [left, right].map(|&(id, style, frame)| {
-        assert_eq!(frame.origin.y, Points(36.0));
-        assert_eq!(frame.size, Size::new(Points(4.0), Points(7.0)));
+        assert!(frame.size.width > Points(0.0) && frame.size.height > frame.size.width);
         assert_eq!(style.opacity.to_bits(), 1.0_f32.to_bits());
         (id, style)
     })
 }
 
-fn plain_welcome_eye_heights(
+fn plain_welcome_eye_offsets(
     animator: &mut Animator,
     eyes: &[(nsh_core::NodeId, &nsh_core::ViewStyle); 2],
-) -> [f64; 2] {
-    let mut height = [7.0; 2];
+) -> [[f64; 3]; 2] {
+    let mut offsets = [[0.0, 0.0, 1.0]; 2];
     animator.write(
         |node| eyes.iter().position(|(id, _)| *id == node),
         |i, values, _| {
@@ -2028,18 +2059,177 @@ fn plain_welcome_eye_heights(
             assert_eq!(style.transform_origin, nsh_core::TransformOrigin::CENTER);
             let m = style.transform.matrix(|op| values.transform[op]).0;
             assert_eq!(
-                [m[0], m[1], m[4], m[12], m[13]].map(f64::to_bits),
-                [1.0_f64, 0.0, 0.0, 0.0, 0.0].map(f64::to_bits),
-                "eyes only change height"
+                [m[0], m[1], m[4]].map(f64::to_bits),
+                [1.0_f64, 0.0, 0.0].map(f64::to_bits),
+                "eyes do not widen or rotate"
             );
             assert_eq!(
                 values.opacity.unwrap_or(style.opacity).to_bits(),
                 1.0_f32.to_bits()
             );
-            height[i] *= m[5];
+            offsets[i] = [m[12], m[13], m[5]];
         },
     );
-    height
+    offsets
+}
+
+#[test]
+fn welcome_kumo_idle_blinks_and_floats_only_while_visible_with_full_motion() {
+    use std::time::SystemTime;
+
+    use nsh_core::desktop::{WindowPlacement, WindowState};
+    use nsh_core::element::Environment;
+    use nsh_core::platform::{Idiom, Os};
+    use nsh_core::time::Clock;
+
+    for step in [Welcome::Greeting, Welcome::YourName] {
+        let size = Size::new(Points(440.0), Points(620.0));
+        let bounds = nsh_core::Bounds::new(nsh_core::Point::default(), size);
+        let shown = WindowState::new(bounds, WindowPlacement::default());
+        let environment = |window_state, reduce_motion| Environment {
+            window_state: Some(window_state),
+            reduce_motion,
+            os: Os::Windows,
+            idiom: Idiom::Desktop,
+            ..Environment::default()
+        };
+        let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+        let _time = clock.enter();
+        let start = clock.now();
+        let mut core = Core::new(nsh_core::ApproxTextEngine, size);
+        core.set_tokens(theme::tokens().expect("the product theme"));
+        core.set_environment(environment(shown, false));
+        WELCOME_ART_STEP.set(step);
+        core.mount_root(&Root::new::<PlainWelcomeArt>(|| ()));
+        let mut animator = Animator::default();
+        let items = welcome_commit(&mut core, &mut animator);
+        let art = welcome_art(&items).expect("the ambient art slot");
+        observe_welcome_idle(&mut core, &mut animator, &items, art, &clock);
+
+        let mut hidden = shown;
+        hidden.visible = false;
+        let mut minimized = shown;
+        minimized.minimized = true;
+        for state in [
+            environment(hidden, false),
+            environment(minimized, false),
+            environment(shown, true),
+        ] {
+            core.set_environment(state);
+            core.run_component_tasks();
+            welcome_commit(&mut core, &mut animator);
+            assert!(
+                !animator.animating(),
+                "suspending ends animated frames immediately"
+            );
+            assert_eq!(
+                core.next_task_timer(),
+                None,
+                "suspending cancels the pending wake"
+            );
+            assert_eq!(
+                welcome_idle_pose(&items, art, &mut animator),
+                (0.0, [1.0; 2])
+            );
+            clock.advance_to(clock.now() + Duration::from_secs(7));
+            core.run_component_tasks();
+            assert!(welcome_commit(&mut core, &mut animator).is_empty());
+            assert!(!core.wants_frame());
+            assert!(!animator.tick(clock.now().duration_since(start).as_secs_f64()));
+            core.set_environment(environment(shown, false));
+            core.run_component_tasks();
+            welcome_commit(&mut core, &mut animator);
+            assert!(!animator.animating(), "restoring does not replay arrival");
+            let next = core
+                .next_task_timer()
+                .expect("restoring restarts the idle schedule");
+            clock.advance_to(next);
+            core.run_component_tasks();
+            welcome_commit(&mut core, &mut animator);
+            animator.tick(next.duration_since(start).as_secs_f64());
+            clock.advance_to(next + Duration::from_millis(280));
+            assert!(animator.tick(clock.now().duration_since(start).as_secs_f64()));
+            assert!(welcome_idle_pose(&items, art, &mut animator).0 < -1.0);
+        }
+    }
+}
+
+fn observe_welcome_idle(
+    core: &mut Core<nsh_core::ApproxTextEngine>,
+    animator: &mut Animator,
+    items: &[MountItem],
+    art: nsh_core::NodeId,
+    clock: &nsh_core::time::Clock,
+) {
+    let start = clock.now();
+    let (mut previous_blink, mut blinks) = (0, 0);
+    let (mut dipped, mut floated, mut slept) = (false, false, false);
+    for at in (0_u32..18_100).step_by(16) {
+        clock.advance_to(start + Duration::from_millis(u64::from(at)));
+        core.run_component_tasks();
+        welcome_commit(core, animator);
+        animator.tick(f64::from(at) / 1000.0);
+        assert!(
+            !core.wants_frame(),
+            "idle uses native bindings, not component frames"
+        );
+
+        let (rise, eyelids) = welcome_idle_pose(items, art, animator);
+        assert!((-3.0..=0.0).contains(&rise), "a small upward float");
+        floated |= rise < -2.0;
+        slept |= at > 2000 && !animator.animating() && core.next_task_timer().is_some();
+        let both_dipped = eyelids.into_iter().all(|scale| scale < 0.55);
+        if both_dipped && !dipped {
+            assert!((3000..=6100).contains(&(at - previous_blink)));
+            previous_blink = at;
+            blinks += 1;
+            if blinks == 3 {
+                break;
+            }
+        }
+        dipped = both_dipped;
+    }
+    assert_eq!(blinks, 3, "three distinct blinks");
+    assert!(floated && slept, "float in bursts, not on a frame loop");
+}
+
+fn welcome_idle_pose(
+    items: &[MountItem],
+    art: nsh_core::NodeId,
+    animator: &mut Animator,
+) -> (f32, [f32; 2]) {
+    use nsh_core::TransformKind;
+
+    let mut rise = 0.0;
+    let mut lids = [1.0_f32; 4];
+    let mut eyes = 0;
+    animator.write(
+        |node| {
+            items.iter().find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == node => Some((node, style)),
+                _ => None,
+            })
+        },
+        |(node, style), animated, _| {
+            if node == art {
+                for (index, op) in style.transform.ops().iter().enumerate() {
+                    if op.kind == TransformKind::TranslateY {
+                        rise = animated.transform[index].expect("the float binding");
+                    }
+                }
+            } else if welcome_art_contains(items, art, node)
+                && animated.opacity.unwrap_or(style.opacity) > 0.0
+            {
+                for (index, op) in style.transform.ops().iter().enumerate() {
+                    if op.kind == TransformKind::ScaleY {
+                        lids[eyes] = animated.transform[index].expect("the eyelid binding");
+                        eyes += 1;
+                    }
+                }
+            }
+        },
+    );
+    (rise, [lids[0], lids[1]])
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

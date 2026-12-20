@@ -18,9 +18,9 @@ use nsh_core::color::{Hsla, Rgba};
 use nsh_core::element::desktop::{displays, window_state};
 use nsh_core::element::{
     Accessible, AdaptiveColor, AnimatedNode, AnimatedValue, AnyElement, Element, Idiom,
-    IntoElement, Memo, ParentElement, ShaderErrorEvent, Signal, Styled, View, blocking, color,
-    computed, effect, idiom, next_frame, os, px, reduce_motion, shader, shaders_available, signal,
-    spawn, timer, timer_until, untracked, view, when,
+    IntoElement, Memo, ParentElement, ShaderErrorEvent, Signal, Styled, View, animated_value,
+    blocking, color, computed, effect, font_scale, idiom, next_frame, os, px, reduce_motion,
+    shader, shaders_available, signal, spawn, timer, timer_until, untracked, view, when,
 };
 use nsh_core::geometry::{deg, percentage};
 use nsh_core::shader::{Shader, UniformValue};
@@ -31,7 +31,7 @@ use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::platform::{Os, Timers};
 use crate::ui::card;
 use crate::ui::control::inked;
-use crate::ui::motion::{Reveal, greeting_expression, welcome_arrival, welcome_blink};
+use crate::ui::motion::{Reveal, greeting_expression, welcome_arrival, welcome_idle, welcome_look};
 use crate::ui::theme::Tone;
 
 const SOURCE: &str = include_str!("../kumo.wgsl");
@@ -429,21 +429,42 @@ fn plain(place: Memo<Option<Place>>, words: Signal<Words>) -> View {
 }
 
 pub(crate) fn welcome_face(step: Welcome) -> View {
-    let place = welcome_place(step);
-    let arrival = welcome_arrival(|| match window_state() {
+    let visible = computed(|| match window_state() {
         Some(state) => state.visible && !state.minimized,
         None => !os().is_desktop() || idiom() == Idiom::Terminal,
     });
-    let art = if step == Welcome::Greeting {
-        greeting_art(place, &greeting_expression(&arrival))
+    let greeting = step == Welcome::Greeting;
+    let greeting_look = greeting.then(|| animated_value(1.0));
+    let arrival = welcome_arrival(move || visible.get(), greeting_look);
+    let (float, blink) = welcome_idle(visible);
+    let place = computed(move || Some(guide_place(step)));
+    let art = if let Some(look) = greeting_look {
+        let down = look.interpolate(&[0.0, 0.22, 0.64, 1.0], &[0.0, 3.0, 3.0, 0.0]);
+        greeting_art(place, &greeting_expression(&arrival), &down, &blink)
     } else {
-        plain_welcome_art(place, &welcome_blink(&arrival))
+        let look = welcome_look(&arrival);
+        let across = look.mul(if step.field().is_some() { 0.0 } else { 2.5 });
+        plain_welcome_art(place, &across, &look.mul(3.0), &blink)
     };
-    welcome_art_frame(place, art, &arrival)
+    view().items_center().child(
+        view()
+            .style_with(move |style| {
+                let [_, _, width, height] = place.get().unwrap_or_default().frame;
+                style.w(px(width)).h(px(height))
+            })
+            .accessibility_elements_hidden(true)
+            .bind_scale(&arrival)
+            .bind_translate_y(&float)
+            .child(art),
+    )
 }
 
-fn plain_welcome_art(place: Place, blink: &AnimatedNode) -> View {
-    let place = computed(move || Some(place));
+fn plain_welcome_art(
+    place: Memo<Option<Place>>,
+    across: &AnimatedNode,
+    down: &AnimatedNode,
+    blink: &AnimatedNode,
+) -> View {
     let words = signal(super::words(&super::FrameState::IDLE));
     view()
         .size_full()
@@ -456,14 +477,20 @@ fn plain_welcome_art(place: Place, blink: &AnimatedNode) -> View {
         }))
         .children([0, 1].map(|eye| {
             blob(place, words, Tone::KumoEye, move |words| words.eyes[eye])
+                .bind_translate_x(across)
+                .bind_translate_y(down)
                 .bind_transform(TransformKind::ScaleY, blink)
         }))
 }
 
-fn greeting_art(place: Place, expression: &AnimatedNode) -> View {
-    let place = computed(move || Some(place));
+fn greeting_art(
+    place: Memo<Option<Place>>,
+    expression: &AnimatedNode,
+    down: &AnimatedNode,
+    blink: &AnimatedNode,
+) -> View {
     let words = signal(super::words(&super::FrameState::IDLE));
-    let rise = expression.mul(-4.0);
+    let rise = expression.mul(-4.0).add(down);
     let left = (expression.mul(-2.5), expression.mul(60.0));
     let right = (expression.mul(2.5), expression.mul(-60.0));
     let second_stroke = expression.interpolate(&[0.35, 0.85], &[0.0, 1.0]);
@@ -479,14 +506,15 @@ fn greeting_art(place: Place, expression: &AnimatedNode) -> View {
         .child(
             view()
                 .absolute()
-                .left(px(33.0))
-                .top(px(24.0))
-                .w(px(38.0))
-                .h(px(24.0))
                 .pointer_events(nsh_core::PointerEvents::None)
-                .style_with(|style| {
+                .style_with(move |style| {
+                    let [x, y, unit, _] = place.get().unwrap_or_default().k;
                     let light = inked(tint(Tone::KumoFloor), tint(Tone::KumoTop), 0.48);
                     style
+                        .left(px(x - 0.418 * unit))
+                        .top(px(y - 0.784 * unit))
+                        .w(px(0.836 * unit))
+                        .h(px(0.528 * unit))
                         .bg_radial()
                         .gradient_from(light)
                         .gradient_via(light.opacity(0.44))
@@ -503,6 +531,7 @@ fn greeting_art(place: Place, expression: &AnimatedNode) -> View {
                     .bind_translate_x(slide)
                     .bind_translate_y(&rise)
                     .bind_rotate(turn)
+                    .bind_transform(TransformKind::ScaleY, blink)
             };
             [
                 stroke(&left.0, &left.1),
@@ -557,25 +586,33 @@ fn greeting_body(
     })
 }
 
-const WELCOME_HERO: f32 = 104.0;
+fn guide_place(step: Welcome) -> Place {
+    let room = if font_scale() <= 1.0 {
+        window_state().map_or(0.0, |state| {
+            ((f32::from(state.content_bounds.size.height) - 320.0) / 300.0).clamp(0.0, 1.0)
+        })
+    } else {
+        0.0
+    };
+    let (width, row) = if step == Welcome::Greeting {
+        (60.0_f32.mul_add(room, 116.0), 32.0_f32.mul_add(room, 64.0))
+    } else {
+        (16.0_f32.mul_add(room, 96.0), 64.0)
+    };
+    let mut place = quiet_place(width);
+    place.frame[3] = row;
+    place.k[1] = f32::midpoint(row, 2.0 * SILHOUETTE[2][1] * place.k[2]);
+    place.reach = place.k[1] / place.k[2];
+    place
+}
+
 const WELCOME_WIDTH: f32 = 80.0;
 const WELCOME_ROW: f32 = 64.0;
 
-/// Enlarge the art without taking height from the page; shaded art keeps its floor-side margin.
-fn welcome_place(step: Welcome) -> Place {
-    let width = if step == Welcome::Greeting {
-        WELCOME_HERO
-    } else {
-        WELCOME_WIDTH
-    };
-    let mut place = quiet_place(width);
+fn voice_place() -> Place {
+    let mut place = quiet_place(WELCOME_WIDTH);
     place.frame[3] = WELCOME_ROW;
-    let trim = width - WELCOME_ROW;
-    place.k[1] -= if step == Welcome::Voice {
-        trim
-    } else {
-        trim * 0.5
-    };
+    place.k[1] -= WELCOME_WIDTH - WELCOME_ROW;
     place.reach = place.k[1] / place.k[2];
     place
 }
@@ -585,7 +622,7 @@ fn welcome_frame(
     art: impl IntoElement,
     displayable: impl Fn() -> bool + 'static,
 ) -> View {
-    welcome_art_frame(place, art, &welcome_arrival(displayable))
+    welcome_art_frame(place, art, &welcome_arrival(displayable, None))
 }
 
 fn welcome_art_frame(place: Place, art: impl IntoElement, arrival: &AnimatedValue) -> View {
@@ -603,7 +640,7 @@ pub(crate) fn listening_face(
     heard: Signal<VoiceLevel>,
     appearance: Signal<AppearanceSettings>,
 ) -> View {
-    let place = welcome_place(Welcome::Voice);
+    let place = voice_place();
     let displayable = signal(false);
     welcome_frame(
         place,

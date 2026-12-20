@@ -1,14 +1,16 @@
 //! Motion tokens and the shared reveal of the peek and Chat surfaces.
 
 use std::cell::{Cell, RefCell};
+use std::hash::{BuildHasher, RandomState};
 use std::rc::Rc;
+use std::time::Duration;
 
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::kumo::Motion;
 use nsh_core::animation::{AnimationOp, Driver, Easing, Finished, Graph};
 use nsh_core::element::{
-    AnimatedNode, AnimatedValue, Memo, Signal, Spring, animated_value, computed, effect,
-    next_frame, reduce_motion, signal, spawn, untracked,
+    AnimatedNode, AnimatedValue, Memo, Signal, Spring, Timing, animated_value, computed, effect,
+    next_frame, reduce_motion, signal, spawn, timer_until, untracked,
 };
 use nsh_core::time::now;
 
@@ -30,7 +32,10 @@ pub(crate) fn window() -> Spring {
 }
 
 /// The art alone settles once, when it first has something to show on this Welcome visit.
-pub(super) fn welcome_arrival(displayable: impl Fn() -> bool + 'static) -> AnimatedValue {
+pub(super) fn welcome_arrival(
+    displayable: impl Fn() -> bool + 'static,
+    greeting_look: Option<AnimatedValue>,
+) -> AnimatedValue {
     let scale = animated_value(if untracked(reduce_motion) {
         1.0
     } else {
@@ -39,12 +44,25 @@ pub(super) fn welcome_arrival(displayable: impl Fn() -> bool + 'static) -> Anima
     let arrived = Cell::new(false);
     effect(move || {
         let ready = displayable();
-        if reduce_motion() {
+        if reduce_motion() || (!ready && arrived.get()) {
             scale.set(1.0);
+            if let Some(look) = greeting_look {
+                look.set(1.0);
+            }
         } else if !arrived.get() {
             scale.set(WELCOME_ARRIVAL_SCALE);
             if ready {
                 drop(scale.timing(1.0, WELCOME_ARRIVAL_MS, GROW_EASING));
+                if let Some(look) = greeting_look {
+                    look.set(0.0);
+                    drop(look.timing_with(
+                        1.0,
+                        Timing {
+                            delay_ms: 160.0,
+                            ..Timing::new(200.0, Easing::Linear)
+                        },
+                    ));
+                }
             }
         }
         if ready {
@@ -62,10 +80,53 @@ pub(super) fn greeting_expression(arrival: &AnimatedValue) -> AnimatedNode {
     )
 }
 
-pub(super) fn welcome_blink(arrival: &AnimatedValue) -> AnimatedNode {
+pub(super) fn welcome_look(arrival: &AnimatedValue) -> AnimatedNode {
     arrival.interpolate(
-        &[WELCOME_ARRIVAL_SCALE, 0.914, 0.948, 0.980, 1.0],
-        &[1.0, 1.0, 0.47, 1.0, 1.0],
+        &[WELCOME_ARRIVAL_SCALE, 0.918, 0.980, 1.0],
+        &[0.0, 1.0, 1.0, 0.0],
+    )
+}
+
+pub(super) fn welcome_idle(visible: Memo<bool>) -> (AnimatedValue, AnimatedNode) {
+    const HALF_BREATH: Duration = Duration::from_millis(560);
+    let float = animated_value(0.0);
+    let blink = animated_value(1.0);
+    let jitter = RandomState::new();
+    effect(move || {
+        let visible = visible.get();
+        let reduced = reduce_motion();
+        if !visible || reduced {
+            float.set(0.0);
+            blink.set(1.0);
+            return;
+        }
+        let jitter = jitter.clone();
+        let mut blink_at = now();
+        spawn(async move {
+            let breathe = |to| {
+                drop(float.timing_with(to, Timing::new(560.0, Easing::EaseInOut).frame_rate(24.0)));
+            };
+            timer_until(blink_at + Duration::from_millis(480)).await;
+            breathe(-3.0);
+            timer_until(now() + HALF_BREATH).await;
+            breathe(0.0);
+            let mut beat = 0_u64;
+            loop {
+                let gap = Duration::from_millis(3000 + jitter.hash_one(beat) % 3001);
+                beat = beat.wrapping_add(1);
+                timer_until(blink_at + gap.saturating_sub(HALF_BREATH)).await;
+                breathe(-3.0);
+                timer_until(blink_at + gap).await;
+                blink_at = now();
+                breathe(0.0);
+                blink.set(0.0);
+                drop(blink.timing_with(1.0, Timing::new(160.0, Easing::Linear).frame_rate(60.0)));
+            }
+        });
+    });
+    (
+        float,
+        blink.interpolate(&[0.0, 0.38, 1.0], &[1.0, 0.18, 1.0]),
     )
 }
 
