@@ -56,16 +56,21 @@ pub fn prepare(
         measure,
         cancel,
         scales: &ticket.path_scales,
-        screen: ticket.screen.map(|(unit, dpi)| super::screen::Screen {
-            step: ticket.run.id.clone(),
-            unit,
-            pixel: unit * 96.0 / f32::from(dpi.get()),
-            marked: ticket
-                .run
-                .put
-                .iter()
-                .filter_map(super::screen::marked)
-                .collect(),
+        screen: ticket.screen.map(|([x, y], dpi)| {
+            let unit = 1.0 / x.min(y);
+            let dpi = f32::from(dpi.get());
+            super::screen::Screen {
+                step: ticket.run.id.clone(),
+                unit,
+                pixel: unit * 96.0 / dpi,
+                physical: Vec2::new(x, y) * (dpi / 96.0),
+                marked: ticket
+                    .run
+                    .put
+                    .iter()
+                    .filter_map(super::screen::marked)
+                    .collect(),
+            }
         }),
     };
     build.check_cancel()?;

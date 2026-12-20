@@ -287,11 +287,20 @@ semantic admission still refuses them.
   A shown label runs a one-logical-pixel leader from its rounded border to the target's
   visible border, the bounds of the mark drawn on it or of the referenced object, and to its
   padded box only when nothing is drawn around it: a label-to-field pointer, not a link
-  between two fields. A square leader whose ends both lie on straight edges is centred on a
-  logical pixel centre, so it covers one pixel column or row instead of two half-covered ones;
-  diagonal, corner and field-stopped leaders keep their points. A leader that only grazes its
-  field before snapping is not re-checked against the field afterwards (`shortcut:` in
-  `leader_for`). A label flush with what it names may draw no leader. A reference to a
+  between two fields. A square leader between straight edges starts on a logical pixel centre
+  unless that would put its ink into a hanging mark's field. After choosing a clear side, if the
+  settled stroke splits across physical pixels without covering a whole row or column, layout
+  tries the nearest pixel centres on that axis of the stamped display, shifting off-centre
+  when needed to clear an obstacle. Both ends move together by at most half a logical pixel
+  from the original line, staying on both straight edges. A move must cover a whole pixel
+  across the stroke without its ink entering a field or obstacle. For a bare box the line
+  must still point into that box first across the unpainted gap. A later label checks the
+  same full width of an earlier straight leader, without extending it past either end.
+  If that later label blocks only the earlier leader's logical line, layout checks the
+  previously drawn line against the current borders, aim, coverage and obstacles before
+  giving up the earlier label's side. The checked line is the one drawn.
+  With no such slot the line stays put, as do diagonal, corner and field-stopped leaders.
+  A label flush with what it names may draw no leader. A reference to a
   mark that hangs off one side of its field, an underline or arrow, stops at the field's near
   edge when the line would cross it. For a matching pair, give both callouts the same short text rather
   than trying to draw between them. Labels are laid out after the other marks of their step,

@@ -2063,6 +2063,307 @@ fn a_mark_shortens_its_padding_rather_than_cross_another_mark() {
 }
 
 #[test]
+fn adjacent_fields_have_a_full_physical_row_of_leader_ink() {
+    let fields = json!([
+        {"highlight":{"id":"a","target":{"box":[456,300,120,18]},"style":"box"}},
+        {"callout":{"id":"top","target":{"ref":"a"},"text":"A","side":"right"}},
+        {"highlight":{"id":"b","target":{"box":[456,324,120,18]},"style":"box"}},
+        {"callout":{"id":"bottom","target":{"ref":"b"},"text":"B","side":"right"}}
+    ]);
+    for (dpi, scale) in [(96, 1.0), (144, 1.5), (120, 1.25)] {
+        let display = ScreenDisplay { dpi, ..DISPLAY };
+        let mut begin = model_header();
+        screen::stamp(&mut begin, PICTURE, display).expect("stamped");
+        let result = prepared_on(begin.clone(), std::slice::from_ref(&fields)).expect("prepared");
+        let mut view = SceneView::new(&result.after, 1);
+        assert!(view.set_screen(&begin, Some(display)));
+        let mut frame = Frame::new();
+        view.frame(u64::MAX, &mut frame).expect("settled");
+        for (name, mark, y) in [("bottom", "b", 324.0), ("top", "a", 300.0)] {
+            let chip = item(&result, name);
+            let (points, width, ..) = leader(&chip);
+            let rim = outline(&rects(&item(&result, mark)), screen::MARK_EDGE_RGB);
+            let field = rect([456.0, y, 120.0, 18.0]);
+            assert!(clears(field, rim) && on_edge(rim.0, points[1]));
+            assert!(on_edge(chip.bounds, points[0]));
+            assert_eq!(points[0].x, chip.bounds.origin.x);
+            assert_eq!(points[1].x, rim.0.max().x);
+            stays_off(points[0], points[1], field);
+            assert_eq!(points[0].y, points[1].y);
+            let shown = frame
+                .items()
+                .iter()
+                .find(|i| i.handle == chip.handle)
+                .expect("shown");
+            let pose = Affine::pose(scale, 0.0, Vec2::default()).compose(shown.transform);
+            let center = pose.point(points[1]).y;
+            assert_eq!(width * pose.0[3], scale, "one logical pixel");
+            assert!((center - 2.0 * field.center().y).abs() <= scale * 0.5);
+            match dpi {
+                96 => assert_eq!(center, 2.0 * field.center().y + 0.5),
+                144 => assert_eq!(center, 2.0 * field.center().y + 0.75),
+                120 if name == "bottom" => assert_eq!(center, 665.625),
+                _ => {}
+            }
+            let half = scale * 0.5;
+            let (low, high) = (center - half, center + half);
+            assert!(
+                low.ceil() + 1.0 <= high,
+                "{name} at {dpi}: y=[{low},{high}]"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_leader_uses_the_other_row_when_its_stroke_would_enter_a_field() {
+    let mut begin = model_header();
+    screen::stamp(
+        &mut begin,
+        PICTURE,
+        ScreenDisplay {
+            dpi: 120,
+            ..DISPLAY
+        },
+    )
+    .expect("stamped");
+    let result = prepared_on(
+        begin,
+        &[json!([
+            {"callout":{"id":"c","target":{"box":[456,300,120,18]},"text":"A","side":"right"}},
+            {"highlight":{"id":"bar","target":{"box":[580,309.4375,2,2]},"style":"underline"}}
+        ])],
+    )
+    .expect("prepared");
+    let (points, width, ..) = leader(&item(&result, "c"));
+    assert_eq!((points[0].x, points[1].x), (584.75, 578.5));
+    assert_eq!(points[0].y, points[1].y);
+    assert_eq!(width, 0.625);
+    let y = points[0].y * 2.0;
+    assert!(y + width <= 618.875, "ink enters the neighbour");
+    assert!((y - width).ceil() + 1.0 <= y + width, "no full row at {y}");
+    assert!((y - 618.0).abs() <= width);
+}
+
+#[test]
+fn a_later_chip_and_a_leader_keep_clear_in_either_order_across_steps() {
+    let mut begin = model_header();
+    screen::stamp(
+        &mut begin,
+        PICTURE,
+        ScreenDisplay {
+            dpi: 120,
+            ..DISPLAY
+        },
+    )
+    .expect("stamped");
+    let a =
+        json!({"callout":{"id":"a","target":{"box":[456,308.5,120,1]},"text":"A","side":"right"}});
+    let b = json!({"callout":{"id":"b","target":{"box":[574,334.5,2,2]},"text":"B","side":"top"}});
+    let far =
+        json!([{"highlight":{"id":"u","style":"underline","target":{"box":[100,100,10,10]}}}]);
+    for put in [json!([a, b]), json!([b, a])] {
+        let first = prepared_on(begin.clone(), std::slice::from_ref(&put)).expect("prepared");
+        let next = prepared_on(begin.clone(), &[put, far.clone()]).expect("updated");
+        let (p, width, ..) = leader(&item(&first, "a"));
+        assert_eq!((p[0].x, p[1].x), (584.75, 578.5));
+        assert_eq!(p[0].y, p[1].y);
+        let ink = rect([578.5, p[1].y - width * 0.5, 6.25, width]);
+        let chip = item(&first, "b").bounds;
+        assert!(!chip.intersects(ink), "{chip:?} overlaps {ink:?}");
+        assert!((p[0].y * 2.0 - width).ceil() + 1.0 <= p[0].y * 2.0 + width);
+        for name in ["a", "b"] {
+            let before = item(&first, name);
+            let after = item(&next, name);
+            assert_eq!(before.bounds, after.bounds);
+            assert_eq!(leader(&before).0, leader(&after).0);
+        }
+    }
+}
+
+#[test]
+fn a_cached_side_keeps_its_clear_leader_not_the_blocked_logical_line() {
+    let mut begin = model_header();
+    let display = ScreenDisplay {
+        size: [1366, 768],
+        dpi: 120,
+        ..DISPLAY
+    };
+    screen::stamp(&mut begin, [1280, 719], display).expect("stamped");
+    let put = json!([
+        {"callout":{"id":"a","text":"A","side":"right","target":{"box":[456,95.75,120,0.75]}}},
+        {"callout":{"id":"b","text":"B","side":"top","target":{"box":[574,134.6875,2,2]}}},
+        {"highlight":{"id":"d","style":"underline","target":{"box":[589,93.390_625,3,2]}}}
+    ]);
+    let first = prepared_on(begin.clone(), std::slice::from_ref(&put)).expect("prepared");
+    let a = item(&first, "a");
+    let b = item(&first, "b");
+    let (p, width, ..) = leader(&a);
+    assert_eq!(p[0].x, a.bounds.origin.x);
+    assert!(p[0].x > p[1].x && p[1].x > 576.0);
+    assert_eq!(p[0].y, p[1].y);
+    assert!(p[1].y > 95.75 && p[1].y < 96.5);
+    let (low, high) = (p[0].y - width * 0.5, p[0].y + width * 0.5);
+    assert!(low >= 95.390_625 && high <= b.bounds.origin.y);
+    assert!(b.bounds.max().y < 134.6875 && b.bounds.max().x > p[1].x);
+    let axis = screen::placement(display, [1280.0, 719.0], display)
+        .expect("matched")
+        .0[3]
+        * 1.25;
+    assert!(low * axis <= 102.0 && high * axis >= 103.0);
+
+    let far =
+        json!([{"highlight":{"id":"u","style":"underline","target":{"box":[100,100,10,10]}}}]);
+    let next = prepared_on(begin.clone(), &[put.clone(), far]).expect("updated");
+    for (name, before) in [("a", &a), ("b", &b)] {
+        let after = item(&next, name);
+        assert_eq!(after.handle, before.handle);
+        assert_eq!(
+            after.bounds, before.bounds,
+            "{p:?} stays clear of {:?}",
+            b.bounds
+        );
+        assert_eq!(leader(&after).0, leader(before).0);
+    }
+
+    for obstacle in [[589.0, 95.5, 3.0, 1.125], [577.0, 95.875, 2.0, 0.1875]] {
+        let near = json!([{"highlight":{"id":"u","style":"underline","target":{"box":obstacle}}}]);
+        let blocked = prepared_on(begin.clone(), &[put.clone(), near]).expect("obstructed");
+        assert!(
+            item(&blocked, "a").bounds.max().y < 95.75,
+            "must give up the right side for {obstacle:?}"
+        );
+    }
+}
+
+#[test]
+fn a_leader_fills_a_row_even_when_its_centre_is_blocked() {
+    let mut begin = model_header();
+    screen::stamp(
+        &mut begin,
+        PICTURE,
+        ScreenDisplay {
+            dpi: 120,
+            ..DISPLAY
+        },
+    )
+    .expect("stamped");
+    for top in [300.15625, 300.1875] {
+        let result = prepared_on(
+            begin.clone(),
+            &[json!([
+                {"callout":{"id":"a","target":{"box":[456,top,120,18]},"text":"A","side":"right"}},
+                {"highlight":{"id":"bar","target":{"box":[580,309.53125,2,2]},"style":"underline"}}
+            ])],
+        )
+        .expect("prepared");
+        let (p, width, ..) = leader(&item(&result, "a"));
+        assert_eq!((p[0].x, p[1].x), (584.75, 578.5));
+        assert_eq!(p[0].y, p[1].y);
+        let y = p[1].y * 2.0;
+        assert!(y + width <= 619.0625, "ink enters the neighbour at {y}");
+        assert!(y - width <= 618.0 && y + width >= 619.0, "split row at {y}");
+    }
+}
+
+#[test]
+fn a_bare_leader_aims_inside_the_field_not_just_its_padding() {
+    let panel =
+        json!({"highlight":{"id":"p","style":"box","target":{"box":[78.4375,224,200,200]}}});
+    let neighbour = json!({"highlight":{"id":"b","style":"underline","target":{"box":[178.578_125,321.375,30,18]}}});
+    let label =
+        json!({"callout":{"id":"a","text":"A","side":"top","target":{"box":[148.5625,324,30,18]}}});
+    for put in [json!([panel, neighbour, label]), json!([panel, label])] {
+        let points = portrait_leader(put);
+        assert!(
+            points[1].x > 148.5625 && points[1].x < 178.5625,
+            "{points:?} misses A"
+        );
+    }
+}
+
+#[test]
+fn a_bare_leader_does_not_point_at_a_field_in_the_gap() {
+    let points = portrait_leader(json!([
+        {"callout":{"id":"a","text":"A","side":"top","target":{"box":[118.4375,324,120,18]}}},
+        {"callout":{"id":"b","text":"B","side":"right","target":{"box":[178.578_125,321.375,90,2.5]}}}
+    ]));
+    assert!(
+        points[1].x > 118.4375 && points[1].x < 178.578_13,
+        "{points:?} must reach A before B"
+    );
+}
+
+fn portrait_leader(put: Value) -> Vec<Vec2> {
+    let mut begin = model_header();
+    let display = ScreenDisplay {
+        size: [768, 1366],
+        dpi: 120,
+        ..DISPLAY
+    };
+    screen::stamp(&mut begin, [404, 720], display).expect("stamped");
+    let result = prepared_on(begin.clone(), std::slice::from_ref(&put)).expect("prepared");
+    let points = leader(&item(&result, "a")).0;
+    assert_eq!(points[0].x, points[1].x, "vertical leader");
+    assert!(
+        points[0].y < points[1].y && (points[1].y - 321.364_56).abs() < 0.001,
+        "the butt stays on the top of A's padding"
+    );
+    let unrelated =
+        json!([{"highlight":{"id":"u","style":"underline","target":{"box":[10,10,20,10]}}}]);
+    let updated = prepared_on(begin, &[put, unrelated]).expect("updated");
+    assert_eq!(leader(&item(&updated, "a")).0, points, "unrelated update");
+    points
+}
+
+#[test]
+fn a_leader_covers_a_whole_pixel_on_each_independently_scaled_axis() {
+    for (dpi, size, picture, target, side) in [
+        (
+            120_u16,
+            [1366, 768],
+            [1280, 719],
+            [456, 324, 120, 18],
+            "right",
+        ),
+        (120, [768, 1366], [404, 720], [118, 324, 120, 18], "top"),
+        (192, [3456, 2234], [1113, 720], [456, 300, 120, 18], "right"),
+    ] {
+        let display = ScreenDisplay {
+            size,
+            dpi: u32::from(dpi),
+            ..DISPLAY
+        };
+        let mut begin = model_header();
+        screen::stamp(&mut begin, picture, display).expect("stamped");
+        let result = prepared_on(
+            begin,
+            &[json!([
+                {"callout":{"id":"c","target":{"box":target},"text":"A","side":side}}
+            ])],
+        )
+        .expect("prepared");
+        let (p, width, ..) = leader(&item(&result, "c"));
+        let [x, y] = picture.map(|v| f32::from(u16::try_from(v).expect("picture")));
+        let pose = screen::placement(display, [x, y], display).expect("matched display");
+        let (at, axis) = if side == "right" {
+            assert_eq!(p[0].y, p[1].y);
+            (p[0].y, pose.0[3])
+        } else {
+            assert_eq!(p[0].x, p[1].x);
+            (p[0].x, pose.0[0])
+        };
+        let scale = axis * (f32::from(dpi) / 96.0);
+        if dpi == 192 {
+            assert!((at * scale - 959.0).abs() < 0.001, "keep the 2× run");
+        }
+        let low = (at - width * 0.5) * scale;
+        let high = (at + width * 0.5) * scale;
+        assert!(low.ceil() + 1.0 <= high, "{side}: [{low}, {high}]");
+    }
+}
+
+#[test]
 fn adjacent_fields_leave_page_between_their_white_edges_at_each_display_scale() {
     use kumochi_scene::{
         display::{rect_corners, rounded_outline},

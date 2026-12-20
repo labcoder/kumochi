@@ -247,13 +247,12 @@ pub fn without_boxes(step: &Step) -> Step {
     }
 }
 
-/// Canvas units per logical pixel and stamped DPI, for physical clearances on screen.
-pub(crate) fn unit(header: &Begin) -> Option<(f32, NonZeroU16)> {
+/// Both logical placement scales and the stamped DPI, for physical clearances on screen.
+pub(crate) fn scales(header: &Begin) -> Option<([f32; 2], NonZeroU16)> {
     let display = header
         .display
         .filter(|_| header.surface == Surface::Screen)?;
-    let ([x, y], dpi) = logical_per_unit(display, header.size?.map(Finite::get))?;
-    Some((1.0 / x.min(y), dpi))
+    logical_per_unit(display, header.size?.map(Finite::get))
 }
 
 /// Puts a screen canvas of `size` picture pixels on an overlay covering `overlay`, in the
