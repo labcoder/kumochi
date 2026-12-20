@@ -927,6 +927,13 @@ fn a_refused_taskbar_save_rolls_back_the_mounted_switch_and_shows_why() {
     };
     items.extend(refresh(&mut shell, &mut core));
     assert_eq!(taskbar_switch(&items), (switch, Checked::True));
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::ReadModel {
+            request: 1,
+            thread: ThreadId(1),
+        }]
+    );
 
     shell.apply(LinkEvent::Error {
         generation: 1,
