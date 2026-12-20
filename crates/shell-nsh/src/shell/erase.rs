@@ -39,19 +39,23 @@ impl Shell {
             } => {
                 // `Runs` keeps what the answer changed; the page reads it from there. A refusal
                 // reads in the host that asked, or in the app window once that host has closed.
+                let requesting = self.erase_status() == EraseStatus::Requesting;
                 let update =
                     (self.chat.runs_mut()).profile_erased(generation, request, state, maintenance);
                 if matches!(update, Some(EraseUpdate::Restarting)) {
                     self.chat.veto(Veto::Erase);
                 }
                 let answered = update.is_some();
-                if answered
-                    && matches!(self.erase_status(), EraseStatus::Refused(_))
-                    && self.page == Page::Hidden
-                    && self.panel().is_none()
-                    && self.popout().is_none()
-                {
-                    self.show(Page::Refused);
+                if answered && matches!(self.erase_status(), EraseStatus::Refused(_)) {
+                    if requesting {
+                        self.sync_taskbar();
+                    }
+                    if self.page == Page::Hidden
+                        && self.panel().is_none()
+                        && self.popout().is_none()
+                    {
+                        self.show(Page::Refused);
+                    }
                 }
             }
             _ => {}
@@ -336,6 +340,7 @@ impl Shell {
     fn general_display(&self) -> GeneralDisplay {
         crate::words::with_catalog(|words| GeneralDisplay {
             login: self.login,
+            taskbar: self.taskbar_display(),
             ..GeneralDisplay::new(&self.prefs, words, self.tray.quit_action())
         })
     }
