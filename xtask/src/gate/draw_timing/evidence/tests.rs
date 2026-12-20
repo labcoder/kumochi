@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::Path;
 
-use kumochi_protocol::constants::{DRAW_PAINT_STAMPS_FILE, LIVE_CHATGPT_TEXT_STAMPS_FILE};
+use kumochi_protocol::constants::{
+    DRAW_PAINT_STAMPS_FILE, DRAW_REST_STAMPS_FILE, LIVE_CHATGPT_TEXT_STAMPS_FILE,
+};
 
 use super::{BrainStep, DrawKey, Shell, Spoken, paints, parse, report};
 use crate::gate::draw_timing::skew::{Display, FILE};
@@ -495,11 +497,18 @@ const REST: &str = concat!(
 
 #[test]
 fn a_bad_rest_sidecar_cannot_publish_a_painted_trial() {
+    const WRONG_STEP: &str = "shell rest stamp names another shell or step";
+    const CLOCK_ORDER: &str = "invalid shell rest clock order";
+    const WATCHDOG_AGES: &str = "invalid shell watchdog ages";
+    const ROUTE_AGES: &str = "invalid shell rest route or frame ages";
+    const INTEGER: &str = "invalid observer integer";
+    const TRUNCATED: &str = "truncated shell rest stamps";
+
     let input = scratch::dir("rest-input");
     let output = scratch::dir("rest-output");
     let source = input.join("source.stamps");
     let painted = input.join(DRAW_PAINT_STAMPS_FILE);
-    let rest = input.join("draw-rest.stamps");
+    let rest = input.join(DRAW_REST_STAMPS_FILE);
     fs::write(&source, RECEIPT).unwrap();
     fs::write(&painted, PAINTS).unwrap();
     let shell = Shell::Stamped {
@@ -509,41 +518,42 @@ fn a_bad_rest_sidecar_cannot_publish_a_painted_trial() {
     };
     let run = || report(&output, &source, 17, shell, None);
     fs::write(&rest, REST.replace("9 11 0", "9 12 0")).unwrap();
-    assert_eq!(
-        run().unwrap_err().to_string(),
-        "shell rest stamp names another shell or step"
-    );
+    assert_eq!(run().unwrap_err().to_string(), WRONG_STEP);
     let (first, tail) = REST.split_once('\n').unwrap();
-    for invalid in [
-        format!("{tail}{first}\n"),
-        tail.to_owned(),
-        REST.replace("42 9 11 1", "43 9 11 1"),
-        REST.replace("9 11 2", "8 11 2"),
-        REST.replace("11 3", "11 2"),
-        REST.replace("155 156", "154 156"),
-        REST.replace("160 161", "162 161"),
-        REST.replace("180 182", "180 183"),
-        REST.replace("other 0 0", "other 0 1"),
-        REST.replace("watchdog 1 1200", "watchdog 0 0"),
-        REST.replace("1200 0 0 0", "1200 0 1 0"),
-        REST.replace("800 300", "200 300"),
-        REST.replace("500 100", "50 100"),
-        REST.replace("frame 1", "frame 2"),
-        REST.replace("rest 42", "paint 42"),
-        REST.replace("other", "unknown"),
-        REST.replace("800", "+800"),
-        REST.replace("1200 0 0 0", "1200 0 0"),
-        REST.trim_end().to_owned(),
-        format!("{REST}\n"),
-        String::new(),
+    let (prefix, _) = REST.trim_end().rsplit_once('\n').unwrap();
+    for (invalid, expected) in [
+        (format!("{tail}{first}\n"), WRONG_STEP),
+        (format!("{prefix}\n"), "missing shell rest stamp"),
+        (REST.replace("42 9 11 1", "43 9 11 1"), WRONG_STEP),
+        (REST.replace("9 11 2", "8 11 2"), WRONG_STEP),
+        (REST.replace("11 3", "11 2"), WRONG_STEP),
+        (REST.replace("155 156", "154 156"), CLOCK_ORDER),
+        (REST.replace("160 161", "162 161"), CLOCK_ORDER),
+        (REST.replace("180 182", "180 183"), CLOCK_ORDER),
+        (REST.replace("other 0 0", "other 0 1"), WATCHDOG_AGES),
+        (REST.replace("watchdog 1 1200", "watchdog 0 0"), ROUTE_AGES),
+        (REST.replace("1200 0 0 0", "1200 0 1 0"), ROUTE_AGES),
+        (REST.replace("800 300", "200 300"), WATCHDOG_AGES),
+        (REST.replace("500 100", "50 100"), ROUTE_AGES),
+        (REST.replace("frame 1", "frame 2"), WATCHDOG_AGES),
+        (
+            REST.replace("rest 42", "paint 42"),
+            "invalid shell rest row",
+        ),
+        (REST.replace("other", "unknown"), ROUTE_AGES),
+        (REST.replace("800", "+800"), INTEGER),
+        (REST.replace("1200 0 0 0", "1200 0 0"), INTEGER),
+        (REST.trim_end().to_owned(), TRUNCATED),
+        (format!("{REST}\n"), "extra shell rest stamps"),
+        (String::new(), TRUNCATED),
     ] {
         fs::write(&rest, &invalid).unwrap();
-        assert!(run().is_err(), "{invalid}");
-        assert!(!output.join("draw-rest.stamps").exists());
+        assert_eq!(run().unwrap_err().to_string(), expected, "{invalid}");
+        assert!(!output.join(DRAW_REST_STAMPS_FILE).exists());
         assert!(!output.join("draw-timing.txt").exists());
     }
     fs::write(&rest, REST).unwrap();
-    fs::create_dir(output.join("draw-rest.stamps")).unwrap();
+    fs::create_dir(output.join(DRAW_REST_STAMPS_FILE)).unwrap();
     assert!(run().is_err());
     assert!(!output.join(DRAW_PAINT_STAMPS_FILE).exists());
     assert!(!output.join("draw-timing.txt").exists());
@@ -555,7 +565,7 @@ fn rest_uses_the_reconstructed_answer_and_allows_overlapping_preparation() {
     let output = scratch::dir("rest-rounded");
     let source = input.join("source.stamps");
     let painted = input.join(DRAW_PAINT_STAMPS_FILE);
-    let rest = input.join("draw-rest.stamps");
+    let rest = input.join(DRAW_REST_STAMPS_FILE);
     fs::write(&source, RECEIPT.replace("170 175", "160 175")).unwrap();
     fs::write(&painted, PAINTS.replace("3000", "3999")).unwrap();
     let shell = Shell::Stamped {
@@ -643,7 +653,7 @@ fn a_nativeshell_trial_is_timed_to_each_step_shown_and_its_accepted_paint() {
     let input = scratch::dir("draw-stamped-input");
     let painted = input.join("paint.stamps");
     fs::write(&painted, PAINTS).unwrap();
-    fs::write(input.join("draw-rest.stamps"), REST).unwrap();
+    fs::write(input.join(DRAW_REST_STAMPS_FILE), REST).unwrap();
     let shell = Shell::Stamped {
         paints: &painted,
         pid: 42,
@@ -651,7 +661,7 @@ fn a_nativeshell_trial_is_timed_to_each_step_shown_and_its_accepted_paint() {
     };
     report(&dir, &source, 17, shell, None).unwrap();
     assert_eq!(
-        fs::read_to_string(dir.join("draw-rest.stamps")).unwrap(),
+        fs::read_to_string(dir.join(DRAW_REST_STAMPS_FILE)).unwrap(),
         format!("frequency 1000\n{REST}")
     );
     assert_eq!(

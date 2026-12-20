@@ -553,7 +553,13 @@ fn rest_stamps_follow_the_counted_step_and_its_activation_not_the_last_wake() {
         File::create_new(&paint).unwrap(),
         Rc::clone(&stamps),
     );
-    rig.drawings.presented = Some(stamps);
+    rig.drawings.presented = Some(Rc::clone(&stamps));
+    let assert_route_cleared = |route| {
+        assert!(
+            matches!(stamps.via.get(), paint_stamps::Via::Other),
+            "{route} route leaked"
+        );
+    };
     let prepare = |rig: &mut Rig, scene, index, step, now| {
         let p = &mut rig.drawings.presenter;
         if index == 0 {
@@ -582,6 +588,7 @@ fn rest_stamps_follow_the_counted_step_and_its_activation_not_the_last_wake() {
     assert_eq!(rig.driver().armed(), Some(due));
     assert_eq!(activated(&rig.drawings.presenter, A), 1);
     rig.driver().due(due + Duration::from_micros(12_500));
+    assert_route_cleared("watchdog");
     assert_eq!(activated(&rig.drawings.presenter, A), 2);
     assert_eq!(rig.heard(), []);
     assert_eq!(fs::read_to_string(&paint).unwrap().lines().count(), 1);
@@ -595,6 +602,7 @@ fn rest_stamps_follow_the_counted_step_and_its_activation_not_the_last_wake() {
     prepare(&mut rig, A, 2, still("c"), Instant::now());
     let scheduled = tick.checked_sub(Duration::from_millis(1)).unwrap();
     rig.driver().frame(scheduled, None);
+    assert_route_cleared("frame");
     rig.driver().settle();
     assert_eq!(rig.answer(Outcome::Presented), 1);
     assert_eq!(rig.heard(), [shown(A, 2)]);
@@ -613,6 +621,12 @@ fn rest_stamps_follow_the_counted_step_and_its_activation_not_the_last_wake() {
     owner::draw_changed(&mut rig.driver());
     rig.driver().stage(answer);
     assert_eq!(rig.heard(), [shown(A, 3)]);
+    assert_draw_timing_rows(&rest, &paint);
+}
+
+fn assert_draw_timing_rows(rest: &std::path::Path, paint: &std::path::Path) {
+    use std::fs;
+
     let pid = std::process::id();
     let text = fs::read_to_string(rest).unwrap();
     assert!(text.ends_with('\n'));

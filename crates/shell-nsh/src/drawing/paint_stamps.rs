@@ -1,5 +1,5 @@
-//! The Gate draw-timing fixture's accepted-paint stamps: one content-free row for each step the
-//! presenter accepts as shown, written beside the brain's receipt for `xtask gate draw-timing --nsh`.
+//! The Gate draw-timing fixture's content-free paint and rest stamps, written beside the brain's
+//! receipt for `xtask gate draw-timing --nsh`.
 
 use std::cell::Cell;
 use std::fs::File;
@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
 
-use kumochi_protocol::constants::{DRAW_PAINT_STAMPS_FILE, LIVE_RUN_BIN_DIR, LIVE_RUNS_DIR};
+use kumochi_protocol::constants::{
+    DRAW_PAINT_STAMPS_FILE, DRAW_REST_STAMPS_FILE, LIVE_RUN_BIN_DIR, LIVE_RUNS_DIR,
+};
 use kumochi_shell_core::presenter::{DrawTiming, Presenter};
 
-/// When the stage answered the presented frame whose paint the owner is counting now; none
-/// outside that count, so a step accepted anywhere else gets no row.
+/// The drawing driver and timing observer share the current paint answer and activation route.
 pub(super) type Presented = Rc<Stamps>;
 
 #[derive(Clone, Copy, Default)]
@@ -61,14 +62,14 @@ fn path(exe: &Path) -> Option<PathBuf> {
         .then(|| run.join(DRAW_PAINT_STAMPS_FILE))
 }
 
-/// The new stamps file beside this shell's run, or none, logged, when it can't be made.
+/// Opens both new stamp files in the run folder, or logs and returns none on failure.
 pub(super) fn open() -> Option<(File, Presented)> {
     let exe = std::env::current_exe().ok();
     let Some(path) = exe.as_deref().and_then(path) else {
         tracing::warn!("the draw-timing shell isn't in a run folder; no paint stamps");
         return None;
     };
-    let rest = File::create_new(path.with_file_name("draw-rest.stamps"))
+    let rest = File::create_new(path.with_file_name(DRAW_REST_STAMPS_FILE))
         .inspect_err(|error| tracing::warn!(kind = ?error.kind(), "no rest stamps file"))
         .ok()?;
     let paints = File::create_new(path)
@@ -81,9 +82,8 @@ pub(super) fn open() -> Option<(File, Presented)> {
     Some((paints, Rc::new(stamps)))
 }
 
-/// Writes `paint <pid> <run> <scene> <index> <qpc> <lag_us>` to `out` for each step the presenter
-/// accepts while `answered` holds a frame's answer: `counter` read at acceptance, and the
-/// microseconds since that answer, which the reader takes off to find the paint.
+/// For each counted paint, stamps acceptance and the age of the stage answer, and retains the
+/// matching step's readiness and activation. The fourth counted paint flushes the rest rows.
 pub(super) fn observe(
     presenter: &mut Presenter,
     counter: fn() -> i64,

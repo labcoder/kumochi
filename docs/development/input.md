@@ -987,11 +987,22 @@ observer gives. It is stamped after the present returns; GPUI's observer stamps 
 Each row must name the brain's exact step and fall between its pipe queue and `StepShown`
 stamps. Before publishing a NativeShell trial, the report also requires a `draw-rest.stamps`
 row for each counted paint, in paint order, matching the shell PID, run, scene and index.
-Readiness and activation must fall between the brain's pipe queue and the reconstructed
-stage answer. The watchdog and frame ages describe what the shell saw before activation;
-watchdog history on a frame-activated step is not proof that the watchdog caused it.
-A NativeShell trial isn't narrated. The narration-time
-field is zero with the current presenter; authored entrances and delays still count.
+
+```
+rest <pid> <run> <scene> <index> <ready_qpc> <active_qpc> <route> <woke> <due_us> <pump_us> <tick_us> <frame_us>
+```
+
+Readiness and activation are input-counter ticks between the brain's pipe queue and the
+reconstructed stage answer. `route` is `watchdog`, `frame`, or `other`. Ages are microseconds
+before activation: the watchdog deadline and pump wake (`due_us`, `pump_us`), and the scheduled
+tick and frame callback (`tick_us`, `frame_us`). `woke=0` means both watchdog ages are absent
+and stored as zero; with `woke=1`, a watchdog age can still be zero. Frame ages are zero on
+non-frame routes. Watchdog history on a frame route does not establish causality. The shell
+file has no header; the retained copy starts with `frequency <hz>` and then keeps the rows as
+written.
+
+A NativeShell trial isn't narrated. The narration-time field is zero with the current
+presenter; authored entrances and delays still count.
 The report estimates narration overlap only if a narrated predecessor reserves time
 beyond its entrance.
 

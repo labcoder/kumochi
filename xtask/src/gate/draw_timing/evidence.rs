@@ -8,7 +8,9 @@ use std::fs::{self, File};
 use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
-use kumochi_protocol::constants::{DRAW_PAINT_STAMPS_FILE, LIVE_CHATGPT_TEXT_STAMPS_FILE};
+use kumochi_protocol::constants::{
+    DRAW_PAINT_STAMPS_FILE, DRAW_REST_STAMPS_FILE, LIVE_CHATGPT_TEXT_STAMPS_FILE,
+};
 
 use super::skew::{self, Display, SPOKEN_STEPS, Spoken};
 use crate::gate::observation::{
@@ -16,7 +18,6 @@ use crate::gate::observation::{
 };
 
 const RECEIPT_CAP: u64 = 2048;
-const REST_FILE: &str = "draw-rest.stamps";
 
 #[derive(Debug, PartialEq, Eq)]
 struct BrainStep {
@@ -318,7 +319,7 @@ impl<'a> Shell<'a> {
                 let text = read(File::open(path).context("missing shell paint stamps")?)?;
                 let joined = paints(&text, pid, samples, frequency)?;
                 let rest = read(
-                    File::open(path.with_file_name(REST_FILE))
+                    File::open(path.with_file_name(DRAW_REST_STAMPS_FILE))
                         .context("missing shell rest stamps")?,
                 )?;
                 validate_rest(&rest, pid, samples, &joined)?;
@@ -452,7 +453,7 @@ pub(super) fn report(
     }
     if let Some(stamps) = stamped {
         fs::write(
-            output.join(REST_FILE),
+            output.join(DRAW_REST_STAMPS_FILE),
             format!("frequency {frequency}\n{}", stamps.rest),
         )?;
         fs::write(output.join(DRAW_PAINT_STAMPS_FILE), stamps.paints)?;

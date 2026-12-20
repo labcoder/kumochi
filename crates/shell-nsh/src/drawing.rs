@@ -669,6 +669,7 @@ impl Driver<'_> {
     /// that is past refuses the drawings, again each wait while the scales still disagree.
     pub(crate) fn due(&mut self, now: Instant) {
         if let Some(watchdog) = self.drawings.watchdog.filter(|w| w.deadline <= now) {
+            // shortcut: mirror the owner's generation check until it exposes wake admission.
             if let Some(stamps) = &self.drawings.presented
                 && self.generation() == watchdog.generation
             {
