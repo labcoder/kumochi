@@ -1342,7 +1342,7 @@ impl FileContents {
 }
 
 /// Data delivered with an event.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum EventPayload {
     /// No data.
     None,
@@ -1488,6 +1488,37 @@ pub enum EventPayload {
     },
     /// A JSON value handed to JS as it is ([`EventKind::Host`]).
     Json(crate::JsonValue),
+}
+
+impl std::fmt::Debug for EventPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        macro_rules! debug_payload {
+            ($($tuple:ident),+; $($named:ident { $($field:ident),+ }),+ $(,)?) => {
+                match self {
+                    Self::None => f.write_str("None"),
+                    Self::FileRequest { id, paths, error } => f
+                        .debug_struct("FileRequest")
+                        .field("id", id)
+                        .field("path_count", &paths.len())
+                        .field("failed", &error.is_some())
+                        .finish(),
+                    $(Self::$tuple(value) => f.debug_tuple(stringify!($tuple)).field(value).finish(),)+
+                    $(Self::$named { $($field),+ } => f.debug_struct(stringify!($named))
+                        $(.field(stringify!($field), $field))+.finish(),)+
+                }
+            };
+        }
+
+        debug_payload!(
+            Value, Map, Layout, Scroll, Image, Touch, Mouse, ContextMenu, Wheel, Pinch,
+            Key, Press, FileDrop, FileContents, Paste, TextDrop, TextLayout, Window, Json;
+            Pan { origin, translation, velocity_x, velocity_y, value_x, value_y },
+            PanCancelled { origin, translation, velocity_x, velocity_y, value_x, value_y },
+            Error { message }, Text { text, count }, FileDropAt { uris, page_position },
+            Picked { id, files }, Audio { id, event }, CanvasImage { id, result },
+            Native { name, data },
+        )
+    }
 }
 
 impl EventPayload {
