@@ -44,7 +44,7 @@ impl fmt::Debug for Record {
 }
 
 /// One picture in a frame: its scene, the geometry it draws and its records.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Picture {
     /// The scene it shows.
     pub scene: SceneId,
@@ -52,6 +52,10 @@ pub struct Picture {
     pub geometry: GeometryId,
     /// When a frozen picture leaves though nothing else removes it; none for a live picture.
     pub hold: Option<Instant>,
+    /// The scale a screen scene is stably placed at, before the window's own; none for any
+    /// other scene. Entrance motion scales about a pivot, so a first frame mid-entrance can
+    /// draw smaller than this.
+    pub screen: Option<f32>,
     /// Its first record's place in the frame.
     pub(super) first: u32,
     count: u32,
@@ -247,10 +251,11 @@ impl FrameBuf {
         scene: SceneId,
         geometry: GeometryId,
         hold: Option<Instant>,
+        screen: Option<f32>,
         write: impl FnOnce(&mut Records<'_>) -> Result<(), Failure>,
     ) -> Result<bool, Failure> {
         let start = self.records.len();
-        let written = self.write_picture(scene, geometry, hold, start, write);
+        let written = self.write_picture(scene, geometry, hold, screen, start, write);
         if written.is_err() {
             self.records.truncate(start);
         }
@@ -262,6 +267,7 @@ impl FrameBuf {
         scene: SceneId,
         geometry: GeometryId,
         hold: Option<Instant>,
+        screen: Option<f32>,
         start: usize,
         write: impl FnOnce(&mut Records<'_>) -> Result<(), Failure>,
     ) -> Result<bool, Failure> {
@@ -275,6 +281,7 @@ impl FrameBuf {
             scene,
             geometry,
             hold,
+            screen,
             first: index(start)?,
             count: index(count)?,
         };

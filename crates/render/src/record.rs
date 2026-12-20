@@ -34,7 +34,7 @@ pub fn record(
     };
     let cache = RenderCache::bound(cache, generation)?;
     let sources = cache.sources();
-    buf.picture(scene, cache.id(), hold, |records| {
+    buf.picture(scene, cache.id(), hold, frame.screen_scale(), |records| {
         for (item, first, prims) in frame.paint_items() {
             let object = sources
                 .binary_search_by_key(&item.handle, |source| source.0)

@@ -57,6 +57,7 @@ fn sprite(n: u16, prim: u32, anchor: [f32; 2]) -> Placed {
             },
             recolour: true,
             halo: false,
+            scale: 256,
         },
     }
 }
@@ -251,6 +252,73 @@ fn a_label_s_own_opacity_scales_it_with_the_record_s_and_the_override_s() {
     gpu.release_built(built).expect("its own geometry");
 }
 
+/// A 10 by 10 page whose every texel says where it is: B is its column, G its row, R 100 and
+/// A opaque, in rows `STRIDE` bytes apart. Drawn, it reads back as RGBA: R 100, G its row, B
+/// its column.
+fn located() -> Vec<u8> {
+    let stride = usize::try_from(STRIDE).expect("a stride");
+    let mut pixels = vec![0; 10 * stride];
+    for row in 0..10_usize {
+        for column in 0..10_usize {
+            let at = row * stride + column * 4;
+            let texel = [column, row, 100, 0xFF].map(|v| u8::try_from(v).expect("a page value"));
+            pixels[at..at + 4].copy_from_slice(&texel);
+        }
+    }
+    pixels
+}
+
+#[test]
+fn a_label_rastered_at_twice_its_size_draws_one_texel_a_pixel_at_twice_the_pose() {
+    let mut gpu = shared();
+    let mut mesh = Mesh::new();
+    let pixels = located();
+    let placed = [Placed {
+        prim: 0,
+        cell: [0, 0, 10, 10],
+        label: Label {
+            baseline: 8,
+            left: 2,
+            anchor: [8.0, 8.0],
+            color: Color {
+                rgb: 0,
+                opacity: 1.0,
+            },
+            recolour: true,
+            halo: false,
+            scale: 512,
+        },
+    }];
+    let built = labelled(
+        &mut gpu,
+        &mut mesh,
+        (62, 1, &[label("a")]),
+        &placed,
+        &pixels,
+    );
+    let twice = Record {
+        transform: [2.0, 0.0, 0.0, 2.0, 0.0, 0.0],
+        ..posed(0, 0, 1, [0.0, 0.0])
+    };
+    let (_, image) = draw(&mut gpu, &built, &[twice], [32, 32]);
+    // The anchor [8, 8] lands on pixel [16, 16]; the cell hangs from it two texels left and eight
+    // down, and its ten texels cover ten pixels each way: columns 14 to 23, rows 8 to 17.
+    for row in 0..10_u32 {
+        for column in 0..10_u32 {
+            let [column_u8, row_u8] = [column, row].map(|v| u8::try_from(v).expect("a coordinate"));
+            assert_eq!(
+                pixel(&image, 32, [14 + column, 8 + row]),
+                [100, row_u8, column_u8, 0xFF],
+                "texel [{column}, {row}]"
+            );
+        }
+    }
+    assert_eq!(pixel(&image, 32, [13, 8]), CLEAR, "nor before it");
+    assert_eq!(pixel(&image, 32, [24, 8]), CLEAR, "no texel past the cell");
+    assert_eq!(pixel(&image, 32, [14, 18]), CLEAR);
+    gpu.release_built(built).expect("its own geometry");
+}
+
 #[test]
 fn a_turned_or_mirrored_pose_moves_a_label_upright_and_its_area_scales_it() {
     let mut gpu = shared();
@@ -435,7 +503,9 @@ fn a_rastered_label_draws_its_cell_unchanged_with_its_baseline_on_the_rounded_ro
     let mut sheet = Sheet::new();
     sheet.begin(view.id());
     let part = input.part(view.id()).expect("its part");
-    raster.extend(&mut sheet, &input, part).expect("it rasters");
+    raster
+        .extend(&mut sheet, &input, part, 1.0)
+        .expect("it rasters");
     input.wipe();
     let placed = sheet.placed()[0];
     // 14 px Segoe UI: an ascent of 15.107422 rounds to 15, and the margin makes the baseline 16.

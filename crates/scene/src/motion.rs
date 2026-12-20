@@ -525,6 +525,8 @@ pub struct Frame {
     /// Pose storage while no view is bound, reserved for a full view once.
     poses: Vec<Transform>,
     generation: Option<Arc<()>>,
+    /// The scale a screen scene is stably placed at, independent of entrance motion.
+    screen: Option<f32>,
 }
 impl fmt::Debug for Frame {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -547,6 +549,7 @@ impl Frame {
             view: None,
             poses: Vec::with_capacity(MAX_SOLIDS),
             generation: None,
+            screen: None,
         }
     }
     /// Objects in paint order. Use [`Self::paint_items`] for layered painting.
@@ -574,6 +577,11 @@ impl Frame {
     pub fn generation(&self) -> Option<&Arc<()>> {
         self.generation.as_ref()
     }
+    /// The scale a screen scene is stably placed at, before the window's own; none for any
+    /// other scene. A frame sampled mid-entrance can draw smaller than this.
+    pub fn screen_scale(&self) -> Option<f32> {
+        self.screen
+    }
     /// Releases shared geometry and the view binding while keeping the reserved capacity.
     /// It may free the last references to replaced primitives, so call it outside paint.
     pub fn clear(&mut self) {
@@ -584,6 +592,7 @@ impl Frame {
             self.poses.clear();
         }
         self.generation = None;
+        self.screen = None;
     }
     /// Requested bytes of the reserved item, world and pose storage; items and the view share
     /// their geometry.

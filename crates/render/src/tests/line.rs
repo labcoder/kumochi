@@ -202,7 +202,7 @@ mod device {
         let blue = gpu.upload(&mesh, None).expect("it uploads");
         let mut buf = FrameBuf::new();
         for (scene, built) in [(1, &red), (2, &blue)] {
-            let listed = buf.picture(SceneId(scene), built.geometry(), None, |list| {
+            let listed = buf.picture(SceneId(scene), built.geometry(), None, None, |list| {
                 list.push(filler(0, 0, 1))
             });
             assert_eq!(listed, Ok(true));
@@ -283,7 +283,7 @@ mod device {
     ) {
         let mut buf = rig.lease();
         for (scene, view) in (1..).zip(views) {
-            let listed = buf.picture(SceneId(scene), view.id(), None, |list| {
+            let listed = buf.picture(SceneId(scene), view.id(), None, None, |list| {
                 list.push(filler_for(view, 0))
             });
             assert_eq!(listed, Ok(true));

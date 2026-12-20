@@ -175,13 +175,19 @@ impl Mesh {
     /// [`Failure::Build`] when lyon refuses a primitive or the mesh would pass its reservation.
     /// The mesh is then as it was before this batch.
     pub fn extend(&mut self, input: &BuildInput) -> Result<(), Failure> {
-        let Some((id, Some(next))) = self.building else {
+        let (id, _) = self.building.ok_or(Failure::Order)?;
+        let part = input.part(id).ok_or(Failure::Order)?;
+        self.extend_part(input, (id, part))
+    }
+
+    pub(super) fn extend_part(
+        &mut self,
+        input: &BuildInput,
+        (id, part): (GeometryId, Part<'_>),
+    ) -> Result<(), Failure> {
+        if self.building != Some((id, Some(part.from))) {
             return Err(Failure::Order);
-        };
-        let part = input
-            .part(id)
-            .filter(|part| part.from == next)
-            .ok_or(Failure::Order)?;
+        }
         let mark = [
             self.vertices.len(),
             self.indices.len(),

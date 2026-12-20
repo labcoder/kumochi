@@ -290,7 +290,10 @@ semantic admission still refuses them.
   returns `None` when the overlay's display isn't the stamped one, or the scale is over
   `MAX_SCREEN_SCALE` (4). `SceneView::set_screen` places a screen scene's view with it; from
   then on the view ignores `set_stage`, and while it can't be placed it paints nothing. A
-  begun screen scene with no step paints nothing either way.
+  begun screen scene with no step paints nothing either way. `Frame::screen_scale()` carries
+  the placement's geometric mean scale independently of entrance motion, or `None` for an
+  unplaced or non-screen view. When sizing label rasters the renderer uses this floor before
+  applying the window's scale, even on a small first frame.
 - **Stored form.** `screen::without_boxes` returns a step with every box target replaced by
   `PLACEHOLDER_BOX` (`[0,0,1,1]`), keeping ids, labels and styles. No `Debug` prints a box
   or the stamp. The brain stores both forms of a screen call through it
@@ -1398,18 +1401,18 @@ The shell's renderer rasters every label of one picture into one label page,
 `display::label_cell` gives a label's cell, its measured size rounded up with a pixel of margin on
 every side (up to two more for a haloed label, as far as the page leaves, which
 `display::backs_its_labels` decides: an item with a fill of its own backs its labels), and `display::Shelf` packs cells in rows, left to right, starting a row below when a
-cell doesn't fit its row. The renderer's sheet and preparation use these two, so they can't
-disagree on how a page fills.
+cell doesn't fit its row. The renderer's sheet and preparation use these two, so they agree
+on how a page fills at 1×.
 
 `LayoutState::fit_label_page` measures every label of the picture a layout shows and places its
 cell in the renderer's order: objects by handle, then primitives in order. When the worker's
 measure shapes for a renderer with a label page (`TextMeasure::label_page`, true only for
 `render::Measure`, the stage's own shaper), the shell's worker calls it after each step's
 preparation, with that measure, and refuses the step with `OverLabelPage` at the first label the
-page can't take. In the stage's family it shapes labels as the stage does, so the answer is the
-stage's own, and the refusal comes while preparing, before `StepReady`, not as a blank picture.
-The fit is exact only with that measure, which is why the measure, not the presenter, carries
-the flag. The GPUI shell paints each label on its own and has no page, so its measure says no
+page can't take. The fit is exact only at 1× with that measure, which is why the measure,
+not the presenter, carries the flag. A larger raster can still overflow: the stage retries
+the whole geometry at 1× only after clearing the page.
+The GPUI shell paints each label on its own and has no page, so its measure says no
 and it admits as before; it also doesn't cut a tall label as DirectWrite does, so packing its
 sizes would refuse labels the renderer keeps.
 

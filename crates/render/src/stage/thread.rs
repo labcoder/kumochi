@@ -13,13 +13,13 @@ use kumochi_protocol::message::{LeaseGeneration, SceneId};
 use super::{
     BuildInput, Built, Control, Cursor, Event, EventSink, Failure, FrameBuf, GeometryId, Gpu,
     GpuFailure, HostEnd, HostFailure, HostId, Inbox, Mesh, Open, OpenFailure, Opened, Outcome,
-    Page, Part, Raster, Report, RequestId, Shape, Sheet, Show, Stack, Submission, Surface, Swap,
-    Tick, View, Visibility, extent,
+    Page, Part, Raster, Record, Report, RequestId, Shape, Sheet, Show, Stack, Submission, Surface,
+    Swap, Tick, View, Visibility, extent,
     platform::{Signal, Timer, Window, Woke, dispatch, refresh, wait},
     ring,
     show::Geometry,
 };
-use crate::limits::{GPU_BUDGET, MAX_IN_FLIGHT, PICTURES, UPLOADED, WARM_IDLE};
+use crate::limits::{GPU_BUDGET, MAX_IN_FLIGHT, MAX_LABEL_SCALE, PICTURES, UPLOADED, WARM_IDLE};
 
 /// What a turn leaves for the loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,11 +114,42 @@ fn step(step: Step) {
     });
 }
 
-/// The label raster: made on the first label, and once refused never made again.
+/// The label raster: made on warm or the first label; unavailability lasts for the stage.
 enum Labels {
     Unmade,
     Ready(Box<Raster>),
     Refused,
+}
+
+/// The page a part's labels draw into: the system's raster, or a test's.
+pub(crate) trait LabelPage {
+    /// Places and draws `part`'s labels at `scale`.
+    fn extend(
+        &mut self,
+        sheet: &mut Sheet,
+        batch: &BuildInput,
+        part: Part<'_>,
+        scale: f32,
+    ) -> Result<(), Failure>;
+
+    /// Clears the page, saying whether it is clear.
+    fn wipe(&mut self) -> bool;
+}
+
+impl LabelPage for Raster {
+    fn extend(
+        &mut self,
+        sheet: &mut Sheet,
+        batch: &BuildInput,
+        part: Part<'_>,
+        scale: f32,
+    ) -> Result<(), Failure> {
+        Raster::extend(self, sheet, batch, part, scale)
+    }
+
+    fn wipe(&mut self) -> bool {
+        Raster::wipe(self)
+    }
 }
 
 /// Everything the stage thread owns. Fields drop in this order: the host and the geometries
@@ -531,13 +562,16 @@ impl Stage {
         self.live.is_some() || self.slots.iter().any(Option::is_some)
     }
 
-    /// Makes the label raster once; a refused raster stays refused.
+    /// Tries to make an unmade label raster. A refused initial clear leaves it unmade.
     fn make_raster(&mut self) {
         if matches!(self.raster, Labels::Unmade) {
             #[cfg(test)]
             step(Step::Raster);
-            self.raster = Raster::new(&self.family)
-                .map_or(Labels::Refused, |raster| Labels::Ready(Box::new(raster)));
+            match Raster::new(&self.family) {
+                Ok(raster) => self.raster = Labels::Ready(Box::new(raster)),
+                Err(error) if !error.retryable() => self.raster = Labels::Refused,
+                Err(_) => {}
+            }
         }
     }
 
@@ -685,18 +719,26 @@ impl Stage {
         self.wipe_labels();
     }
 
-    /// Forgets every placement and clears the page if a label may be on it. A raster not made
-    /// yet is left unmade.
+    /// Forgets every placement and retires a page that may still hold ink.
     fn wipe_labels(&mut self) {
         self.sheet.wipe();
-        if let Labels::Ready(raster) = &mut self.raster {
-            raster.wipe();
+        if let Labels::Ready(raster) = &mut self.raster
+            && !raster.wipe()
+        {
+            self.raster = Labels::Unmade;
         }
     }
 
     /// Places and draws the labels of `part`, which the mesh has just taken, making the raster
-    /// at the first label. Without a raster every label answers `Label`.
-    fn labels(&mut self, batch: &BuildInput, part: Part<'_>) -> Result<(), Failure> {
+    /// at the first label. Without a raster every label answers `Label`. A page that can't hold
+    /// them at `scale` is wiped and drawn again at 1.
+    fn labels(
+        &mut self,
+        id: GeometryId,
+        batch: &BuildInput,
+        part: Part<'_>,
+        scale: f32,
+    ) -> Result<(), Failure> {
         let texts = part
             .objects
             .iter()
@@ -707,7 +749,9 @@ impl Stage {
             self.make_raster();
         }
         match &mut self.raster {
-            Labels::Ready(raster) => raster.extend(&mut self.sheet, batch, part),
+            Labels::Ready(raster) => {
+                labels_again(&mut **raster, &mut self.sheet, id, batch, part, scale)
+            }
             _ => self
                 .sheet
                 .extend(batch, part, |_, _, _| Err(Failure::Label)),
@@ -899,11 +943,15 @@ impl Stage {
         } else {
             Presented::Shown
         };
+        let scale = self
+            .live
+            .as_ref()
+            .map_or(1.0, |live| live.window.opened().scale);
         let mut failed = None;
         let mut taken = None;
         if let Some(batch) = input.as_mut() {
             let took = if drawn == Presented::Shown {
-                self.build(batch)
+                self.build(batch, &buf, scale)
             } else {
                 Took {
                     taken: 0,
@@ -991,14 +1039,17 @@ impl Stage {
 
     /// Builds `batch`'s parts in order and stops at the first it can't take: one that doesn't
     /// continue what the mesh holds, one with no slot free, or one that fails, which cancels its
-    /// build. A part of a geometry already built is taken and skipped.
-    fn build(&mut self, batch: &BuildInput) -> Took {
+    /// build. A part of a geometry already built is taken and skipped. Labels raster at the
+    /// scale `frame` draws the geometry at, up to [`MAX_LABEL_SCALE`], when the part is the
+    /// whole geometry; a page that can't hold them there is drawn again at 1, so the page's
+    /// admission at a label's own size is never lost to a larger raster.
+    fn build(&mut self, batch: &BuildInput, frame: &FrameBuf, view_scale: f32) -> Took {
         let mut took = Took {
             taken: 0,
             failed: None,
             lost: false,
         };
-        for (id, part) in batch.parts() {
+        for current @ (id, part) in batch.parts() {
             if self
                 .slots
                 .iter()
@@ -1016,14 +1067,19 @@ impl Stage {
                 self.mesh.begin(id);
                 self.sheet.begin(id);
             }
+            let scale = if part.from == Cursor::START && part.to.is_none() {
+                label_scale(frame, id, batch, part, view_scale)
+            } else {
+                1.0
+            };
             let extended = self
                 .mesh
-                .extend(batch)
-                .and_then(|()| self.labels(batch, part))
-                .and_then(|()| match part.to {
-                    Some(_) => Ok(()),
-                    None => self.mesh.finish().map(|()| self.sheet.finish()),
-                });
+                .extend_part(batch, current)
+                .and_then(|()| self.labels(id, batch, part, scale));
+            let extended = extended.and_then(|()| match part.to {
+                Some(_) => Ok(()),
+                None => self.mesh.finish().map(|()| self.sheet.finish()),
+            });
             if let Err(failure) = extended {
                 if failure != Failure::Order {
                     self.cancel_build();
@@ -1070,6 +1126,25 @@ impl Stage {
             took.taken += 1;
         }
         took
+    }
+
+    #[cfg(all(test, not(any(windows, target_os = "macos"))))]
+    pub(crate) fn set_page(&mut self, page: impl LabelPage + 'static) {
+        assert!(
+            matches!(self.raster, Labels::Unmade),
+            "a fresh page must be needed"
+        );
+        self.raster = Labels::Ready(Box::new(Raster::Test(Box::new(page))));
+    }
+
+    /// Parts taken, build failure, and whether the build reached upload (no device).
+    #[cfg(all(test, not(any(windows, target_os = "macos"))))]
+    pub(crate) fn build_without_device(
+        &mut self,
+        batch: &BuildInput,
+    ) -> (u32, Option<(GeometryId, Failure)>, bool) {
+        let took = self.build(batch, &FrameBuf::new(), 1.0);
+        (took.taken, took.failed, took.lost)
     }
 
     /// Answers a frame the stage doesn't draw: each listed picture `Dropped`, the batch wiped with
@@ -1271,6 +1346,162 @@ fn hook(at: Step, window: &Window) {
     {
         HOOK.set(None);
         change(window);
+    }
+}
+
+/// Draws `part`'s labels at `scale`, and again at 1 when the page can't hold them there: the
+/// page is wiped first, and a wipe that isn't clear fails it, so nothing draws over the first
+/// attempt's ink.
+pub(crate) fn labels_again(
+    page: &mut impl LabelPage,
+    sheet: &mut Sheet,
+    id: GeometryId,
+    batch: &BuildInput,
+    part: Part<'_>,
+    scale: f32,
+) -> Result<(), Failure> {
+    match page.extend(sheet, batch, part, scale) {
+        Err(Failure::Label) if scale > 1.0 => {
+            sheet.wipe();
+            if page.wipe() {
+                sheet.begin(id);
+                page.extend(sheet, batch, part, 1.0)
+            } else {
+                Err(Failure::Label)
+            }
+        }
+        other => other,
+    }
+}
+
+/// The scale a geometry's labels raster at: the largest scale `frame` draws its text at,
+/// floored by a screen scene's stable placement (an entrance can scale a first frame down to a
+/// tenth) and times the window's own, kept to [`MAX_LABEL_SCALE`]; 1 when the frame lists no
+/// picture of it. Only records of objects with text count: a shape at another pose doesn't make
+/// the labels beside it bigger.
+fn label_scale(
+    frame: &FrameBuf,
+    geometry: GeometryId,
+    batch: &BuildInput,
+    part: Part<'_>,
+    view_scale: f32,
+) -> f32 {
+    let Some(picture) = frame
+        .pictures()
+        .iter()
+        .find(|picture| picture.geometry == geometry)
+    else {
+        return 1.0;
+    };
+    let texted = |record: &&Record| {
+        usize::try_from(record.object)
+            .ok()
+            .and_then(|object| part.objects.get(object))
+            .and_then(|object| batch.shapes(object))
+            .is_some_and(|shapes| {
+                shapes
+                    .iter()
+                    .any(|shape| matches!(shape, Shape::Text { .. }))
+            })
+    };
+    most_scale(
+        frame
+            .records(picture)
+            .iter()
+            .filter(texted)
+            .map(|record| record.transform),
+        picture.screen,
+        view_scale,
+    )
+}
+
+/// The largest scale `transforms` draw at or `stable` places them at, times `view_scale`: a
+/// pose's area square root, as the label shader takes it from the clip pose and the target's
+/// size (where the target's size cancels), kept to [`MAX_LABEL_SCALE`]. 1 for nothing to draw,
+/// or a scale that isn't finite.
+fn most_scale(
+    transforms: impl Iterator<Item = [f32; 6]>,
+    stable: Option<f32>,
+    view_scale: f32,
+) -> f32 {
+    let most = transforms
+        .map(|[a, b, c, d, ..]| (a * d - b * c).abs().sqrt())
+        .fold(0.0_f32, f32::max);
+    let most = stable.map_or(most, |stable| most.max(stable));
+    let scale = most * view_scale;
+    if scale.is_finite() {
+        scale.clamp(1.0, MAX_LABEL_SCALE)
+    } else {
+        1.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pose scaling by `scale`, moved off the origin.
+    fn posed(scale: f32) -> [f32; 6] {
+        [scale, 0.0, 0.0, scale, 12.0, 4.0]
+    }
+
+    #[test]
+    fn a_label_raster_scale_is_the_pose_s_area_times_the_window_s_kept_to_the_most() {
+        assert_eq!(
+            most_scale([].into_iter(), None, 2.0),
+            1.0,
+            "nothing to draw"
+        );
+        assert_eq!(most_scale([posed(1.0)].into_iter(), None, 1.0), 1.0);
+        assert_eq!(most_scale([posed(2.0)].into_iter(), None, 1.0), 2.0);
+        assert_eq!(most_scale([posed(2.0)].into_iter(), None, 1.25), 2.5);
+        assert_eq!(
+            most_scale([[0.0, 2.0, -2.0, 0.0, 0.0, 0.0]].into_iter(), None, 1.0),
+            2.0,
+            "a turn scales by its area"
+        );
+        assert_eq!(
+            most_scale([posed(1.0), posed(3.0)].into_iter(), None, 2.0),
+            4.0,
+            "kept to 4"
+        );
+        assert_eq!(
+            most_scale([posed(f32::NAN)].into_iter(), None, 1.0),
+            1.0,
+            "a pose that isn't a scale draws at 1"
+        );
+    }
+
+    #[test]
+    fn a_screen_label_raster_scale_is_its_placement_even_before_its_entrance_settles() {
+        // 1440p at 120 DPI: a 1280x720 picture placed 1.6 logical pixels a canvas unit, the
+        // window at 1.25, so 2 texels a unit. Grow enters at 0.1, Pop at 0.82.
+        let placed = Some(1.6);
+        assert_eq!(most_scale([].into_iter(), placed, 1.25), 2.0, "delayed");
+        assert_eq!(
+            most_scale([[0.16, 0.0, 0.0, 0.16, 9.0, 4.0]].into_iter(), placed, 1.25),
+            2.0,
+            "the first frame of a grow"
+        );
+        assert_eq!(
+            most_scale(
+                [[1.312, 0.0, 0.0, 1.312, 0.0, 0.0]].into_iter(),
+                placed,
+                1.25
+            ),
+            2.0,
+            "the first frame of a pop"
+        );
+        assert_eq!(
+            most_scale([[1.6, 0.0, 0.0, 1.6, 0.0, 0.0]].into_iter(), placed, 1.25),
+            2.0,
+            "and at rest"
+        );
+        assert_eq!(
+            most_scale([posed(2.0)].into_iter(), placed, 1.25),
+            2.5,
+            "a pose past its placement still counts"
+        );
     }
 }
 

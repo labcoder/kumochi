@@ -2,10 +2,11 @@
 use kumochi_scene::{
     Admission, Begin, Budget, ErrorCode, Frame, GlobalBudget, Op, Record, SceneState, SceneView,
     Step, StepError, WireId,
-    display::{Item, MeasureError, Paint, Prim, TextMeasure, TextStyle},
+    display::{Item, MeasureError, Paint, PaintWork, Prim, TextMeasure, TextStyle},
     geom::{Affine, Rect, Vec2},
     layout::{LayoutState, PrepareError, PrepareInput, PreparedStep, SurfaceGeometry, prepare},
     limits::{MAX_SCREEN_MARKS, MAX_SPOTLIGHT_DIM},
+    motion::synthetic_duration_ms,
     parse_draw_record, parse_screen_draw_record,
     record::{ScreenDisplay, Surface},
     screen::{self, LABEL_GAP, MARK_RGB, PLACEHOLDER_BOX, SPOTLIGHT_RGB},
@@ -1518,6 +1519,57 @@ fn no_box_or_display_number_reaches_a_debug_output_or_the_stored_step() {
 }
 
 #[test]
+fn a_screen_callout_s_entrance_scales_it_but_the_frame_names_the_placement() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let layout = LayoutState::new(&scene);
+    let put = step(&json!([
+        {"callout":{"id":"c","text":"hi","target":{"box":[100,100,200,50]},"enter":"grow","dur":400}}
+    ]));
+    let Admission::New(candidate) = scene.admit(&put, &budget).expect("admitted") else {
+        panic!("new step")
+    };
+    let committed = scene.commit(candidate, &mut budget).expect("committed");
+    let input = PrepareInput::new(
+        committed.preparation,
+        layout.clone(),
+        SurfaceGeometry::Overlay {
+            default_canvas: [960.0, 600.0],
+        },
+        Arc::new(Theme::default()),
+    )
+    .expect("consecutive preparation")
+    .with_paint_cap(Some(PaintWork::LIMITS));
+    let prepared = prepare(input, &mut Measure, &AtomicBool::new(false)).expect("prepared");
+    let segment = synthetic_duration_ms(prepared.step().say.as_ref());
+    let mut view = SceneView::new(&layout, 1);
+    assert!(view.set_screen(&header(), Some(DISPLAY)));
+    view.activate(prepared, 0, segment, &mut Frame::new())
+        .expect("activated");
+    let mut frame = Frame::new();
+    view.frame(0, &mut frame).expect("sampled");
+    let [item] = frame.items() else {
+        panic!("one callout")
+    };
+    assert!(
+        item.transform.0[0] > 0.0 && item.transform.0[0] < 1.0,
+        "a grow enters at a tenth of the placement: {:?}",
+        item.transform
+    );
+    assert_eq!(
+        frame.screen_scale(),
+        Some(2.0),
+        "the stable placement, not the entrance's pose"
+    );
+    view.frame(u64::MAX, &mut frame).expect("settled");
+    assert_eq!(
+        frame.items()[0].transform.0,
+        [2.0, 0.0, 0.0, 2.0, 0.0, 0.0],
+        "settled at the placement"
+    );
+}
+
+#[test]
 fn a_screen_view_sits_on_its_own_display_keeps_off_the_stage_and_paints_nothing_unplaced() {
     let marked = prepared(&[json!([
         {"highlight":{"id":"h","target":{"box":[100,100,200,50]}}}
@@ -1540,6 +1592,11 @@ fn a_screen_view_sits_on_its_own_display_keeps_off_the_stage_and_paints_nothing_
     );
     let twice = Affine([2.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
     let on_screen: Vec<Affine> = resting.iter().map(|at| twice.compose(*at)).collect();
+    let stable = |view: &SceneView| {
+        let mut frame = Frame::new();
+        view.frame(u64::MAX, &mut frame).expect("sampled");
+        frame.screen_scale()
+    };
     let mut view = SceneView::new(&marked.after, 1);
     let moved = ScreenDisplay {
         origin: [2560, 0],
@@ -1552,9 +1609,11 @@ fn a_screen_view_sits_on_its_own_display_keeps_off_the_stage_and_paints_nothing_
     ] {
         assert!(!view.set_screen(&header, overlay));
         assert_eq!(painted(&view), [], "{overlay:?}");
+        assert_eq!(stable(&view), None, "{overlay:?}");
     }
     assert!(view.set_screen(&header(), Some(DISPLAY)));
     assert_eq!(painted(&view), on_screen);
+    assert_eq!(stable(&view), Some(2.0), "the placement, before any motion");
     assert!(!view.set_stage(rect([0.0, 0.0, 300.0, 200.0])));
     assert_eq!(painted(&view), on_screen, "the stage never moves it");
     let card = Begin {
@@ -1564,6 +1623,7 @@ fn a_screen_view_sits_on_its_own_display_keeps_off_the_stage_and_paints_nothing_
     let mut ordinary = SceneView::new(&marked.after, 1);
     assert!(!ordinary.set_screen(&card, Some(DISPLAY)));
     assert_eq!(painted(&ordinary), resting);
+    assert_eq!(stable(&ordinary), None, "only a screen scene has one");
     assert!(ordinary.set_stage(rect([0.0, 0.0, 300.0, 200.0])));
     let scene = SceneState::begin(header()).expect("scene");
     let mut begun = SceneView::new(&LayoutState::new(&scene), scene.activated());
