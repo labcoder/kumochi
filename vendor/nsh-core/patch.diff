@@ -1203,7 +1203,7 @@ index 6c63e63..d563c5f 100644
                  cx.same_lines = Some(SameLines {
                      narrowest: size.width.0,
 diff --git a/src/core/tests.rs b/src/core/tests.rs
-index f7b1e56..13c4a98 100644
+index f7b1e5694d7d9f99aaa5f9bd5b6800bc46f26572..511c5b9dc14a47bd7d47694e1d6d043557991b92 100644
 --- a/src/core/tests.rs
 +++ b/src/core/tests.rs
 @@ -1,3 +1,4 @@
@@ -1316,7 +1316,230 @@ index f7b1e56..13c4a98 100644
      c.set_input_modality(InputModality::Pointer);
      c.set_states(2, FOCUSED);
      c.commit();
-@@ -43503,11 +43561,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
+@@ -35533,6 +35591,222 @@ mod rust_windows {
+         ));
+     }
+ 
++    #[test]
++    fn stale_open_window_ref_cannot_close_a_mounted_successor() {
++        use crate::element::desktop::open_window;
++        let mut c = core();
++        c.set_environment(crate::element::Environment {
++            os: crate::platform::Os::MacOs,
++            ..Default::default()
++        });
++        c.mount_root(&Root::of::<Empty>());
++        let _ = c.commit().unwrap();
++        let closes = Rc::new(RefCell::new(Vec::new()));
++        let open = |title| {
++            let closes = closes.clone();
++            open_window(
++                window()
++                    .id("doc")
++                    .title(title)
++                    .on_open_change(move |change| closes.borrow_mut().push((title, change.reason))),
++            )
++            .unwrap()
++        };
++        let old = {
++            let _entered = c.components.runtime.enter();
++            open("First")
++        };
++        assert_eq!(opened_title(&mut c).as_deref(), Some("First"));
++        {
++            let _entered = c.components.runtime.enter();
++            old.close();
++        }
++        assert_eq!(opened_title(&mut c), None);
++        let next = {
++            let _entered = c.components.runtime.enter();
++            open("Second")
++        };
++        assert_eq!(opened_title(&mut c).as_deref(), Some("Second"));
++        let next_node = {
++            let _entered = c.components.runtime.enter();
++            let node = next.dialog_root().unwrap().node().unwrap();
++            old.close();
++            node
++        };
++        let _ = c.commit();
++        {
++            let _entered = c.components.runtime.enter();
++            assert_eq!(next.dialog_root().unwrap().node(), Some(next_node));
++            assert_eq!(*closes.borrow(), [("First", WindowCloseCause::Close)]);
++            next.close();
++        }
++        let batch = c.commit().unwrap();
++        assert!(batch.items.iter().any(|item| matches!(
++            item,
++            MountItem::Remove { id } | MountItem::Delete { id } if *id == next_node
++        )));
++        assert_eq!(
++            *closes.borrow(),
++            [
++                ("First", WindowCloseCause::Close),
++                ("Second", WindowCloseCause::Close)
++            ]
++        );
++    }
++
++    #[test]
++    fn cancel_open_window_before_mount_retires_only_that_opening() {
++        use std::cell::Cell;
++
++        use crate::element::desktop::open_window;
++        let mut c = core();
++        c.set_environment(crate::element::Environment {
++            os: crate::platform::Os::MacOs,
++            ..Default::default()
++        });
++        c.mount_root(&Root::of::<Empty>());
++        let _ = c.commit().unwrap();
++        let cancelled_renders = Rc::new(Cell::new(0));
++        let next = {
++            let _entered = c.components.runtime.enter();
++            let (old, element, next) = batch(|| {
++                let renders = cancelled_renders.clone();
++                let old = open_window(window().id("doc").content(move || {
++                    renders.set(renders.get() + 1);
++                    text("Cancelled")
++                }))
++                .unwrap();
++                let element = old.dialog_root().unwrap();
++                assert_eq!(element.node(), None);
++                assert!(element.target().is_some());
++                old.focus();
++                old.on_close_press(|_| {});
++                old.close();
++                let next = open_window(window().id("doc").title("Second")).unwrap();
++                open_window(window().id("doc").title("Not used")).unwrap();
++                (old, element, next)
++            });
++            let failures = c.components.runtime.take_failures();
++            assert!(failures.is_empty(), "{failures:?}");
++            assert!(element.target().is_none(), "the unmounted ref must retire");
++            old.on_close_press(|_| {});
++            old.close();
++            next
++        };
++        let commands = c.commit().map(|b| window_commands(&b)).unwrap_or_default();
++        assert_eq!(cancelled_renders.get(), 0);
++        let [
++            (id, DesktopCommand::OpenWindow(open)),
++            (focus, DesktopCommand::Request(WindowRequest::Focus)),
++        ] = &commands[..]
++        else {
++            panic!("only the successor opens and receives focus: {commands:?}");
++        };
++        assert_eq!(id, focus);
++        assert_eq!(open.options.attributes.title.as_deref(), Some("Second"));
++        let _entered = c.components.runtime.enter();
++        assert_eq!(next.dialog_root().unwrap().node(), Some(*id));
++    }
++
++    #[test]
++    fn close_and_reopen_the_same_id_before_the_next_commit() {
++        use crate::element::desktop::open_window;
++        let mut c = core();
++        c.set_environment(crate::element::Environment {
++            os: crate::platform::Os::MacOs,
++            ..Default::default()
++        });
++        let mut access = crate::access::Access::all();
++        access.declared.windows = Some(crate::access::WindowsGrant {
++            max: Some(1),
++            ..Default::default()
++        });
++        c.set_access(std::sync::Arc::new(access));
++        c.mount_root(&Root::of::<Empty>());
++        let _ = c.commit().unwrap();
++        let old = {
++            let _entered = c.components.runtime.enter();
++            open_window(window().id("doc").title("First")).unwrap()
++        };
++        let commands = window_commands(&c.commit().unwrap());
++        let [(old_node, DesktopCommand::OpenWindow(_))] = &commands[..] else {
++            panic!("first opening: {commands:?}");
++        };
++        {
++            let _entered = c.components.runtime.enter();
++            batch(|| {
++                old.close();
++                open_window(window().id("doc").title("Second")).unwrap();
++            });
++        }
++        let batch = c.commit().unwrap();
++        let commands = window_commands(&batch);
++        let [(next_node, DesktopCommand::OpenWindow(open))] = &commands[..] else {
++            panic!("replacement opens without focusing the old window: {commands:?}");
++        };
++        assert_ne!(next_node, old_node);
++        assert_eq!(open.options.attributes.title.as_deref(), Some("Second"));
++        assert!(batch.items.iter().any(|item| matches!(
++            item,
++            MountItem::Remove { id } | MountItem::Delete { id } if id == old_node
++        )));
++    }
++
++    #[test]
++    fn stale_current_window_ref_cannot_close_a_reopened_declaration() {
++        use std::cell::Cell;
++
++        use crate::element::desktop::WindowRef;
++
++        thread_local! {
++            static TOGGLE: Cell<Option<Signal<bool>>> = const { Cell::new(None) };
++            static REFS: RefCell<Vec<WindowRef>> = const { RefCell::new(Vec::new()) };
++        }
++
++        #[component]
++        fn Reopened() -> impl IntoElement {
++            let open = signal(true);
++            TOGGLE.set(Some(open));
++            window()
++                .id("doc")
++                .open(open)
++                .on_open_change(move |change| open.set(change.open))
++                .content(|| {
++                    REFS.with(|refs| refs.borrow_mut().push(current_window()));
++                    text("doc")
++                })
++        }
++
++        let mut c = core();
++        c.set_environment(crate::element::Environment {
++            os: crate::platform::Os::MacOs,
++            ..Default::default()
++        });
++        c.mount_root(&Root::of::<Reopened>());
++        let _ = c.commit().unwrap();
++        let old = REFS.with(|refs| refs.borrow_mut().pop().unwrap());
++        {
++            let _entered = c.components.runtime.enter();
++            old.close();
++        }
++        let _ = c.commit().unwrap();
++        {
++            let _entered = c.components.runtime.enter();
++            TOGGLE.get().unwrap().set(true);
++        }
++        let _ = c.commit().unwrap();
++        let next = REFS.with(|refs| refs.borrow_mut().pop().unwrap());
++        let node = {
++            let _entered = c.components.runtime.enter();
++            let node = next.dialog_root().unwrap().node().unwrap();
++            old.close();
++            node
++        };
++        let _ = c.commit();
++        let _entered = c.components.runtime.enter();
++        assert_eq!(next.dialog_root().unwrap().node(), Some(node));
++    }
++
+     #[component]
+     fn SetsOwnTitle() -> impl IntoElement {
+         view().child(window().id("settings").title("Static title").content(|| {
+@@ -43503,11 +43777,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
  }
  
  #[test]
@@ -1332,7 +1555,7 @@ index f7b1e56..13c4a98 100644
      for os in [crate::platform::Os::Windows, crate::platform::Os::Linux] {
          let mut c = core_on(os);
          add(
-@@ -43521,11 +43580,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
+@@ -43521,11 +43796,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
          c.commit();
          c.set_states(2, FOCUSED);
          c.commit();
@@ -1381,7 +1604,7 @@ index f7b1e56..13c4a98 100644
  #[test]
  fn the_keyboard_focus_shows_no_tooltip_on_macos_and_ios() {
      use StyleValue::Number;
-@@ -76545,3 +76640,309 @@ fn canvas_current_color_paints_with_the_text_color() {
+@@ -76545,3 +76856,309 @@ fn canvas_current_color_paints_with_the_text_color() {
          CanvasOp::FillStyle(Paint::Color(Color(0xff00_00ff)))
      );
  }
@@ -5236,7 +5459,7 @@ index b42a664..9c2ac53 100644
      pub tooltip: String,
      /// Text beside the icon, in runs each of its own color: what the app
 diff --git a/src/element/desktop.rs b/src/element/desktop.rs
-index 9ec4f2b..9ba0e1f 100644
+index 9ec4f2bbb2c90f86fa4564a141f537a15e39de55..27062fe3076fe91588e03c64690f645dff225050 100644
 --- a/src/element/desktop.rs
 +++ b/src/element/desktop.rs
 @@ -53,7 +53,7 @@ use super::{
@@ -5248,7 +5471,38 @@ index 9ec4f2b..9ba0e1f 100644
      desktop::{
          self, CloseReason, DesktopCommand, Display, DisplayId, LaunchAtLoginError, MenuAction,
          MenuBarMode, MenuRole, Shortcut, TrayTitlePlacement, TrayTitleRun, WindowAttributes,
-@@ -342,6 +342,12 @@ impl WindowRef {
+@@ -162,6 +162,16 @@ struct Early {
+     closed: bool,
+ }
+ 
++impl Early {
++    fn is_open(early: Signal<Self>) -> bool {
++        early.is_live() && !early.with_untracked(|e| e.closed)
++    }
++
++    fn retire(early: Signal<Self>) {
++        early.update(|e| e.closed = true);
++    }
++}
++
+ impl fmt::Debug for WindowRef {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         f.debug_struct("WindowRef")
+@@ -281,12 +291,9 @@ impl WindowRef {
+             // renders): the attributes join the options it opens with, and
+             // the other commands follow its opening, in order.
+             Target::Own(element) => match self.early {
++                Some(early) if !Early::is_open(early) => {}
+                 Some(early) if element.node().is_none() => {
+-                    if !early.is_live() {
+-                        return;
+-                    }
+                     early.update(|e| match command {
+-                        _ if e.closed => {}
+                         DesktopCommand::SetAttributes(attributes) => {
+                             e.attributes.merge(&attributes)
+                         }
+@@ -342,6 +349,12 @@ impl WindowRef {
          self.command(DesktopCommand::Request(WindowRequest::Focus));
      }
  
@@ -5261,7 +5515,255 @@ index 9ec4f2b..9ba0e1f 100644
      /// Closes it, whatever `close_on_press` says. A [`window`] reports it
      /// to [`Window::on_open_change`] with [`WindowCloseCause::Close`], so
      /// the app's `open` state follows. Only this window closes; the app's
-@@ -1730,7 +1736,7 @@ pub fn set_application_menu(items: impl Into<Option<Vec<MenuItem>>>) {
+@@ -465,9 +478,14 @@ impl WindowRef {
+         let signal = self
+             .close_press
+             .unwrap_or_else(super::ambient::main_close_press_signal);
+-        let seen = super::stored(signal.with_untracked(|(count, _)| *count));
++        let Some((count, _)) = super::untracked(|| signal.try_get()) else {
++            return;
++        };
++        let seen = super::stored(count);
+         super::effect(move || {
+-            let (count, reason) = signal.get();
++            let Some((count, reason)) = signal.try_get() else {
++                return;
++            };
+             if seen.replace(count) != count {
+                 super::untracked(|| f(reason));
+             }
+@@ -754,20 +772,31 @@ impl IntoElement for Window {
+                     ..Early::default()
+                 });
+             });
+-            let close: Rc<dyn Fn(WindowCloseCause)> = {
+-                let on_open_change = on_open_change.clone();
+-                Rc::new(move |cause: WindowCloseCause| {
+-                    closed.set(true);
+-                    if let Some(f) = &on_open_change {
+-                        f(&OpenChange {
+-                            open: false,
+-                            reason: cause,
++            let close: Rc<dyn Fn(WindowCloseCause)> = opened
++                .as_ref()
++                .and_then(|w| w.close.clone())
++                .unwrap_or_else(|| {
++                    let on_open_change = on_open_change.clone();
++                    Rc::new(move |cause| {
++                        if !Early::is_open(early) {
++                            return;
++                        }
++                        super::batch(|| {
++                            Early::retire(early);
++                            closed.set(true);
+                         });
+-                    }
+-                })
+-            };
++                        if let Some(f) = &on_open_change {
++                            f(&OpenChange {
++                                open: false,
++                                reason: cause,
++                            });
++                        }
++                    })
++                });
+             let this = WindowRef {
+-                id: Rc::from(options.id.as_str()),
++                id: opened
++                    .as_ref()
++                    .map_or_else(|| Rc::from(options.id.as_str()), |w| w.id.clone()),
+                 target: Target::Own(element),
+                 state: Some(state),
+                 title_bar: Some(title_bar),
+@@ -872,13 +901,21 @@ impl LiveWindows {
+         });
+     }
+ 
+-    /// The open window with `id`.
++    /// The open window with `id`, excluding one awaiting row cleanup.
+     fn get(id: &str) -> Option<WindowRef> {
+-        super::global::<Self>().with_untracked(|l| l.0.iter().find(|w| &*w.id == id).cloned())
++        super::global::<Self>().with_untracked(|l| {
++            l.0.iter()
++                .find(|w| &*w.id == id && w.early.is_some_and(Early::is_open))
++                .cloned()
++        })
+     }
+ 
+     fn count() -> usize {
+-        super::global::<Self>().with_untracked(|l| l.0.len())
++        super::global::<Self>().with_untracked(|l| {
++            l.0.iter()
++                .filter(|w| w.early.is_some_and(Early::is_open))
++                .count()
++        })
+     }
+ }
+ 
+@@ -890,11 +927,11 @@ pub(crate) struct WindowAccess(pub(crate) Option<std::sync::Arc<crate::access::A
+ #[derive(Default, Clone)]
+ struct OpenedWindows(Vec<Opened>);
+ 
+-/// A window [`open_window`] opened: its id, its [`Window`] until it
+-/// renders, and the owner of its ref's signals (disposed once it closes).
++/// An opening keeps its ref and owns its signals until cancelled or until
++/// its row takes the declaration and assumes responsibility for disposal.
+ #[derive(Clone)]
+ struct Opened {
+-    id: Rc<str>,
++    reference: WindowRef,
+     /// One of NSH's own windows ([`open_builtin_window`]).
+     builtin: bool,
+     window: Rc<RefCell<Option<Window>>>,
+@@ -903,7 +940,7 @@ struct Opened {
+ 
+ impl PartialEq for Opened {
+     fn eq(&self, other: &Self) -> bool {
+-        Rc::ptr_eq(&self.window, &other.window)
++        self.owner == other.owner
+     }
+ }
+ 
+@@ -973,8 +1010,8 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
+     let open = LiveWindows::get(&id).or_else(|| {
+         opened.with_untracked(|o| {
+             o.0.iter()
+-                .find(|w| w.id == id)
+-                .and_then(|w| w.window.borrow().as_ref().and_then(|w| w.opened.clone()))
++                .find(|w| w.reference.id == id)
++                .map(|w| w.reference.clone())
+         })
+     });
+     if let Some(open) = open {
+@@ -989,7 +1026,7 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
+         // Opened and not yet rendered count, NSH's own windows do not.
+         let (pending, builtin) = opened.with_untracked(|o| {
+             o.0.iter().fold((0, 0), |(pending, builtin), w| {
+-                match (LiveWindows::get(&w.id).is_some(), w.builtin) {
++                match (LiveWindows::get(&w.reference.id).is_some(), w.builtin) {
+                     (false, false) => (pending + 1, builtin),
+                     (true, true) => (pending, builtin + 1),
+                     _ => (pending, builtin),
+@@ -1006,41 +1043,52 @@ pub fn open_window(mut window: Window) -> Option<WindowRef> {
+         }
+     }
+     let builtin = window.options.builtin;
+-    let user = window.on_open_change.take();
+-    let on_open_change: OpenChangeFn = {
+-        let id = id.clone();
+-        Rc::new(move |change: &OpenChange| {
+-            opened.update(|o| o.0.retain(|w| w.id != id));
+-            if let Some(f) = &user {
+-                f(change);
+-            }
+-        })
+-    };
+-    let (owner, this) = Owner::detached().run(|| {
+-        super::create_root(|| WindowRef {
+-            id: id.clone(),
+-            target: Target::Own(super::element_ref()),
+-            state: Some(super::signal(None)),
+-            title_bar: Some(super::signal(Edges::default())),
+-            close: Some({
+-                let on_open_change = on_open_change.clone();
+-                Rc::new(move |reason| {
+-                    on_open_change(&OpenChange {
+-                        open: false,
+-                        reason,
+-                    })
+-                })
+-            }),
+-            close_press: Some(super::signal((0, CloseReason::default()))),
+-            early: Some(super::signal(Early::default())),
++    let (owner, (mut this, early)) = Owner::detached().run(|| {
++        super::create_root(|| {
++            let early = super::signal(Early::default());
++            let this = WindowRef {
++                id: id.clone(),
++                target: Target::Own(super::element_ref()),
++                state: Some(super::signal(None)),
++                title_bar: Some(super::signal(Edges::default())),
++                close: None,
++                close_press: Some(super::signal((0, CloseReason::default()))),
++                early: Some(early),
++            };
++            (this, early)
+         })
+     });
+-    window.on_open_change = Some(on_open_change);
++    let user = window.on_open_change.take();
++    this.close = Some(Rc::new(move |reason| {
++        if !opened.is_live() || !Early::is_open(early) {
++            return;
++        }
++        let Some(record) = opened.with_untracked(|o| {
++            o.0.iter()
++                .find(|w| Rc::ptr_eq(&w.reference.id, &id))
++                .cloned()
++        }) else {
++            return;
++        };
++        super::batch(|| {
++            Early::retire(early);
++            opened.update(|o| o.0.retain(|w| w != &record));
++            if record.window.take().is_some() {
++                record.owner.dispose();
++            }
++        });
++        if let Some(f) = &user {
++            f(&OpenChange {
++                open: false,
++                reason,
++            });
++        }
++    }));
+     window.open = None;
+     window.opened = Some(this.clone());
+     opened.update(|o| {
+         o.0.push(Opened {
+-            id,
++            reference: this.clone(),
+             builtin,
+             window: Rc::new(RefCell::new(Some(window))),
+             owner,
+@@ -1060,32 +1108,13 @@ impl super::Component for OpenedWindowsHost {
+     fn view(_: (), _: super::Scope<super::NoEvent>) -> impl IntoElement {
+         super::each(
+             move || super::global::<OpenedWindows>().get().0,
+-            |w: &Opened| w.id.clone(),
++            |w: &Opened| w.owner,
+             |w, _| {
+                 let w = w.get_untracked();
+-                // The ref's signals go once the window closes (its row goes).
++                let window = w.window.take()?;
+                 let owner = w.owner;
+                 super::cleanup(move || owner.dispose());
+-                let window = w.window.borrow().as_ref().map(|w| Window {
+-                    options: w.options.clone(),
+-                    bound: w.bound.clone(),
+-                    reactive: Vec::new(),
+-                    open: None,
+-                    content: w.content.clone(),
+-                    on_open_change: w.on_open_change.clone(),
+-                    on_close_press: w.on_close_press.clone(),
+-                    opened: w.opened.clone(),
+-                });
+-                let reactive = w
+-                    .window
+-                    .borrow_mut()
+-                    .as_mut()
+-                    .map(|w| std::mem::take(&mut w.reactive))
+-                    .unwrap_or_default();
+-                window.map(|mut window| {
+-                    window.reactive = reactive;
+-                    window
+-                })
++                Some(window)
+             },
+         )
+     }
+@@ -1730,7 +1759,7 @@ pub fn set_application_menu(items: impl Into<Option<Vec<MenuItem>>>) {
  /// (at once off desktops), so a button that opened it can look pressed
  /// until then; it need not be awaited.
  pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
@@ -5270,7 +5772,7 @@ index 9ec4f2b..9ba0e1f 100644
  }
  
  /// As [`popup_menu`], with the menu's top left corner at `at` (the
-@@ -1738,10 +1744,31 @@ pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
+@@ -1738,10 +1767,31 @@ pub fn popup_menu(items: Vec<MenuItem>) -> Answer<()> {
  /// [`on_context_menu`](super::Interactive::on_context_menu)'s
  /// `page_position`; TS: `Menu.popup(items, at)`).
  pub fn popup_menu_at(items: Vec<MenuItem>, at: Point<Points>) -> Answer<()> {
@@ -5304,7 +5806,7 @@ index 9ec4f2b..9ba0e1f 100644
      let (answer, slot) = Answer::new();
      if !desktop_os() {
          slot.borrow_mut().deliver(());
-@@ -1789,10 +1816,7 @@ fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
+@@ -1789,10 +1839,7 @@ fn popup(items: Vec<MenuItem>, at: Option<Point<Points>>) -> Answer<()> {
              }
          }
      });
@@ -5316,7 +5818,7 @@ index 9ec4f2b..9ba0e1f 100644
      answer
  }
  
-@@ -1805,6 +1829,9 @@ pub struct TrayClickEvent {
+@@ -1805,6 +1852,9 @@ pub struct TrayClickEvent {
      /// beside it. `None` when the system does not say where the icon is
      /// (always on Linux).
      pub bounds: Option<Bounds<Points>>,
@@ -5326,7 +5828,7 @@ index 9ec4f2b..9ba0e1f 100644
  }
  
  /// The app's icon in the system tray, for [`set_tray`] (TS:
-@@ -1813,7 +1840,7 @@ pub struct TrayClickEvent {
+@@ -1813,7 +1863,7 @@ pub struct TrayClickEvent {
  #[derive(Default)]
  #[must_use = "a tray shows nothing until given to set_tray"]
  pub struct Tray {
@@ -5335,7 +5837,7 @@ index 9ec4f2b..9ba0e1f 100644
      tooltip: String,
      title: Vec<TrayTitleRun>,
      title_placement: TrayTitlePlacement,
-@@ -1821,7 +1848,12 @@ pub struct Tray {
+@@ -1821,7 +1871,12 @@ pub struct Tray {
      on_click: Option<TrayClick>,
  }
  
@@ -5349,7 +5851,7 @@ index 9ec4f2b..9ba0e1f 100644
  
  /// A tray icon to give to [`set_tray`]: the app's icon, its name as the
  /// tooltip, no menu.
-@@ -1835,7 +1867,14 @@ impl Tray {
+@@ -1835,7 +1890,14 @@ impl Tray {
      /// macOS, drawn in the menu bar's text color; elsewhere it keeps its
      /// colors. Without one, the app's icon where the system has one.
      pub fn icon(mut self, src: impl Into<ImageSrc>) -> Self {
@@ -5365,7 +5867,7 @@ index 9ec4f2b..9ba0e1f 100644
          self
      }
  
-@@ -1933,12 +1972,17 @@ pub fn set_tray(tray: impl Into<Option<Tray>>) {
+@@ -1933,12 +1995,17 @@ pub fn set_tray(tray: impl Into<Option<Tray>>) {
      let items = decode(tray.menu, super::os() == Os::MacOs, &owner, &mut handlers);
      let click = tray.on_click.map(|f| {
          let id = menus.borrow_mut().next_id();
