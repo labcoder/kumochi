@@ -1780,8 +1780,10 @@ Where no backend runs, the frame answers that no dock is placed, so every openin
 `surface_view::Mount` gives the panel and pop-out the same Chat, Tasks and Settings bodies and
 separate focus targets. The hosts still own native placement and admission. Each host's box is its
 own custody editor; the arriving view's box is read-only until custody hands it the slot and its
-words (custody.md, "The view's duties"). The active view supplies
-the tab and Settings section when it hands over, and Chat focuses the destination composer.
+words (custody.md, "The view's duties"). The box that hands over keeps an editable field, whatever
+its host's admission, until it enters again: a key it hears meanwhile is late words for the slot it
+left. The active view
+supplies the tab and Settings section when it hands over, and Chat focuses the destination composer.
 The incoming host restores the shared reading place in its own native list viewport. The admitted
 host takes a stamp that decides only which host is admitted; which box writes the words is
 custody's, so an older editor can't overwrite them after a handover.
@@ -2663,12 +2665,12 @@ stateDiagram-v2
 - **One field per address.** The native field is keyed by what the box addresses
   (`surface_view::seat`, `typing::field_input`): each move to another target makes the field again, so
   no undo or input-method state crosses targets; custody keeps each address's words apart in its
-  slots. The move leaves first (`BoxEditor::hold`): the old field goes read-only while it still
-  listens, and at the next display frame, a turn after that commit, the field is made again and the
-  box enters the new slot, so an edit or input-method commit the old field hears until then is late
-  words for its own draft, and its Enter sends nothing (custody.md, "Late words"). New and the task
-  the pump named from it keep one field, and so does a return through the overview to the same
-  target. The new field takes the focus when the old one had it (`auto_focus`), and a move that asks
+  slots. The move leaves first (`BoxEditor::hold`): the old field still listens and stays editable
+  (`BoxEditor::hears`), and at the next display frame, a turn after that commit, the field is made
+  again, read-only until its takeover lands, and the box enters the new slot. So an edit or
+  input-method commit the old field hears until then is late words for its own draft, and its Enter
+  sends nothing (custody.md, "Late words"). New and the task the pump named from it keep one
+  field, and so does a return through the overview to the same target. The new field takes the focus when the old one had it (`auto_focus`), and a move that asks
   for the box (activating Chat, New task) focuses it once that frame's update has rendered
   (`typing::focus_box`). A key the platform delivers only after the field is made again, and an input-method composition not yet committed,
   aren't read back (custody.md, "Not here").
