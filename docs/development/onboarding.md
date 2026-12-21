@@ -66,10 +66,9 @@ An existing installation with `onboarded: true` bypasses it.
 
 ### Finishing: Kumo goes home
 
-Ready offers two ways to finish: **Finish** in the footer, which keeps the focus, and **Take a
-short tour** under the help line. Both send the same `FinishOnboarding`; the pump remembers
-which was pressed (`FinishOffer::Asked { tour }`), and keeps it across a link drop, so a finish
-the brain took before the drop still lands.
+Ready's **Finish** sends `FinishOnboarding`. The pump remembers that this window asked
+(`FinishOffer::Asked`) and keeps that across a link drop, so a finish the brain took before the
+drop still lands.
 
 ```mermaid
 sequenceDiagram
@@ -77,7 +76,7 @@ sequenceDiagram
     participant P as pump
     participant B as brain
     participant D as dock overlay
-    R->>P: Finish or Take a short tour
+    R->>P: Finish
     P->>B: FinishOnboarding
     B-->>P: SettingsView, onboarded
     P->>R: leaving, toward the dock (buttons off)
@@ -85,7 +84,6 @@ sequenceDiagram
     P->>P: one wake, 280 ms after the view
     P->>R: close
     P->>D: open the peek, as a tap on the bar does
-    Note over D: tour chosen: three lines, 5 s each
 ```
 
 No native window moves, resizes or fades for this. Kumo leaves on bindings of his own slot in the
@@ -95,20 +93,23 @@ and arrives by the peek's ordinary opening in the dock's overlay. The direction 
 It is right for a Welcome window near the middle of the dock's display and approximate elsewhere.
 
 The pump alone decides when the window closes. `sync_welcome` turns the accepted view into
-`FinishOffer::Leaving { until, tour }` and asks for one wake; the page takes no input meanwhile.
+`FinishOffer::Leaving { until }` and asks for one wake; the page takes no input meanwhile.
 At the wake `land_welcome` closes the window and tells the surfaces `PeekEvent::BarTapped`, so
 the landing follows the bar tap's rules: a placed dock, nothing over a fullscreen app, six
 seconds, never shortening another hold. Close or Esc during the leave lands at once. A hidden or
 minimized Welcome starts no animation and closes at the same wake. An `onboarded: true` view
 this window didn't ask for (another page, or no press) still closes quietly with no peek.
 
-The tour is `TOUR`'s three lines (`tour-home`, `tour-shortcut`, `tour-more`), each for
-`TOUR_STOP` (5 s). `Shell::tour_line` gives the current one to the peek's second row in the
-marks-skipped line's place (`Key::marks`), so a failure, a lost shortcut and a hold's warning
-still win, and the status word the tray and screen readers get is unchanged. Each line's start
-taps the peek again and asks for the wake at its end; there is no timer between lines and nothing
-per frame. The tour isn't saved: quitting ends it. A fuller tutorial would replace the three
-lines behind the same choice and landing.
+### The short tour
+
+**Take a short tour**, under Ready's help line, shows `TOUR`'s three tips (`tour-home`,
+`tour-more`, `tour-shortcut`) on the page itself, and a second press hides them. Finish is the
+way past it. The tips live in Welcome rather than on the dock because the dock takes no keyboard
+focus and its card has a fixed height: on the page they wrap at any text size, stay for as long
+as they are wanted, and sit in a polite live region that is mounted before them, so a screen
+reader reads them as they appear while focus stays on the button. The choice is the page's own
+state: the pump isn't told, nothing is timed or saved, and leaving Ready forgets it. A fuller
+tutorial would replace the three tips behind the same button.
 
 While Welcome owns the window, the peek, typing and Settings don't open over it. The dock can
 open the peek and Chat again after deferral. A stopped link still offers tray Retry but cannot

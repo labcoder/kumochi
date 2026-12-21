@@ -16,14 +16,14 @@ light follow your voice; nothing is recorded or sent, and leaving the page, **St
 the sample ends it. Leaving the page stops the sample. Voice
 models are installed or removed in [Settings](settings.md), not here. **Shortcut** explains
 screen sharing and lets you set or try the [shortcut](shortcut.md) where it’s supported.
-On **Ready**, choose **Finish**, or **Take a short tour** to finish and have Kumo show you
-around. Either way Kumo leaves the window for the dock, and the dock's card opens for a few
-seconds so you can see where he lives. With the tour, the card stays open while Kumo says three
-short things about the dock, about five seconds each; you can use the dock as usual meanwhile.
-The tour runs once and isn't offered again.
+On **Ready**, **Take a short tour** shows three tips about the dock on the page; press it again
+to hide them. Choose **Finish** when you're done, with or without the tour. Kumo then leaves the
+window for the dock, and the dock's card opens for a few seconds so you can see where he lives.
+The card can't open over a full-screen app.
 
 Use **Back** to revisit a step. **Finish later**, Esc or closing the window saves a valid edit
-and hides Welcome without finishing onboarding. The next launch resumes at the first
+and hides Welcome without finishing onboarding. Once Finish has been accepted, closing the
+window or Esc only skips the rest of Kumo's leave. The next launch resumes at the first
 incomplete step. Profiles that already completed onboarding skip Welcome.
 
 ## Original shell

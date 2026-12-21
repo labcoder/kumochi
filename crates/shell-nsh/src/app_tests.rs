@@ -2680,26 +2680,11 @@ fn the_profile_folder_is_released_at_the_open_s_answer_or_its_bound() {
 }
 
 thread_local! {
-    static READY_SCREENS: Cell<Option<async_channel::Receiver<Screen>>> = const { Cell::new(None) };
     static READY_INPUTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-fn ready_screen(leaving: Option<[i8; 2]>) -> Screen {
-    Screen {
-        page: Page::Welcome(Welcome::Ready),
-        assistant: "Kumo".to_owned(),
-        welcome: super::super::welcome_view::Detail {
-            generation: Some(1),
-            saving: leaving.is_some(),
-            leaving,
-            ..Default::default()
-        },
-        ..Screen::default()
-    }
-}
-
-/// Welcome's Ready page as the app window mounts it; each screen sent replaces the pump's, and
-/// each input it tells the pump lands in `READY_INPUTS` by kind.
+/// Welcome's Ready page as the app window mounts it; each input it tells the pump lands in
+/// `READY_INPUTS` by kind.
 struct ReadyPage;
 
 impl Component for ReadyPage {
@@ -2707,14 +2692,15 @@ impl Component for ReadyPage {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let screen = signal(ready_screen(None));
-        if let Some(screens) = READY_SCREENS.take() {
-            spawn(async move {
-                while let Ok(next) = screens.recv().await {
-                    screen.set(next);
-                }
-            });
-        }
+        let screen = signal(Screen {
+            page: Page::Welcome(Welcome::Ready),
+            assistant: "Kumo".to_owned(),
+            welcome: super::super::welcome_view::Detail {
+                generation: Some(1),
+                ..Default::default()
+            },
+            ..Screen::default()
+        });
         super::super::welcome_view::welcome(
             Welcome::Ready,
             0,
@@ -2731,72 +2717,114 @@ impl Component for ReadyPage {
     }
 }
 
-/// Requirement 2.6: Ready offers the tour beside Finish, each telling the pump its own choice,
-/// and both are disabled while the leave plays. Mutation: send Finish from the tour button, or
-/// leave it enabled while leaving.
+/// Requirement 2.6: Ready's short tour puts its three tips on the page, in a region a screen
+/// reader hears, wrapped inside the page at large text; only Finish finishes. Mutation: show the
+/// tips unasked, drop the live region, reorder them, or keep each to one line.
 #[test]
-fn ready_offers_a_short_tour_beside_finish_until_kumo_leaves() {
-    use nsh_core::{EventKind, EventPayload, PressEvent};
+fn ready_s_short_tour_shows_its_tips_on_the_page_for_readers_and_large_text() {
+    use nsh_core::element::Environment;
+    use nsh_core::{EventKind, EventPayload, LiveRegion, PressEvent};
 
-    let mut core = Core::new(
-        crate::platform::TextEngine::default(),
-        Size::new(Points(440.0), Points(620.0)),
-    );
-    core.set_tokens(theme::tokens().expect("the product theme"));
-    let (post, screens) = async_channel::bounded(1);
-    READY_SCREENS.set(Some(screens));
-    READY_INPUTS.take();
-    core.mount_root(&Root::new::<ReadyPage>(|| ()));
-    let items = core.commit().expect("the Ready page").items;
-    let button = |label: &str| {
-        let text = items
-            .iter()
-            .find_map(|item| match item {
+    const TIPS: [&str; 3] = [
+        "I live in the dock, the short line on your screen. Point at it to see me.",
+        "My card there has Chat, Tasks and Settings.",
+        "You can check or change your shortcut in Settings.",
+    ];
+    for (width, scale) in [(440.0, 1.0), (360.0, 2.25)] {
+        let mut core = Core::new(
+            crate::platform::TextEngine::default(),
+            Size::new(Points(width), Points(620.0)),
+        );
+        core.set_tokens(theme::tokens().expect("the product theme"));
+        core.set_font_scale(scale);
+        core.set_environment(Environment {
+            font_scale: scale,
+            ..Environment::default()
+        });
+        READY_INPUTS.take();
+        core.mount_root(&Root::new::<ReadyPage>(|| ()));
+        let mut items = core.commit().expect("the Ready page").items;
+        let text = |items: &[MountItem], label: &str| {
+            items.iter().find_map(|item| match item {
                 MountItem::Text { id, text, .. } if &*text.text == label => Some(*id),
                 _ => None,
             })
-            .unwrap_or_else(|| panic!("no {label}"));
-        items
-            .iter()
-            .find_map(|item| match item {
-                MountItem::Insert { parent, child, .. } if *child == text => Some(*parent),
+        };
+        let parent = |items: &[MountItem], node| {
+            items.iter().find_map(|item| match item {
+                MountItem::Insert { parent, child, .. } if *child == node => Some(*parent),
                 _ => None,
             })
-            .expect("its button")
-    };
-    let [tour, finish] = ["Take a short tour", "Finish"].map(button);
-    let press = |core: &mut Core<_>, button| {
-        core.component_event(
-            button,
-            EventKind::Press,
-            &EventPayload::Press(PressEvent::default()),
+        };
+        assert_eq!(
+            TIPS.map(|tip| text(&items, tip)),
+            [None; 3],
+            "no tips before they are asked for"
         );
-    };
-    press(&mut core, tour);
-    press(&mut core, finish);
-    assert_eq!(READY_INPUTS.take(), ["Tour", "Finish"]);
+        let regions: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if props.accessibility.live_region == LiveRegion::Polite =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .collect();
+        let press = |core: &mut Core<_>, label: &str, items: &[MountItem]| {
+            let button = text(items, label).and_then(|text| parent(items, text));
+            core.component_event(
+                button.unwrap_or_else(|| panic!("no {label}")),
+                EventKind::Press,
+                &EventPayload::Press(PressEvent::default()),
+            );
+        };
 
-    let disabled = |items: &[MountItem], button| {
-        items.iter().rev().find_map(|item| match item {
-            MountItem::ViewProps { id, props } if *id == button => {
-                Some(props.accessibility.state.disabled)
+        press(&mut core, "Take a short tour", &items);
+        items.extend(core.commit().expect("the tips redraw the page").items);
+        assert_eq!(READY_INPUTS.take(), [""; 0], "the tour finishes nothing");
+        let page = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ScrollContent { id, size } => {
+                    let shown = welcome_frame_in_window(&items, *id);
+                    Some(nsh_core::Bounds::new(shown.origin, *size))
+                }
+                _ => None,
+            })
+            .expect("the page's scroll content");
+        let mut above = page.origin.y;
+        for tip in TIPS {
+            let node = text(&items, tip).unwrap_or_else(|| panic!("no tip {tip:?}"));
+            assert!(
+                std::iter::successors(parent(&items, node), |&id| parent(&items, id))
+                    .any(|id| regions.contains(&id)),
+                "a live region that was there before the tip reads it"
+            );
+            let bounds = welcome_frame_in_window(&items, node);
+            assert!(
+                bounds.origin.x >= page.origin.x
+                    && bounds.right() <= page.right()
+                    && bounds.origin.y >= above
+                    && bounds.bottom() <= page.bottom(),
+                "{tip:?} at {width} wide and {scale}x is inside the page, below the one before: \
+                 {bounds:?} in {page:?}"
+            );
+            if scale > 1.0 {
+                // One 20-point line at this scale is 45 points; every tip is wider than the page.
+                assert!(
+                    bounds.size.height >= Points(90.0),
+                    "{tip:?} wraps: {bounds:?}"
+                );
             }
-            _ => None,
-        })
-    };
-    assert_eq!(
-        [tour, finish].map(|button| disabled(&items, button)),
-        [Some(false); 2]
-    );
-    post.try_send(ready_screen(Some([0, -1])))
-        .expect("room for one screen");
-    core.run_component_tasks();
-    let leaving = core.commit().expect("the leave redraws the page").items;
-    assert_eq!(
-        [tour, finish].map(|button| disabled(&leaving, button)),
-        [Some(true); 2],
-        "no choice is offered twice"
-    );
+            above = bounds.bottom();
+        }
+
+        press(&mut core, "Finish", &items);
+        assert_eq!(READY_INPUTS.take(), ["Finish"]);
+    }
 }
 
 thread_local! {

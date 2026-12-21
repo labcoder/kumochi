@@ -43,8 +43,6 @@ pub(crate) enum WelcomeInput {
     Name(String),
     SaveName,
     Finish,
-    /// Finish, then the short tour from the dock.
-    Tour,
     /// A press on a Welcome permission row.
     Grant(GrantPress),
 }
@@ -57,7 +55,6 @@ impl fmt::Debug for WelcomeInput {
             Self::Name(_) => "Name",
             Self::SaveName => "SaveName",
             Self::Finish => "Finish",
-            Self::Tour => "Tour",
             Self::Grant(_) => "Grant",
         })
     }
@@ -143,7 +140,7 @@ pub(super) fn welcome(
                 Welcome::Voice => {
                     voice_page(Rc::clone(&strings), screen, window, voice).into_element()
                 }
-                Welcome::Ready => ready_page(screen, send.clone(), &strings).into_element(),
+                Welcome::Ready => ready_page(screen, &strings).into_element(),
             }),
         )
         .child(navigation(
@@ -156,21 +153,39 @@ pub(super) fn welcome(
         ))
 }
 
-/// Ready's body: the tour beside the footer's Finish, and a refused finish's line.
-fn ready_page(
-    screen: Signal<Screen>,
-    send: impl Fn(WelcomeInput) + 'static,
-    strings: &Strings,
-) -> impl IntoElement {
+/// The short tour's tips, in order.
+const TOUR: [Text; 3] = [Text::TourHome, Text::TourMore, Text::TourShortcut];
+
+/// Ready's body: the short tour, which stays on the page for as long as it is wanted, and a
+/// refused finish's line. The footer's Finish is the way past the tour.
+fn ready_page(screen: Signal<Screen>, strings: &Strings) -> impl IntoElement {
+    let touring = signal(false);
     view()
         .gap(|| px(length(Size::GapGroupHeader, 8.0)))
         .child(body(strings.get(Text::OnboardingReadyHelp)))
-        .child(view().items_start().child(action(
-            strings.get(Text::OnboardingTour),
-            Kind::Secondary,
-            move || screen.with(|s| s.welcome.generation.is_none() || s.welcome.saving),
-            move || send(WelcomeInput::Tour),
-        )))
+        .child(
+            view()
+                .child(view().items_start().child(action(
+                    strings.get(Text::OnboardingTour),
+                    Kind::Secondary,
+                    || false,
+                    move || touring.set(!touring.get_untracked()),
+                )))
+                // The region is there before the tips, so a screen reader reads them as they come.
+                .child(
+                    view()
+                        .accessibility_live_region(|| LiveRegion::Polite)
+                        .child(nsh_core::element::when(
+                            move || touring.get(),
+                            || {
+                                view()
+                                    .pt(|| px(length(Size::GapGroupHeader, 8.0)))
+                                    .gap(|| px(length(Size::GapCard, 6.0)))
+                                    .children(TOUR.map(|tip| body(catalog().get(tip))))
+                            },
+                        )),
+                ),
+        )
         .child(nsh_core::element::when(
             move || screen.with(|s| s.welcome.finish_error),
             || {

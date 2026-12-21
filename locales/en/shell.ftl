@@ -860,10 +860,10 @@ onboarding-voice-check-busy = The microphone is busy. Try again in a moment.
 onboarding-ready = You’re ready
 onboarding-ready-help = Open the dock to start a conversation. You can change these choices in Settings.
 onboarding-tour = Take a short tour
-# The tour's lines, one at a time on the dock's card after Welcome.
-tour-home = This is where I live. Point here anytime.
-tour-shortcut = Your shortcut works in any app.
-tour-more = Click here for chat, tasks and Settings.
+# The short tour's tips, shown together on Welcome's last page.
+tour-home = I live in the dock, the short line on your screen. Point at it to see me.
+tour-more = My card there has Chat, Tasks and Settings.
+tour-shortcut = You can check or change your shortcut in Settings.
 onboarding-progress = Step { $current } of { $total }
 onboarding-save-refused = Couldn't save onboarding progress. Try again.
 onboarding-screen-notice = Screen sharing

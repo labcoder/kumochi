@@ -594,13 +594,9 @@ fn opens_peek(shell: &Shell) -> bool {
     )
 }
 
-/// The brain's accepted finish for what Ready's `input` asked, and the wake the leave armed.
-fn leave_begun(
-    shell: &mut Shell,
-    heard: &Receiver<ControlToBrain>,
-    input: WelcomeInput,
-) -> Instant {
-    welcome_input(shell, 1, input);
+/// The brain's accepted finish for what Ready's Finish asked, and the wake the leave armed.
+fn leave_begun(shell: &mut Shell, heard: &Receiver<ControlToBrain>) -> Instant {
+    welcome_input(shell, 1, WelcomeInput::Finish);
     assert_eq!(
         sent(heard),
         [ControlToBrain::Settings(SettingsOp::FinishOnboarding)]
@@ -634,7 +630,7 @@ fn leave_begun(
 fn an_asked_finish_keeps_ready_while_kumo_leaves_then_opens_the_peek() {
     let now = Instant::now();
     let (mut shell, heard) = ready_over_a_dock(now);
-    let until = leave_begun(&mut shell, &heard, WelcomeInput::Finish);
+    let until = leave_begun(&mut shell, &heard);
     assert_eq!(shell.screen.page, Page::Welcome(Welcome::Ready));
     assert_eq!(
         shell.screen.welcome.leaving,
@@ -678,7 +674,7 @@ fn an_asked_finish_keeps_ready_while_kumo_leaves_then_opens_the_peek() {
 }
 
 /// Only a finish this window asked for plays the leave; a link drop keeps the ask (the landing a
-/// reconnect used to lose), and closing the window mid-leave lands at once.
+/// reconnect used to lose), and closing the window or Esc mid-leave lands at once.
 #[test]
 fn an_unasked_finish_closes_quietly_and_an_asked_one_survives_a_reconnect_and_a_close() {
     let now = Instant::now();
@@ -695,96 +691,35 @@ fn an_unasked_finish_closes_quietly_and_an_asked_one_survives_a_reconnect_and_a_
         "no leave was armed"
     );
 
-    let (mut shell, heard) = ready_over_a_dock(now);
-    welcome_input(&mut shell, 1, WelcomeInput::Finish);
-    sent(&heard);
-    connect(&mut shell, 2);
-    shell.apply(finished(2));
-    shell.erase_screen();
-    assert_eq!(
-        shell.screen.page,
-        Page::Welcome(Welcome::Ready),
-        "a finish the brain took before the drop still plays the leave"
-    );
-    assert_eq!(shell.screen.welcome.leaving, Some([-1, 1]));
-    shell.owed.clear();
-    close(&mut shell);
-    assert_eq!(shell.screen.page, Page::Hidden);
-    assert!(opens_peek(&shell), "closing mid-leave lands at once");
-    shell.owed.clear();
-    shell.native(
-        NativeEvent::Tick,
-        Instant::now() + super::welcome::DEPARTURE,
-    );
-    assert!(!presents(&shell), "and its wake lands nothing more");
-}
-
-/// The tour's three lines take the peek's second row for five seconds each, holding the peek
-/// open between them, and only when the tour was chosen. Mutation: start the tour for Finish too,
-/// skip a line, or drop the hold each line renews.
-#[test]
-fn the_chosen_tour_shows_its_lines_in_turn_on_a_peek_it_keeps_open() {
-    use super::welcome::{TOUR, TOUR_STOP};
-
-    let second_row = |shell: &Shell| {
-        shell.owed.iter().rev().find_map(|owed| match owed {
-            Owed::Next(Next::PeekCopy(copy)) => Some(copy.second.clone()),
-            _ => None,
-        })
-    };
-    let closes_peek = |shell: &Shell| {
-        shell.owed.iter().any(
-            |owed| matches!(owed, Owed::Next(Next::Present(p)) if p.peek == Some(Visibility::Rest)),
-        )
-    };
-    let words = catalog();
-    let lines = TOUR.map(|line| words.get(line));
-    let now = Instant::now();
-
-    let (mut skipped, heard) = ready_over_a_dock(now);
-    let landed = leave_begun(&mut skipped, &heard, WelcomeInput::Finish);
-    skipped.owed.clear();
-    skipped.native(NativeEvent::Woke(landed), landed);
-    assert!(opens_peek(&skipped));
-    assert!(
-        second_row(&skipped).is_none_or(|row| !lines.contains(&row)),
-        "Finish alone starts no tour"
-    );
-
-    let (mut shell, heard) = ready_over_a_dock(now);
-    let landed = leave_begun(&mut shell, &heard, WelcomeInput::Tour);
-    shell.owed.clear();
-    shell.native(NativeEvent::Woke(landed), landed);
-    assert!(opens_peek(&shell));
-    assert_eq!(second_row(&shell).as_ref(), Some(&lines[0]));
-
-    for (stop, line) in lines.iter().enumerate().skip(1) {
-        let ends = landed + TOUR_STOP * u32::try_from(stop).expect("three stops");
-        assert!(
-            shell
-                .owed
-                .iter()
-                .any(|owed| matches!(owed, Owed::Next(Next::Wake(at)) if *at == ends)),
-            "a wake at the end of line {stop}"
+    let exits: [fn(u64) -> Press; 2] = [
+        |window| Press::Close { window },
+        |window| Press::WelcomeEscape { window },
+    ];
+    for exit in exits {
+        let (mut shell, heard) = ready_over_a_dock(now);
+        welcome_input(&mut shell, 1, WelcomeInput::Finish);
+        sent(&heard);
+        connect(&mut shell, 2);
+        shell.apply(finished(2));
+        shell.erase_screen();
+        assert_eq!(
+            shell.screen.page,
+            Page::Welcome(Welcome::Ready),
+            "a finish the brain took before the drop still plays the leave"
         );
+        assert_eq!(shell.screen.welcome.leaving, Some([-1, 1]));
         shell.owed.clear();
-        shell.native(NativeEvent::Woke(ends), ends);
-        assert_eq!(second_row(&shell).as_ref(), Some(line));
-        // Past the six seconds the previous line's hold lasts, inside this line.
-        shell.native(NativeEvent::Tick, ends + Duration::from_millis(1500));
-        assert!(!closes_peek(&shell), "line {stop} keeps the peek open");
+        let window = shell.screen.window;
+        press(&mut shell, exit(window));
+        assert_eq!(shell.screen.page, Page::Hidden);
+        assert!(opens_peek(&shell), "leaving early lands at once");
+        shell.owed.clear();
+        shell.native(
+            NativeEvent::Tick,
+            Instant::now() + super::welcome::DEPARTURE,
+        );
+        assert!(!presents(&shell), "and its wake lands nothing more");
     }
-
-    let over = landed + TOUR_STOP * 3;
-    shell.owed.clear();
-    shell.native(NativeEvent::Woke(over), over);
-    assert!(
-        second_row(&shell).is_some_and(|row| !lines.contains(&row)),
-        "the glance is back once the tour is over"
-    );
-    shell.owed.clear();
-    shell.native(NativeEvent::Tick, over + Duration::from_secs(2));
-    assert!(closes_peek(&shell), "the last hold ends by itself");
 }
 
 #[test]
