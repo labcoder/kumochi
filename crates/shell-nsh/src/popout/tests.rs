@@ -248,7 +248,7 @@ fn a_popout_takes_the_keyboard_only_once_admitted() {
         "a restore keeps its own focus"
     );
     slot_turn(&mut core, &actions, move |popout| {
-        popout.ask(WindowAsk::Hide(a))
+        popout.ask(WindowAsk::Hide(a));
     });
     assert_eq!(
         asked(core.commit(), id),

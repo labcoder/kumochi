@@ -38,18 +38,25 @@ use visibility::{SAMPLE, Sight};
 
 const RECHECK: Duration = Duration::from_millis(50);
 
-/// Whether showing or focusing the pop-out activates the app: only while it is the host, from its
-/// admission until it hides, so keys typed as it arrives stay with the box that still writes the
-/// draft, and its admitting focus takes the keyboard on every backend.
-fn activating(on: bool) -> WindowAttributes {
+/// The pop-out activates the app only while it is the host, from its admission until it hides:
+/// keys typed as it arrives stay with the box that still writes the draft, and its admitting focus
+/// takes the keyboard on every backend.
+fn hosting() -> WindowAttributes {
     let mut attributes = WindowAttributes::default();
-    attributes.activate = Some(on);
+    attributes.activate = Some(true);
+    attributes
+}
+
+/// Shown, it leaves the keyboard where it is (`hosting`).
+fn arriving() -> WindowAttributes {
+    let mut attributes = WindowAttributes::default();
+    attributes.activate = Some(false);
     attributes
 }
 
 fn declaration() -> Window {
     let mut attributes = app_window_attributes();
-    attributes.merge(&activating(false));
+    attributes.merge(&arriving());
     let declared = window()
         .id("popout")
         .kind(WindowKind::Normal)
@@ -555,7 +562,7 @@ impl Popout {
         }
         let window = self.window.borrow().clone();
         if let Some(window) = window {
-            window.set(activating(false));
+            window.set(arriving());
             window.hide();
             let this = Rc::clone(self);
             ask(
@@ -614,7 +621,7 @@ impl Popout {
         if matches!(life.stage, Stage::Opening | Stage::Reusing(_)) {
             mounted.writer.set(Some(self.view.claim()));
             if let Some(window) = self.window.borrow().as_ref() {
-                window.set(activating(true));
+                window.set(hosting());
                 window.focus();
             }
         }
