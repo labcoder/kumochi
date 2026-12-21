@@ -490,8 +490,7 @@ impl<N: Native> Sources for ScreenSources<N> {
         }
         self.armed = true;
         super::arm(changed, Arc::clone(&self.wake), held);
-        // The app in front at the release is the one the picture and its marks are over.
-        super::foreground();
+        super::seed();
         Ok(())
     }
 

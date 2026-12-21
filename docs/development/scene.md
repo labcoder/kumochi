@@ -2551,7 +2551,10 @@ to desktop annotations, never ordinary contained drawings.
   neither does a return from them to that app, another window of the same app or an unknown
   owner. If Kumochi was in front at the start, the first other app becomes the one they are
   over. A foreground change sets its own bit, `Changed::set_foreground`, read like the change
-  bit but cleared under its own word. Under NativeShell's `MouseTriggers::KeepShownMarksOnClick`, a click invalidates
+  bit but cleared under its own word. Keeping marks is not keeping a capture: any other
+  foreground notice from outside Kumochi (a hand-back, another window of the same app, an
+  unknown owner) sets the click bit, so a pending capture is refused and an expected mark is
+  skipped, while marks already shown stay up. Under NativeShell's `MouseTriggers::KeepShownMarksOnClick`, a click invalidates
   pending capture for that release even when the watch keeps listening for committed marks.
   GPUI keeps `MouseTriggers::ButtonsAndWheel`. Key identity, pointer position, and window
   identity never reach the presenter. `Changed::set` says whether it changed

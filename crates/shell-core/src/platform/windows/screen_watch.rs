@@ -1,6 +1,6 @@
 //! The screen watch's Windows sources: what may have changed the screen since a hold's
-//! release. Each sets the watch's bit and wakes the UI for it: at most once from this
-//! thread's half while the watch listens, and at most once per trigger class (one in GPUI, or
+//! release. Each sets one of the watch's bits and wakes the UI for it: from this thread's half
+//! only when it sets a bit that was clear, and at most once per trigger class (one in GPUI, or
 //! one click and one wheel under `KeepShownMarksOnClick`) from the mouse thread for each arm.
 //! Which key it was, where the pointer was and which app came forward stay in this module.
 //!
@@ -10,13 +10,13 @@
 //! times a second puts nothing on the UI's queue. Only the bit and a wake with nothing in it
 //! cross between the two.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
-use super::presence::focus::process_of;
+use super::presence::focus::{self, process_of};
 use crate::app_switch::Over;
 use crate::input::{Edge, Event, PhysicalKey, TalkHeld};
 use crate::platform::screen_watch::{Changed, Wake};
@@ -29,6 +29,17 @@ thread_local! {
     /// The UI thread's half of the running watch. The proxy's arms and the foreground hook
     /// have no context of their own.
     static UI: RefCell<Ui> = RefCell::new(Ui::default());
+    /// Reads the process in front now; tests put a scripted one here.
+    static FRONT: Cell<fn() -> u32> = const { Cell::new(front_process) };
+}
+
+/// Why the app in front is read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Read {
+    /// A watch was just armed.
+    Seed,
+    /// The foreground hook's notice.
+    Notice,
 }
 
 #[derive(Default)]
@@ -52,14 +63,30 @@ impl Ui {
         }
     }
 
-    /// `process`'s window is in front now. Another app than the one the watch began over sets
-    /// the foreground bit; Kumochi's own windows, an unknown owner and a return to that app
-    /// don't. A stopped watch hears nothing, so a stale notice can't move a newer baseline.
-    fn front(&mut self, process: u32) {
-        if let Some((changed, wake)) = &self.armed
-            && self.over.front(process)
-            && changed.set_foreground()
-        {
+    /// `process`'s window is in front now, at the watch's start (the seed) or at a notice.
+    /// Another app than the one the watch began over sets the foreground bit, which clears the
+    /// marks. Any other notice from outside Kumochi keeps them but still invalidates a pending
+    /// capture, as a click does: another window of that app may now be in the picture. A
+    /// stopped watch hears nothing, so a stale notice can't move a newer baseline.
+    fn front(&mut self, process: u32, read: Read) {
+        let Some((changed, wake)) = &self.armed else {
+            return;
+        };
+        let ours = process == std::process::id();
+        let set = if self.over.front(process) {
+            changed.set_foreground()
+        } else if read == Read::Notice {
+            let app = match process {
+                _ if ours => "ours",
+                0 => "unknown",
+                _ => "same or first",
+            };
+            tracing::info!(app, "screen watch kept marks through a foreground change");
+            !ours && changed.set_click()
+        } else {
+            false
+        };
+        if set {
             wake();
         }
     }
@@ -122,13 +149,26 @@ pub fn changed() {
     UI.with_borrow(Ui::change);
 }
 
-/// Another window may have come to the front, or a watch has just been armed. What is in front
-/// now is read, never a notice's own window, which may since have closed or been recycled. Like
-/// [`heard`], it acts on the calling thread's watch.
+/// The foreground hook's notice: another window may have come to the front. What is in front
+/// now is read, never the notice's own window, which may since have closed or been recycled.
+/// Like [`heard`], it acts on the calling thread's watch.
 pub(super) fn foreground() {
-    // SAFETY: a plain query with no arguments.
-    let process = process_of(unsafe { GetForegroundWindow() });
-    UI.try_with(|ui| ui.borrow_mut().front(process)).ok();
+    front(Read::Notice);
+}
+
+/// A watch was just armed: the app in front now is the one its picture and marks are over.
+pub(super) fn seed() {
+    front(Read::Seed);
+}
+
+fn front(read: Read) {
+    let process = FRONT.get()();
+    UI.try_with(|ui| ui.borrow_mut().front(process, read)).ok();
+}
+
+/// The process of the window in front now; 0 when none can be named.
+fn front_process() -> u32 {
+    process_of(focus::foreground())
 }
 
 /// Whether `window` is another process's. One that can't be named counts as another's.
@@ -146,8 +186,7 @@ pub fn arm(changed: Changed, wake: Wake, held: TalkHeld) {
     UI.with_borrow_mut(|ui| {
         ui.armed = Some((changed, wake));
         ui.held = held;
-        // SAFETY: a plain query with no arguments.
-        ui.over = Over::new(unsafe { GetCurrentProcessId() });
+        ui.over = Over::new(std::process::id());
     });
 }
 
@@ -166,7 +205,7 @@ mod tests {
 
     use async_channel::Receiver;
 
-    use super::{UI, Wake, arm, changed, disarm};
+    use super::{Read, UI, Wake, arm, changed, disarm};
     use crate::input::{Edge, Event, Key, PhysicalKey, TalkHeld};
     use crate::platform::screen_watch::Changed;
 
@@ -323,34 +362,33 @@ mod tests {
     }
 
     #[test]
-    fn only_another_app_than_the_one_the_watch_began_over_sets_the_foreground_bit() {
-        // SAFETY: a plain query with no arguments.
-        let ours = unsafe { windows::Win32::System::Threading::GetCurrentProcessId() };
+    fn a_notice_of_the_app_the_watch_began_over_keeps_the_marks_but_not_a_pending_capture() {
+        let ours = std::process::id();
         // Process ids are multiples of four, so neither is this test's.
         let (editor, browser) = (ours.wrapping_add(4), ours.wrapping_add(8));
-        let front = |process| UI.with_borrow_mut(|ui| ui.front(process));
+        let front = |process, read| UI.with_borrow_mut(|ui| ui.front(process, read));
 
         let (bit, wakes) = watch(TalkHeld::default());
-        front(editor);
-        // The panel or its picker takes the front and hands it back; an unknown owner between.
-        for process in [ours, 0, editor] {
-            front(process);
-        }
+        front(editor, Read::Seed);
+        assert_eq!(
+            (bit.is_set(), wakes.len()),
+            (false, 0),
+            "the seed is no notice"
+        );
+        // Kumochi's panel or picker takes the front: nothing at all.
+        front(ours, Read::Notice);
         assert_eq!((bit.is_set(), wakes.len()), (false, 0));
-        front(browser);
-        front(editor);
-        assert_eq!(wakes.len(), 1, "one wake for the watch");
+        // It hands the front back, or another window of the editor comes forward.
+        front(editor, Read::Notice);
+        front(0, Read::Notice);
+        assert_eq!(wakes.len(), 1, "one wake for the capture");
+        assert!(!bit.take() && !bit.take_foreground(), "the marks stay");
+        assert!(bit.take_click(), "a pending capture is invalidated");
+        front(browser, Read::Notice);
+        front(editor, Read::Notice);
+        assert_eq!(wakes.len(), 2, "one more wake for the switch");
         assert!(!bit.take(), "not the plain change bit");
         assert!(bit.take_foreground());
-
-        // A stopped watch hears nothing, and the next one starts with no app.
-        disarm();
-        front(browser);
-        let (bit, wakes) = watch(TalkHeld::default());
-        front(editor);
-        assert_eq!((bit.is_set(), wakes.len()), (false, 0));
-        front(browser);
-        assert_eq!((bit.take_foreground(), wakes.len()), (true, 1));
         disarm();
     }
 

@@ -1096,8 +1096,9 @@ screen scene that arrives all the same is skipped.
 
 Every source does one thing: it sets the watch's bit and calls the wake, which carries nothing.
 The call allocates nothing; what the wake queues is the shell's, and the GPUI shell's queues a
-`PresenceEvent::ScreenWoke`, which may allocate. The keys, the window in front and the proxy's
-messages queue at most one wake while a watch listens, because the presenter's read of a set
+`PresenceEvent::ScreenWoke`, which may allocate. The keys, the app in front and the proxy's
+messages queue at most one wake per bit (change, foreground, click) between the presenter's reads:
+a source wakes only when it sets a bit that was clear, and the read of a change or foreground
 bit ends the watch. The mouse thread queues at most one wake per arm in GPUI, or at most one click wake and one
 wheel wake per arm under NativeShell's `KeepShownMarksOnClick`, however often its bit is read
 and set again, and a queued wake can arrive after the watch has stopped. The event loop
@@ -1112,7 +1113,7 @@ between two activations, and the next notice names the app.
 | Keys | The proxy's keyboard Raw Input, as `Keys::on_message` reduced it | Always; inert unless a watch is armed | A key goes down while another process's window is in front, unless it repeats a talk key the released hold still had down |
 | Lock, desktop switch, suspend, lost keys | The same adapter's `Reset` | Always; inert unless armed | Always |
 | Display and scaling | `WM_DISPLAYCHANGE` on the proxy, `WM_DPICHANGED` on the overlay's subclass | Always; inert unless armed | Always |
-| App in front | One `EVENT_SYSTEM_FOREGROUND` hook, out of context, so on the UI thread; `start` also reads what is in front once | `start` to `stop` | The process in front when the notice is delivered (never the notice's own window) is another app than the one in front at `start`, under `app_switch::Over`; sets the foreground bit |
+| App in front | One `EVENT_SYSTEM_FOREGROUND` hook, out of context, so on the UI thread; `start` also reads what is in front once, which is no notice | `start` to `stop` | The process in front when the notice is delivered (never the notice's own window) is another app than the one in front at `start`, under `app_switch::Over`: the foreground bit. Any other notice from outside Kumochi sets the click bit, which refuses a pending capture and keeps shown marks; each kept notice logs `screen watch kept marks through a foreground change` with only `ours`, `unknown` or `same or first` |
 | Mouse | Raw Input to a message-only window on the `screen-watch` thread | `start` to `stop` | The wheel turns or a button goes down while the window under the pointer is another process's; under NativeShell's `MouseTriggers::KeepShownMarksOnClick`, button clicks still invalidate pending capture without dismissing marks that are already shown. A move ends after one read and one mask |
 
 - **The mouse thread** (`screen_watch/sources.rs`) is spawned once with the sources and lives
