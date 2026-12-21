@@ -1613,7 +1613,10 @@ impl Shell {
                     // Only sources gone for good take the screen from later holds.
                     self.watch_failed |= started == Err(Unstarted::Gone);
                     let ready = started
-                        .map_err(|_| FailureReason::ScreenWatchNotStarted)
+                        .map_err(|unstarted| match unstarted {
+                            Unstarted::NotNow => FailureReason::ScreenWatchNotReady,
+                            Unstarted::Gone => FailureReason::ScreenWatchNotStarted,
+                        })
                         .and_then(|()| {
                             (self.watch.as_ref())
                                 .map_or(Err(FailureReason::ScreenWatchNotStarted), |watch| {

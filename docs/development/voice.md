@@ -1649,7 +1649,8 @@ A release refused after its cover logs `held speech input failed` with the guard
 the owner's own (`ScreenInputMoved`, `ScreenHoldEnded`, `ScreenTargetMoved`,
 `ScreenLeaseLapsed`, `ScreenOfferChanged`, `ScreenReleaseNotDue`, or `ScreenReleaseSend` for a
 control write that failed), or the one the host passes to `watched` for a watch that didn't start
-or lapsed (`ScreenWatchNotStarted`, `ScreenWatchChanged`, `ScreenKeysLost`,
+or lapsed (`ScreenWatchNotReady` for a start refused only this time, `ScreenWatchNotStarted` once
+its sources are gone, `ScreenWatchChanged`, `ScreenKeysLost`,
 `ScreenDisplayChanged`, `ScreenSessionClosed`, `ScreenQuit`, `ScreenLeaseLapsed`,
 `ScreenHoldEnded`).
 

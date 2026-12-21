@@ -1379,7 +1379,7 @@ fn a_refused_release_names_its_guard() {
                 };
                 shell.native(started, now);
             },
-            "ScreenWatchNotStarted",
+            "ScreenWatchNotReady",
         ),
         (
             |shell, lease, now| {

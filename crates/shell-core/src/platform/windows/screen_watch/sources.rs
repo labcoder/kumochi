@@ -460,11 +460,13 @@ impl<N: Native> ScreenSources<N> {
 
 impl<N: Native> Sources for ScreenSources<N> {
     fn start(&mut self, changed: Changed, held: TalkHeld) -> Result<(), Unstarted> {
+        // What a failed stop left goes first, here on the UI thread, whether or not the mouse
+        // thread is gone; nothing is armed over it.
+        let released = self.release();
         if self.native.gone() {
             return Err(Unstarted::Gone);
         }
-        // What a failed stop left goes first, and nothing is armed over it.
-        if !self.release() {
+        if !released {
             return Err(Unstarted::NotNow);
         }
         // Registering over another component's mouse registration would take it from them,
@@ -475,11 +477,7 @@ impl<N: Native> Sources for ScreenSources<N> {
         // The arm is queued before the registration exists, so no record is handled ahead of
         // it. Until the mouse thread publishes its window there is nothing to post to.
         if !self.native.arm(changed.clone()) {
-            return Err(if self.native.gone() {
-                Unstarted::Gone
-            } else {
-                Unstarted::NotNow
-            });
+            return Err(Unstarted::NotNow);
         }
         self.registered = self.native.register();
         self.hooked = self.registered && self.native.hook();

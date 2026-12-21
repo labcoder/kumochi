@@ -28,6 +28,7 @@ struct Fake {
     armed: Rc<RefCell<Option<Changed>>>,
     hook: Rc<Cell<Option<u32>>>,
     installations: Rc<Cell<u32>>,
+    gone: Rc<Cell<bool>>,
 }
 
 impl Fake {
@@ -101,6 +102,10 @@ impl Native for Fake {
             self.hook.set(None);
         }
         removed
+    }
+
+    fn gone(&self) -> bool {
+        self.gone.get()
     }
 }
 
@@ -361,6 +366,28 @@ fn a_registration_another_component_replaced_is_forgotten_not_removed() {
     assert!(hears(&bit));
     assert_eq!(wakes.try_recv(), Ok(()));
     assert!(wakes.is_empty());
+}
+
+/// A mouse thread gone for good still has what a failed stop left given back on the UI thread:
+/// the owed unhook is retried before `Gone` refuses. Mutation: read `gone` before the release.
+#[test]
+fn a_gone_mouse_thread_still_gives_back_what_a_failed_stop_left() {
+    let (mut sources, fake, _wakes) = sources();
+    assert_eq!(
+        sources.start(Changed::default(), TalkHeld::default()),
+        Ok(())
+    );
+    fake.fail.borrow_mut().push("unhook");
+    sources.stop();
+    assert!(fake.hook.get().is_some(), "the failed unhook left the hook");
+    fake.calls();
+    fake.gone.set(true);
+    assert_eq!(
+        sources.start(Changed::default(), TalkHeld::default()),
+        Err(Unstarted::Gone)
+    );
+    assert_eq!(fake.calls(), ["unhook"]);
+    assert_eq!(fake.hook.get(), None);
 }
 
 #[test]
@@ -852,6 +879,11 @@ fn a_mouse_registration_ends_with_the_worker_s_window() {
     );
     sources.stop();
     assert!(sources.native.hook.is_none());
+    // A window its procedure closed can be gone before the thread's end sets `exited`.
+    assert!(
+        wait(&|| shared.exited.load(Ordering::SeqCst)),
+        "the thread ended"
+    );
     assert_eq!(
         sources.start(Changed::default(), TalkHeld::default()),
         Err(Unstarted::Gone),

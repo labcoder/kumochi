@@ -47,8 +47,10 @@ pub enum FailureReason {
     ScreenLeaseLapsed,
     /// The offer the hold was seen under isn't the one published now.
     ScreenOfferChanged,
-    /// The host couldn't start the screen watch.
+    /// The host's screen watch can't start for the rest of the run: its sources are gone.
     ScreenWatchNotStarted,
+    /// The host's screen watch couldn't start this time; the next release tries again.
+    ScreenWatchNotReady,
     /// The screen watch saw the screen change.
     ScreenWatchChanged,
     /// The keys can't be heard any more.

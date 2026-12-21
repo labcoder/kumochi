@@ -85,6 +85,16 @@ pub enum MouseTriggers {
     KeepShownMarksOnClick,
 }
 
+/// Why [`Sources::start`] didn't start the sources.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unstarted {
+    /// Not this time: a source isn't ready yet, another component holds what it needs, a stop
+    /// left something behind, or the change came first. The next release tries again.
+    NotNow,
+    /// Not for the rest of the process: a source ended and is never started again.
+    Gone,
+}
+
 /// The platform's event sources, held only while a watch listens. Between `start` and `stop`
 /// each of these sets the bit, and nothing else does:
 ///
@@ -112,16 +122,6 @@ pub enum MouseTriggers {
 /// that message. So the sources listen before the picture exists: an event between the start
 /// and the picture sets the bit and at worst skips a mark, and one before the start is older
 /// than the picture and isn't the watch's to see. No event needs a time.
-/// Why [`Sources::start`] didn't start the sources.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unstarted {
-    /// Not this time: a source isn't ready yet, another component holds what it needs, a stop
-    /// left something behind, or the change came first. The next release tries again.
-    NotNow,
-    /// Not for the rest of the process: a source ended and is never started again.
-    Gone,
-}
-
 pub trait Sources {
     /// Starts every source on `changed`, this watch's own bit. `held` names the talk keys
     /// still down from the hold just released: until each comes up, its repeats are the
