@@ -85,11 +85,33 @@ fn a_new_screen_scene_does_not_inherit_the_previous_scenes_dismissals() {
     assert!(watch.marked(FIRST, HOLD));
     assert_eq!(
         watch.dismissed_marks(FIRST).map(|marks| marks[0]),
-        Some(Some(handle))
+        Some(handle)
     );
     assert!(watch.replaced(&[FIRST], SECOND));
     assert!(watch.marked(SECOND, HOLD));
     assert_eq!(watch.dismissed_marks(SECOND), None);
+}
+
+#[test]
+fn a_mark_can_be_dismissed_after_twelve_earlier_marks_in_the_same_scene() {
+    use kumochi_scene::{Handle, limits::MAX_SCREEN_MARKS};
+
+    let mut watch = Watch::default();
+    let now = Instant::now();
+    watch.released(AFTER, now);
+    watch.named(HOLD, now);
+    assert!(watch.marked(FIRST, HOLD));
+    for slot in 0..MAX_SCREEN_MARKS {
+        watch
+            .dismiss_mark(FIRST, Handle::new(1, slot).expect("earlier mark"))
+            .expect("mask space");
+    }
+    let newest = Handle::new(2, 0).expect("later mark");
+    let dismissed = watch
+        .dismiss_mark(FIRST, newest)
+        .expect("later mark is hidden");
+    assert_eq!(dismissed.len(), MAX_SCREEN_MARKS + 1);
+    assert_eq!(dismissed.last(), Some(&newest));
 }
 
 #[test]

@@ -410,7 +410,8 @@ pub enum ControlToBrain {
         /// Every known visible v1 scene's activated revision and finished objects.
         cuts: SceneCuts,
     },
-    /// The first paint containing a step; ordered before later cuts on this control pipe.
+    /// A step's first paint, or an activated screen step with all its marks dismissed by the user.
+    /// Ordered before later cuts on this control pipe.
     StepShown {
         /// The run that committed the step.
         run: RunId,

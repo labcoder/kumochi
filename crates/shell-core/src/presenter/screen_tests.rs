@@ -166,6 +166,180 @@ fn shown() -> (Presenter, Instant, Rc<RefCell<Log>>, Vec<Effect>) {
 }
 
 #[test]
+fn a_terminal_watch_with_no_remaining_mark_releases_the_scene_before_expiry() {
+    use super::super::DismissTarget;
+    use super::super::snapshot::Source;
+    use crate::threads::{DrawingKey, StoredDrawing};
+    use kumochi_protocol::message::ThreadId;
+    use kumochi_scene::Handle;
+    use kumochi_scene::deferred::Deferred;
+    use std::sync::Arc;
+
+    let (mut presenter, now, log, effects) = shown();
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepared mark");
+    presenter.advance(GENERATION, now).expect("activated mark");
+    let now = ms(now, 2_000);
+    presenter.sample_at(now).expect("sampled mark");
+    let frames = presenter.frames();
+    frames.borrow_mut().shown = true;
+    assert!(!frames.borrow().paint(|_, _| Ok::<_, ()>(())));
+    assert_eq!(
+        presenter.take_shown(GENERATION)[0]
+            .expect("mark shown")
+            .index,
+        0
+    );
+    presenter.begin_painted(now);
+    presenter.run_ended(RUN, now);
+    let target = DismissTarget::Mark(MARKS, Handle::new(1, 0).expect("only mark"));
+    assert_eq!(presenter.dismiss_targets(), [target]);
+    let effects = presenter
+        .dismiss_presented(target, ms(now, 100))
+        .expect("dismissal");
+    assert!(
+        !presenter.holds_scenes(),
+        "ordinary Esc must not clear a hidden terminal scene"
+    );
+    assert_eq!(presenter.marks_owner(), None);
+    assert_eq!(counts(&log), (1, 1));
+    assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+
+    let stored = StoredDrawing {
+        key: DrawingKey {
+            thread: ThreadId(1),
+            scene: LIVE,
+        },
+        request: 1,
+        source: Deferred::new(
+            Source {
+                scene: LIVE,
+                header: super::header(),
+                revision: 1,
+                committed: 1,
+                log: vec![SceneEvent::Step {
+                    revision: 1,
+                    step: Arc::new(rect("history")),
+                }],
+            },
+            0,
+        ),
+    };
+    let replay = recovery(
+        presenter
+            .show_preview(stored)
+            .expect("history can now own the host"),
+    );
+    presenter
+        .completed(replay.run(&mut Shaper), ms(now, 101))
+        .expect("replayed");
+    assert!(presenter.preview_shown());
+}
+
+#[test]
+fn a_later_step_in_a_dismissed_screen_scene_is_acknowledged_without_showing_ink() {
+    use super::super::DismissTarget;
+    use kumochi_scene::Handle;
+
+    let (mut presenter, now, _log, effects) = shown();
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepared mark");
+    presenter.advance(GENERATION, now).expect("activated mark");
+    let now = ms(now, 2_000);
+    presenter.sample_at(now).expect("sampled mark");
+    let frames = presenter.frames();
+    frames.borrow_mut().shown = true;
+    assert!(!frames.borrow().paint(|_, _| Ok::<_, ()>(())));
+    assert_eq!(
+        presenter.take_shown(GENERATION)[0]
+            .expect("mark shown")
+            .index,
+        0
+    );
+    presenter.begin_painted(now);
+    let target = DismissTarget::Mark(MARKS, Handle::new(1, 0).expect("only mark"));
+    assert!(
+        presenter
+            .dismiss_presented(target, now)
+            .expect("dismissal")
+            .is_empty()
+    );
+    let Record::Step(remove) =
+        parse_screen_draw_record(br#"{"step":{"id":"remove","remove":["h"]}}"#)
+            .expect("remove the hidden mark")
+    else {
+        panic!("expected a step")
+    };
+    let effects = commit_as(&mut presenter, RUN, MARKS, 1, remove, now).expect("commit");
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepared");
+    let effects = presenter.advance(GENERATION, now).expect("activated");
+    assert_eq!(
+        controls(&effects),
+        [&ControlToBrain::StepShown {
+            run: RUN,
+            scene: MARKS,
+            index: 1
+        }]
+    );
+    let (sample, effects) = presenter.sample_at(now).expect("sampled empty scene");
+    assert!(!sample.visible);
+    assert!(effects.is_empty());
+    assert!(
+        presenter
+            .advance(GENERATION, now)
+            .expect("settled")
+            .is_empty()
+    );
+    assert!(presenter.run_ended(RUN, now), "the owner must settle now");
+    let effects = presenter.advance(GENERATION, now).expect("terminal settle");
+    assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+    assert!(!presenter.holds_scenes());
+}
+
+#[test]
+fn a_cards_empty_bounds_do_not_preempt_older_screen_ink() {
+    use super::super::DismissTarget;
+    use kumochi_scene::Handle;
+
+    let (mut presenter, now, _log) = watched();
+    release(&mut presenter, AFTER, now);
+    presenter.screen_run(RUN, now);
+    data(&mut presenter, begin_frame(MARKS), now).expect("a screen scene");
+    let Record::Step(mark) = parse_screen_draw_record(br#"{"step":{"id":"mark","put":[{"highlight":{"id":"wash","target":{"box":[100,50,30,15]},"style":"marker","enter":"none"}}]}}"#)
+        .expect("one marker") else { panic!("expected a step") };
+    let effects = commit_as(&mut presenter, RUN, MARKS, 0, mark, now).expect("marker");
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepared mark");
+    presenter.advance(GENERATION, now).expect("activated mark");
+    presenter.set_stage(Rect {
+        origin: Vec2::default(),
+        size: Vec2::new(400.0, 300.0),
+    });
+    begin(&mut presenter, SECOND, now);
+    let effects = commit_as(&mut presenter, AFTER, SECOND, 0, rect("a"), now).expect("overlay");
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepared overlay");
+    presenter
+        .consume_ready(SECOND, 0, now, 0, 0)
+        .expect("activated overlay");
+    presenter.sample_at(now).expect("sample");
+    presenter.frames.borrow_mut().shown = true;
+    assert_eq!(
+        presenter.pick_dismissal(Vec2::new(230.0, 115.0)),
+        Some(DismissTarget::Mark(
+            MARKS,
+            Handle::new(1, 0).expect("marker")
+        ))
+    );
+}
+
+#[test]
 fn a_point_dismissal_hides_one_mark_without_resetting_its_peers_or_watch() {
     use kumochi_scene::Handle;
 

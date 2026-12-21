@@ -590,10 +590,10 @@ impl Frame {
     pub fn items(&self) -> &[FrameItem] {
         &self.items
     }
-    /// Removes items from this sample only; it retains the placement and view binding.
-    pub fn hide_items(&mut self, hidden: &[Option<Handle>]) {
+    /// Removes items named by sorted handles from this sample only; it retains the view binding.
+    pub fn hide_items(&mut self, hidden: &[Handle]) {
         self.items
-            .retain(|item| !hidden.contains(&Some(item.handle)));
+            .retain(|item| hidden.binary_search(&item.handle).is_err());
     }
     /// The sampled 3D view, if the scene has one: at most `MAX_VIEWS`.
     pub fn views(&self) -> &[ViewFrame] {

@@ -1546,6 +1546,93 @@ fn a_third_and_fourth_kept_drawing_each_find_room_beside_every_older_card() {
 }
 
 #[test]
+fn a_card_cannot_be_dismissed_with_a_committed_step_the_user_never_saw() {
+    use crate::presenter::DismissTarget;
+
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 600.0, 300.0));
+    draw(&mut presenter, LIVE, Others::Clear, [120, 80], now);
+    shown_cards(&mut presenter);
+    let target = DismissTarget::Card(LIVE);
+    assert_eq!(presenter.dismiss_targets(), [target]);
+    let later = step(
+        r#"{"step":{"id":"later","put":[{"shape":{"id":"later","kind":"rect","box":[0,40,60,40]}}]}}"#,
+    );
+    commit(&mut presenter, LIVE, 1, later, now).expect("committed, not activated");
+    let refused = presenter.dismiss_presented(target, now).expect("dismissal");
+    assert!(controls(&refused).is_empty());
+    assert!(presenter.dismiss_targets().is_empty());
+}
+
+#[test]
+fn a_dashed_foreground_card_does_not_win_through_a_gap() {
+    use crate::presenter::DismissTarget;
+    use kumochi_scene::display::Prim;
+
+    let (mut presenter, now) = live();
+    presenter.set_stage(at(0.0, 0.0, 240.0, 140.0));
+    draw(&mut presenter, LIVE, Others::Clear, [200, 100], now);
+    let front = SceneId(LIVE.0 + 1);
+    let mut hdr = header();
+    hdr.begin.scene = WireId::try_from("front".to_owned()).expect("scene name");
+    hdr.begin.others = Others::Keep;
+    data(
+        &mut presenter,
+        DataToShell::SceneBegin {
+            scene: front,
+            header: hdr,
+        },
+        now,
+    )
+    .expect("begin foreground");
+    activate_step(
+        &mut presenter,
+        front,
+        0,
+        step(
+            r#"{"step":{"id":"edge","put":[{"line":{"id":"dash","from":[0,0],"to":[100,0],"width":4,"dash":true}}]}}"#,
+        ),
+        now,
+    );
+    let [Some(rear), Some(front_bounds), None, None] = shown_cards(&mut presenter) else {
+        panic!("two shown cards");
+    };
+    assert!(rear.0.intersects(front_bounds.0));
+    let (gap, ink) = {
+        let frames = presenter.frames.borrow();
+        let (_, slot) = frames
+            .slots
+            .iter()
+            .flatten()
+            .find(|(id, _)| *id == front)
+            .expect("front slot");
+        let [item] = slot.frame.items() else {
+            panic!("one foreground stroke")
+        };
+        let [
+            Prim::Line {
+                points,
+                dashed: true,
+                ..
+            },
+        ] = item.primitives.as_ref()
+        else {
+            panic!("one dashed line");
+        };
+        let along = |x| item.transform.point(points[0] + Vec2::new(x, 0.0));
+        (along(48.0), along(43.0))
+    };
+    assert_eq!(
+        presenter.pick_dismissal(ink),
+        Some(DismissTarget::Card(front))
+    );
+    assert_ne!(
+        presenter.pick_dismissal(gap),
+        Some(DismissTarget::Card(front))
+    );
+}
+
+#[test]
 fn a_kept_drawing_with_no_room_beside_the_older_card_takes_the_whole_stage() {
     let (mut presenter, now) = live();
     presenter.set_stage(at(0.0, 0.0, 600.0, 300.0));

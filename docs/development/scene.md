@@ -2515,11 +2515,15 @@ connection is ending then anyway. Route B's real presenter replaces the refuser.
 ### Screen scenes in the shell
 
 Point dismissal can hide one screen mark by its original handle. The single screen watch owns the
-mask, bounded by the screen scene's lifetime mark cap; a replacement scene starts with no mask.
-Sampling and re-placement omit that mark from the actual frame, rather than acknowledging an
-empty picture or changing the scene's layout. New handles are still eligible to paint; the watch's
-existing deadline is unchanged. Picking uses the sampled mark's transform and ink,
-excluding a spotlight's scrim and the hollow center of an outline.
+sorted mask, which allocates only on a user's dismissal and is bounded by the scene's lifetime
+step and mark caps. A replacement scene starts with an empty mask. Sampling and re-placement omit
+the marked ink without changing the layout. An activated step whose remaining handles are all
+dismissed sends one `StepShown` for the resulting state, without a synthetic paint or paint-timing
+observation. New handles still paint; the original deadline stays in force while a mark remains.
+An exhausted terminal scene with no pending
+work retires immediately, so an invisible mark cannot own Esc or block a history preview. Picking
+uses sampled ink and a drawing's visible backing, not its empty placement bounds. Dash gaps,
+spotlight scrims and hollow outline centers do not count as ink; unsupported coverage can miss.
 
 A screen scene's marks point at the screen as it was when a hold was released, so the
 presenter shows one only while its input watch remains valid, and clears it on a qualifying
