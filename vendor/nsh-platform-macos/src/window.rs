@@ -1,3 +1,4 @@
+// Modified for Kumochi: AppKit's own window animation off; reopen outside a mount; activation when only a panel holds the keyboard (docs/development/shell-nsh.md).
 //! Windows (`nsh/desktop`'s `Window`, `WindowRef`): the main window (the
 //! one the surface's root is in) and the app's windows of its own, each a
 //! dialog root (a `modal` node) of the same engine shown in a window of its
@@ -589,10 +590,11 @@ pub(crate) fn panel_window(surface: &Surface) -> Option<Retained<NSWindow>> {
     let window = sheet_window(surface);
     let app = NSApplication::sharedApplication(surface.mtm);
     let sight = window.as_deref().map(|w| Sight::of(w, &app));
+    let active = app.isActive();
     match panel_placement(
         sight,
-        app.isActive(),
-        frontmost(),
+        active,
+        active && frontmost(),
         in_background(surface.mtm),
     ) {
         PanelPlacement::Sheet => window,
@@ -1482,9 +1484,10 @@ fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool, 
     if focus && minimized && !direct {
         window.deminiaturize(None);
     }
+    let active = app.isActive();
     activation(
-        app.isActive(),
-        frontmost(),
+        active,
+        active && frontmost(),
         in_background(surface.mtm),
         activate,
         focus,
@@ -1508,8 +1511,8 @@ fn order_front(surface: &Surface, window: &NSWindow, activate: bool, key: bool, 
 /// open or save panel or an alert shown alone).
 #[derive(Debug, PartialEq, Eq)]
 enum Activation {
-    /// Not at all: it is active, the window does not activate it (a panel),
-    /// or it runs in the background and never does.
+    /// Not at all: it is active and in front, the window does not activate
+    /// it (a panel), or it runs in the background and never does.
     None,
     /// It asks macOS, which may turn it down: a window shown (`show()`, a
     /// new window) stays out of the way of the app the user is in.
@@ -1559,10 +1562,9 @@ fn activation(
 
 /// Whether the app is the one macOS has in front.
 fn frontmost() -> bool {
-    let own = NSRunningApplication::currentApplication().processIdentifier();
     NSWorkspace::sharedWorkspace()
         .frontmostApplication()
-        .is_some_and(|front| front.processIdentifier() == own)
+        .is_some_and(|front| front == NSRunningApplication::currentApplication())
 }
 
 /// `close()`: closes window `id` whatever `closeOnPress` says.
@@ -3077,9 +3079,18 @@ mod tests {
             Activation::Ask
         );
         // Active through a panel that does not activate it, with another app
-        // in front (a click in the dock card): the same.
+        // in front (a click in the dock card), or in front but not active
+        // yet: the same.
         assert_eq!(activation(true, false, false, true, true), Activation::Take);
         assert_eq!(activation(true, false, false, true, false), Activation::Ask);
+        assert_eq!(activation(false, true, false, true, true), Activation::Take);
+        assert_eq!(activation(false, true, false, true, false), Activation::Ask);
+        // A window that does not activate the app (a panel) leaves it as it
+        // is there too.
+        assert_eq!(
+            activation(true, false, false, false, true),
+            Activation::None
+        );
         // Nothing to do for an app in front, a background one (a test's,
         // which never activates) or a panel, focused or not.
         for focus in [true, false] {
